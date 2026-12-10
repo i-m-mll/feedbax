@@ -27,10 +27,11 @@ Never edit a receipt, a trace or a source list in the Store. A result leaves a S
 
 ## Speed
 
-- A request's cost follows what it returns, not the size of the project. It compiles no step and reads no saved result that it does not return, and it does not repeat work whose inputs are unchanged.
+- A request's cost follows what it returns, not the size of the project or of its history. It compiles no step and reads no saved result, job or record that it does not return, and it does not repeat work whose inputs are unchanged, within a request or across requests.
 - The page requests nothing for an item until that item is shown. A window shows what is ready; starting an environment or a backend is a state of the window, not a wait before it.
 - Nobody asks the owner for a speed budget. Start from the algorithm: what must be computed, from which inputs, and what can be shared, skipped or delivered in parts. Make each operation as fast as that allows, and stop when further gains are small.
 - A plan that changes a design says how the change affects speed, from reasoning about the algorithm and, where that is uncertain, from a prototype timed before the work is built.
+- A count test varies three sizes separately: what is asked, the rest of the project, and its history (earlier runs, attempts and submissions). Its counts may grow only with the first. A profile of a fixture where the request is the whole project cannot show a cost that grows with the rest, so a plan does not start from one.
 - A failed count test blocks a merge. Timed tests cover only a few high-overhead operations and record their measured floor. When one regresses, find the cause and fix it; do not raise the number. If repeated attempts give only minor progress, stop and ask the planner to reorient, and if its next best idea also gives only minor progress, finish your work and tell the owner what is still slow and why.
 
 ## Compile
