@@ -1193,6 +1193,11 @@ class ImmutableArtifactBlobProvider:
             ))
             return ref
 
+    def store_file(self, source_path: Path, *, sha256: str, size_bytes: int) -> ContentObjectRef:
+        """Store a copy of the file at ``source_path``, verified against its stated identity while it is copied. A
+        file already at the object's own path is verified and kept in place."""
+        return self._store_file(source_path, sha256=sha256, size_bytes=size_bytes)
+
     def _store_file(
         self,
         source_path: Path | str,

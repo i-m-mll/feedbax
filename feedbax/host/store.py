@@ -36,11 +36,11 @@ from feedbax.persistence.completion import (
     train_source_slots, verify_completion_files,
 )
 from feedbax.host.deferred_reuse import DEFERRED_REUSE_SCHEMA, DeferredAdmissions, upgrade_deferred_reuses
-from feedbax.host.held_outputs import DISMISSED_PREFIX, HeldOutputs, held_state
+from feedbax.host.held_outputs import DISMISSED_PREFIX, HELD_DIRECTORY, HeldOutputs, held_state
 from feedbax.persistence.artifact_custody import content_object_relative_path
 from feedbax.host import memory
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostError, can_resume_attempt
-from feedbax.host.records import TerminalReuse
+from feedbax.host.records import KeptHeld, TerminalReuse
 from feedbax.persistence.store_damage import inspect_without_recording
 
 if TYPE_CHECKING:
@@ -304,7 +304,7 @@ class Store:
         self._upgrade_progress()
         upgrade_deferred_reuses(self.db)
         self.deferred = DeferredAdmissions(self)
-        self.held = HeldOutputs(self.db, path.parent / "held")
+        self.held = HeldOutputs(self.db, path.parent / HELD_DIRECTORY)
         self.scratch = scratch
         if "authenticated_completion" not in {
             row["name"] for row in self.db.execute("PRAGMA table_info(edges)")
@@ -2222,6 +2222,14 @@ class Store:
 
     def record_get(self, key: str) -> dict | None:
         return self.record_get_many([key]).get(key)
+
+    def hold_output(self, store_id: str, request: str) -> None:
+        """Place or renew a viewer's hold on the output of `request` (`HeldOutputs.hold`)."""
+        self.held.hold(store_id, request)
+
+    def keep_held_output(self, store_id: str, request: str, store_root: str) -> KeptHeld:
+        """Give the held output of `request` to the Store at `store_root` (`HeldOutputs.keep`)."""
+        return self.held.keep(store_id, request, Path(store_root))
 
     def record_put(self, key: str, value: dict) -> None:
         with self.db:

@@ -934,7 +934,7 @@ class Host:
         for row in active:
             if row["id"] not in live and self.store.get(row["id"])["state"] in TERMINAL_STATES:
                 self._delete_scratch(row["id"])
-        if self.store.held.changed:
+        if self.store.held.due():
             self.store.held.release()
         idle: dict[str, list[Worker]] = {}
         for worker in self.workers.values():
@@ -1172,6 +1172,8 @@ class Host:
                 | "stop"
                 | "mark_satisfied"
                 | "record_put"
+                | "hold_output"
+                | "keep_held_output"
                 | "mirror_collected_train"
                 | "mirror_collected_evaluate"
             ):

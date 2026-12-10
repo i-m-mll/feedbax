@@ -28,7 +28,7 @@ from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.artifact_custody import ContentTreeRef
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor
 from feedbax.contracts.effective_success import (
-    NotKeptProduct, Success, read_effective_request, success_content_ref,
+    NotKeptProduct, ReceiptProduct, Success, read_effective_request, success_content_ref,
 )
 from feedbax.contracts.expression_values import Expression
 from feedbax.contracts.execution_target import LOCAL_TARGET_ID, SessionTarget, TargetId
@@ -127,7 +127,7 @@ from feedbax.planner.project_plan import (
     BlockedRow, DefinitionMember, ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedInput, PlannedRow, PlannedRun, PlannedSubset,
     ProjectPlan, RunKey,
     RunProblem,
-    authored_request_change, common_train_metrics, planned_input_groups,
+    authored_request_change, common_train_metrics, heavy_readers, planned_input_groups,
 )
 from feedbax.planner.compile_session import CompiledSteps, StepAt
 from feedbax.planner.figure_names import dataset_view_names
@@ -157,9 +157,10 @@ from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
 from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.dataset import Dataset
-from feedbax.persistence.dataset import open_stored_dataset
+from feedbax.persistence.dataset import open_stored_dataset, read_descriptor_object
 from feedbax.host import HostError
 from feedbax.host.job_completion import read_stored_training_binding
+from feedbax.host.held_outputs import HELD_DIRECTORY
 from feedbax.host.light_jobs import dataset_member
 from feedbax.contracts.train_guard import Guard
 from feedbax import phases
@@ -228,6 +229,15 @@ class PlanStatusRow:
     def flattened(self) -> Iterator[PlanStatusRow]:
         yield self
         yield from self.requests
+
+
+class ResultNotKept(Exception):
+    """A values read found an output the Store did not keep and the Host no longer holds; ``descriptor`` is its
+    shape."""
+
+    def __init__(self, descriptor: DatasetDescriptor) -> None:
+        super().__init__("The Store did not keep this output.")
+        self.descriptor = descriptor
 
 
 @dataclass(frozen=True)
@@ -771,6 +781,7 @@ def plan_map(
             else {path: name for path, name in shared.items() if row.document_ids.get(path) == name}
         )
     elements = plan.elements.values()
+    readers = heavy_readers(plan)
     conditions = _task_conditions(plan, evaluation_tasks)
 
     def bindings(variant: str, step_id: str) -> Iterator[tuple[str, InputBinding | None, bool]]:
@@ -1054,6 +1065,8 @@ def plan_map(
                     )
                     for element in requests
                 ],
+                keep=requests[0].keep,
+                required_by=sorted(readers.get((run, name), ())),
             )
             for (run, name), requests in _by_element(elements).items()
             if selected(run.variant, run.step)
@@ -1350,7 +1363,7 @@ def saved_step_guards(folders: ProjectFolderService) -> StepGuards:
 
 def admit_run_selection(
     read: ProjectPlanRead, targets: Sequence[RunKey], folders: SavedProjectPlans, jobs: JobService, *,
-    token: str, named: Collection[RunKey], confirmed: Collection[RunKey] = (), again: Collection[RunKey] = (),
+    token: str, named: Collection[RunKey], confirmed: Collection[RunKey] = (), again: Collection[RunKey | ElementKey] = (),
     actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"), until: int | None = None,
     side_run: tuple[SettledProjectPlan, SideRunAdmission] | None = None,
     status: Callable[[str], None] = lambda text: None,
@@ -1929,25 +1942,48 @@ class ProjectPlanService:
             raise JobConflict("The saved product could not be authenticated.") from error
 
 
+    def _operation_product(
+        self, project: str, revision: str, job_id: str, role: str,
+    ) -> tuple[_SavedLightReceipt, ReceiptProduct]:
+        saved = self._saved_light_receipt(project, revision, job_id, role)
+        if not saved.receipt.request.id.startswith(("analyze:", "synthesize:")):
+            raise JobNotFound(job_id)
+        try:
+            product, = saved.receipt.products[role]
+        except (TypeError, ValueError, KeyError) as error:
+            raise JobConflict("The saved operation product could not be authenticated.") from error
+        return saved, product
+
     @contextmanager
     def _operation_dataset(
         self, project: str, revision: str, job_id: str, role: str,
     ) -> Iterator[tuple[Dataset, DatasetDescriptor]]:
-        saved = self._saved_light_receipt(project, revision, job_id, role)
-        store, receipt = saved.store, saved.receipt
-        if not receipt.request.id.startswith(("analyze:", "synthesize:")):
-            raise JobNotFound(job_id)
+        """The product's values, from the Store, or from the Host's custody when the Store did not keep it; an output
+        the Host no longer holds is `ResultNotKept`."""
+        saved, product = self._operation_product(project, revision, job_id, role)
+        store = saved.store
+        if isinstance(product, NotKeptProduct):
+            store = ImmutableArtifactBlobProvider(self.jobs.host.root / HELD_DIRECTORY)
         try:
-            product, = receipt.products[role]
             with open_stored_dataset(store, dataset_member(product)) as dataset:
-                yield dataset, _labelled_operation_descriptor(
-                    saved.plan, saved.elements, dataset.descriptor,
-                )
+                yield dataset, _labelled_operation_descriptor(saved.plan, saved.elements, dataset.descriptor)
+        except FileNotFoundError as error:
+            if not isinstance(product, NotKeptProduct):
+                raise JobConflict("The saved operation product could not be authenticated.") from error
+            raise ResultNotKept(self.operation_dataset(project, revision, job_id, role)) from error
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise JobConflict("The saved operation product could not be authenticated.") from error
 
     def operation_dataset(self, project: str, revision: str, job_id: str, role: str) -> DatasetDescriptor:
-        """Read the descriptor of a visible Analyze product, its coordinates read by name."""
+        """Read the descriptor of a visible Analyze product, its coordinates read by name. The descriptor of an output
+        the Store did not keep is read from its descriptor object, held or not."""
+        saved, product = self._operation_product(project, revision, job_id, role)
+        if isinstance(product, NotKeptProduct):
+            try:
+                descriptor = read_descriptor_object(saved.store, product.descriptor_object)
+            except (OSError, TypeError, ValueError, KeyError) as error:
+                raise JobConflict("The saved operation product could not be authenticated.") from error
+            return _labelled_operation_descriptor(saved.plan, saved.elements, descriptor)
         with self._operation_dataset(project, revision, job_id, role) as (_, descriptor):
             return descriptor
 

@@ -75,9 +75,15 @@ from feedbax.orchestration.session import ProviderUnreachable, SessionError
 from feedbax.web.api.projects import ProjectRevisionWatch, _project_response
 from feedbax.web.services.job_activity import FollowerStopped, JobActivity
 from feedbax.web.services.plan_step_events import PlanStepEvent
-from feedbax.web.services.project_plan import admit_run_selection, saved_step_guards
+from feedbax.web.services.project_plan import ResultNotKept, admit_run_selection, saved_step_guards
 from feedbax.web.services.remote_runs import ProjectRemoteRuns
+from feedbax.web.services.result_keeping import ResultKeeping, ResultKeepingRefused
 from feedbax.web.services.side_runs import SideRunRefused, SideRuns
+from feedbax.contracts.result_keeping import (
+    StudioResultHoldRequest, StudioResultKeepEdit, StudioResultKeepHeldRequest, StudioResultKeepingRefusal,
+    StudioResultKeepRequest, StudioResultNotKept, StudioResultRecomputed, StudioResultRecomputeRequest,
+    StudioResultsKept,
+)
 from feedbax.contracts.side_run import (
     StudioSideRunLaunch, StudioSideRunLaunched, StudioSideRunPromoted, StudioSideRunRefusal, StudioSideRunRerun,
     StudioSideRuns,
@@ -295,6 +301,66 @@ def dismiss_side_run(project_id: ProjectName, side_run: str, request: Request, r
     _side_run_response(response, request, lambda runs: runs.dismiss(project_id, side_run))
 
 
+def _keeping_response[Result](
+    response: Response, request: Request, operation: Callable[[ResultKeeping], Result],
+) -> Result:
+    try:
+        return _project_response(response, lambda: operation(request.app.state.result_keeping))
+    except ResultKeepingRefused as exc:
+        refusal = StudioResultKeepingRefusal(code=exc.code, path=exc.path, detail=exc.detail)
+        raise HTTPException(409, detail=refusal.model_dump(mode="json")) from exc
+    except RunsUnconfirmed as exc:
+        raise HTTPException(409, detail=exc.refusal.model_dump(mode="json")) from exc
+    except JobConflict as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    except HostError as exc:
+        raise _host_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/result-keeping/edit")
+def result_keep_edit(
+    project_id: ProjectName, body: StudioResultKeepRequest, request: Request, response: Response,
+) -> StudioResultKeepEdit:
+    """The edit Keep Result or Stop Keeping Result saves, as one change; refused for Stop Keeping Result on an output
+    a Train or an Evaluate reads."""
+    stored = _keeping_response(response, request, lambda keeping: keeping.keep_edit(
+        project_id, body.revision, body.step, body.element, body.keep, body.chosen_steps,
+    ))
+    return StudioResultKeepEdit(files=stored.files, created=list(stored.created))
+
+
+@router.post("/projects/{project_id}/result-keeping/held")
+def result_keep_held(
+    project_id: ProjectName, body: StudioResultKeepHeldRequest, request: Request, response: Response,
+) -> StudioResultsKept:
+    """After Keep Result is saved: give the Store the outputs of the kept nodes that the Host still holds."""
+    kept = _keeping_response(response, request, lambda keeping: keeping.keep_held(project_id, body.step, body.element))
+    return StudioResultsKept(kept=list(kept))
+
+
+@router.post("/projects/{project_id}/result-keeping/recompute", status_code=202)
+def result_recompute(
+    project_id: ProjectName, body: StudioResultRecomputeRequest, request: Request, response: Response,
+    background: BackgroundTasks,
+) -> StudioResultRecomputed:
+    """Recompute Result: hold the released outputs of the requests for a viewer and make them again."""
+    run = RunKey(body.key.variant, body.key.step, body.key.row)
+    submission = _keeping_response(response, request, lambda keeping: keeping.recompute(
+        project_id, body.revision, run, body.request_ids, token=body.token,
+    ))
+    if submission is None:
+        return StudioResultRecomputed()
+    _activity(request).advance()
+    background.add_task(_jobs(request).warm)
+    return StudioResultRecomputed(submissions=[submission])
+
+
+@router.post("/projects/{project_id}/result-keeping/holds", status_code=204)
+def result_hold(project_id: ProjectName, body: StudioResultHoldRequest, request: Request, response: Response) -> None:
+    """Renew a viewer's hold on outputs whose values a window shows."""
+    _keeping_response(response, request, lambda keeping: keeping.hold(project_id, body.request_ids))
+
+
 def _remote_runs(request: Request) -> ProjectRemoteRuns:
     remote = request.app.state.remote_runs
     if remote is None:
@@ -382,6 +448,10 @@ def saved_light_product(
 def _operation_product_response[Result](response: Response, read: Callable[[], Result]) -> Result:
     try:
         return _project_response(response, read)
+    except ResultNotKept as exc:
+        raise HTTPException(
+            409, detail=StudioResultNotKept(descriptor=exc.descriptor).model_dump(mode="json", exclude_none=True),
+        ) from exc
     except JobNotFound as exc:
         raise HTTPException(404, detail="Data is absent from the saved operation product.") from exc
     except JobConflict as exc:
