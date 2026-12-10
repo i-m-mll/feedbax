@@ -32,7 +32,7 @@ from feedbax.contracts.jobs import (
 )
 from feedbax.contracts.loaded_model import ImportedModelProvenance
 from feedbax.contracts.model_origin import ModelOrigin
-from feedbax.contracts.request_identity import DecodedRequest, restore_request
+from feedbax.contracts.request_identity import DecodedRequest, effective_binding_id, restore_request
 from feedbax.contracts.request_refs import (
     BestCandidate, BestRank, ContentRef, ProductRef, RequestId, is_synthesized_model_product,
 )
@@ -417,8 +417,18 @@ class ResultView(SuccessView):
         selected = selection.model_dump_json() if selection is not None else None
         return self.keep(
             ("terminal", receipt.root, request, selected),
-            lambda: terminal_train_subject_at(self.store, receipt, request, selection=selection),
+            lambda: terminal_train_subject_at(
+                self.store, receipt, request, selection=selection, decode=self._effective_success,
+            ),
         )
+
+    def _effective_success(self, ref: ContentObjectRef) -> tuple[Success, DecodedRequest]:
+        """A committed receipt and its effective request, the request read from the plan when it holds it."""
+        success = self.read_receipt(ref)
+        decoded = self.read_request(success.request)
+        if effective_binding_id(decoded, success.inputs, excluded=success.excluded) != success.effective:
+            raise ValueError("Receipt effective identity differs from its recorded bindings")
+        return success, decoded
 
     def evidence_objects(self, receipt: Success) -> tuple[ContentObjectRef, ...]:
         if self._receipt_segment(receipt) is None:

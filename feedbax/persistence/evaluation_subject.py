@@ -39,16 +39,32 @@ from feedbax.persistence.best_selection import rank_train_metric
 from feedbax.persistence.train_metrics import passes_final_metric_condition
 
 
+type DecodeSuccess = Callable[[ContentObjectRef], tuple[Success, DecodedRequest]]
+"""Decode a committed receipt and its effective request, for a caller that keeps them decoded."""
+
+
+def _decode_success(read: Callable[[ContentObjectRef], bytes]) -> DecodeSuccess:
+    def decode(ref: ContentObjectRef) -> tuple[Success, DecodedRequest]:
+        success = read_success_object(ref, read)
+        return success, read_effective_request(success, read)
+
+    return decode
+
+
 def read_terminal_train_subject(
     store: ImmutableArtifactBlobProvider, pin: TerminalTrainSubject, request_id: RequestId | None = None,
-    *, read: Callable[[ContentObjectRef], bytes] | None = None,
+    *, read: Callable[[ContentObjectRef], bytes] | None = None, decode: DecodeSuccess | None = None,
 ) -> tuple[Success, DocumentTrainingRequestSpec]:
     """Authenticate the exact terminal model and its authored Train documents. ``read`` reads the receipt and its
-    request, for a caller that shares those reads."""
-    read = read or store.get_object
-    success = read_success_object(pin.receipt, read)
-    decoded = read_effective_request(success, read)
-    request_id = request_id or decoded.id
+    request, for a caller that shares those reads; ``decode`` decodes them, for one that keeps them decoded."""
+    success, decoded = (decode or _decode_success(read or store.get_object))(pin.receipt)
+    return success, _checked_terminal(store, pin, success, decoded, request_id or decoded.id)
+
+
+def _checked_terminal(
+    store: ImmutableArtifactBlobProvider, pin: TerminalTrainSubject, success: Success, decoded: DecodedRequest,
+    request_id: RequestId,
+) -> DocumentTrainingRequestSpec:
     checkpoint = success.continuation
     if (
         decoded.id != request_id or not isinstance(decoded.spec, DocumentTrainingRequestSpec)
@@ -59,22 +75,23 @@ def read_terminal_train_subject(
     ):
         raise ValueError("Pinned subject differs from the exact terminal Train model")
     verify_success_content(store, pin.model)
-    return success, decoded.spec
+    return decoded.spec
 
 
 def terminal_train_subject_at(
     store: ImmutableArtifactBlobProvider, receipt: ContentObjectRef, request_id: RequestId,
-    *, attempt: str | None = None, selection: ProductRef | None = None,
+    *, attempt: str | None = None, selection: ProductRef | None = None, decode: DecodeSuccess | None = None,
 ) -> TerminalTrainSubject:
-    """Pin the exact committed receipt and its selected model product."""
-    success = read_success_object(receipt, store.get_object)
+    """Pin the exact committed receipt and its selected model product, decoding the receipt and its request once;
+    ``decode`` decodes them, for a caller that keeps them decoded."""
+    success, decoded = (decode or _decode_success(store.get_object))(receipt)
     if attempt is not None and attempt != success.attempt:
         raise ValueError("Pinned Train receipt names a different attempt")
     model = select_success_product(ProductRef(request_id=request_id, role="checkpoint", select=LastMember()), success)
     if selection is not None and select_success_product(selection, success) != model:
         raise ValueError(f"Train {request_id} checkpoint/model was not imported")
     pin = TerminalTrainSubject(receipt=receipt, model=model)
-    read_terminal_train_subject(store, pin, request_id)
+    _checked_terminal(store, pin, success, decoded, request_id)
     return pin
 
 

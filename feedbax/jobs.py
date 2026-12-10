@@ -291,6 +291,27 @@ class ResultDetail:
         return hash((self.view.store.root, self.ref.root))
 
 
+@dataclass(frozen=True, eq=False)
+class ShownResult:
+    """What of an attempt's result only a response that shows it reads: the result of a superseded Train attempt, or
+    the validity of a result that a run's address holds for a request the read did not ask for."""
+
+    job_id: str
+    _read: Callable[[], PlanJobAttempt]
+    _kept: list[PlanJobAttempt] = field(default_factory=list)
+
+    def read(self) -> PlanJobAttempt:
+        if not self._kept:
+            self._kept.append(self._read())
+        return self._kept[0]
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, ShownResult) and self.job_id == other.job_id
+
+    def __hash__(self) -> int:
+        return hash(self.job_id)
+
+
 @dataclass(frozen=True)
 class PlanJobAttempt:
     job_id: str
@@ -326,6 +347,13 @@ class PlanJobAttempt:
     """A light success's execution evidence, which says what code it ran."""
     detail: ResultDetail | None = None
     """An Evaluate result's detail, which only a response that shows it reads."""
+    shown: ShownResult | None = None
+    """What of the result only a response that shows it reads. Until then a superseded Train attempt has no receipt,
+    validity or metric names, and the previous result of a run's address has no validity."""
+
+    def read(self) -> PlanJobAttempt:
+        """The attempt with all of its result read."""
+        return self.shown.read() if self.shown is not None else self
 
     def evaluation_detail(self) -> EvaluationDetail | str | None:
         return self.detail.read() if self.detail is not None else None
@@ -496,8 +524,11 @@ class PlanJobReader:
                 known.add(address)
             if job["request"] in wanted or known:
                 shown.append((job, known))
-        read = _results_read(view, shown, asked)
-        for job, known in shown:
+        read, previous = _results_read(view, shown, asked)
+
+        def project(job: dict[str, Any], reads_result: bool, decides: bool) -> PlanJobAttempt:
+            """The attempt ``job``, with its result's standing when ``reads_result``, and its validity when
+            ``decides`` too; what is not read now is read when a response shows it."""
             request_id = job["request"]
             light = _is_light_request(request_id)
             evaluate = request_id.startswith("evaluate:")
@@ -507,7 +538,7 @@ class PlanJobReader:
             checkpoint_source = None if collected_train else _train_checkpoint_source(job, by_id)
             standing = damage = receipt = validity = provenance = None
             metric_names: tuple[str, ...] = ()
-            if succeeded and job["id"] in read:
+            if succeeded and reads_result:
                 with reading:
                     found = view.job_standing(job)
                     if isinstance(found, str):
@@ -519,7 +550,7 @@ class PlanJobReader:
                     else:
                         standing, receipt = found, found.receipt
                         checkpoint_source = found.checkpoint_source or checkpoint_source
-                    if observer is not None and standing is not None:
+                    if observer is not None and standing is not None and decides:
                         try:
                             validity = observer.inspect(
                                 view, PublishedSuccess(standing.ref, standing.success),
@@ -538,13 +569,13 @@ class PlanJobReader:
                 else None
             )
             intact = not succeeded or (
-                receipt is not None if job["id"] in read else view.attempt_ref(job["id"]) is not None
+                receipt is not None if reads_result else view.attempt_ref(job["id"]) is not None
             )
             status, reason = _job_status(job, receipt_intact=intact)
             if damage is not None:
                 reason = damage
             evaluated = standing is not None and receipt is not None and standing.success.evaluation_manifest is not None
-            attempt = PlanJobAttempt(
+            return PlanJobAttempt(
                 job["id"], status, _job_phase(job),
                 _job_progress(job), reason, receipt, binding_sha256,
                 running_since_ms=_running_since_ms(job),
@@ -563,8 +594,14 @@ class PlanJobReader:
                 guard=_guard_violation(job),
                 evidence=standing.evidence if light and standing is not None else None,
                 detail=ResultDetail(view, standing.ref) if evaluated else None,
+                shown=ShownResult(job["id"], partial(project, job, True, True)) if succeeded and intact and (
+                    job["id"] in previous or not reads_result and decides and request_id.startswith("train:")
+                ) else None,
             )
-            attempts.setdefault(request_id, []).append(attempt)
+
+        for job, known in shown:
+            attempt = project(job, job["id"] in read, job["request"] in asked)
+            attempts.setdefault(job["request"], []).append(attempt)
             for address in known:
                 addressed_attempts.setdefault(address, []).append(attempt)
         for request in asked:
@@ -607,28 +644,32 @@ class PlanJobReader:
         )
 
 
-def _results_read(view: ResultView, shown: Sequence[tuple[dict[str, Any], set[str]]], asked: Collection[RequestId]) -> set[str]:
-    """The succeeded jobs whose results a read of ``asked`` reads: each Train's, each job's that holds its request's
-    authored receipt, and at each address the latest such job of a request not asked, which is that address's previous
-    result. A result an authored receipt has superseded is known from the index, and its receipt is not read."""
+def _results_read(
+    view: ResultView, shown: Sequence[tuple[dict[str, Any], set[str]]], asked: Collection[RequestId],
+) -> tuple[set[str], set[str]]:
+    """The succeeded jobs whose results a read of ``asked`` reads, and the previous results of its addresses: each
+    job's that holds its request's authored receipt is read, and at each address the latest such job of a request not
+    asked is that address's previous result. A previous Evaluate result is known from the index, as a status needs
+    only that it exists; the others are read, since a status reads what changed. A result an authored receipt has
+    superseded is known from the index, and its receipt is not read."""
     read = set()
     previous: set[str] = set()
+    addresses: set[str] = set()
     for job, known in reversed(shown):
         if job["state"] != "succeeded":
             continue
         request = job["request"]
-        if request.startswith("train:"):
-            read.add(job["id"])
-            continue
         ref = view.attempt_ref(job["id"])
         if ref is None or ref != view.authored_ref(request):
             continue
         if request in asked:
             read.add(job["id"])
-        elif fresh := known - previous:
-            previous |= fresh
-            read.add(job["id"])
-    return read
+        elif fresh := known - addresses:
+            addresses |= fresh
+            previous.add(job["id"])
+            if not request.startswith("evaluate:"):
+                read.add(job["id"])
+    return read, previous
 
 
 def _checkpoint_differences(snapshot: JobsSnapshot, attempt: str) -> tuple[InputDifference, ...]:
@@ -1608,11 +1649,6 @@ class JobService(PlanJobReader):
         admission."""
         from feedbax.persistence.effective_success import PublishedSuccess
 
-        native_requests = {
-            candidate.last_checkpoint for candidate in candidates
-            if isinstance(candidate, _Candidate) and candidate.last_checkpoint is not None and candidate.terminal is None
-        }
-
         requested = {candidate.request for candidate in candidates if isinstance(candidate, _Candidate)}
         # A light run's earlier attempts at its address, whose results estimate its size when its request changed.
         light_addresses = sorted({
@@ -1629,36 +1665,50 @@ class JobService(PlanJobReader):
             view, observer = reads.view, reads.validity
             assert observer is not None
             store_id = view.store.read_store_id()
-            snapshot = self._host_evidence.read(
-                self.host, project=record["project"], root=record["command"]["store"], store_id=store_id,
-                requests=requested, addresses=light_addresses, terminal=native_requests,
-            )
-            rows = cast(list[dict[str, Any]], snapshot["jobs"])
-            if missing := sorted(anchors - {row["id"] for row in rows}):
-                rows = [*rows, *self.host.jobs_snapshot(
-                    project=record["project"], job_ids=missing, live_store_id=store_id,
-                )["jobs"]]
-            phases.mark(f"admission {attempt + 1} evidence", jobs=len(rows))
-            terminal_receipts = snapshot.get("terminal_train_receipts", {})
-            history: dict[str, list[dict[str, Any]]] = {}
-            attempts: dict[str, dict[str, Any]] = {}
-            for row in rows:
-                if _is_studio_job(row) and (
-                    row["data"].get("manifest_root") == record["command"]["store"]
-                    or (store_id is not None and row.get("store_id") == store_id and row["state"] in _LIVE_STATES)
-                ):
-                    history.setdefault(row["request"], []).append(row)
-                    attempts[row["id"]] = row
+
+            def evidence(
+                terminal: Collection[RequestId], store_id: str | None = store_id, attempt: int = attempt,
+            ) -> tuple[JobsSnapshot, dict[str, list[dict[str, Any]]], dict[str, dict[str, Any]]]:
+                """The Host's evidence of the requested runs, with the terminal subjects of the Trains ``terminal``,
+                by request and by job."""
+                snapshot = self._host_evidence.read(
+                    self.host, project=record["project"], root=record["command"]["store"], store_id=store_id,
+                    requests=requested, addresses=light_addresses, terminal=terminal,
+                )
+                rows = cast(list[dict[str, Any]], snapshot["jobs"])
+                if missing := sorted(anchors - {row["id"] for row in rows}):
+                    rows = [*rows, *self.host.jobs_snapshot(
+                        project=record["project"], job_ids=missing, live_store_id=store_id,
+                    )["jobs"]]
+                phases.mark(f"admission {attempt + 1} evidence", jobs=len(rows))
+                history: dict[str, list[dict[str, Any]]] = {}
+                attempts: dict[str, dict[str, Any]] = {}
+                for row in rows:
+                    if _is_studio_job(row) and (
+                        row["data"].get("manifest_root") == record["command"]["store"]
+                        or (store_id is not None and row.get("store_id") == store_id and row["state"] in _LIVE_STATES)
+                    ):
+                        history.setdefault(row["request"], []).append(row)
+                        attempts[row["id"]] = row
+                return snapshot, history, attempts
+
+            # The Host derives the terminal subject only of a Train read through an anchor of its own, which a reused
+            # producer in this submission does not need: the backend derives that one from the reused result.
+            terminal: set[RequestId] = set()
+            snapshot, history, attempts = evidence(terminal)
             # A reused producer whose output the Store does not keep, read by a run that is not reused, is reserved
             # instead: the Host runs it only if a reader will execute. Its readers then keep their edges to it.
             demand: set[str] = set()
             # A reused Evaluate whose detail a run that is not reused cannot read runs again in the same submission.
             unreadable: set[str] = set()
             while True:
+                pending_terminal: set[RequestId] = set()
                 decided: list[AdmissionItem | _Candidate] = []
                 needs_confirmation: dict[RunKey, str] = {}
                 reused = {}
                 checkpoint_roots = {}
+                # The reused Train of each chain root this Host ran, whose readers keep their edges on the root.
+                rooted: dict[str, PublishedSuccess] = {}
                 runs = {key: dict(run) for key, run in record["runs"].items()}
                 decisions: dict[str, tuple[int | None, DeferredReuse | None]] = {}
                 for candidate in candidates:
@@ -1720,20 +1770,24 @@ class JobService(PlanJobReader):
                     ))
                     selected = candidate.request in directly_selected
                     eligible = candidate.request not in again
-                    receipt = None
+                    pin = None
                     anchor = None
                     if (producer_request := candidate.last_checkpoint) is not None:
                         if candidate.terminal is not None:
-                            receipt = candidate.terminal.receipt
+                            pin = candidate.terminal
                         else:
                             (edge,) = candidate.edges
                             if (producer := reused.get(edge.job_id)) is not None:
                                 pin = view.terminal_train_subject_at(producer.ref, producer_request)
                                 candidate = replace(candidate, edges=(), terminal=pin)
-                                receipt = producer.ref
                             else:
                                 anchor = edge.job_id
-                                receipt = terminal_receipts.get(anchor)
+                                if (producer := rooted.get(anchor)) is not None:
+                                    pin = view.terminal_train_subject_at(producer.ref, producer_request)
+                                elif (pin := snapshot.get("terminal_train_subjects", {}).get(anchor)) is None and (
+                                    anchor not in own and producer_request not in terminal
+                                ):
+                                    pending_terminal.add(producer_request)
                     if any(edge.authenticated_completion and edge.job_id in reused for edge in candidate.edges):
                         decided.append(_rejected(
                             candidate.run_key, "cannot_run /inputs: this run cannot read checkpoints of the reused Train.",
@@ -1753,8 +1807,8 @@ class JobService(PlanJobReader):
                         reusable = self._reusable(
                             candidate, history.get(candidate.request, ()), view=view, observer=observer,
                             attempts=attempts, snapshot=snapshot, policy=policy,
-                            reused_parents=reused_parents, terminal_receipt=receipt,
-                            requires_terminal_receipt=producer_request is not None,
+                            reused_parents=reused_parents, terminal=pin,
+                            requires_terminal=producer_request is not None,
                         )
                         if candidate.id in demand and isinstance(reusable, PublishedSuccess):
                             reusable = self._on_demand(reusable, attempts, policy)
@@ -1782,9 +1836,10 @@ class JobService(PlanJobReader):
                                 chain.append(attempts[chain[-1]["continues"]])
                             if not any(is_collected_train(attempt) for attempt in chain):
                                 checkpoint_roots[candidate.id] = chain[-1]["id"]
+                                rooted[chain[-1]["id"]] = reusable
                         decided.append(AdmissionItem(
                             run_key=candidate.run_key, disposition="reused", checked_through=snapshot["cursor"],
-                            terminal_reuse=TerminalReuse(receipt, anchor) if receipt is not None else None,
+                            terminal_reuse=TerminalReuse(pin.receipt, anchor) if pin is not None else None,
                         ))
                         runs[candidate.run_key]["reused_job_id"] = retained
                         runs[candidate.run_key]["reused_receipt"] = reusable.ref.model_dump(mode="json")
@@ -1799,6 +1854,10 @@ class JobService(PlanJobReader):
                             needs_confirmation[unconfirmed[candidate.run_key]] = stale
                         decided.append(candidate)
                         decisions[candidate.id] = (snapshot["cursor"] if eligible else None, reusable)
+                if pending_terminal:
+                    terminal |= pending_terminal
+                    snapshot, history, attempts = evidence(terminal)
+                    continue
                 demand_now = _demanded(candidates, decided, reused)
                 unreadable_now = _unreadable_producers(candidates, decided, reused, view)
                 if demand_now <= demand and unreadable_now <= unreadable:
@@ -2387,8 +2446,8 @@ class JobService(PlanJobReader):
     def _reusable(
         self, candidate: _Candidate, jobs: Sequence[dict[str, Any]], *, view: ResultView, observer: ProjectValidity,
         attempts: Mapping[str, dict[str, Any]], snapshot: JobsSnapshot, policy: ReusePolicy,
-        reused_parents: Mapping[str, PublishedSuccess], terminal_receipt: ContentObjectRef | None = None,
-        requires_terminal_receipt: bool = False,
+        reused_parents: Mapping[str, PublishedSuccess], terminal: TerminalTrainSubject | None = None,
+        requires_terminal: bool = False,
     ) -> PublishedSuccess | DeferredReuse | str:
         """The retained result to reuse, a reservation to decide once its producers finish, or why it is not reused."""
         from feedbax.persistence.effective_success import PublishedSuccess
@@ -2430,22 +2489,20 @@ class JobService(PlanJobReader):
             if job is None:
                 return "its result was made by another Host"
             return self._reservation(retained.attempt, ref, policy)
-        if requires_terminal_receipt and terminal_receipt is None:
+        if requires_terminal and terminal is None:
             return "its trained subject is not settled"
-        if terminal_receipt is not None:
+        if terminal is not None:
             try:
                 (subject,) = retained.inputs["subject"]
                 if subject.evaluation_subject is None or not EvaluationSubjectValue.model_validate(
                     subject.descriptor,
-                ).matches_terminal_model(view.terminal_train_subject_at(
-                    terminal_receipt, subject.evaluation_subject.producer.id,
-                ).model.content):
+                ).matches_terminal_model(terminal.model.content):
                     return "its trained subject changed"
             except (OSError, KeyError, ValueError):
                 return "its trained subject cannot be read"
         if job is not None:
             old_parents = {edge["job_id"] for edge in job["edges"] if not edge.get("authenticated_completion")}
-            if terminal_receipt is None and old_parents != parent_ids and len(origins) < len(parents):
+            if terminal is None and old_parents != parent_ids and len(origins) < len(parents):
                 return "its inputs are made by other runs"
         published = PublishedSuccess(ref, retained)
         result = observer.inspect(

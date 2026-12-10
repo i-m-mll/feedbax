@@ -13,7 +13,6 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, cast
 
-from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.execution_target import HostRuntime
 from feedbax.host.io import OWNER_ENV, decode_line, encode, private_directory, socket_path
 from feedbax.host.protocol import (
@@ -524,9 +523,11 @@ class HostClient:
                 ),
             ),
         )
-        if receipts := snapshot.get("terminal_train_receipts"):
-            snapshot["terminal_train_receipts"] = {
-                attempt: ContentObjectRef.model_validate(ref) for attempt, ref in receipts.items()
+        if subjects := snapshot.get("terminal_train_subjects"):
+            from feedbax.contracts.effective_success import TerminalTrainSubject
+
+            snapshot["terminal_train_subjects"] = {
+                attempt: TerminalTrainSubject.model_validate(pin) for attempt, pin in subjects.items()
             }
         return snapshot
 

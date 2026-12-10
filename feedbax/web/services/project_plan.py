@@ -204,13 +204,26 @@ from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFol
 from feedbax.project_members import figure_role_names
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class TrainRowHistory:
     status: JobStatus
     reason: str | None
     result: StudioSavedTrainResult | None
-    previous: StudioSavedTrainResult | None
+    previous_of: Callable[[], StudioSavedTrainResult | None]
+    """The previous result, read when a response shows it."""
     change: StudioSavedTrainChange | None
+
+    @cached_property
+    def previous(self) -> StudioSavedTrainResult | None:
+        return self.previous_of()
+
+    def _shown(self) -> tuple:
+        return self.status, self.reason, self.result, self.previous, self.change
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, TrainRowHistory) and self._shown() == other._shown()
+
+    __hash__ = None  # type: ignore[assignment]
 
 
 @dataclass(frozen=True)
@@ -402,7 +415,7 @@ class ProjectPlanRead:
                 _with_results(
                     StudioSavedTrainRow, _planned_train(run),
                     attempts=[
-                        StudioSavedTrainAttempt.model_validate(attempt, from_attributes=True)
+                        StudioSavedTrainAttempt.model_validate(attempt.read(), from_attributes=True)
                         for attempt in self.attempts_by_run.get(run.key, ())
                     ],
                     status=self.history[run.key].status,
@@ -411,7 +424,7 @@ class ProjectPlanRead:
                     previous=self.history[run.key].previous,
                     change=self.history[run.key].change,
                     previous_attempts=[
-                        StudioSavedTrainAttempt.model_validate(attempt, from_attributes=True)
+                        StudioSavedTrainAttempt.model_validate(attempt.read(), from_attributes=True)
                         for attempt in self.previous_train_attempts(run)
                     ],
                 )
@@ -472,6 +485,7 @@ class ProjectPlanRead:
                 if (attempts := self.attempts_by_run.get(run.key)) is not None
             )
         ):
+            # An attempt not read is of the same request as the read result, and reports the same metrics.
             for attempt in attempts:
                 rule_metrics[key.variant, key.step].update(attempt.metric_names)
 
@@ -2663,7 +2677,7 @@ def _light_history(
     if released and isinstance(node, PlannedElement) and node.keep and status in {JobStatus.SUCCEEDED, JobStatus.STALE}:
         status, reason, result = JobStatus.NOT_RUN, None, None
     return LightHistory(
-        status, reason, result, _light_result(settled, prior), changed,
+        status, reason, result, _light_result(settled, prior.read() if prior is not None else None), changed,
         _not_reproducible(node, current, superseded),
     )
 
@@ -2817,8 +2831,8 @@ def step_trials(
         if jobs is None or not isinstance(run, PlannedRun) or run.kind != "evaluate":
             continue
         names = run.trial_names or numbered_trial_parts(run.evaluation_trials)
-        for attempt in _evaluation_successes(run, jobs):
-            if attempt is None or not isinstance(detail := attempt.evaluation_detail(), EvaluationDetail):
+        for shown in _evaluation_successes(run, jobs):
+            if shown is None or not isinstance(detail := (attempt := shown.read()).evaluation_detail(), EvaluationDetail):
                 continue
             trials = _named_trials(detail.trials, names)
             index = indices.setdefault(tuple((trial.id, trial.name) for trial in trials), len(recorded))
@@ -2950,8 +2964,10 @@ def _evaluation_row(standing: EvaluationStanding) -> StudioSavedEvaluationRow:
     if (success := standing.success) is not None and not isinstance(detail := success.evaluation_detail(), str):
         result = _saved_evaluation_result(success, detail, standing.subject)
     prior = None
-    if (previous := standing.previous) is not None and not isinstance(detail := previous.evaluation_detail(), str):
-        prior = _saved_evaluation_result(previous, detail, None)
+    if (previous := standing.previous) is not None and (read := previous.read()).successful_receipt is not None and (
+        read.output_size_bytes is not None and not isinstance(detail := read.evaluation_detail(), str)
+    ):
+        prior = _saved_evaluation_result(read, detail, None)
     return _with_results(
         StudioSavedEvaluationRow, standing.planned, status=standing.status, reason=standing.reason,
         can_run=standing.can_run,
@@ -2983,16 +2999,17 @@ class EvaluationRows(Mapping[RunKey, StudioSavedEvaluationRow]):
 def _evaluation_successes(
     run: PlannedRun, jobs: PlanJobAttempts,
 ) -> tuple[PlanJobAttempt | None, PlanJobAttempt | None]:
-    """The run's saved result, and the latest one its address holds for another request."""
+    """The run's saved result, and the latest one its address holds for another request, whose result is read when a
+    response shows it."""
     def latest(attempts: Sequence[PlanJobAttempt]) -> PlanJobAttempt | None:
         return next((attempt for attempt in reversed(attempts) if (
             attempt.successful_receipt is not None and attempt.output_size_bytes is not None
         )), None)
 
-    return latest(jobs.by_request.get(run.request_id, ())), latest([
-        attempt for attempt in jobs.by_address.get(plan_attempt_key(run.key), ())
-        if attempt.request_id != run.request_id
-    ])
+    return latest(jobs.by_request.get(run.request_id, ())), next((
+        attempt for attempt in reversed(jobs.by_address.get(plan_attempt_key(run.key), ()))
+        if attempt.request_id != run.request_id and attempt.shown is not None
+    ), None)
 
 
 def _saved_evaluation_result(
@@ -3033,19 +3050,17 @@ def _planned_bound(bound: StudioBoundBestSubject | None, planned: PlannedInput |
 def _train_history(
     settled: SettledProjectPlan, jobs: PlanJobAttempts, view: ResultView, runs: Iterable[PlannedRun] | None = None,
 ) -> Mapping[RunKey, TrainRowHistory]:
-    """The history of each Train of ``runs``, or of the plan."""
-    successful = {
-        request: tuple(
-            attempt for attempt in attempts
-            if attempt.successful_receipt is not None
-            and (attempt.train_request is not None or attempt.binding_sha256 is not None)
+    """The history of each Train of ``runs``, or of the plan. A request's earlier results are read when a response
+    shows the previous one."""
+    def usable(attempt: PlanJobAttempt) -> bool:
+        return attempt.successful_receipt is not None and (
+            attempt.train_request is not None or attempt.binding_sha256 is not None
         )
-        for request, attempts in jobs.by_request.items()
-    }
+
     by_attempt = {
         (request, attempt.job_id): attempt
-        for request, attempts in successful.items()
-        for attempt in attempts
+        for request, attempts in jobs.by_request.items()
+        for attempt in attempts if usable(attempt)
     }
     changes: dict[tuple[str, str], StudioSavedTrainChange] = {}
     history = {}
@@ -3053,27 +3068,32 @@ def _train_history(
         if run.kind != "train":
             continue
         attempts = jobs.by_request.get(run.request_id, ())
-        results = successful.get(run.request_id, ())
-        previous = (run.request_id, results[-2]) if len(results) > 1 else next((
-            (attempt.request_id, attempt) for attempt in reversed(jobs.by_address.get(plan_attempt_key(run.key), ()))
+        results = tuple(attempt for attempt in attempts if usable(attempt) or attempt.shown is not None)
+        last = next((index for index in reversed(range(len(results))) if usable(results[index].read())), None)
+        success = results[last].read() if last is not None else None
+        previous_of: Callable[[], StudioSavedTrainResult | None] = lambda: None
+        change = None
+        if last:
+            def previous_of(request: RequestId = run.request_id, earlier: tuple[PlanJobAttempt, ...] = results[:last]):
+                return _result(next(
+                    ((request, read) for attempt in reversed(earlier) if usable(read := attempt.read())), None,
+                ))
+        elif (older := next((
+            attempt for attempt in reversed(jobs.by_address.get(plan_attempt_key(run.key), ()))
             if attempt.request_id is not None and attempt.request_id != run.request_id
             and (attempt.request_id, attempt.job_id) in by_attempt
-        ), None)
-        older = _result(previous)
-        change = None
-        if older is not None and older.request_id != run.request_id:
+        ), None)) is not None:
+            assert older.request_id is not None
             key = (older.job_id, run.request_id)
             if key not in changes:
-                changes[key] = _definition_change(
-                    settled, run, older, by_attempt[older.request_id, older.job_id], view,
-                )
+                changes[key] = _definition_change(settled, run, older.request_id, older, view)
             change = changes[key]
+            previous_of = lambda older=older: _result((older.request_id, older.read()))
         status, reason = saved_request_status(
-            attempts, success=results[-1] if results else None,
-            refused=run.admission_problem is not None, changed=change is not None,
+            attempts, success=success, refused=run.admission_problem is not None, changed=change is not None,
         )
         history[run.key] = TrainRowHistory(
-            status, reason, _result((run.request_id, results[-1]) if results else None), older, change,
+            status, reason, _result((run.request_id, success) if success is not None else None), previous_of, change,
         )
     return MappingProxyType(history)
 
@@ -3094,7 +3114,7 @@ def _result(found: tuple[str, PlanJobAttempt] | None) -> StudioSavedTrainResult 
 def _definition_change(
     settled: SettledProjectPlan,
     run: PlannedRun,
-    previous: StudioSavedTrainResult,
+    previous: RequestId,
     attempt: PlanJobAttempt,
     view: ResultView,
 ) -> StudioSavedTrainChange:
@@ -3104,15 +3124,15 @@ def _definition_change(
             if attempt.binding_sha256 is None:
                 raise ValueError("Previous Train lacks a binding digest")
             binding = read_stored_training_binding(settled.store_path, attempt.job_id, attempt.binding_sha256)
-            if binding.request_id != previous.request_id:
+            if binding.request_id != previous:
                 raise ValueError("Previous Train binding differs from its saved request")
             request = binding.request
         old = view.read_request(request)
-        if old.id != previous.request_id:
+        if old.id != previous:
             raise ValueError("Previous Train object has a different request ID")
     except (OSError, ValueError, KeyError):
         return StudioSavedTrainChange(
-            path="request_id", place=StudioStepPlace(part="step"), before=previous.request_id, after=run.request_id,
+            path="request_id", place=StudioStepPlace(part="step"), before=previous, after=run.request_id,
         )
     new = decode_request(settled.plan.requests[run.request_id], settled.plan.documents.__getitem__)
     change = first_request_change(old, new)

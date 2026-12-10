@@ -93,10 +93,10 @@ class _Evidence:
                     kept.pop(request, None)
                 else:
                     kept[request] = value
-        receipts = snapshot.get("terminal_train_receipts", {})
+        subjects = snapshot.get("terminal_train_subjects", {})
         for request in terminal:
             self.terminal[request] = {
-                job: receipts[job] for job in jobs.get(request, ()) if job in receipts
+                job: subjects[job] for job in jobs.get(request, ()) if job in subjects
             }
         addressed = snapshot.get("attempt_addresses", {})
         for address in addresses:
@@ -129,8 +129,8 @@ class _Evidence:
             finished_checkpoints={request: self.finished[request] for request in trains if request in self.finished},
             retained_checkpoints={request: self.retained[request] for request in trains if request in self.retained},
             attempt_addresses=named,
-            terminal_train_receipts={
-                job: receipt for request in terminal for job, receipt in self.terminal.get(request, {}).items()
+            terminal_train_subjects={
+                job: pin for request in terminal for job, pin in self.terminal.get(request, {}).items()
             },
         )
         if held is not None:
