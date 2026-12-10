@@ -2178,18 +2178,22 @@ class Store:
         """Read jobs and what is derived from them.
 
         With ``requests``, reads the jobs of those requests, of the requests whose jobs were given an asked
-        address, and the producers their edges name, and nothing else of the project.
+        address, and the producers their edges name, and nothing else of the project. ``requests`` in the answer
+        names the requests whose jobs it holds in full.
         """
         addressed = None
         if attempt_addresses is not None:
             if (project := filters.get("project")) is None:
                 raise HostError("invalid_request", "Attempt addresses require one project.")
             addressed = self._attempt_addresses(project, *attempt_addresses)
+        read = None
         if requests is None:
             jobs = self.jobs(**filters)
         else:
-            jobs = self._jobs_of_requests(requests, attempt_addresses, addressed, filters)
+            jobs, read = self._jobs_of_requests(requests, attempt_addresses, addressed, filters)
         snapshot = {"cursor": self.event_head, "oldest_cursor": 0, "jobs": jobs}
+        if read is not None:
+            snapshot["requests"] = sorted(read)
         if checkpoint_objective_root is not None and not filters.get("job_id"):
             raise HostError("invalid_request", "A checkpoint objective read needs one Evaluate attempt.")
         root = checkpoint_objective_root or checkpoint_progress_root
@@ -2232,7 +2236,7 @@ class Store:
     def _jobs_of_requests(
         self, requests: list[str], attempt_addresses: tuple[str, list[str]] | None,
         addressed: dict[str, list[str]] | None, filters: dict,
-    ) -> list[dict]:
+    ) -> tuple[list[dict], set[str]]:
         wanted = set(requests)
         if attempt_addresses is not None and filters.get("project") is not None:
             _, addresses = attempt_addresses
@@ -2247,7 +2251,23 @@ class Store:
         read = {row["id"] for row in rows}
         if producers := sorted({edge["job_id"] for row in rows for edge in row["edges"]} - read):
             rows += self.jobs(**{**filters, "job_ids": producers})
-        return rows
+        return rows, wanted
+
+    def touched_requests(self, *, project: str, after: int, live_store_id: str | None = None) -> dict:
+        """The requests an event after ``after`` can have changed the evidence of, and the cursor this read is at.
+
+        These are the requests of this project's or Store's jobs with such an event, and the requests whose jobs
+        have an edge to one of those requests' jobs, whose producer rows and checkpoints the event can change."""
+        if type(after) is not int or after < 0:
+            raise HostError("invalid_request", "The cursor must be a nonnegative integer.")
+        changed = self._requests_changed_after(after, project, live_store_id)
+        readers = {row[0] for row in self.db.execute(
+            """SELECT DISTINCT child.request FROM jobs parent
+               JOIN edges e ON e.parent=parent.id JOIN jobs child ON child.id=e.job
+               WHERE parent.request IN (SELECT value FROM json_each(?))""",
+            (dump(sorted(changed)),),
+        )} if changed else set()
+        return {"cursor": self.event_head, "requests": sorted(changed | readers)}
 
     def _attempt_addresses(self, project: str, root: str, addresses: list[str]) -> dict[str, list[str]]:
         """Read which authored rows were given each exact attempt, including attached aliases and reused results."""

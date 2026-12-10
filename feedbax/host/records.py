@@ -57,10 +57,17 @@ class Admission(TypedDict):
     items: list[AdmissionResult]
 
 
+class TouchedRequests(TypedDict):
+    cursor: int
+    requests: list[str]
+
+
 class JobsSnapshot(TypedDict):
     cursor: int
     oldest_cursor: int
     jobs: list[JsonObject]
+    requests: NotRequired[list[str]]
+    """With a read of named requests, the requests whose jobs it holds in full."""
     attempt_addresses: NotRequired[dict[str, list[str]]]
     terminal_train_receipts: NotRequired[dict[str, ContentObjectRef]]
     checkpoint_differences: NotRequired[dict[str, JsonObject]]

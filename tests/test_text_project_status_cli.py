@@ -140,18 +140,24 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path,
 
     def snapshot_rpc(
         self, *, project, start_host, include_launch, checkpoint_progress_root, checkpoint_admission,
-        attempt_addresses, live_store_id, requests,
+        attempt_addresses, live_store_id, requests, terminal_train=None,
     ):
         assert project == reviewed.project_id
         assert not start_host
         assert include_launch and checkpoint_progress_root == str(root / "results")
         assert live_store_id == store.read_store_id() is not None
-        scope, addresses = attempt_addresses
-        assert scope == checkpoint_progress_root
-        assert plan_attempt_key(key) in addresses
-        return snapshot
+        if attempt_addresses is not None:
+            scope, addresses = attempt_addresses
+            assert scope == checkpoint_progress_root
+            assert plan_attempt_key(key) in addresses
+        # The stand-in answers with all its jobs, so it names every request read in full.
+        return snapshot | {"requests": sorted({*requests, *(job["request"] for job in snapshot["jobs"])})}
 
     monkeypatch.setattr(HostClient, "jobs_snapshot", snapshot_rpc)
+    # The stand-in changes its jobs without events, so it names every request touched each time.
+    monkeypatch.setattr(HostClient, "touched_requests", lambda self, *, project, after, **_: {
+        "cursor": after + 1, "requests": sorted({job["request"] for job in snapshot["jobs"]}),
+    })
     service = ProjectPlanService(folders, JobService(HostClient(interpreter=None), registries))
     studio = ExitStack()
     backend_state = studio.enter_context(backend(tmp_path, host=HostClient(absent_host, interpreter=None)))

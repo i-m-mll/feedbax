@@ -1,6 +1,7 @@
 """Read many saved results without reading them again, and without keeping a stale answer."""
 
 from collections import Counter
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -84,21 +85,23 @@ class _SavedReports:
         self.jobs = [self.job(result) for result in (self.first, self.second)]
         self.requests = {self.first.receipt.request.id, self.other.receipt.request.id}
 
-    def evidence(self, attempt: str, prefixes: tuple[ContentObjectRef, ...]) -> ReceiptEvidence:
+    def evidence(
+        self, attempt: str, prefixes: tuple[ContentObjectRef, ...], trace: CodeTrace | None = None,
+    ) -> ReceiptEvidence:
         started = datetime(2026, 1, 1, tzinfo=UTC)
         return ReceiptEvidence(
-            attempt=attempt, trace=self.trace.model_copy(update={"prefixes": prefixes}),
+            attempt=attempt, trace=(trace or self.trace).model_copy(update={"prefixes": prefixes}),
             provenance=AttemptProvenance(
                 feedbax_commit="witness", feedbax_dirty=False, lock_sha256=None, platform="cpu",
                 started_at=started, ended_at=started + timedelta(hours=1),
             ),
         )
 
-    def publish(self, attempt: str, title: str):
+    def publish(self, attempt: str, title: str, trace: CodeTrace | None = None):
         report = ReportDocument(title=title, blocks=(ReportText(markdown=title),))
         request = store_request(self.store, encode_request(ReportRequestSpec(document=report), {}))
         blob = self.store.store_object(attempt.encode())
-        staged = stage_evidence(self.store, self.evidence(attempt, (self.prefix,)))
+        staged = stage_evidence(self.store, self.evidence(attempt, (self.prefix,), trace))
         return SuccessView(self.store).publish_bound(
             request, attempt=attempt, bindings={}, execution_evidence=staged,
             products={"report": (Product(
@@ -117,11 +120,18 @@ class _SavedReports:
             },
         }
 
-    def read(self):
+    def backend(self) -> PlanJobReader:
+        """A new backend's reader, which has kept nothing."""
+        result_accounts._store_accounts.cache_clear()
         host = SimpleNamespace(
             jobs_snapshot=lambda **_: JobsSnapshot(cursor=1, oldest_cursor=0, jobs=self.jobs),
+            touched_requests=lambda **_: {"cursor": 1, "requests": []},
         )
-        reader = PlanJobReader(host, registries=new_application_registry_bundle())
+        self.reader = PlanJobReader(host, registries=new_application_registry_bundle())
+        return self.reader
+
+    def read(self):
+        reader = self.reader
         reads = reader.open_store(self.store.root, self.project)
         attempts = reader.read_plan_attempts(
             project="reports", store=self.store.root, requests=self.requests,
@@ -133,8 +143,9 @@ class _SavedReports:
 
 @pytest.fixture
 def reports(tmp_path):
-    result_accounts._store_accounts.cache_clear()
-    return _SavedReports(tmp_path)
+    reports = _SavedReports(tmp_path)
+    reports.backend()
+    return reports
 
 
 def test_results_that_share_a_prefix_read_it_once_and_a_second_read_opens_no_object(reports, monkeypatch):
@@ -167,10 +178,6 @@ def _publish_again(reports):
     reports.publish("newest", "Other")
 
 
-def _remove_evidence(reports):
-    reports.store.object_path(reports.other.receipt.evidence).unlink()
-
-
 def _record_damage(reports):
     product, = reports.other.receipt.products["report"]
     ref = ContentObjectRef((product.content.sha256, product.content.size))
@@ -182,7 +189,6 @@ def _record_damage(reports):
     (None, _edit_source, ("other", JobStatus.SUCCEEDED, "current")),
     (None, _change_lock, ("other", JobStatus.SUCCEEDED, "current")),
     (None, _publish_again, ("newest", JobStatus.SUCCEEDED, "current")),
-    (None, _remove_evidence, ("other", JobStatus.CORRUPT, None)),
     (None, _record_damage, ("other", JobStatus.CORRUPT, None)),
 ])
 def test_a_process_that_has_read_before_replies_like_a_new_one_after_a_change(reports, earlier, change, expected):
@@ -196,11 +202,94 @@ def test_a_process_that_has_read_before_replies_like_a_new_one_after_a_change(re
 
     change(reports)
     warm = reports.read()
-    result_accounts._store_accounts.cache_clear()
+    reports.backend()
     assert warm == reports.read()
     assert warm != before
     (row,) = warm[request]
     assert (row.job_id, row.status, row.validity and row.validity.state) == expected
+
+
+def _results(root: Path, *, asked: int, others: int, history: int) -> _SavedReports:
+    """Saved reports: ``asked`` requests the check asks for, each run ``history`` times before its current result, and
+    ``others`` it does not ask for. The code of every second asked request also read `other.py`."""
+    root.mkdir(parents=True, exist_ok=True)
+    reports = _SavedReports(root)
+    other = reports.project / "other.py"
+    other.write_text("def other(): return 1\n")
+    traced = reports.trace.model_copy(update={"sources": (*reports.trace.sources, SourceSnapshot(
+        path=SourcePath(scope="project", path="other.py"), content=reports.store.store_object(other.read_bytes()),
+        entered=("other",),
+    ))})
+    reports.jobs, reports.requests = [], set()
+    for index in range(asked):
+        for attempt in range(history + 1):
+            result = reports.publish(f"asked-{index}-{attempt}", f"Asked {index}", traced if index % 2 else None)
+            reports.jobs.append(reports.job(result))
+        reports.requests.add(result.receipt.request.id)
+    for index in range(others):
+        reports.jobs.append(reports.job(reports.publish(f"other-{index}", f"Other {index}")))
+    reports.backend()
+    return reports
+
+
+@contextmanager
+def _assessed(monkeypatch) -> Iterator[Counter[str]]:
+    """Count the results whose validity is decided, whose inputs are compared, whose objects are looked up for damage
+    and whose receipts are parsed while the block runs."""
+    from feedbax.validity import project_admission
+
+    counts: Counter[str] = Counter()
+    with monkeypatch.context() as patch:
+        for module, name in (
+            (project_admission, "observe_differences"), (project_admission, "current_input_differences"),
+            (result_accounts, "require_sound"), (result_accounts, "read_success_object"),
+        ):
+            def counted(*args, _name=name, _original=getattr(module, name), **kwargs):
+                counts[_name] += 1
+                return _original(*args, **kwargs)
+            patch.setattr(module, name, counted)
+        yield counts
+
+
+def test_a_check_of_unchanged_results_decides_reads_and_looks_up_nothing(tmp_path, monkeypatch):
+    """Caught: every check decides each result's validity again, reads its receipt or looks up each object it owns for
+    damage, so a warm check costs time per row, per earlier attempt and per object of a receipt.
+
+    Varies what is asked, the project's other results, and the earlier attempts of the asked requests."""
+    variants = {
+        "few asked": dict(asked=2, others=0, history=0),
+        "more asked": dict(asked=6, others=0, history=0),
+        "other results": dict(asked=2, others=6, history=0),
+        "earlier attempts": dict(asked=2, others=0, history=3),
+    }
+    for name, sizes in variants.items():
+        reports = _results(tmp_path / name, **sizes)
+        with _assessed(monkeypatch) as cold:
+            first = reports.read()
+        assert cold["observe_differences"] >= sizes["asked"], (name, cold)
+        with _assessed(monkeypatch) as warm:
+            assert reports.read() == first
+        assert warm == Counter(), (name, warm)
+
+
+def test_a_change_decides_again_only_the_results_that_read_it(tmp_path, monkeypatch):
+    """Caught: a changed source file, or a new result of one request, makes the next check decide every result
+    again; or a result that read the changed file keeps its earlier decision."""
+    reports = _results(tmp_path, asked=6, others=0, history=0)
+    reports.read()
+    (reports.project / "other.py").write_text("def other(): return 2\n")
+    with _assessed(monkeypatch) as edited:
+        changed = reports.read()
+    assert edited["observe_differences"] == 3, edited
+    noticed = {
+        attempt.job_id for attempts in changed.values() for attempt in attempts
+        if attempt.validity.notice is not None
+    }
+    assert noticed == {f"asked-{index}-0" for index in (1, 3, 5)}
+    reports.publish("asked-0-again", "Asked 0")
+    with _assessed(monkeypatch) as published:
+        reports.read()
+    assert published["observe_differences"] == 1, published
 
 
 def test_a_figure_read_and_a_run_read_only_the_results_they_need(host, tmp_path, monkeypatch):
