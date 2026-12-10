@@ -486,6 +486,9 @@ class Step(StrictModel):
     reference."""
     guards: tuple[Guard, ...] = Field(default=(), exclude_if=lambda value: not value)
     """A Train's conditions on its metrics, checked as it runs. They enter no request and are not inherited."""
+    keep: bool = True
+    """Whether the Store keeps the outputs of an Analyze step's operations that do not set their own. It enters no
+    request and is not inherited."""
 
     @field_validator("group", mode="before")
     @classmethod
@@ -503,6 +506,8 @@ class Step(StrictModel):
     def _no_model_difference(self) -> Step:
         if self.guards and self.kind != "train":
             raise ValueError("Only a Train step has guards")
+        if not self.keep and self.kind != "analyze":
+            raise ValueError("Only an Analyze step sets whether its results are kept")
         if isinstance(self.base, InlineBase) and isinstance(self.base.inline, dict) and MODEL_ATTACHMENTS in self.base.inline:
             raise ValueError(f"A step holds no {MODEL_ATTACHMENTS}; a Model change is a document based on the Model")
         if any(

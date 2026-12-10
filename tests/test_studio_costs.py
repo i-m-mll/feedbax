@@ -848,6 +848,41 @@ def test_analyze_rows_encode_an_input_document_once_and_a_recompile_encodes_none
     assert once == many > 0 and counts["_encode_document_input"].calls == 0, (once, many, counts)
 
 
+def test_keep_adds_no_derivation_and_no_encode_and_changes_no_request(first_compile):
+    """Caught: whether an output is kept entering a request's identity, or composing, lowering or encoding anything a
+    compile without it would not; or a node or step setting not reaching its planned requests."""
+    def kept(step: bool, node: bool | None) -> Project:
+        project = analyzed_model(2)
+        analysis = project.documents["gain-analysis"]
+        gain = analysis.payload["operations"]["gain"] | ({} if node is None else {"keep": node})
+        documents = project.documents | {"gain-analysis": analysis.model_copy(update={"payload": analysis.payload | {
+            "operations": {"gain": gain},
+        }})}
+        steps = project.steps | {"gain": project.steps["gain"].model_copy(update={"keep": step})}
+        return project.model_copy(update={"documents": documents, "steps": steps})
+
+    work = (*_COMPILE_WORK, *_SHARED_DOCUMENT_WORK, encode)
+    compile_project(kept(True, None))  # Builds the application's registries, which a compile does not repeat.
+    plans, counts = {}, {}
+    for setting in ((True, None), (False, None), (False, True), (True, False)):
+        project = kept(*setting)
+        first_compile()
+        with counting(*work) as counted:
+            plans[setting] = compile_project(project)
+        assert not plans[setting].diagnostics
+        counts[setting] = {name: count.calls for name, count in counted.derivations.items()}
+    assert all(count == counts[True, None] for count in counts.values()), {
+        setting: {name: (calls, counts[True, None][name]) for name, calls in count.items() if calls != counts[True, None][name]}
+        for setting, count in counts.items()
+    }
+    assert len({frozenset(plan.requests) for plan in plans.values()}) == 1
+    kept_by_setting = {
+        setting: {element.keep for row in plan.rows if row.key.step == "gain" for element in row.elements.values()}
+        for setting, plan in plans.items()
+    }
+    assert kept_by_setting == {(True, None): {True}, (False, None): {False}, (False, True): {True}, (True, False): {False}}
+
+
 def test_producers_with_equal_models_decode_to_one_model(first_compile):
     """Caught: each decoded Train request holding its own copy of a Model that other requests also hold, so every reader
     keys and lowers it again."""

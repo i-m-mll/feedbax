@@ -18,11 +18,9 @@ from feedbax.examples import load_shipped_projects
 from feedbax.host import HostClient, light_worker
 from feedbax.host.held_outputs import HeldOutputs
 from feedbax.host.store import Store
-from feedbax.jobs import JobService
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.planner.project_plan import PlannedElement
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.checked_runs import whole_train_runs
@@ -34,7 +32,7 @@ from tests.test_project_report_plan import _report_project
 PRODUCER, READER = "align", "summarize"
 
 
-def _definition() -> dict:
+def _definition(producer_kept: bool) -> dict:
     """An Evaluate whose states an Analyze aligns (the producer) and then summarizes (its reader)."""
     definition = _report_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     shipped = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
@@ -48,6 +46,8 @@ def _definition() -> dict:
         "velocity-analysis": definition["documents"]["velocity-analysis"],
     }
     del definition["documents"]["velocity-analysis"]["payload"]["views"]
+    if not producer_kept:
+        definition["documents"]["velocity-analysis"]["payload"]["operations"][PRODUCER]["keep"] = False
     definition["steps"] = {
         "analyze": definition["steps"]["analyze"],
         "baseline": {
@@ -64,20 +64,6 @@ def _definition() -> dict:
         },
     }
     return definition
-
-
-@pytest.fixture
-def producer_not_kept(monkeypatch):
-    """Admit the producer's delivery with ``keep`` off, as the plan will once a node carries the setting."""
-    original = JobService._light_item
-
-    def light_item(self, project, plan, view, row, node, items, pins):
-        item = original(self, project, plan, view, row, node, items, pins)
-        if isinstance(node, PlannedElement) and node.key.name == PRODUCER:
-            item.job.launch.payload["keep"] = False
-        return item
-
-    monkeypatch.setattr(JobService, "_light_item", light_item)
 
 
 @pytest.fixture
@@ -146,16 +132,17 @@ class Session:
 
 
 @contextmanager
-def _session(tmp_path: Path, host: HostClient, monkeypatch, project: str = "held"):
+def _session(tmp_path: Path, host: HostClient, monkeypatch, project: str = "held", *, producer_kept: bool = False):
+    """A Studio over a new project whose producer is not kept, unless ``producer_kept``."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    _save_project(ProjectFolderService(tmp_path), project, Project.model_validate(_definition()))
+    _save_project(ProjectFolderService(tmp_path), project, Project.model_validate(_definition(producer_kept)))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         yield Session(host, client, project, ImmutableArtifactBlobProvider(tmp_path / project / "results"))
 
 
-def test_a_failed_reader_holds_the_output_until_it_is_dismissed(inline_host, tmp_path, monkeypatch, producer_not_kept, reader_fails):
+def test_a_failed_reader_holds_the_output_until_it_is_dismissed(inline_host, tmp_path, monkeypatch, reader_fails):
     with _session(tmp_path, inline_host, monkeypatch) as session:
         jobs = session.submit("first")
         producer, reader = session.element(jobs, PRODUCER), session.element(jobs, READER)
@@ -169,7 +156,7 @@ def test_a_failed_reader_holds_the_output_until_it_is_dismissed(inline_host, tmp
         assert not session.in_store(product)
 
 
-def test_a_retried_reader_reads_the_held_output_after_a_restart(tmp_path, monkeypatch, producer_not_kept, reader_fails):
+def test_a_retried_reader_reads_the_held_output_after_a_restart(tmp_path, monkeypatch, reader_fails):
     host_root = (tmp_path / "host").resolve()
     with inline_host_at(host_root) as host, _session(tmp_path, host, monkeypatch) as session:
         first = session.submit("first")
@@ -221,7 +208,7 @@ def test_an_output_not_kept_is_hashed_only_as_often_as_writing_it(inline_host, t
     monkeypatch.setattr(artifact_custody, "_stream_file_descriptor", counted_stream)
     monkeypatch.setattr(ImmutableArtifactBlobProvider, "store_object", counted_store)
 
-    with _session(tmp_path, inline_host, monkeypatch, "kept") as session:
+    with _session(tmp_path, inline_host, monkeypatch, "kept", producer_kept=True) as session:
         jobs = session.submit("kept")
         assert {job["state"] for job in jobs.values()} == {"succeeded"}
         view = SuccessView(session.store)
@@ -232,21 +219,11 @@ def test_an_output_not_kept_is_hashed_only_as_often_as_writing_it(inline_host, t
     writing = hashed[kept.content.sha256]
     hashed.clear()
 
-    with pytest.MonkeyPatch.context() as patch:
-        original = JobService._light_item
-
-        def light_item(self, project, plan, view, row, node, items, pins):
-            item = original(self, project, plan, view, row, node, items, pins)
-            if isinstance(node, PlannedElement) and node.key.name == PRODUCER:
-                item.job.launch.payload["keep"] = False
-            return item
-
-        patch.setattr(JobService, "_light_item", light_item)
-        with _session(tmp_path, inline_host, monkeypatch, "held") as session:
-            jobs = session.submit("held")
-            assert {job["state"] for job in jobs.values()} == {"succeeded"}
-            product = session.produced(session.element(jobs, PRODUCER))
-            assert not session.held(product) and not session.in_store(product)
+    with _session(tmp_path, inline_host, monkeypatch, "held") as session:
+        jobs = session.submit("held")
+        assert {job["state"] for job in jobs.values()} == {"succeeded"}
+        product = session.produced(session.element(jobs, PRODUCER))
+        assert not session.held(product) and not session.in_store(product)
 
     assert product.recorded.sha256 == kept.content.sha256
     assert hashed[product.recorded.sha256] == writing
