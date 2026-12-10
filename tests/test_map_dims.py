@@ -1,7 +1,6 @@
 """Map an operation over the label dimensions its ports take one element of, and stack listed outputs flat."""
 
 from copy import deepcopy
-from functools import cache
 
 from fastapi.testclient import TestClient
 import numpy as np
@@ -9,58 +8,20 @@ import numpy as np
 from tests.support.commands import command_on
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.project import Project
-from feedbax.planner.project_plan import ElementKey, PlannedAnalyzeRun, compile_project
+from feedbax.planner.project_plan import ElementKey, PlannedAnalyzeRun
 from feedbax.contracts.request_identity import decode_request
 from feedbax.host.light_jobs import dataset_member
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.application.bundle import new_application_registry_bundle
-from feedbax.plugins.declarations import DistributionSource, callable_declaration
 from feedbax.contracts.studio_project import StudioMemberName
 from feedbax.project_members import merge_cards, split_card
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
-from tests.support import map_probe
 from tests.support.host import wait_until
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_list_inputs import _two_model_definition
-
-MASSES = {"nominal": ("light", 0.5), "heavy": ("heavier", 3)}
-
-
-@cache
-def _operations():
-    bundle = new_application_registry_bundle()
-    source = DistributionSource("map_probe", "map-probe", "1.0")
-    for function in (
-        map_probe.align_each, map_probe.align_over, map_probe.summarize_each, map_probe.pair, map_probe.pair_left,
-    ):
-        bundle.operations.register_declaration(
-            function, callable_declaration(function), key=f"map_probe.{function.__name__}", source=source,
-        )
-    bundle.seal()
-    return bundle.operations
-
-
-
-def _compile(definition):
-    return compile_project(Project.model_validate(definition), operations=_operations())
-
-
-def _plan(definition):
-    plan = _compile(definition)
-    assert not plan.diagnostics, plan.diagnostics
-    return plan
-
-
-def _card(plan, step="analyze"):
-    (row,) = (row for row in plan.rows if isinstance(row, PlannedAnalyzeRun) and row.key.step == step)
-    return row
-
-
-def _operations_of(definition):
-    return definition["documents"]["velocity-analysis"]["payload"]["operations"]
+from tests.support.saved_project import save_project
+from tests.support.list_inputs import two_model_definition
+from tests.support.map_dims import MASSES, _card, _compile, operations_of, _plan
 
 
 def _named(element, label, value_id):
@@ -68,9 +29,9 @@ def _named(element, label, value_id):
 
 
 def test_a_port_taking_one_member_plans_a_request_per_member_and_a_model_edit_changes_only_its_requests():
-    base = _two_model_definition(MASSES)
+    base = two_model_definition(MASSES)
     assert len(_card(_plan(base)).requests("align")) == 1
-    operations = _operations_of(base)
+    operations = operations_of(base)
     operations["align"]["operation"] = "map_probe.align_each"
     operations["summarize"]["operation"] = "map_probe.summarize_each"
     plan = _plan(base)
@@ -106,8 +67,8 @@ def test_a_port_taking_one_member_plans_a_request_per_member_and_a_model_edit_ch
 
 
 def test_a_dimensions_parameter_plans_a_request_per_other_label_and_a_figure_splits_the_stack():
-    base = _two_model_definition(MASSES)
-    align = _operations_of(base)["align"]
+    base = two_model_definition(MASSES)
+    align = operations_of(base)["align"]
     align["operation"] = "map_probe.align_over"
     align["params"]["whole"] = ["model"]
     plan = _plan(base)
@@ -139,7 +100,7 @@ def test_a_dimensions_parameter_plans_a_request_per_other_label_and_a_figure_spl
 
 def _two_cards():
     """One card aligns each Evaluate step's states; the second card's role lists both operations' outputs."""
-    definition = _two_model_definition(MASSES)
+    definition = two_model_definition(MASSES)
     documents, steps = definition["documents"], definition["steps"]
     analysis = documents["velocity-analysis"]["payload"]
     align = analysis["operations"].pop("align")
@@ -210,7 +171,7 @@ def test_mapped_and_listed_outputs_stack_by_their_labels_when_run(inline_host, p
     Evaluate steps on one role."""
     host = inline_host
     host.policy(compute=2, light=2)
-    direct = _two_model_definition(MASSES)
+    direct = two_model_definition(MASSES)
     definition = _two_cards()
     # Two unrelated analysis documents may not share a member key, so the copy renames the members it keeps.
     analysis = direct["documents"]["velocity-analysis"] | {"label": "Direct analysis"}
@@ -236,7 +197,7 @@ def test_mapped_and_listed_outputs_stack_by_their_labels_when_run(inline_host, p
         definition["steps"][train]["base"]["inline"]["training_config"]["n_batches"] = 1
     projects = tmp_path / "projects"
     folders = ProjectFolderService(projects, operations=probe_operations)
-    _save_project(folders, "mapped", Project.model_validate(definition))
+    save_project(folders.root / "mapped", Project.model_validate(definition))
     review = folders.read_plan("mapped", revision=None)
     plan = review.plan
     assert not plan.diagnostics, plan.diagnostics

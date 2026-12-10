@@ -45,8 +45,9 @@ from feedbax.validity.computation import _walk_operations, compare_computation
 from feedbax.validity.recording import WorkerRecorder, numerical_work, record_computation
 from feedbax.validity.source import source_catalog
 from tests.support.trial_replay import trial_rows
-from tests.test_document_train_pair import authored_documents
-from tests.test_trial_set_fields import _conditioned_project
+from tests.support.document_train_pair import authored_documents
+from tests.support.trial_set_fields import conditioned_project
+from tests.support.saved_project import save_project
 
 
 @pytest.fixture
@@ -117,7 +118,7 @@ def initial_rollout(tmp_path):
 
 @pytest.fixture
 def placed_trial_rollout(tmp_path):
-    _, raw = _conditioned_project({"kind": "weighted", "none": 0})
+    _, raw = conditioned_project({"kind": "weighted", "none": 0})
     raw["documents"]["task"]["payload"]["validation_trials"] = {"reach": {
         "label": "Reach", "over": {"draw": "0..63"},
         "variables": {"start": "polar(0.1 m, draw * 5°)"},
@@ -468,7 +469,6 @@ def test_saved_evaluate_of_256_trials_does_not_duplicate_states_in_prefix(host, 
     from feedbax.persistence.evidence import read_result_evidence
     from feedbax.web.services.project_folder import ProjectFolderService
     from tests.support.host import job_row, token, wait_until
-    from tests.test_canonical_evaluate_admission import _save_project
 
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
@@ -486,7 +486,7 @@ def test_saved_evaluate_of_256_trials_does_not_duplicate_states_in_prefix(host, 
         },
     }}
     folders = ProjectFolderService(tmp_path / "projects")
-    _save_project(folders, "prefix", Project.model_validate(raw))
+    save_project(folders.root / "prefix", Project.model_validate(raw))
     reviewed = folders.read_plan("prefix", revision=None)
     (run,) = reviewed.plan.runs
     jobs = JobService(host, new_application_registry_bundle())

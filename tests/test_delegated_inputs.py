@@ -17,9 +17,9 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import wait_until
 from tests.support.session_venue import LocalVenueProvider
 from tests.support.store_transport import loopback_store
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_session_rehearsal import _authorization, _driver, _request
-from tests.test_train_dataset_inputs import budget_project
+from tests.support.saved_project import save_project
+from tests.support.session_rehearsal import _authorization, _driver, _request
+from tests.support.train_dataset_inputs import budget_project
 
 
 def _project() -> dict:
@@ -46,7 +46,7 @@ def test_a_delegated_train_reads_the_inputs_made_on_this_mac(request, budget_bun
     folders = ProjectFolderService(
         projects, operations=budget_bundle.operations, training_methods=budget_bundle.training_methods,
     )
-    _save_project(folders, "budgets", Project.model_validate(_project()))
+    save_project(folders.root / "budgets", Project.model_validate(_project()))
     reviewed = folders.read_plan("budgets", revision=None)
     assert not reviewed.plan.diagnostics, reviewed.plan.diagnostics
     (campaign,) = [run for run in reviewed.plan.runs if run.key.step == "campaign"]

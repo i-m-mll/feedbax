@@ -50,6 +50,7 @@ from tests.support import external_method_witness
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.event_stream import frames_until
 from tests.support.hang import HANG_SECONDS
+from tests.support.saved_project import save_project
 
 
 _URL = "/api/projects/reach"
@@ -81,12 +82,7 @@ def study(tmp_path: Path):
     }
     project = Project.model_validate(raw)
     root = tmp_path / "reach"
-    for name, data in dump_text_project(
-        project, ProjectConfiguration(project="reach", store="results")
-    ).items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(root, project, name="reach")
     return root, TestClient(create_app(projects_dir=tmp_path))
 
 
@@ -528,12 +524,7 @@ def test_checkpoint_carryover_uses_only_the_exact_paired_predecessors(tmp_path):
     raw["steps"]["successor"] = child
     project = Project.model_validate(raw)
     root = tmp_path / "reach"
-    for relative, data in dump_text_project(
-        project, ProjectConfiguration(project="reach", store="results"),
-    ).items():
-        path = root / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(root, project, name="reach")
     address = {"kind": "step", "id": "successor"}
     field_id = "/" + carry_path.replace(".", "/")
     url = f"{_URL}/authoring/train/successor"
@@ -902,12 +893,7 @@ def _plan_dependencies(root: Path) -> None:
     independent["seed"] = 88
     authored["steps"]["independent"] = {"label": "Independent", "kind": "train", "base": {"inline": independent}}
     project = Project.model_validate(authored)
-    for relative, data in dump_text_project(
-        project, ProjectConfiguration(project="reach", store="results"),
-    ).items():
-        path = root / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(root, project, name="reach")
 
 
 def test_incremental_plan_matches_fresh_compilation_and_skips_unchanged_work(tmp_path, monkeypatch, request):
@@ -1250,10 +1236,7 @@ def test_open_uses_managed_folder_ids_and_refuses_directory_symlinks(tmp_path):
     projects.mkdir()
     external = tmp_path / "external"
     external.mkdir()
-    for name, content in dump_text_project(
-        Project(), ProjectConfiguration(project="external", store="results")
-    ).items():
-        (external / name).write_bytes(content)
+    save_project(external, Project(), name="external")
     (projects / "alias").symlink_to(external, target_is_directory=True)
     client = TestClient(create_app(projects_dir=projects))
     assert client.get("/api/projects/alias/open").status_code == 422
@@ -1673,12 +1656,7 @@ def _shared_training(tmp_path, *, continuations=0, other=True, third=False, chec
         ]}]}
         parent = f"train-{number}"
     root = tmp_path / "reach"
-    for name, data in dump_text_project(
-        Project.model_validate(raw), ProjectConfiguration(project="reach", store="results"),
-    ).items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(root, Project.model_validate(raw), name="reach")
     return root, TestClient(create_app(projects_dir=tmp_path))
 
 

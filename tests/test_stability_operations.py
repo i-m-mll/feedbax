@@ -21,7 +21,8 @@ from feedbax.dataset import Dataset, Variable
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
 from feedbax.linear import Linearization, StateCoordinates
 from tests.support.checked_runs import whole_train_runs
-from tests.test_linearize import _port
+from tests.support.linearize import _port
+from tests.support.saved_project import save_project
 
 
 @pytest.fixture
@@ -201,7 +202,6 @@ def test_loaded_replicas_keep_finite_candidates_with_different_acceptance(host, 
     from feedbax.web.services.project_folder import ProjectFolderService
     from tests.support.host import job_row, token, wait_until
     from tests.support.native_model_archive import publish_model_archive
-    from tests.test_canonical_evaluate_admission import _save_project
 
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
@@ -276,7 +276,7 @@ def test_loaded_replicas_keep_finite_candidates_with_different_acceptance(host, 
             "task": {"kind": "task", "source": {"document": "drive"}},
         },
     }}})
-    _save_project(ProjectFolderService(tmp_path / "projects"), "stability", project)
+    save_project(ProjectFolderService(tmp_path / "projects").root / "stability", project)
     url = "/api/projects/stability"
 
     def expect(response, status=200):

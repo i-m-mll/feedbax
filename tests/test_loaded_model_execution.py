@@ -21,8 +21,8 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.checked_runs import whole_train_runs, with_run_details
 from tests.support.host import token, wait_until
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_saved_light_run import _saved_light_definition
+from tests.support.saved_project import save_project
+from tests.support.saved_light_run import saved_light_definition
 
 
 @pytest.fixture
@@ -37,7 +37,7 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(host, tmp
     host.policy(compute=1, light=1)
     projects = tmp_path / "projects"
     folders = ProjectFolderService(projects)
-    raw = _saved_light_definition()
+    raw = saved_light_definition()
     train = raw["steps"]["train"]
     train_payload = train["base"]["inline"]
     train_payload["training_config"]["checkpoints"] = [{"every": 1}]
@@ -72,7 +72,7 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(host, tmp
     source = Project.model_validate({"documents": raw["documents"], "steps": {
         "train": train, "baseline": baseline, "quiet": quiet(baseline),
     }})
-    _save_project(folders, "exporter", source)
+    save_project(folders.root / "exporter", source)
 
     def key(step):
         return {"variant": "default", "step": step, "row": "default"}
@@ -174,7 +174,7 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(host, tmp
             "perturbed": deepcopy(loaded_baseline), "quiet": quiet(loaded_baseline),
             "analyze": raw["steps"]["analyze"], "invalid-continue": invalid_continue,
         }
-        _save_project(folders, "receiver", Project.model_validate(raw))
+        save_project(folders.root / "receiver", Project.model_validate(raw))
         rmtree(projects / "exporter")
         path = "/api/projects/receiver"
         revision = expect(client.get(path))["revision"]

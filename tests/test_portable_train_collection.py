@@ -39,7 +39,7 @@ from tests.support.publication_gate import publication_gate
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, evidence, verify_authorization
 from tests.support.store_damage import writable_store_object
 from tests.support.store_transport import loopback_store
-from tests.test_canonical_train_admission import _saved_chain
+from tests.support.canonical_train_admission import saved_chain
 from tests.support.host import no_guards
 
 host = host_fixture
@@ -54,7 +54,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     registries = new_application_registry_bundle()
     folders = ProjectFolderService(tmp_path / "projects")
-    reviewed, prefix, child = _saved_chain(folders, updates=64, every=16)
+    reviewed, prefix, child = saved_chain(folders, updates=64, every=16)
     project = reviewed.project_id
     destination = ImmutableArtifactBlobProvider(reviewed.store_path)
     local_jobs = JobService(host, registries)

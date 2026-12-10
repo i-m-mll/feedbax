@@ -83,7 +83,7 @@ def test_reused_worker_trains_the_same_checkpoints_as_a_fresh_one(private_host, 
     from feedbax.jobs import JobService
     from feedbax.application.bundle import new_application_registry_bundle
     from feedbax.web.services.project_folder import ProjectFolderService
-    from tests.test_desktop_background_activity import _project
+    from tests.support.desktop_background_activity import _project
 
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     projects = {name: tmp_path / name / "projects" for name in ("earlier", "reused", "fresh")}

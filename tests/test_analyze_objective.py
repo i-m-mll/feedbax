@@ -29,9 +29,9 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.checked_runs import whole_train_runs
 from tests.support.host import job_row, token, wait_until
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_linearize import _port
-from tests.test_managed_dynamics_operations import _dynamics_project
+from tests.support.saved_project import save_project
+from tests.support.linearize import _port
+from tests.support.managed_dynamics_operations import dynamics_project
 
 
 @pytest.fixture
@@ -64,7 +64,7 @@ def test_loaded_analyze_reads_and_tracks_only_the_objective_its_operation_reques
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1, light=1)
-    raw = _dynamics_project()
+    raw = dynamics_project()
     train = raw["steps"]["train"]["base"]["inline"]
     train["training_config"]["n_batches"] = 1
     documents = train["trial_documents"]
@@ -91,7 +91,7 @@ def test_loaded_analyze_reads_and_tracks_only_the_objective_its_operation_reques
         "inputs": analyze["inputs"] | {"model": {"kind": "loaded_model", "source": {"document": "imported"}}},
     }
     project = "analysis-objective"
-    _save_project(ProjectFolderService(tmp_path), project, Project.model_validate(raw))
+    save_project(ProjectFolderService(tmp_path).root / project, Project.model_validate(raw))
     url = f"/api/projects/{project}"
 
     def expect(response, status=200):

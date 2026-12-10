@@ -23,7 +23,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.installed_package import install_discovery_fixture
 from tests.support.model_documents import read_changed_model
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
-from tests.test_canonical_evaluate_admission import _save_project
+from tests.support.saved_project import save_project
 from tests.support.host import job_row, token, wait_until, worker_environment
 
 
@@ -72,7 +72,7 @@ def test_external_owner_trains_checkpoints_and_records_an_evaluate_difference(ho
         training_methods=registry.training_methods,
     )
     project = "installed-owner"
-    _save_project(folders, project, Project.model_validate(raw))
+    save_project(folders.root / project, Project.model_validate(raw))
     reviewed = folders.read_plan(project, revision=None)
     assert not reviewed.plan.diagnostics, reviewed.plan.diagnostics
     train, evaluate = (

@@ -9,22 +9,21 @@ from copy import deepcopy
 from pathlib import Path
 
 from feedbax.application.bundle import new_application_registry_bundle
-from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project import Project
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.host import HostClient
 from feedbax.jobs import JobService
 from feedbax.planner.project_plan import RunKey
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import job_row, no_guards, token, wait_until
 from tests.support.managed_train_fixture import managed_evaluation_step
+from tests.support.saved_project import save_project
 
 NAME = "pairs"
 UPDATES = 4
 
 
 def write_pairs(folder: Path, pairs: int, *, updates: int = UPDATES, every: int | None = None) -> None:
-    from tests.test_document_train_pair import authored_documents, document_project
+    from tests.support.document_train_pair import authored_documents, document_project
 
     raw = document_project(authored_documents())
     train = raw["steps"].pop("train")
@@ -37,11 +36,7 @@ def write_pairs(folder: Path, pairs: int, *, updates: int = UPDATES, every: int 
         step["base"]["inline"]["seed"] = index
         raw["steps"][f"train-{index}"] = step
         raw["steps"][f"evaluate-{index}"] = managed_evaluation_step(f"train-{index}") | {"label": f"Evaluate {index}"}
-    for name, data in dump_text_project(
-        Project.model_validate(raw), ProjectConfiguration(project=folder.name, store="results"),
-    ).items():
-        (folder / name).parent.mkdir(parents=True, exist_ok=True)
-        (folder / name).write_bytes(data)
+    save_project(folder, Project.model_validate(raw))
 
 
 def _settled(host: HostClient, job: str, state: str = "succeeded") -> None:

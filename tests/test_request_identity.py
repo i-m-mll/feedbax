@@ -40,22 +40,13 @@ from feedbax.contracts.request_specs import (
     DocumentTrainingRequestSpec,
 )
 from feedbax.contracts.training import UnplacedTrialDocuments
-from feedbax.planner.project_plan import compile_project
-from tests.support.managed_train_fixture import managed_train_project
+from tests.support.request_identity import managed_train
 
 _CORPUS = Path(__file__).parent / "fixtures" / "request_identity_corpus.json"
 
 
 def _read_corpus():
     return json.loads(_CORPUS.read_bytes())["requests"]
-
-
-def _managed_train():
-    plan = compile_project(managed_train_project())
-    (data,) = plan.requests.values()
-    spec = decode_request(data, plan.documents.__getitem__).spec
-    assert isinstance(spec, DocumentTrainingRequestSpec)
-    return spec
 
 
 def test_managed_light_request_identity_corpus_round_trips():
@@ -72,7 +63,7 @@ def test_managed_light_request_identity_corpus_round_trips():
 
 
 def test_only_a_placing_train_carries_the_product_task_in_its_request():
-    spec = _managed_train()
+    spec = managed_train()
     ordinary = encode_request(spec, {})
     assert "unplaced" not in json.loads(ordinary.data)["spec"]["trial_documents"]
     documents = spec.trial_documents
@@ -122,7 +113,7 @@ def _with_bindings(spec, bindings):
 
 
 def test_factored_document_reuse_keeps_current_values_and_input_bindings():
-    spec = _with_settings(_managed_train(), typed_value=True)
+    spec = _with_settings(managed_train(), typed_value=True)
     memo = RequestDocumentMemo()
     first = encode_request(spec, {}, document_memo=memo)
     assert first == encode_request(spec, {})
@@ -149,7 +140,7 @@ def test_factored_document_reuse_keeps_current_values_and_input_bindings():
 
 
 def test_inline_trial_memo_preserves_canonical_requests_and_window_facts():
-    spec = _managed_train()
+    spec = managed_train()
     memo = RequestDocumentMemo()
     first = encode_request(spec, {}, document_memo=memo, capture_train_task=True)
     assert first.train_task is not None
@@ -205,7 +196,7 @@ def test_a_reused_params_member_encodes_the_request_it_was_dumped_into():
 
 
 def test_inline_trial_memo_keeps_canonical_error_precedence_and_paths():
-    spec = _managed_train()
+    spec = managed_train()
     memo = RequestDocumentMemo()
     first = encode_request(spec, {}, document_memo=memo, capture_train_task=True)
     bad = InputMember(
@@ -258,7 +249,7 @@ def test_absent_values_and_retired_spellings_contract():
 
 
 def test_author_default_move_keeps_nested_stored_absence():
-    original = _managed_train()
+    original = managed_train()
     config = DocumentTrainingConfig()
     original = original.model_copy(update={"training_config": config})
     old = encode_request(original, {})
@@ -298,7 +289,7 @@ def test_author_default_move_keeps_nested_stored_absence():
 
 
 def test_cached_absence_preserves_canonical_number_and_boolean_distinctions():
-    spec = _managed_train().model_copy(update={"training_config": DocumentTrainingConfig()})
+    spec = managed_train().model_copy(update={"training_config": DocumentTrainingConfig()})
     memo = RequestDocumentMemo()
     baseline = encode_request(spec, {}, document_memo=memo)
 
@@ -361,7 +352,7 @@ def test_operation_settings_preserve_literal_family_keys():
 
 
 def test_managed_training_preserves_seed_and_factored_settings():
-    spec = _managed_train().model_copy(update={"seed": (1 << 32) - 1})
+    spec = managed_train().model_copy(update={"seed": (1 << 32) - 1})
     request = encode_request(spec, {})
     data = json.loads(request.data)
     assert data["spec"]["seed"] == (1 << 32) - 1

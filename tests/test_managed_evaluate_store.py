@@ -28,9 +28,9 @@ from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.persistence.canonical_evaluate import evaluation_manifest_id, states_ref
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.trial_replay import trial_rows
-from tests.test_canonical_evaluate_admission import _save_project
+from tests.support.saved_project import save_project
 from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until
-from tests.test_saved_update_series import definition
+from tests.support.saved_update_series import definition
 from tests.support.store_damage import writable_store_object
 
 PROJECT = "evaluate-store"
@@ -54,7 +54,7 @@ def _trained(host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     jobs = JobService(host, new_application_registry_bundle())
     folders = ProjectFolderService(tmp_path / "projects")
-    _save_project(folders, PROJECT, Project.model_validate(_definition()))
+    save_project(folders.root / PROJECT, Project.model_validate(_definition()))
     plan = folders.read_plan(PROJECT, revision=None)
     runs = {run.kind: run for run in plan.plan.runs}
     (train,) = jobs.admit_plan(folders, plan, run_keys=(runs["train"].key,), token=token("train")).items
@@ -251,7 +251,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(host, tmp_pa
             read_terminal_train_subject(store, pin, runs["train"].request_id)
         new_definition = _definition()
         new_definition["steps"]["baseline"]["base"]["inline"]["params"]["seed"] += 1
-        _save_project(folders, project, Project.model_validate(new_definition))
+        save_project(folders.root / project, Project.model_validate(new_definition))
         new_plan = folders.read_plan(project, revision=None)
         new_evaluate = next(run for run in new_plan.plan.runs if run.kind == "evaluate")
         (new_reader,) = jobs.admit_plan(folders, new_plan, run_keys=(new_evaluate.key,), token=token("blocked")).items
@@ -264,7 +264,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(host, tmp_pa
                    for row in attempts.by_request[runs["evaluate"].request_id])
     finally:
         assert store.store_object(model_raw) == model_array
-        _save_project(folders, project, Project.model_validate(_definition()))
+        save_project(folders.root / project, Project.model_validate(_definition()))
     with writable_store_object(train_path):
         damaged_train = train_raw[:-1] + bytes([train_raw[-1] ^ 1])
         try:

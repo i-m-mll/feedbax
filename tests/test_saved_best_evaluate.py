@@ -7,21 +7,7 @@ from feedbax.planner.project_plan_io import dump_plan_requests, load_plan_reques
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import BestRank
 from feedbax.contracts.rollout import RolloutParameters
-from tests.test_saved_update_series import definition
-
-
-
-def authored_best():
-    raw = definition("last")
-    path = "settings.optimizer.learning_rate.value"
-    raw["steps"]["train"]["sweep"] = {"axes": {"rate": {"values": {
-        name: {"value": value, "patches": {path: {"value": value}}}
-        for name, value in (("a", 0.003), ("b", 0.002), ("c", 0.001))
-    }}}}
-    subject = raw["steps"]["baseline"]["inputs"]["subject"]
-    subject["where"] = {"rule": "lowest 2 train_loss"}
-    raw["steps"]["baseline"]["sweep"] = {"axes": {"subject": {"input": "subject"}}}
-    return raw
+from tests.support.saved_best_evaluate import authored_best
 
 
 def test_best_plan_identity_changes_with_candidates_and_refuses_unsupported_rules():

@@ -22,7 +22,9 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.evaluation_trial_records import read_trial_layout
 from feedbax.planner.project_plan import ProjectPlanMemo, compile_project
 from tests.support.environment_project import rollout_project
-from tests.test_model_input_defaults import _wire
+from tests.support.model_input_defaults import _wire
+from tests.support.evaluate_observations import _model, _task
+from tests.support.saved_project import save_project
 
 
 @pytest.fixture
@@ -31,53 +33,6 @@ def host(inline_host):
 
 
 _STATE = semantic_key("model", "state", ("plant",), "vector")
-
-
-def _model():
-    def port(label, width, **type_):
-        return {"label": label, "type": {"shape": [width], **type_}}
-
-    def card(label, kind, **fields):
-        return {"kind": "leaf", "label": label, "type": f"feedbax.{kind}", "fields": fields}
-
-    return {
-        "step_seconds": "1 s",
-        "ports": {
-            "inputs": {"drive": port("drive", 2, unit="m/s", space="free")},
-            "outputs": {
-                "state": port("State vector", 4, unit="1"),
-                "velocity": port("Observed velocity", 2, unit="m/s", space="free"),
-                "mixed": port("Mixed", 2, unit="m/s", space="free"),
-                "step": port("Drive sample", 2, unit="m/s", space="free"),
-            },
-        },
-        "interior": {
-            "components": {
-                "plant": card(
-                    "Plant", "LinearStateSpace", A=[[0] * 4 for _ in range(4)],
-                    B=[[0, 0], [0, 0], [1, 0], [0, 1]], discretization="euler", initial_state=[3, 4, 2, -1],
-                ) | {"revision": 3},
-                "split": card("Split state", "Split", sizes=[2, 2]),
-                "gain": card("Scale velocity", "Gain", gain=-2),
-                "mix": card("Mix drive", "Sum"),
-            },
-            "wires": {
-                "drive-plant": _wire("inputs.drive", "plant.force") | {
-                    "attachments": {"lag": {
-                        "kind": "delay", "delay": "1 st", "initial_source": {"kind": "value", "value": 0},
-                    }},
-                },
-                "direct": _wire("plant.state", "outputs.state"),
-                "state-split": _wire("plant.state", "split.input"),
-                "split-gain": _wire("split.out_1", "gain.input"),
-                "velocity": _wire("gain.output", "outputs.velocity"),
-                "split-mix": _wire("split.out_1", "mix.in_0"),
-                "drive-mix": _wire("inputs.drive", "mix.in_1"),
-                "mixed": _wire("mix.output", "outputs.mixed"),
-                "step": _wire("inputs.drive", "outputs.step"),
-            },
-        },
-    }
 
 
 _HIDDEN = semantic_key("model", "carry", (), "hidden-register", wire="recur")
@@ -96,19 +51,6 @@ def _recurrent_model():
         }}},
     }
     return model
-
-
-def _task():
-    return {
-        "id": "drive",
-        "fixed_steps": 3,
-        "variables": {},
-        "epochs": {"go": {"label": "Go", "end": {"kind": "rest"}}},
-        "signals": {"drive": {
-            "label": "drive", "type": {"base": "real", "shape": [2], "dimensions": {"length": 1, "time": -1}, "space": "free"},
-            "cells": {"drive": {"first_epoch": "go", "last_epoch": "go", "value": "vector(1 m/s, 2 m/s)"}},
-        }},
-    }
 
 
 def _output(name):
@@ -233,7 +175,6 @@ def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path, 
     from feedbax.contracts.model_address import ModelAddress
     from feedbax.contracts.studio_scene import StudioSceneGeometryResponse
     from feedbax.web.app import create_app
-    from tests.support.environment_project import write_project
     from tests.support.host import job_row, token, wait_until
 
     raw = rollout_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
@@ -251,7 +192,7 @@ def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path, 
     raw["steps"]["rollout"]["base"]["inline"]["params"].update(
         trial_set={"kind": "sample", "count": 1}, retention="observations",
     )
-    write_project(tmp_path / "scenes", Project.model_validate(raw))
+    save_project(tmp_path / "scenes", Project.model_validate(raw))
 
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
@@ -366,7 +307,6 @@ def test_studio_edits_an_evaluate_s_kept_fields_by_label(tmp_path):
     from fastapi.testclient import TestClient
 
     from feedbax.web.app import create_app
-    from tests.support.environment_project import write_project
 
     raw = rollout_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     raw["documents"]["point-mass"]["payload"] = _model()
@@ -374,7 +314,7 @@ def test_studio_edits_an_evaluate_s_kept_fields_by_label(tmp_path):
     raw["steps"]["rollout"]["base"]["inline"]["params"].update(
         trial_set={"kind": "sample", "count": 1}, retention=[_output("velocity")],
     )
-    write_project(tmp_path / "kept", Project.model_validate(raw))
+    save_project(tmp_path / "kept", Project.model_validate(raw))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         revision = client.get("/api/projects/kept").json()["revision"]
         url = "/api/projects/kept/authoring/train/rollout"
@@ -410,7 +350,6 @@ def test_a_retention_list_keeps_a_recurrent_network_s_hidden_state(tmp_path):
     from fastapi.testclient import TestClient
 
     from feedbax.web.app import create_app
-    from tests.support.environment_project import write_project
 
     registry = new_application_registry_bundle()
     registry.seal()
@@ -442,7 +381,7 @@ def test_a_retention_list_keeps_a_recurrent_network_s_hidden_state(tmp_path):
     ]
     raw["steps"]["analysis-0"]["base"]["inline"]["operations"]["speed"]["params"]["velocity"] = _output("velocity")
 
-    write_project(tmp_path / "kept", Project.model_validate(raw))
+    save_project(tmp_path / "kept", Project.model_validate(raw))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         revision = client.get("/api/projects/kept").json()["revision"]
         shown = client.post("/api/projects/kept/authoring/train/rollout", json={"revision": revision})
@@ -473,7 +412,6 @@ def test_plan_states_the_bytes_an_evaluate_will_keep(tmp_path):
     from fastapi.testclient import TestClient
 
     from feedbax.web.app import create_app
-    from tests.support.environment_project import write_project
 
     registry = new_application_registry_bundle()
     registry.seal()
@@ -513,7 +451,7 @@ def test_plan_states_the_bytes_an_evaluate_will_keep(tmp_path):
     assert abs(both.total - stored) < 0.05 * stored
 
     params["trial_set"]["count"] = 64
-    write_project(tmp_path / "kept", Project.model_validate(raw))
+    save_project(tmp_path / "kept", Project.model_validate(raw))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         revision = client.get("/api/projects/kept").json()["revision"]
         shown = client.post("/api/projects/kept/authoring/train/rollout", json={"revision": revision})
@@ -530,7 +468,6 @@ def test_admission_refuses_an_evaluate_larger_than_the_store_s_free_space(tmp_pa
 
     import feedbax.jobs
     from feedbax.web.app import create_app
-    from tests.support.environment_project import write_project
     from tests.support.host import token
 
     raw = rollout_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
@@ -539,7 +476,7 @@ def test_admission_refuses_an_evaluate_larger_than_the_store_s_free_space(tmp_pa
     raw["steps"]["rollout"]["base"]["inline"]["params"].update(
         trial_set={"kind": "sample", "count": 4}, retention=[_HIDDEN],
     )
-    write_project(tmp_path / "full", Project.model_validate(raw))
+    save_project(tmp_path / "full", Project.model_validate(raw))
     monkeypatch.setattr(feedbax.jobs, "free_space", lambda store: 100)
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:

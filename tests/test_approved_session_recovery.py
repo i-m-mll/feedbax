@@ -48,10 +48,10 @@ from tests.support.git_fixtures import run_fixture_git
 from tests.support.runpod_session import FakeRunPod, MemoryCredentials, runpod_platform, runpod_resources
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider
 from tests.support.store_transport import loopback_store
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_document_train_pair import authored_documents, document_project
+from tests.support.saved_project import save_project
+from tests.support.document_train_pair import authored_documents, document_project
 from tests.support.host import wait_until
-from tests.test_session_rehearsal import EVALUATE, PROJECT, TRAIN
+from tests.support.session_rehearsal import EVALUATE, PROJECT, TRAIN
 from tests.support.hang import HANG_SECONDS
 
 
@@ -161,7 +161,7 @@ def _local_project(tmp_path: Path, monkeypatch, host):
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     folders = ProjectFolderService(tmp_path / "projects")
     raw = document_project(authored_documents(), evaluation=True)
-    _save_project(folders, PROJECT, Project.model_validate(raw))
+    save_project(folders.root / PROJECT, Project.model_validate(raw))
     foreign = ProviderResource(id="foreign", kind="venue", intent=None)
     LocalVenueProvider(tmp_path / "venues")._write_resource(foreign)
     return folders, foreign
@@ -261,7 +261,7 @@ def test_staging_one_hundred_saved_runs_replies_before_provider_acquisition(
         step = deepcopy(base)
         step["base"]["inline"]["settings"]["optimizer"]["learning_rate"]["value"] += index / 1e6
         raw["steps"][f"train-{index}"] = step
-    _save_project(folders, PROJECT, Project.model_validate(raw))
+    save_project(folders.root / PROJECT, Project.model_validate(raw))
     reviewed = folders.read_plan(PROJECT, revision=None)
     selected = [run for run in reviewed.plan.runs if run.key.step.startswith("train-")]
     assert len(selected) == 100

@@ -7,8 +7,8 @@ from feedbax.contracts.project import Project
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.web.app import create_app
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_document_train_pair import authored_documents, document_project
+from tests.support.saved_project import save_project
+from tests.support.document_train_pair import authored_documents, document_project
 
 
 def _post(client, body, change=None):
@@ -43,7 +43,7 @@ def test_objective_family_fields_keep_the_authored_member_and_scope(tmp_path):
     term.update(over={"k": "0..5"}, weight="1 + k")
     app = create_app(projects_dir=tmp_path)
     folders = app.state.project_folders
-    _save_project(folders, "families", Project.model_validate(raw))
+    save_project(folders.root / "families", Project.model_validate(raw))
     body = {"revision": folders.read("families").revision,
             "run": {"variant": "default", "step": "train", "row": "default"}}
     path = "/objective/terms/effort"
@@ -75,7 +75,7 @@ def test_objective_family_problem_names_the_stored_field_and_combination(tmp_pat
     )
     app = create_app(projects_dir=tmp_path)
     folders = app.state.project_folders
-    _save_project(folders, "families", Project.model_validate(raw))
+    save_project(folders.root / "families", Project.model_validate(raw))
     body = {"revision": folders.read("families").revision,
             "run": {"variant": "default", "step": "train", "row": "default"}}
     with TestClient(app) as client:
@@ -108,7 +108,7 @@ def test_set_entry_family_variable_edits_the_authored_value(tmp_path, placement)
         raw["steps"]["train"]["sweep"] = {"axes": {"pulse": {"set": "bank"}}}
     app = create_app(projects_dir=tmp_path)
     folders = app.state.project_folders
-    _save_project(folders, "families", Project.model_validate(raw))
+    save_project(folders.root / "families", Project.model_validate(raw))
     body = {"revision": folders.read("families").revision,
             "run": {"variant": "default", "step": "train", "row": "default" if placement == "trial" else "pulse=pulse-1"}}
     with TestClient(app) as client:
@@ -147,7 +147,7 @@ def test_validation_trial_family_projects_and_edits_existing_members(tmp_path):
     }}
     app = create_app(projects_dir=tmp_path)
     folders = app.state.project_folders
-    _save_project(folders, "families", Project.model_validate(raw))
+    save_project(folders.root / "families", Project.model_validate(raw))
     body = {"revision": folders.read("families").revision,
             "run": {"variant": "default", "step": "train", "row": "default"}}
     path = "/task/validation_trials/cohort"
@@ -253,7 +253,7 @@ def test_family_problem_from_later_combination_uses_authored_path(tmp_path, role
         path = "/task/validation_trials/cohort/variables/catch"
     app = create_app(projects_dir=tmp_path)
     folders = app.state.project_folders
-    _save_project(folders, "families", Project.model_validate(raw))
+    save_project(folders.root / "families", Project.model_validate(raw))
     body = {"revision": folders.read("families").revision,
             "run": {"variant": "default", "step": "train", "row": "default"}}
     with TestClient(app) as client:
@@ -272,7 +272,7 @@ def test_validation_trial_draft_problem_starts_at_the_section(tmp_path):
     }}
     app = create_app(projects_dir=tmp_path)
     folders = app.state.project_folders
-    _save_project(folders, "families", Project.model_validate(raw))
+    save_project(folders.root / "families", Project.model_validate(raw))
     body = {"revision": folders.read("families").revision,
             "run": {"variant": "default", "step": "train", "row": "default"}}
     with TestClient(app) as client:
@@ -299,7 +299,7 @@ def test_task_view_size_tracks_authored_validation_and_objective_families(tmp_pa
                 "grid": {"label": "Trial", "over": {"k": rule}, "variables": {"catch": "k > 0"}},
             }
             term.update(over={"k": rule}, weight="1 + k")
-            _save_project(folders, "families", Project.model_validate(raw))
+            save_project(folders.root / "families", Project.model_validate(raw))
             response = client.post("/api/projects/families/authoring/trials", json={
                 "revision": folders.read("families").revision,
                 "run": {"variant": "default", "step": "train", "row": "default"},
@@ -346,7 +346,7 @@ def test_task_view_fields_track_authored_set_entries(tmp_path):
     with TestClient(app) as client:
         for count in (2, 12, 24):
             entry["over"] = {"k": f"0..{count - 1}"}
-            _save_project(folders, "families", Project.model_validate(raw))
+            save_project(folders.root / "families", Project.model_validate(raw))
             response = client.post("/api/projects/families/authoring/trials", json={
                 "revision": folders.read("families").revision,
                 "run": {"variant": "default", "step": "train", "row": "default"},

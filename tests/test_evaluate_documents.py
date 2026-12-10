@@ -6,12 +6,13 @@ import pytest
 
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project_sweep import model_field_path
-from feedbax.contracts.project import Project, diff
+from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import ProjectPlanMemo, compile_project
 from feedbax.contracts.project_resolution import ResolutionCode
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import LastMember
-from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
+from tests.support.evaluate_documents import MASS, TASK, _based, _data, _model, _reads, with_mass, with_push
+from tests.support.saved_project import save_project
 
 # Request identities for the shipped point-mass fixture, with Model defaults filled and keyed Task trials.
 # These witnesses hold the same changes expressed on the Evaluate step or in its Model and Task documents.
@@ -34,50 +35,6 @@ NEAREST_SHARED = {
 }
 UNPAIRED_TASK = "Model input 'target_pos' needs a Task signal."
 
-TASK = "simple-reaches-task"
-MASS = {"composites": [], "element": {"kind": "field", "parent": {"kind": "component", "id": "plant"}, "path": ["fields", "mass"]}}
-PUSH = {"kind": "intervention", "id": "push", "operation": "Scale", "operands": {"factor": {"kind": "value", "value": 0.5}}}
-
-
-def _data():
-    data = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
-    data["documents"]["model"] = data["documents"].pop("point-mass")
-    fee = data["steps"].pop("train")
-    fee["base"]["inline"]["seed"] = 0
-    fee["base"]["inline"]["trial_documents"]["model"] = {"document": "model"}
-    data["steps"] = {"fee": fee, "check": managed_evaluation_step("fee")}
-    return data
-
-
-def _model(data, name="model"):
-    return deepcopy(data["documents"][name]["payload"])
-
-
-def _with_mass(payload, mass):
-    payload["interior"]["components"]["plant"].setdefault("fields", {})["mass"] = mass
-    return payload
-
-
-def _with_push(payload):
-    payload["interior"]["wires"]["drive"]["attachments"] = {
-        PUSH["id"]: {key: deepcopy(value) for key, value in PUSH.items() if key != "id"},
-    }
-    return payload
-
-
-def _based(data, name, content, base="model"):
-    data["documents"][name] = {
-        "label": "Document",
-        "schema": data["documents"][base]["schema"], "base": {"document": base},
-        "differences": {
-            path: value.model_dump(mode="json") for path, value in diff(_model(data, base), content).items()
-        },
-    }
-
-
-def _reads(data, step, role, document):
-    data["steps"][step]["base"]["inline"].setdefault("trial_documents", {})[role] = {"document": document}
-
 
 def _plan(data):
     return compile_project(Project.model_validate(data))
@@ -91,7 +48,7 @@ def _ids(data):
 def test_plan_and_requests_keep_a_crossed_validation_rule_compact(monkeypatch, trial_set):
     from feedbax.contracts import _request_codec, request_identity
     from feedbax.tasks import document as task_runtime
-    from tests.test_document_train_pair import authored_documents, document_project
+    from tests.support.document_train_pair import authored_documents, document_project
 
     compile_expression = task_runtime.compile_expression
     encode_node = _request_codec.encode
@@ -140,7 +97,7 @@ def test_plan_and_requests_keep_a_crossed_validation_rule_compact(monkeypatch, t
 
 
 def test_a_change_held_in_a_document_gives_the_ids_of_the_change_stored_on_the_step():
-    for change, expected in ((lambda payload: _with_mass(payload, 2.0), FIELD_CHANGED), (_with_push, ATTACHMENT_ADDED)):
+    for change, expected in ((lambda payload: with_mass(payload, 2.0), FIELD_CHANGED), (with_push, ATTACHMENT_ADDED)):
         data = _data()
         _based(data, "model-2", change(_model(data)))
         _reads(data, "check", "model", "model-2")
@@ -201,7 +158,7 @@ def test_an_evaluation_names_the_documents_it_reads_and_reads_its_subjects_as_a_
     assert {"model", TASK} <= check.document_uses
     assert "check" not in plan.document_users("default", "model")
 
-    _based(data, "model-2", _with_push(_model(data)))
+    _based(data, "model-2", with_push(_model(data)))
     _reads(data, "check", "model", "model-2")
     plan = _plan(data)
     check = next(row for row in plan.rows if row.key.step == "check")
@@ -220,7 +177,7 @@ def test_an_evaluation_keeps_its_subjects_swept_value_under_its_documents_change
         return data
 
     data = swept()
-    _based(data, "model-2", _with_push(_model(data)))
+    _based(data, "model-2", with_push(_model(data)))
     _reads(data, "check", "model", "model-2")
     plan = _plan(data)
     assert tuple(sorted((run.key.row, run.request_id) for run in plan.runs if run.kind == "evaluate")) == SWEPT_PUSHED
@@ -252,7 +209,6 @@ def test_evaluate_ungroup_eligibility_reads_the_selected_axis_model(tmp_path):
 
     from feedbax.web.app import create_app
     from feedbax.web.services.project_folder import ProjectFolderService
-    from tests.test_canonical_evaluate_admission import _save_project
 
     data = _data()
     data["steps"]["fee"]["label"] = "Training source"
@@ -269,7 +225,7 @@ def test_evaluate_ungroup_eligibility_reads_the_selected_axis_model(tmp_path):
     }}}}
     folders = ProjectFolderService(tmp_path)
     project = "ungroup-axis-value"
-    _save_project(folders, project, Project.model_validate(data))
+    save_project(folders.root / project, Project.model_validate(data))
     snapshot = folders.read(project)
     address = {"composites": [], "element": {"kind": "component", "id": wrapper}}
 
@@ -307,9 +263,9 @@ def test_a_model_document_that_shares_none_with_the_subjects_is_the_evaluations_
 def test_an_evaluation_reads_its_documents_differences_from_the_nearest_shared_document():
     data = _data()
     data["steps"]["other"] = deepcopy(data["steps"]["fee"])
-    _based(data, "model-2", _with_push(_model(data)))
+    _based(data, "model-2", with_push(_model(data)))
     _reads(data, "check", "model", "model-2")
-    _based(data, "model-3", _with_mass(_model(data), 3.0))
+    _based(data, "model-3", with_mass(_model(data), 3.0))
     _reads(data, "fee", "model", "model-3")
     assert _ids(data) == NEAREST_SHARED
 
@@ -319,13 +275,13 @@ def test_an_evaluation_reads_its_documents_differences_from_the_nearest_shared_d
 
 def test_an_incremental_plan_follows_the_documents_an_evaluation_reads():
     data = _data()
-    _based(data, "model-2", _with_push(_model(data)))
+    _based(data, "model-2", with_push(_model(data)))
     _reads(data, "check", "model", "model-2")
     memo = ProjectPlanMemo()
     compile_project(Project.model_validate(data), memo=memo)
     for change in (
-        lambda: _with_mass(data["documents"]["model"]["payload"], 3.0),
-        lambda: _based(data, "model-3", _with_mass(_model(data), 4.0)) or _reads(data, "fee", "model", "model-3"),
+        lambda: with_mass(data["documents"]["model"]["payload"], 3.0),
+        lambda: _based(data, "model-3", with_mass(_model(data), 4.0)) or _reads(data, "fee", "model", "model-3"),
         lambda: data["documents"]["model-2"].update(base={"document": "model-3"}),
     ):
         change()
@@ -363,7 +319,7 @@ def test_a_task_document_replaces_the_subjects_task_unless_it_holds_the_same_con
 def test_a_continuation_reads_a_variant_made_in_an_evaluation():
     data = _data()
     del data["steps"]["check"]
-    _based(data, "model-2", _with_push(_model(data)))
+    _based(data, "model-2", with_push(_model(data)))
     continuation = deepcopy(data["steps"]["fee"])
     continuation["base"]["inline"]["checkpoint_initialization"] = "initialize_from"
     continuation["inputs"] = {"checkpoint": {"step": "fee", "checkpoint": "last"}}

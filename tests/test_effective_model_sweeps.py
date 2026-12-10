@@ -14,10 +14,10 @@ from feedbax.contracts.project_sweep import Sweep, SweepExpansionError, axis_to_
 from feedbax.contracts.request_identity import decode_request
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.services.project_folder import ProjectFolderService
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_document_train_pair import authored, document_project
+from tests.support.saved_project import save_project
+from tests.support.document_train_pair import authored, document_project
 from tests.support.model_documents import read_changed_model
-from tests.test_model_document_plan import _add_attachment, _attachment_address, _attachment_owner, _model_controller
+from tests.support.model_document_plan import add_attachment, attachment_address, attachment_owner, model_controller
 
 
 __all__ = ("authored",)
@@ -30,7 +30,7 @@ def _field(parent, *path):
 
 
 def _wire_field(attachment, *path):
-    return _field(_attachment_address(_attachment_owner("read"), attachment), *path)
+    return _field(attachment_address(attachment_owner("read"), attachment), *path)
 
 
 def _controller(model):
@@ -49,7 +49,7 @@ def _managed_project(authored):
     raw = document_project(authored, evaluation=True)
     raw["steps"] = {name: raw["steps"][name] for name in ("train", "baseline")}
     read_changed_model(
-        raw, "train", [_add_attachment(_attachment_owner("read"), "train-added", None, 0.8)], name=_TRAINED,
+        raw, "train", [add_attachment(attachment_owner("read"), "train-added", None, 0.8)], name=_TRAINED,
     )
     return raw
 
@@ -69,7 +69,7 @@ def test_saved_managed_train_clock_range_preserves_equal_request_identity(tmp_pa
         "path": model_field_path(clock), "range": {"start": 0.01, "stop": 0.03, "count": 3},
     }}}
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, "clock-range", Project.model_validate(raw))
+    save_project(folders.root / "clock-range", Project.model_validate(raw))
     plan = folders.read_plan("clock-range", revision=None).plan
     assert not plan.diagnostics, plan.diagnostics
     assert all(run.admission_problem is None for run in plan.runs)
@@ -90,10 +90,10 @@ def test_saved_train_and_evaluate_use_the_same_attachment_id(tmp_path, authored)
         "axes": {"trained": {"input": "subject"}},
         "exceptions": {"condition": {"where": {"rule": ""}, "patches": {target: {"value": 0.25}}}},
     }
-    _save_project(folders, "addressed", Project.model_validate(raw))
+    save_project(folders.root / "addressed", Project.model_validate(raw))
     saved = folders.read("addressed").project
     assert saved.steps["train"].sweep.axes["factor"].path == target
-    assert not _model_controller(saved.model_dump(mode="json", by_alias=True))["wires"]["read"].get("attachments")
+    assert not model_controller(saved.model_dump(mode="json", by_alias=True))["wires"]["read"].get("attachments")
     snapshot = folders.read_plan("addressed", revision=None)
     plan = snapshot.plan
     assert not plan.diagnostics
@@ -172,14 +172,14 @@ def test_addressed_rules_list_conversion_and_scoped_variant(authored):
 
 def test_vector_operand_member_edit_does_not_reset_attachment_anchors(authored):
     _, model, _, _ = authored
-    owner = _attachment_owner("read")
-    first = _add_attachment(owner, "first", None)
+    owner = attachment_owner("read")
+    first = add_attachment(owner, "first", None)
     first["attachment"]["operands"]["factor"]["value"] = "vector(0.1, 0.8)"
     address = _wire_field("first", "operands", "factor", "value", 0)
     records = [
-        first, _add_attachment(owner, "second", "first"),
+        first, add_attachment(owner, "second", "first"),
         {"op": "set_field", "address": address.model_dump(mode="json"), "value": 0.2},
-        _add_attachment(owner, "third", "first"),
+        add_attachment(owner, "third", "first"),
     ]
     differences = tuple(MODEL_DIFFERENCE_BATCHES.validate_python({"batch": records})["batch"])
     effective = resolve_effective_model(model, ComponentRegistry(), differences)
@@ -199,8 +199,8 @@ def test_vector_operand_member_edit_does_not_reset_attachment_anchors(authored):
 def test_document_variant_only_changes_the_addressed_base_model(authored):
     raw = document_project(authored, evaluation=False)
     address = model_field_path(_wire_field("base", "operands", "factor", "value"))
-    _model_controller(raw)["wires"]["read"]["attachments"] = {
-        "base": _add_attachment(_attachment_owner("read"), "base", None, 0.9)["attachment"],
+    model_controller(raw)["wires"]["read"]["attachments"] = {
+        "base": add_attachment(attachment_owner("read"), "base", None, 0.9)["attachment"],
     }
     raw["sweep"] = {"rows": {
         "original": {},
@@ -228,7 +228,7 @@ def test_integer_range_uses_the_site_and_preserves_whole_request_ids(tmp_path, a
     }
     project = Project.model_validate(raw)
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, "integers", project)
+    save_project(folders.root / "integers", project)
     saved = folders.read("integers").project
     rule = saved.steps["train"].sweep.axes["batches"].range
     assert rule.model_dump(exclude_unset=True) == {"start": 2, "stop": 4, "count": 3}

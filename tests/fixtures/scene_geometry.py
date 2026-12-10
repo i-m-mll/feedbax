@@ -6,9 +6,8 @@ import sys
 
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.project import Project
-from feedbax.application.project_writer import dump_text_project
-from feedbax.contracts.project_io import ProjectConfiguration
 from tests.support.browser_seed_actions import FileSeed, FolderSeed
+from tests.support.saved_project import save_project
 
 
 _LINKS = ("upper", "forearm", "hand")
@@ -98,12 +97,7 @@ def seed_scene_project(root: Path, files: list[dict] | None = None) -> None:
     project = Project.model_validate({
         "documents": {file["id"]: file["document"] for file in files},
     })
-    for name, content in dump_text_project(
-        project, ProjectConfiguration(project=root.name, store="results")
-    ).items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
+    save_project(root, project)
 
 
 ACTIONS = {

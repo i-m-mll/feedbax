@@ -29,7 +29,7 @@ from feedbax.validity.source import plugin_packages
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import read_settled_project_plan
 from tests.support import derivative_witness as witness
-from tests.test_canonical_evaluate_admission import _save_project
+from tests.support.saved_project import save_project
 from tests.support.host import restart, wait_until
 _CAPTURE = Path(__file__).parent / "fixtures" / "derivative_fixed_points.json"
 _CALIBRATION_PLUGIN = "feedbax_witness_calibration"
@@ -262,7 +262,7 @@ def test_saved_derivative_operations_use_exact_model_task_and_rollout(private_ho
         functions=registry.expression_functions, python_tasks=registry.python_tasks,
     )
     project = "derivatives"
-    _save_project(folders, project, _project())
+    save_project(folders.root / project, _project())
     review = folders.read_plan(project, revision=None)
     assert not review.plan.diagnostics, review.plan.diagnostics
     jobs = JobService(host, registry, quick_duration=timedelta(seconds=60), runtime=WorkerRuntime(Path(sys.executable), review.project_root))
@@ -470,7 +470,7 @@ def test_the_library_of_an_analyze_step_without_states_lists_the_operations(inli
         projects, components=registry.components, operations=registry.operations,
         functions=registry.expression_functions, python_tasks=registry.python_tasks,
     )
-    _save_project(folders, "derivatives", _project())
+    save_project(folders.root / "derivatives", _project())
     revision = folders.read_plan("derivatives", revision=None).revision
     with TestClient(create_app(projects_dir=projects)) as client:
         response = client.post("/api/projects/derivatives/authoring/analyze", json={

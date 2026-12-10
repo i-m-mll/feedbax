@@ -3,7 +3,8 @@
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem
 from feedbax.contracts.studio_place import StudioSetPlace
 from feedbax.web.services.project_plan import row_problems
-from tests.test_set_document_plan import _entries, _plan, _project
+from tests.support.set_document_plan import _entries, _plan, _project
+from tests.support.saved_project import save_project
 
 
 def test_an_entry_that_does_not_fit_the_model_is_placed_on_that_entry_of_the_set_used_across_runs():
@@ -31,8 +32,7 @@ def test_an_entry_variable_linked_to_a_model_field_it_does_not_fit_is_placed_on_
 ):
     from feedbax.contracts.project import Project
     from feedbax.web.services.project_folder import ProjectFolderService
-    from tests.test_canonical_evaluate_admission import _save_project
-    from tests.test_set_view import PROJECT, _raw
+    from tests.support.set_view import PROJECT, _raw
 
     raw = _raw()
     raw["documents"]["bank"]["payload"]["entries"]["nominal"] = {
@@ -41,6 +41,6 @@ def test_an_entry_variable_linked_to_a_model_field_it_does_not_fit_is_placed_on_
         "task_links": {'component.plant.state."effector/velocity"': "wide"},
     }
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, PROJECT, Project.model_validate(raw))
+    save_project(folders.root / PROJECT, Project.model_validate(raw))
     problems = [problem for problem in row_problems(folders.read_plan(PROJECT, revision=None).plan) if problem.step == "train"]
     assert [problem.place for problem in problems] == [StudioSetPlace(part="set", set="bank", entry="nominal")]

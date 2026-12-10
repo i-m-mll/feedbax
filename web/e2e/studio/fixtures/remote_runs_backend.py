@@ -18,7 +18,7 @@ from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, Stud
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, verify_authorization
 from tests.support.browser_seed_actions import NonSeed
 from tests.support.store_transport import loopback_store
-from tests.test_session_rehearsal import ISSUER_KEY, _authorization
+from tests.support.session_rehearsal import ISSUER_KEY, _authorization
 
 
 class RehearsalVenue(LocalVenueProvider):

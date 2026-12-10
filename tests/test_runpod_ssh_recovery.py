@@ -22,7 +22,7 @@ from feedbax.orchestration.session_jobs import SessionJobs
 from feedbax.persistence.ssh_store import SSHStoreConnection
 from tests.support.session_venue import LocalVenueProvider
 from tests.support.host import admit, held_until_released, job_row, run_job, wait_until
-from tests.test_session_rehearsal import _authorization, _driver, _jobs, _request
+from tests.support.session_rehearsal import _authorization, _driver, _jobs, _request
 from tests.support.hang import HANG_SECONDS
 
 

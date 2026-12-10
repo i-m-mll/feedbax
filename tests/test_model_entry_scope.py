@@ -1,6 +1,6 @@
 """Model edits under a Set entry's scope, through the HTTP API, as the Model view makes them beside the Set view."""
 
-from tests.test_set_view import BASE, PROJECT, studio  # noqa: F401
+from tests.support.set_view import BASE, PROJECT
 
 RUN = {"variant": "default", "step": "train", "row": "default"}
 SCOPE = {"set": "bank", "entry": "pulse"}

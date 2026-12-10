@@ -27,7 +27,7 @@ from feedbax.plugins.declarations import DistributionSource, callable_declaratio
 from feedbax.synthesis.linear_methods import HistoryGains, ObserverGains, linear_synthesis_method
 from feedbax.synthesis.methods import SynthesisMethodRegistry
 from feedbax.tasks.document import TaskParameters
-from tests.test_project_parsimony import _verify_parsimony
+from tests.support.project_parsimony import verify_parsimony
 
 _STEPS = 60
 _HISTORY_METHOD = "feedbax.test_history_from_lqg"
@@ -182,4 +182,4 @@ def test_a_model_with_a_history_controller_has_a_parsimonious_file(registry, tmp
     stored = StoredModelDocument.from_lowered(history.model, registry.components)
     payload = stored.model_dump(mode="json", by_alias=True, exclude_unset=True)
     document = RootDocument(schema=STORED_MODEL_DOCUMENT_SCHEMA_ID, label="History Controller", payload=payload)
-    _verify_parsimony(tmp_path, Project(documents={"fixture": document}))
+    verify_parsimony(tmp_path, Project(documents={"fixture": document}))

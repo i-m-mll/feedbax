@@ -13,7 +13,7 @@ from feedbax.desktop.control import call_ticket
 from feedbax.desktop.release import addressed_home
 from feedbax.desktop.service import service_at
 from tests.support.hang import HANG_SECONDS
-from tests.test_desktop_project_open import _write_train
+from tests.support.desktop_project_open import write_train
 
 
 @contextmanager
@@ -50,7 +50,7 @@ def test_a_window_on_a_remounted_volume_restores_with_its_id(tmp_path):
         home = addressed_home(Path(studio_root).resolve())
         with _mounted(image, mountpoint):
             device = mountpoint.stat().st_dev
-            _write_train(mountpoint / "project")
+            write_train(mountpoint / "project")
             with service_at(home) as service:
                 opened = call_ticket(
                     service.control, {"project_folder": str(mountpoint.resolve() / "project")}, timeout=HANG_SECONDS,

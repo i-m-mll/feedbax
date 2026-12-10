@@ -19,7 +19,7 @@ from feedbax.contracts.run_rule import choose, metric_condition_holds, value_tex
 from feedbax.contracts.expression_text import (
     RuleBest, RuleChoice, RuleCondition, RuleInterval, RuleWithout, parse, parse_rule,
 )
-from tests.test_saved_update_series import definition
+from tests.support.saved_update_series import definition
 
 
 def test_rule_forms_parse_into_separate_terms() -> None:

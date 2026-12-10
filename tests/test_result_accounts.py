@@ -30,7 +30,7 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import job_row, token, wait_until
 from tests.support.object_memo import forget_read_objects, in_host_process
-from tests.test_canonical_evaluate_admission import _save_project
+from tests.support.saved_project import save_project
 from web.e2e.studio.fixtures.report_task_names import report_task_names_project
 
 
@@ -306,7 +306,7 @@ def test_a_figure_read_and_a_run_read_only_the_results_they_need(host, tmp_path,
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    _save_project(ProjectFolderService(tmp_path), "reports", report_task_names_project())
+    save_project(ProjectFolderService(tmp_path).root / "reports", report_task_names_project())
     store = ImmutableArtifactBlobProvider(tmp_path / "reports" / "results")
     path = "/api/projects/reports"
 

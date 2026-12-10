@@ -8,9 +8,9 @@ from web.e2e.studio.fixtures.canonical_evaluate import _seed
 
 def seed(home: str, project_id: str):
     """An Evaluate step over two Train steps' models, and a third Train step that reads the same Model."""
-    from tests.test_saved_light_run import _saved_light_definition
+    from tests.support.saved_light_run import saved_light_definition
 
-    raw = _saved_light_definition(paired=True)
+    raw = saved_light_definition(paired=True)
     steps = raw["steps"]
     for name in ("baseline", "report", "analyze"):
         steps.pop(name, None)
@@ -29,9 +29,9 @@ def seed(home: str, project_id: str):
 
 def seed_entries(home: str, project_id: str):
     """A Train step whose required sweep reads a Set of two entries with no differences."""
-    from tests.test_saved_light_run import _saved_light_definition
+    from tests.support.saved_light_run import saved_light_definition
 
-    raw = _saved_light_definition(paired=True)
+    raw = saved_light_definition(paired=True)
     raw["steps"] = {"train": raw["steps"]["train"]}
     for name in ("velocity-analysis", "velocity-figure", "velocity-report"):
         raw["documents"].pop(name, None)

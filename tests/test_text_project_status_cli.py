@@ -26,8 +26,8 @@ from tests.support.commands import backend, command
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.host import job_row, token, wait_until
 from tests.support.store_damage import writable_store_object
-from tests.test_portable_loaded_model import _check_plan, _expect, _load, _loaded, _seed, archive_bundle as archive_bundle
-from tests.test_text_project_plan_cli import _edit, _files as _all_files, _write_walkthrough
+from tests.support.portable_loaded_model import check_plan, expect, load, _loaded, seed
+from tests.support.text_project_plan_cli import _edit, _files as _all_files, write_walkthrough
 
 
 @pytest.fixture
@@ -69,9 +69,9 @@ def test_cli_reads_and_plans_a_portable_loaded_model(tmp_path, monkeypatch, caps
     _, _, _, _, archive, _ = archive_bundle
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
-        _seed(folders, "loaded")
-        loaded = _loaded(_expect(_load(client, "loaded", archive), 201))
-        expected = _check_plan(folders, "loaded")
+        seed(folders, "loaded")
+        loaded = _loaded(expect(load(client, "loaded", archive), 201))
+        expected = check_plan(folders, "loaded")
     root = tmp_path / "loaded"
     before = _files(root)
 
@@ -114,7 +114,7 @@ def test_cli_reads_and_plans_a_portable_loaded_model(tmp_path, monkeypatch, caps
 
 def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path, monkeypatch, request):
     root = (tmp_path / "saved").resolve()
-    project, _ = _write_walkthrough(root)
+    project, _ = write_walkthrough(root)
     managed = managed_train_project()
     project.steps["train"] = managed.steps["train"]
     project.documents.update(managed.documents)
@@ -239,7 +239,7 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path,
 
 def test_status_displays_failed_element_with_valid_siblings(tmp_path, monkeypatch):
     root = tmp_path / "saved"
-    _, files = _write_walkthrough(root)
+    _, files = write_walkthrough(root)
     invalid = json.loads(files["documents/velocity-figure.json"])
     invalid["payload"]["layers"]["bounds"]["style"] = {"band_alpha": -1}
     name = "documents/bad-figure.json"
@@ -295,7 +295,7 @@ def test_status_displays_failed_element_with_valid_siblings(tmp_path, monkeypatc
 
 def test_status_does_not_start_a_missing_host(tmp_path):
     root = tmp_path / "saved"
-    _, files = _write_walkthrough(root)
+    _, files = write_walkthrough(root)
     host_root = tmp_path / "host"
     with backend(tmp_path, host=HostClient(host_root, interpreter=None)) as state:
         code, out, err = command(state, "status", root)

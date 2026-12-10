@@ -25,7 +25,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.plugins.declarations import DistributionSource
 from feedbax.progress import track
 from feedbax.runtime.graph import Graph
-from tests.test_model_archive import _delay_archive
+from tests.support.model_archive import delay_archive
 
 _PORT = DatasetPort(schema_ids=("test.rows.v1",))
 _SPREAD = 128
@@ -78,7 +78,7 @@ def _closing_rows(
 
 @pytest.fixture(scope="module")
 def replicated(tmp_path_factory):
-    model, registry, first, second, raw, _ = _delay_archive(tmp_path_factory.mktemp("rows-archive"), x64=True)
+    model, registry, first, second, raw, _ = delay_archive(tmp_path_factory.mktemp("rows-archive"), x64=True)
     for function, key in ((_each_row, "each"), (_mapped_rows, "mapped"), (_closing_rows, "closing")):
         registry.operations.register_declaration(
             function, OperationDeclaration(

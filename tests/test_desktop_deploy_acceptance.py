@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 from tests.support.hang import HANG_SECONDS
-from tests.test_desktop_deploy import git
+from tests.support.desktop_deploy import git
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="a macOS app bundle")
 
@@ -243,7 +243,7 @@ def test_deploys_follow_develop_on_a_fixture(fixture):
     assert fixture.installed_commit() == later
     assert earlier not in {line["commit"] for line in fixture.lines("timings.jsonl") if line["outcome"] == "installed"}
 
-    from tests.test_desktop_idle_remote import Controller
+    from tests.support.desktop_idle_remote import Controller
 
     controller = Controller(fixture.app.parent / "state" / "jobs" / "runpod" / "controller")
     session = controller.record("open")

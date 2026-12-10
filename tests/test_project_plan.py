@@ -481,7 +481,7 @@ def test_generated_variant_ids_can_be_named_in_references():
 
 
 def test_axis_clauses_choose_current_rows_and_rank_binding_keeps_exact_keys():
-    from tests.test_saved_update_series import definition
+    from tests.support.saved_update_series import definition
 
     data = definition("last")
     data["steps"]["train"]["sweep"] = {

@@ -10,9 +10,9 @@ from feedbax.web.services.analyze_authoring import analyze_edit
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.trial_scope import preview_stored
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_managed_dynamics_operations import _dynamics_project
-from tests.test_project_analyze_plan import _operations
+from tests.support.saved_project import save_project
+from tests.support.managed_dynamics_operations import dynamics_project
+from tests.support.project_analyze_plan import _operations
 
 _KEY = RunKey("default", "analyze", "default")
 _TASK = {"kind": "task", "source": {"document": "simple-reaches-task"}}
@@ -20,7 +20,7 @@ _TASK = {"kind": "task", "source": {"document": "simple-reaches-task"}}
 
 def _undeclared(*, twice: bool = False) -> Project:
     """Cards whose Fixed points reads no Model or Task, and whose shared document declares neither."""
-    project = _dynamics_project()
+    project = dynamics_project()
     analysis = project["documents"]["dynamics-analysis"]["payload"]
     analysis["inputs"] = {"states": {"kind": "dataset"}}
     analysis["operations"]["roots"]["inputs"] = {}
@@ -72,13 +72,13 @@ def test_a_task_role_given_a_trained_model_is_refused():
 
 
 def test_each_declared_input_is_named_by_what_it_reads(tmp_path):
-    project = _dynamics_project()
+    project = dynamics_project()
     project["steps"]["train"]["label"] = "Trained net"
     project["steps"]["rollout"]["label"] = "Swept rollout"
     project["documents"]["simple-reaches-task"]["label"] = "Reaches task"
     project["documents"]["dynamics-analysis"]["payload"]["inputs"]["spare"] = {"kind": "model"}
     folders = ProjectFolderService(tmp_path / "projects")
-    _save_project(folders, "dynamics", Project.model_validate(project))
+    save_project(folders.root / "dynamics", Project.model_validate(project))
     with TestClient(create_app(projects_dir=folders.root, automatic_run="off")) as client:
         response = client.post("/api/projects/dynamics/authoring/analyze", json={
             "revision": folders.read("dynamics").revision, "key": {"variant": "default", "step": "analyze", "row": "default"},

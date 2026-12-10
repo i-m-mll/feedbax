@@ -7,13 +7,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from feedbax.builtins.dynamics_operations import HiddenStatePCAParameters, hidden_state_pca
-from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.rollout import RAW_STATES_SCHEMA
 from feedbax.dataset import Dataset, Variable
 from feedbax.contracts.project import Project
 from feedbax.contracts.semantic_values import semantic_key
-from feedbax.examples import load_shipped_projects
 from feedbax.host.light_jobs import dataset_member
 from feedbax.jobs import plan_attempt_key
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -24,7 +22,8 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.checked_runs import whole_train_runs
 from tests.support.host import job_row, token, wait_until
-from tests.test_canonical_evaluate_admission import _save_project
+from tests.support.saved_project import save_project
+from tests.support.managed_dynamics_operations import dynamics_project
 
 
 @pytest.fixture
@@ -32,84 +31,15 @@ def host(inline_host):
     return inline_host
 
 
-def _dynamics_project():
-    project = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
-    task_name = "simple-reaches-task"
-    task = project["documents"][task_name]["payload"]
-    task["fixed_steps"] = 8
-    task["epochs"]["move"]["end"]["length"] = "8 st"
-    task["validation_trials"] = dict(list(task["validation_trials"].items())[:2])
-    trained = {"step": "train", "checkpoint": "last"}
-    task_binding = {"kind": "task", "source": {"document": task_name}}
-    project["steps"] = {
-        "train": project["steps"]["simple-reaches"],
-        "rollout": {
-            "label": "Rollout",
-            "kind": "evaluate",
-            "base": {"inline": {"evaluation_type": "feedbax.rollout", "params": {
-                "seed": 7, "trial_policy": "paired", "trial_set": {"kind": "every_condition"},
-            }}},
-            "inputs": {"subject": trained},
-        },
-        "analyze": {
-            "label": "Analyze",
-            "kind": "analyze",
-            "base": {"inline": {
-                "inputs": {"states": {"kind": "dataset"}, "model": {"kind": "model"}, "task": {"kind": "task"}},
-                "operations": {
-                    "pca": {
-                        "label": "Pca",
-                        "operation": "feedbax.hidden_state_pca",
-                        "inputs": {"states": {"input": "states"}},
-                        "params": {"state": semantic_key("model", "state", ("cell",), "hidden")},
-                    },
-                    "roots": {
-                        "label": "Roots",
-                        "operation": "feedbax.fixed_points",
-                        "inputs": {"model": {"input": "model"}, "task": {"input": "task"}},
-                        "params": {"loss_tolerance": 1e-6, "max_updates": 1600},
-                    },
-                },
-                "views": {
-                    "pc-plane": {
-                        "label": "Pc plane",
-                        "inputs": {"trajectory": {"element": "pca", "product": "pca"}},
-                        "figure": {
-                            "data": ["trajectory"],
-                            "layout": {"pc": {"row": 1, "col": 1}},
-                            "layers": {"pc-plane": {
-                                "role": "trajectory", "panel": "pc", "mark": "line",
-                                "group": ["trial"],
-                                "select": {"checkpoint": {"index": 0}, "condition": {"index": 0}},
-                                "encode": {
-                                    "x": {"variable": "scores", "select": {"component": 1}},
-                                    "y": {"variable": "scores", "select": {"component": 2}},
-                                },
-                            }},
-                        },
-                    },
-                },
-            }},
-            "inputs": {"states": {"step": "rollout"}, "model": trained, "task": task_binding},
-        },
-    }
-    train_config = project["steps"]["train"]["base"]["inline"]["training_config"]
-    train_config.update(batch_size=1, replicates=1)
-    analysis = project["steps"]["analyze"]["base"]["inline"]
-    project["documents"]["dynamics-analysis"] = {"label": "Dynamics analysis", "schema": ANALYSIS_SCHEMA, "payload": analysis}
-    project["steps"]["analyze"]["base"] = {"document": "dynamics-analysis"}
-    return project
-
-
 @pytest.mark.parametrize(("axis", "checkpoint"), [("checkpoint", "last"), ("update", [{"every": 1}])])
 def test_pca_authoring_offers_only_the_bound_rollout_clock(host, tmp_path, monkeypatch, axis, checkpoint):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    project = _dynamics_project()
+    project = dynamics_project()
     project["steps"]["rollout"]["inputs"]["subject"]["checkpoint"] = checkpoint
     layer = project["documents"]["dynamics-analysis"]["payload"]["views"]["pc-plane"]["figure"]["layers"]["pc-plane"]
     layer["select"] = {axis: {"index": 0}, "condition": {"index": 0}}
     folders = ProjectFolderService(tmp_path / "projects")
-    _save_project(folders, "dynamics", Project.model_validate(project))
+    save_project(folders.root / "dynamics", Project.model_validate(project))
     with TestClient(create_app(projects_dir=folders.root, automatic_run="off")) as client:
         key = {"variant": "default", "step": "analyze", "row": "default"}
         response = client.post("/api/projects/dynamics/authoring/analyze", json={
@@ -127,8 +57,8 @@ def test_analyze_saved_activity_and_fixed_points_of_trained_example(host, tmp_pa
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1, light=1)
-    project = _dynamics_project()
-    _save_project(ProjectFolderService(tmp_path), "dynamics", Project.model_validate(project))
+    project = dynamics_project()
+    save_project(ProjectFolderService(tmp_path).root / "dynamics", Project.model_validate(project))
     url = "/api/projects/dynamics"
 
     def expect(response, code=200):
@@ -196,7 +126,7 @@ _TARGET_SIGNAL = semantic_key("task", "output", (), "target_pos")
 
 
 def _delay_pca_project():
-    project = _dynamics_project()
+    project = dynamics_project()
     del project["steps"]["train"]
     model = project["documents"]["point-mass"]["payload"]
     model["interior"]["components"]["cell"]["label"] = "Controller"
@@ -234,7 +164,7 @@ def test_pca_accepts_a_delayed_state_and_offers_only_vector_states(host, tmp_pat
     host.policy(compute=1, light=1)
     folders = ProjectFolderService(tmp_path / "projects")
     name = "delayed-pca"
-    _save_project(folders, name, Project.model_validate(_delay_pca_project()))
+    save_project(folders.root / name, Project.model_validate(_delay_pca_project()))
     url = f"/api/projects/{name}"
 
     def expect(response, status=200):

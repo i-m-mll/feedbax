@@ -18,9 +18,9 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.result_keeping import ResultKeeping, ResultKeepingRefused
 from feedbax.web.services.trial_scope import preview_stored
 from tests.support.host import wait_until
-from tests.test_held_outputs import PRODUCER, READER, _session, reader_fails  # noqa: F401
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_train_dataset_inputs import _ARMS, budget_project
+from tests.support.held_outputs import PRODUCER, READER, _session
+from tests.support.saved_project import save_project
+from tests.support.train_dataset_inputs import _ARMS, budget_project
 
 
 class _Clock:
@@ -289,7 +289,7 @@ def test_stop_keeping_result_is_refused_on_an_output_a_train_reads_compiling_onl
     folders = ProjectFolderService(
         tmp_path / "projects", operations=budget_bundle.operations, training_methods=budget_bundle.training_methods,
     )
-    _save_project(folders, "budgets", Project.model_validate(raw))
+    save_project(folders.root / "budgets", Project.model_validate(raw))
     revision = folders.read("budgets").revision
     keeping = ResultKeeping(folders, None, None)
 
@@ -314,7 +314,7 @@ def test_stop_keeping_result_on_a_shared_document_is_refused_for_a_train_reading
     folders = ProjectFolderService(
         tmp_path / "projects", operations=budget_bundle.operations, training_methods=budget_bundle.training_methods,
     )
-    _save_project(folders, "budgets", Project.model_validate(raw))
+    save_project(folders.root / "budgets", Project.model_validate(raw))
     keeping = ResultKeeping(folders, None, None)
 
     with pytest.raises(ResultKeepingRefused) as refused:

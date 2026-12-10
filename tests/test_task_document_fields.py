@@ -2,28 +2,17 @@
 
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.studio_trials import StudioTrialAuthoring
-from tests.test_evaluate_documents import TASK, _data
-from tests.test_model_document_edits import _URL, _Project
+from tests.support.evaluate_documents import TASK, _data
+from tests.support.model_document_edits import URL, _Project
+from tests.support.task_document_fields import save
 
 
 def _author(project, step, change=None, **body):
-    response = project.client.post(f"{_URL}/authoring/trials", json={
+    response = project.client.post(f"{URL}/authoring/trials", json={
         "revision": project.snapshot()["revision"], "run": project.run(step), "change": change, **body,
     })
     assert response.status_code == 200, response.text
     return StudioTrialAuthoring.model_validate(response.json())
-
-
-def _save(project, view):
-    for created in view.created:
-        response = project.client.post(f"{_URL}/files", json={
-            "revision": project.snapshot()["revision"], "files": [created.model_dump(mode="json", by_alias=True)],
-        })
-        assert response.status_code == 201, response.text
-    response = project.client.patch(_URL, json={
-        "revision": project.snapshot()["revision"], "files": [file.model_dump(mode="json") for file in view.files],
-    })
-    assert response.status_code == 200, response.text
 
 
 def _text(project, step, path):
@@ -57,7 +46,7 @@ def test_a_sweep_of_a_task_variable_stays_on_it_when_the_variables_are_reordered
         path = "/task/variables/gain/value"
         view = _author(project, "fee", {"kind": "expression", "path": path, "edit": {"kind": "text", "text": "0.1, 0.15, 0.2"}})
         assert not view.problems, view.problems
-        _save(project, view)
+        save(project, view)
         assert sorted(_gain(project)) == [0.1, 0.15, 0.2]
         swept = next(field for field in _author(project, "fee").fields if field.path == path)
         assert swept.sweep is not None
@@ -81,7 +70,7 @@ def test_equivalent_epoch_units_keep_train_and_evaluation_requests_current(tmp_p
         path = "/task/epochs/move/end/length"
         view = _author(project, "fee", {"kind": "expression", "path": path, "edit": {"kind": "text", "text": text}})
         assert not view.problems, view.problems
-        _save(project, view)
+        save(project, view)
         return requests()
 
     with project.client:
@@ -111,10 +100,10 @@ def test_a_number_given_to_a_draw_is_set_and_swept_as_a_field_of_its_own(tmp_pat
         path = "/task/variables/start/value/args/0/args/0"
         view = _author(project, "fee", {"kind": "expression", "path": path, "edit": {"kind": "text", "text": "-0.35"}})
         assert not view.problems, view.problems
-        _save(project, view)
+        save(project, view)
         assert _text(project, "fee", path) == "-0.35"
         assert _start_low(project) == [-0.35]
         view = _author(project, "fee", {"kind": "expression", "path": path, "edit": {"kind": "text", "text": "-0.4, -0.3"}})
         assert not view.problems, view.problems
-        _save(project, view)
+        save(project, view)
         assert sorted(_start_low(project)) == [-0.4, -0.3]

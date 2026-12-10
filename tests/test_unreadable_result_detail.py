@@ -19,7 +19,7 @@ from feedbax.web.app import create_app
 from tests.support.host import wait_until
 from tests.support.object_memo import in_host_process
 from tests.support.populated_project import NAME, SMALL
-from tests.test_studio_costs import _URL, _plan, _studio
+from tests.support.studio_costs import URL, _plan, studio
 
 _EVALUATE = "evaluate-0"
 _ANALYSIS = "velocity-analysis-0"
@@ -70,8 +70,8 @@ def _shown(client: TestClient) -> dict:
 
 def _detail(client: TestClient) -> dict:
     """The detail of the Evaluate's results, as a window that shows its run reads it."""
-    revision = client.get(_URL).json()["revision"]
-    response = client.post(f"{_URL}/run-details", json={"revision": revision, "keys": [{
+    revision = client.get(URL).json()["revision"]
+    response = client.post(f"{URL}/run-details", json={"revision": revision, "keys": [{
         "variant": "default", "step": _EVALUATE, "row": "default",
     }]})
     assert response.status_code == 200, response.text
@@ -93,7 +93,7 @@ def test_an_unreadable_detail_gives_one_status_in_every_reader_and_process_and_r
     """Caught: a detail failure kept by one process, so `feedbax status` says succeeded until a window has shown the
     result, then corrupt, and a new backend says succeeded again and reuses it."""
     unreadable = _Unreadable(monkeypatch)
-    with _studio(tmp_path, SMALL) as (client, store, _):
+    with studio(tmp_path, SMALL) as (client, store, _):
         shown = _shown(client)
         made = shown["result"]["job_id"]
         unreadable.manifests.add(shown["result"]["receipt"]["manifest_sha256"])
@@ -118,7 +118,7 @@ def _remade(client: TestClient, made: str) -> dict:
 def test_a_run_of_a_reader_runs_an_unreadable_producer_again_in_the_same_submission(tmp_path, monkeypatch):
     """Caught: admission reuses a producer whose detail it has not read, and its reader is refused when it opens it."""
     unreadable = _Unreadable(monkeypatch)
-    with _studio(tmp_path, SMALL) as (client, store, _):
+    with studio(tmp_path, SMALL) as (client, store, _):
         shown = _shown(client)
         made = shown["result"]["job_id"]
         unreadable.manifests.add(shown["result"]["receipt"]["manifest_sha256"])
@@ -133,7 +133,7 @@ def test_a_store_check_keeps_an_unreadable_detail_recorded_until_it_reads(tmp_pa
     """Caught: a check whose byte read clears the record of a detail that still cannot be read, or one that never
     clears it once the detail reads again."""
     unreadable = _Unreadable(monkeypatch)
-    with _studio(tmp_path, SMALL) as (client, store, _):
+    with studio(tmp_path, SMALL) as (client, store, _):
         shown = _shown(client)
         attempt = shown["result"]["job_id"]
         manifest = shown["result"]["receipt"]["manifest_sha256"]
@@ -157,7 +157,7 @@ def test_a_detail_whose_read_failed_is_read_again_by_the_next_request(tmp_path, 
     result unshown or corrupt."""
     failing = [True]
     original = ImmutableArtifactBlobProvider.get_object
-    with _studio(tmp_path, SMALL) as (client, store, _):
+    with studio(tmp_path, SMALL) as (client, store, _):
         manifest = _shown(client)["result"]["receipt"]["manifest_sha256"]
         result_accounts._store_accounts.cache_clear()
 

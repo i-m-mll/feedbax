@@ -7,15 +7,14 @@ import shutil
 
 from fastapi.testclient import TestClient
 
-from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.base import DEFAULT_MANIFEST_ROOT_ENV
 from feedbax.contracts.jobs import JobStatus
 from feedbax.contracts.project import Project
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.planner.project_plan import RunKey
 from feedbax.web.app import create_app
 from tests.support.host import token, wait_until
 from tests.support.managed_train_fixture import managed_stored_train_payload
+from tests.support.saved_project import save_project
 
 ROWS = ("first", "second")
 
@@ -29,10 +28,7 @@ def _write(root: Path, seed: int, rows=ROWS) -> None:
     for path in root.iterdir() if root.exists() else ():
         if path.name != "results":
             shutil.rmtree(path) if path.is_dir() else path.unlink()
-    for relative, data in dump_text_project(project, ProjectConfiguration(project="reach", store="results")).items():
-        path = root / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(root, project, name="reach")
 
 
 @contextmanager

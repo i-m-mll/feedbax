@@ -34,8 +34,8 @@ from feedbax.runtime._graph_key_schedule import model_initialization_key
 from feedbax.tasks.document import TaskParameters
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import job_row, token, wait_until
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_document_train_pair import authored_documents, document_project
+from tests.support.saved_project import save_project
+from tests.support.document_train_pair import authored_documents, document_project
 
 
 @pytest.fixture
@@ -216,7 +216,7 @@ def test_saved_evaluates_use_their_own_trials_and_the_placing_trains_weights(hos
     task = task.model_copy(update={"validation_trials": task.validation_trials[-1:]})
     placement = {"axis": {"set": "bank"}, "sampling": {"kind": "listed"}}
     project = _curl_evaluation_project(authored, bank, trial, placement)
-    _save_project(folders, "placing-train", project)
+    save_project(folders.root / "placing-train", project)
     snapshot = folders.read_plan("placing-train", revision=None)
     assert not snapshot.plan.diagnostics, snapshot.plan.diagnostics
 

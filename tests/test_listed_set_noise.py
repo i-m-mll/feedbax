@@ -17,7 +17,7 @@ from feedbax.jobs import JobService
 from feedbax.planner.project_plan import RunKey
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import job_row, token, wait_until
-from tests.test_canonical_evaluate_admission import _save_project
+from tests.support.saved_project import save_project
 
 
 @pytest.fixture
@@ -105,7 +105,7 @@ def _project(*, sampling="listed", random=True, retention=None):
 
 
 def _run(jobs, host, folders, project_id, authored):
-    _save_project(folders, project_id, authored)
+    save_project(folders.root / project_id, authored)
     plan = folders.read_plan(project_id, revision=None)
     key = RunKey("default", "rollout", "default")
     row = plan.plan.row(key)

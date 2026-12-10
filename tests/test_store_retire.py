@@ -12,12 +12,10 @@ import time
 import pytest
 
 from feedbax.application.bundle import new_application_registry_bundle
-from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.effective_success import INDEX_REF, decode_success_index
 from feedbax.contracts.model_address import ModelAddress
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.project_sweep import Sweep, model_field_path
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.host.plan_history import plan_run_key
@@ -33,7 +31,8 @@ from feedbax.persistence.store_sync import sync_store
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.commands import backend, command
 from tests.support.host import job_row, token, wait_until
-from tests.test_project_analyze_plan import _project
+from tests.support.project_analyze_plan import _project
+from tests.support.saved_project import save_project
 
 
 @dataclass(frozen=True)
@@ -60,10 +59,7 @@ class Stores:
 
 
 def _save(folders: ProjectFolderService, name: str, project, store: Path) -> Path:
-    for relative, data in dump_text_project(project, ProjectConfiguration(project=name, store=str(store))).items():
-        path = folders.root / name / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(folders.root / name, project, store=str(store))
     return folders.root / name
 
 

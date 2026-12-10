@@ -3,13 +3,12 @@
 from pathlib import Path
 
 from feedbax.contracts.project import Project
-from feedbax.application.project_writer import dump_text_project
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.rollout import ROLLOUT_TYPE
 from feedbax.desktop.release import AppPaths
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.browser_seed_actions import FileSeed, HomeSeed, print_action
+from tests.support.saved_project import save_project
 
 
 TARGET_Y = "task.variables.target.value.args.1.value"
@@ -39,10 +38,7 @@ def seed_train_variants(home: str, project_id: str):
     definition["sweep"] = {"rows": {"base": {"label": "Baseline"}, "compare": {"from": "base", "label": "Comparison"}}}
     root = AppPaths.resolve(instance_root=Path(home)).web / "projects" / project_id
     project = Project.model_validate(definition)
-    for name, data in dump_text_project(project, ProjectConfiguration(project=project_id, store="results")).items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(root, project, name=project_id)
     return ProjectFolderService(root.parent).open(project_id).snapshot.project_id
 
 

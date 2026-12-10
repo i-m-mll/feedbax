@@ -7,40 +7,14 @@ import pytest
 
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_resolution import ResolutionCode
-from feedbax.examples import load_shipped_projects
 from feedbax.planner.project_plan import PlannedAnalyzeRun, compile_project
-from tests.test_project_analyze_plan import _operations
-from tests.test_project_report_plan import _report_project
+from tests.support.project_analyze_plan import _operations
+from tests.support.project_report_plan import report_project
+from tests.support.document_subjects import _evaluate, _project
 
 
 def _subject(document: str) -> dict:
     return {"kind": "initial_model", "source": {"document": document}}
-
-
-def _evaluate(subject, sweep=None) -> dict:
-    step = {
-        "label": "Reaches", "kind": "evaluate",
-        "base": {"inline": {"evaluation_type": "feedbax.rollout", "params": {
-            "seed": 17, "trial_policy": "paired", "variation": [],
-            "trial_set": {"kind": "every_condition"}, "input_bindings": {"target_pos": "target_pos"},
-        }}},
-        "inputs": {"subject": subject, "task": {"kind": "task", "source": {"document": "task"}}},
-    }
-    return step | ({"sweep": sweep} if sweep is not None else {})
-
-
-def _project(**steps) -> dict:
-    """Two Model documents, ``point-mass`` and ``heavy``, and a short Task, with ``steps``."""
-    shipped = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
-    task = shipped["documents"]["simple-reaches-task"]
-    task["payload"]["fixed_steps"] = 8
-    task["payload"]["epochs"]["move"]["end"]["length"] = "8 st"
-    model = shipped["documents"]["point-mass"]
-    heavy = {
-        "label": "Heavy point mass", "schema": model["schema"], "base": {"document": "point-mass"},
-        "differences": {"/interior/components/plant/fields/mass": {"value": 2.0}},
-    }
-    return {"documents": {"point-mass": model, "heavy": heavy, "task": task}, "steps": steps}
 
 
 _LISTED = [_subject("point-mass"), _subject("heavy")]
@@ -103,7 +77,7 @@ def test_unbound_mixed_and_retyping_subjects_are_refused_once():
 
 def test_an_analyze_gathers_listed_documents_keyed_by_run_along_the_input_axis():
     """Caught: a consumer of a listed-document Evaluate sees one member, or members keyed by list position."""
-    report = _report_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    report = report_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     raw = _project(reaches=_evaluate(_LISTED, _AXIS))
     raw["documents"]["velocity-analysis"] = report["documents"]["velocity-analysis"]
     del raw["documents"]["velocity-analysis"]["payload"]["views"]

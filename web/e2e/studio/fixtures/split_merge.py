@@ -6,9 +6,9 @@ from web.e2e.studio.fixtures.managed_report import requests
 
 
 def seed(home: str, project_id: str):
-    from tests.test_project_report_plan import _report_project
+    from tests.support.project_report_plan import report_project
 
-    return _seed(home, project_id, _report_project().model_dump(mode="json", by_alias=True, exclude_unset=True))
+    return _seed(home, project_id, report_project().model_dump(mode="json", by_alias=True, exclude_unset=True))
 
 
 ACTIONS = {

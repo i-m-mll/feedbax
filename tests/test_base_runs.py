@@ -12,6 +12,7 @@ from feedbax.contracts.project_resolution import ResolutionCode, ResolvedStep, r
 from feedbax.contracts.project_sweep import SetValue, SweepInputMember, count_sweep, expand_sweep
 from feedbax.planner.project_plan import compile_project
 from tests.support.managed_train_fixture import managed_train_project
+from tests.support.saved_project import save_project
 
 
 LEARNING_RATE = "settings.optimizer.learning_rate.value"
@@ -265,12 +266,11 @@ def test_starting_a_train_from_another_trains_checkpoint_continues_every_run_of_
     from feedbax.contracts.studio_authoring import StudioTrainStartRequest
     from feedbax.web.services.project_folder import ProjectFolderService
     from feedbax.web.services.train_start import prepare_train_start
-    from tests.test_canonical_evaluate_admission import _save_project
 
     data = _with_optional(_project(), copy=_optional("copy"))
     data["steps"]["next"] = deepcopy(data["steps"]["fit"]) | {"label": "Next"}
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, "continued", Project.model_validate(data))
+    save_project(folders.root / "continued", Project.model_validate(data))
     edit = prepare_train_start(folders, "continued", "next", StudioTrainStartRequest(
         revision=folders.read("continued").revision, source=StepReference(step="fit", checkpoint="last"),
     ))

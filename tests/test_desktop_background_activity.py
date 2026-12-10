@@ -15,8 +15,6 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from feedbax.application.project_writer import dump_text_project
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.desktop.__main__ import _register_stop
 from feedbax.desktop.transport import ScriptedWindows
 from feedbax.desktop.activity import register_activity
@@ -24,23 +22,15 @@ from feedbax.host import HostClient
 from feedbax.host.records import AdmissionItem
 from feedbax.web.app import create_app
 from tests.support import minimal_worker
-from tests.support.managed_train_fixture import managed_train_project
-from tests.test_desktop_project_open import _desktop_clients, _ticket_result
+from tests.support.desktop_project_open import desktop_clients, ticket_result
 from tests.support.host import (
     HELD_UNTIL_STOPPED, admit, held_until_released, job_row, restart, run_job, wait_until,
 )
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import no_guards
+from tests.support.desktop_background_activity import _project
 
 ACTIVITY = "/_desktop/activity"
-
-
-def _project(root: Path, *, batches: int) -> None:
-    project = managed_train_project(batches=batches)
-    for name, content in dump_text_project(project, ProjectConfiguration(project=root.name, store="results")).items():
-        file = root / name
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_bytes(content)
 
 
 @pytest.mark.real_process(
@@ -58,7 +48,7 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
     _project(projects / "long", batches=3000)
     release = Path(sys.executable).resolve().parent.parent
     app = create_app(projects_dir=projects, desktop_release=release)
-    transport, control, browser = _desktop_clients(app)
+    transport, control, browser = desktop_clients(app)
     register_activity(app, "fixture")
     control.headers["X-Feedbax-Release"] = "fixture"
     server = SimpleNamespace(should_exit=False)
@@ -88,7 +78,7 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
         return item["job_id"]
 
     def exchange(client: TestClient, payload: dict, *, activity: bool = False) -> None:
-        ticket = _ticket_result(control.post("/_desktop/ticket", json=payload))
+        ticket = ticket_result(control.post("/_desktop/ticket", json=payload))
         granted = client.post("/_desktop/exchange", headers={
             **origin, "X-Feedbax-Ticket": ticket["ticket"],
         })
@@ -201,7 +191,7 @@ def test_background_observation_does_not_start_an_idle_host(tmp_path, monkeypatc
     root = tmp_path / "missing-host"
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(root))
     app = create_app(projects_dir=tmp_path / "projects")
-    transport, control, _ = _desktop_clients(app)
+    transport, control, _ = desktop_clients(app)
     register_activity(app, "fixture")
     control.headers["X-Feedbax-Release"] = "fixture"
     with TestClient(app):

@@ -23,11 +23,12 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.checked_runs import whole_train_runs
 from tests.support.host import job_row, token, wait_until
-from tests.test_builtin_operations import _PARAMETERS, _states
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_evaluate_condition_coordinates import DISTANCE, _project as listed_set_project
+from tests.support.builtin_operations import PARAMETERS, _states
+from tests.support.saved_project import save_project
+from tests.support.evaluate_condition_coordinates import DISTANCE, _project as listed_set_project
 from tests.support.documents import editing
-from tests.test_project_report_plan import _compile, _operations, _report_project
+from tests.support.project_report_plan import _compile, report_project
+from tests.support.project_analyze_plan import _operations
 
 
 @pytest.fixture
@@ -68,9 +69,9 @@ def _body(table):
 
 
 def test_saved_table_keeps_the_exact_selected_values(tmp_path):
-    project = _report_project()
+    project = report_project()
     with editing(project, "velocity-analysis") as analysis:
-        analysis["operations"]["align"]["params"] = _PARAMETERS.model_dump()
+        analysis["operations"]["align"]["params"] = PARAMETERS.model_dump()
         analysis["views"]["values"] = _table_view(1, state_time=1)
     with editing(project, "velocity-report") as report_doc:
         report_doc["blocks"].append({"table": "values", "caption": "By condition"})
@@ -158,7 +159,7 @@ def test_table_and_report_use_current_set_names_without_rerunning_table(host, tm
     project = "listed-table"
     url = f"/api/projects/{project}"
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, project, Project.model_validate(definition))
+    save_project(folders.root / project, Project.model_validate(definition))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         revision = client.get(url).raise_for_status().json()["revision"]
 
@@ -293,7 +294,7 @@ def test_a_repeated_report_writes_one_figure_and_one_table_per_run(host, tmp_pat
     }
     project = "repeated-report"
     url = f"/api/projects/{project}"
-    _save_project(ProjectFolderService(tmp_path), project, Project.model_validate(definition))
+    save_project(ProjectFolderService(tmp_path).root / project, Project.model_validate(definition))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         revision = client.get(url).raise_for_status().json()["revision"]
         response = client.post(f"{url}/train-runs", json={

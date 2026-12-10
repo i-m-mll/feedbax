@@ -17,10 +17,9 @@ import sys
 import tempfile
 
 from feedbax.contracts.project import Project
-from feedbax.contracts.project_io import ProjectConfiguration
-from feedbax.application.project_writer import dump_text_project
 from feedbax.examples import load_shipped_projects
 from feedbax.host.source import host_source
+from tests.support.saved_project import save_project
 
 SMALL, LARGE = 5, 40
 """The two sizes, in steps, between which a cost that should not grow is compared."""
@@ -34,10 +33,10 @@ _FAST_SIZES = (SMALL, 2 * SMALL)
 def parts() -> tuple[dict, dict, dict]:
     """The documents of a short point-mass Train, its Evaluate's two Analyses and a Report, with the Train step and
     the Report step that reads the Analysis `velocity-analysis`."""
-    from tests.test_project_report_plan import _report_project
+    from tests.support.project_report_plan import report_project
 
     shipped = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
-    source = _report_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    source = report_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     train = shipped["steps"]["simple-reaches"]
     trial = train["base"]["inline"]["trial_documents"]
     documents = {trial[part]["document"]: shipped["documents"][trial[part]["document"]] for part in ("model", "task", "objective")}
@@ -147,22 +146,13 @@ def swept_project(steps: int, width: int) -> Project:
     return Project.model_validate({"documents": documents, "steps": authored})
 
 
-def write_project(root: Path, steps: int) -> None:
-    for name, data in dump_text_project(
-        populated_project(steps), ProjectConfiguration(project=root.name, store="results"),
-    ).items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
-
-
 def saved_project(steps: int, folder: Path) -> None:
     """Copy the project of `steps` steps and its saved results to `folder`."""
     _clone(_kept(steps), folder)
 
 
 def copy_results(steps: int, folder: Path) -> None:
-    """Give a project that `write_project` wrote in `folder` its saved results."""
+    """Give a project that `save_project` wrote in `folder` its saved results."""
     _clone(_kept(steps) / "results", folder / "results")
 
 
@@ -219,7 +209,7 @@ def _run_everything(root: Path, steps: int) -> None:
     from feedbax.web.app import create_app
     from tests.support.inline_host import InlineHost
 
-    write_project(root / NAME, steps)
+    save_project(root / NAME, populated_project(steps))
     with tempfile.TemporaryDirectory(prefix="feedbax-populated-") as home:
         paths = AppPaths.resolve(instance_root=Path(home).resolve())
         paths.configure_studio()

@@ -6,13 +6,10 @@ import os
 import secrets
 import shutil
 import signal
-import sqlite3
 import subprocess
 import sys
-import time
-from contextlib import ExitStack, closing
+from contextlib import ExitStack
 from dataclasses import asdict, replace
-from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
@@ -24,13 +21,10 @@ from feedbax.contracts.execution_target import SessionTargetProfile
 from feedbax.contracts.project import Project
 from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project_io import ProjectConfiguration, project_declaration_name
-from feedbax.planner.project_plan import RunKey
 from feedbax.host import HostClient, HostError
 from feedbax.host.session import initialize_session
 from feedbax.jobs import JobService, take_custody
-from feedbax.orchestration.session import (
-    KeepOpen, ProviderResource, SessionAuthorization, SessionDriver, SessionError, SessionRealization, SessionRequest,
-)
+from feedbax.orchestration.session import KeepOpen, ProviderResource, SessionError, SessionRealization
 from feedbax.orchestration.session_jobs import CollectedAttempt, SessionJobs
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -40,18 +34,15 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from feedbax.web.services.remote_runs import ProjectRemoteRuns, StudioRemoteRuns, StudioVenue, StudioVenueQuote
-from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, evidence, verify_authorization
-from tests.test_canonical_evaluate_admission import managed_evaluation_definition
+from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider
+from tests.support.canonical_evaluate_admission import managed_evaluation_definition
 from tests.support.host import HELD_UNTIL_STOPPED, admit, run_job, until_exists, wait_until
 from tests.support.inline_host import inline_host_at
 from tests.support.hang import HANG_SECONDS
+from tests.support.session_rehearsal import EVALUATE, PROJECT, TRAIN, _authorization, _driver, _jobs, _request, terminal_without_rpc
 
 
-PROJECT = "reaching"
-TRAIN = RunKey("default", "train", "default")
-EVALUATE = RunKey("default", "baseline", "default")
 TOKEN = "save-train-and-evaluate"
-ISSUER_KEY = b"fixture issuing key for the local rehearsal"
 
 
 class _LostAcquisitionReply(LocalVenueProvider):
@@ -98,30 +89,6 @@ class _VenueInProcess(LocalVenueProvider):
         shutil.rmtree(self.directory(resource))
 
 
-def _driver(root, provider):
-    return SessionDriver(root, provider, verify_authorization=partial(verify_authorization, key=ISSUER_KEY))
-
-
-def _request(provider, *, maximum=120_000):
-    return SessionRequest(
-        id=uuid4(), target=provider.target, resources={"compute": 1}, environment=ENVIRONMENT,
-        lifecycle=KeepOpen(), maximum_microusd=maximum,
-    )
-
-
-def _authorization(request, **changes):
-    fields = {
-        "operator": "local-operator", "method": "test-issuer", "request_digest": request.digest,
-        "expires_at_ms": time.time_ns() // 1_000_000 + 150_000,
-        "ceiling_microusd": request.maximum_microusd,
-    } | changes
-    return SessionAuthorization(**fields, evidence=evidence(fields, ISSUER_KEY))
-
-
-def _jobs(client):
-    return JobService(client, new_application_registry_bundle())
-
-
 def _controller(root: Path, provider_root: Path, projects: Path, gate: Path, session_id):
     """Run one real delegation, lose the reply, then exit the controller process."""
     def make_jobs(client):
@@ -152,14 +119,6 @@ def _controller(root: Path, provider_root: Path, projects: Path, gate: Path, ses
         assert str(error) == "admission reply lost"
     else:
         raise AssertionError("Didn't interrupt the accepted delegation.")
-
-
-def _terminal_without_rpc(database: Path, *, count: int = 2):
-    if not database.exists():
-        return None
-    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
-        rows = db.execute("SELECT id, state, outcome FROM jobs ORDER BY seq").fetchall()
-    return rows if len(rows) == count and all(row[2] is not None for row in rows) else None
 
 
 def test_remote_stop_accepts_before_contacting_the_venue(local_host, tmp_path, monkeypatch):
@@ -332,7 +291,7 @@ TrainingLoop.run_block = execute
         )
         assert process.returncode == 0, process.stdout + process.stderr
         (gate / "release").touch()
-        rows = wait_until(lambda: _terminal_without_rpc(venue / "host" / "host.sqlite"))
+        rows = wait_until(lambda: terminal_without_rpc(venue / "host" / "host.sqlite"))
         assert [row[1] for row in rows] == ["succeeded", "succeeded"], rows
         train_id, evaluation_id = (row[0] for row in rows)
 

@@ -33,19 +33,11 @@ from feedbax.persistence.canonical_evaluate import read_resolved_evaluation
 from feedbax.training.evaluation_variant import resolve_evaluation_variant, validate_evaluation_source
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import read_settled_project_plan
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_document_train_pair import authored, document_project  # noqa: F401
+from tests.support.saved_project import save_project
+from tests.support.document_train_pair import document_project
 from tests.support.model_documents import read_changed_model
 from tests.support.host import job_row, token, wait_until
-from tests.test_model_document_plan import (
-    _add_attachment,
-    _attachment_address,
-    _attachment_owner,
-    _end,
-    _model_controller,
-    _scale_attachment,
-    _wire,
-)
+from tests.support.model_document_plan import add_attachment, attachment_address, attachment_owner, _end, model_controller, scale_attachment, _wire
 
 
 @pytest.fixture
@@ -67,9 +59,9 @@ def test_saved_model_differences_evaluate_the_document_train_model(host, tmp_pat
     raw = document_project(authored, evaluation=True)
     steps = raw["steps"]
     steps["condition"] = deepcopy(steps["baseline"])
-    _model_controller(raw)["wires"]["read"]["attachments"] = {
-        "retain": _scale_attachment(0.8),
-        "remove": _scale_attachment(0.5),
+    model_controller(raw)["wires"]["read"]["attachments"] = {
+        "retain": scale_attachment(0.8),
+        "remove": scale_attachment(0.5),
     }
 
     def step(variation):
@@ -87,7 +79,7 @@ def test_saved_model_differences_evaluate_the_document_train_model(host, tmp_pat
         "op": "add", "value": [[0.0]],
     }})
     steps["retired"] = step({"mass": {"path": "nodes.plant.params.mass", "op": "replace", "value": 2.0}})
-    _save_project(folders, project, Project.model_validate(raw))
+    save_project(folders.root / project, Project.model_validate(raw))
     snapshot = folders.read_plan(project, revision=None)
     problems = {item.step: item for item in snapshot.plan.diagnostics}
     assert set(problems) == {"learned", "retired"}, problems
@@ -109,7 +101,7 @@ def test_saved_model_differences_evaluate_the_document_train_model(host, tmp_pat
     curl = RunKey("default", "curl", "default")
     assert previous[baseline] == previous[condition]
 
-    owner = _attachment_owner("read")
+    owner = attachment_owner("read")
 
     def edit(difference):
         snapshot = folders.read(project)
@@ -119,15 +111,15 @@ def test_saved_model_differences_evaluate_the_document_train_model(host, tmp_pat
             "command": {"operation": {"op": "set_attachment", "difference": difference}},
         }), registry.components).result
 
-    assert edit(_add_attachment(owner, "invalid", "missing")).status == "refused"
+    assert edit(add_attachment(owner, "invalid", "missing")).status == "refused"
     for difference in (
-        _add_attachment(owner, "add", "remove", 0.4),
+        add_attachment(owner, "add", "remove", 0.4),
         {
             "op": "change",
-            "address": _attachment_address(owner, "retain"),
-            "attachment": _scale_attachment(0.6),
+            "address": attachment_address(owner, "retain"),
+            "attachment": scale_attachment(0.6),
         },
-        {"op": "remove", "address": _attachment_address(owner, "remove")},
+        {"op": "remove", "address": attachment_address(owner, "remove")},
     ):
         applied = edit(difference)
         assert applied.status == "applied", applied
@@ -300,7 +292,7 @@ def test_saved_source_field_rebuilds_derived_owner(host, tmp_path, authored):  #
     )
     jobs = JobService(host, registry)
     raw, config, samples = _thelen_project(authored)
-    _save_project(folders, "thelen", Project.model_validate(raw))
+    save_project(folders.root / "thelen", Project.model_validate(raw))
     snapshot = folders.read_plan("thelen", revision=None)
     assert not snapshot.plan.diagnostics, snapshot.plan.diagnostics
     keys = {step: RunKey("default", step, "default") for step in ("train", "baseline", "condition")}
@@ -381,18 +373,18 @@ def test_saved_evaluate_refuses_undeclared_subject_owner(host, tmp_path, authore
     valid = Project.model_validate(raw)
     folders = ProjectFolderService(tmp_path / "projects")
     project = "undeclared-owner"
-    _save_project(folders, project, valid)
+    save_project(folders.root / project, valid)
     initial = folders.read_plan(project, revision=None).plan
     assert not initial.diagnostics
 
-    controller = _model_controller(raw)
+    controller = model_controller(raw)
     controller["components"]["passthrough"] = {
         "kind": "leaf", "label": "Passthrough", "type": "feedbax.Activation", "fields": {"activation": "identity"},
     }
     original = controller["wires"]["read"]
     original["target"], output = _end("passthrough", "input"), original["target"]
     controller["wires"]["read-output"] = _wire(_end("passthrough", "output"), output)
-    _save_project(folders, project, Project.model_validate(raw))
+    save_project(folders.root / project, Project.model_validate(raw))
     snapshot = folders.read_plan(project, revision=None)
     plan = snapshot.plan
     assert {run.key.step for run in plan.runs} == {"train"}
@@ -418,7 +410,7 @@ def test_saved_evaluate_refuses_undeclared_subject_owner(host, tmp_path, authore
     assert len(refused) == 2 and all(item.disposition == "rejected" for item in refused)
     assert not host.jobs(project=snapshot.project_id)
 
-    _save_project(folders, project, valid)
+    save_project(folders.root / project, valid)
     restored = folders.read_plan(project, revision=None).plan
     assert not restored.diagnostics
     assert [(run.key, run.request_id) for run in restored.runs] == [
@@ -436,7 +428,7 @@ def test_a_model_document_that_changes_the_trained_clock_is_refused_at_its_field
     }
     raw["steps"]["baseline"]["base"]["inline"]["trial_documents"] = {"model": {"document": "slow-model"}}
     folders = ProjectFolderService(tmp_path / "projects")
-    _save_project(folders, "slow-clock", Project.model_validate(raw))
+    save_project(folders.root / "slow-clock", Project.model_validate(raw))
     (problem,) = folders.read_plan("slow-clock", revision=None).plan.diagnostics
     assert problem.step == "baseline"
     assert problem.path == "/step_seconds"
@@ -456,7 +448,7 @@ def _curl_addition():
             },
         },
         *(
-            {"op": op, "address": _attachment_owner(wire) | {"composites": []}, "source": source, "target": target}
+            {"op": op, "address": attachment_owner(wire) | {"composites": []}, "source": source, "target": target}
             for op, wire, source, target in (
                 ("rewire", "plant-wire", _end("wrapper", "force"), _end("curl", "force")),
                 ("add_wire", "curl-drive", _end("curl", "force"), _end("plant", "force")),

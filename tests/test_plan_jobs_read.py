@@ -27,6 +27,7 @@ from feedbax.web.services.project_folder import ProjectRevisionConflict
 from tests.support.checked_runs import whole_train_runs
 from tests.support.host import admit, run_job, token, wait_until
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_stored_train_payload, managed_train_project
+from tests.support.saved_project import save_project
 
 
 def _write_project(root: Path, payload: dict) -> None:
@@ -38,12 +39,7 @@ def _write_project(root: Path, payload: dict) -> None:
             "different": {"patches": {"steps.fit.base.inline.seed": {"value": payload["seed"] + 1}}},
         }},
     })
-    for relative, data in dump_text_project(
-        project, ProjectConfiguration(project="reach", store="results")
-    ).items():
-        path = root / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(root, project, name="reach")
 
 
 def _measure(service, revision: str, selection: tuple[RunKey, ...], expected, monkeypatch):
@@ -169,12 +165,7 @@ def test_saved_train_read_can_include_the_settled_window_map(local_host, tmp_pat
     data["documents"]["unscored"]["payload"]["terms"] = {}
     data["steps"]["unscored"] = copy.deepcopy(data["steps"]["fit"]) | {"sweep": None}
     data["steps"]["unscored"]["base"]["inline"]["trial_documents"]["objective"] = {"document": "unscored"}
-    for name, content in dump_text_project(
-        Project.model_validate(data), ProjectConfiguration(project="reach", store="results")
-    ).items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
+    save_project(root, Project.model_validate(data), name="reach")
 
     with TestClient(create_app(projects_dir=projects)) as client:
         revision = client.get("/api/projects/reach").json()["revision"]
@@ -254,12 +245,7 @@ def test_saved_window_map_keeps_both_producers_of_waiting_diagonal_rows(local_ho
         for batches, seed in pairs
     ]}
     raw["steps"]["evaluate"] = evaluate
-    for relative, data in dump_text_project(
-        Project.model_validate(raw), ProjectConfiguration(project="diagonal", store="results")
-    ).items():
-        path = root / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(root, Project.model_validate(raw), name="diagonal")
 
     with TestClient(create_app(projects_dir=projects)) as client:
         revision = client.get("/api/projects/diagonal").json()["revision"]
@@ -449,12 +435,7 @@ def test_plan_reply_of_forty_steps_does_not_grow_with_its_trials(local_host, tmp
 
     def reply(project, count):
         task["validation_trials"] = {f"reach-{index}": trial | {"label": f"Reach {index}"} for index in range(count)}
-        for relative, data in dump_text_project(
-            Project.model_validate(raw), ProjectConfiguration(project=project, store="results"),
-        ).items():
-            path = projects / project / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
+        save_project(projects / project, Project.model_validate(raw))
         route = f"/api/projects/{project}"
         revision = client.get(route).json()["revision"]
         runs = whole_train_runs(client, project, revision)

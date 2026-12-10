@@ -15,8 +15,6 @@ from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.model_document import ModelComponent, ModelDocument, SignalType
 from feedbax.contracts.model_edit import ModelEditCommand, ModelEditProblem, ModelEditState
 from feedbax.contracts.project import BasedDocument, RootDocument, Project
-from feedbax.application.project_writer import dump_text_project
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.stored_model import (
     STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredDelayAttachment, StoredModelDocument, stored_model_attachment,
     stored_model_component,
@@ -26,6 +24,7 @@ from feedbax.compiler.model_edit import Port, apply_model_edit
 from feedbax.examples import load_shipped_projects
 from feedbax.studio.model_undo import apply_delta, inverse_delta
 from feedbax.web.app import create_app
+from tests.support.saved_project import save_project
 
 SCALAR = Port(SignalType(base="scalar", shape=()), label="Signal")
 
@@ -362,10 +361,7 @@ def test_addressed_route_settles_document_and_position_and_rejects_raw_patch(tmp
             }}},
         }),
     })
-    for name, data in dump_text_project(project, ProjectConfiguration(project="project", store="store")).items():
-        target = path / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+    save_project(path, project, name="project", store="store")
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         url = "/api/projects/project"
         before = client.get(url).json()
@@ -440,10 +436,7 @@ def test_card_move_and_relabel_keep_compact_position_on_reopen(tmp_path):
     shipped = load_shipped_projects()["point-mass-reaching"].documents["point-mass"]
     project = Project(documents={"model": shipped})
     root = tmp_path / "project"
-    for name, data in dump_text_project(project, ProjectConfiguration(project="project", store="store")).items():
-        target = root / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+    save_project(root, project, name="project", store="store")
     plant = ModelAddress.from_authored_text("component.plant")
     address = plant.model_dump(mode="json")
     position = {"x": 18, "y": 25}
@@ -563,10 +556,7 @@ def test_connection_review_edit_and_undo_keep_the_addressed_model(tmp_path, ambi
         label="Model", schema=STORED_MODEL_DOCUMENT_SCHEMA_ID, payload=typed.model_dump(mode="json", exclude_defaults=True),
     )})
     path = tmp_path / "project"
-    for name, data in dump_text_project(project, ProjectConfiguration(project="project", store="store")).items():
-        file = path / name
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_bytes(data)
+    save_project(path, project, name="project", store="store")
     hold = ModelAddress.model_validate(_address(kind="wire", id="hold"))
     stale_layout = ModelAddress.model_validate(_address(kind="wire", id="old-layout"))
     layout = {hold.to_authored_text(): [{"x": 2, "y": 3}], stale_layout.to_authored_text(): [{"x": 9, "y": 4}]}
@@ -664,10 +654,7 @@ def test_served_connect_adds_and_undoes_one_delay_and_can_move_it(tmp_path):
     }
     interior["wires"]["carry-input"] = {"source": _end("cell", "hidden"), "target": _end("carry", "input")}
     project = Project(documents={"model": RootDocument(label="Model", schema=STORED_MODEL_DOCUMENT_SCHEMA_ID, payload=payload)})
-    for name, data in dump_text_project(project, ProjectConfiguration(project="project", store="store")).items():
-        path = tmp_path / "project" / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(tmp_path / "project", project, store="store")
 
     url = "/api/projects/project"
     with TestClient(create_app(projects_dir=tmp_path)) as client:
@@ -958,10 +945,7 @@ def test_exposing_a_member_stores_one_key_and_leaves_with_its_composite(tmp_path
         "base": RootDocument(label="Base", schema=STORED_MODEL_DOCUMENT_SCHEMA_ID, payload=payload),
         "derived": BasedDocument(label="Derived", schema=STORED_MODEL_DOCUMENT_SCHEMA_ID, base={"document": "base"}),
     })
-    for name, data in dump_text_project(project, ProjectConfiguration(project="project", store="store")).items():
-        path = tmp_path / "project" / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(tmp_path / "project", project, store="store")
     exposed = _address(("outer",), "field", parent={"kind": "component", "id": "gain"}, path=["exposed"])
     url = "/api/projects/project"
     with TestClient(create_app(projects_dir=tmp_path)) as client:
@@ -1006,10 +990,7 @@ def test_a_composite_shows_and_edits_the_parameters_its_members_expose(tmp_path)
         "interior": {"components": {"shown": gain("Shown", exposed=True), "inner": inner, "quiet": gain("Quiet")}},
     }}}}
     project = Project(documents={"model": RootDocument(label="Model", schema=STORED_MODEL_DOCUMENT_SCHEMA_ID, payload=payload)})
-    for name, data in dump_text_project(project, ProjectConfiguration(project="project", store="store")).items():
-        path = tmp_path / "project" / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(tmp_path / "project", project, store="store")
     url = "/api/projects/project"
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         snapshot = client.get(url).json()

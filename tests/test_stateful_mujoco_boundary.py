@@ -15,57 +15,16 @@ from feedbax.compiler import GraphCompilationError, GraphDocument, compile_graph
 from feedbax.compiler.serialization import graph_to_spec
 from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.acausal import AcausalGraphSpec
-from feedbax.contracts.graph import ComponentSpec, GraphSpec
+from feedbax.contracts.graph import ComponentSpec
 from feedbax.mechanics.body import default_3link_bounds, sample_preset
 from feedbax.mechanics.model_builder import ChainConfig, SimConfig, planar_chain_graph
 from feedbax.mechanics.skeleton.mjx_skeleton import AppliedWrench
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from tests.support.stateful_mujoco_boundary import _document, spatial
 
 
 mujoco = pytest.importorskip("mujoco")
 pytestmark = [pytest.mark.optional_mjx, pytest.mark.usefixtures("enable_jax_x64")]
-
-
-def _document(interior: AcausalGraphSpec) -> GraphDocument:
-    return GraphDocument(graph=GraphSpec(
-        nodes={"physics": ComponentSpec(
-            type="feedbax.AcausalSystem", input_ports=["control"], output_ports=["effector"],
-        )},
-        subgraphs={"physics": interior},
-        input_ports=["control"], input_bindings={"control": ("physics", "control")},
-        output_ports=["effector"], output_bindings={"effector": ("physics", "effector")},
-    ))
-
-
-def _spatial(provider, solver="mujoco", dt=0.005):
-    asset = provider.store_object(f"""
-      <mujoco>
-        <option timestep="{dt}" gravity="0 0 0" integrator="RK4"/>
-        <worldbody>
-          <body name="tool" pos="0 .2 .1">
-            <freejoint name="joint"/>
-            <inertial pos=".06 .03 -.04" mass="2" diaginertia=".2 .3 .4"/>
-            <site name="tip" pos=".2 .1 .3" quat=".9238795325 0 .3826834324 0"/>
-          </body>
-        </worldbody>
-        <actuator>
-          <general name="drive" joint="joint" gear="0 0 1 0 1 0" dyntype="filter" dynprm=".02"/>
-        </actuator>
-      </mujoco>
-    """.encode())
-    return AcausalGraphSpec.model_validate({
-        "physical_domain": "spatial_multibody",
-        "mujoco_asset": {"asset": PortableContentObjectRef.from_ref(asset).model_dump(), "effector_site": "tip"},
-        "solver": {"solver_type": solver, "dt": dt},
-        "nodes": {
-            "drive": {"type": "feedbax.ActuationInput", "params": {
-                "port_name": "control", "source_kind": "actuator_control", "size": 1,
-            }},
-            "sense": {"type": "feedbax.SensorOutput", "params": {
-                "port_name": "effector", "quantity": "effector",
-            }},
-        },
-    })
 
 
 def test_planar_graph_executes_three_authored_hinges_and_rejects_spatial_forces():
@@ -99,7 +58,7 @@ def test_spatial_native_wrench_and_checkpoint_match_continuation(tmp_path):
     key = jax.random.PRNGKey(0)
     registry = ComponentRegistry()
     provider = ImmutableArtifactBlobProvider(tmp_path / "content")
-    document = _document(_spatial(provider))
+    document = _document(spatial(provider))
     graph = compile_graph(document, registry, artifact_provider=provider).graph
     node = graph.nodes["physics"]
     state = graph.init_state(key=key)
@@ -155,7 +114,7 @@ def test_spatial_native_wrench_and_checkpoint_match_continuation(tmp_path):
     ):
         np.testing.assert_allclose(left, right, rtol=0, atol=1e-12)
 
-    alternate = _spatial(provider, solver="euler")
+    alternate = spatial(provider, solver="euler")
     continuous = compile_graph(_document(alternate), registry, artifact_provider=provider).graph
     continuous_node = continuous.nodes["physics"]
     new_state = continuous.init_state(key=key)
@@ -171,7 +130,7 @@ def test_spatial_native_wrench_and_checkpoint_match_continuation(tmp_path):
 def test_spatial_continuous_configuration_and_trial_loss_gradient(tmp_path):
     key = jax.random.PRNGKey(0)
     provider = ImmutableArtifactBlobProvider(tmp_path / "content")
-    interior = _spatial(provider, solver="euler")
+    interior = spatial(provider, solver="euler")
     graph = compile_graph(_document(interior), ComponentRegistry(), artifact_provider=provider).graph
     node = graph.nodes["physics"]
     skeleton = node.plant.skeleton
@@ -229,7 +188,7 @@ def test_spatial_continuous_configuration_and_trial_loss_gradient(tmp_path):
     for _ in range(100):
         mujoco.mj_step(native_model, reference)
     refined_graph = compile_graph(
-        _document(_spatial(provider, solver="euler", dt=0.0025)),
+        _document(spatial(provider, solver="euler", dt=0.0025)),
         ComponentRegistry(), artifact_provider=provider,
     ).graph
     _, refined_state = refined_graph(
@@ -387,7 +346,7 @@ def test_planar_fixed_guides_and_multijoint_shortening_force(planar_fixed_muscle
 @pytest.fixture
 def spatial_fixed_muscle_path(tmp_path):
     provider = ImmutableArtifactBlobProvider(tmp_path / "content")
-    interior = _spatial(provider, solver="euler")
+    interior = spatial(provider, solver="euler")
     asset = provider.get_object(interior.mujoco_asset.asset.lower()).replace(
         b"<worldbody>", b'<worldbody><site name="origin" pos=".12 -.11 .44"/>',
     )

@@ -5,14 +5,12 @@ from base64 import b64decode
 import pytest
 from fastapi.testclient import TestClient
 
-from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project import Project
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.checked_runs import whole_train_runs
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_synthesis_runtime import synthesis_project
+from tests.support.saved_project import save_project
+from tests.support.synthesis_runtime import synthesis_project
 from web.e2e.studio.fixtures.canonical_train import (
     HOLD_CAMPAIGN_LOADED, HOLD_CAMPAIGN_MODEL, hold_campaign_archive, hold_campaign_files, loaded_check_file,
 )
@@ -36,13 +34,9 @@ def test_evaluate_trial_names_project_authored_labels_without_changing_requests(
         "kick-bank": {"axis": {"set": "command-kicks"}, "sampling": {"kind": "listed"}},
     }
     root = tmp_path / "campaign"
-    config = ProjectConfiguration(project="campaign", store="results")
 
     def save():
-        for name, data in dump_text_project(Project.model_validate(content), config).items():
-            path = root / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
+        save_project(root, Project.model_validate(content))
 
     def read(client):
         revision = client.get("/api/projects/campaign").json()["revision"]
@@ -92,7 +86,7 @@ def test_evaluate_condition_domain_matches_the_accepted_trial_rule(tmp_path, sub
     url = f"/api/projects/{project}"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
-        _save_project(folders, project, Project.model_validate(raw))
+        save_project(folders.root / project, Project.model_validate(raw))
         if subject == "loaded_model":
             revision = folders.read(project).revision
             response = client.post(f"{url}/loaded-models/import", params={
@@ -116,5 +110,5 @@ def test_evaluate_condition_domain_matches_the_accepted_trial_rule(tmp_path, sub
 
         selected = folders.read(project).project.model_copy(deep=True)
         selected.steps[step].base.inline["params"]["trial_set"] = {"kind": "conditions", "ids": offered}
-        _save_project(folders, project, selected)
+        save_project(folders.root / project, selected)
         assert trials(folders.read_plan(project, revision=None).plan) == offered

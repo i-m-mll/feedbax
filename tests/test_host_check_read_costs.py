@@ -15,8 +15,8 @@ from feedbax.host.store import Store
 from feedbax.jobs import plan_attempt_key
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from tests.support.inline_host import inline_host_at
-from tests.test_asking_makes_current import _saved_responses
-from tests.test_train_dataset_inputs import _run_budgets
+from tests.support.asking_makes_current import saved_responses
+from tests.support.train_dataset_inputs import run_budgets
 
 OUTSIDE = 300
 """Jobs added under requests and addresses the check does not ask for, each with a launch and data of
@@ -29,11 +29,11 @@ SUBMISSIONS = 30
 @pytest.fixture
 def saved(budget_bundle, tmp_path):
     """A copy of the Host database of a project whose every row has run, and the check's arguments for it."""
-    folders, review = _saved_responses(budget_bundle, tmp_path)
+    folders, review = saved_responses(budget_bundle, tmp_path)
     paths = AppPaths.resolve(instance_root=tmp_path / "host")
     with inline_host_at(paths.host) as host:
         host.policy(compute=1, light=1)
-        made = _run_budgets(host, folders, review)
+        made = run_budgets(host, folders, review)
         assert all(job["state"] == "succeeded" for job in made), [job["outcome"] for job in made]
         copy = sqlite3.connect(tmp_path / "copy.sqlite")
         with sqlite3.connect(paths.host / "host.sqlite") as live:

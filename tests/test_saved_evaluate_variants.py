@@ -33,10 +33,11 @@ from feedbax.examples import load_shipped_projects
 from tests.support.plugins.reaching_task import REACHING_TASK
 from feedbax.training.evaluation_variant import resolve_evaluation_variant
 from feedbax.web.services.project_folder import ProjectFolderService
-from tests.test_canonical_evaluate_admission import _save_project, managed_evaluation_definition
+from tests.support.saved_project import save_project
+from tests.support.canonical_evaluate_admission import managed_evaluation_definition
 from tests.support.model_documents import read_changed_model
 from tests.support.host import job_row, token, wait_until
-from tests.test_model_document_plan import _add_attachment, _attachment_owner
+from tests.support.model_document_plan import add_attachment, attachment_owner
 
 
 
@@ -92,7 +93,7 @@ def _saved_variants():
     trained = steps["train"]["base"]["inline"]["trial_documents"]["model"]["document"]
     components = new_application_registry_bundle().components
     read_changed_model(
-        definition, "perturbed", [_add_attachment(_attachment_owner("read"), "scale", None, 0.5)],
+        definition, "perturbed", [add_attachment(attachment_owner("read"), "scale", None, 0.5)],
         base=trained, components=components,
     )
     read_changed_model(definition, "different-dtype", dtype_change, base=trained, components=components)
@@ -113,7 +114,7 @@ def test_two_crossed_wire_insertions_compose_through_saved_plan(tmp_path):
     for name, wire in (("first", first), ("second", second)):
         identity = wire.authored_id()
         authored = definition["documents"]["reach-model"]["payload"]["interior"]["wires"][identity]
-        attachment = _add_attachment(_attachment_owner(identity), name, None)["attachment"]
+        attachment = add_attachment(attachment_owner(identity), name, None)["attachment"]
         axes[name] = {"values": {"inserted": {"patches": {
             f"documents.reach-model.payload.interior.wires.{identity}.attachments": {
                 "op": "replace" if "attachments" in authored else "add",
@@ -125,7 +126,7 @@ def test_two_crossed_wire_insertions_compose_through_saved_plan(tmp_path):
         "train": definition["steps"]["train"], "crossed": baseline,
     }})
     folders = ProjectFolderService(tmp_path / "projects")
-    _save_project(folders, "crossed", project)
+    save_project(folders.root / "crossed", project)
     plan = folders.read_plan("crossed", revision=None).plan
     assert not plan.diagnostics
     (run,) = (run for run in plan.runs if run.key.step == "crossed")
@@ -174,7 +175,7 @@ def test_saved_raw_graph_edit_refuses_at_its_exact_author(tmp_path, scope, site,
             "patches": {f"params.variation.{site}": {"op": "add", "value": edit}},
         }}}
     folders = ProjectFolderService(tmp_path / "projects")
-    _save_project(folders, "raw", Project.model_validate(raw))
+    save_project(folders.root / "raw", Project.model_validate(raw))
     target = folders.root / "raw" / "steps" / "baseline.json"
     saved = target.read_bytes()
     settled = folders.read_plan("raw", revision=None)
@@ -238,7 +239,7 @@ def _selected_task_variants():
     addresses = {}
     for name, owner in (
         ("root-pulse", {"composites": [], "element": {"kind": "wire", "id": "plant-wire"}}),
-        ("nested-pulse", _attachment_owner("read")),
+        ("nested-pulse", attachment_owner("read")),
     ):
         raw["steps"][name] = deepcopy(unchanged)
         read_changed_model(raw, name, [{
@@ -267,7 +268,7 @@ def test_saved_task_field_and_timed_intervention_use_each_selected_train(host, t
     folders = ProjectFolderService(tmp_path / "projects")
     project = "task-fields"
     authored, addresses = _selected_task_variants()
-    _save_project(folders, project, authored)
+    save_project(folders.root / project, authored)
     plan = folders.read_plan(project, revision=None)
     producers = {run.key: run for run in plan.plan.runs if run.kind == "train"}
     selected = [run for run in plan.plan.runs if run.key.step == "baseline"]
@@ -361,7 +362,7 @@ def test_saved_task_replacement_and_scale_use_one_exact_trained_checkpoint(host,
     jobs = JobService(host, registry)
     folders = ProjectFolderService(tmp_path / "projects")
     project = "compatibility"
-    _save_project(folders, project, _saved_variants())
+    save_project(folders.root / project, _saved_variants())
     reviewed = folders.read_plan(project, revision=None)
     assert not reviewed.plan.diagnostics
     ((step, (problem,)),) = [(run.key.step, run.problems) for run in reviewed.plan.runs if run.problems]

@@ -2,7 +2,6 @@
 
 from copy import deepcopy
 import json
-from pathlib import Path
 
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -14,10 +13,8 @@ from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.project_inputs import StepReference, SubsetTerms
 from feedbax.contracts.base import sha256_bytes
 from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, StoredFigureDocument
-from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project import BasedDocument, RootDocument, DocumentReference, Project, Step
-from feedbax.application.project_writer import dump_text_project
-from feedbax.contracts.project_io import ProjectConfiguration, load_text_project
+from feedbax.contracts.project_io import load_text_project
 from feedbax.planner.project_plan import (
     ElementChange,
     ElementKey,
@@ -28,77 +25,19 @@ from feedbax.planner.project_plan import (
     diff_analyze_elements,
 )
 from feedbax.contracts.project_resolution import BaseReaders, ResolutionCode
-from feedbax.contracts.project_sweep import Sweep, model_field_path
+from feedbax.contracts.project_sweep import Sweep
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import ProductRef
 from feedbax.contracts.rollout import RolloutParameters
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.app import create_app
 from tests.support.documents import editing, relabel
-from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
+from tests.support.managed_train_fixture import managed_evaluation_step
+from tests.support.project_analyze_plan import _conditions, _operations, _project
+from tests.support.saved_project import save_project
 
 
 _KEY = RunKey("default", "analyze", "default")
-_FIXTURES = Path(__file__).resolve().parents[1] / "web/e2e/studio/fixtures"
-
-
-def _project() -> Project:
-    project = managed_train_project()
-    project.steps["baseline"] = Step.model_validate(managed_evaluation_step("train") | {"label": "Baseline"})
-    project.documents["velocity-analysis"] = RootDocument.model_validate(
-        {
-            "label": "Velocity analysis",
-            "schema": ANALYSIS_SCHEMA,
-            "payload": json.loads((_FIXTURES / "velocity-analysis.json").read_bytes()) | {
-                "inputs": {"states": {"kind": "dataset"}},
-            },
-        }
-    )
-    project.documents["velocity-figure"] = RootDocument.model_validate(
-        {
-            "label": "Velocity figure",
-            "schema": STORED_FIGURE_DOCUMENT_SCHEMA_ID,
-            "payload": {
-                "data": ["summary"],
-                "theme": "plotly_white",
-                "layout": {"velocity": {"row": 1, "col": 1}},
-                "layers": {"bounds": {
-                    "mark": "band",
-                    "role": "summary",
-                    "panel": "velocity",
-                    "select": {"checkpoint": {"index": 0}},
-                    "group": ["condition"],
-                    "encode": {"x": "state_time", "y": "mean", "lower": "lower", "upper": "upper"},
-                }},
-            },
-        }
-    )
-    project.steps["analyze"] = Step.model_validate(
-        {
-            "label": "Analyze",
-            "kind": "analyze",
-            "base": {"document": "velocity-analysis"},
-            "inputs": {"states": {"step": "baseline"}},
-        }
-    )
-    return project
-
-
-def _conditions() -> Step:
-    mass = model_field_path(ModelAddress.model_validate({
-        "composites": [],
-        "element": {"kind": "field", "parent": {"kind": "component", "id": "plant"}, "path": ["fields", "mass"]},
-    }))
-    return Step.model_validate(managed_evaluation_step("train") | {"sweep": {"axes": {"mass": {"values": {
-        name: {"value": value, "patches": {mass: {"value": value}}}
-        for name, value in (("nominal", 1), ("heavy", 2))
-    }}}}})
-
-
-def _operations():
-    bundle = new_application_registry_bundle()
-    bundle.seal()
-    return bundle.operations
 
 
 def _decode(plan, name):
@@ -220,10 +159,7 @@ def test_snapshot_names_follow_authored_edits_and_variant_overrides(tmp_path):
             "documents.velocity-analysis.payload.operations.align.label": {"value": "Align comparison"},
         }},
     }})
-    for name, content in dump_text_project(project, ProjectConfiguration(project="reach", store="results")).items():
-        path = tmp_path / "reach" / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
+    save_project(tmp_path / "reach", project)
 
     folders = ProjectFolderService(tmp_path)
     before = folders.read("reach")
@@ -262,10 +198,7 @@ def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(tm
             "figure": {"template": "feedbax.VelocitySummary"}, "inputs": {},
         }
     project.steps["other-analysis"] = project.steps["analyze"]
-    for name, content in dump_text_project(project, ProjectConfiguration(project="reach", store="results")).items():
-        path = tmp_path / "reach" / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
+    save_project(tmp_path / "reach", project)
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     url = "/api/projects/reach"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
@@ -323,10 +256,7 @@ def test_add_figure_layer_allocates_a_key_across_based_analyses(tmp_path, monkey
         differences={"/views/profile/figure/layers/line": {"value": layer}},
     )
     root = tmp_path / "reach"
-    for name, content in dump_text_project(project, ProjectConfiguration(project="reach", store="results")).items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
+    save_project(root, project, name="reach")
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     url = "/api/projects/reach"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
@@ -357,10 +287,7 @@ def test_analyze_projects_effective_styles_without_adding_them_to_the_figure(tmp
     with editing(project, "velocity-analysis") as analysis:
         analysis["views"]["profile"]["figure"] = figure
     root = tmp_path / "reach"
-    for name, content in dump_text_project(project, ProjectConfiguration(project="reach", store="results")).items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
+    save_project(root, project, name="reach")
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     url = "/api/projects/reach"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
@@ -734,10 +661,7 @@ def test_figure_plans_stacked_member_keys_and_refuses_a_display_name_at_selectio
     assert ElementKey(_KEY, "profile") not in refused.elements
     (problem,) = refused.diagnostics
     assert problem.path == "payload.views.profile.figure.layers.bounds.select.member"
-    for name, content in dump_text_project(project, ProjectConfiguration(project="reach", store="results")).items():
-        path = tmp_path / "reach" / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
+    save_project(tmp_path / "reach", project)
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     url = "/api/projects/reach"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
@@ -791,10 +715,7 @@ def test_figure_catalog_matches_plan_for_sweeps_and_shared_color_scales(tmp_path
     }
     assert ElementKey(_KEY, "profile") not in refused.elements
 
-    for name, content in dump_text_project(project, ProjectConfiguration(project="reach", store="results")).items():
-        path = tmp_path / "reach" / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
+    save_project(tmp_path / "reach", project)
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     url = "/api/projects/reach"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
@@ -1043,7 +964,7 @@ def test_operation_cycle_keeps_independent_elements_plannable():
 
 
 def test_plan_refuses_a_set_in_trials_on_an_analyze_step_rather_than_dropping_it():
-    from tests.test_evaluate_condition_coordinates import _project as _set_project
+    from tests.support.evaluate_condition_coordinates import _project as _set_project
 
     raw = _set_project()
     raw["steps"]["analyze"]["set_fields"] = raw["steps"]["rollout"]["set_fields"]

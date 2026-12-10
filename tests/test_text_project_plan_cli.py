@@ -3,18 +3,13 @@
 from copy import deepcopy
 from dataclasses import replace
 import json
-from pathlib import Path
 
 import pytest
 
 from feedbax.cli import main
 from feedbax.contracts.base import sha256_bytes
 from feedbax.contracts.project import Project
-from feedbax.application.project_writer import dump_text_project
-from feedbax.contracts.project_io import (
-    STUDIO_WRITE_LOCK_FILENAME,
-    ProjectConfiguration,
-)
+from feedbax.contracts.project_io import STUDIO_WRITE_LOCK_FILENAME
 from feedbax.planner.project_plan import PlanRequest, PlanRequests, RunKey, compile_project, diff_plan_requests
 from feedbax.application.composition import load_application
 from feedbax.planner.project_plan_io import dump_plan_requests, load_plan_requests
@@ -24,34 +19,9 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.documents import editing
 from tests.support.model_documents import read_changed_model
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
-from tests.test_project_analyze_plan import _operations
-from tests.test_project_report_plan import _report_project
-
-
-def _write_walkthrough(root):
-    project = _report_project()
-    files = dump_text_project(project, ProjectConfiguration(project="reaching", store="results"))
-    for relative, data in files.items():
-        path = root / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
-    return project, files
-
-
-def _files(root: Path) -> dict[str, bytes]:
-    return {
-        path.relative_to(root).as_posix(): path.read_bytes()
-        for path in root.rglob("*")
-        if path.is_file()
-    }
-
-
-def _edit(root, files, document, mutate):
-    name = f"documents/{document}.json"
-    payload = json.loads(files[name])
-    mutate(payload["payload"])
-    files[name] = (json.dumps(payload, indent=2) + "\n").encode()
-    (root / name).write_bytes(files[name])
+from tests.support.project_analyze_plan import _operations
+from tests.support.text_project_plan_cli import _edit, _files, write_walkthrough
+from tests.support.saved_project import save_project
 
 
 def test_cli_review_keeps_managed_source_addresses(tmp_path, capsys):
@@ -85,12 +55,7 @@ def test_cli_review_keeps_managed_source_addresses(tmp_path, capsys):
     }}}}
 
     def save(raw):
-        for relative, data in dump_text_project(
-            Project.model_validate(raw), ProjectConfiguration(project="mixed", store="results"),
-        ).items():
-            path = root / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
+        save_project(root, Project.model_validate(raw), name="mixed")
 
     def source(kind, key, path, name, **coordinates):
         return {"kind": kind, "key": key, "path": path, "name": name, **coordinates}
@@ -176,12 +141,7 @@ def test_cli_review_locates_derived_trials_and_addressed_model_field(tmp_path, c
     changed = read_changed_model(project, "train", [edit])
 
     def save():
-        for relative, data in dump_text_project(
-            Project.model_validate(project), ProjectConfiguration(project="derived", store="results"),
-        ).items():
-            path = root / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
+        save_project(root, Project.model_validate(project), name="derived")
 
     save()
     baseline = tmp_path / "baseline.json"
@@ -209,7 +169,7 @@ def test_cli_review_locates_derived_trials_and_addressed_model_field(tmp_path, c
 
 def test_cli_review_uses_saved_pinned_source_without_reopening_it(tmp_path, capsys):
     root = tmp_path / "reaching"
-    project, files = _write_walkthrough(root)
+    project, files = write_walkthrough(root)
     shared = tmp_path / "shared-figure.json"
     raw = json.dumps({"payload": project.documents["velocity-figure"].payload}, indent=2).encode()
     shared.write_bytes(raw)
@@ -251,7 +211,7 @@ def test_cli_review_matches_studio_authoring_and_detects_report_drift(
     tmp_path, monkeypatch, capsys
 ):
     root = tmp_path / "reaching"
-    _, files = _write_walkthrough(root)
+    _, files = write_walkthrough(root)
     monkeypatch.chdir(root)
     assert main(["plan", "--out", "plan.json"]) == 0
     assert {line.split()[1].split(":")[0] for line in capsys.readouterr().out.splitlines()} == {
@@ -297,7 +257,7 @@ def test_cli_review_matches_studio_authoring_and_detects_report_drift(
 
 def test_saved_plan_keeps_figure_edges_and_reports_removed_requests(tmp_path, capsys):
     root = tmp_path / "reaching"
-    _, files = _write_walkthrough(root)
+    _, files = write_walkthrough(root)
     baseline = tmp_path / "plan.json"
     plan = ["plan", str(root / "steps"), "--variant", "default"]
     assert main([*plan, "--out", str(baseline)]) == 0
@@ -329,7 +289,7 @@ def test_saved_plan_keeps_figure_edges_and_reports_removed_requests(tmp_path, ca
 
 def test_cli_refuses_writes_to_the_project_inputs_or_store(tmp_path, capsys):
     root = tmp_path / "reaching"
-    _, files = _write_walkthrough(root)
+    _, files = write_walkthrough(root)
     for path in (
         root / "other.feedbax",
         root / "steps/plan.json",
@@ -343,7 +303,7 @@ def test_cli_refuses_writes_to_the_project_inputs_or_store(tmp_path, capsys):
 
 def test_cli_locates_the_exact_declaration_and_stops_at_ambiguity(tmp_path, capsys, monkeypatch):
     root = tmp_path / "reaching"
-    _, files = _write_walkthrough(root)
+    _, files = write_walkthrough(root)
     declaration, = (root / name for name in files if name.endswith(".feedbax"))
     child = root / "working"
     child.mkdir()
@@ -370,7 +330,7 @@ def test_cli_locates_the_exact_declaration_and_stops_at_ambiguity(tmp_path, caps
 
 def test_cli_and_managed_plan_share_a_project_relative_figure_pin(tmp_path, capsys):
     root = tmp_path / "reaching"
-    project, files = _write_walkthrough(root)
+    project, files = write_walkthrough(root)
     baseline = tmp_path / "plan.json"
     assert main(["plan", str(root), "--out", str(baseline)]) == 0
     capsys.readouterr()
@@ -492,18 +452,14 @@ def test_review_attributes_opaque_parameter_edits(before, after):
 def test_plan_writes_each_problem_that_keeps_a_row_from_running(tmp_path, capsys):
     """One Train row's Model does not pair with its Task and the other's Objective has no enabled terms; both rows
     are planned, and each Problem is written once, on its row, at its path."""
-    from tests.test_blocked_inputs import _one_bad_train_row
+    from tests.support.blocked_inputs import one_bad_train_row
 
-    raw = _one_bad_train_row()
+    raw = one_bad_train_row()
     del raw["steps"]["baseline"]
     for term in raw["documents"]["objective"]["payload"]["terms"].values():
         term["enabled"] = False
     root = tmp_path / "refused"
-    for relative, data in dump_text_project(
-        Project.model_validate(raw), ProjectConfiguration(project="refused", store="results"),
-    ).items():
-        (root / relative).parent.mkdir(parents=True, exist_ok=True)
-        (root / relative).write_bytes(data)
+    save_project(root, Project.model_validate(raw), name="refused")
     assert main(["plan", str(root)]) == 0
     captured = capsys.readouterr()
     assert len(captured.out.splitlines()) == 2

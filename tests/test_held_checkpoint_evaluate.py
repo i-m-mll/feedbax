@@ -50,9 +50,8 @@ from tests.support.session_venue import (
     verify_authorization,
 )
 from tests.support.store_transport import loopback_store
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_document_train_pair import authored_documents, document_project
-from tests.test_exact_operation_checkpoint import probe  # noqa: F401 -- pytest fixture
+from tests.support.saved_project import save_project
+from tests.support.document_train_pair import authored_documents, document_project
 from tests.support.host import no_guards
 
 host = host_fixture
@@ -79,7 +78,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_collected_train(host, tmp_path, m
     venue = HostClient(tmp_path / "venue-host", interpreter=Path(sys.executable))
     folders = ProjectFolderService(tmp_path / "projects")
     project = "held"
-    _save_project(folders, project, _project())
+    save_project(folders.root / project, _project())
     reviewed = folders.read_plan(project, revision=None)
     by_step = {run.key.step: run for run in reviewed.plan.runs}
     source = ImmutableArtifactBlobProvider(reviewed.store_path)
@@ -192,7 +191,6 @@ def settled_state(service, project, plan, run):
 def test_analyze_reads_a_held_checkpoint_of_a_collected_train(probe, tmp_path):
     from feedbax.application.composition import load_application
     from feedbax.contracts.artifact_custody import ContentObjectRef
-    from feedbax.contracts.project_io import ProjectConfiguration
     from feedbax.host.light_jobs import dataset_member
     from feedbax.persistence.dataset import open_stored_dataset
     from feedbax.web.services.project_plan import read_settled_project_plan
@@ -239,10 +237,7 @@ def test_analyze_reads_a_held_checkpoint_of_a_collected_train(probe, tmp_path):
         close_venue()
 
         destination = tmp_path / "collected-results"
-        for name, data in dump_text_project(
-            Project.model_validate(probe.raw), ProjectConfiguration(project="probe", store=str(destination)),
-        ).items():
-            (probe.folders.root / "probe" / name).write_bytes(data)
+        save_project(probe.folders.root / "probe", Project.model_validate(probe.raw), store=str(destination))
         local = probe.folders.read_plan("probe", revision=None)
         take_custody(source, stopped, project=local.project_id, store=local.store_path)
         probe.jobs.mirror_session_attempt(
@@ -334,7 +329,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(host, 
     local_jobs = JobService(host, registries)
     plans = {}
     for name in ("control", "finish", "lost"):
-        _save_project(folders, name, _project())
+        save_project(folders.root / name, _project())
         plans[name] = folders.read_plan(name, revision=None)
     by_step = {run.key.step: run for run in plans["control"].plan.runs}
 
@@ -451,7 +446,7 @@ def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machin
         cleanup.callback(lambda: [machines.provider.remove(resource) for resource in machines.provider.inventory()])
         client.app.state.remote_runs = machines.remote
         folders = client.app.state.project_folders
-        _save_project(folders, "continued", _project())
+        save_project(folders.root / "continued", _project())
         plan = folders.read_plan("continued", revision=None)
         by_step = {run.key.step: run for run in plan.plan.runs}
         store = ImmutableArtifactBlobProvider(plan.store_path)
@@ -521,7 +516,7 @@ def test_run_with_a_collected_succeeded_train_evaluates_its_last_checkpoint(host
     venue = HostClient(tmp_path / "venue-host", interpreter=Path(sys.executable))
     folders = ProjectFolderService(tmp_path / "projects")
     project = "collected"
-    _save_project(folders, project, Project.model_validate(document_project(authored_documents(), evaluation=True)))
+    save_project(folders.root / project, Project.model_validate(document_project(authored_documents(), evaluation=True)))
     reviewed = folders.read_plan(project, revision=None)
     keys = {run.key.step: run.key for run in reviewed.plan.runs}
     local_jobs = JobService(host, registries)
@@ -574,7 +569,6 @@ def test_run_with_a_collected_succeeded_train_evaluates_its_last_checkpoint(host
 def test_run_that_reuses_a_collected_train_reads_its_held_updates(probe, tmp_path):
     from feedbax.application.composition import load_application
     from feedbax.contracts.artifact_custody import ContentObjectRef
-    from feedbax.contracts.project_io import ProjectConfiguration
     from feedbax.host.light_jobs import dataset_member
     from feedbax.persistence.dataset import open_stored_dataset
     from tests.support.managed_train_fixture import managed_evaluation_step
@@ -615,11 +609,7 @@ def test_run_that_reuses_a_collected_train_reads_its_held_updates(probe, tmp_pat
         close_venue()
 
         probe.analyze("unsaved", "read-model", {"at": 5})  # added after the Train ran, so the Train did not save it
-        for name, data in dump_text_project(
-            Project.model_validate(probe.raw),
-            ProjectConfiguration(project="probe", store=str(tmp_path / "collected-results")),
-        ).items():
-            (probe.folders.root / "probe" / name).write_bytes(data)
+        save_project(probe.folders.root / "probe", Project.model_validate(probe.raw), store=str(tmp_path / "collected-results"))
         local = probe.folders.read_plan("probe", revision=None)
         keys = {row.key.step: row.key for row in local.plan.rows}
         take_custody(ImmutableArtifactBlobProvider(reviewed.store_path), trained, project=local.project_id, store=local.store_path)

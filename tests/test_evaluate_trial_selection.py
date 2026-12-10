@@ -16,8 +16,8 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.canonical_evaluate import STATES_MEDIA_TYPE, initial_evaluation_provenance
 from feedbax.persistence.dataset import publish_dataset
 from feedbax.persistence.evaluation_subject import verify_initial_evaluation_states
-from tests.test_model_input_defaults import _model
-from tests.test_validation_trial_rules import _task
+from tests.support.model_input_defaults import _model
+from tests.support.validation_trial_rules import _task
 
 
 def _cohort(limit):

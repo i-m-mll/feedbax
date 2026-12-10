@@ -15,23 +15,7 @@ from feedbax.execution.trial_execution import sample_evaluation_trials
 from feedbax.expression_builtins import register_builtins
 from feedbax.runtime._graph_key_schedule import derive_key
 from feedbax.tasks.document import DocumentTask, TaskParameters, compile_task
-
-
-def _task(trials):
-    return StoredTaskDocument.model_validate({
-        "id": "trial-rules",
-        "fixed_steps": 8,
-        "variables": {
-            "drawn": {"label": "Drawn", "type": {"base": "real"}, "value": "U(3, 7)"},
-            "assigned": {"label": "Assigned", "type": {"base": "real"}, "value": 0},
-        },
-        "epochs": {
-            "prep": {"label": "Preparation", "end": {"kind": "length", "length": "4 st"}},
-            "move": {"label": "Movement", "end": {"kind": "rest"}},
-        },
-        "signals": {},
-        "validation_trials": trials,
-    })
+from tests.support.validation_trial_rules import _task
 
 
 def _compile(task):

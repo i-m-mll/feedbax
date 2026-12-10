@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from tests.support.hang import HANG_SECONDS
+from tests.support.desktop_deploy import git
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="kqueue process and directory events")
 
@@ -33,23 +34,6 @@ def restarts(deploy, monkeypatch):
     started = []
     monkeypatch.setattr(deploy.post_merge, "_start", lambda job, root: started.append(job.title))
     return started
-
-
-def git(root: Path, *args: str) -> str:
-    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
-           "GIT_COMMITTER_EMAIL": "t@t"}
-    return subprocess.run(
-        ["git", "-c", "commit.gpgsign=false", *args], cwd=root, env=env, check=True, capture_output=True, text=True,
-        timeout=HANG_SECONDS,
-    ).stdout.strip()
-
-
-@pytest.fixture
-def root(tmp_path):
-    root = tmp_path / "repo"
-    root.mkdir()
-    git(root, "init", "-q", "-b", "develop")
-    return root
 
 
 def merge(root: Path, name: str) -> str:

@@ -34,7 +34,7 @@ from tests.support.host import private_host as host_fixture, wait_until
 from tests.support.publication_gate import publication_gate
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, evidence, verify_authorization
 from tests.support.store_transport import loopback_store
-from tests.test_canonical_train_admission import _saved_chain
+from tests.support.canonical_train_admission import saved_chain
 
 host = host_fixture
 ISSUER_KEY = b"fixture issuing key for Resume on a machine"
@@ -91,7 +91,7 @@ def test_a_lost_train_resumes_on_a_second_machine(host, tmp_path, monkeypatch):
         app = client.app
         app.state.remote_runs = remote
         folders = app.state.project_folders
-        reviewed, prefix, child = _saved_chain(folders, updates=64, every=16)
+        reviewed, prefix, child = saved_chain(folders, updates=64, every=16)
         project = reviewed.project_id
         destination = ImmutableArtifactBlobProvider(reviewed.store_path)
 
@@ -109,7 +109,7 @@ def test_a_lost_train_resumes_on_a_second_machine(host, tmp_path, monkeypatch):
         # The control is the same project run whole on this Mac in a Store of its own, so the cut's request has no
         # result here before its continuation comes home.
         control_folders = ProjectFolderService(tmp_path / "control-projects")
-        control_plan, _, _ = _saved_chain(control_folders, updates=64, every=16)
+        control_plan, _, _ = saved_chain(control_folders, updates=64, every=16)
         assert control_plan.plan.requests == reviewed.plan.requests
         control_items = local_jobs.admit_plan(control_folders, control_plan, run_keys=(prefix, child), token="control").items
         (control_row,) = wait_until(lambda: (

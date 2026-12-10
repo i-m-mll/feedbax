@@ -10,8 +10,6 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_sweep import model_field_path
-from feedbax.application.project_writer import dump_text_project
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
@@ -31,6 +29,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.browser_seed_actions import FileSeed, HomeSeed, NonSeed, print_action
 from tests.support.managed_train_fixture import managed_train_project
+from tests.support.saved_project import save_project
 
 
 def successor_file():
@@ -184,12 +183,7 @@ def seed_variants(home: str, project_id: str):
 def write_project(home: str, project_id: str, project: Project) -> str:
     """Write ``project`` as the folder ``project_id`` of the Studio home ``home``."""
     root = AppPaths.resolve(instance_root=Path(home)).web / "projects" / project_id
-    for name, data in dump_text_project(
-        project, ProjectConfiguration(project=project_id, store="results"),
-    ).items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(root, project, name=project_id)
     return ProjectFolderService(root.parent).open(project_id).snapshot.project_id
 
 

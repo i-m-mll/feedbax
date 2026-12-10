@@ -11,7 +11,6 @@ from fastapi.testclient import TestClient
 from feedbax.analysis.operation_inputs import SampledTask
 from feedbax.analysis.operations import DatasetOutput, OperationDeclaration, OperationRegistry
 from feedbax.application.bundle import new_application_registry_bundle
-from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.effective_success import BoundMember
@@ -21,7 +20,6 @@ from feedbax.contracts.project import Project
 from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember
 from feedbax.contracts.receipt_validity import ResultReplay
 from feedbax.contracts.rollout_dataset import listed_set_entry_key, listed_set_family_key
-from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.dataset import Dataset, Variable
 from feedbax.dataset_sweep import stack_dataset_members
 from feedbax.execution.trial_execution import TrialExecution
@@ -39,11 +37,11 @@ from feedbax.runtime.graph import Graph
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.checked_runs import whole_train_runs
-from tests.support.environment_project import rollout_project
 from tests.support.host import job_row, token, wait_until
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_project_analyze_plan import _operations
+from tests.support.saved_project import save_project
+from tests.support.project_analyze_plan import _operations
 from tests.support.trial_replay import trial_rows
+from tests.support.evaluate_condition_coordinates import BEARING, DISTANCE, DRAW, LOAD, _project
 
 
 @pytest.fixture
@@ -51,73 +49,13 @@ def host(inline_host):
     return inline_host
 
 
-DISTANCE = "/v1/task/variable/distance"
-BEARING = "/v1/task/variable/bearing"
 HELD_OUT = "/v1/task/variable/held_out"
-LOAD = "/v1/task/variable/load"
-DRAW = "/v1/task/variable/draw"
 _COHORT_VALUES = {
     DISTANCE: (0.25, 0.25, 0.25, 0.25, 0.75, 0.75, 0.75, 0.75),
     BEARING: (-1, -1, 1, 1, -1, -1, 1, 1),
     HELD_OUT: (False, False, True, True, False, False, True, True),
     LOAD: ("quiet", "shift", "quiet", "shift", "quiet", "shift", "quiet", "shift"),
 }
-
-
-def _project():
-    raw = rollout_project("feedbax.trial_speed").model_dump(mode="json", by_alias=True, exclude_unset=True)
-    task = raw["documents"]["simple-reaches-task"]["payload"]
-    task["fixed_steps"] = 3
-    task["epochs"]["move"]["end"]["length"] = "3 st"
-    task["variables"].update({
-        "distance": {"label": "Reach distance", "type": {"base": "real", "dimensions": {"length": 1}}, "value": "1 m"},
-        "bearing": {"label": "Bearing", "type": {"base": "integer"}, "value": 0},
-        "held_out": {"label": "Held out", "type": {"base": "boolean"}, "value": False},
-    })
-    task["validation_trials"] = {
-        "reach": {
-            "label": "Reach",
-            "over": {
-                "length": "linspace(0.25 m, 0.75 m, 2)",
-                "side": {"left": {"value": -1, "label": "Leftward"}, "right": {"value": 1, "label": "Rightward"}},
-            },
-            "variables": {
-                "start": "[0, 0]", "target": "[side * length, 0]",
-                "distance": "length", "bearing": "side", "held_out": "side > 0",
-            },
-        },
-    }
-    raw["documents"]["loads"] = {
-        "label": "Load bank", "schema": SET_DOCUMENT_SCHEMA_ID,
-        "payload": {"entries": {"quiet": {"label": "Quiet"}, "shift": {"label": "Shifted"}}},
-    }
-    raw["steps"]["rollout"]["set_fields"] = {
-        "load": {"axis": {"set": "loads"}, "sampling": {"kind": "listed"}},
-    }
-    analysis = raw["steps"].pop("analysis-0")
-    analysis["base"]["inline"]["views"] = {
-        "speeds": {
-            "label": "Reach speeds",
-            "inputs": {"speed": {"element": "speed", "product": "speed"}},
-            "figure": {
-                "data": ["speed"],
-                "layout": {"reach": {"row": 1, "col": 1}},
-                "layers": {"samples": {
-                    "role": "speed", "panel": "reach", "mark": "points", "group": [BEARING],
-                    "style": {"label": "{" + BEARING + "}"},
-                    "encode": {
-                        "x": DISTANCE,
-                        "y": {"variable": "speed", "select": {"state_time": {"index": 1}}},
-                    },
-                }},
-            },
-        },
-    }
-    raw["documents"]["speed-analysis"] = {
-        "label": "Reach analysis", "schema": ANALYSIS_SCHEMA, "payload": analysis["base"]["inline"],
-    }
-    raw["steps"]["analyze"] = analysis | {"base": {"document": "speed-analysis"}}
-    return raw
 
 
 def _with_report(raw):
@@ -215,7 +153,7 @@ def test_listed_set_family_coordinates_keep_ids_and_current_names(host, tmp_path
     assert problem.path == "payload.operations.loads-summary.params.by" and "no value for Axis" in problem.detail
 
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, "listed-set", project)
+    save_project(folders.root / "listed-set", project)
     url = "/api/projects/listed-set"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         revision = client.get(url).raise_for_status().json()["revision"]
@@ -257,7 +195,7 @@ def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_nam
     report = RunKey("default", "report", "default")
     addresses = {key.step: {"variant": key.variant, "step": key.step, "row": key.row}
                  for key in (evaluate, analyze, report)}
-    _save_project(folders, "trials", Project.model_validate(raw))
+    save_project(folders.root / "trials", Project.model_validate(raw))
     before = folders.read_plan("trials", revision=None)
     source = before.plan.row(evaluate).request_id
     speed = before.plan.elements[ElementKey(analyze, "speed")].request_id
@@ -326,14 +264,14 @@ def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_nam
             -1: "Leftward", 1: "Rightward",
         }
         raw["documents"]["loads"]["payload"]["entries"]["shift"]["label"] = "Raised"
-        _save_project(folders, "trials", Project.model_validate(raw))
+        save_project(folders.root / "trials", Project.model_validate(raw))
         unused = folders.read_plan("trials", revision=None)
         assert unused.plan.requests[original_report] == before.plan.requests[original_report]
         assert unused.plan.row(report).request_id == original_report
 
         task = raw["documents"]["simple-reaches-task"]["payload"]
         task["validation_trials"]["reach"]["over"]["side"]["left"]["label"] = "Port"
-        _save_project(folders, "trials", Project.model_validate(raw))
+        save_project(folders.root / "trials", Project.model_validate(raw))
         after = folders.read_plan("trials", revision=None)
         assert after.plan.requests[source] == before.plan.requests[source]
         assert after.plan.row(evaluate).request_id == source

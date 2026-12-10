@@ -15,8 +15,6 @@ from feedbax.contracts.dataset import DatasetProductRef
 from feedbax.contracts.effective_success import INDEX_REF
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project import Project
-from feedbax.application.project_writer import dump_text_project
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
@@ -27,9 +25,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.runtime.raw_state import StateLayoutError, bind_raw_state
-from feedbax.persistence.canonical_evaluate import (
-    RAW_STATES_SCHEMA, ROLLOUT_TYPE, STATES_SCHEMA, evaluation_manifest_id, state_key,
-)
+from feedbax.persistence.canonical_evaluate import RAW_STATES_SCHEMA, STATES_SCHEMA, evaluation_manifest_id, state_key
 from feedbax.tasks.document import TaskParameters
 from feedbax.host import evaluate_worker
 from feedbax.host.method_checkpoint import read_method_checkpoint
@@ -42,46 +38,8 @@ from tests.support.store_walk import walked
 from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until
 from tests.support.store_damage import writable_store_object
 from tests.support.host import no_guards
-
-
-def _save_project(folders, project, authored):
-    for name, data in dump_text_project(
-        authored, ProjectConfiguration(project=project, store="results"),
-    ).items():
-        path = folders.root / project / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
-
-
-def managed_evaluation_definition():
-    from feedbax.contracts.project_sweep import model_field_path
-    from tests.test_document_train_pair import authored_documents, document_project
-
-    raw = document_project(authored_documents(), evaluation=True)
-    baseline = raw["steps"]["baseline"]
-    mass = model_field_path(ModelAddress.model_validate({
-        "composites": [],
-        "element": {"kind": "field", "parent": {"kind": "component", "id": "plant"}, "path": ["fields", "mass"]},
-    }))
-    sweep = {"axes": {"mass": {"values": {
-        name: {"value": value, "patches": {mass: {"value": value}}}
-        for name, value in (("nominal", 1), ("heavy", 2))
-    }}}}
-    raw["steps"].update(
-        conditions=baseline | {"sweep": sweep},
-        **{
-            "unsupported-condition": baseline | {"base": {"inline": {
-                "evaluation_type": ROLLOUT_TYPE,
-                "params": baseline["base"]["inline"]["params"] | {
-                    "variation": [{"path": "nodes.plant.params.damping", "op": "replace", "value": 1}],
-                },
-            }}},
-            "unsupported": baseline | {
-                "inputs": {"subject": {"step": "train", "checkpoint": {"best_by": "loss"}}},
-            },
-        },
-    )
-    return raw
+from tests.support.canonical_evaluate_admission import managed_evaluation_definition
+from tests.support.saved_project import save_project
 
 
 def test_managed_plan_resolves_task_owned_trial_ids():
@@ -121,23 +79,23 @@ def test_managed_plan_resolves_task_owned_trial_ids():
 # Catches a plan reread after an edit that reuses an Evaluate's lowered row when only its stated Objective changed,
 # so Studio shows the finished run Done although its request is another.
 def test_stating_an_objective_is_a_new_request_of_the_evaluate_alone(tmp_path):
-    from tests.test_document_train_pair import authored_documents, document_project
+    from tests.support.document_train_pair import authored_documents, document_project
 
     folders = ProjectFolderService(tmp_path / "projects")
     raw = document_project(authored_documents(), evaluation=True)
     raw["documents"]["check-score"] = json.loads(json.dumps(raw["documents"]["objective"])) | {"label": "Check score"}
-    _save_project(folders, "stated", Project.model_validate(raw))
+    save_project(folders.root / "stated", Project.model_validate(raw))
     before = {run.key: run.request_id for run in folders.read_plan("stated", revision=None).plan.runs}
     raw["steps"]["baseline"]["inputs"] = raw["steps"]["baseline"]["inputs"] | {
         "objective": {"kind": "objective", "source": {"document": "check-score"}},
     }
-    _save_project(folders, "stated", Project.model_validate(raw))
+    save_project(folders.root / "stated", Project.model_validate(raw))
     warm = {run.key: run.request_id for run in folders.read_plan("stated", revision=None).plan.runs}
     cold = {run.key: run.request_id for run in ProjectFolderService(folders.root).read_plan("stated", revision=None).plan.runs}
     assert warm == cold
     assert {key.step for key in warm if warm[key] != before[key]} == {"baseline"}
     raw["documents"]["check-score"]["payload"]["terms"]["effort"]["weight"] = 5
-    _save_project(folders, "stated", Project.model_validate(raw))
+    save_project(folders.root / "stated", Project.model_validate(raw))
     weighted = {run.key: run.request_id for run in folders.read_plan("stated", revision=None).plan.runs}
     assert {key.step for key in weighted if weighted[key] != warm[key]} == {"baseline"}
 
@@ -162,7 +120,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     stoppable["base"]["inline"]["params"]["seed"] += 1
     definition["steps"]["stoppable"] = stoppable
     definition["steps"]["copy"] = json.loads(json.dumps(baseline_step))
-    _save_project(folders, project, Project.model_validate(definition))
+    save_project(folders.root / project, Project.model_validate(definition))
     plan = folders.read_plan(project, revision=None)
     assert [(item.step, item.path) for item in plan.plan.diagnostics] == [
         ("unsupported-condition", "/params/variation/0"),
@@ -538,13 +496,13 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
 
 
 def test_saved_raw_state_refuses_undeclared_registered_owner(tmp_path):
-    from tests.test_document_train_pair import authored_documents, document_project
+    from tests.support.document_train_pair import authored_documents, document_project
 
     folders = ProjectFolderService(tmp_path / "projects")
     project = "unsupported-owner"
     registry = new_application_registry_bundle()
     definition = document_project(authored_documents())
-    _save_project(folders, project, Project.model_validate(definition))
+    save_project(folders.root / project, Project.model_validate(definition))
     reviewed = folders.read_plan(project, revision=None)
     assert not reviewed.plan.diagnostics
     run = next(run for run in reviewed.plan.runs if run.key.step == "train")

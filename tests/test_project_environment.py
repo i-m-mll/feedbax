@@ -13,9 +13,10 @@ from feedbax.web.app import create_app
 from scripts.studio_dev import backend_runtime
 from tests.support.checked_runs import whole_train_runs
 from tests.support.environment_project import (
-    OPERATION, PACKAGE_SOURCE, authored_model_project, environment_project, rollout_project, trained_project, write_project,
+    OPERATION, PACKAGE_SOURCE, authored_model_project, environment_project, rollout_project, trained_project,
 )
 from tests.support.hang import HANG_SECONDS
+from tests.support.saved_project import save_project
 
 
 
@@ -29,7 +30,7 @@ def test_a_package_the_project_cannot_load_is_one_problem_and_its_runs_cannot_ru
     """Caught: one "Unknown operation" per step that needs the package, or the steps planning as if it were there."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
     projects = tmp_path / "projects"
-    write_project(projects / "absent", rollout_project(OPERATION, OPERATION, "feedbax.no_such_operation"))
+    save_project(projects / "absent", rollout_project(OPERATION, OPERATION, "feedbax.no_such_operation"))
     with TestClient(create_app(projects_dir=projects, automatic_run="off")) as client:
         plan = _window_map(client, "absent")
     problems = plan["window_map"]["problems"]
@@ -50,7 +51,7 @@ def test_a_package_the_project_cannot_load_is_one_problem_and_its_runs_cannot_ru
 def test_a_model_component_from_a_package_it_cannot_load_is_the_same_one_problem(local_host, tmp_path, monkeypatch):
     """Caught: an absent component reading "unknown leaf type" on each Train row instead of naming its package."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
-    write_project(tmp_path / "projects" / "component", trained_project())
+    save_project(tmp_path / "projects" / "component", trained_project())
     with TestClient(create_app(projects_dir=tmp_path / "projects", automatic_run="off")) as client:
         plan = _window_map(client, "component")
     problems = plan["window_map"]["problems"]
@@ -63,7 +64,7 @@ def test_a_model_component_from_a_package_it_cannot_load_is_the_same_one_problem
 def test_an_authored_model_with_a_component_it_cannot_load_is_the_same_one_problem(local_host, tmp_path, monkeypatch):
     """Caught: an Evaluate of an untrained Model reading "unknown leaf type" instead of naming the component's package."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
-    write_project(tmp_path / "projects" / "authored", authored_model_project())
+    save_project(tmp_path / "projects" / "authored", authored_model_project())
     with TestClient(create_app(projects_dir=tmp_path / "projects", automatic_run="off")) as client:
         plan = _window_map(client, "authored")
     problems = plan["window_map"]["problems"]
@@ -81,7 +82,7 @@ def test_an_authored_model_with_a_component_it_cannot_load_is_the_same_one_probl
 def test_a_project_without_an_environment_is_told_so(local_host, tmp_path, monkeypatch):
     """Caught: a project outside any uv project is told to install a package, which nothing would ever load."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
-    folder = write_project(tmp_path / "loose", rollout_project(OPERATION))
+    folder = save_project(tmp_path / "loose", rollout_project(OPERATION))
     assert not any((directory / "pyproject.toml").exists() for directory in (folder, *folder.parents))
     with TestClient(create_app(
         projects_dir=tmp_path / "projects", automatic_run="off", recorded_folders=lambda: (ProjectFolderLocation.selected(folder),),

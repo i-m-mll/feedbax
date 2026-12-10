@@ -14,7 +14,7 @@ from scripts.remote_packing_measure import (
 )
 from scripts.remote_studio import StudioFailed
 from tests.support.desktop_service import desktop_service
-from tests.test_remote_resume_smoke import CEILING_MICROUSD, _loopback_owner
+from tests.support.remote_resume_smoke import CEILING_MICROUSD, loopback_owner
 
 LADDER = (4, 2, 1)
 
@@ -139,7 +139,7 @@ def test_measurement_rehearsal_on_a_loopback_machine(host, tmp_path, monkeypatch
 
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    owner, provider, profile, _, _ = _loopback_owner(tmp_path)
+    owner, provider, profile, _, _ = loopback_owner(tmp_path)
     owner.change_spending(StudioSpendingBudget(
         mode="budget", budget_microusd=CEILING_MICROUSD, expires_at_ms=int(time.time() * 1000) + 3_600_000,
     ))

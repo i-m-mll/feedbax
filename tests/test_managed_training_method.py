@@ -14,8 +14,6 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import EvaluationSubjectValue
 from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
 from feedbax.contracts.project import Project
-from feedbax.application.project_writer import dump_text_project
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.host import HostClient
 from feedbax.jobs import JobService, take_custody
 from feedbax.persistence.array_container import decode_array_container
@@ -32,6 +30,7 @@ from tests.support.installed_package import install_test_package
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.host import private_host as host, job_row, wait_until  # noqa: F401 -- pytest fixture
 from tests.support.host import no_guards
+from tests.support.saved_project import save_project
 
 
 _TOTAL = 4
@@ -89,12 +88,7 @@ def _write_project(folders, project, store, *, evaluate_request=None):
     raw["steps"]["evaluate"] = managed_evaluation_step("train")
     if evaluate_request is not None:
         raw["steps"]["evaluate"]["inputs"]["subject"] = {"run": evaluate_request}
-    for name, data in dump_text_project(
-        Project.model_validate(raw), ProjectConfiguration(project=project, store=str(store)),
-    ).items():
-        path = folders.root / project / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(folders.root / project, Project.model_validate(raw), store=str(store))
     plan = folders.read_plan(project, revision=None)
     assert not plan.plan.diagnostics, plan.plan.diagnostics
     return plan

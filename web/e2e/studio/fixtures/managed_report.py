@@ -6,15 +6,14 @@ from pathlib import Path
 
 from feedbax.contracts.project import RootDocument, Step
 from feedbax.contracts.project_sweep import Sweep
-from feedbax.application.project_writer import dump_text_project
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.desktop.release import AppPaths
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.documents import editing
 from tests.support.browser_seed_actions import HomeSeed, NonSeed, print_action
-from tests.test_project_analyze_plan import _operations, _project
+from tests.support.project_analyze_plan import _operations, _project
+from tests.support.saved_project import save_project
 
-_FIXTURES = Path(__file__).parent
+FIXTURES = Path(__file__).parent
 
 
 def seed(home: str, project_id: str):
@@ -30,12 +29,7 @@ def seed(home: str, project_id: str):
         views = analysis["views"]
         views["profile"]["label"] = "Velocity profile"
         views["comparison"] = {**views["profile"], "label": "Velocity comparison", "figure": comparison}
-    for name, data in dump_text_project(
-        project, ProjectConfiguration(project=project_id, store="results"),
-    ).items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(root, project, name=project_id)
     return ProjectFolderService(root.parent).open(project_id).snapshot.project_id
 
 
@@ -47,15 +41,10 @@ def seed_labels(home: str, project_id: str):
     project.documents["velocity-report"] = RootDocument.model_validate({
         "schema": "feedbax.report_document.v1",
         "label": "Velocity report",
-        "payload": json.loads((_FIXTURES / "velocity-summary.report.json").read_bytes()),
+        "payload": json.loads((FIXTURES / "velocity-summary.report.json").read_bytes()),
     })
-    project.steps["report"] = Step.model_validate(json.loads((_FIXTURES / "velocity-report-step.json").read_bytes()))
-    for name, data in dump_text_project(
-        project, ProjectConfiguration(project=project_id, store="results"),
-    ).items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    project.steps["report"] = Step.model_validate(json.loads((FIXTURES / "velocity-report-step.json").read_bytes()))
+    save_project(root, project, name=project_id)
     return ProjectFolderService(root.parent).open(project_id).snapshot.project_id
 
 
@@ -80,12 +69,7 @@ def seed_repeat(home: str, project_id: str):
             "where": {"clauses": [{"scale": [{"id": "one", "label": "One"}]}]},
         }},
     })
-    for name, data in dump_text_project(
-        project, ProjectConfiguration(project=project_id, store="results"),
-    ).items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(root, project, name=project_id)
     return ProjectFolderService(root.parent).open(project_id).snapshot.project_id
 
 

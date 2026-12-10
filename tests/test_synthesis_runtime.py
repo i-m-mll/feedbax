@@ -43,29 +43,13 @@ from feedbax.web.app import create_app
 from tests.support.checked_runs import whole_train_runs
 from tests.support.host import job_row, token, wait_until
 from tests.support.inline_host import inline_host_at
-from tests.support.managed_train_fixture import managed_evaluation_step
-from tests.test_canonical_evaluate_admission import _save_project
+from tests.support.saved_project import save_project
+from tests.support.synthesis_runtime import synthesis_project
 
 
 @pytest.fixture
 def host(inline_host):
     return inline_host
-
-
-def synthesis_project():
-    raw = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
-    evaluate = managed_evaluation_step("synthesize")
-    evaluate["inputs"]["subject"].pop("checkpoint")
-    raw["steps"] = {
-        "synthesize": {"label": "Synthesize", "kind": "synthesize", "base": {"inline": {
-            "model": {"document": "point-mass"},
-            "task": {"document": "simple-reaches-task"},
-            "objective": {"document": "simple-reaches-objective"},
-            "method": "feedbax.constant_parameters",
-        }}},
-        "baseline": evaluate,
-    }
-    return raw
 
 
 def test_synthesize_and_evaluate_plan_from_authored_documents():
@@ -127,7 +111,7 @@ def test_served_synthesis_documents_bind_in_trials_and_model_view(host, tmp_path
     raw["documents"]["extra-model"] = raw["documents"]["point-mass"]
     signals = raw["documents"]["simple-reaches-task"]["payload"]["signals"]
     signals["alternate_target"] = signals["target_pos"] | {"label": "Alternate target"}
-    _save_project(ProjectFolderService(tmp_path), project, Project.model_validate(raw))
+    save_project(ProjectFolderService(tmp_path).root / project, Project.model_validate(raw))
     route = f"/api/projects/{project}"
     run = {"variant": "default", "step": "synthesize", "row": "default"}
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
@@ -192,7 +176,7 @@ def test_saved_synthesize_model_runs_evaluation_train_start_and_export(host, tmp
     task = raw["documents"]["simple-reaches-task"]["payload"]
     selected = list(task["validation_trials"])[:2]
     raw["steps"]["baseline"]["base"]["inline"]["params"]["trial_set"] = {"kind": "conditions", "ids": selected}
-    _save_project(folders, project, Project.model_validate(raw))
+    save_project(folders.root / project, Project.model_validate(raw))
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     route = f"/api/projects/{project}"
     with TestClient(create_app(projects_dir=folders.root, automatic_run="off")) as client:
@@ -286,7 +270,7 @@ def test_a_host_without_job_history_reuses_a_synthesize_and_its_evaluate(host, t
     registry = load_application().bundle
     folders = ProjectFolderService(tmp_path / "projects")
     project = "reused-synthesis"
-    _save_project(folders, project, Project.model_validate(synthesis_project()))
+    save_project(folders.root / project, Project.model_validate(synthesis_project()))
     plan = folders.read_plan(project, revision=None)
     synthesize = RunKey("default", "synthesize", "default")
     evaluate = RunKey("default", "baseline", "default")

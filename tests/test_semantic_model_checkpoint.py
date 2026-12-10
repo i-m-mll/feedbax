@@ -359,10 +359,10 @@ def _spatial_step(model):
 @pytest.mark.optional_mjx
 @pytest.mark.usefixtures("enable_jax_x64")
 def test_asset_backed_model_slot_round_trips_from_checkpoint_closure(tmp_path):
-    from tests.test_stateful_mujoco_boundary import _document, _spatial
+    from tests.support.stateful_mujoco_boundary import _document, spatial
 
     imported = ImmutableArtifactBlobProvider(tmp_path / "imported")
-    graph = _document(_spatial(imported)).graph
+    graph = _document(spatial(imported)).graph
     model = compile_graph(
         GraphDocument(graph=graph), ComponentRegistry(), artifact_provider=imported,
     ).graph

@@ -11,7 +11,7 @@ from feedbax.contracts.project_storage import write_project_file
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID, SetEntry
 from feedbax.planner.project_plan import compile_project
-from tests.test_document_train_pair import authored_documents, document_project
+from tests.support.document_train_pair import authored_documents, document_project
 
 
 def _shift_entry(last):

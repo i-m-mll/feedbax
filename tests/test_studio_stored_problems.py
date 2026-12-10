@@ -13,9 +13,9 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.checked_runs import whole_train_runs
 from tests.support.managed_train_fixture import managed_evaluation_step
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_evaluate_documents import MASS, _based, _data, _model, _reads, _with_mass
-from tests.test_saved_update_series import definition
+from tests.support.saved_project import save_project
+from tests.support.evaluate_documents import MASS, _based, _data, _model, _reads, with_mass
+from tests.support.saved_update_series import definition
 
 
 _PROJECT = "stored-problems"
@@ -317,7 +317,7 @@ def _empty_required_set(studio):
 
 def _based_project():
     raw = _data()
-    _based(raw, "heavy", _with_mass(_model(raw), 3.0))
+    _based(raw, "heavy", with_mass(_model(raw), 3.0))
     _reads(raw, "check", "model", "heavy")
     return raw
 
@@ -352,7 +352,7 @@ def test_model_projection_refuses_a_wrong_trial_document_kind(tmp_path, binding,
     raw["steps"] = {"simple-reaches": step}
     app = create_app(projects_dir=tmp_path)
     with TestClient(app) as client:
-        _save_project(app.state.project_folders, _PROJECT, Project.model_validate(raw))
+        save_project(app.state.project_folders.root / _PROJECT, Project.model_validate(raw))
         studio = _Studio(client, app.state.project_folders)
         response = client.post(f"{_URL}/model/projection", json={
             "revision": studio.before["revision"], "document": "point-mass", "run": studio.run("simple-reaches"),
@@ -375,7 +375,7 @@ def test_model_projection_refuses_a_wrong_trial_document_kind(tmp_path, binding,
 def test_studio_edit_is_written_and_reopened_at_its_authored_place(tmp_path, monkeypatch, seed, witness):
     """Catch a command that refuses an editable value, reports only a preview Problem, or loses its place on reopen."""
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, _PROJECT, Project.model_validate(seed()))
+    save_project(folders.root / _PROJECT, Project.model_validate(seed()))
     app = create_app(projects_dir=tmp_path, automatic_run="off")
     with TestClient(app) as client:
         monkeypatch.setattr(app.state.job_service.host, "jobs_snapshot", lambda **_: {"cursor": 0, "jobs": []})
