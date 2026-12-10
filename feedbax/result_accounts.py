@@ -18,6 +18,7 @@ from pathlib import Path
 from threading import Lock, RLock
 from typing import TYPE_CHECKING, Any, Literal, cast
 
+from feedbax import phases
 from feedbax.contracts.artifact_custody import ArtifactBlobIntegrityError, ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import AttemptProvenance, ExecutionEvidenceRef, ReceiptEvidence, SourceSnapshot
@@ -41,7 +42,9 @@ from feedbax.persistence.effective_success import SuccessView, run_ref_name, ter
 from feedbax.persistence.evidence import (
     EvidenceSegment, execution_evidence_identity, read_evidence_segment, read_sources, segment_objects, walk_evidence,
 )
-from feedbax.persistence.store_damage import READ_FAILURES, observe_unreadable, require_sound
+from feedbax.persistence.store_damage import (
+    READ_FAILURES, checking_explicitly, damaged_digests, observe_unreadable, require_sound,
+)
 
 if TYPE_CHECKING:
     from feedbax.planner.project_plan import ProjectPlan
@@ -76,10 +79,13 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
     _states: dict[Path, _FileState]
     _sound: set[str]
     _damage: list[Hashable]
+    _damaged: list[frozenset[str]]
 
     def __init__(self, root: Path) -> None:
         super().__init__(root)
-        for name, value in (("_computing", []), ("_bytes", {}), ("_states", {}), ("_sound", set()), ("_damage", [])):
+        for name, value in (
+            ("_computing", []), ("_bytes", {}), ("_states", {}), ("_sound", set()), ("_damage", []), ("_damaged", []),
+        ):
             object.__setattr__(self, name, value)
 
     @contextmanager
@@ -122,6 +128,7 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
         """Forget the damage records read in this request, after it has recorded one."""
         folder = self.root / "integrity"
         self._damage.clear()
+        self._damaged.clear()
         self._sound.clear()
         for path in [path for path in self._states if path.is_relative_to(folder)]:
             del self._states[path]
@@ -139,6 +146,12 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
                 state = None
             self._damage.append(state)
         return self._damage[0]
+
+    def damaged_digests(self) -> frozenset[str]:
+        """The digests the damage records name, listed once per request."""
+        if not self._damaged:
+            self._damaged.append(frozenset(damaged_digests(self)))
+        return self._damaged[0]
 
     def path_state(self, path: Path) -> _FileState:
         if path not in self._states:
@@ -170,6 +183,7 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
         with self.reading(self.object_path(object_ref)):
             if source not in self._bytes:
                 self._bytes[source] = super().get_object(object_ref)
+                _counted(object_ref)
             return self._bytes[source]
 
     @contextmanager
@@ -177,12 +191,19 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
         self, object_ref: ContentObjectRef, *, allow_damaged: bool = False,
     ) -> Iterator[Path]:
         with self.reading(), super().open_owned_object(object_ref, allow_damaged=allow_damaged) as path:
+            _counted(object_ref)
             yield path
 
     def verify_object(self, object_ref: ContentObjectRef, *, verifier: str = "object verification") -> None:
         with self.reading():
             if not self._computing or object_ref.root not in self._bytes:
                 super().verify_object(object_ref, verifier=verifier)
+                _counted(object_ref)
+
+
+def _counted(ref: ContentObjectRef) -> None:
+    phases.count("objects")
+    phases.count("bytes", ref.size_bytes)
 
 
 @dataclass
@@ -291,6 +312,8 @@ class ResultView(SuccessView):
         self._accounts = _store_accounts(self.store.root)
         self._request = self._accounts.begin()
         self.plan = plan
+        self.decoded_receipts: set[tuple[str, int]] = set()
+        """The receipts this view decoded from the Store rather than found kept."""
         self.lock = RLock()
         """Held while reading through this view, which reads in one thread at a time."""
 
@@ -358,7 +381,11 @@ class ResultView(SuccessView):
         self._accounts.finish_project_read(self._request)
 
     def read_receipt(self, ref: ContentObjectRef) -> Success:
-        receipt = self.keep(("receipt", ref.root), lambda: read_success_object(ref, self.store.get_object))
+        def decode() -> Success:
+            self.decoded_receipts.add(ref.root)
+            return read_success_object(ref, self.store.get_object)
+
+        receipt = self.keep(("receipt", ref.root), decode)
         if self.attempt_ref(receipt.attempt) != ref:
             raise UncommittedReceipt("Receipt has no attempt in this committed Store generation")
         return receipt
@@ -456,12 +483,16 @@ class ResultView(SuccessView):
     def require_sound(self, ref: ContentObjectRef) -> None:
         self.store.check_sound(ref)
 
+    def damaged(self) -> frozenset[str]:
+        return frozenset() if checking_explicitly(self.store) else self.store.damaged_digests()
+
     def standing(self, request: RequestId, ref: ContentObjectRef) -> ResultStanding | str:
         """Read a result's standing, or say why something it owns cannot be read: a function of the Store alone.
 
         Raises ValueError or KeyError when the receipt is not a valid current receipt of the request.
         """
-        return self.keep(("standing", request, ref.root), lambda: self._standing(request, ref))
+        with phases.attributed(f"standing {request.partition(':')[0]}"):
+            return self.keep(("standing", request, ref.root), lambda: self._standing(request, ref))
 
     def _standing(self, request: RequestId, ref: ContentObjectRef) -> ResultStanding | str:
         try:

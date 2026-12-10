@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Literal
 
 from packaging.utils import canonicalize_name
 
+from feedbax import phases
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.code_validity import CodeTrace, ReceiptEvidence
 from feedbax.contracts.effective_success import ExcludedProduct, EvaluationSubjectValue, Success, select_bound_product
@@ -131,11 +132,12 @@ class ProjectValidity:
             )
             return decide_validity(published.ref, notice=notice, input_differences=inputs, file_differences=files)
 
-        if self.kept is None or not isinstance(view, ResultView):
-            return decide(self._sources)
-        return self.kept.inspect(
-            self, view, published, origins=origins, checkpoint_differences=checkpoint_differences, decide=decide,
-        )
+        with phases.attributed("validity"):
+            if self.kept is None or not isinstance(view, ResultView):
+                return decide(self._sources)
+            return self.kept.inspect(
+                self, view, published, origins=origins, checkpoint_differences=checkpoint_differences, decide=decide,
+            )
 
 
 class RequestValidity(ProjectValidity):

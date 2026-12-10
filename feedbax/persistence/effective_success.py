@@ -59,7 +59,9 @@ from feedbax.persistence.evaluation_subject import (
     terminal_train_subject_at,
     verify_evaluation_success_evidence,
 )
-from feedbax.persistence.store_damage import EVALUATION_DETAIL, KnownDamage, require_sound
+from feedbax.persistence.store_damage import (
+    EVALUATION_DETAIL, KnownDamage, checking_explicitly, damaged_digests, require_sound,
+)
 
 if TYPE_CHECKING:
     from feedbax.contracts.code_validity import ExecutionEvidenceRef, ReceiptEvidence
@@ -189,6 +191,13 @@ class SuccessView:
 
     def require_sound(self, ref: ContentObjectRef) -> None:
         require_sound(self.store, ref)
+
+    def damaged(self) -> frozenset[str]:
+        """The digests of the objects the Store has a damage record for; a result owns none of them in the ordinary
+        case, so its owned objects are listed only when there are some."""
+        if checking_explicitly(self.store):
+            return frozenset()
+        return frozenset(damaged_digests(self.store))
 
     def read_current_format(self, ref: ContentObjectRef) -> Success:
         """Read the receipt and its format-dependent evidence without opening product tensors."""
@@ -390,8 +399,10 @@ class SuccessView:
             if receipt.attempt != attempt:
                 raise ValueError(f"Receipt differs from the indexed attempt {attempt!r}")
             self._require_readable_train_metrics(receipt)
-            for member in self.owned_objects(ref, receipt):
-                self.require_sound(member)
+            if damaged := self.damaged():
+                for member in self.owned_objects(ref, receipt):
+                    if member.sha256 in damaged:
+                        self.require_sound(member)
         except (OSError, KeyError, ValueError) as error:
             return str(error)
         return None

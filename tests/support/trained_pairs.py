@@ -23,12 +23,15 @@ NAME = "pairs"
 UPDATES = 4
 
 
-def write_pairs(folder: Path, pairs: int) -> None:
+def write_pairs(folder: Path, pairs: int, *, updates: int = UPDATES, every: int | None = None) -> None:
     from tests.test_document_train_pair import authored_documents, document_project
 
     raw = document_project(authored_documents())
     train = raw["steps"].pop("train")
-    train["base"]["inline"]["training_config"].update(n_batches=UPDATES)
+    config = train["base"]["inline"]["training_config"]
+    config.update(n_batches=updates)
+    if every is not None:
+        config["checkpoints"] = [{"every": every}]
     for index in range(pairs):
         step = deepcopy(train) | {"label": f"Train {index}"}
         step["base"]["inline"]["seed"] = index
@@ -46,9 +49,12 @@ def _settled(host: HostClient, job: str, state: str = "succeeded") -> None:
     assert row["state"] == state, row["outcome"]
 
 
-def trained_pairs(root: Path, host: HostClient, *, pairs: int, history: bool) -> None:
-    """Write the project of ``pairs`` pairs in ``root / NAME`` and run every row on ``host``."""
-    write_pairs(root / NAME, pairs)
+def trained_pairs(
+    root: Path, host: HostClient, *, pairs: int, history: bool, updates: int = UPDATES, every: int | None = None,
+) -> None:
+    """Write the project of ``pairs`` pairs, each Train of ``updates`` updates with a checkpoint each ``every``, in
+    ``root / NAME`` and run every row on ``host``."""
+    write_pairs(root / NAME, pairs, updates=updates, every=every)
     folders = ProjectFolderService(root)
     plan = folders.read_plan(NAME, revision=None)
     assert not plan.plan.diagnostics, [(problem.path, problem.detail) for problem in plan.plan.diagnostics]
