@@ -76,7 +76,7 @@ rlr = ext_users(tracked(RLR, "."), "rlrmp3")
 # non-py tracked files referencing modules (makefile, json, yaml, toml, ts)
 other = defaultdict(set)
 for f in subprocess.run(["git", "-C", str(ROOT), "ls-files"], capture_output=True, text=True).stdout.split():
-    if f.endswith(".py") or f.startswith("feedbax/_vendor"): continue
+    if f.endswith(".py"): continue
     fp = ROOT / f
     try: s = fp.read_text()
     except Exception: continue
@@ -112,7 +112,7 @@ for m in sorted(mods):
                      prod_importers=sorted(importers), tests=len(tests.get(m, ())), scripts=sorted(scripts.get(m, ())),
                      rlrmp3=sorted(rlr.get(m, ())), other=sorted(other.get(m, ()))[:5]))
 json.dump(rows, open(sys.argv[1], "w"), indent=1)
-unr = [r for r in rows if not r["reach"] and not r["mod"].startswith("feedbax._vendor")]
+unr = [r for r in rows if not r["reach"]]
 print("modules", len(rows), "unreachable(all edges)", len(unr), "lines", sum(r["lines"] for r in unr))
 for r in sorted(unr, key=lambda r: -r["lines"]):
     print(f'{r["lines"]:6} {r["mod"]:70} imp={len(r["prod_importers"])} tests={r["tests"]} scripts={len(r["scripts"])} rlr={len(r["rlrmp3"])}')

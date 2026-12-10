@@ -19,7 +19,7 @@ LAYERS: tuple[tuple[str, ...], ...] = (
     (
         # The root facade's exports are lazy, so it imports nothing at load.
         "feedbax", "feedbax._atomic", "feedbax._real_path", "feedbax._recent", "feedbax._distribution_provenance", "feedbax._frozen_json",
-        "feedbax._interpolation", "feedbax._ode", "feedbax._private_json", "feedbax._secure_fs", "feedbax._vendor",
+        "feedbax._interpolation", "feedbax._ode", "feedbax._private_json", "feedbax._secure_fs",
         "feedbax.backends", "feedbax.checkpoint_coordinates", "feedbax.home", "feedbax.phases", "feedbax.plugins", "feedbax.registry_errors", "feedbax.revision",
         # The Host bootstrap loads these from the installed files without the rest of Feedbax.
         "feedbax.host.delivery", "feedbax.host.io", "feedbax.host.jax_cache", "feedbax.host.launcher", "feedbax.host.process",
@@ -63,7 +63,6 @@ LAYERS: tuple[tuple[str, ...], ...] = (
     ("feedbax.lowering",),
     ("feedbax.application", "feedbax.help"),
     ("feedbax.planner",),
-    ("feedbax.config",),
     ("feedbax.persistence", "feedbax.result_accounts"),
     ("feedbax.validity",),
     ("feedbax.host",),
@@ -151,7 +150,7 @@ def _rank(module: str) -> tuple[int, str] | None:
 
 
 def _sources() -> list[Path]:
-    return [path for path in sorted((ROOT / "feedbax").rglob("*.py")) if "_vendor" not in path.parts]
+    return sorted((ROOT / "feedbax").rglob("*.py"))
 
 
 MODULES = frozenset(_module(path) for path in sorted((ROOT / "feedbax").rglob("*.py")))

@@ -9,7 +9,7 @@ from pathlib import Path
 R = Path(__file__).resolve().parents[2]; RL = Path(os.environ.get("FEEDBAX_DOWNSTREAM", Path.home() / "dev/rlrmp3"))
 def ls(repo, *p): return [repo / f for f in subprocess.run(["git", "-C", str(repo), "ls-files", *p], capture_output=True, text=True).stdout.split()]
 W = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-prod = [f for f in ls(R, "feedbax", "scripts", "hatch_build.py") if f.suffix == ".py" and "_vendor" not in str(f)]
+prod = [f for f in ls(R, "feedbax", "scripts", "hatch_build.py") if f.suffix == ".py"]
 def strip_docs(node):
     for n in ast.walk(node):
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Module)) and n.body and isinstance(n.body[0], ast.Expr) and isinstance(getattr(n.body[0], "value", None), ast.Constant) and isinstance(n.body[0].value.value, str):

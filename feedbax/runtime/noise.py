@@ -14,7 +14,6 @@ import jax.numpy as jnp
 import jax.random as jr
 from jaxtyping import Array, PRNGKeyArray, Shaped
 
-from feedbax._vendor.jax_cookbook import identity
 
 
 class AbstractNoise(eqx.Module):
@@ -59,6 +58,11 @@ class Normal(AbstractNoise):
 
     def __call__(self, key: PRNGKeyArray, x: Array) -> Array:
         return self.std * jr.normal(key, x.shape, x.dtype) + self.mean
+
+
+def identity(x: Array) -> Array:
+    """Return `x` unchanged: the default scale of `Multiplicative`."""
+    return x
 
 
 class Multiplicative(AbstractNoise):

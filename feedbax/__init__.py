@@ -35,8 +35,6 @@ _LAZY_EXPORTS = {
     ),
 }
 
-# from feedbax.config.logging import enable_logging_handlers
-
 __all__ = [
     "Component",
     "GraphNode",
