@@ -839,11 +839,12 @@ interface DrawerProps {
 const stepStatusClass = 'inline-flex items-center gap-1 rounded-sm tabular-nums';
 
 function stepTrailing(step: PlanStepView, applySelection: ApplyMapSelection) {
-  // One button throughout, so it keeps its focus while its status is read.
+  // One button throughout, so it keeps its focus while its status is read; a last-seen mark names it, or else its role.
   if (!step.refusal && !step.statusCounts) {
     const seen = sharedSeen(step.runs);
     return (
-      <Button variant="bare" size="content" className={clsx(stepStatusClass, 'data-[disabled]:!opacity-100')} disabled>
+      <Button variant="bare" size="content" className={clsx(stepStatusClass, 'data-[disabled]:!opacity-100')} disabled
+        aria-label={seen ? undefined : studioName('status')}>
         {seen ? <SeenStatusMark status={seen.status} label={studioLastSeen(seen)} /> : <UnreadStatus />}
       </Button>
     );
