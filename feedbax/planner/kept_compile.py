@@ -6,7 +6,10 @@ from the kept work only while every one of those reads reads the same, and then 
 `_work`: its stamp and every document it read are unchanged.
 
 The code key, which the caller gives, names the code that wrote the files: only the same code reads an entry, so
-entries are pickles with no format to keep stable.
+entries are pickles with no format to keep stable. A value a registry holds (a plug-in's method, operation or component)
+is pickled by its family and key and read back from the registries the reading session compiles with, so an entry may
+hold one whose parts (a metric's local function) pickle by no name of their own. A step whose entries still cannot be
+pickled is logged as an error naming it, and has no file.
 
 The files are what this computer derived, not project documents: they are never in the project folder or the Store,
 and deleting them changes nothing but time.
@@ -19,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from hashlib import sha256
 import io
+import logging
 import operator
 import os
 from pathlib import Path
@@ -31,7 +35,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from feedbax.planner.project_plan import RunKey, _PlanWork, _WorkEntry
+from feedbax.planner.project_plan import CompilerRegistries, RunKey, _PlanWork, _WorkEntry
 
 type StepAt = tuple[str, str]
 
@@ -39,6 +43,7 @@ _KINDS = ("compositions", "sweeps", "rows", "analyze_rows", "reports", "initial_
 """The fields of `_PlanWork` that hold work entries by step, and are kept."""
 _READS = "reads"
 _SUFFIX = ".pickle"
+_LOG = logging.getLogger(__name__)
 
 
 def _step_of(key: Hashable) -> StepAt:
@@ -52,7 +57,25 @@ def _mapping_proxy(items: dict) -> MappingProxyType:
     return MappingProxyType(items)
 
 
+class _Registered:
+    """The values of one session's registries, each by its family and key."""
+
+    def __init__(self, registries: CompilerRegistries) -> None:
+        self.values: dict[tuple[str, str], object] = {}
+        self.names: dict[int, tuple[str, str]] = {}
+        for family, key, value in registries.declarations():
+            self.values[family, key] = value
+            self.names.setdefault(id(value), (family, key))
+
+
 class _Pickler(pickle.Pickler):
+    def __init__(self, stream: io.BytesIO, registered: _Registered) -> None:
+        super().__init__(stream, protocol=5)
+        self._names = registered.names
+
+    def persistent_id(self, obj: object) -> tuple[str, str] | None:
+        return self._names.get(id(obj))
+
     def reducer_override(self, obj: object) -> Any:
         if type(obj) is MappingProxyType:
             return _mapping_proxy, (dict(obj),)
@@ -64,9 +87,18 @@ class _Pickler(pickle.Pickler):
         return NotImplemented
 
 
-def _dumps(value: object) -> bytes:
+class _Unpickler(pickle.Unpickler):
+    def __init__(self, stream: io.BufferedReader, registered: _Registered) -> None:
+        super().__init__(stream)
+        self._values = registered.values
+
+    def persistent_load(self, pid: tuple[str, str]) -> object:
+        return self._values[pid]
+
+
+def _dumps(value: object, registered: _Registered) -> bytes:
     stream = io.BytesIO()
-    _Pickler(stream, protocol=5).dump(value)
+    _Pickler(stream, registered).dump(value)
     return stream.getvalue()
 
 
@@ -83,7 +115,7 @@ class KeptCompiles:
         return KeptProject(self, self.folder / project_id)
 
     def submit(self, write: Callable[[], None]) -> None:
-        self._writer.submit(write)
+        self._writer.submit(_logged, write)
 
     def flush(self) -> None:
         """Wait for every write submitted so far."""
@@ -100,25 +132,30 @@ class KeptProject:
         self._compiles = compiles
         self._project = folder
         self._folder: Path | None = None
-        self._written: dict[StepAt, tuple[_WorkEntry, ...]] = {}
-        """Each step's entries as its file holds them, for the folder this process writes. Holding them keeps their
-        ``id`` theirs."""
+        self._registries: CompilerRegistries | None = None
+        self._registered: _Registered | None = None
+        self._sent: dict[StepAt, tuple[_WorkEntry, ...]] = {}
+        """Each step's entries as read from its file or last given to the writer, for the folder this process writes;
+        the writer leaves no file for a step it could not write. Holding them keeps their ``id`` theirs."""
         self._reads: Mapping[str, Mapping[object, object]] | None = None
 
-    def bind(self, root: Path) -> None:
-        """Name the folder for the code that compiles the project at ``root``."""
+    def bind(self, root: Path, registries: CompilerRegistries) -> None:
+        """Name the folder for the code that compiles the project at ``root``, with ``registries``."""
         folder = self._project / self._compiles.code_key(root)
         if folder != self._folder:
             self._folder = folder
-            self._written = {}
+            self._sent = {}
             self._reads = None
+        if self._registries != registries:
+            self._registries = registries
+            self._registered = _Registered(registries)
 
     def read(self) -> _PlanWork | None:
         """The kept work, whose entries are read from disk a step at a time; None when there is none or it is damaged,
         in which case the folder is cleared before anything else is written to it."""
-        folder = self._folder
-        assert folder is not None
-        reads = _read(folder / f"{_READS}{_SUFFIX}")
+        folder, registered = self._folder, self._registered
+        assert folder is not None and registered is not None
+        reads = _read(folder / f"{_READS}{_SUFFIX}", registered)
         if not isinstance(reads, dict):
             self.restart()
             return None
@@ -129,13 +166,13 @@ class KeptProject:
             if at in loaded:
                 return
             loaded.add(at)
-            kept = _read(folder / _step_file(at))
+            kept = _read(folder / _step_file(at), registered)
             if not isinstance(kept, dict):
                 return
             for kind, found in kept.items():
                 dict.update(entries[kind], found)
             if self._folder == folder:
-                self._written[at] = _entries_of(kept)
+                self._sent[at] = _entries_of(kept)
 
         self._reads = reads
         return _PlanWork(
@@ -148,7 +185,7 @@ class KeptProject:
         """Forget the kept work: the next session starts without it, so what it writes replaces all of it."""
         folder = self._folder
         assert folder is not None
-        self._written = {}
+        self._sent = {}
         self._reads = None
         self._compiles.submit(lambda: shutil.rmtree(folder, ignore_errors=True))
 
@@ -156,9 +193,10 @@ class KeptProject:
         """Write each step whose entries in ``work`` differ from its file, after the reads they rely on. With
         ``complete`` (the session has compiled every step), drop the files of steps ``work`` does not hold and the work
         kept for other code."""
-        folder = self._folder
+        folder, registered = self._folder, self._registered
         if folder is None:
             return
+        assert registered is not None
         by_step: dict[StepAt, dict[str, dict[Hashable, _WorkEntry]]] = {}
         for kind in _KINDS:
             for key, entry in getattr(work, kind).items():
@@ -166,35 +204,41 @@ class KeptProject:
         changed = {}
         for at, kept in by_step.items():
             held = _entries_of(kept)
-            written = self._written.get(at)
-            if written is None or len(written) != len(held) or {*map(id, written)} != {*map(id, held)}:
+            sent = self._sent.get(at)
+            if sent is None or len(sent) != len(held) or {*map(id, sent)} != {*map(id, held)}:
                 changed[at] = kept
-                self._written[at] = held
+                self._sent[at] = held
         reads = work.external_reads if work.external_reads != self._reads else None
         if reads is not None:
             self._reads = {kind: dict(found) for kind, found in reads.items()}
         if not changed and reads is None and not complete:
             return
         steps = frozenset(by_step)
-        self._compiles.submit(lambda: self._write(folder, reads, changed, steps if complete else None))
+        self._compiles.submit(lambda: _write_steps(folder, registered, reads, changed, steps if complete else None))
 
-    def _write(
-        self, folder: Path, reads: Mapping[str, Mapping[object, object]] | None,
-        changed: Mapping[StepAt, Mapping[str, Mapping[Hashable, _WorkEntry]]], steps: frozenset[StepAt] | None,
-    ) -> None:
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if reads is not None:
-            _write(folder / f"{_READS}{_SUFFIX}", reads)
-        for at, kept in changed.items():
-            _write(folder / _step_file(at), kept)
-        if steps is not None:
-            names = {_step_file(at) for at in steps} | {f"{_READS}{_SUFFIX}"}
-            for path in folder.iterdir():
-                if path.name not in names:
-                    path.unlink(missing_ok=True)
-            for other in folder.parent.iterdir():
-                if other != folder:
-                    shutil.rmtree(other, ignore_errors=True)
+
+def _write_steps(
+    folder: Path, registered: _Registered, reads: Mapping[str, Mapping[object, object]] | None,
+    changed: Mapping[StepAt, Mapping[str, Mapping[Hashable, _WorkEntry]]], steps: frozenset[StepAt] | None,
+) -> None:
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if reads is not None:
+        _write(folder / f"{_READS}{_SUFFIX}", reads, registered)
+    for at, kept in changed.items():
+        path = folder / _step_file(at)
+        try:
+            _write(path, kept, registered)
+        except Exception:  # noqa: BLE001  An entry the pickler refuses can raise anything; the step is kept no more.
+            path.unlink(missing_ok=True)
+            _LOG.error("The compile of step %r of variant %r could not be kept", at[1], at[0], exc_info=True)
+    if steps is not None:
+        names = {_step_file(at) for at in steps} | {f"{_READS}{_SUFFIX}"}
+        for path in folder.iterdir():
+            if path.name not in names:
+                path.unlink(missing_ok=True)
+        for other in folder.parent.iterdir():
+            if other != folder:
+                shutil.rmtree(other, ignore_errors=True)
 
 
 class _KeptEntries(dict):
@@ -218,8 +262,15 @@ def _step_file(at: StepAt) -> str:
     return sha256("\0".join(at).encode()).hexdigest()[:32] + _SUFFIX
 
 
-def _write(path: Path, value: object) -> None:
-    data = _dumps(value)
+def _logged(write: Callable[[], None]) -> None:
+    try:
+        write()
+    except Exception:
+        _LOG.error("Compile work could not be kept", exc_info=True)
+
+
+def _write(path: Path, value: object, registered: _Registered) -> None:
+    data = _dumps(value, registered)
     descriptor, name = tempfile.mkstemp(prefix=".write-", dir=path.parent)
     try:
         with os.fdopen(descriptor, "wb") as stream:
@@ -229,7 +280,7 @@ def _write(path: Path, value: object) -> None:
         Path(name).unlink(missing_ok=True)
 
 
-def _read(path: Path) -> object:
+def _read(path: Path, registered: _Registered) -> object:
     """The value in ``path``, or None when it is missing, not this user's own private file, or damaged."""
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
@@ -240,6 +291,6 @@ def _read(path: Path) -> object:
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             return None
         try:
-            return pickle.load(stream)
+            return _Unpickler(stream, registered).load()
         except Exception:  # A damaged pickle can raise anything; it is a miss, and the step is written again.
             return None

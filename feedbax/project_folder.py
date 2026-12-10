@@ -882,7 +882,7 @@ def _saved_session(
         def open() -> _Compiler:
             work = previous()
             if kept is not None:
-                kept.bind(text.root)
+                kept.bind(text.root, registries)
                 if work is None:
                     work = kept.read()
             compiler = open_compiler(text.project, readers, registries, work)

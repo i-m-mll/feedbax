@@ -1512,7 +1512,12 @@ def _work[K, T](
     inputs: _AuthoredInputs,
     compute: Callable[[Callable[[str], Document | None], T | None], T],
 ) -> T:
-    entry = previous.get(key)
+    """The result kept for ``key``, this compile's or else ``previous``'s, while its stamp and every document it read
+    are unchanged; else computed and kept in ``current``. A result is computed at most once per compile, so a stamp
+    that holds it (a composition, compared by identity) matches it in this compile and in the next."""
+    entry = current.get(key)
+    if entry is None or entry.stamp != stamp:
+        entry = previous.get(key)
     if entry is not None and entry.stamp == stamp and all(
         inputs.document_stamp(name) == digest for name, digest in entry.documents
     ):
@@ -7751,6 +7756,23 @@ class CompilerRegistries:
             training_methods if training_methods is not None else load_application().bundle.training_methods,
             components, functions, figure_templates, synthesis_methods,
         )
+
+    def declarations(self) -> Iterator[tuple[str, str, object]]:
+        """Every registered value as its family, its key and itself; a renamed value once, by its current key."""
+        registries = (
+            self.components._components if self.components is not None else None, self.python_tasks._declarations,
+            self.training_methods._declarations, self.operations._entries,
+            self.figure_templates._declarations if self.figure_templates is not None else None,
+            self.synthesis_methods._declarations if self.synthesis_methods is not None else None,
+        )
+        for registry in registries:
+            if registry is not None:
+                for family, key, declaration in registry.bindings():
+                    if key == declaration.key:
+                        yield family, key, declaration.value
+        if self.functions is not None:
+            for key in self.functions.keys():
+                yield "expression function", key, self.functions.resolve(key)
 
     def authority(self, stored_regions: StoredRegionResolver | None) -> tuple[object, ...]:
         return compiler_authority(
