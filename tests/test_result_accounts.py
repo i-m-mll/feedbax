@@ -140,6 +140,13 @@ class _SavedReports:
         reads.view.finish_project_read()
         return attempts
 
+    def shown(self):
+        """Each request's attempts as a response that shows them reads them, with their results' notices."""
+        return {
+            request: (attempts, [attempt.notice.read() if attempt.notice else None for attempt in attempts])
+            for request, attempts in self.read().items()
+        }
+
 
 @pytest.fixture
 def reports(tmp_path):
@@ -198,14 +205,14 @@ def test_a_process_that_has_read_before_replies_like_a_new_one_after_a_change(re
     assert other.validity.state == "current"
     if earlier is not None:
         earlier(reports)
-    before = reports.read()
+    before = reports.shown()
 
     change(reports)
-    warm = reports.read()
+    warm = reports.shown()
     reports.backend()
-    assert warm == reports.read()
+    assert warm == reports.shown()
     assert warm != before
-    (row,) = warm[request]
+    (row,), _ = warm[request]
     assert (row.job_id, row.status, row.validity and row.validity.state) == expected
 
 
@@ -241,7 +248,8 @@ def _assessed(monkeypatch) -> Iterator[Counter[str]]:
     counts: Counter[str] = Counter()
     with monkeypatch.context() as patch:
         for module, name in (
-            (project_admission, "observe_differences"), (project_admission, "current_input_differences"),
+            (project_admission, "observe_files"), (project_admission, "observe_notice"),
+            (project_admission, "current_input_differences"),
             (result_accounts, "require_sound"), (result_accounts, "read_success_object"),
         ):
             def counted(*args, _name=name, _original=getattr(module, name), **kwargs):
@@ -266,30 +274,31 @@ def test_a_check_of_unchanged_results_decides_reads_and_looks_up_nothing(tmp_pat
         reports = _results(tmp_path / name, **sizes)
         with _assessed(monkeypatch) as cold:
             first = reports.read()
-        assert cold["observe_differences"] >= sizes["asked"], (name, cold)
+        assert cold["observe_files"] >= sizes["asked"], (name, cold)
         with _assessed(monkeypatch) as warm:
             assert reports.read() == first
         assert warm == Counter(), (name, warm)
 
 
-def test_a_change_decides_again_only_the_results_that_read_it(tmp_path, monkeypatch):
+def test_a_change_observes_again_only_the_results_that_read_it(tmp_path, monkeypatch):
     """Caught: a changed source file, or a new result of one request, makes the next check decide every result
-    again; or a result that read the changed file keeps its earlier decision."""
+    again; a changed source file makes a check decide any result again, though only its notice can change; or a
+    shown result that read the changed file keeps its earlier notice."""
     reports = _results(tmp_path, asked=6, others=0, history=0)
-    reports.read()
+    reports.shown()
     (reports.project / "other.py").write_text("def other(): return 2\n")
     with _assessed(monkeypatch) as edited:
-        changed = reports.read()
-    assert edited["observe_differences"] == 3, edited
+        changed = reports.shown()
+    assert (edited["observe_files"], edited["observe_notice"]) == (0, 3), edited
     noticed = {
-        attempt.job_id for attempts in changed.values() for attempt in attempts
-        if attempt.validity.notice is not None
+        attempt.job_id for attempts, notices in changed.values() for attempt, notice in zip(attempts, notices)
+        if notice is not None
     }
     assert noticed == {f"asked-{index}-0" for index in (1, 3, 5)}
     reports.publish("asked-0-again", "Asked 0")
     with _assessed(monkeypatch) as published:
         reports.read()
-    assert published["observe_differences"] == 1, published
+    assert (published["observe_files"], published["observe_notice"]) == (1, 0), published
 
 
 def test_a_figure_read_and_a_run_read_only_the_results_they_need(host, tmp_path, monkeypatch):

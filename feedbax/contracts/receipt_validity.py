@@ -95,4 +95,3 @@ class ReceiptValidity(ReferenceValue):
     receipt: ContentObjectRef
     state: Literal["current", "stale"]
     reasons: tuple[ValidityReason, ...] = ()
-    notice: VersionNotice | None = None

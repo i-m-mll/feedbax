@@ -2101,10 +2101,10 @@ def test_a_repeated_admission_of_current_rows_reads_no_host_job_and_decides_no_v
 
             def run() -> tuple[int, Counter[str]]:
                 calls: Counter[str] = Counter()
-                call, decide = HostClient._call, project_admission.observe_differences
+                call, decide = HostClient._call, project_admission.observe_files
                 with monkeypatch.context() as patch:
                     patch.setattr(HostClient, "_call", lambda self, op, **request: calls.update((op,)) or call(self, op, **request))
-                    patch.setattr(project_admission, "observe_differences", lambda *a, **k: calls.update(("decided",)) or decide(*a, **k))
+                    patch.setattr(project_admission, "observe_files", lambda *a, **k: calls.update(("decided",)) or decide(*a, **k))
                     out = io.StringIO()
                     code = run_project_command(
                         client.app.state, ["run", ".", *selectors, "--json"], cwd=tmp_path / str(steps) / NAME,

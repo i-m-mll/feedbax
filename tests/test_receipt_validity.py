@@ -12,7 +12,7 @@ from feedbax.dataset import Dataset, Variable
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import publish_dataset
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.validity.admission import decide_validity, observe_differences
+from feedbax.validity.admission import decide_validity, observe_files, observe_notice
 from feedbax.validity.environment import read_environment
 from feedbax.validity.light_products import light_product_matches
 from feedbax.validity.project_admission import is_quick
@@ -23,10 +23,10 @@ from scripts.proofs.effective_binding_witness import prepare
 def _observe(
     project: Path, store: ImmutableArtifactBlobProvider, trace: CodeTrace, environment: dict[str, str],
 ):
-    return observe_differences(
+    return observe_notice(
         [trace], catalog=SourceCatalog({"project": project}), registry={},
         environment=environment, read_object=store.get_object,
-    )[0]
+    )
 
 
 def test_atomic_lock_replacement_changes_observed_environment_with_equal_size_and_mtime(tmp_path):
@@ -57,21 +57,24 @@ def test_code_registry_and_environment_differences_are_a_notice_and_only_evidenc
     (tmp_path / "driver.py").write_text("def drive(): return 2\n")
     archive = SourceSnapshot(path=driver, content=store.store_object(b"def drive(): return 1\n"), entered=("drive",))
     trace = CodeTrace(sources=(archive,), registry=(before,), files=(), environment={"jax": "0.7.2"}, indeterminate=())
-    notice, files = observe_differences(
-        (trace,), catalog=SourceCatalog({"project": tmp_path}),
+    catalog = SourceCatalog({"project": tmp_path})
+    notice = observe_notice(
+        (trace,), catalog=catalog,
         registry={(after.family, after.requested_key): after}, environment={"jax": "0.8.3"}, read_object=store.get_object,
     )
+    files = observe_files((trace,), catalog=catalog)
+    assert notice is not None
     assert RegistryDifference(before=before, after=after) in notice.code
     assert {difference.path for difference in notice.code if difference.kind == "source"} == {driver}
     assert [change.distribution for change in notice.environment] == ["jax"]
     receipt = store.store_object(b"receipt")
 
-    made_otherwise = decide_validity(receipt, notice=notice, file_differences=files)
-    assert (made_otherwise.state, made_otherwise.reasons, made_otherwise.notice) == ("current", (), notice)
+    made_otherwise = decide_validity(receipt, file_differences=files)
+    assert (made_otherwise.state, made_otherwise.reasons) == ("current", ())
 
     changed = FileDifference(path=SourcePath(scope="project", path="data.csv"), before="0" * 64, after="1" * 64)
-    stale = decide_validity(receipt, notice=notice, file_differences=(changed,))
-    assert (stale.state, stale.reasons, stale.notice) == ("stale", (changed,), notice)
+    stale = decide_validity(receipt, file_differences=(changed,))
+    assert (stale.state, stale.reasons) == ("stale", (changed,))
 
 
 def test_an_unsettled_data_read_puts_a_result_out_of_date_and_an_unsettled_import_is_a_notice(tmp_path):
@@ -81,15 +84,13 @@ def test_an_unsettled_data_read_puts_a_result_out_of_date_and_an_unsettled_impor
     trace = CodeTrace(
         sources=(), registry=(), files=(), environment={}, indeterminate=(source,), indeterminate_files=(data,),
     )
-    notice, files = observe_differences(
-        (trace,), catalog=SourceCatalog({"project": tmp_path}), registry={},
-        environment={}, read_object=store.get_object,
-    )
-    result = decide_validity(store.store_object(b"receipt"), notice=notice, file_differences=files)
+    catalog = SourceCatalog({"project": tmp_path})
+    notice = observe_notice((trace,), catalog=catalog, registry={}, environment={}, read_object=store.get_object)
+    result = decide_validity(store.store_object(b"receipt"), file_differences=observe_files((trace,), catalog=catalog))
     assert result.state == "stale"
     (reason,) = result.reasons
     assert (reason.kind, reason.path, reason.status) == ("file", data, "indeterminate")
-    assert {difference.path for difference in result.notice.outside_computation} == {source}
+    assert notice is not None and {difference.path for difference in notice.outside_computation} == {source}
 
 
 def test_a_changed_file_inside_feedbax_is_a_code_notice_and_a_changed_project_file_is_evidence(tmp_path):
@@ -108,14 +109,12 @@ def test_a_changed_file_inside_feedbax_is_a_code_notice_and_a_changed_project_fi
     catalog = SourceCatalog({scope: tmp_path / scope for scope in ("feedbax", "project")})
 
     def validity(trace: CodeTrace):
-        notice, files = observe_differences(
-            (trace,), catalog=catalog, registry={}, environment={}, read_object=store.get_object,
-        )
-        return decide_validity(receipt, notice=notice, file_differences=files)
+        return decide_validity(receipt, file_differences=observe_files((trace,), catalog=catalog))
 
     both = validity(trace)
     assert (both.state, [reason.path for reason in both.reasons]) == ("stale", [authored])
-    assert [difference.path for difference in both.notice.code] == [packaged]
+    notice = observe_notice((trace,), catalog=catalog, registry={}, environment={}, read_object=store.get_object)
+    assert notice is not None and [difference.path for difference in notice.code] == [packaged]
     assert validity(trace.model_copy(update={"files": trace.files[:1]})).state == "current"
 
 

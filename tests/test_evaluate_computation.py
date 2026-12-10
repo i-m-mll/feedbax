@@ -39,7 +39,7 @@ from feedbax.host.evaluate_computation import EvaluationComputation, RolloutExec
 from feedbax.mapped_call import DoesNotFit, Ran, prepare as prepare_call
 from feedbax.host import evaluate_worker
 from feedbax.host.evaluate_worker import _prepare_initial_rollout, _record_rollouts, _rollouts, _scored_product
-from feedbax.validity.admission import decide_validity, observe_differences
+from feedbax.validity.admission import observe_files, observe_notice
 from feedbax.planner.project_plan import compile_project
 from feedbax.validity.computation import _walk_operations, compare_computation
 from feedbax.validity.recording import WorkerRecorder, numerical_work, record_computation
@@ -552,25 +552,22 @@ def test_a_rollout_notice_places_a_scoring_edit_inside_and_a_product_wrapper_edi
                 record_computation(execution.snapshot)
                 recorded = recorder.snapshot(store)
 
-    receipt = store.store_object(b"Evaluate receipt identity for the validity decision")
     trace = recorded.trace
     registry = {(binding.family, binding.requested_key): binding for binding in trace.registry}
     score.write_text("def run(*args, **kwargs):\n    scored = delegate(*args, **kwargs)\n    return scored\n")
     monkeypatch.setattr(TrialExecution, "evaluate_trial", load(score, original_score))
 
     def compare():
-        notice, files = observe_differences(
+        notice = observe_notice(
             (trace,), catalog=source_catalog(project), registry=registry, environment=trace.environment,
             read_object=store.get_object,
         )
-        assert not files
+        assert not observe_files((trace,), catalog=source_catalog(project))
         replay = EvaluationComputation()
         _record_rollouts(prepare(), replay, None)
         former, current = trace.computation, replay.snapshot()
         assert isinstance(compare_computation(former, current), ComputationEqual)
-        validity = decide_validity(receipt, notice=notice)
-        assert validity.state == "current"
-        return validity.notice
+        return notice
 
     def paths(differences):
         return [difference.path.path for difference in differences]

@@ -915,7 +915,7 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
             receipt=reference, checks=("code",),
         ))
     assert evidence.code.outcome == "equal", evidence
-    from feedbax.validity.admission import decide_validity, observe_differences
+    from feedbax.validity.admission import observe_files, observe_notice
     from feedbax.validity.source import SourceCatalog
 
     wrapper.write_text(wrapper_code.replace('replicas), 1)', 'replicas), 2)'))
@@ -923,15 +923,15 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
         "sources": tuple(source for source in trace.sources if source.path.scope == "project"),
         "indeterminate": tuple(path for path in trace.indeterminate if path.scope == "project"),
     })
-    notice, _ = observe_differences(
-        (project_trace,), catalog=SourceCatalog({"project": project_root}), read_object=store.get_object,
+    catalog = SourceCatalog({"project": project_root})
+    notice = observe_notice(
+        (project_trace,), catalog=catalog, read_object=store.get_object,
         registry={(item.family, item.requested_key): item for item in trace.registry}, environment=trace.environment,
     )
-    observed = decide_validity(reference, notice=notice)
-    assert observed.state == "current"
-    assert any(
+    assert not observe_files((project_trace,), catalog=catalog)
+    assert notice is not None and any(
         change.path.path == wrapper.name and "add_metric" in change.functions
-        for change in observed.notice.outside_computation if getattr(change, "path", None) is not None
+        for change in notice.outside_computation if getattr(change, "path", None) is not None
     )
     pinned = wait_until(lambda: _bound_edge(host) or job_row(host, consumer.id, "blocked"))
     assert "completion" in pinned, (pinned, finished["outcome"])

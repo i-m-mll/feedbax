@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import timedelta
 from typing import TYPE_CHECKING, Literal
 
@@ -32,21 +32,32 @@ def _registry_identity(binding: RegistryBinding) -> dict:
     return binding.model_dump(exclude={"version"})
 
 
-def observe_differences(
+def observe_files(traces: Sequence[CodeTrace], *, catalog: SourceCatalog) -> tuple[FileDifference, ...]:
+    """The files outside Feedbax that ``traces`` read and that now differ or were not settled: evidence that a
+    result is out of date. Compares digests only."""
+    return _canonical_order(
+        FileDifference(path=path, before=before, after=after, status=status)
+        for path, before, after, status in _file_reads(traces, catalog) if path.scope != "feedbax"
+    )
+
+
+def observe_notice(
     traces: Sequence[CodeTrace], *,
     catalog: SourceCatalog,
     registry: Mapping[tuple[str, str], RegistryBinding],
     environment: Mapping[str, str],
     read_object: Callable[[ContentObjectRef], bytes],
-) -> tuple[VersionNotice, tuple[FileDifference, ...]]:
-    """Read available source, file and metadata observations without imports or execution."""
-    code = []
+) -> VersionNotice | None:
+    """What of the code, registry and environment that ``traces`` recorded differs now, read without imports or
+    execution; None when nothing does."""
+    code: list = [
+        SourceDifference(path=path, before=before, after=after, status=status)
+        for path, before, after, status in _file_reads(traces, catalog) if path.scope == "feedbax"
+    ]
     outside_computation = []
     versions = []
-    files = []
     for trace in traces:
         indeterminate = set(trace.indeterminate)
-        indeterminate_files = set(trace.indeterminate_files)
         for source in trace.sources:
             difference = catalog.compare_source(
                 source.path, source.content.sha256,
@@ -73,37 +84,33 @@ def observe_differences(
             current = registry.get((binding.family, binding.requested_key))
             if current is None or _registry_identity(binding) != _registry_identity(current):
                 code.append(RegistryDifference(before=binding, after=current))
-        for recorded in trace.files:
-            current_digest = _file_digest(catalog, recorded.path)
-            unsettled = recorded.path in indeterminate_files
-            indeterminate_files.discard(recorded.path)
-            if current_digest != recorded.sha256 or unsettled:
-                _file_read(
-                    recorded.path, recorded.sha256, current_digest, "indeterminate" if unsettled else "changed",
-                    code=code, files=files,
-                )
-        for path in indeterminate_files:
-            _file_read(path, None, _file_digest(catalog, path), "indeterminate", code=code, files=files)
         versions.extend(
             EnvironmentDifference(distribution=name, before=version, after=environment.get(name))
             for name, version in trace.environment.items()
             if environment.get(name) != version
         )
-    return VersionNotice(
+    notice = VersionNotice(
         code=_canonical_order(code), outside_computation=_canonical_order(outside_computation),
         environment=_canonical_order(versions),
-    ), _canonical_order(files)
+    )
+    return notice if notice != VersionNotice() else None
 
 
-def _file_read(
-    path: SourcePath, before: str | None, after: str | None, status: Literal["changed", "indeterminate"], *,
-    code: list, files: list,
-) -> None:
-    """A file inside Feedbax is part of the Feedbax version, so its change is a code notice; any other is evidence."""
-    if path.scope == "feedbax":
-        code.append(SourceDifference(path=path, before=before, after=after, status=status))
-    else:
-        files.append(FileDifference(path=path, before=before, after=after, status=status))
+def _file_reads(
+    traces: Sequence[CodeTrace], catalog: SourceCatalog,
+) -> Iterator[tuple[SourcePath, str | None, str | None, Literal["changed", "indeterminate"]]]:
+    """Each file a trace read that differs now or whose read was not settled. A file inside Feedbax is part of the
+    Feedbax version, so its change is a code notice; any other is evidence."""
+    for trace in traces:
+        indeterminate_files = set(trace.indeterminate_files)
+        for recorded in trace.files:
+            current_digest = _file_digest(catalog, recorded.path)
+            unsettled = recorded.path in indeterminate_files
+            indeterminate_files.discard(recorded.path)
+            if current_digest != recorded.sha256 or unsettled:
+                yield recorded.path, recorded.sha256, current_digest, "indeterminate" if unsettled else "changed"
+        for path in indeterminate_files:
+            yield path, None, _file_digest(catalog, path), "indeterminate"
 
 
 def _file_digest(catalog: SourceCatalog, path: SourcePath) -> str | None:
@@ -115,14 +122,12 @@ def _file_digest(catalog: SourceCatalog, path: SourcePath) -> str | None:
 
 def decide_validity(
     receipt: ContentObjectRef, *,
-    notice: VersionNotice,
     input_differences: Sequence[InputDifference] = (),
     file_differences: Sequence[FileDifference] = (),
 ) -> ReceiptValidity:
-    """A result is out of date only on evidence; what made it differently is a notice."""
+    """A result is out of date only on evidence; what made it differently is a notice, read apart."""
     reasons = (*input_differences, *file_differences)
-    shown = notice if notice != VersionNotice() else None
-    return ReceiptValidity(receipt=receipt, state="stale" if reasons else "current", reasons=reasons, notice=shown)
+    return ReceiptValidity(receipt=receipt, state="stale" if reasons else "current", reasons=reasons)
 
 
 def validity_reason(validity: ReceiptValidity) -> str | None:

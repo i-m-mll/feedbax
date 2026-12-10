@@ -18,6 +18,7 @@ from pathlib import Path
 import stat
 import symtable
 import sys
+from typing import Literal
 
 from packaging.utils import canonicalize_name
 
@@ -120,7 +121,7 @@ class SourceCatalog:
     def compare_source(
         self, path: SourcePath, before: str, read_archived: Callable[[], bytes], entered: tuple[str, ...],
     ) -> SourceDifference | None:
-        """Read archived bytes only when the present content differs."""
+        """Read archived bytes only when the present content differs and this comparison has not been made."""
         try:
             current = self.read(path)
         except OSError:
@@ -129,7 +130,7 @@ class SourceCatalog:
             return SourceDifference(path=path, before=before, after=None, status="removed")
         if current.sha256 == before:
             return None
-        return compare_source(path, read_archived(), before, current, entered)
+        return compare_source(path, read_archived, before, current, entered)
 
 
 class RequestSources(SourceCatalog):
@@ -266,6 +267,10 @@ def _scoped_imports(data: bytes, package: str) -> tuple[tuple[frozenset[str], fr
 
 @lru_cache(maxsize=512)
 def _parse(data: bytes) -> ast.Module:
+    return _parsed(data)
+
+
+def _parsed(data: bytes) -> ast.Module:
     module = ast.parse(data)
     symtable.symtable(data, "<source>", "exec")
     for node in ast.walk(module):
@@ -322,22 +327,26 @@ def _label(node: ast.stmt) -> str:
     return f"{type(node).__name__} statement"
 
 
-@lru_cache(maxsize=128)
 def _fingerprint(data: bytes, entered: tuple[str, ...]) -> tuple[tuple[tuple[str, str], ...], dict[str, list[str]]]:
     projector = _Projection(entered)
     module = projector.visit(_parse(data))
     return tuple((ast.dump(node), _label(node)) for node in module.body), dict(projector.bodies)
 
 
-def compare_source(
-    path: SourcePath, archived: bytes, before: str, current: SourceFile, entered: tuple[str, ...],
-) -> SourceDifference | None:
-    """Count syntax changes outside the bodies of unentered functions."""
+type _Comparison = tuple[tuple[str, ...], tuple[str, ...]] | Literal["invalid"]
+"""What differs between two contents of a file outside the bodies of unentered functions: the changed statements
+and the changed entered functions, or that a content cannot be parsed."""
+
+_comparisons: dict[tuple[str, str, tuple[str, ...]], _Comparison] = {}
+"""Each comparison made in this process, by archived digest, current digest and entered functions."""
+
+
+def _compare(archived: bytes, current: bytes, entered: tuple[str, ...]) -> _Comparison:
     try:
         old, old_bodies = _fingerprint(archived, entered)
-        new, new_bodies = _fingerprint(current.data, entered)
+        new, new_bodies = _fingerprint(current, entered)
     except (SyntaxError, UnicodeError, ValueError):
-        return SourceDifference(path=path, before=before, after=current.sha256, status="invalid")
+        return "invalid"
     statements = set()
     comparison = SequenceMatcher(a=[value for value, _ in old], b=[value for value, _ in new], autojunk=False)
     for tag, old_start, old_end, new_start, new_end in comparison.get_opcodes():
@@ -347,9 +356,22 @@ def compare_source(
         name for name in old_bodies.keys() | new_bodies.keys()
         if old_bodies.get(name) != new_bodies.get(name)
     ))
+    return tuple(sorted(statements)), functions
+
+
+def compare_source(
+    path: SourcePath, read_archived: Callable[[], bytes], before: str, current: SourceFile, entered: tuple[str, ...],
+) -> SourceDifference | None:
+    """Count syntax changes outside the bodies of unentered functions, once per process for each archived digest,
+    current digest and entered functions; ``read_archived`` is called only for a comparison not yet made."""
+    key = before, current.sha256, entered
+    if (comparison := _comparisons.get(key)) is None:
+        comparison = _comparisons.setdefault(key, _compare(read_archived(), current.data, entered))
+    if comparison == "invalid":
+        return SourceDifference(path=path, before=before, after=current.sha256, status="invalid")
+    statements, functions = comparison
     if statements or functions:
         return SourceDifference(
-            path=path, before=before, after=current.sha256, status="changed",
-            statements=tuple(sorted(statements)), functions=functions,
+            path=path, before=before, after=current.sha256, status="changed", statements=statements, functions=functions,
         )
     return None
