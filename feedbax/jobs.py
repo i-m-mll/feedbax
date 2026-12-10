@@ -799,7 +799,7 @@ class JobService(PlanJobReader):
             view = ResultView(current.store_path)
             store = view.store
             pins = _HeldPins(store)
-            free = None
+            space = _VolumeSpace()
             heavy_selection = {
                 name: key for name, key in selected.items()
                 if key not in refused and key not in light_rows and key not in light
@@ -871,12 +871,11 @@ class JobService(PlanJobReader):
                     except (ValueError, KeyError, OSError) as error:
                         items[name] = _rejected(name, f"cannot_run {error}")
                         continue
-                    if run.kept_size is not None:
-                        free = free_space(current.store_path) if free is None else free
-                        if run.kept_size.total > free:
-                            items[name] = _rejected(name, f"cannot_run /params/retention: {_too_large(run.kept_size.total, free)}")
-                            continue
-                        free -= run.kept_size.total
+                    if run.kept_size is not None and not space.take((current.store_path, run.kept_size.total)):
+                        items[name] = _rejected(name, f"cannot_run /params/retention: {_too_large(
+                            run.kept_size.total, space.free(current.store_path),
+                        )}")
+                        continue
                     if is_synthesized_model_product(checkpoint):
                         synthesized[name] = planned.producer, checkpoint.request_id
                     elif terminal is None and held is None and not isinstance(checkpoint, ContentRef):
@@ -1085,6 +1084,7 @@ class JobService(PlanJobReader):
                 else self._admit_with_reuse(
                     token, candidates, record, again=again_requests,
                     current=current, automatic=automatic, directly_selected=directly_selected, pins=pins,
+                    space=space,
                     unconfirmed={
                         name: _run_of(key) for name, key in (
                             *heavy_selection.items(), *((plan_attempt_key(key), key) for key in light),
@@ -1530,7 +1530,7 @@ class JobService(PlanJobReader):
         candidates: list[AdmissionItem],
         record: dict[str, Any],
         *, again: Collection[RequestId], current: SettledProjectPlan, automatic: bool,
-        directly_selected: Collection[RequestId], pins: _HeldPins,
+        directly_selected: Collection[RequestId], pins: _HeldPins, space: _VolumeSpace,
         unconfirmed: Mapping[str, RunKey] | None = None,
     ) -> Admission:
         """Admit ``candidates``, reusing every current result except those of the requests ``again``. A run in
@@ -1752,7 +1752,7 @@ class JobService(PlanJobReader):
                 demand |= demand_now
             if needs_confirmation:
                 raise RunsUnconfirmed(tuple(needs_confirmation), needs_confirmation)
-            chosen = _within_volumes(chosen, snapshot, history, view, current.store_path, self.host.root)
+            chosen = _within_volumes(chosen, snapshot, history, view, current.store_path, self.host.root, space.copy())
             phases.mark(f"admission {attempt + 1} reuse", items=len(chosen))
             try:
                 admission_record = record | {"runs": runs}
@@ -2586,24 +2586,69 @@ def _demanded(
     }
 
 
+class _VolumeSpace:
+    """The bytes a submission may still write on each volume it writes to: one running figure per volume, read once
+    and drawn on by every run that counts against that volume."""
+
+    def __init__(self, free: dict[int, int] | None = None):
+        self._free = free if free is not None else {}
+
+    def copy(self) -> _VolumeSpace:
+        return _VolumeSpace(dict(self._free))
+
+    def _volume(self, path: Path) -> int:
+        while not path.exists():
+            path = path.parent
+        device = os.stat(path).st_dev
+        if device not in self._free:
+            self._free[device] = free_space(path)
+        return device
+
+    def free(self, path: Path) -> int:
+        return self._free[self._volume(path)]
+
+    def draw(self, path: Path, size: int) -> None:
+        """Count ``size`` bytes against ``path``'s volume, whether or not it has them."""
+        self._free[self._volume(path)] -= size
+
+    def take(self, *sizes: tuple[Path, int]) -> bool:
+        """Count each size against its path's volume if every volume has them all; else count none."""
+        for path, size in sizes:
+            self.draw(path, size)
+        if all(self.free(path) >= 0 for path, _ in sizes):
+            return True
+        for path, size in sizes:
+            self.draw(path, -size)
+        return False
+
+
 def _within_volumes(
     chosen: list[AdmissionItem], snapshot: JobsSnapshot, history: Mapping[str, Sequence[dict[str, Any]]],
-    view: ResultView, store: Path, host_root: Path,
+    view: ResultView, store: Path, host_root: Path, space: _VolumeSpace,
 ) -> list[AdmissionItem]:
     """``chosen`` with every light run of a step the volumes cannot take refused, and every run that waits on one.
 
-    A light run that may execute is counted at the size in its request's last receipt, from the admission's own Host
-    read; a request never made counts nothing. A step's kept runs are counted against the Store's volume. Its runs not
-    kept are counted against the Host root's volume, with the bytes the Host holds now: each may execute, so their sum
-    bounds the peak of what the Host holds. The worker checks each output's exact size before writing it."""
+    A light run that may execute is counted at the size in its request's last receipt, else in its run's previous
+    result, both from the admission's own Host read; a run never made counts nothing. A step's kept runs are counted
+    against the Store's volume. Its runs not kept are counted against the Host root's volume, as are the bytes the Host
+    holds now: each may execute, so their sum bounds the peak of what the Host holds. Every volume has one running
+    figure, ``space``, which the Evaluates' kept bytes have already drawn on. The worker checks each output's exact
+    size before writing it."""
     held = snapshot.get("held", {"requests": {}, "bytes": 0, "failed_bytes": 0})
+    ours = {row["id"] for rows in history.values() for row in rows}
+    made = {
+        address: row for row in cast(list[dict[str, Any]], snapshot["jobs"])
+        if row["id"] in ours and row["state"] == "succeeded" and (address := row["data"].get("run_key")) is not None
+    }
 
-    def size(request: RequestId) -> int:
-        made = next((row for row in reversed(history.get(request, ())) if row["state"] == "succeeded"), None)
+    def size(job: Job) -> int:
+        latest = next((row for row in reversed(history.get(job.request, ())) if row["state"] == "succeeded"), None)
         try:
             account = (
-                view.job_account(made) if made is not None
-                else view.account(request, ref) if (ref := view.authored_ref(request)) is not None else None
+                view.job_account(latest) if latest is not None
+                else view.account(job.request, ref) if (ref := view.authored_ref(job.request)) is not None
+                else view.job_account(previous) if (previous := made.get(job.data["run_key"])) is not None
+                else None
             )
         except (KeyError, OSError, ValueError):
             return 0
@@ -2615,19 +2660,20 @@ def _within_volumes(
     for item in chosen:
         if (job := item.job) is not None and job.launch.warm_entrypoint == LIGHT_ENTRYPOINT:
             totals = steps.setdefault((job.data["scenario_id"], job.data["stage_id"]), [0, 0])
-            totals[0 if job.launch.payload.get("keep", True) else 1] += size(job.request)
+            totals[0 if job.launch.payload.get("keep", True) else 1] += size(job)
     if not steps:
         return chosen
-    free, scratch_free, scratch = free_space(store), free_space(host_root), held["bytes"]
+    space.draw(host_root, held["bytes"])
+    scratch = held["bytes"]
     refused = {}
     for step, (kept, not_kept) in steps.items():
-        if kept > free or scratch + not_kept > scratch_free:
-            refused[step] = _too_large_light(kept, free, scratch + not_kept, scratch_free, held["failed_bytes"])
+        if not space.take((store, kept), (host_root, not_kept)):
+            refused[step] = _too_large_light(
+                kept, max(space.free(store), 0), scratch + not_kept, space.free(host_root) + scratch,
+                held["failed_bytes"],
+            )
             continue
-        free -= kept
         scratch += not_kept
-    if not refused:
-        return chosen
     gone = {
         job.id: reason for item in chosen if (job := item.job) is not None
         and job.launch.warm_entrypoint == LIGHT_ENTRYPOINT

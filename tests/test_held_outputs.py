@@ -103,6 +103,10 @@ class Session:
     def submit(self, name: str, *, again_baseline: bool = False) -> dict[str, dict]:
         """Run the Evaluate and the Analyze, the Evaluate again if ``again_baseline``, and return each settled job by
         its request. A run reused when it was admitted has no job."""
+        return self.settle(self.admit(name, again_baseline=again_baseline))
+
+    def admit(self, name: str, *, again_baseline: bool = False) -> dict:
+        """Admit the Evaluate and the Analyze, the Evaluate again if ``again_baseline``, and return the submission."""
         response = self.client.get(f"/api/projects/{self.project}")
         assert response.status_code == 200, response.text
         revision = response.json()["revision"]
@@ -114,7 +118,7 @@ class Session:
             keys, state.project_folders, state.job_service, token=token(f"{self.project}-{name}"), named=keys,
             again=keys[:1] if again_baseline else (),
         )
-        return self.settle(submission.model_dump(mode="json"))
+        return submission.model_dump(mode="json")
 
     def edit(self, path: str, value: object) -> None:
         """Change the analysis document at ``path``."""
@@ -516,21 +520,12 @@ def test_a_step_whose_outputs_not_kept_the_hosts_volume_cannot_take_is_refused_n
     inline_host, tmp_path, monkeypatch, reader_fails,
 ):
     """A failed reader leaves the producer's output held; the next run of the step counts it, and its own outputs not
-    kept, against a Host volume with 1 kB free."""
-    from collections import namedtuple
-    import shutil
-
-    from feedbax import jobs as job_service
-
-    usage = shutil.disk_usage
-    small = namedtuple("usage", "total used free")(10**6, 10**6 - 1000, 1000)
-    monkeypatch.setattr(job_service.shutil, "disk_usage", lambda path: (
-        small if Path(path).resolve() == inline_host.root.resolve() else usage(path)
-    ))
+    kept, on one volume with room for the Evaluate's kept bytes and the held output but not for the step's runs too."""
     with _session(tmp_path, inline_host, monkeypatch) as session:
         jobs = session.submit("first")
         product = session.produced(session.element(jobs, PRODUCER))
         assert session.held(product) and product.recorded.size > 1000
+        _free(monkeypatch, 2 * product.recorded.size + 1000)
         response = session.client.post(f"/api/projects/{session.project}/train-runs", json={
             "revision": session.client.get(f"/api/projects/{session.project}").json()["revision"],
             "token": token("held-refused"), "again": True,
@@ -541,4 +536,69 @@ def test_a_step_whose_outputs_not_kept_the_hosts_volume_cannot_take_is_refused_n
     assert {name: item["disposition"] for name, item in items.items()} == {PRODUCER: "rejected", READER: "rejected"}
     reason = items[PRODUCER]["reason"]
     assert reason.startswith("cannot_run /keep: The runs would keep 0 B, and the Store's volume has "), reason
-    assert "its volume has 1 kB free" in reason and "of it is held for runs that failed" in reason, reason
+    assert "its volume has " in reason and "of it is held for runs that failed" in reason, reason
+
+
+def _free(monkeypatch, free: int) -> None:
+    """Every volume has ``free`` bytes free."""
+    from collections import namedtuple
+
+    from feedbax import jobs as job_service
+
+    usage = namedtuple("usage", "total used free")(10**12, 10**12 - free, free)
+    monkeypatch.setattr(job_service.shutil, "disk_usage", lambda path: usage)
+
+
+def _dispositions(submission: dict) -> dict[str, tuple[str, str | None]]:
+    return {
+        item["run_key"].rpartition("/")[2] if "/elements/" in item["run_key"] else "baseline":
+        (item["disposition"], item.get("reason"))
+        for item in submission["items"] if "/elements/" in item["run_key"] or "baseline" in item["run_key"]
+    }
+
+
+def _aligned_at(session: Session, transition: int) -> None:
+    """Align the producer's velocity to the target of ``transition``: a new request with an output of equal size."""
+    session.edit(f"/payload/operations/{PRODUCER}/params", {
+        "position": "/v1/model/state/plant/effector~1position",
+        "velocity": "/v1/model/state/plant/effector~1velocity",
+        "target": "/v1/task/output/target_pos", "target_transition": transition,
+    })
+
+
+def test_a_kept_output_whose_request_changed_is_counted_at_its_runs_previous_size(inline_host, tmp_path, monkeypatch):
+    with _session(tmp_path, inline_host, monkeypatch, producer_kept=True) as session:
+        jobs = session.submit("first")
+        view = SuccessView(session.store)
+        ref = view.attempt_ref(session.element(jobs, PRODUCER)["id"])
+        assert ref is not None
+        ((product,),) = view.read_receipt(ref).products.values()
+        size = product.recorded.size
+        _aligned_at(session, 1)
+        _free(monkeypatch, size - 1)
+        disposition, reason = _dispositions(session.admit("changed"))[PRODUCER]
+    assert disposition == "rejected" and reason.startswith("cannot_run /keep: The runs would keep "), reason
+
+
+def test_an_evaluate_and_an_analyze_that_each_fit_but_not_together_are_not_both_admitted(
+    inline_host, tmp_path, monkeypatch,
+):
+    """A first changed submission, on volumes with room, measures what the Evaluate and the Analyze each count; the
+    second is admitted on a volume one byte short of their sum."""
+    from feedbax import jobs as job_service
+
+    taken: list[tuple[tuple[Path, int], ...]] = []
+    take = job_service._VolumeSpace.take
+    monkeypatch.setattr(job_service._VolumeSpace, "take", lambda self, *sizes: taken.append(sizes) or take(self, *sizes))
+    with _session(tmp_path, inline_host, monkeypatch, producer_kept=True) as session:
+        session.submit("first")
+        _aligned_at(session, 1)
+        session.settle(session.admit("measured", again_baseline=True))
+        evaluate, analyze = (sum(size for _, size in sizes) for sizes in taken[-2:])
+        assert evaluate > 0 and analyze > 0, taken
+        _aligned_at(session, 2)
+        _free(monkeypatch, evaluate + analyze - 1)
+        dispositions = _dispositions(session.admit("together", again_baseline=True))
+    assert dispositions["baseline"][0] != "rejected", dispositions
+    assert dispositions[PRODUCER][0] == "rejected", dispositions
+    assert "/keep: The runs would keep " in dispositions[PRODUCER][1], dispositions
