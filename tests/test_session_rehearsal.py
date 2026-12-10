@@ -6,10 +6,9 @@ import os
 import secrets
 import shutil
 import signal
-import sqlite3
 import subprocess
 import sys
-from contextlib import ExitStack, closing
+from contextlib import ExitStack
 from dataclasses import asdict, replace
 from pathlib import Path
 from uuid import uuid4
@@ -259,7 +258,7 @@ def test_session_rehearses_saved_train_and_evaluate_after_controller_exit(host, 
         assert state.phase == "open" and state.venue is not None
         venue = provider.directory(state.venue)
         source = ImmutableArtifactBlobProvider(venue / "stores" / project_id)
-        with closing(sqlite3.connect(controller_root / "sessions.sqlite3")) as db:
+        with driver.connection() as db:
             (adoption,) = db.execute(
                 "SELECT adoption_token FROM session_openings WHERE session=?", (str(request.id),),
             ).fetchone()

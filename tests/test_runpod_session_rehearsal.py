@@ -533,6 +533,10 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
     assert "rsync" in trace.read_text().splitlines()
     assert snapshot_tree_identity(venue / "repo") == (seal.content_sha256, seal.file_count)
 
+    with driver.connection() as db:
+        (adoption,) = db.execute(
+            "SELECT adoption_token FROM session_openings WHERE session=?", (str(request.id),),
+        ).fetchone()
     adopted = SessionDriver(controller / "adopted", provider, verify_authorization=verifier)
     assert adopted.adopt(request, authorization, adoption_token=adoption).epoch == 1
     with pytest.raises(HostError) as stale:
