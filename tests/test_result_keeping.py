@@ -338,9 +338,9 @@ def test_keep_result_on_a_shared_document_puts_the_held_output_of_every_step_it_
         products = [session.produced(job) for job in producers]
         assert len(products) == 2 and all(session.held(product) for product in products)
 
-        _, reached, kept = _keeping(session).set_keep(session.project, "analyze", PRODUCER, True)
+        _, edit, kept = _keeping(session).set_keep(session.project, "analyze", PRODUCER, True)
 
-        assert reached == {"analyze", "twin"}
+        assert edit.reached == {"analyze", "twin"}
         assert sorted(kept) == sorted(job["request"] for job in producers)
         assert all(session.in_store(product) for product in products)
 
@@ -399,3 +399,58 @@ def test_stop_keeping_removes_nothing_and_retire_not_kept_releases_the_output_wi
         assert session.produced(remade).recorded == output.content
         _, problems = session.shown(PRODUCER)
         assert not [problem for problem in problems if problem["code"] == "not_reproducible"]
+
+
+def test_remove_kept_results_releases_what_stop_keeping_result_named_and_a_refusal_leaves_the_mark_saved(
+    inline_host, tmp_path, monkeypatch,
+):
+    """Caught: Stop Keeping Result's edit not naming the kept results its mark leaves, a refused release undoing the
+    mark or removing bytes or stating its refusal off the node, and a release that leaves its run looking kept, its
+    reader out of date, or no record of the command that made it."""
+    from feedbax.persistence.retirement import retirement_records
+
+    with _session(tmp_path, inline_host, monkeypatch, producer_kept=True) as session:
+        jobs = session.submit("first")
+        producer, reader = session.element(jobs, PRODUCER), session.element(jobs, READER)
+        view = SuccessView(session.store)
+        ((output,),) = view.read_receipt(view.attempt_ref(producer["id"])).products.values()
+        stored = session.store.object_path(artifact_custody.ContentObjectRef((output.content.sha256, output.content.size)))
+        folders = session.client.app.state.project_folders
+        path = f"/api/projects/{session.project}/result-keeping"
+        revision = folders.read_authored_snapshot(session.project, revision=None).revision
+
+        edit = session.client.post(f"{path}/edit", json={
+            "revision": revision, "step": "analyze", "element": PRODUCER, "keep": False,
+        })
+        assert edit.status_code == 200, edit.text
+        kept = edit.json()["kept"]
+        assert (kept["count"], kept["size_bytes"]) == (1, output.content.size)
+        _keeping(session).set_keep(session.project, "analyze", PRODUCER, False)  # Studio saves the edit, then releases.
+
+        refused = session.client.post(f"{path}/remove-kept", json={
+            "command": "stopKeepingResult", "steps": ["analyze"], "element": PRODUCER, "plan": "0" * 64,
+        })
+        assert refused.status_code == 409
+        assert (refused.json()["detail"]["code"], refused.json()["detail"]["path"]) == (
+            "release_refused", f"/steps/analyze/{PRODUCER}",
+        )
+        marked = folders.read_authored_snapshot(session.project, revision=None).project
+        assert _keeping(session).marked_not_kept(session.project)[1] and stored.is_file()
+        assert marked == folders.read_authored_snapshot(session.project, revision=None).project
+
+        removed = session.client.post(f"{path}/remove-kept", json={
+            "command": "stopKeepingResult", "steps": ["analyze"], "element": PRODUCER, "plan": kept["plan"],
+        })
+        assert removed.status_code == 200, removed.text
+        assert (removed.json()["count"], removed.json()["size_bytes"]) == (1, output.content.size)
+        assert not stored.exists() and check_store(session.store).findings == ()
+        shown, _ = session.shown(PRODUCER)
+        assert shown["result"]["job_id"] == producer["id"] and shown["result"]["not_kept"] is True
+        read, _ = session.shown(READER)
+        assert read["result"]["job_id"] == reader["id"] and read["result"]["validity"]["state"] == "current"
+        (record,) = [record for name, record in retirement_records(session.store) if name == removed.json()["record"]]
+        assert record.command is not None and record.command.actor.client == "studio"
+        assert (record.command.command, record.command.subject, record.command.revision) == (
+            "stopKeepingResult", f"/steps/analyze/{PRODUCER}",
+            folders.read_authored_snapshot(session.project, revision=None).revision,
+        )

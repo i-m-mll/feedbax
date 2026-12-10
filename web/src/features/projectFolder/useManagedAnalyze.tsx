@@ -31,7 +31,10 @@ import {
   type ParamSchema, type PresentationPosition, type StudioAnalyzeChange, type StudioAnalyzeDeclare, type StudioProjectSnapshot, type StudioProjectWindowMapProblem,
   type StudioDirectSettingChoices, type StudioJobSubmission, type StudioSavedTrainKey, type SubsetTerms, type TrialMeanSelection,
 } from '@/generated/studioContracts';
-import { keepCommand, KeepRow, recompute, resultSize, stepKeeps, storeKeep } from './resultKeeping';
+import {
+  keepCommand, keepsMarkedResults, KeepRow, recompute, removeKept, removeKeptCommand, resultSize, stepKeeps, storeKeep,
+  type AskKeptResults,
+} from './resultKeeping';
 import { authoredPointer } from './authoredEdits';
 import { ManagedDocumentCanvas, type CanvasNode, type PortEnd, type Verdict } from './ManagedDocumentCanvas';
 import {
@@ -95,6 +98,8 @@ function catalogBasis(
 type RefusalPlace = 'dialog' | readonly [string, string];
 
 const operationCarry = carryKind<LibraryItem>('operation');
+/** The place, beside an element's roles, where a refusal of the release of its kept results lands. */
+const keptPlace = ' kept';
 /** The id an added element is drawn under until the Service names it. */
 const addingElement = ' adding';
 interface Placing {
@@ -118,8 +123,12 @@ const summaryTemplate = 'feedbax.VelocitySummary';
 
 export function useManagedAnalyze({
   editor, key, keyPending = false, heldRun, projection, wholeStep, rows, axes, chosen, focusedView, reveal, savePositions, selection, sections, steps, failures, selectStep, mean,
-  onSubmitted,
+  onSubmitted, askKeptResults, onReleased,
 }: {
+  /** Asks Stop Keeping Result what to do with the kept results of the nodes it marks. */
+  askKeptResults: AskKeptResults;
+  /** Called once kept results are removed from the Store. */
+  onReleased(): void;
   /** Takes the submission Recompute Result admitted. */
   onSubmitted?(submission: StudioJobSubmission): void;
   /** The selected runs of the step, by row, when they are not the whole step; an input is then bound for them. */
@@ -483,10 +492,16 @@ export function useManagedAnalyze({
     keeps: keeps(name), applies: nameApplies, subject: shown(name), instance: name, perform: (keep) => {
       if (!key) return;
       void perform(() => storeKeep(editor, {
-        step: key.step, element: name, keep, chosen, stepLabel,
+        step: key.step, element: name, keep, chosen, stepLabel, ask: askKeptResults, released: onReleased,
         name: studioAccessibleName(keep ? 'keepResult' : 'stopKeepingResult', shown(name)),
-      }), nameApplies);
+      }), nameApplies, [name, keptPlace]);
     },
+  });
+  /** Remove Kept Result on operation `name`, marked not kept, while the Store keeps a result of it. */
+  const removeKeptElement = (name: string) => keeps(name) ? undefined : removeKeptCommand({
+    applies: nameApplies && !!key && keepsMarkedResults(projection?.window_map?.analysis_elements, key.step, name),
+    subject: shown(name), instance: name,
+    perform: () => { if (key) void perform(() => removeKept(editor, { step: key.step, element: name, released: onReleased }), nameApplies, [name, keptPlace]); },
   });
   /** Recompute Result on operation `name`, when its `result`, by default the one shown for it, was not kept. */
   const recomputeElement = (name: string, result = planOf(name, name === selected ? chosenMember : undefined)?.result) => {
@@ -503,9 +518,12 @@ export function useManagedAnalyze({
     bindStudioCommand('renameElement', () => setNaming({ scope, element: name }),
       { subject: shown(name), instance: name, enabled: nameApplies }),
     splitCommand(chosenElements.includes(name) ? chosenElements : [name]),
-    ...name in operations ? [keepElement(name), recomputeElement(name)].filter((command) => command !== undefined) : [],
+    ...name in operations ? [keepElement(name), removeKeptElement(name), recomputeElement(name)].filter((command) => command !== undefined) : [],
   ];
-  const problemOf = (name: string) => diagnostics.find((item) => placeElement(item.place) === name)?.detail;
+  /** A refusal of Stop Keeping Result's or Remove Kept Result's release, stated on the node. */
+  const keptRefusal = (name: string) => refusal?.scope === scope && refusal.at !== 'dialog' && refusal.at[0] === name &&
+    refusal.at[1] === keptPlace ? refusal.reason : undefined;
+  const problemOf = (name: string) => diagnostics.find((item) => placeElement(item.place) === name)?.detail ?? keptRefusal(name);
   /** The rows of an operation's or figure's card: the roles it reads, then the products it gives. */
   function elementPorts(name: string): CanvasNode['ports'] {
     const reader = operations[name];

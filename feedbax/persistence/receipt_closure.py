@@ -12,6 +12,7 @@ from feedbax.contracts.effective_success import (
     Products,
     Success,
     SuccessIndex,
+    releasable as is_releasable,
     custody_pair,
     kept_form,
     read_committed_success,
@@ -73,8 +74,8 @@ class ReceiptParts:
     """What its inputs need that a producer's custody holds."""
     producers: tuple[ContentObjectRef, ...]
     """The producer receipts its inputs bound."""
-    checkpoints: tuple[str, ...]
-    """The attempts whose checkpoint publications its inputs bound."""
+    releasable: tuple[ContentObjectRef, ...]
+    """The objects of its products that a release can drop: kept datasets, in the receipt's own form."""
 
 
 class ReceiptClosure:
@@ -382,12 +383,8 @@ class ReceiptClosure:
             for item in success_content_objects(self.store, product)
         ]
         producers = {root.receipt.sha256: root.receipt for root, _ in inputs}
-        checkpoints = sorted({
-            publication.pointer.run_id for members in receipt.inputs.values() for bound in members
-            for publication in (
-                *((bound.checkpoint_model.publication,) if bound.checkpoint_model is not None else ()),
-                *(bound.checkpoint_series.checkpoints if bound.checkpoint_series is not None else ()),
-                *(bound.evaluation_subject.checkpoints if bound.evaluation_subject is not None else ()),
-            )
-        })
-        return ReceiptParts(tuple(own), tuple(products), held, tuple(producers.values()), tuple(checkpoints))
+        releasable = [
+            item for group in receipt.products.values() for product in group if is_releasable(product)
+            for item in success_content_objects(self.store, product)
+        ]
+        return ReceiptParts(tuple(own), tuple(products), held, tuple(producers.values()), tuple(releasable))

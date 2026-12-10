@@ -29,6 +29,7 @@ from feedbax.contracts.jobs import (
     StudioJobSnapshot,
     StudioJobStopItem,
     StudioJobStopRequest,
+    StudioSubmissionActor,
     StudioJobSubmission,
     StudioTrainMetricHistory,
     StudioLocalSession,
@@ -79,12 +80,12 @@ from feedbax.web.services.job_activity import FollowerStopped, JobActivity
 from feedbax.web.services.plan_step_events import PlanStepEvent
 from feedbax.web.services.project_plan import ProjectPlanService, ResultNotKept, admit_run_selection, saved_step_guards
 from feedbax.web.services.remote_runs import ProjectRemoteRuns
-from feedbax.web.services.result_keeping import ResultKeeping, ResultKeepingRefused
+from feedbax.web.services.result_keeping import ResultKeeping, ResultKeepingRefused, kept_results
 from feedbax.web.services.side_runs import SideRunRefused, SideRuns
 from feedbax.contracts.result_keeping import (
-    StudioResultHoldRequest, StudioResultKeepEdit, StudioResultKeepHeldRequest, StudioResultKeepingRefusal,
-    StudioResultKeepRequest, StudioResultNotKept, StudioResultRecomputed, StudioResultRecomputeRequest,
-    StudioResultsKept,
+    StudioKeptRemoved, StudioRemoveKeptRequest, StudioResultHoldRequest, StudioResultKeepEdit,
+    StudioResultKeepHeldRequest, StudioResultKeepingRefusal, StudioResultKeepRequest, StudioResultNotKept,
+    StudioResultRecomputed, StudioResultRecomputeRequest, StudioResultsKept,
 )
 from feedbax.contracts.side_run import (
     StudioSideRunLaunch, StudioSideRunLaunched, StudioSideRunPromoted, StudioSideRunRefusal, StudioSideRunRerun,
@@ -361,7 +362,24 @@ def result_keep_edit(
     stored = _keeping_response(response, request, lambda keeping: keeping.keep_edit(
         project_id, body.revision, body.step, body.element, body.keep, body.chosen_steps,
     ))
-    return StudioResultKeepEdit(files=stored.files, created=list(stored.created), reached=sorted(stored.reached))
+    return StudioResultKeepEdit(
+        files=stored.files, created=list(stored.created), reached=sorted(stored.reached), kept=kept_results(stored.kept),
+    )
+
+
+@router.post("/projects/{project_id}/result-keeping/remove-kept")
+def result_remove_kept(
+    project_id: ProjectName, body: StudioRemoveKeptRequest, request: Request, response: Response,
+) -> StudioKeptRemoved:
+    """Remove Kept Result: release from the Store the kept outputs of the nodes the saved project marks not kept, all
+    or none; refused on the node when a live job reads one, or the results changed since ``plan``."""
+    kept, record = _keeping_response(response, request, lambda keeping: keeping.remove_kept(
+        project_id, body.steps, body.element, plan=body.plan, command=body.command,
+        actor=StudioSubmissionActor(client="studio"),
+    ))
+    if record is None:
+        return StudioKeptRemoved(count=0, size_bytes=0)
+    return StudioKeptRemoved(record=record.id, count=len(kept.results), size_bytes=kept.size)
 
 
 @router.post("/projects/{project_id}/result-keeping/held")

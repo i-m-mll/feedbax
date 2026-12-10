@@ -30,9 +30,9 @@ from feedbax.home import CACHE_VARIABLE
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, content_object_relative_path
 from feedbax.persistence.receipt_closure import ReceiptClosure
 
-SCHEMA = 1
+SCHEMA = 2
 _DIGEST = re.compile(rb"[0-9a-f]{64}")
-_OWN, _PRODUCT, _INPUT = 0, 1, 2
+_OWN, _PRODUCT, _INPUT, _RELEASABLE = 0, 1, 2, 3
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS receipts (
@@ -49,9 +49,6 @@ CREATE TABLE IF NOT EXISTS producers (
     receipt TEXT NOT NULL, producer TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (receipt, producer)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS producers_by_producer ON producers(producer);
-CREATE TABLE IF NOT EXISTS checkpoints (
-    receipt TEXT NOT NULL, attempt TEXT NOT NULL, PRIMARY KEY (receipt, attempt)
-) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS retirements (record TEXT PRIMARY KEY, attempts TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS refs (
     store TEXT NOT NULL, name TEXT NOT NULL, signature TEXT NOT NULL, error TEXT, PRIMARY KEY (store, name)
@@ -85,8 +82,8 @@ class ReceiptSummary:
     inputs: tuple[ContentObjectRef, ...]
     """What its inputs need that a producer's custody holds."""
     producers: tuple[ContentObjectRef, ...]
-    checkpoints: tuple[str, ...]
-    """The attempts whose checkpoint publications its inputs bound."""
+    releasable: tuple[ContentObjectRef, ...]
+    """Those of ``products`` a release can drop: the kept datasets'."""
 
 
 @dataclass(frozen=True)
@@ -142,7 +139,7 @@ def _summarise(closure: ReceiptClosure, ref: ContentObjectRef) -> ReceiptSummary
         return ReceiptSummary(ref, None, None, None, True, own, (), (), (), ())
     return ReceiptSummary(
         ref, receipt.attempt, receipt.request.id, receipt.supersedes, False,
-        parts.own, parts.products, parts.inputs, parts.producers, parts.checkpoints,
+        parts.own, parts.products, parts.inputs, parts.producers, parts.releasable,
     )
 
 
@@ -212,14 +209,14 @@ class ReceiptSummaries:
                     continue
                 self._db.executemany("INSERT OR IGNORE INTO objects VALUES (?, ?, ?, ?)", [
                     (item.receipt.sha256, ref.sha256, ref.size_bytes, part)
-                    for part, refs in ((_OWN, item.own), (_PRODUCT, item.products), (_INPUT, item.inputs))
+                    for part, refs in (
+                        (_OWN, item.own), (_PRODUCT, item.products), (_INPUT, item.inputs),
+                        (_RELEASABLE, item.releasable),
+                    )
                     for ref in refs
                 ])
                 self._db.executemany("INSERT OR IGNORE INTO producers VALUES (?, ?, ?)", [
                     (item.receipt.sha256, ref.sha256, ref.size_bytes) for ref in item.producers
-                ])
-                self._db.executemany("INSERT OR IGNORE INTO checkpoints VALUES (?, ?)", [
-                    (item.receipt.sha256, attempt) for attempt in item.checkpoints
                 ])
 
     def get(self, closure: ReceiptClosure, ref: ContentObjectRef) -> ReceiptSummary:
@@ -231,7 +228,7 @@ class ReceiptSummaries:
         ((size, attempt, request, supersedes, superseded_size, scanned),) = self._query(
             "SELECT size, attempt, request, supersedes, supersedes_size, scanned FROM receipts WHERE receipt=?", ref.sha256,
         )
-        parts: dict[int, list[tuple[str, int]]] = {_OWN: [], _PRODUCT: [], _INPUT: []}
+        parts: dict[int, list[tuple[str, int]]] = {_OWN: [], _PRODUCT: [], _INPUT: [], _RELEASABLE: []}
         for digest, object_size, part in self._query("SELECT object, size, part FROM objects WHERE receipt=?", ref.sha256):
             parts[part].append((digest, object_size))
         superseded = None if supersedes is None else ContentObjectRef((supersedes, superseded_size))
@@ -239,7 +236,7 @@ class ReceiptSummaries:
             ContentObjectRef((ref.sha256, size)), attempt, request, superseded, bool(scanned),
             _refs(parts[_OWN]), _refs(parts[_PRODUCT]), _refs(parts[_INPUT]),
             _refs(self._query("SELECT producer, size FROM producers WHERE receipt=?", ref.sha256)),
-            tuple(row[0] for row in self._query("SELECT attempt FROM checkpoints WHERE receipt=?", ref.sha256)),
+            _refs(parts[_RELEASABLE]),
         )
         return summary
 

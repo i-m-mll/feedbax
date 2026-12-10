@@ -3,23 +3,27 @@
 Keep Result and Stop Keeping Result edit the project: a node's setting in its Analysis document, a step's on the step.
 Each value is written only where it differs from the one it would take. Keep Result then gives the Store each output
 of the kept nodes that the Host still holds, with a kept receipt; an output already released stays released, and the
-node's next run keeps its output. Recompute Result holds a released output for a viewer and makes it again.
+node's next run keeps its output. Stop Keeping Result removes nothing; its edit names the kept results of the nodes it
+marks, which Remove Kept Result releases from the Store. Recompute Result holds a released output for a viewer and
+makes it again.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
+from typing import Literal
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.effective_success import NotKeptProduct, Product, Success
+from feedbax.contracts.effective_success import NotKeptProduct, Success
 from feedbax.contracts.jobs import StudioJobSubmission, StudioSubmissionActor
 from feedbax.contracts.project import (
     DocumentReference, Project, RemoveProjectValue, SetProjectValue, StepBase, member_name, step_keep,
 )
 from feedbax.contracts.project_sources import pointer
-from feedbax.contracts.result_keeping import ResultKeepingRefusalCode
+from feedbax.contracts.result_keeping import ResultKeepingRefusalCode, StudioKeptResults
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch, StudioProjectPatchBatch
 from feedbax.application.stored_regions import compose_document
 from feedbax.contracts.project_resolution import ProjectDiagnostic
@@ -27,7 +31,11 @@ from feedbax.host import HostError
 from feedbax.jobs import JobService, host_absent, run_label
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.planner.project_plan import HEAVY_READERS, ElementKey, ProjectPlan, RunKey, authored_sources, heavy_readers
+from feedbax.persistence.receipt_summaries import ReceiptSummaries
+from feedbax.persistence.retirement import Release, RetirementRecord, kept_outputs
+from feedbax.planner.project_plan import (
+    HEAVY_READERS, ElementKey, PlannedElement, ProjectPlan, RunKey, authored_sources, heavy_readers,
+)
 from feedbax.studio.selection import StoredEdit
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection
@@ -41,9 +49,49 @@ class MarkedNotKept:
     key: ElementKey
     request: str
     size: int
-    """The bytes of its kept products."""
+    """The bytes of the kept outputs a release of it drops: its own and those of the earlier results it covers."""
     label: str
     """Its step and node, as Studio shows them."""
+    receipt: str
+    """The digest of its kept receipt."""
+
+
+@dataclass(frozen=True)
+class KeptResults:
+    """The current results the Store keeps of some nodes marked, or to be marked, not kept: what Remove Kept Result
+    releases. ``plan`` names them with their receipts, so a release refuses when the Store changed since."""
+
+    results: tuple[MarkedNotKept, ...]
+
+    @property
+    def plan(self) -> str:
+        return sha256("\n".join(sorted(f"{item.request} {item.receipt}" for item in self.results)).encode()).hexdigest()
+
+    @property
+    def size(self) -> int:
+        return sum(item.size for item in self.results)
+
+
+def _covers(kept: KeptResults, releases: Iterable[Release]) -> bool:
+    """Whether ``releases`` release each of ``kept``'s results from the receipt it names, and no other request."""
+    current = {(release.request, release.kept.sha256) for release in releases}
+    chosen = {(item.request, item.receipt) for item in kept.results}
+    return chosen <= current and {request for request, _ in current} == {request for request, _ in chosen}
+
+
+@dataclass(frozen=True)
+class KeepEdit(StoredEdit):
+    """The edit Keep Result or Stop Keeping Result saves, and for Stop Keeping Result the kept results of the nodes it
+    marks."""
+
+    kept: KeptResults = KeptResults(())
+
+
+def kept_results(kept: KeptResults) -> StudioKeptResults | None:
+    """The results as an edit names them; None when there are none."""
+    if not kept.results:
+        return None
+    return StudioKeptResults(plan=kept.plan, count=len(kept.results), size_bytes=kept.size)
 
 
 class ResultKeepingRefused(Exception):
@@ -194,10 +242,12 @@ class ResultKeeping:
     def keep_edit(
         self, project_id: str, revision: str, step: str, element: str | None, keep: bool,
         chosen: Collection[str] = (),
-    ) -> StoredEdit:
+    ) -> KeepEdit:
         """The edit that sets whether the Store keeps the output of ``element`` of ``step``, or of the step's
         operations that set nothing. Its ``reached`` are the steps whose setting it changes, in every variant: Stop
-        Keeping Result is refused when a Train or an Evaluate reads a node of one of them that it stops keeping."""
+        Keeping Result is refused when a Train or an Evaluate reads a node of one of them that it stops keeping, and
+        otherwise names the current results the Store keeps of the nodes it marks. Only those steps, what they read,
+        and the Train and Evaluate steps that name them are compiled."""
         project = self.folders.read_authored_snapshot(project_id, revision=revision).project
         document = self._target(project, step, element)
         if element is None:
@@ -214,7 +264,10 @@ class ResultKeeping:
                 if not (value if value is not None else step_keep(project.steps, name))
             }
         self._refuse_heavy_readers(project_id, revision, project, _Node(step, element), unkept)
-        return edit
+        kept = self._kept_results(
+            project_id, revision, unkept, lambda node: node.key.name in unkept.get(node.key.run.step, ()),
+        )[1] if unkept else KeptResults(())
+        return KeepEdit(edit.files, edit.created, edit.reached, kept)
 
     @staticmethod
     def _node_edit(
@@ -269,10 +322,9 @@ class ResultKeeping:
 
     def set_keep(
         self, project_id: str, step: str, element: str | None, keep: bool,
-    ) -> tuple[str, frozenset[str], tuple[str, ...]]:
+    ) -> tuple[str, KeepEdit, tuple[str, ...]]:
         """Save the keep setting for every step that reads the node's document, and on Keep Result give the Store the
-        outputs the Host holds. The saved revision, the steps whose setting changed, and the requests whose outputs
-        the Store now keeps."""
+        outputs the Host holds. The saved revision, the edit, and the requests whose outputs the Store now keeps."""
         revision = self.folders.read_authored_snapshot(project_id, revision=None).revision
         stored = self.keep_edit(project_id, revision, step, element, keep)
         if stored.files or stored.created:
@@ -280,7 +332,106 @@ class ResultKeeping:
                 revision=revision, files=stored.files, created=list(stored.created),
             )).revision
         kept = self.keep_held(project_id, {step} | stored.reached, element) if keep else ()
-        return revision, stored.reached, kept
+        return revision, stored, kept
+
+    def remove_kept(
+        self, project_id: str, steps: Collection[str], element: str | None, *, plan: str | None,
+        command: Literal["stopKeepingResult", "removeKeptResult"], actor: StudioSubmissionActor,
+    ) -> tuple[KeptResults, RetirementRecord | None]:
+        """Release from the Store the kept outputs of the current results of the nodes of ``steps`` (``element``
+        alone when given) that the saved project marks not kept, all or none, and record the command, the node or
+        step, ``actor``, the saved revision and the time. With ``plan``, refused unless those results are still the
+        ones the edit named. Refused while a live job reads one of the outputs from the Store; with no Host
+        answering there is no such job to check. The results and the record; no record when there is nothing to
+        release."""
+        from feedbax.persistence.retirement import (
+            PlanChanged, RetirementCommand, RetirementRefused, Selection, apply_retirement, finish_retirement,
+            plan_release, retired_attempts, unfinished_retirement,
+        )
+        from feedbax.project_environment import source_digest
+        from feedbax.project_retention import project_observations
+        from feedbax.validity.source import source_catalog
+
+        (first, *_) = steps
+        path = f"/steps/{first}" + ("" if element is None else f"/{element}")
+        text = self.folders.read_authored_snapshot(project_id, revision=None)
+        _, kept = self._kept_results(
+            project_id, text.revision, steps,
+            lambda node: not node.keep and (element is None or node.key.name == element),
+        )
+        if plan is not None and kept.plan != plan:
+            raise ResultKeepingRefused("release_refused", path, "Its kept results changed since Stop Keeping Result.")
+        if not kept.results:
+            return kept, None
+        store = ImmutableArtifactBlobProvider(text.store_path)
+        summaries = ReceiptSummaries.studio()
+        if (unfinished := unfinished_retirement(store)) is not None:
+            requests = {item.request for item in (*unfinished.plan.attempts, *unfinished.plan.releases) if item.request}
+            finish_retirement(store, observations=project_observations(
+                text, self.jobs.host, requests=requests, retired=retired_attempts(store, summaries),
+            ).roots, summaries=summaries)
+        observed = project_observations(text, self.jobs.host, requests=[item.request for item in kept.results])
+        selection = Selection(
+            selectors=(f"{command} {path}",), attempts=(),
+            releases={item.request: item.label for item in kept.results},
+        )
+        planned = plan_release(
+            store, selection, observations=observed.roots, observation_errors=observed.errors,
+            live_reads=observed.live_reads(), summaries=summaries,
+        )
+        recorded = RetirementCommand(command=command, subject=path, actor=actor, revision=text.revision)
+        source = source_digest(source_catalog(None))
+        try:
+            try:
+                record = apply_retirement(planned, planned.plan.id, source=source, command=recorded)
+            except PlanChanged as changed:
+                # The Store changed after the plan: apply the new plan only while it still releases the results the
+                # user chose, as they were.
+                again = changed.planned
+                if again.refusals:
+                    raise RetirementRefused(again.refusals) from None
+                if not _covers(kept, again.plan.releases):
+                    raise
+                record = apply_retirement(again, again.plan.id, source=source, command=recorded)
+        except RetirementRefused as refused:
+            raise ResultKeepingRefused(
+                "release_refused", path, " ".join(f"{refusal.detail}." for refusal in refused.refusals),
+            ) from None
+        except PlanChanged:
+            raise ResultKeepingRefused("release_refused", path, "The Store changed while it was planned.") from None
+        return kept, record
+
+    def _kept_results(
+        self, project_id: str, revision: str, steps: Collection[str], chosen: Callable[[PlannedElement], bool],
+    ) -> tuple[ProjectPlan, KeptResults]:
+        """The current results the Store keeps of the ``chosen`` Analyze nodes of ``steps``, in every variant, each
+        once, with the plan that names them. Only those steps and the steps they read are compiled."""
+        empty = self.folders.read_plan(project_id, revision=revision, steps=()).plan
+        at = {
+            (variant, name) for variant, authored in empty.variant_projects.items() for name in steps
+            if (step := authored.steps.get(name)) is not None and step.kind == "analyze"
+        }
+        if not at:
+            return empty, KeptResults(())
+        settled = self.folders.read_plan(project_id, revision=revision, steps=at)
+        store = ImmutableArtifactBlobProvider(settled.store_path)
+        view = SuccessView(store)
+        nodes: dict[str, PlannedElement] = {}
+        current: dict[str, ContentObjectRef] = {}
+        for node in settled.plan.elements_of(at):
+            if node.kind != "analyze" or node.request_id in nodes or not chosen(node):
+                continue
+            if (ref := view.authored_ref(node.request_id)) is not None:
+                nodes[node.request_id], current[node.request_id] = node, ref
+        found = []
+        for request, objects in kept_outputs(store, current, ReceiptSummaries.studio()).items():
+            node = nodes[request]
+            if objects and (row := settled.plan.row(node.key.run)) is not None:
+                found.append(MarkedNotKept(
+                    node.key, request, sum(item.size_bytes for item in objects),
+                    run_label(settled.plan, row, node), current[request].sha256,
+                ))
+        return settled.plan, KeptResults(tuple(found))
 
     def keep_held(self, project_id: str, steps: Collection[str], element: str | None) -> tuple[str, ...]:
         """Give the Store each output the Host holds of the current results of the kept nodes of ``steps`` (of
@@ -370,19 +521,8 @@ class ResultKeeping:
         revision = self.folders.read_authored_snapshot(project_id, revision=None).revision
         variants = self.folders.read_plan(project_id, revision=revision, steps=()).plan.variant_projects
         marked = {
-            (variant, name) for variant, authored in variants.items() for name, step in authored.steps.items()
+            name for authored in variants.values() for name, step in authored.steps.items()
             if step.kind == "analyze" and _marks_not_kept(authored, name)
         }
-        settled = self.folders.read_plan(project_id, revision=revision, steps=marked)
-        view = SuccessView(ImmutableArtifactBlobProvider(settled.store_path))
-        found = []
-        for node in settled.plan.elements_of(marked):
-            if node.keep or node.kind != "analyze" or (ref := view.authored_ref(node.request_id)) is None:
-                continue
-            size = sum(
-                product.content.size for members in view.read_receipt(ref).products.values()
-                for product in members if isinstance(product, Product)
-            )
-            if size and (row := settled.plan.row(node.key.run)) is not None:
-                found.append(MarkedNotKept(node.key, node.request_id, size, run_label(settled.plan, row, node)))
-        return settled.plan, found
+        plan, kept = self._kept_results(project_id, revision, marked, lambda node: not node.keep)
+        return plan, list(kept.results)

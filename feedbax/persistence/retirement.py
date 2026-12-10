@@ -23,7 +23,7 @@ import re
 import sqlite3
 from typing import Literal
 
-from pydantic import AwareDatetime, Field, JsonValue, ValidationError
+from pydantic import AwareDatetime, Field, JsonValue, ValidationError, model_validator
 
 from feedbax.contracts.artifact_custody import (
     ContentObjectRef, ContentRetentionIndex, ContentRetentionTarget, ContentRootRecord,
@@ -31,6 +31,8 @@ from feedbax.contracts.artifact_custody import (
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import CheckpointEvidenceRoot
+from feedbax.contracts.jobs import StudioSubmissionActor
+from feedbax.contracts.request_refs import Sha256
 from feedbax.contracts.effective_success import INDEX_REF, Success, SuccessIndex, decode_success_index
 from feedbax.contracts.manifest import canonical_manifest_path, training_run_manifest_id
 from feedbax.contracts.side_run import SIDE_RUN_REFS, SideRunRecord
@@ -153,14 +155,46 @@ class RetirementPlan(StrictModel):
         return sha256(canonical_json_v2_bytes(self.model_dump(mode="json"))).hexdigest()[:16]
 
 
+class RetirementCommand(StrictModel):
+    """The command that released kept outputs, recorded in place of a reason: Studio's, or `feedbax result
+    stop-keeping --remove-kept`."""
+
+    command: Literal["stopKeepingResult", "removeKeptResult"]
+    subject: str
+    """The node or step it was invoked on, as ``/steps/<step>[/<operation>]``."""
+    actor: StudioSubmissionActor
+    revision: Sha256
+    """The saved revision whose marks it released."""
+
+
 class RetirementRecord(StrictModel):
     schema_version: Literal["feedbax.store.retirement.v1"] = RECORD_SCHEMA
     retired_at: AwareDatetime
     source: str
-    reason: str = Field(min_length=1)
+    reason: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+    command: RetirementCommand | None = Field(default=None, exclude_if=lambda value: value is None)
     selectors: tuple[str, ...]
     plan: RetirementPlan
     shared: tuple[ContentObjectRef, ...] = ()
+
+    @model_validator(mode="after")
+    def _one_cause(self) -> RetirementRecord:
+        if (self.reason is None) == (self.command is None):
+            raise ValueError("A retirement record states a reason or the command that made it, not both")
+        return self
+
+    @property
+    def why(self) -> str:
+        """Its reason, or the command and what it was invoked on."""
+        if self.command is None:
+            assert self.reason is not None
+            return self.reason
+        return f"{self.command.command} {self.command.subject}"
+
+    @property
+    def id(self) -> str:
+        """The digest it is stored under."""
+        return sha256(canonical_json_v2_bytes(self.model_dump(mode="json"))).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -1153,22 +1187,48 @@ def _releases(roots: _Roots, request: str, label: str | None) -> list[Release]:
     if current is None:
         raise ValueError("its result keeps no dataset output")
     releases = [current]
-    seen = {receipt.attempt}
-    previous = receipt.supersedes
+    for newest in _earlier_attempts(roots, receipt.attempt, receipt.supersedes):
+        if (earlier := _receipt(roots, newest)) is not None and (
+            release := _release(roots, newest, earlier, request, label)
+        ) is not None:
+            releases.append(release)
+    return releases
+
+
+def _earlier_attempts(roots: _Roots, attempt: str, previous: ContentObjectRef | None) -> Iterator[ContentObjectRef]:
+    """The newest receipt of each other attempt that ``previous`` and the receipts it supersedes in turn belong to,
+    nearest first: the earlier results of the request that a release of ``attempt``'s result also covers."""
+    seen = {attempt}
     while previous is not None:
         try:
             summary = roots.summary(previous)
         except (ValueError, OSError):
-            break  # An earlier result no longer in the Store.
-        attempt = summary.attempt
-        if attempt is not None and attempt not in seen and (newest := index.attempts.get(attempt)) is not None:
-            seen.add(attempt)
-            if (earlier := _receipt(roots, newest)) is not None and (
-                release := _release(roots, newest, earlier, request, label)
-            ) is not None:
-                releases.append(release)
+            return  # An earlier result no longer in the Store.
+        if (earlier := summary.attempt) is not None and earlier not in seen:
+            seen.add(earlier)
+            if (newest := roots.index.attempts.get(earlier)) is not None:
+                yield newest
         previous = summary.supersedes
-    return releases
+
+
+def kept_outputs(
+    store: ImmutableArtifactBlobProvider, current: Mapping[str, ContentObjectRef], summaries: ReceiptSummaries,
+) -> dict[str, tuple[ContentObjectRef, ...]]:
+    """For each request's current receipt in ``current``, the objects a release of the request would drop: the kept
+    datasets of that result and of each earlier result the release covers. Read from summaries, so a warm call opens
+    no receipt."""
+    roots = _Roots(store, summaries)
+    found: dict[str, tuple[ContentObjectRef, ...]] = {}
+    for request, ref in current.items():
+        summary = roots.summary(ref)
+        if summary.attempt is None:
+            continue
+        newest = roots.index.attempts.get(summary.attempt, ref)
+        objects = {item.sha256: item for item in roots.summary(newest).releasable}
+        for earlier in _earlier_attempts(roots, summary.attempt, summary.supersedes):
+            objects.update((item.sha256, item) for item in roots.summary(earlier).releasable)
+        found[request] = tuple(objects.values())
+    return found
 
 
 def _release(
@@ -1250,7 +1310,8 @@ def _write_release(store: ImmutableArtifactBlobProvider, closures: ReceiptClosur
 
 
 def apply_retirement(
-    planned: Planned, plan_id: str, *, reason: str, source: str,
+    planned: Planned, plan_id: str, *, reason: str | None = None, command: RetirementCommand | None = None,
+    source: str,
 ) -> RetirementRecord:
     """Commit ``planned`` under the Store lock, after computing the plan again there from the same selection and
     observations.
@@ -1279,8 +1340,8 @@ def apply_retirement(
             "releases": tuple(_write_release(store, closures, release, retired_at) for release in plan.releases),
         })
         record = RetirementRecord(
-            retired_at=retired_at, source=source, reason=reason, selectors=planned.selection.selectors,
-            plan=committed, shared=plan.shared,
+            retired_at=retired_at, source=source, reason=reason, command=command,
+            selectors=planned.selection.selectors, plan=committed, shared=plan.shared,
         )
         ref = store.store_object(canonical_json_v2_bytes(record.model_dump(mode="json")))
         value = StoreClosureRef(roots=(ref,)).model_dump(mode="json")
@@ -1549,5 +1610,5 @@ def no_committed_receipt(store: ImmutableArtifactBlobProvider, attempt: str) -> 
         return f"No committed receipt for attempt {attempt!r}"
     return (
         f"No committed receipt for attempt {attempt!r}: it was retired on {record.retired_at.isoformat()} "
-        f"({record.reason})"
+        f"({record.why})"
     )

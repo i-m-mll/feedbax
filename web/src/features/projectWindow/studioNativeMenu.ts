@@ -11,7 +11,7 @@ const groups = {
     'undo', 'redo', 'addComponent', 'connectPorts', 'modelSelectAll', 'modelRemove',
     'modelRename', 'modelDuplicate', 'modelGroup', 'modelUngroup', 'modelCopy', 'modelCut', 'modelPaste',
     'flip', 'arrange', 'enter', 'leave', 'addDelay', 'addHold', 'addIntervention', 'addProbe', 'addWaypoint', 'removeWaypoint',
-    'keepResult', 'stopKeepingResult',
+    'keepResult', 'stopKeepingResult', 'removeKeptResult',
   ],
   View: [
     'commandPalette', 'showMap', 'showBoth', 'showDetails', 'showSteps', 'showDrawer', 'showInspector',
