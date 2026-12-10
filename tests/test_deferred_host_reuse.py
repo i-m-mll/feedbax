@@ -164,9 +164,7 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatc
         publish(new_series.id, series, series_product, {})
     if action == "product_missing":
         blobs.object_path(data.object_ref).unlink()
-    store.settle_blocked()
     store.deferred.settle()
-    store.settle_blocked()
 
     reserved = store.get(new_plot.id)
     view = SuccessView(blobs)
