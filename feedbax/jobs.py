@@ -1267,7 +1267,7 @@ class JobService(PlanJobReader):
         name = plan_attempt_key(node.key)
         data = _plan_run_data(name, plan, row)
         if isinstance(node, PlannedElement):
-            data["label"] = f"{data['label']} · {node.label or node.key.name}"
+            data["label"] = run_label(plan, row, node)
         return _Candidate(
             name, job_id, node.request_id, data, partial(self._light_job, project, plan, build, node),
             edges=tuple(parents.values()), excluded=excluded, retained=retained, held=held,
@@ -2676,14 +2676,20 @@ def _planned_light_runs(
     return result
 
 
+def run_label(plan: ProjectPlan, run: PlannedRow, node: PlannedElement | None = None) -> str:
+    """The run's name as Studio shows it, with the node's when given: the label a job of it records."""
+    step = plan.steps[run.key.variant, run.key.step].name
+    label = step if run.step_name else f"{step} · {run.name}"
+    return label if node is None else f"{label} · {node.label or node.key.name}"
+
+
 def _plan_run_data(name: str, plan: ProjectPlan, run: PlannedRow) -> dict[str, Any]:
     """What a job records of its run at submission; ``label`` is the run's name as Studio showed it then."""
-    step = plan.steps[run.key.variant, run.key.step].name
     return {
         "run_key": name,
         "stage_id": run.key.step,
         "scenario_id": run.key.variant,
-        "label": step if run.step_name else f"{step} · {run.name}",
+        "label": run_label(plan, run),
         "coordinates": {
             axis: coordinate.value for axis, coordinate in run.coordinates.items()
             if coordinate.value is not None or coordinate.explicit_null

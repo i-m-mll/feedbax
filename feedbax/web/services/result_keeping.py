@@ -24,7 +24,7 @@ from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectF
 from feedbax.application.stored_regions import compose_document
 from feedbax.contracts.project_resolution import ProjectDiagnostic
 from feedbax.host import HostError
-from feedbax.jobs import JobService, host_absent
+from feedbax.jobs import JobService, host_absent, run_label
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.planner.project_plan import HEAVY_READERS, ElementKey, ProjectPlan, RunKey, authored_sources, heavy_readers
@@ -32,6 +32,18 @@ from feedbax.studio.selection import StoredEdit
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection
 from feedbax.web.services.trial_scope import document_write, lit_steps
+
+
+@dataclass(frozen=True)
+class MarkedNotKept:
+    """A current result the Store keeps whose node is now marked not kept."""
+
+    key: ElementKey
+    request: str
+    size: int
+    """The bytes of its kept products."""
+    label: str
+    """Its step and node, as Studio shows them."""
 
 
 class ResultKeepingRefused(Exception):
@@ -100,6 +112,17 @@ def _marks_not_kept(project: Project, step: str) -> bool:
         isinstance(operation, dict) and not (unset if operation.get("keep") is None else operation["keep"])
         for operation in operations.values()
     )
+
+
+def marks_kept(project: Project, step: str, element: str | None) -> bool:
+    """Whether the Analyze step ``step`` marks its operation ``element`` kept, or, with no element, every operation."""
+    if element is None:
+        return not _marks_not_kept(project, step)
+    document = analysis_document(project, step)
+    operation = _operations(project, document).get(element) if document is not None else None
+    if not isinstance(operation, dict):
+        return True
+    return step_keep(project.steps, step) if operation.get("keep") is None else bool(operation["keep"])
 
 
 def _not_kept_products(receipt: Success) -> tuple[NotKeptProduct, ...]:
@@ -341,10 +364,9 @@ class ResultKeeping:
             actor=actor,
         )
 
-    def marked_not_kept(self, project_id: str) -> tuple[ProjectPlan, list[tuple[ElementKey, str, int]]]:
-        """Each current result the Store keeps whose node the project marks not kept: its node, request and kept
-        bytes, with the plan that names them. Only the Analyze steps with a node marked not kept are compiled, and the
-        steps they read."""
+    def marked_not_kept(self, project_id: str) -> tuple[ProjectPlan, list[MarkedNotKept]]:
+        """Each current result the Store keeps whose node the project marks not kept, with the plan that names them.
+        Only the Analyze steps with a node marked not kept are compiled, and the steps they read."""
         revision = self.folders.read_authored_snapshot(project_id, revision=None).revision
         variants = self.folders.read_plan(project_id, revision=revision, steps=()).plan.variant_projects
         marked = {
@@ -361,6 +383,6 @@ class ResultKeeping:
                 product.content.size for members in view.read_receipt(ref).products.values()
                 for product in members if isinstance(product, Product)
             )
-            if size:
-                found.append((node.key, node.request_id, size))
+            if size and (row := settled.plan.row(node.key.run)) is not None:
+                found.append(MarkedNotKept(node.key, node.request_id, size, run_label(settled.plan, row, node)))
         return settled.plan, found

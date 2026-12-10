@@ -1,5 +1,6 @@
 """A receipt can name a product the Store does not hold; the Store's walkers take only what it holds."""
 
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -10,7 +11,7 @@ import pytest
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
-from feedbax.contracts.effective_success import INDEX_REF, NotKeptProduct, Product, decode_success_index, keeps
+from feedbax.contracts.effective_success import INDEX_REF, NotKeptProduct, Product, custody_pair, decode_success_index
 from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.request_refs import ContentRef, InputMember, ProductRef
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
@@ -20,7 +21,9 @@ from feedbax.persistence.dataset import encode_dataset, publish_dataset
 from feedbax.persistence.reachability import measure_store
 from feedbax.persistence.effective_success import PublishedSuccess, SuccessView, store_request
 from feedbax.persistence.receipt_closure import ReceiptClosure
-from feedbax.persistence.retirement import apply_retirement, plan_retirement, select_attempts
+from feedbax.persistence.retirement import (
+    Selection, apply_retirement, plan_release, plan_retirement, retirement_records, select_attempts,
+)
 from feedbax.persistence.store_check import check_store
 from scripts.proofs.effective_binding_witness import document_product, report_request
 
@@ -78,12 +81,17 @@ def test_a_not_kept_product_is_recorded_and_its_reader_carries_the_mark(fixture)
     assert not fixture.store.object_path(ContentObjectRef((fixture.dataset.sha256, fixture.dataset.size))).exists()
 
 
+def _closure(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef) -> set[str]:
+    index = decode_success_index(store.read_ref(INDEX_REF))
+    walked = ReceiptClosure(store, index).walk(StoreClosureRef(roots=(ReceiptRoot(receipt=ref),), include_ancestry=True))
+    return {item.sha256 for item in walked}
+
+
 def test_the_walkers_take_the_descriptor_and_not_the_bytes(fixture):
-    closure = ReceiptClosure(fixture.store).walk(
-        StoreClosureRef(roots=(ReceiptRoot(receipt=fixture.reader.ref),), include_ancestry=True),
-    )
-    digests = {ref.sha256 for ref in closure}
-    assert fixture.descriptor.sha256 in digests and fixture.dataset.sha256 not in digests
+    producer = _closure(fixture.store, fixture.producer.ref)
+    assert fixture.descriptor.sha256 in producer and fixture.dataset.sha256 not in producer
+    reader = _closure(fixture.store, fixture.reader.ref)
+    assert fixture.producer.ref.sha256 in reader and fixture.descriptor.sha256 not in reader
 
     assert check_store(fixture.store).findings == ()
     assert check_store(fixture.store, attempt="reader-01").findings == ()
@@ -174,8 +182,8 @@ def test_retiring_a_kept_result_removes_both_its_receipts(fixture):
 def test_no_other_receipt_of_an_attempt_stays_committed(fixture):
     kept = _keep(fixture)
     other = kept.receipt.model_copy(update={"excluded": {"data": ("x",)}})
-    assert not keeps(kept.receipt, fixture.producer.ref, other)
-    assert not keeps(kept.receipt, kept.ref, fixture.producer.receipt)
+    assert not custody_pair(kept.receipt, fixture.producer.ref, other)
+    assert not custody_pair(kept.receipt, kept.ref, fixture.producer.receipt)
 
 
 def test_store_check_reports_a_supersession_time_for_a_receipt_the_index_does_not_commit(fixture):
@@ -189,3 +197,114 @@ def test_store_check_reports_a_supersession_time_for_a_receipt_the_index_does_no
     assert store.compare_and_swap_ref(INDEX_REF, expected=value, replacement={**value, "supersession_times": times})
     (finding,) = check_store(store).findings
     assert (finding.code, finding.address) == ("uncommitted_supersession_time", stray)
+
+
+def _kept_producer(store: ImmutableArtifactBlobProvider, title: str, attempt: str, gain: float = 2.0) -> PublishedSuccess:
+    ref = publish_dataset(store, _dataset(gain))
+    product = Product(
+        name="output", content=ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
+        descriptor={"descriptor_sha256": ref.descriptor_sha256},
+    )
+    return _publish(store, title, attempt, product)
+
+
+def _release(store: ImmutableArtifactBlobProvider, *requests: str):
+    selection = Selection(selectors=("test",), attempts=(), releases=dict.fromkeys(requests, "Lagged gain · linearisation"))
+    planned = plan_release(store, selection)
+    assert planned.refusals == (), planned.refusals
+    return planned, apply_retirement(planned, planned.plan.id, reason="released", source="test")
+
+
+def _object(product: Product) -> ContentObjectRef:
+    return ContentObjectRef((product.content.sha256, product.content.size))
+
+
+def test_releasing_a_kept_output_leaves_its_result_not_kept_and_its_earlier_reader_current(tmp_path):
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    producer = _kept_producer(store, "linearisation", "producer-01")
+    reader = _read(store, "gain", producer, "reader-01")
+    (output,) = producer.receipt.products["output"]
+    request = producer.receipt.request.id
+
+    planned, record = _release(store, request)
+
+    (release,) = record.plan.releases
+    assert (release.request, release.kept, release.label) == (request, producer.ref, "Lagged gain · linearisation")
+    assert [ref.sha256 for ref in record.plan.objects] == [output.content.sha256] and record.reason == "released"
+    assert not store.object_path(_object(output)).exists()
+    view = SuccessView(store)
+    assert view.authored_ref(request) == release.released == view.attempt_ref("producer-01")
+    (now,) = view.read_receipt(release.released).products["output"]
+    assert isinstance(now, NotKeptProduct) and now.recorded == output.content and store.object_path(now.descriptor_object).exists()
+    assert view.read_receipt(producer.ref) == producer.receipt  # Its reader names it: it stays committed.
+    assert view.bind(reader.receipt.request)[0] == reader.receipt.effective  # The reader is current.
+    assert check_store(store).findings == ()
+    assert measure_store(store, now=datetime.now(UTC), keep_superseded_days=14).gaps == ()
+    assert retirement_records(store)[-1][1] == record
+
+    again = plan_release(store, Selection(selectors=("test",), attempts=(), releases={request: None}))
+    assert [refusal.subject for refusal in again.refusals] == [request]  # Nothing is kept now.
+
+
+def test_an_output_another_kept_result_holds_survives_its_release(tmp_path):
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    producer = _kept_producer(store, "linearisation", "producer-01")
+    twin = _kept_producer(store, "twin", "twin-01")
+    (output,) = producer.receipt.products["output"]
+    assert twin.receipt.products["output"][0].content == output.content
+
+    planned, record = _release(store, producer.receipt.request.id)
+
+    assert record.plan.objects == () and [ref.sha256 for ref in planned.plan.shared] == [output.content.sha256]
+    assert store.object_path(_object(output)).exists()
+    assert check_store(store).findings == ()
+
+
+def test_an_attempts_custody_receipts_form_a_chain_that_retiring_it_removes_whole(fixture):
+    store = fixture.store
+    kept = _keep(fixture)
+    request = fixture.producer.receipt.request.id
+    _, record = _release(store, request)
+    (release,) = record.plan.releases
+    assert release.kept == kept.ref
+
+    view = SuccessView(store)
+    chain = (fixture.producer.ref, kept.ref, release.released)
+    assert [view.read_receipt(ref).attempt for ref in chain] == ["producer-01"] * 3
+    assert check_store(store).findings == () and check_store(store, attempt="producer-01").findings == ()
+
+    selection = select_attempts(store, attempts=["reader-01", "producer-01"], selectors=("test",))
+    planned = plan_retirement(store, selection)
+    assert planned.refusals == ()
+    apply_retirement(planned, planned.plan.id, reason="test", source="test")
+    index = decode_success_index(store.read_ref(INDEX_REF))
+    assert not index.attempts and not index.supersession_times
+    assert not any(store.object_path(ref).exists() for ref in chain)
+    assert check_store(store).findings == ()
+
+
+def test_measuring_the_store_reads_a_released_producer_once_however_many_results_read_it(tmp_path, monkeypatch):
+    """Caught: a reader's closure reading its producer's newest receipt, or its output, again for each reader."""
+    reads: Counter[str] = Counter()
+    original = ImmutableArtifactBlobProvider.get_object
+
+    def get_object(self, ref):
+        reads[ref.sha256] += 1
+        return original(self, ref)
+
+    monkeypatch.setattr(ImmutableArtifactBlobProvider, "get_object", get_object)
+
+    def producer_reads(readers: int) -> dict[str, int]:
+        store = ImmutableArtifactBlobProvider(tmp_path / f"store-{readers}")
+        producer = _kept_producer(store, "linearisation", "producer-01")
+        for index in range(readers):
+            _read(store, f"gain-{index}", producer, f"reader-{index:02}")
+        _, record = _release(store, producer.receipt.request.id)
+        (release,) = record.plan.releases
+        reads.clear()
+        assert measure_store(store, now=datetime.now(UTC), keep_superseded_days=14).gaps == ()
+        owned = (producer.ref, release.released, *release.descriptors, *release.output)
+        return {ref.sha256: reads[ref.sha256] for ref in owned}
+
+    one, many = producer_reads(1), producer_reads(4)
+    assert list(one.values()) == list(many.values()), (one, many)

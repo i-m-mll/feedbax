@@ -120,8 +120,8 @@ def _success_roots(
                 visitors.object(index.attempts[attempt])
             ref, receipt = closure.receipt_for_attempt(attempt)
             receipts[ref.sha256] = ref, receipt
-            if (kept := closure.kept_predecessor(ref)) is not None:
-                receipts[kept.sha256] = kept, closure.receipt_at(kept)
+            for earlier in closure.earlier_receipts(ref):
+                receipts[earlier.sha256] = earlier, closure.receipt_at(earlier)
         except (ValueError, OSError) as error:
             gaps.append(f"successful attempt {attempt}: {error}")
 
@@ -154,7 +154,7 @@ def _success_roots(
     for ref in selected:
         try:
             attempt = receipt_at(ref).attempt
-            name = "success" if index.attempts.get(attempt) == ref else "not-kept-success"
+            name = "success" if index.attempts.get(attempt) == ref else "custody-success"
             yield RootObservation(f"{name}:{attempt}", targets(ref))
         except (ValueError, OSError) as error:
             gaps.append(f"success {ref.sha256}: {error}")
@@ -291,7 +291,11 @@ def _store_refs(
     include_history: bool = False,
     visitors: ClosureVisitors | None = None,
 ) -> Iterator[RootObservation]:
-    closures = ReceiptClosure(store, visitors=visitors)
+    try:
+        custody = decode_success_index(store.read_ref(INDEX_REF))
+    except (ValueError, OSError):
+        custody = None  # Reported when the index is read as a root.
+    closures = ReceiptClosure(store, visitors=visitors, custody=custody)
     index = None
     side_runs: dict[str, dict] = {}
     for name, path in ref_files(store):

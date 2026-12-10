@@ -239,7 +239,7 @@ class _Check:
 
     def supersession_times(self) -> None:
         """Report each supersession time in the success index that names no committed receipt: neither an attempt's
-        newest receipt nor the not-kept receipt that one keeps."""
+        newest receipt nor one of its earlier custody receipts."""
         index = decode_success_index(self.store.read_ref(INDEX_REF))
         unnamed = index.supersession_times.keys() - {ref.sha256 for ref in index.attempts.values()}
         if not unnamed:
@@ -247,8 +247,7 @@ class _Check:
         closure = ReceiptClosure(self.store, index)
         for ref in index.attempts.values():
             try:
-                if (kept := closure.kept_predecessor(ref)) is not None:
-                    unnamed.discard(kept.sha256)
+                unnamed.difference_update(earlier.sha256 for earlier in closure.earlier_receipts(ref))
             except (ValueError, OSError):
                 continue  # A receipt the walk cannot read is reported by the walk.
         for digest in sorted(unnamed):

@@ -125,8 +125,8 @@ def _list(args: argparse.Namespace, output: CommandOutput, backend: CommandBacke
 
     plan, marked = backend.state.result_keeping.marked_not_kept(backend.open_project(args.project_dir))
     found = [
-        StudioMarkedNotKeptResult(address=_address(key, plan), request_id=request, size_bytes=size)
-        for key, request, size in marked
+        StudioMarkedNotKeptResult(address=_address(item.key, plan), request_id=item.request, size_bytes=item.size)
+        for item in marked
     ]
     if output.json:
         output.response(StudioMarkedNotKept(results=found))
