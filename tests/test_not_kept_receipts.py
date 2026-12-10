@@ -391,3 +391,68 @@ def test_release_is_refused_while_a_live_job_reads_the_output(tmp_path):
         requests[1]: "Gain · pinning is running and reads this output from the Store",
     }
     assert [release.request for release in planned.plan.releases] == [requests[2]]
+
+
+def _release_reads(tmp_path, monkeypatch, *, selected: int, rest: int, history: int) -> tuple[Counter[str], Counter[str]]:
+    """What planning, then applying, the release of ``selected`` kept results reads, in a Store that also holds
+    ``rest`` other kept results each with a reader, and ``history`` superseded attempts of another result and as many
+    earlier retirements: Store objects by kind (receipt, other) and ref files, for the plan and for the apply."""
+    from feedbax.persistence import retirement
+
+    store = ImmutableArtifactBlobProvider(tmp_path / f"store-{selected}-{rest}-{history}")
+    chosen = [_kept_producer(store, f"chosen-{index}", f"chosen-{index:02}", gain=10.0 + index) for index in range(selected)]
+    for index in range(rest):
+        other = _kept_producer(store, f"other-{index}", f"other-{index:02}", gain=100.0 + index)
+        _read(store, f"other-reader-{index}", other, f"other-reader-{index:02}")
+    for index in range(history):
+        _kept_producer(store, "superseded", f"superseded-{index:02}", gain=1000.0 + index)
+        retired = _kept_producer(store, f"retired-{index}", f"retired-{index:02}", gain=2000.0 + index)
+        planned = plan_retirement(store, select_attempts(store, attempts=[retired.receipt.attempt], selectors=("test",)))
+        apply_retirement(planned, planned.plan.id, reason="history", source="test")
+
+    receipts = {ref.sha256 for ref in decode_success_index(store.read_ref(INDEX_REF)).attempts.values()}
+    reads: Counter[str] = Counter()
+    original_object = ImmutableArtifactBlobProvider.get_object
+    original_ref = retirement.read_ref_file
+
+    def get_object(self, ref):
+        reads["receipt" if ref.sha256 in receipts else "object"] += 1
+        return original_object(self, ref)
+
+    def read_ref_file(*args, **kwargs):
+        reads["ref"] += 1
+        return original_ref(*args, **kwargs)
+
+    monkeypatch.setattr(ImmutableArtifactBlobProvider, "get_object", get_object)
+    monkeypatch.setattr(retirement, "read_ref_file", read_ref_file)
+    try:
+        selection = Selection(selectors=("test",), attempts=(), releases={item.receipt.request.id: None for item in chosen})
+        planned = plan_release(store, selection)
+        assert planned.refusals == () and len(planned.plan.releases) == selected
+        plan = Counter(reads)
+        reads.clear()
+        apply_retirement(planned, planned.plan.id, reason="released", source="test")
+        return plan, Counter(reads)
+    finally:
+        monkeypatch.undo()
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "a38f050: planning and applying a release walk every root of the Store (reachability's walk), so their reads grow "
+    "with the rest of the Store and its history"
+))
+@pytest.mark.parametrize("varied", ("rest", "history"))
+def test_a_release_reads_only_what_its_selected_results_need(tmp_path, monkeypatch, varied):
+    """Caught: planning or applying the release of kept results reading, for each other result, ref or earlier attempt
+    of the Store, its receipt or its objects. Its reads may grow with the number of selected results only."""
+    small = dict(selected=1, rest=1, history=1)
+    one = _release_reads(tmp_path, monkeypatch, **small)
+    larger = _release_reads(tmp_path, monkeypatch, **(small | {varied: 6}))
+    assert larger == one, (one, larger)
+
+
+def test_a_releases_reads_grow_with_the_selected_results(tmp_path, monkeypatch):
+    """The control for the test above: the reads it compares grow with what is selected."""
+    one = _release_reads(tmp_path, monkeypatch, selected=1, rest=1, history=1)
+    more = _release_reads(tmp_path, monkeypatch, selected=4, rest=1, history=1)
+    assert more[0]["receipt"] > one[0]["receipt"], (one, more)

@@ -185,10 +185,14 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
         if finished is not None:
             output.write(f"Finished the interrupted retirement of {len(finished.plan.attempts)} attempts")
     if args.not_kept is not None:
+        from feedbax import phases
+
         released = _not_kept(args, output, backend)
         if isinstance(released, int):
             return released
+        phases.mark("marked results", results=len(released.releases or {}))
         observed = project_observations(text, host, retired=retired_attempts(store))
+        phases.mark("observations", roots=len(observed.roots))
         return _decide(
             plan_release(
                 store, released, observations=observed.roots, observation_errors=observed.errors,

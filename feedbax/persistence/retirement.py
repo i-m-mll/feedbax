@@ -28,6 +28,7 @@ from feedbax.contracts.effective_success import INDEX_REF, Success, SuccessIndex
 from feedbax.contracts.manifest import canonical_manifest_path, training_run_manifest_id
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef, read_store_closure_ref
 from feedbax.contracts.strict_json import StrictJsonError, strict_json_loads
+from feedbax import phases
 from feedbax.persistence._store_metadata import sync_directory
 from feedbax.persistence.artifact_custody import (
     ImmutableArtifactBlobProvider, _encode_store_document, content_object_relative_path,
@@ -700,8 +701,11 @@ def _walk_remaining(
     retired_receipts = _retired_receipts(walker, retired)
     kept: set[str] = set()
     for root in roots:
+        kind = root.subject.split(":", 1)[0] if ":" in root.subject else "manifest"
+        phases.count(f"{kind} roots")
         try:
-            reached = root.resolve()
+            with phases.attributed(f"{kind} walk"):
+                reached = root.resolve()
         except (ValueError, OSError) as error:
             refusals.append(Refusal(root.subject, f"cannot be walked: {error}"))
             continue
@@ -862,6 +866,7 @@ def plan_release(
     by request, a live job that reads that request's output from the Store; its release is refused."""
     with inspect_without_recording():
         snapshot = read_snapshot(store)
+        phases.mark("release snapshot", refs=len(snapshot.refs), attempts=len(snapshot.index.attempts))
         refusals = [Refusal("Store", error) for error in snapshot.errors]
         refusals.extend(Refusal("project", error) for error in observation_errors)
         if RETIRING_REF in snapshot.refs:
@@ -882,6 +887,7 @@ def plan_release(
             releases.append(release)
             staged[release.released.sha256] = raw
 
+        phases.mark("release receipts", results=len(releases))
         after = _released_snapshot(snapshot, releases)
         released = _Walker(after, staged)
         refused: list[Refusal] = []
@@ -892,6 +898,7 @@ def plan_release(
             ),
             released, frozenset(), refused, {},
         )
+        phases.mark("release sharing walk", objects=len(kept))
         refusals.extend(refused)
         objects, shared = [], []
         for digest, ref in sorted({ref.sha256: ref for release in releases for ref in release.output}.items()):
@@ -903,6 +910,7 @@ def plan_release(
             damage=tuple(ref.sha256 for ref in objects if read_damage(store, ref.sha256) is not None),
             shared=tuple(shared),
         )
+        phases.mark("release plan", objects=len(objects))
     return Planned(plan, selection, snapshot, tuple(refusals), frozenset(kept))
 
 
@@ -1031,9 +1039,11 @@ def apply_retirement(
     retired = frozenset(planned.selection.attempts)
     with store._exclusive_lock(create=False), inspect_without_recording():
         current = read_snapshot(store)
+        phases.mark("apply snapshot", refs=len(current.refs))
         kept: set[str] = set()
         if current.fingerprint != planned.snapshot.fingerprint:
             kept = _changed_roots(planned, current, retired)
+        phases.mark("apply changed roots", objects=len(kept))
         objects = tuple(ref for ref in plan.objects if ref.sha256 not in kept)
         left = {ref.sha256 for ref in objects}
         walker = _Walker(current)
@@ -1057,9 +1067,11 @@ def apply_retirement(
         for name in (f"{RETIRED_REFS}/{ref.sha256}", RETIRING_REF):
             if not store.compare_and_swap_ref(name, expected=None, replacement=value):
                 raise RetirementRefused((Refusal(f"refs/{name}", "is already set"),))
+        phases.mark("apply write", releases=len(committed.releases))
         _remove_roots(store, record)
         _remove_files(store, record, record.plan.objects)
         store.compare_and_swap_ref(RETIRING_REF, expected=value, replacement=None)
+        phases.mark("apply remove", objects=len(record.plan.objects))
     return record
 
 
