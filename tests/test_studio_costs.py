@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from functools import wraps
+import gc
 import io
 import json
 import os
@@ -41,7 +42,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.planner.compile_counts import Derivation, Target, counting
 from feedbax.planner.project_analyze import lower_analyze
 from feedbax.planner.project_plan import compile_project
-from feedbax.project_folder import ProjectFolder
+from feedbax.project_folder import _SAVED_PLAN_CACHE_SIZE, ProjectFolder
 from feedbax.web.app import create_app
 from tests.support.hang import HANG_SECONDS
 from tests.support.checked_runs import whole_train_runs
@@ -674,6 +675,21 @@ def test_a_new_revision_compiles_only_the_step_it_changed(tmp_path):
         plan = folders.read_plan(project, revision=revision).plan
     assert plan.steps["default", "alone"].label == "Alone, renamed"
     assert dict(counts["compose_step"].inputs) == {"alone": 1}
+
+
+def test_the_compile_sessions_alive_stay_within_the_memos_bound_however_many_revisions_are_saved(tmp_path):
+    """Caught: each session held the one before it, so every session a backend made stayed alive."""
+    from feedbax.planner.compile_session import CompileSession
+    from tests.support.compile_projects import branching
+
+    folders, project = _branching_folder(tmp_path)
+    edited = branching()
+    for number in range(3 * _SAVED_PLAN_CACHE_SIZE):
+        edited.steps["alone"].label = f"Alone {number}"
+        _write_project(tmp_path / project, edited)
+        folders.read_plan(project, revision=folders.read(project).revision)
+    gc.collect()
+    assert sum(isinstance(item, CompileSession) for item in gc.get_objects()) <= _SAVED_PLAN_CACHE_SIZE
 
 
 def test_moving_a_group_composes_no_step(tmp_path):
