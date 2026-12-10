@@ -45,7 +45,7 @@ def opened_objects(store: ImmutableArtifactBlobProvider):
     original = _secure_fs.open_existing_path
 
     def counted(path, **options):
-        if not threading.current_thread().name.startswith("inline-"):
+        if not threading.current_thread().name.startswith(("inline-", "feedbax-host-")):
             opens[Path(path).name] += 1
         return original(path, **options)
 

@@ -15,7 +15,7 @@ from feedbax.host import client as host_client
 from feedbax.host.io import OWNER_ENV
 from feedbax.host.source import host_source
 from tests.support.hang import HANG_SECONDS
-from tests.support.host import HELD_UNTIL_STOPPED, wait_until
+from tests.support.host import HELD_UNTIL_STOPPED, host_identity, wait_until
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -37,7 +37,7 @@ def test_a_host_of_different_source_bytes_is_refused(local_host, monkeypatch):
     with pytest.raises(HostError) as error:
         require_matching_host(host)
     assert error.value.code == "source_differs"
-    assert host.ping() == launched
+    assert host_identity(host.ping()) == host_identity(launched)
 
 
 @pytest.mark.real_process(

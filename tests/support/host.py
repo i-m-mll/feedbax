@@ -327,6 +327,11 @@ def inline_job(name, source, **kwargs):
     return replace(job, launch=Launch((sys.executable, source), cwd=os.getcwd(), warm_entrypoint=INLINE_SOURCE))
 
 
+def host_identity(ping: dict) -> dict:
+    """A Host's `ping` reply without the write it names, which changes from one ping to the next."""
+    return {key: value for key, value in ping.items() if key != "writing"}
+
+
 def admit(host, token, *jobs):
     return host.admit(token, [AdmissionItem(job.id, job) for job in jobs], record={})
 
