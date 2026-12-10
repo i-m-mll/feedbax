@@ -17,8 +17,7 @@ from feedbax.contracts.effective_success import ExcludedProduct, EvaluationSubje
 from feedbax.contracts.receipt_validity import FileDifference, InputDifference, ReceiptValidity, VersionNotice
 from feedbax.contracts.request_refs import ContentRef, LastMember, ProductRef
 from feedbax.validity.admission import decide_validity, observe_files, observe_notice
-from feedbax.validity.admission_projection import AdmissionProjection
-from feedbax.validity.environment import InstalledInventory, read_environment
+from feedbax.validity.environment import read_environment
 from feedbax.persistence.evidence import walk_evidence
 from feedbax.validity.registry import snapshot_registry
 from feedbax.validity.source import RequestSources, SourceCatalog, admission_source_catalog
@@ -46,9 +45,7 @@ def reuse_disposition(
 class ProjectValidity:
     """One lock and registry observation, shared across a saved Plan or admission."""
 
-    def __init__(
-        self, root: Path, registries: ApplicationRegistryBundle | AdmissionProjection, kept: KeptValidity | None = None,
-    ):
+    def __init__(self, root: Path, registries: ApplicationRegistryBundle, kept: KeptValidity | None = None):
         self.root = root
         self.registries = registries
         self.kept = kept
@@ -57,14 +54,7 @@ class ProjectValidity:
         return type(self)(self.root, self.registries, self.kept)
 
     @cached_property
-    def projection(self) -> AdmissionProjection:
-        if isinstance(self.registries, AdmissionProjection):
-            return self.registries
-        return AdmissionProjection.capture(self._catalog.roots, tuple(self._registry.values()), self._owners)
-
-    @cached_property
     def _owners(self) -> dict[str, str]:
-        assert not isinstance(self.registries, AdmissionProjection)
         return {
             source.package: distribution
             for source in self.registries.package_sources
@@ -73,20 +63,19 @@ class ProjectValidity:
 
     @cached_property
     def _registry(self):
-        entries = (
-            self.registries.registry if isinstance(self.registries, AdmissionProjection)
-            else snapshot_registry(self.registries, self._catalog)
-        )
         return {
             (binding.family, binding.requested_key): binding
-            for binding in entries
+            for binding in snapshot_registry(self.registries, self._catalog)
         }
 
     @cached_property
     def _catalog(self):
-        if isinstance(self.registries, AdmissionProjection):
-            return SourceCatalog(self.registries.roots)
         return admission_source_catalog(self.root, self._owners)
+
+    @property
+    def roots(self) -> dict[str, Path]:
+        """The named roots the project's traces record their files under."""
+        return self._catalog.roots
 
     @cached_property
     def _sources(self) -> SourceCatalog:
@@ -115,11 +104,7 @@ class ProjectValidity:
 
     @cached_property
     def _environment(self):
-        installed = (
-            InstalledInventory([str(path) for path in self.registries.search_paths]).versions()
-            if isinstance(self.registries, AdmissionProjection) else None
-        )
-        return read_environment(self.root, installed=installed).versions
+        return read_environment(self.root).versions
 
     def _keeps(self, view: SuccessView) -> TypeGuard[ResultView]:
         from feedbax.result_accounts import ResultView
@@ -162,9 +147,7 @@ class ProjectValidity:
         """The observation of the files the traces of ``published`` read, which is a function of its receipt."""
 
         def observe(sources: SourceCatalog) -> tuple[FileDifference, ...]:
-            if published.receipt.evidence is None:
-                return ()
-            return observe_files(receipt_traces(view, published.receipt), catalog=sources)
+            return file_differences(view, published.receipt, sources)
 
         if not self._keeps(view):
             return observe(catalog)
@@ -198,6 +181,13 @@ class RequestValidity(ProjectValidity):
     @cached_property
     def _sources(self) -> SourceCatalog:
         return RequestSources(self._catalog)
+
+
+def file_differences(view: SuccessView, receipt: Success, catalog: SourceCatalog) -> tuple[FileDifference, ...]:
+    """The files outside Feedbax that the traces of ``receipt`` read and that now differ or were not settled."""
+    if receipt.evidence is None:
+        return ()
+    return observe_files(receipt_traces(view, receipt), catalog=catalog)
 
 
 def receipt_traces(view: SuccessView, receipt: Success) -> tuple[CodeTrace, ...]:

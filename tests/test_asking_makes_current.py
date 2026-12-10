@@ -11,9 +11,10 @@ from feedbax.contracts.jobs import StudioJobSubmission
 from feedbax.contracts.receipt_validity import FileDifference, ReceiptValidity
 from feedbax.contracts.request_identity import decode_request
 from feedbax.desktop.release import AppPaths
+from feedbax.host import deferred_reuse
 from feedbax.jobs import JobService, RunsUnconfirmed
 from feedbax.planner.project_plan import PlannedAnalyzeRun, PlannedRun
-from feedbax.validity.project_admission import ProjectValidity
+from feedbax.validity.project_admission import ProjectValidity, file_differences
 from feedbax.web.services.project_plan import admit_run_selection, read_settled_project_plan
 from tests.support.commands import command_on
 from tests.support.host import token, wait_until
@@ -87,15 +88,21 @@ def test_an_unnamed_out_of_date_evaluate_starts_only_when_short_or_confirmed(bud
         assert all(job["state"] == "succeeded" for job in made), [job["outcome"] for job in made]
         stale_attempts: set[str] = set()
         inspect = ProjectValidity.inspect
+        changed = FileDifference(path=SourcePath(scope="project", path="responses.csv"), before="a" * 64, after="b" * 64)
+
+        def stale(receipt):
+            return receipt.request.id == high.request_id or receipt.attempt in stale_attempts
 
         def out_of_date(observer, view, published, **kwargs):
-            if published.receipt.request.id != high.request_id and published.receipt.attempt not in stale_attempts:
+            if not stale(published.receipt):
                 return inspect(observer, view, published, **kwargs)
-            return ReceiptValidity(receipt=published.ref, state="stale", reasons=(FileDifference(
-                path=SourcePath(scope="project", path="responses.csv"), before="a" * 64, after="b" * 64,
-            ),))
+            return ReceiptValidity(receipt=published.ref, state="stale", reasons=(changed,))
+
+        def changed_files(view, receipt, catalog):
+            return (changed,) if stale(receipt) else file_differences(view, receipt, catalog)
 
         monkeypatch.setattr(ProjectValidity, "inspect", out_of_date)
+        monkeypatch.setattr(deferred_reuse, "file_differences", changed_files)
 
         def bare(name, *, long, confirmed=(), named=(), again=()):
             jobs = JobService(host, budget_bundle, long_duration=long)
