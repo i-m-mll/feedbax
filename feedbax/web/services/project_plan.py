@@ -25,7 +25,7 @@ from feedbax.contracts.base import StrictModel, diagnostic_detail
 from feedbax.analysis.report_document import PLOTLY_SCRIPT_NAME, REPORT_HTML_NAME, report_content_security_policy
 from feedbax.execution.trial_resolution import evaluation_conditions
 from feedbax.contracts._request_codec import same_typed_value
-from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
+from feedbax.contracts.artifact_custody import ContentTreeRef
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor
 from feedbax.contracts.effective_success import (
     Success, read_effective_request, success_content_ref,
@@ -159,12 +159,12 @@ from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.dataset import Dataset
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.host import HostError
-from feedbax.host.plan_history import PlanRowRef, PlanSuccess, plan_run_key, settled_results
 from feedbax.host.job_completion import read_stored_training_binding
 from feedbax.host.light_jobs import dataset_member
 from feedbax.contracts.train_guard import Guard
 from feedbax.jobs import (
     EVALUATION_SUBJECT_REQUIRED,
+    admission_steps,
     AutomaticRuns,
     StepGuards,
     JobConflict,
@@ -1683,7 +1683,7 @@ class ProjectPlanService:
         reads = self.jobs.open_store(settled.store_path, settled.project_root)
         view = read_settled_project_plan(
             settled, self.jobs, remote_attempts=remote, openings=openings, reads=reads,
-            steps=None if steps is None else {at for step in steps for at in settled.plan.closure(step)},
+            steps=None if steps is None else admission_steps(settled.plan, steps),
         )
         if maintain_validity:
             self.jobs.admit_automatic(self.folders, settled, self.jobs.choose_automatic_runs(settled, view.jobs, reads))
@@ -2747,7 +2747,6 @@ def _train_history(
     settled: SettledProjectPlan, jobs: PlanJobAttempts, view: ResultView, runs: Iterable[PlannedRun] | None = None,
 ) -> Mapping[RunKey, TrainRowHistory]:
     """The history of each Train of ``runs``, or of the plan."""
-    ref_rows = _history_rows(jobs, view)
     successful = {
         request: tuple(
             attempt for attempt in attempts
@@ -2767,30 +2766,13 @@ def _train_history(
         if run.kind != "train":
             continue
         attempts = jobs.by_request.get(run.request_id, ())
-        row = ref_rows.get(plan_run_key(run.key.variant, run.key.step, run.key.row))
         results = successful.get(run.request_id, ())
-        last, prior = None, None
-        if row is not None:
-            admitted_results = successful.get(row["request_id"], ())
-            admitted = _success(row["request_id"], admitted_results[-1]) if admitted_results else None
-            last, prior = settled_results(row, admitted)
-        current = _success(run.request_id, results[-1]) if results else None
-        if last is not None and last["request_id"] != run.request_id:
-            previous = last
-        elif len(results) > 1:
-            previous = _success(run.request_id, results[-2])
-        else:
-            previous = prior
-        if previous is None:
-            addressed = jobs.by_address.get(plan_attempt_key(run.key), ())
-            former = next((
-                attempt for attempt in reversed(addressed)
-                if attempt.request_id is not None and attempt.request_id != run.request_id
-                and (attempt.request_id, attempt.job_id) in by_attempt
-            ), None)
-            if former is not None and former.request_id is not None:
-                previous = _success(former.request_id, former)
-        older = _result(previous, by_attempt)
+        previous = (run.request_id, results[-2]) if len(results) > 1 else next((
+            (attempt.request_id, attempt) for attempt in reversed(jobs.by_address.get(plan_attempt_key(run.key), ()))
+            if attempt.request_id is not None and attempt.request_id != run.request_id
+            and (attempt.request_id, attempt.job_id) in by_attempt
+        ), None)
+        older = _result(previous)
         change = None
         if older is not None and older.request_id != run.request_id:
             key = (older.job_id, run.request_id)
@@ -2803,39 +2785,20 @@ def _train_history(
             attempts, success=results[-1] if results else None,
             refused=run.admission_problem is not None, changed=change is not None,
         )
-        history[run.key] = TrainRowHistory(status, reason, _result(current, by_attempt), older, change)
+        history[run.key] = TrainRowHistory(
+            status, reason, _result((run.request_id, results[-1]) if results else None), older, change,
+        )
     return MappingProxyType(history)
 
 
-def _history_rows(jobs: PlanJobAttempts, view: ResultView) -> Mapping[str, PlanRowRef]:
-    ref = jobs.plan_ref
-    if ref is None:
-        return {}
-    try:
-        plan = json.loads(view.read_source(ContentObjectRef.model_validate(ref["plan"])))
-        rows = ref["rows"]
-        if plan["requests"] != {key: row["request_id"] for key, row in rows.items()}:
-            raise ValueError("Authored Train Plan request map differs from its ref")
-    except (KeyError, OSError, TypeError, ValueError) as error:
-        raise ProjectFolderInvalid(f"Saved Train Plan history is unavailable: {diagnostic_detail(error)}") from error
-    return rows
-
-
-def _success(request_id: str, attempt: PlanJobAttempt) -> PlanSuccess:
-    return {"request_id": request_id, "job_id": attempt.job_id}
-
-
-def _result(
-    pointer: PlanSuccess | None, attempts: Mapping[tuple[str, str], PlanJobAttempt]
-) -> StudioSavedTrainResult | None:
-    if pointer is None:
+def _result(found: tuple[str, PlanJobAttempt] | None) -> StudioSavedTrainResult | None:
+    """The saved result of an attempt of a request."""
+    if found is None:
         return None
-    attempt = attempts.get((pointer["request_id"], pointer["job_id"]))
-    if attempt is None:
-        return None
+    request_id, attempt = found
     assert attempt.successful_receipt is not None
     return StudioSavedTrainResult(
-        request_id=pointer["request_id"], job_id=attempt.job_id,
+        request_id=request_id, job_id=attempt.job_id,
         receipt=attempt.successful_receipt, progress=attempt.progress, revision=attempt.revision,
         validity=attempt.validity, provenance=attempt.provenance,
     )

@@ -6,7 +6,7 @@ A count does not depend on the machine's load. Wall time is checked in `tests/te
 import builtins
 from collections import Counter
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from functools import wraps
 import io
@@ -1272,18 +1272,18 @@ def test_a_side_run_compiles_its_step_alone_and_its_listing_and_the_plan_read_co
 
 _RUNS = {
     "one step": (("velocity-analysis-0",), {"velocity-analysis-0", "evaluate-0"}),
-    "a Train": (("train-0",), None),
+    "a Train no step reads": (("train-0",), {"train-0"}),
     "no selector": ((), None),
 }
-"""Each Run's selectors and the steps it compiles and checks, or none for every step."""
+"""Each Run's selectors and the steps it compiles, or none for every step."""
 
 
 @pytest.mark.parametrize("route", ("command", "window"))
 @pytest.mark.parametrize("run", _RUNS)
-def test_a_run_compiles_and_checks_its_steps_and_what_they_read_unless_it_admits_a_train(run, route, tmp_path, monkeypatch):
-    """Caught: a Run of one step waits for every step of the project to compile, before or under the folder's lock,
-    or reads the saved results of steps it does not run; or a Run that admits a Train is admitted against part of
-    the plan, whose Train list and checkpoint catalogues it records."""
+def test_a_run_compiles_and_checks_its_steps_and_what_they_read(run, route, tmp_path, monkeypatch):
+    """Caught: a Run of one step, or of a Train no step reads, waits for every step of the project to compile, before
+    or under the folder's lock, or reads the saved results of steps it does not run; or a Run with no selector does
+    not wait for every step."""
     from feedbax.bin.project_commands import run_project_command
     from feedbax.jobs import JobService
     from feedbax.planner.compile_session import CompileSession
@@ -1332,4 +1332,59 @@ def test_a_run_compiles_and_checks_its_steps_and_what_they_read_unless_it_admits
             ref.sha256 for node in (*settled.plan.runs, *settled.plan.light_requests.values())
             if _step_of(node.key)[1] in closure and (ref := view.authored_ref(node.request_id)) is not None
         }
-        assert own and opened.keys() & receipts <= own
+        assert opened.keys() & receipts <= own
+
+
+def test_admitting_a_train_waits_for_the_steps_that_read_it_and_a_refused_train_for_none(tmp_path, monkeypatch):
+    """Caught: admitting a Train waits for every step of the project, or not for a step that reads it, so its
+    launch lacks the updates a reader needs saved; or a Run refused for a Train it may not start waits for that
+    Train's readers."""
+    from feedbax.bin.project_commands import run_project_command
+    from feedbax.jobs import JobService
+    from feedbax.planner.compile_session import CompileSession
+    from feedbax.web.services.project_plan import ProjectPlanService
+
+    raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    fixed = managed_evaluation_step("train")
+    fixed["inputs"]["subject"]["checkpoint"] = {"batches": [1]}
+    raw["steps"] |= {"fixed": fixed, "last": managed_evaluation_step("train"), "other": deepcopy(raw["steps"]["train"])}
+    root = tmp_path / "projects" / NAME
+    _write_project(root, Project.model_validate(raw))
+    monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / "home"))
+
+    class Admitted(Exception):
+        pass
+
+    locked: set[str] = set()
+    catalogs: dict[str, list[int]] = {}
+
+    def admit(self, token, candidates, record, *, current, **_):
+        locked.update(row.key.step for row in current.plan.rows)
+        catalogs.update({
+            item.run_key: item.job.launch.payload.get("checkpoint_catalog", [])
+            for item in candidates if item.job is not None and item.job.request.startswith("train:")
+        })
+        raise Admitted
+
+    monkeypatch.setattr(ProjectPlanService, "read_ahead", lambda *_: None)
+    monkeypatch.setattr(JobService, "_retry", lambda *_, **__: None)
+    monkeypatch.setattr(JobService, "_admit_with_reuse", admit)
+    session = CompileSession.__init__
+    monkeypatch.setattr(CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}))
+
+    def run(*argv: str) -> tuple[Counter[str], str]:
+        stderr = io.StringIO()
+        with TestClient(create_app(projects_dir=root.parent, automatic_run="off")) as client:
+            composed: Counter[str] = Counter()
+            with _compiled(composed), pytest.raises(Admitted) if "train" in argv else nullcontext():
+                code = run_project_command(
+                    client.app.state, ["run", ".", *argv], cwd=root, environment={}, stdout=io.StringIO(), stderr=stderr,
+                )
+                assert code == 2
+        return composed, stderr.getvalue()
+
+    composed, _ = run("train")
+    assert composed.keys() == locked == {"train", "fixed", "last"}, (composed, locked)
+    assert list(catalogs.values()) == [[1]]
+    composed, refused = run("fixed")
+    assert "--start-trains" in refused and composed.keys() == {"fixed", "train"}, composed

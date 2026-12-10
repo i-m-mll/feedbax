@@ -170,10 +170,12 @@ class _DelegatedProjectPlans:
                 figure_templates=self.bundle.figure_templates, memo=self.memo, steps=steps,
             )
 
-    def read_plan(self, project_id: str, *, revision: str | None) -> SettledProjectPlan:
+    def read_plan(
+        self, project_id: str, *, revision: str | None, steps: Collection[StepAt] | None = None,
+    ) -> SettledProjectPlan:
         if revision != self.request.revision:
             raise SessionError("The requested revision differs from the authenticated delegation.")
-        with self._review(project_id, write=False) as plan:
+        with self._review(project_id, write=False, steps=steps) as plan:
             return plan
 
     def admission_plan(

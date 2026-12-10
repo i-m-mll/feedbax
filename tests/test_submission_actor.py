@@ -82,7 +82,6 @@ def test_saved_cli_actor_and_studio_activity_survive_restart(host, tmp_path, mon
     assert "actor" not in raw["command"] and "actor" not in raw["runs"][origin.run_key]
     unlabelled = host.submissions(id=unlabelled_id)[0]["record"]
     assert unlabelled["command"] == raw["command"]
-    assert unlabelled["authored_train_plan"] == raw["authored_train_plan"]
     before = host.jobs(job_id=origin.job_id, include_launch=True)[0]
     assert "actor" not in before["launch"]["payload"]
     assert before["request"] == planned.request_id

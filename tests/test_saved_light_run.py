@@ -33,7 +33,6 @@ from feedbax.examples import load_shipped_projects
 from feedbax.host import AdmissionItem, HostError
 from feedbax.host.light_worker import replay_light
 from feedbax.host.light_jobs import dataset_member
-from feedbax.host.plan_history import plan_ref_key
 from feedbax.host.store import Store
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
@@ -518,8 +517,6 @@ def test_authored_train_from_another_folder_joins_the_shared_store_attempt(host,
     first = folders.open("first").snapshot
     second = folders.open("second").snapshot
     assert first.project_id != second.project_id
-    first_ref = plan_ref_key(first.project_id, str(store.resolve()))
-    second_ref = plan_ref_key(second.project_id, str(store.resolve()))
 
     release = tmp_path / "release-gate"
     gate = inline_job("gate", held_until_released(release))
@@ -542,13 +539,9 @@ def test_authored_train_from_another_folder_joins_the_shared_store_attempt(host,
             assert admitted["disposition"] == "admitted"
             jobs.insert(0, admitted["job_id"])
             assert job_row(host, admitted["job_id"], "queued")
-            original_plan = host.record_get(first_ref)
-            assert original_plan is not None and host.record_get(second_ref) is None
 
             attached = run("second", second)
             assert (attached["disposition"], attached["job_id"]) == ("attached", admitted["job_id"])
-            assert host.record_get(first_ref) == original_plan
-            assert host.record_get(second_ref) is not None
             assert [
                 row["id"]
                 for row in host.jobs(request=job_row(host, admitted["job_id"])["request"])

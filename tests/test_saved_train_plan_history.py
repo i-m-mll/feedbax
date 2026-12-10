@@ -1,96 +1,90 @@
-from dataclasses import asdict
-import sys
+"""A Train row's previous result, read from the attempts admitted at the row."""
 
-import pytest
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+import shutil
 
-from feedbax.host import AdmissionItem, Edge, HostError, Job, Launch
-from feedbax.host.plan_history import advance_plan, plan_ref_key, plan_run_key, settled_results
-from feedbax.host.store import Store
+from fastapi.testclient import TestClient
 
+from feedbax.application.project_writer import dump_text_project
+from feedbax.contracts.base import DEFAULT_MANIFEST_ROOT_ENV
+from feedbax.contracts.jobs import JobStatus
+from feedbax.contracts.project import Project
+from feedbax.contracts.project_io import ProjectConfiguration
+from feedbax.planner.project_plan import RunKey
+from feedbax.web.app import create_app
+from tests.support.host import token, wait_until
+from tests.support.managed_train_fixture import managed_stored_train_payload
 
-def test_partial_admission_and_late_success_preserve_the_pinned_result():
-    first = {"request_id": "train:a", "job_id": "first"}
-    late = {"request_id": "train:a", "job_id": "late"}
-    changed = {"request_id": "train:b", "job_id": "changed"}
-    baseline = advance_plan({}, {"row": "train:a", "sibling": "train:s"}, None, {})
-    edited = advance_plan(
-        {}, {"row": "train:b", "sibling": "train:s"}, baseline, {"train:a": first}
-    )
-    assert edited["rows"]["row"]["last"] == first
-    assert settled_results(edited["rows"]["row"], None) == (first, None)
-    readmitted = advance_plan(
-        {}, {"row": "train:c", "sibling": "train:s"}, edited, {"train:a": late}
-    )
-    assert readmitted["rows"]["row"]["last"] == first
-    assert settled_results(edited["rows"]["row"], changed) == (changed, first)
+ROWS = ("first", "second")
 
 
-def test_same_request_success_keeps_the_preceding_distinct_result():
-    first = {"request_id": "train:a", "job_id": "first"}
-    changed = {"request_id": "train:b", "job_id": "changed"}
-    rerun = {"request_id": "train:b", "job_id": "rerun"}
-    baseline = advance_plan({}, {"row": "train:a"}, None, {})
-    edited = advance_plan({}, {"row": "train:b"}, baseline, {"train:a": first})
-    readmitted = advance_plan({}, {"row": "train:b"}, edited, {"train:b": changed})
-    assert settled_results(readmitted["rows"]["row"], rerun) == (rerun, first)
+def _write(root: Path, seed: int, rows=ROWS) -> None:
+    payload = managed_stored_train_payload(batches=2) | {"seed": seed}
+    project = Project.model_validate({
+        "steps": {"fit": {"label": "Fit", "kind": "train", "base": {"inline": payload}}},
+        "sweep": {"rows": {row: {} for row in rows}},
+    })
+    for path in root.iterdir() if root.exists() else ():
+        if path.name != "results":
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+    for relative, data in dump_text_project(project, ProjectConfiguration(project="reach", store="results")).items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
 
 
-def test_plan_ref_and_attempt_share_one_admission_commit(tmp_path):
-    database = tmp_path / "host.sqlite3"
-    results = tmp_path / "results"
-    results.mkdir()
-    root = str(results)
-    store = Store(database)
-    selected = plan_run_key("default", "selected", "default")
-    sibling = plan_run_key("default", "sibling", "default")
-    first_id = "train:" + "1" * 64
-    sibling_id = "train:" + "2" * 64
-    edited_id = "train:" + "3" * 64
+@contextmanager
+def _trained(host, tmp_path, monkeypatch) -> Iterator[tuple[object, Path, str, str]]:
+    """A project whose rows run one Train request, saved once at the first row; its service, root, request and job."""
+    projects = tmp_path / "projects"
+    root = projects / "reach"
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv(DEFAULT_MANIFEST_ROOT_ENV, str(root / "results"))
+    monkeypatch.setenv("FEEDBAX_ORCHESTRATION_ROOT", str(tmp_path / "orchestration"))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    _write(root, 0)
+    with TestClient(create_app(projects_dir=projects, automatic_run="off")) as client:
+        service = client.app.state.project_plan
+        settled = service.read("reach", revision=None).settled
+        first = RunKey("first", "fit", "default")
+        (item,) = service.jobs.admit_plan(service.folders, settled, run_keys=(first,), token=token("first")).items
+        assert item.disposition == "admitted"
+        wait_until(lambda: service.read("reach", revision=None).history[first].status is JobStatus.SUCCEEDED)
+        request = next(run.request_id for run in settled.plan.runs if run.key == first)
+        yield service, root, request, item.job_id
 
-    def admit(token, job_id, job_request, requests, *, checkpoint_parent=None):
-        canonical_request = (
-            {"checkpoint": {"request_id": first_id}}
-            if checkpoint_parent else {"test": "admission metadata"}
-        )
-        job = Job(
-            id=job_id,
-            project="project",
-            request=job_request,
-            launch=Launch(
-                argv=(sys.executable,),
-                payload={
-                    "project_id": "project",
-                    "request_id": job_request,
-                    "manifest_root": root,
-                    "canonical_request": canonical_request,
-                },
-            ),
-            data={"manifest_root": root},
-            edges=(Edge(checkpoint_parent, authenticated_completion=True),) if checkpoint_parent else (),
-        )
-        return store.admit(token, [asdict(AdmissionItem(run_key=selected, job=job))], {
-            "project": "project",
-            "command": {"kind": "canonical_train", "store": root},
-            "authored_train_plan": {"object": {"token": token}, "requests": requests},
-        }, allow_completion=checkpoint_parent is not None)
 
-    key = plan_ref_key("project", root)
-    first = admit("first", "first", first_id, {selected: first_id, sibling: sibling_id})
-    original = store.record_get(key)
-    with pytest.raises(HostError, match="does not match the authored Plan"):
-        admit(
-            "conflict", "conflict", edited_id, {selected: first_id, sibling: edited_id},
-            checkpoint_parent="first",
-        )
-    assert store.get("conflict") is None and store.record_get(key) == original
-    next_plan = admit("edit", "unused", first_id, {selected: first_id, sibling: edited_id})
-    assert next_plan["items"][0]["disposition"] == "attached"
-    assert store.record_get(key)["rows"][sibling]["request_id"] == edited_id
-    store.db.close()
-    store = Store(database)
-    try:
-        assert admit("first", "unused", first_id, {selected: first_id, sibling: sibling_id}) == first
-        assert store.record_get(key)["rows"][sibling]["request_id"] == edited_id
-        assert store.get("first")["request"] == first_id
-    finally:
-        store.db.close()
+def _previous(service, key: RunKey) -> tuple[str, str] | None:
+    history = service.read("reach", revision=None).history[key]
+    return (history.previous.request_id, history.previous.job_id) if history.previous is not None else None
+
+
+def test_an_edited_row_shows_its_earlier_requests_result_as_previous(inline_host, tmp_path, monkeypatch):
+    """Caught: a row edited from one request to another loses the earlier request's saved result."""
+    with _trained(inline_host, tmp_path, monkeypatch) as (service, root, request, job):
+        _write(root, 1)
+        assert _previous(service, RunKey("first", "fit", "default")) == (request, job)
+
+
+def test_a_result_reused_from_another_row_is_previous_at_this_row(inline_host, tmp_path, monkeypatch):
+    """Caught: a row given another row's result of the same request does not find it once its definition changes."""
+    with _trained(inline_host, tmp_path, monkeypatch) as (service, root, request, job):
+        second = RunKey("second", "fit", "default")
+        settled = service.read("reach", revision=None).settled
+        (item,) = service.jobs.admit_plan(
+            service.folders, settled, run_keys=(second,), token=token("second"), reuse_completed=True,
+        ).items
+        assert item.disposition == "reused", item
+        _write(root, 1)
+        assert _previous(service, second) == (request, job)
+
+
+def test_a_row_removed_and_restored_shows_its_previous_result(inline_host, tmp_path, monkeypatch):
+    """Caught: a row that leaves the plan and returns with a new definition loses its saved result."""
+    with _trained(inline_host, tmp_path, monkeypatch) as (service, root, request, job):
+        _write(root, 0, rows=("second",))
+        assert RunKey("first", "fit", "default") not in service.read("reach", revision=None).history
+        _write(root, 1)
+        assert _previous(service, RunKey("first", "fit", "default")) == (request, job)

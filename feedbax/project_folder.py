@@ -545,7 +545,9 @@ class PlanEdit:
 
 
 class SavedProjectPlans(Protocol):
-    def read_plan(self, project_id: str, *, revision: str | None) -> SettledProjectPlan: ...
+    def read_plan(
+        self, project_id: str, *, revision: str | None, steps: Collection[StepAt] | None = None,
+    ) -> SettledProjectPlan: ...
 
     def admission_plan(
         self, project_id: str, edit: PlanEdit | None = None, *, steps: Collection[StepAt] | None = None,

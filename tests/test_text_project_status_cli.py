@@ -17,7 +17,6 @@ from feedbax.application.composition import load_application
 from feedbax.planner.project_plan_io import load_plan_requests
 from feedbax.contracts.studio_place import StudioAnalysisPlace, StudioStepPlace
 from feedbax.host import HostClient
-from feedbax.host.plan_history import plan_ref_key
 from feedbax.jobs import JobService, plan_attempt_key
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.app import create_app
@@ -60,12 +59,10 @@ def _retain_train(host, folders, reviewed, registries, key):
         lambda: row if (row := job_row(host, attempt.job_id))["outcome"] else None,
     )
     assert finished["state"] == "succeeded", finished
-    store = reviewed.store_path
-    plan_key = plan_ref_key(reviewed.project_id, str(store))
     snapshot = host.jobs_snapshot(
-        project=reviewed.project_id, start_host=False, record_keys=(plan_key,), include_launch=True,
+        project=reviewed.project_id, start_host=False, include_launch=True,
     )
-    return snapshot, plan_key
+    return snapshot
 
 
 def test_cli_reads_and_plans_a_portable_loaded_model(tmp_path, monkeypatch, capsys, archive_bundle):
@@ -131,7 +128,7 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path,
     folders = ProjectFolderService(root.parent, operations=registries.operations)
     reviewed = folders.read_plan(root.name, revision=None)
     key = RunKey("default", "train", "default")
-    snapshot, plan_key = _retain_train(host, folders, reviewed, registries, key)
+    snapshot = _retain_train(host, folders, reviewed, registries, key)
     store = ImmutableArtifactBlobProvider(reviewed.store_path)
     receipt = store.object_path(SuccessView(store).attempt_ref(snapshot["jobs"][0]["id"]))
     absent_host = tmp_path / "absent-host"
@@ -142,11 +139,11 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path,
     assert _files(root) == before and not absent_host.exists()
 
     def snapshot_rpc(
-        self, *, project, start_host, record_keys, include_launch, checkpoint_progress_root, checkpoint_admission,
+        self, *, project, start_host, include_launch, checkpoint_progress_root, checkpoint_admission,
         attempt_addresses, live_store_id,
     ):
         assert project == reviewed.project_id
-        assert not start_host and record_keys == (plan_key,)
+        assert not start_host
         assert include_launch and checkpoint_progress_root == str(root / "results")
         assert live_store_id == store.read_store_id() is not None
         scope, addresses = attempt_addresses
