@@ -25,6 +25,7 @@ from tests.support.environment_project import rollout_project
 from tests.support.model_input_defaults import _wire
 from tests.support.evaluate_observations import _model, _task
 from tests.support.saved_project import save_project
+from tests.support.rollout_evaluation import evaluate
 
 
 @pytest.fixture
@@ -79,7 +80,7 @@ def _evaluate(tmp_path, *selections, model=None):
     for retention in ("raw_states", "observations", *selections):
         params = RolloutParameters(seed=0, trial_set={"kind": "sample", "count": 1}, retention=retention)
         prepared = _prepare_initial_rollout(refs, params, registry=registry, store=store)
-        evaluation = prepared.scorer.evaluate(prepared.graph, capture_state=prepared.layout.capture)
+        evaluation = evaluate(prepared.scorer, prepared.graph, capture_state=prepared.layout.capture)
         yield prepared.layout, evaluation, rollout_dataset(prepared, evaluation, params, update_axis=None)
 
 
@@ -446,7 +447,7 @@ def test_plan_states_the_bytes_an_evaluate_will_keep(tmp_path):
         store.store_object(encoded)
     rollout = RolloutParameters(seed=0, trial_set={"kind": "sample", "count": 64}, retention=[_HIDDEN, _output("velocity")])
     prepared = _prepare_initial_rollout(refs, rollout, registry=registry, store=store)
-    evaluation = prepared.scorer.evaluate(prepared.graph, capture_state=prepared.layout.capture)
+    evaluation = evaluate(prepared.scorer, prepared.graph, capture_state=prepared.layout.capture)
     stored = _stored_bytes(rollout_dataset(prepared, evaluation, rollout, update_axis=None))
     assert abs(both.total - stored) < 0.05 * stored
 

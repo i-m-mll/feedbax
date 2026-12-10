@@ -2,7 +2,6 @@
 
 from copy import deepcopy
 
-import jax
 import numpy as np
 import pytest
 
@@ -12,7 +11,6 @@ from feedbax.contracts.objective_document import StoredObjectiveDocument
 from feedbax.host.method_checkpoint import read_method_checkpoint
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.runtime._graph_key_schedule import model_initialization_key
-from feedbax.tasks.document import TaskParameters
 from feedbax.contracts.graph import GraphSpec
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem
@@ -38,6 +36,7 @@ from tests.support.canonical_evaluate_admission import managed_evaluation_defini
 from tests.support.model_documents import read_changed_model
 from tests.support.host import job_row, token, wait_until
 from tests.support.model_document_plan import add_attachment, attachment_owner
+from tests.support.rollout_evaluation import evaluate_trials
 
 
 
@@ -475,9 +474,9 @@ def test_saved_task_replacement_and_scale_use_one_exact_trained_checkpoint(host,
         initialization_key=model_initialization_key(spec.seed or 0), artifact_provider=slot.provider,
     )
     assert isinstance(paired, PreparedTrialExecution), paired
-    reference = paired.execution.evaluate(
-        slot.restore(paired.executable.graph), paired.objective, TaskParameters(),
-        key=jax.random.PRNGKey(731), trial_ids=documents.task_source.condition_ids,
+    reference = evaluate_trials(
+        paired.execution, paired.objective, slot.restore(paired.executable.graph), seed=731,
+        trial_ids=documents.task_source.condition_ids,
     )
     with results["check"].open_states() as dataset:
         np.testing.assert_allclose(dataset.data("objective/trial_loss")[0, 0], reference.objective.trial_losses, atol=1e-7)
