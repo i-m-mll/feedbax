@@ -15,7 +15,6 @@ REPRESENTATION_SCHEMA_VERSION_V4 = "feedbax.spec.studio.representation.v4"
 REPRESENTATION_SCHEMA_VERSION_V3 = "feedbax.spec.studio.representation.v3"
 REPRESENTATION_SCHEMA_VERSION_V2 = "feedbax.spec.studio.representation.v2"
 REPRESENTATION_SCHEMA_VERSION_V1 = "feedbax.spec.studio.representation.v1"
-REPRESENTATION_SCHEMA_VERSION_V0 = "feedbax.spec.studio.representation.v0"
 MUSCLE_PATH_GEOMETRY_SCHEMA_ID = "feedbax.spec.studio.muscle_path_geometry"
 MUSCLE_PATH_GEOMETRY_SCHEMA_VERSION = "feedbax.spec.studio.muscle_path_geometry.v1"
 
