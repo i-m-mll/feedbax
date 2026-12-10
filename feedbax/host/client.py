@@ -335,12 +335,16 @@ class HostClient:
                     self._open.discard(sock)
 
     def _call(
-        self, op: str, *, timeout: float | None = None, start_host: bool = True, **request: Json
+        self, op: str, *, timeout: float | None = None, start_host: bool = True, background: bool = False,
+        **request: Json,
     ) -> Json:
         """Send `op` and return its answer, waiting `timeout` seconds (by default `HANG_SECONDS`), or for a write
-        as long as the Host is writing."""
+        as long as the Host is writing. A `background` read does not count as use of the Host, so it does not keep an
+        idle Host from exiting."""
         if self._session is not None:
             request["session"] = asdict(self._session)
+        if background:
+            request["background"] = True
         message = encode({"version": VERSION, "op": op, **request})
         if len(message) > MAX_RPC_BYTES:
             raise HostError("message_too_large", "Host message exceeds size limit.")
@@ -484,12 +488,15 @@ class HostClient:
         attempt_addresses: tuple[str, list[str]] | None = None,
         live_store_id: str | None = None,
         requests: Sequence[str] | None = None,
+        states: Sequence[str] | None = None,
+        background: bool = False,
     ) -> JobsSnapshot:
         snapshot = cast(
             JobsSnapshot,
             self._call(
                 "jobs_snapshot",
                 start_host=start_host,
+                background=background,
                 project=project,
                 request=request,
                 job_id=job_id,
@@ -497,6 +504,7 @@ class HostClient:
                 include_launch=include_launch,
                 **({"live_store_id": live_store_id} if live_store_id is not None else {}),
                 **({"requests": list(requests)} if requests is not None else {}),
+                **({"states": list(states)} if states is not None else {}),
                 **({"terminal_train": list(terminal_train)} if terminal_train is not None else {}),
                 **({"checkpoint_admission": list(checkpoint_admission)} if checkpoint_admission is not None else {}),
                 **({"attempt_addresses": list(attempt_addresses)} if attempt_addresses is not None else {}),
@@ -577,12 +585,14 @@ class HostClient:
         limit: int = 256,
         wait: float = 0,
         start_host: bool = True,
+        background: bool = False,
     ) -> EventPage:
         return cast(
             EventPage,
             self._call(
                 "events",
                 start_host=start_host,
+                background=background,
                 after=after,
                 projects=list(projects),
                 limit=limit,

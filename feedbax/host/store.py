@@ -1911,13 +1911,17 @@ class Store:
         job_ids: list[str] | None = None,
         live_store_id: str | None = None,
         requests: list[str] | None = None,
+        states: list[str] | None = None,
     ) -> list[dict]:
         """Read job rows and their lifecycle times. Older venue mirrors recorded only local custody time.
 
-        With ``requests``, reads only the jobs made for those requests."""
+        With ``requests``, reads only the jobs made for those requests; with ``states``, only the jobs in those states,
+        through ``jobs_by_state``."""
         selection = "AND jobs.id IN (" + ",".join("?" * len(job_ids)) + ")" if job_ids else ""
         if requests is not None:
             selection += " AND jobs.request IN (SELECT value FROM json_each(?))"
+        if states is not None:
+            selection += " AND jobs.state IN (" + ",".join("?" * len(states)) + ")"
         rows = self.db.execute(
             f"""SELECT jobs.*, {_STUDIO_CONTINUATION} AS continued,
                        coalesce(
@@ -1944,7 +1948,7 @@ class Store:
                 AND (? IS NULL OR jobs.id=?) {selection} ORDER BY jobs.seq""",
             (
                 project, project, live_store_id, request, request, job_id, job_id, *(job_ids or ()),
-                *((dump(requests),) if requests is not None else ()),
+                *((dump(requests),) if requests is not None else ()), *(states or ()),
             ),
         )
         result = []
