@@ -26,8 +26,9 @@ from feedbax.contracts.effective_success import (
     ExcludedProduct,
     HeldTrainSubject,
     LightOrigins,
-    Product,
+    NotKeptProduct,
     Products,
+    ReceiptProduct,
     RequestObject,
     read_effective_request,
     success_content_ref,
@@ -99,6 +100,8 @@ class LightDelivery(StrictModel):
     """Current printed names by dataset role, for reader diagnostics."""
     held: HeldTrainSubject | None = Field(default=None, exclude_if=lambda value: value is None)
     """The exact checkpoint input, pinned from a Train's progress held in the Store."""
+    keep: bool = Field(default=True, exclude_if=lambda keep: keep)
+    """False when the Analyze output is not kept: the worker writes it to its scratch and the Host holds it."""
 
     @field_validator("manifest_root")
     @classmethod
@@ -273,18 +276,19 @@ def validate_light_requirements(request: DecodedRequest, definition: LightDefini
     return output
 
 
-def dataset_member(member: BoundMember | Product) -> DatasetProductRef:
+def dataset_member(member: BoundMember | ReceiptProduct) -> DatasetProductRef:
     """Read the shared retained Dataset product encoding used by Evaluate and Analyze."""
     descriptor = member.descriptor
+    content = member.content if isinstance(member, BoundMember) else member.recorded
     if (
-        member.content.media_type != DATASET_MEDIA_TYPE
+        content.media_type != DATASET_MEDIA_TYPE
         or not isinstance(descriptor, dict)
         or descriptor.keys() != {"descriptor_sha256"}
     ):
         raise ValueError(
             "Dataset input or output requires typed content and an array descriptor digest"
         )
-    return DatasetProductRef.model_validate({"content": member.content, **descriptor})
+    return DatasetProductRef.model_validate({"content": content, **descriptor})
 
 
 def report_artifacts(
@@ -369,8 +373,25 @@ def light_staging_target(ref: ContentObjectRef | ContentTreeRef) -> ContentReten
     return ContentRetentionTarget(ref_kind="object", object=ref)
 
 
+def staged_product_target(product: ReceiptProduct) -> ContentRetentionTarget:
+    """What a worker retains in the Store for `product` until its receipt does: its content, or the descriptor object
+    of a product the Store does not keep."""
+    if isinstance(product, NotKeptProduct):
+        return light_staging_target(product.descriptor_object)
+    return light_staging_target(success_content_ref(product.content))
+
+
+def not_kept_contents(products: object) -> tuple[ContentRef, ...]:
+    """The content of each product of a worker's result that the Store does not keep."""
+    return tuple(
+        product.recorded for items in _PRODUCTS.validate_python(products).values()
+        for product in items if isinstance(product, NotKeptProduct)
+    )
+
+
 def _verify_dataset_output(
-    store: ImmutableArtifactBlobProvider, product: Product, port: DatasetPort, *, restriction_of: Dataset | None = None,
+    store: ImmutableArtifactBlobProvider, product: ReceiptProduct, port: DatasetPort, *,
+    restriction_of: Dataset | None = None,
 ) -> None:
     # Opening a dataset loads JAX; the Host admits light jobs and must not pay for it.
     from feedbax.analysis.operation_inputs import dataset_port, require_dtype, verify_dataset
@@ -399,10 +420,22 @@ def _verify_staged_product(
     store: ImmutableArtifactBlobProvider,
     request: DecodedRequest,
     bindings: Bindings,
-    product: Product,
+    product: ReceiptProduct,
     definition: LightDefinition | None,
+    *,
+    scratch: ImmutableArtifactBlobProvider | None = None,
+    held: ImmutableArtifactBlobProvider | None = None,
 ) -> None:
+    """Verify a staged product against its declared output: in the Store, or in `scratch` when it is not kept.
+
+    `held` holds the not-kept outputs this job reads."""
     spec = request.spec
+    if isinstance(product, NotKeptProduct):
+        if not isinstance(definition, OperationDefinition) or scratch is None:
+            raise ValueError("Only a managed Analyze output in its delivery's scratch can be not kept.")
+        port = definition.outputs[product.name]
+        _verify_operation_output(store, scratch, request, bindings, product, definition, port, held)
+        return
     ref = success_content_ref(product.content)
     if isinstance(definition, SynthesisMethodExecution) and product.name == "model":
         from feedbax.persistence.model_tree import read_model_tree
@@ -414,17 +447,9 @@ def _verify_staged_product(
             raise ValueError("Synthesize must publish one model replica.")
         return
     if definition is not None:
-        port = definition.outputs[product.name]
-        if port.schema_ids == "input":
-            from contextlib import ExitStack
-            from feedbax.host.light_worker import _dataset_inputs
-
-            assert isinstance(definition, OperationDefinition) and port.carries is not None
-            with ExitStack() as stack:
-                inputs = _dataset_inputs(store, request, {port.carries: bindings[port.carries]}, stack)
-                _verify_dataset_output(store, product, port, restriction_of=inputs[port.carries])
-        else:
-            _verify_dataset_output(store, product, port)
+        _verify_operation_output(
+            store, store, request, bindings, product, definition, definition.outputs[product.name], held,
+        )
         return
     if product.descriptor is not None:
         raise ValueError(
@@ -461,6 +486,22 @@ def _verify_staged_product(
     raise ValueError("Managed product differs from the authored output type")
 
 
+def _verify_operation_output(
+    store: ImmutableArtifactBlobProvider, output: ImmutableArtifactBlobProvider, request: DecodedRequest, bindings: Bindings, product: ReceiptProduct,
+    definition: LightDefinition, port: DatasetPort, held: ImmutableArtifactBlobProvider | None,
+) -> None:
+    if port.schema_ids == "input":
+        from contextlib import ExitStack
+        from feedbax.host.light_worker import _dataset_inputs
+
+        assert isinstance(definition, OperationDefinition) and port.carries is not None
+        with ExitStack() as stack:
+            inputs = _dataset_inputs(store, request, {port.carries: bindings[port.carries]}, stack, held=held)
+            _verify_dataset_output(output, product, port, restriction_of=inputs[port.carries])
+    else:
+        _verify_dataset_output(output, product, port)
+
+
 def publish_light_success(
     payload: Mapping[str, object],
     job_id: str,
@@ -472,8 +513,12 @@ def publish_light_success(
     provider: object = None,
     target: AttemptTarget = LOCAL_TARGET,
     execution_evidence: ContentObjectRef | None = None,
+    scratch: Path | None = None,
+    held: ImmutableArtifactBlobProvider | None = None,
 ) -> list[str | int]:
-    """Bind the same exact inputs independently and commit the Host-accepted attempt."""
+    """Bind the same exact inputs independently and commit the Host-accepted attempt.
+
+    A product not kept is verified in the delivery's `scratch`; `held` holds the not-kept outputs the job reads."""
     from feedbax.host.model_checkpoint_input import bind_managed_inputs
 
     delivery = LightDelivery.model_validate(payload)
@@ -499,17 +544,20 @@ def publish_light_success(
             raise ValueError(f"Managed {request.kind} success requires one member for each product in {sorted(expected)!r}.")
         order = (role, *sorted(expected - {role}))
         ordered = tuple(result[name][0] for name in order)
+        if any(isinstance(product, NotKeptProduct) for product in ordered) == delivery.keep:
+            raise ValueError("The products' custody differs from the delivery's keep setting.")
         with bind_managed_inputs(
             view, delivery.request, origins=exact_origins, checkpoint_bindings=checkpoint_bindings,
             held=delivery.held,
         ) as (_, bindings, excluded):
             if view.attempt_ref(job_id) is None:
                 (root,) = read_active_roots(store, (root_id,))
-                if root.targets != tuple(light_staging_target(success_content_ref(product.content)) for product in ordered):
+                if root.targets != tuple(staged_product_target(product) for product in ordered):
                     raise ValueError("Managed product differs from the exact staged attempt output")
                 for product in ordered:
                     _verify_staged_product(
                         store, request, bindings, product, definition,
+                        scratch=ImmutableArtifactBlobProvider(scratch) if scratch is not None else None, held=held,
                     )
             success = view.publish_bound(
                 delivery.request, attempt=job_id, products=result, bindings=bindings,

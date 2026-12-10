@@ -6,7 +6,7 @@ import re
 import sqlite3
 import time
 import traceback
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NamedTuple
 from uuid import uuid4
@@ -35,6 +35,8 @@ from feedbax.persistence.completion import (
     train_source_slots, verify_completion_files,
 )
 from feedbax.host.deferred_reuse import DEFERRED_REUSE_SCHEMA, DeferredAdmissions, upgrade_deferred_reuses
+from feedbax.host.held_outputs import DISMISSED_PREFIX, HeldOutputs
+from feedbax.persistence.artifact_custody import content_object_relative_path
 from feedbax.host import memory
 from feedbax.host.plan_history import advance_plan, plan_ref_key
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostError, can_resume_attempt
@@ -288,7 +290,9 @@ def _pending_checkpoint(attempt: sqlite3.Row, boundary: dict | None, absent: Seq
 
 
 class Store:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, scratch: Callable[[sqlite3.Row], Path] | None = None):
+        """The Host's records in the database at `path`; `scratch` gives the scratch directory of a job's current
+        delivery, where its worker writes the outputs it does not keep."""
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
@@ -300,6 +304,8 @@ class Store:
         self._upgrade_progress()
         upgrade_deferred_reuses(self.db)
         self.deferred = DeferredAdmissions(self)
+        self.held = HeldOutputs(self.db, path.parent / "held")
+        self.scratch = scratch
         if "authenticated_completion" not in {
             row["name"] for row in self.db.execute("PRAGMA table_info(edges)")
         }:
@@ -435,6 +441,7 @@ class Store:
         )
         if not updated.rowcount:
             return
+        self.held.changed = True
         reused = outcome["outcome"] == "reused"
         if not reused:
             self.deferred.discard(row["id"])
@@ -832,18 +839,26 @@ class Store:
         return outcome | {"store_success": ref.model_dump(mode="json")}
 
     def _publish_light_result(self, row: sqlite3.Row, outcome: dict) -> dict:
-        from feedbax.host.light_jobs import publish_light_success
+        from feedbax.host.light_jobs import not_kept_contents, publish_light_success
 
         if not {"outcome", "products"} <= outcome.keys() <= {"outcome", "products", "provider", "execution_evidence"}:
             raise ValueError("Managed success must supply draft products and optional provider provenance.")
         payload = json.loads(row["launch"])["payload"]
+        scratch = self.scratch(row) if self.scratch is not None else None
         ref = publish_light_success(
             payload, row["id"], row["request"], self.light_origins(row), outcome["products"],
             checkpoint_bindings=tuple(self.completion_bindings(row["id"])),
             provider=outcome.get("provider"),
             target=attempt_target(json.loads(row["data"]).get("target")),
             execution_evidence=self._execution_evidence(outcome),
+            scratch=scratch, held=self.held.provider(),
         )
+        for content in not_kept_contents(outcome["products"]):
+            assert scratch is not None
+            self.held.install(
+                row["store_id"], row["request"], row["id"],
+                scratch / content_object_relative_path(content.sha256), content.sha256, content.size,
+            )
         return {
             "outcome": "succeeded",
             "receipt": {
@@ -2243,6 +2258,8 @@ class Store:
     def record_put(self, key: str, value: dict) -> None:
         with self.db:
             self._write_record(key, value)
+        if key.startswith(DISMISSED_PREFIX):
+            self.held.changed = True
 
     def _write_record(self, key: str, value: dict) -> None:
         self.db.execute(

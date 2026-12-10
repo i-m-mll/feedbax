@@ -2523,7 +2523,7 @@ def _light_products(success: Success) -> dict[str, str | None]:
     if success.request.id.startswith(("analyze:", "synthesize:")):
         return {
             role: None for role, members in success.products.items()
-            if len(members) == 1 and members[0].content.media_type == DATASET_MEDIA_TYPE
+            if len(members) == 1 and members[0].recorded.media_type == DATASET_MEDIA_TYPE
         }
     entries = {PLOTLY_FIGURE_ROLE: "figure.json", TABLE_ROLE: "table.json", "report": REPORT_HTML_NAME}
     return {role: entry for role, entry in entries.items() if role in success.products}
