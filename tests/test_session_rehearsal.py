@@ -465,7 +465,7 @@ TrainingLoop.run_block = execute
         plan = ProjectPlanService(folders, local_jobs).read(project_id, revision=collected_plan.revision)
         (observed,) = plan.attempts_by_run[EVALUATE]
         assert observed.job_id == evaluation_id
-        assert observed.checkpoint_source.job_id == train_id
+        assert observed.detail is not None and observed.detail.read().checkpoint_source.job_id == train_id
         result = local_jobs.read_evaluation_result(store=destination_store, job_id=evaluation_id)
         with result.open_states(verify=True) as recorded:
             assert recorded.descriptor.dimensions["checkpoint"] == 1
