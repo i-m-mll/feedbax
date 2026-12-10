@@ -144,7 +144,7 @@ class ProjectValidity:
         with phases.attributed("validity"):
             if not self._keeps(view):
                 return decide(self._sources)
-            if origins and all(
+            if origins is not None and all(
                 isinstance(origin, ContentObjectRef) and (authored := view.authored_ref(request)) is not None
                 and authored.root == origin.root
                 for request, origin in origins.items()

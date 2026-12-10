@@ -2614,3 +2614,77 @@ def test_a_cold_check_of_trains_reads_none_of_their_objects_until_the_store_reco
         step: row["status"] for step, row in before.items() if step != "train-0"
     }
     assert counts["owned"], counts
+
+
+def _cold_validity(root: Path, command: str, asked: list[int] | None, monkeypatch) -> Counter[str]:
+    """What `feedbax <command>` of the trained pairs ``asked`` (every row when None) does toward validity in a
+    backend that has read nothing: the decisions it makes, by receipt, and the archived source files it reads, the
+    source contents it parses and the source comparisons it makes."""
+    from feedbax import result_accounts
+    from feedbax.bin.project_commands import run_project_command
+    from feedbax.validity import project_admission, source
+    from tests.support import trained_pairs
+
+    counts: Counter[str] = Counter()
+    with TemporaryDirectory(dir=root.parent) as home, monkeypatch.context() as patch:
+        patch.setenv(WEB_DATA_VARIABLE, home)
+        with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
+            result_accounts._store_accounts.cache_clear()
+            source._comparisons.clear()
+            source._parse.cache_clear()
+            for owner, name, kind in (
+                (project_admission, "decide_validity", "decision"),
+                (result_accounts.ResultView, "read_source", "archived"),
+                (source, "_parsed", "parsed"),
+                (source, "_compare", "compared"),
+            ):
+                def counted(*args, _original=getattr(owner, name), _kind=kind, **kwargs):
+                    if not in_host_process():
+                        counts[_kind if _kind != "decision" else f"decision {args[0].sha256}"] += 1
+                    return _original(*args, **kwargs)
+                patch.setattr(owner, name, counted)
+            selection = [] if asked is None else [f"{kind}-{index}" for index in asked for kind in ("train", "evaluate")]
+            out = io.StringIO()
+            code = run_project_command(
+                client.app.state, [command, ".", *selection, "--json"], cwd=root / trained_pairs.NAME,
+                environment={}, stdout=out, stderr=io.StringIO(),
+            )
+            assert code == 0, out.getvalue()
+    return counts
+
+
+def test_a_cold_run_or_status_decides_each_asked_row_once_and_compares_no_source_code(
+    tmp_path, monkeypatch, inline_host,
+):
+    """Caught: deciding whether a result is current also builds its notice, so a new backend's first command reads
+    each changed source file from the Store, parses both versions and compares them, per row and per Feedbax file
+    changed since the result was made; or admission decides each row again after the results read.
+
+    Varies the Feedbax files changed since the results were made (0, 2 and 8 of those their traces recorded), the
+    pairs asked, the rest of the project (pairs not asked) and history. `feedbax status --json` answers every row, so
+    its rows asked are the project's."""
+    from tests.support.changed_sources import changed_feedbax, traced_feedbax_files
+    from tests.support.trained_pairs import NAME as PAIRS, trained_pairs
+
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    small, large = tmp_path / "small", tmp_path / "large"
+    trained_pairs(small, inline_host, pairs=2, history=False)
+    trained_pairs(large, inline_host, pairs=4, history=True)
+    traced = traced_feedbax_files(large / PAIRS / "results")
+    variants = {
+        ("run", "one asked"): (small, [0], 1),
+        ("run", "two asked"): (small, [1, 0], 2),
+        ("run", "rest of the project"): (large, [1], 1),
+        ("run", "history"): (large, [0], 1),
+        ("status", "two pairs"): (small, None, 2),
+        ("status", "four pairs and history"): (large, None, 4),
+    }
+    for changed in (0, 2, 8):
+        with changed_feedbax(tmp_path / f"changed-{changed}", traced[:changed]):
+            for (command, name), (root, asked, pairs) in variants.items():
+                counts = _cold_validity(root, command, asked, monkeypatch)
+                decisions = {kind: count for kind, count in counts.items() if kind.startswith("decision")}
+                work = {kind: count for kind, count in counts.items() if not kind.startswith("decision")}
+                assert not work, (changed, command, name, counts)
+                assert len(decisions) == 2 * pairs and set(decisions.values()) == {1}, (changed, command, name, counts)
