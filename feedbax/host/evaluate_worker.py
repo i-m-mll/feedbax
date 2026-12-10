@@ -153,13 +153,6 @@ def _bound_native_subject(
 
 
 
-def score_paired_validation(
-    graph, task_execution, objective, parameters, *, key,
-):
-    """Score the fixed evaluation trials through the same objective as training."""
-    return task_execution.validation(graph, objective, parameters, key=key)
-
-
 def resolve_rollout(
     initial: InitialModelSource, task: TaskDocument | PythonTaskSelection,
     objective: ObjectiveDocument | None, source_graph: GraphSpec | None, params: RolloutParameters,

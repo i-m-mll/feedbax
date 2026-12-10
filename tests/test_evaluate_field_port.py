@@ -19,6 +19,7 @@ from feedbax.web.app import create_app
 from tests.support.environment_project import rollout_project
 from tests.support.saved_project import save_project
 from tests.support.evaluate_observations import _model, _task
+from tests.support.rollout_evaluation import evaluate
 
 
 def evaluation_project(retention):
@@ -58,7 +59,7 @@ def test_evaluate_declares_its_saved_result(retention, tmp_path):
         store.store_object(plan.documents[ref.sha256])
     params = RolloutParameters.model_validate(decoded.spec.params)
     prepared = _prepare_initial_rollout(refs, params, registry=registry, store=store)
-    evaluated = prepared.scorer.evaluate(prepared.graph, capture_state=prepared.layout.capture)
+    evaluated = evaluate(prepared.scorer, prepared.graph, capture_state=prepared.layout.capture)
     product = rollout_dataset(prepared, evaluated, params, update_axis=None)
     port = row.dataset_port
     assert port is not None

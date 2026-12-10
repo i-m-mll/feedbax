@@ -7,7 +7,6 @@ from functools import wraps
 from hashlib import sha256
 
 import equinox as eqx
-import jax.random as jr
 import numpy as np
 import pytest
 
@@ -28,13 +27,12 @@ from feedbax.contracts.training_document import TRAINING_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.jobs import JobStatus
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
 from feedbax.runtime._graph_key_schedule import model_initialization_key
-from feedbax.tasks.document import TaskParameters
 from feedbax.application.composition import application_python_tasks
-from feedbax.host.evaluate_worker import score_paired_validation
 from feedbax.training.method_runtime import TrainingLoop, initialize_method, replica_value
 from feedbax.training.methods import TrainingMethodRegistry
 from feedbax.web.services import project_plan as window_service
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.rollout_evaluation import evaluate_trials
 from tests.support.saved_project import save_project
 from tests.support.document_train_pair import two_optimizer_rates, document_project
 from tests.support.document_train_pair import authored  # noqa: F401 -- pytest fixture
@@ -62,7 +60,6 @@ def test_bounded_train_and_evaluate_share_trial_objective(authored):
     functions, model, task, objective = authored
     registry = ComponentRegistry()
     seed = 10
-    validation_key = jr.key(3)
     paired = compile_trial_execution(
         model,
         task,
@@ -113,8 +110,9 @@ def test_bounded_train_and_evaluate_share_trial_objective(authored):
     trained = replica_value(result.state.model, 0)
     assert not eqx.tree_equal(graph, trained)
 
-    parameters = TaskParameters()
-    validation = score_paired_validation(trained, paired.execution, paired.objective, parameters, key=validation_key)
+    validation = evaluate_trials(
+        paired.execution, paired.objective, trained, seed=3, trial_ids=paired.execution.task.condition_ids,
+    )
     assert int(validation.objective.terms["effort"].covered) == 28
     assert validation.trials.epochs.starts.shape[0] == 28
 
