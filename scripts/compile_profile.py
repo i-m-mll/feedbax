@@ -164,11 +164,7 @@ def _measure(mode: str, project: Path, step: str | None) -> dict:
         root = Path(scratch)
         shutil.copytree(project, root / project.name, ignore=lambda folder, _: {store} if Path(folder) == project else set())
         bundle = load_application().bundle
-        folders = ProjectFolderService(
-            root / "home", operations=bundle.operations, components=bundle.components,
-            functions=bundle.expression_functions, python_tasks=bundle.python_tasks,
-            training_methods=bundle.training_methods, figure_templates=bundle.figure_templates,
-        )
+        folders = ProjectFolderService(root / "home", bundle)
         project_id = folders.open_native_folder(root / project.name)[0].snapshot.project_id
         derivations = {
             "timed": TIMED, "counted": tuple(Derivation(name, distinct_arguments) for name in COUNTED),

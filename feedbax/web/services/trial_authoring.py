@@ -10,7 +10,6 @@ from functools import cache, partial
 from pydantic import TypeAdapter, ValidationError
 from pydantic_core import to_json
 
-from feedbax.application.stored_regions import compose_document
 from feedbax.contracts.document_kinds import document_kind_named, role_schemas
 from feedbax.contracts.base import diagnostic_detail, sha256_bytes, validation_failures
 from feedbax.execution.trial_resolution import TrialPair, compile_unpaired_task, pair_trial_source
@@ -41,7 +40,8 @@ from feedbax.contracts.project import (
     OrderDocumentMembers, OrderProjectValue, base_chain, json_pointer_parts, member_name, step_set_fields,
 )
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
-from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_step, resolve_step
+from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic, compose_document, compose_step, resolve_step
+from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.project_sweep import SetAxis, TrialSetField
 from feedbax.contracts.set_document import SetEntry, read_set
 from feedbax.planner.project_plan import (
@@ -420,6 +420,7 @@ def _task_choices(
     choices = []
     problems: list[Problem] = []
     indices: dict[str, int] = {}
+    regions = folders.regions
     pairing_context = sha256_bytes(to_json((
         documents.model, documents.objective, graph, sorted(documents.input_bindings.items()), objective_use.value,
     )))
@@ -433,7 +434,7 @@ def _task_choices(
     for name, document in sorted(project.documents.items()):
         if document.schema_id not in role_schemas("task"):
             continue
-        entry = compose_document(project.documents.get, name)
+        entry = compose_document(project.documents.get, name, regions=regions)
         if isinstance(entry, ProjectDiagnostic):
             continue
         key = (
@@ -616,12 +617,12 @@ class _SweepSource:
     parsed: StoredTaskDocument | StoredObjectiveDocument
 
 
-def _sweep_source(project, plan, key, definition, role) -> _SweepSource | None:
+def _sweep_source(project, plan, key, definition, role, *, regions: StoredRegionResolver) -> _SweepSource | None:
     """Resolve and validate the authored document once for the view's numeric fields."""
     validate = {"objective": StoredObjectiveDocument.model_validate, "task": StoredTaskDocument.model_validate}.get(role)
     if validate is None or (document := _swept_document(plan, key, definition, role)) is None:
         return None
-    entry = compose_document(project.documents.get, document)
+    entry = compose_document(project.documents.get, document, regions=regions)
     if isinstance(entry, ProjectDiagnostic) or not isinstance(entry.payload, dict):
         return None
     return _SweepSource(document, entry.payload, validate(entry.payload))
@@ -761,8 +762,8 @@ def _chosen_document(project, document, role):
         )
 
 
-def _chosen_task(project, document):
-    entry = compose_document(project.documents.get, document)
+def _chosen_task(project, document, regions: StoredRegionResolver):
+    entry = compose_document(project.documents.get, document, regions=regions)
     if isinstance(entry, ProjectDiagnostic) or entry.schema_id not in role_schemas("task"):
         raise ProjectFolderInvalid(f"{member_name(project.documents, document)} is not a Task document.")
     return _task_payload(entry)
@@ -775,7 +776,9 @@ def _evaluation_task_path(definition):
     return f"payload.params.variation.{entry}.value" if entry is not None else EVALUATION_TASK
 
 
-def _initial_trial_documents(plan, key, definition, bundle, *, first: bool, objective=None) -> _InitialTrialDocuments:
+def _initial_trial_documents(
+    plan, key, definition, bundle, regions: StoredRegionResolver, *, first: bool, objective=None,
+) -> _InitialTrialDocuments:
     subject = definition.input_documents["subject"]
     if subject.schema_id == LOADED_MODEL_SCHEMA_ID:
         model = definition.pinned_model
@@ -788,7 +791,7 @@ def _initial_trial_documents(plan, key, definition, bundle, *, first: bool, obje
             project = plan.variant_projects[key.variant]
             name = definition.document_ids.get(EVALUATION_MODEL, navigation.document)
             if name in project.documents and not navigation.unresolved and navigation.pointer is None:
-                model = pinned_model_labels(model, authored_pinned_model(project, name, selected_model(definition, name)))
+                model = pinned_model_labels(model, authored_pinned_model(project, name, regions, selected_model(definition, name)))
     else:
         model = StoredModelDocument.model_validate(subject.payload).lower(bundle.components)
     task = definition.input_documents["task"]
@@ -852,7 +855,7 @@ def _evaluation_product_preview(plan, key, definition) -> RunKey | None:
     return None
 
 
-def _evaluate_documents(plan, key, definition, bundle, *, first: bool, objective):
+def _evaluate_documents(plan, key, definition, bundle, regions: StoredRegionResolver, *, first: bool, objective):
     upstream = _evaluation_product_preview(plan, key, definition)
     if upstream:
         documents = _product_documents(
@@ -860,12 +863,12 @@ def _evaluate_documents(plan, key, definition, bundle, *, first: bool, objective
             authored_task=definition.subject_task,
         )
     elif "subject" in definition.input_documents:
-        documents = _initial_trial_documents(plan, key, definition, bundle, first=first, objective=objective)
+        documents = _initial_trial_documents(plan, key, definition, bundle, regions, first=first, objective=objective)
     else:
         raise ProjectFolderInvalid("The selected Evaluate has no authored trial pairing.")
     stored_source = None
     if first and upstream:
-        stored_source = _stored_task_view(plan, definition, documents.task_source, include_variation=False)
+        stored_source = _stored_task_view(plan, definition, documents.task_source, regions, include_variation=False)
         if isinstance(stored_source, StoredTaskDocument):
             preview_task = _authoring_task(stored_source)
             task = documents.task_source
@@ -884,7 +887,7 @@ def _evaluate_documents(plan, key, definition, bundle, *, first: bool, objective
         if own is not None:
             stored_source = stored_trial_task_slot(own)
         elif stored_source is None:
-            stored_source = _stored_task_view(plan, definition, documents.task_source, include_variation=False)
+            stored_source = _stored_task_view(plan, definition, documents.task_source, regions, include_variation=False)
         stored_task = resolve_authored_evaluation_task(stored_source, params.variation)
         authored_task = _authoring_task(stored_task, first=first) if isinstance(stored_task, StoredTaskDocument) else stored_task
         if isinstance(authored_task, StoredTaskDocument):
@@ -937,7 +940,7 @@ def _evaluate_documents(plan, key, definition, bundle, *, first: bool, objective
         isinstance(stored_task, StoredTaskDocument) and isinstance(task, TaskDocument)
         and (definition.task_additions or plan.run_set_fields(key))
     ):
-        set_ids = {id for id, _ in _set_variables(project, key, plan.row(key))}
+        set_ids = {id for id, _ in _set_variables(project, key, plan.row(key), regions)}
         additions = {
             variable.id: project_member(variable, StoredVariable, label=variable.name)
             for variable in task.variables if variable.id in set_ids and variable.id not in stored_task.variables
@@ -996,7 +999,7 @@ def _definition(plan, key):
     return definition
 
 
-def _effective_task_payload(plan, definition, *, include_variation=True):
+def _effective_task_payload(plan, definition, regions: StoredRegionResolver, *, include_variation=True):
     """The stored Task source, when the selected pairing still has an authored Task."""
     variation = definition.payload.get("params", {}).get("variation")
     if include_variation and (entry := _authored_task_entry(variation)) is not None:
@@ -1011,7 +1014,7 @@ def _effective_task_payload(plan, definition, *, include_variation=True):
     if not (upstream := evaluate_subject(definition)):
         return None
     if parent := plan.selected_definitions.get(upstream[0]):
-        return _effective_task_payload(plan, parent)
+        return _effective_task_payload(plan, parent, regions)
     row = plan.row(upstream[0])
     if row is None:
         return None
@@ -1019,14 +1022,14 @@ def _effective_task_payload(plan, definition, *, include_variation=True):
     if not (document := row.document_ids.get(slot)):
         return None
     project = plan.variant_projects[upstream[0].variant]
-    task = compose_document(project.documents.get, document)
+    task = compose_document(project.documents.get, document, regions=regions)
     return None if isinstance(task, ProjectDiagnostic) else task.payload
 
 
-def _stored_task_view(plan, definition, task, *, include_variation=True, scopes=None):
+def _stored_task_view(plan, definition, task, regions: StoredRegionResolver, *, include_variation=True, scopes=None):
     if isinstance(task, PythonTaskSelection | StoredTaskDocument):
         return task
-    payload = _effective_task_payload(plan, definition, include_variation=include_variation)
+    payload = _effective_task_payload(plan, definition, regions, include_variation=include_variation)
     authored = StoredTaskDocument.model_validate(payload) if isinstance(payload, dict) else None
     if authored is not None and _authoring_task(authored) == task:
         return authored
@@ -1035,7 +1038,9 @@ def _stored_task_view(plan, definition, task, *, include_variation=True, scopes=
     )
 
 
-def _stored_objective_view(plan, key, definition, objective=None) -> StoredObjectiveDocument | None:
+def _stored_objective_view(
+    plan, key, definition, regions: StoredRegionResolver, objective=None,
+) -> StoredObjectiveDocument | None:
     step = plan.steps[key.variant, key.step]
     if step.kind in ("train", "synthesize"):
         slots, _ = trial_document_slots(definition.payload)
@@ -1046,13 +1051,13 @@ def _stored_objective_view(plan, key, definition, objective=None) -> StoredObjec
     if subject := evaluate_subject(definition):
         parent = subject[0]
         if upstream := plan.selected_definitions.get(parent):
-            return _stored_objective_view(plan, parent, upstream, objective)
+            return _stored_objective_view(plan, parent, upstream, regions, objective)
         row = plan.row(parent)
         if row is not None:
             slot = "payload.objective" if row.kind == "synthesize" else "payload.trial_documents.objective"
             project = plan.variant_projects[parent.variant]
             if (name := row.document_ids.get(slot)) and not isinstance(
-                entry := compose_document(project.documents.get, name), ProjectDiagnostic,
+                entry := compose_document(project.documents.get, name, regions=regions), ProjectDiagnostic,
             ):
                 return StoredObjectiveDocument.model_validate(entry.payload)
     return StoredObjectiveDocument.from_lowered(objective) if objective is not None else None
@@ -1091,16 +1096,16 @@ def _planned_family_problems(plan, key, families, preview):
     return tuple(found)
 
 
-def _authored_evaluate_documents(plan, key, definition, bundle, objective):
+def _authored_evaluate_documents(plan, key, definition, bundle, regions: StoredRegionResolver, objective):
     upstream = _evaluation_product_preview(plan, key, definition)
     if upstream is None:
-        documents = _initial_trial_documents(plan, key, definition, bundle, first=True, objective=objective)
+        documents = _initial_trial_documents(plan, key, definition, bundle, regions, first=True, objective=objective)
         stored_task = stored_trial_task_slot(definition.input_documents["task"].payload)
     else:
         documents = _product_documents(
             plan, upstream, objective, authored_model=definition.subject_model, authored_task=definition.subject_task,
         )
-        stored_task = _stored_task_view(plan, definition, documents.task_source, include_variation=False)
+        stored_task = _stored_task_view(plan, definition, documents.task_source, regions, include_variation=False)
         own, _ = trial_document_slots(definition.payload)
         model = documents.model
         if (content := own.get("model")) is not None:
@@ -1109,7 +1114,7 @@ def _authored_evaluate_documents(plan, key, definition, bundle, objective):
             producer_model = producer.document_ids.get(EVALUATION_MODEL)
             model_name = definition.document_ids.get("payload.trial_documents.model")
             project = plan.variant_projects[key.variant]
-            changed = _document_changes(project, producer_model, model_name, content)
+            changed = _document_changes(project, producer_model, model_name, regions, content)
             if isinstance(changed, ProjectDiagnostic):
                 raise ProjectFolderInvalid(changed.detail)
             _, differences = changed
@@ -1162,13 +1167,13 @@ def _set_entry_variable(id: str, item: _SetVariableView) -> Variable:
     })
 
 
-def _pairing(plan, key, bundle, *, definition=None, first: bool = True):
+def _pairing(plan, key, bundle, regions: StoredRegionResolver, *, definition=None, first: bool = True):
     if definition is None:
         definition = _definition(plan, key)
     families = FamilyEditor()
     objective = (
         objective_editor(stored, families, bundle.expression_functions)
-        if first and (stored := _stored_objective_view(plan, key, definition)) is not None else None
+        if first and (stored := _stored_objective_view(plan, key, definition, regions)) is not None else None
     )
     if not first and (entry := definition.input_documents.get("objective")) is not None:
         objective = StoredObjectiveDocument.model_validate(entry.payload).lower()
@@ -1177,11 +1182,11 @@ def _pairing(plan, key, bundle, *, definition=None, first: bool = True):
     uses_trial_sets = first and plan.run_set_fields(key)
     if uses_trial_sets:
         if step.kind == "evaluate":
-            documents, stored_task, task_origins = _authored_evaluate_documents(plan, key, definition, bundle, objective)
+            documents, stored_task, task_origins = _authored_evaluate_documents(plan, key, definition, bundle, regions, objective)
         else:
             documents = _authored_producer_documents(step.kind, definition, bundle, first=True, objective=objective)
             stored_task, task_origins = None, {}
-        origins = _set_origins(plan, key, definition, task_origins)
+        origins = _set_origins(plan, key, definition, task_origins, regions)
         condition_variables = documents.task.variables if documents.task is not None else ()
         documents = _trial_set_task(documents, origins)
         objective_use = (
@@ -1197,13 +1202,13 @@ def _pairing(plan, key, bundle, *, definition=None, first: bool = True):
         projected = replace(projected, stored_task=stored_task, set_condition_variables=condition_variables)
         graph = None
     else:
-        documents, projected, graph = _pairing_documents(plan, key, bundle, definition, first=first, objective=objective)
-        origins = _set_origins(plan, key, definition, projected.task_origins) if first else {}
+        documents, projected, graph = _pairing_documents(plan, key, bundle, regions, definition, first=first, objective=objective)
+        origins = _set_origins(plan, key, definition, projected.task_origins, regions) if first else {}
     if first:
         stored_task = projected.stored_task or _stored_task_view(
-            plan, definition, documents.task_source, scopes=_set_spellings(projected.variables),
+            plan, definition, documents.task_source, regions, scopes=_set_spellings(projected.variables),
         )
-        if isinstance(stored_task, StoredTaskDocument) and _effective_task_payload(plan, definition) is not None:
+        if isinstance(stored_task, StoredTaskDocument) and _effective_task_payload(plan, definition, regions) is not None:
             validation_editor(stored_task, families, projected.variables, bundle.expression_functions)
         fields = {
             path: with_family_indices(site, families.names.get(path[:3], ()))
@@ -1303,10 +1308,10 @@ def _authored_producer_documents(kind, definition, bundle, *, first: bool, objec
     )
 
 
-def _pairing_documents(plan, key, bundle, definition, *, first: bool, objective):
+def _pairing_documents(plan, key, bundle, regions: StoredRegionResolver, definition, *, first: bool, objective):
     kind = plan.steps[key.variant, key.step].kind
     if kind == "evaluate":
-        return _evaluate_documents(plan, key, definition, bundle, first=first, objective=objective)
+        return _evaluate_documents(plan, key, definition, bundle, regions, first=first, objective=objective)
     if kind not in {"train", "synthesize"}:
         raise ProjectFolderInvalid("The selected run has no authored trial pairing.")
     documents = _authored_producer_documents(kind, definition, bundle, first=first, objective=objective)
@@ -1337,7 +1342,7 @@ def read_run_trial_sample(
                 documents = _with_task(documents, run.train.task)
             return documents, None
     try:
-        documents, _, graph = _pairing(plan, key, bundle, definition=definition, first=False)
+        documents, _, graph = _pairing(plan, key, bundle, folders.regions, definition=definition, first=False)
         if isinstance(documents.task_source, StoredTaskDocument):
             documents.task_source.lower()
     except (ValueError, TypeError, KeyError) as error:
@@ -1352,12 +1357,13 @@ def read_run_set_choices(folders: ProjectFolderService, project: str, revision: 
 
 
 def _set_variables(
-    project: Project, key: RunKey, row: PlannedRow | None, *, include_placements: bool = True,
+    project: Project, key: RunKey, row: PlannedRow | None, regions: StoredRegionResolver, *,
+    include_placements: bool = True,
 ) -> Iterator[tuple[str, _SetVariableView]]:
     """Find each visible variable's authored Set entry, retaining its runtime key."""
     if row is None:
         return
-    template = compose_step(project, key.step)
+    template = compose_step(project, key.step, readers=BaseReaders(stored_regions=regions))
     sweep = template.sweep if not isinstance(template, ProjectDiagnostic) else None
     arms = [(axis, read.set, row.axis_keys[axis]) for axis, read in (sweep.axes.items() if sweep is not None else ())
             if isinstance(read, SetAxis) and axis in row.axis_keys]
@@ -1385,7 +1391,7 @@ def _set_variables(
                 yield id, _SetVariableView(origin, source, generated, preview)
 
 
-def _set_origins(plan, key, definition, task_origins) -> dict[str, _SetVariableView]:
+def _set_origins(plan, key, definition, task_origins, regions: StoredRegionResolver) -> dict[str, _SetVariableView]:
     sources = [key]
     if (
         ("task",) not in task_origins
@@ -1396,7 +1402,7 @@ def _set_origins(plan, key, definition, task_origins) -> dict[str, _SetVariableV
     return {
         id: item for source in sources
         for id, item in _set_variables(
-            plan.variant_projects[source.variant], source, plan.row(source), include_placements=source == key,
+            plan.variant_projects[source.variant], source, plan.row(source), regions, include_placements=source == key,
         )
     }
 
@@ -1423,10 +1429,10 @@ def _studio_variables(projected) -> list[StudioTrialVariable]:
     return variables
 
 
-def _set_variable_edit(project, plan, key, path, change, site):
+def _set_variable_edit(project, plan, key, path, change, site, regions: StoredRegionResolver):
     if path[:2] != ("task", "variables") or len(path) != 4 or path[-1] not in ("value", "count"):
         return None
-    choices = [item for id, item in _set_variables(project, key, plan.row(key)) if id == path[2]]
+    choices = [item for id, item in _set_variables(project, key, plan.row(key), regions) if id == path[2]]
     if len(choices) > 1:
         raise ProjectFolderInvalid("The variable belongs to more than one selected Set entry.")
     if not choices:
@@ -1495,7 +1501,7 @@ def _set_condition_edit(expression, path, body, folders, project, settled, key, 
         candidate = ("whole_step", "Whole Step", key.step, StoredEdit([set_fields_file(project, key.step, uses)]))
     else:
         kind, label = ("sweep_value", "Sweep Value") if isinstance(scope, AxisValueRuns) else ("row_exception", "Selected Runs")
-        candidate = (kind, label, repr(scope), trial_uses_file(project, settled.plan, key, scope, uses))
+        candidate = (kind, label, repr(scope), trial_uses_file(project, settled.plan, key, scope, uses, regions=folders.regions))
     selected = selected_runs(settled.plan, key, scope)
     return _validate_files(
         body, project, settled, key, selected, folders, bundle, [candidate], edited_rows=edited_authored_rows if whole else None,
@@ -1508,6 +1514,7 @@ def _prepare_edits(
 ):
     scope = body.scope
     plan = settled.plan
+    regions = folders.regions
     step = plan.steps[key.variant, key.step]
     expression = change if isinstance(change, StudioTrialExpressionEdit) else None
     if expression is not None:
@@ -1529,8 +1536,11 @@ def _prepare_edits(
             variant = None if key.variant == plan.variants[0] else key.variant
             made = trial_field_sweep_edit(
                 expression.edit, swept, key.step, source.payload, bundle.expression_functions,
-                (lambda edits: document_write(project, shown, edits, {key.step}, readers)) if step.kind in {"train", "synthesize"}
-                else lambda edits: evaluation_document_write(project, plan, shown, edits, {key.step}, "task", variant),
+                (lambda edits: document_write(project, shown, edits, {key.step}, readers, regions=regions))
+                if step.kind in {"train", "synthesize"}
+                else lambda edits: evaluation_document_write(
+                    project, plan, shown, edits, {key.step}, "task", variant, regions=regions,
+                ),
             )
             if isinstance(made, tuple):
                 return StoredEdit([]), made, None
@@ -1547,7 +1557,7 @@ def _prepare_edits(
             item = projected.set_variables.get(path[2])
             if item is not None and item.origin.step != key.step and (subject := evaluate_subject(definition)) is not None:
                 owner = subject[0]
-        entry = _set_variable_edit(plan.variant_projects[owner.variant], plan, owner, path, change, site)
+        entry = _set_variable_edit(plan.variant_projects[owner.variant], plan, owner, path, change, site, regions)
         if entry is not None:
             item, command = entry
             name = item.origin.set
@@ -1566,11 +1576,11 @@ def _prepare_edits(
                 selected = selected_runs(plan, owner, selection)
             if owner != key and scope is None:
                 selected = selected | {key}
-            stored = prepare_set_entry_task(project, name, command)
+            stored = prepare_set_entry_task(project, name, command, regions=regions)
             candidates = [("set_entry", "Set Entry", name, stored)]
             chosen = {run.step for run in selected} & set_readers(project, name)
             if chosen:
-                narrowed = prepare_set_entry_task(project, name, command, chosen)
+                narrowed = prepare_set_entry_task(project, name, command, chosen, regions=regions)
                 if narrowed != stored:
                     candidates.append(("selected_readers", "Selected Readers", name, narrowed))
             return _validate_files(body, project, settled, key, selected, folders, bundle, candidates)
@@ -1587,7 +1597,7 @@ def _prepare_edits(
                    else change.kind if isinstance(change, StudioTrialDocumentEdit) else None)
     if edited_role == "task" and isinstance(change, StudioTrialDocumentEdit) and any(
         json_pointer_parts(edit.path)[:1] == ("validation_trials",) for edit in change.edits
-    ) and _effective_task_payload(plan, definition) is None:
+    ) and _effective_task_payload(plan, definition, regions) is None:
         raise ProjectFolderInvalid("This Task's validation rows have no authored keys to edit.")
     if edited_role is not None and (
         isinstance(documents, _InitialTrialDocuments) or step.kind == "evaluate" and edited_role == "objective"
@@ -1605,7 +1615,9 @@ def _prepare_edits(
         )
         if restored is None:
             raise ProjectFolderInvalid("Reset needs a value the step reads from a document.")
-        change = StudioTrialDocumentEdit(kind=change.document, edits=base_value_edits(project, restored, change.paths))
+        change = StudioTrialDocumentEdit(kind=change.document, edits=base_value_edits(
+            project, restored, change.paths, regions=regions,
+        ))
 
     variant = None if key.variant == plan.variants[0] else key.variant
 
@@ -1625,15 +1637,15 @@ def _prepare_edits(
     def store_for(target, members, *, step_id=key.step, selected_view=view):
         if step.kind == "evaluate":
             if evaluate_field and isinstance(target, StudioTrialStepScope | VariantRuns):
-                return _evaluate_task_write(project, plan, key, members, change, variant)
+                return _evaluate_task_write(project, plan, key, members, change, variant, regions)
             elif evaluate_field:
-                return _evaluate_field_files(project, key, target, change, stored_task)
+                return _evaluate_field_files(project, key, target, change, stored_task, regions)
             else:
                 raise ProjectFolderInvalid("Evaluate authoring edits the task variation.")
         else:
             writes = _producer_trial_writes(change, project, definition, documents, projected)
         return scoped_file(
-            project, step_id, target, writes, chosen=members, users=readers, view=selected_view,
+            project, step_id, target, writes, chosen=members, users=readers, view=selected_view, regions=regions,
         ) if writes else StoredEdit([])
 
     stored_scope = VariantRuns(kind="variant", variant=variant) if whole and variant else scope
@@ -1650,7 +1662,9 @@ def _prepare_edits(
             return edits
 
         def write_for(members):
-            return document_write(project, document, change.edits, members, readers, variant, view=view, adapt=adapt)
+            return document_write(
+                project, document, change.edits, members, readers, variant, view=view, adapt=adapt, regions=regions,
+            )
 
         candidates = [("all_readers", "All Steps", document, write_for(users))]
         if chosen != users:
@@ -1781,7 +1795,9 @@ def _whole_document(definition, path: str) -> str | None:
     return None if definition.document_pointers.get(path) else definition.document_ids.get(path)
 
 
-def _evaluate_task_write(project, plan, key, chosen, change, variant: str | None) -> StoredEdit:
+def _evaluate_task_write(
+    project, plan, key, chosen, change, variant: str | None, regions: StoredRegionResolver,
+) -> StoredEdit:
     """Store an Evaluate's Task edit in a document its chosen steps read."""
     row = plan.row(key)
     document = row.document_ids.get(EVALUATION_TASK) or row.document_ids.get("payload.trial_documents.python_task")
@@ -1789,7 +1805,7 @@ def _evaluate_task_write(project, plan, key, chosen, change, variant: str | None
         raise ProjectFolderInvalid("The selected Evaluate reads no Task document.")
     return evaluation_document_write(
         project, plan, document, change.edits, chosen, "task", variant,
-        adapt=lambda target: family_rule_edits(target, "task", change.edits),
+        adapt=lambda target: family_rule_edits(target, "task", change.edits), regions=regions,
     )
 
 
@@ -1813,12 +1829,12 @@ def _present_ops(raw, change):
     ]})
 
 
-def _evaluate_field_files(project, key, scope, change, task):
+def _evaluate_field_files(project, key, scope, change, task, regions: StoredRegionResolver):
     """The step's writes of the selected runs' Task fields, at the Task's stored paths."""
     raw = stored_project_value(task, keep_explicit=True)
     return scoped_file(project, key.step, scope, _value_writes(
         f"trial_documents.{_task_field(task)}", raw, _present_ops(raw, change),
-    ))
+    ), regions=regions)
 
 
 def _rename_scope_problem(
@@ -1853,6 +1869,7 @@ def _validate_files(
     *, controlling=None, other_runs=None, edited_rows=None, renames: tuple[RenameTaskMember, ...] = (),
 ):
     """Calculate each store's reach on the authored definitions before preparing its files."""
+    regions = folders.regions
     possible = {
         row.key for row in settled.plan.rows if row.kind in {"train", "evaluate", "synthesize"}
     }
@@ -1914,7 +1931,7 @@ def _validate_files(
     stored, authored, candidate = decision.value
     if renames:
         for reached in decision.runs & candidate.selected_definitions.keys():
-            documents, projection, _ = _pairing(candidate, reached, bundle)
+            documents, projection, _ = _pairing(candidate, reached, bundle, regions)
             if (problem := _rename_scope_problem(documents.task, projection.fields, renames)) is not None:
                 return StoredEdit([]), (problem,), None
     return stored, (), (authored, candidate)
@@ -2096,7 +2113,7 @@ def _batch_size(kind: str, payload) -> int | None:
     return count if isinstance(count, int) and count >= 1 else None
 
 
-def _objective_term_add(project, definition, step, objective, term):
+def _objective_term_add(project, definition, step, objective, term, regions: StoredRegionResolver):
     """Allocate a term key once for the shown Objective and every possible based destination."""
     if objective is None:
         raise ProjectFolderInvalid("This step has no Objective document.")
@@ -2106,7 +2123,7 @@ def _objective_term_add(project, definition, step, objective, term):
     if document := definition.document_ids.get(slot):
         for name in project.documents:
             if document in base_chain(project.documents, name):
-                entry = compose_document(project.documents.get, name)
+                entry = compose_document(project.documents.get, name, regions=regions)
                 if not isinstance(entry, ProjectDiagnostic):
                     used.update(entry.payload.get("terms", {}))
     key = generated_name("term", used.__contains__)
@@ -2117,12 +2134,12 @@ def _objective_term_add(project, definition, step, objective, term):
     return key, StudioTrialDocumentEdit(kind="objective", edits=[op])
 
 
-def _stored_choice(project, document, role):
+def _stored_choice(project, document, role, regions: StoredRegionResolver):
     """The document ``document`` chosen as ``role``, refused unless it is a document of that role valid as stored."""
     if role == "task":
-        return _chosen_task(project, document)
+        return _chosen_task(project, document, regions)
     _chosen_document(project, document, role)
-    entry = compose_document(project.documents.get, document)
+    entry = compose_document(project.documents.get, document, regions=regions)
     if isinstance(entry, ProjectDiagnostic):
         raise ProjectFolderInvalid(entry.detail)
     schema = StoredModelDocument if role == "model" else StoredObjectiveDocument
@@ -2136,13 +2153,13 @@ def _stored_choice(project, document, role):
     return None
 
 
-def _choice_writes(project, step_kind, step_id, role, document, slots, prefix, bundle):
+def _choice_writes(project, step_kind, step_id, role, document, slots, prefix, bundle, regions: StoredRegionResolver):
     """The writes that point a Train or Synthesize step's ``role`` slot, in ``slots`` at ``prefix``, at ``document``."""
     if role == "training":
         if step_kind != "train":
             raise ProjectFolderInvalid("Only a Train step reads a Training document.")
-        return training_document_choice(project, step_id, bundle.training_methods, document)
-    task = _stored_choice(project, document, role)
+        return training_document_choice(project, step_id, bundle, document)
+    task = _stored_choice(project, document, role, regions)
     reference = {"document": document}
     if role != "task":
         return [_override(f"{prefix}{role}", "replace" if role in slots else "add", reference)]
@@ -2175,6 +2192,7 @@ def document_choice(
     if step is None or step.kind not in ("train", "evaluate", "synthesize"):
         raise ProjectFolderInvalid("The selected run has no authored trial pairing.")
     project = snapshot.project
+    regions = folders.regions
     scope = body.scope or StudioTrialStepScope(kind="step")
     whole = isinstance(scope, StudioTrialStepScope)
     variant = None if key.variant == plan.variants[0] else key.variant
@@ -2184,16 +2202,16 @@ def document_choice(
     if definition is None:
         authored = resolve_step(plan.variant_projects[key.variant], key.step, readers=settled.readers)
         definition = None if isinstance(authored, ProjectDiagnostic) else authored
-    payload = definition.payload if definition is not None else authored_payload(view, key.step) or {}
+    payload = definition.payload if definition is not None else authored_payload(view, key.step, regions=regions) or {}
     try:
         if step.kind == "evaluate":
             if body.role == "task" or body.role == "model" and whole:
-                _stored_choice(project, body.document, body.role)
+                _stored_choice(project, body.document, body.role, regions)
             else:
                 raise ProjectFolderInvalid("An Evaluate reads its Objective and Training from its subject.")
             reference = {"document": body.document}
             if whole:
-                slots = (authored_payload(view, key.step) or {}).get("trial_documents")
+                slots = (authored_payload(view, key.step, regions=regions) or {}).get("trial_documents")
                 writes = [
                     _override(f"trial_documents.{body.role}", "replace" if body.role in slots else "add", reference)
                     if isinstance(slots, dict) else _override("trial_documents", "add", {body.role: reference}),
@@ -2202,10 +2220,12 @@ def document_choice(
                 writes = _task_selection_writes(definition or _definition(plan, key), reference)
         else:
             slots, prefix = trial_document_slots(payload)
-            writes = _choice_writes(project, step.kind, key.step, body.role, body.document, slots, prefix, bundle)
+            writes = _choice_writes(
+                project, step.kind, key.step, body.role, body.document, slots, prefix, bundle, regions,
+            )
         stored = scoped_file(
             project, key.step, target, writes, chosen={key.step},
-            users=lambda name: plan.document_users(key.variant, name), view=view,
+            users=lambda name: plan.document_users(key.variant, name), view=view, regions=regions,
         ) if writes else StoredEdit([])
     except (ValueError, TypeError, KeyError) as error:
         raise ProjectFolderInvalid(diagnostic_detail(error)) from error
@@ -2217,6 +2237,7 @@ def trial_authoring(
     bundle: ApplicationRegistryBundle,
 ) -> StudioTrialAuthoring:
     key = RunKey(body.run.variant, body.run.step, body.run.row)
+    regions = folders.regions
     snapshot = folders.read(project_id, revision=body.revision)
     settled = folders.read_plan(project_id, revision=snapshot.revision, source_runs=(key,))
     plan = settled.plan
@@ -2229,12 +2250,12 @@ def trial_authoring(
         change = body.change
         if definition is None:
             definition = _definition(plan, key)
-        sweep_source = cache(partial(_sweep_source, project, plan, key, definition))
-        documents, projected, graph = _pairing(plan, key, bundle, definition=definition)
+        sweep_source = cache(partial(_sweep_source, project, plan, key, definition, regions=regions))
+        documents, projected, graph = _pairing(plan, key, bundle, regions, definition=definition)
         stored_task = projected.stored_task or _stored_task_view(
-            plan, definition, documents.task_source, scopes=_set_spellings(projected.variables),
+            plan, definition, documents.task_source, regions, scopes=_set_spellings(projected.variables),
         )
-        stored_objective = _stored_objective_view(plan, key, definition, documents.objective)
+        stored_objective = _stored_objective_view(plan, key, definition, regions, documents.objective)
         stored, refused = StoredEdit([]), ()
         created_term = None
         store_choices = None
@@ -2249,12 +2270,12 @@ def trial_authoring(
                 related_term(change, documents.model, projected.pair, bundle.components),
                 label=None, scopes=_set_spellings(projected.variables),
             )
-            created_term, change = _objective_term_add(project, definition, step.kind, stored_objective, term)
+            created_term, change = _objective_term_add(project, definition, step.kind, stored_objective, term, regions)
         elif isinstance(change, StudioTrialObjectiveTermAdd):
             term = StoredObjectiveTerm.from_value(
                 change.term, label=change.term.label, scopes=_set_spellings(projected.variables),
             )
-            created_term, change = _objective_term_add(project, definition, step.kind, stored_objective, term)
+            created_term, change = _objective_term_add(project, definition, step.kind, stored_objective, term, regions)
         if change is not None:
             stored, refused, preview = _prepare_edits(
                 body, folders, project_id, snapshot.project, settled, key, bundle, definition, documents, projected,
@@ -2266,11 +2287,11 @@ def trial_authoring(
                 project, plan = preview
                 if changed := plan.selected_definitions.get(key):
                     definition = changed
-                    documents, projected, graph = _pairing(plan, key, bundle)
+                    documents, projected, graph = _pairing(plan, key, bundle, regions)
                     stored_task = projected.stored_task or _stored_task_view(
-                        plan, definition, documents.task_source, scopes=_set_spellings(projected.variables),
+                        plan, definition, documents.task_source, regions, scopes=_set_spellings(projected.variables),
                     )
-                    stored_objective = _stored_objective_view(plan, key, definition, documents.objective)
+                    stored_objective = _stored_objective_view(plan, key, definition, regions, documents.objective)
                 else:
                     problems = tuple(
                         Problem(code=ProblemCode.STRUCTURE, reason=item.detail)
@@ -2279,7 +2300,7 @@ def trial_authoring(
                         and item.variant in (None, key.variant)
                     )
                     projected = replace(projected, problems=problems)
-                sweep_source = cache(partial(_sweep_source, project, plan, key, definition))
+                sweep_source = cache(partial(_sweep_source, project, plan, key, definition, regions=regions))
     except (ValueError, TypeError, KeyError) as error:
         raise ProjectFolderInvalid(diagnostic_detail(error)) from error
     paired = projected.pair
@@ -2310,7 +2331,7 @@ def trial_authoring(
             if objective_document is None:
                 objective_document = producer.document_ids.get(f"{upstream_prefix}objective")
         if model_document is not None:
-            authored_model = compose_document(project.documents.get, model_document)
+            authored_model = compose_document(project.documents.get, model_document, regions=regions)
             if not isinstance(authored_model, ProjectDiagnostic):
                 reset_model = StoredModelDocument.model_validate(authored_model.payload).lower(bundle.components)
         if "objective" not in definition.input_documents:
@@ -2444,10 +2465,12 @@ def trial_authoring(
             for key, term in (stored_objective.terms.items() if stored_objective is not None else ())
         },
         families=projected.family_editor.families,
-        task_changed=changed_from_base(project, _whole_document(definition, task_path) if task_path else None),
+        task_changed=changed_from_base(
+            project, _whole_document(definition, task_path) if task_path else None, regions=regions,
+        ),
         objective_changed=changed_from_base(project, _whole_document(
             definition, objective_path,
-        )) if objective_source is not None and objective_source.kind == "own" else [],
+        ), regions=regions) if objective_source is not None and objective_source.kind == "own" else [],
         task_source=task_source, task_field_sources=task_field_sources,
         set_fields=set_fields,
         task_types=[StudioTaskType(type=key, label=entry.label, parameter_schema=entry.parameters.model_json_schema())

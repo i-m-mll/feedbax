@@ -3,12 +3,13 @@
 import json
 from pathlib import Path
 
-from feedbax.application.project_writer import stored_defaults_manifest
+from feedbax.application.composition import load_application
+from feedbax.application.stored_regions import stored_defaults_manifest
 
 
 def main() -> None:
     manifest = Path(__file__).resolve().parents[1] / "feedbax/contracts/stored_defaults_contract.json"
-    text = json.dumps(stored_defaults_manifest(), ensure_ascii=False, indent=2, allow_nan=False)
+    text = json.dumps(stored_defaults_manifest(load_application().bundle), ensure_ascii=False, indent=2, allow_nan=False)
     manifest.write_text(text + "\n", encoding="utf-8")
 
 

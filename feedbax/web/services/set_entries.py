@@ -16,6 +16,7 @@ from feedbax.contracts.expression_text import ParsedField, parse_stored_expressi
 from feedbax.contracts.expression_values import ValueBase, ValueType
 from feedbax.contracts.project import Project, member_name
 from feedbax.contracts.set_document import SetEntry
+from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.studio_sets import (
     AddIndexValue, AddSetEntry, DuplicateSetEntry, MoveSetEntry, RemoveIndexValue, RemoveSetEntry,
     RemoveSetEntryIndex, RemoveSetEntryVariable, RenameIndexValue, RenameSetEntry, RenameSetEntryIndex,
@@ -55,25 +56,32 @@ def _stored(entry: dict[str, Any], label: str) -> dict[str, Any]:
         raise ProjectFolderInvalid(f"{label} cannot hold this change: {diagnostic_detail(error)}") from error
 
 
-def _write(project: Project, name: str, content: dict[str, Any], entries: dict[str, Any]) -> StoredEdit:
+def _write(
+    project: Project, name: str, content: dict[str, Any], entries: dict[str, Any], regions: StoredRegionResolver,
+) -> StoredEdit:
     return set_document_write(
         project, name, content_edits(content, content | {"entries": entries}), set_readers(project, name),
+        regions=regions,
     )
 
 
-def add_named_entry(project: Project, command: AddSetEntry) -> tuple[StoredEdit, str]:
+def add_named_entry(
+    project: Project, command: AddSetEntry, *, regions: StoredRegionResolver,
+) -> tuple[StoredEdit, str]:
     assert command.set is not None
-    content = _composed(project, command.set)
+    content = _composed(project, command.set, regions=regions)
     entries = content.get("entries", {})
     labels = {entry["label"] for entry in entries.values()}
     named = allocate_member_name(command.label or "Entry", labels, entries.__contains__, "entry")
     key = named.id if _IDENTIFIER.match(named.id) else _key(named.label, entries.__contains__, "entry")
-    return _write(project, command.set, content, entries | {key: {"label": named.label}}), key
+    return _write(project, command.set, content, entries | {key: {"label": named.label}}, regions), key
 
 
-def entry_edit(project: Project, command: EntryCommand, functions: FunctionRegistry) -> tuple[StoredEdit, str | None]:
+def entry_edit(
+    project: Project, command: EntryCommand, functions: FunctionRegistry, *, regions: StoredRegionResolver,
+) -> tuple[StoredEdit, str | None]:
     """Store ``command`` on the Set; the second value is the entry it added."""
-    content = _composed(project, command.set)
+    content = _composed(project, command.set, regions=regions)
     entries: dict[str, Any] = dict(content.get("entries", {}))
     if command.entry not in entries:
         raise ProjectFolderInvalid(f"{member_name(project.documents, command.set)} no longer has this entry.")
@@ -102,11 +110,11 @@ def entry_edit(project: Project, command: EntryCommand, functions: FunctionRegis
             entries[command.entry] = _stored(_without_variable(entry, command.label), label)
         case _:
             entries[command.entry] = _stored(_family_edit(entry, command), label)
-    return _write(project, command.set, content, entries), added
+    return _write(project, command.set, content, entries, regions), added
 
 
-def rename_variable(project: Project, command: RenameSetVariable) -> StoredEdit:
-    content = _composed(project, command.set)
+def rename_variable(project: Project, command: RenameSetVariable, *, regions: StoredRegionResolver) -> StoredEdit:
+    content = _composed(project, command.set, regions=regions)
     entries = dict(content.get("entries", {}))
     renamed = False
     for key, entry in entries.items():
@@ -123,7 +131,7 @@ def rename_variable(project: Project, command: RenameSetVariable) -> StoredEdit:
         }}
     if not renamed:
         raise ProjectFolderInvalid(f"No entry has a variable named {command.label}.")
-    return _write(project, command.set, content, entries)
+    return _write(project, command.set, content, entries, regions)
 
 
 def _with_variable(entry: dict[str, Any], command: SetEntryVariable, functions: FunctionRegistry) -> dict[str, Any]:

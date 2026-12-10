@@ -2,20 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass
-from functools import cached_property
 from typing import TYPE_CHECKING
 
-from pydantic import BaseModel
+from pydantic import BaseModel, JsonValue
 
-from feedbax.application.composition import load_application
 from feedbax.contracts.analysis_document import OperationElement
-from feedbax.contracts.project import Document, Project, RootDocument
-from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document as _compose_document
-from feedbax.contracts.result_address import ElementHolders, project_holders as _project_holders
+from feedbax.contracts import project_storage
 from feedbax.contracts.stored_model import StoredLeafComponent, model_leaf_expression_values
-from feedbax.contracts.stored_regions import StoredRegion, StoredRegionResolver, StoredTrainInline, declared_stored_region
+from feedbax.contracts.stored_regions import StoredRegion, StoredTrainInline, declared_stored_region
 from feedbax.contracts.synthesis import SynthesisStepPayload
 from feedbax.contracts.task_document import PythonTaskSelection
 from feedbax.contracts.train_settings import authored_train_settings_model
@@ -23,53 +19,35 @@ from feedbax.contracts.training_document import TrainingDocument
 
 
 if TYPE_CHECKING:
-    from feedbax.analysis.operations import OperationRegistry
-    from feedbax.component_registry import ComponentRegistry
-    from feedbax.synthesis.methods import SynthesisMethodRegistry
-    from feedbax.tasks.registry import PythonTaskRegistry
-    from feedbax.training.methods import TrainingMethodRegistry
+    from feedbax.application.bundle import ApplicationRegistryBundle
 
 
 @dataclass(frozen=True)
 class StoredRegionRegistries:
     """The installed schemas supplied by the same registries that make the plan."""
 
-    training_methods: TrainingMethodRegistry | None = None
-    synthesis_methods: SynthesisMethodRegistry | None = None
-    operations: OperationRegistry | None = None
-    python_tasks: PythonTaskRegistry | None = None
-    components: ComponentRegistry | None = None
-
-    def _registry(self, family: str):
-        supplied = getattr(self, family)
-        if supplied is not None:
-            return supplied
-        return getattr(self._bundle, family)
-
-    @cached_property
-    def _bundle(self):
-        return load_application().bundle
+    registries: ApplicationRegistryBundle
 
     def region(self, owner: BaseModel, field: str) -> StoredRegion | None:
         """Find the declaration owning an open value field, if there is one."""
         try:
             if isinstance(owner, (StoredTrainInline, TrainingDocument)) and field == "settings":
                 method = getattr(owner, "method", None)
-                return StoredRegion(authored_train_settings_model(self._registry("training_methods").resolve(method).settings_model)
+                return StoredRegion(authored_train_settings_model(self.registries.training_methods.resolve(method).settings_model)
                                     if isinstance(method, str) else None)
             if isinstance(owner, SynthesisStepPayload) and field == "settings":
                 method = getattr(owner, "method", None)
-                return StoredRegion(self._registry("synthesis_methods").resolve(method).declaration.settings_model
+                return StoredRegion(self.registries.synthesis_methods.resolve(method).declaration.settings_model
                                     if isinstance(method, str) else None)
             if isinstance(owner, OperationElement) and field == "params":
                 operation = getattr(owner, "operation", None)
-                return StoredRegion(self._registry("operations").resolve(operation).value.parameter_model
+                return StoredRegion(self.registries.operations.resolve(operation).value.parameter_model
                                     if isinstance(operation, str) else None)
             if isinstance(owner, PythonTaskSelection) and field == "params":
-                task = self._registry("python_tasks").resolve(owner.type)
+                task = self.registries.python_tasks.resolve(owner.type)
                 return StoredRegion(task.parameters if task is not None else None)
             if isinstance(owner, StoredLeafComponent) and field == "fields":
-                components = self._registry("components")
+                components = self.registries.components
                 declaration = components.get(owner.type)
                 if declaration is not None and owner.revision in (None, declaration.revision):
                     from feedbax.compiler.model_document import model_tau_seconds, split_model_field_context
@@ -90,7 +68,7 @@ class StoredRegionRegistries:
     def feedbax_models(self) -> Iterable[type[BaseModel]]:
         """Enumerate the declared defaults that belong in Feedbax's manifest."""
         for family in ("training_methods", "synthesis_methods", "operations", "python_tasks", "components"):
-            registry = self._registry(family)
+            registry = getattr(self.registries, family)
             for key in registry.names() if family == "components" else registry.keys():
                 record = registry.resolve(key) if family == "operations" else registry.declaration_record(key)
                 if record.source.distribution != "feedbax":
@@ -109,15 +87,11 @@ class StoredRegionRegistries:
                         yield value.params.model
 
 
-_INSTALLED_REGIONS = StoredRegionRegistries()
 
 
-def compose_document(
-    read_document: Callable[[str], Document | None], name: str, *, regions: StoredRegionResolver | None = None,
-) -> RootDocument | ProjectDiagnostic:
-    """Compose a document using supplied or installed application declarations."""
-    return _compose_document(read_document, name, regions=_INSTALLED_REGIONS if regions is None else regions)
+def stored_defaults_manifest(registries: ApplicationRegistryBundle) -> dict[str, JsonValue]:
+    from feedbax.training.optimizers import OptimizerSpec, ScheduleSpec
 
-
-def project_holders(project: Project) -> ElementHolders:
-    return _project_holders(project, regions=_INSTALLED_REGIONS)
+    return project_storage.stored_defaults_manifest((
+        OptimizerSpec, ScheduleSpec, *StoredRegionRegistries(registries).feedbax_models(),
+    ))

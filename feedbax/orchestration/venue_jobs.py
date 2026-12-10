@@ -163,11 +163,8 @@ class _DelegatedProjectPlans:
                 raise SessionError("Authored snapshot differs from the saved delegation.")
             read_pin = TextProjectExternalInputs(text, authority=self.location.path.parent).read
             yield compile_saved_project(
-                text, project_id=self.request.project, store=self.store, readers=BaseReaders(figure_external=read_pin),
-                operations=self.bundle.operations, components=self.bundle.components,
-                functions=self.bundle.expression_functions, python_tasks=self.bundle.python_tasks,
-                training_methods=self.bundle.training_methods,
-                figure_templates=self.bundle.figure_templates, memo=self.memo, steps=steps,
+                text, self.bundle, project_id=self.request.project, store=self.store,
+                readers=BaseReaders(figure_external=read_pin), memo=self.memo, steps=steps,
             )
 
     def read_plan(

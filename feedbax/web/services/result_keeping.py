@@ -25,8 +25,8 @@ from feedbax.contracts.project import (
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.result_keeping import ResultKeepingRefusalCode, StudioKeptResults
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch, StudioProjectPatchBatch
-from feedbax.application.stored_regions import compose_document
-from feedbax.contracts.project_resolution import ProjectDiagnostic
+from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document
+from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.host import HostError
 from feedbax.jobs import JobService, host_absent, run_label
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -133,28 +133,28 @@ def _inherited(project: Project, step: str) -> bool:
     return True
 
 
-def _operations(project: Project, document: str) -> Mapping[str, object]:
-    composed = compose_document(project.documents.get, document)
+def _operations(project: Project, regions: StoredRegionResolver, document: str) -> Mapping[str, object]:
+    composed = compose_document(project.documents.get, document, regions=regions)
     if isinstance(composed, ProjectDiagnostic) or not isinstance(composed.payload, dict):
         return {}
     operations = composed.payload.get("operations")
     return operations if isinstance(operations, dict) else {}
 
 
-def _unset_operations(project: Project, step: str) -> set[str]:
+def _unset_operations(project: Project, regions: StoredRegionResolver, step: str) -> set[str]:
     """The operations of the Analyze step ``step`` that set no keep of their own, and so take the step's."""
     document = analysis_document(project, step)
     return {
-        name for name, operation in (_operations(project, document) if document is not None else {}).items()
+        name for name, operation in (_operations(project, regions, document) if document is not None else {}).items()
         if isinstance(operation, dict) and operation.get("keep") is None
     }
 
 
-def _marks_not_kept(project: Project, step: str) -> bool:
+def _marks_not_kept(project: Project, regions: StoredRegionResolver, step: str) -> bool:
     """Whether the Analyze step ``step`` marks one of its operations not kept, by the operation's setting or by the
     step's."""
     document = analysis_document(project, step)
-    operations = _operations(project, document) if document is not None else {}
+    operations = _operations(project, regions, document) if document is not None else {}
     unset = step_keep(project.steps, step)
     return any(
         isinstance(operation, dict) and not (unset if operation.get("keep") is None else operation["keep"])
@@ -162,12 +162,12 @@ def _marks_not_kept(project: Project, step: str) -> bool:
     )
 
 
-def marks_kept(project: Project, step: str, element: str | None) -> bool:
+def marks_kept(project: Project, regions: StoredRegionResolver, step: str, element: str | None) -> bool:
     """Whether the Analyze step ``step`` marks its operation ``element`` kept, or, with no element, every operation."""
     if element is None:
-        return not _marks_not_kept(project, step)
+        return not _marks_not_kept(project, regions, step)
     document = analysis_document(project, step)
-    operation = _operations(project, document).get(element) if document is not None else None
+    operation = _operations(project, regions, document).get(element) if document is not None else None
     if not isinstance(operation, dict):
         return True
     return step_keep(project.steps, step) if operation.get("keep") is None else bool(operation["keep"])
@@ -196,7 +196,7 @@ class ResultKeeping:
             raise ResultKeepingRefused(
                 "unknown_result", f"/steps/{step}", f"{member_name(project.steps, step)} has no Analysis document.",
             )
-        operation = _operations(project, document).get(element)
+        operation = _operations(project, self.folders.regions, document).get(element)
         if not isinstance(operation, dict):
             raise ResultKeepingRefused(
                 "not_an_operation", f"/steps/{step}/{element}",
@@ -231,7 +231,7 @@ class ResultKeeping:
             return
         reader, source, name = min(found)
         document = analysis_document(project, source)
-        operation = _operations(project, document).get(name) if document is not None else None
+        operation = _operations(project, self.folders.regions, document).get(name) if document is not None else None
         label = operation.get("label", name) if isinstance(operation, dict) else name
         raise ResultKeepingRefused(
             "read_by_heavy_step", f"/steps/{node.step}" + ("" if node.element is None else f"/{node.element}"),
@@ -253,12 +253,12 @@ class ResultKeeping:
         if element is None:
             edit = self._step_edit(project, step, keep)
             unkept = {} if keep else {
-                name: _unset_operations(project, name) for name in edit.reached
+                name: _unset_operations(project, self.folders.regions, name) for name in edit.reached
             }
         else:
             assert document is not None
             value = None if keep == step_keep(project.steps, step) else keep
-            edit = self._node_edit(project, document, element, value, chosen)
+            edit = self._node_edit(project, self.folders.regions, document, element, value, chosen)
             unkept = {} if keep else {
                 name: {element} for name in edit.reached
                 if not (value if value is not None else step_keep(project.steps, name))
@@ -271,11 +271,12 @@ class ResultKeeping:
 
     @staticmethod
     def _node_edit(
-        project: Project, document: str, element: str, value: bool | None, chosen: Collection[str],
+        project: Project, regions: StoredRegionResolver, document: str, element: str, value: bool | None,
+        chosen: Collection[str],
     ) -> StoredEdit:
         """Write ``value`` as the operation's setting in its Analysis document, for the ``chosen`` steps, by default
         every step that reads the document or one based on it."""
-        operation = _operations(project, document)[element]
+        operation = _operations(project, regions, document)[element]
         assert isinstance(operation, dict)
         if operation.get("keep") == value:
             return StoredEdit([])
@@ -289,7 +290,10 @@ class ResultKeeping:
         def users(name: str) -> frozenset[str]:
             return frozenset(readers.get(name, ()))
 
-        return document_write(project, document, [edit], frozenset(chosen) or lit_steps(project.documents, users, document), users)
+        return document_write(
+            project, document, [edit], frozenset(chosen) or lit_steps(project.documents, users, document), users,
+            regions=regions,
+        )
 
     @staticmethod
     def _step_edit(project: Project, step: str, keep: bool) -> StoredEdit:
@@ -368,9 +372,9 @@ class ResultKeeping:
         if (unfinished := unfinished_retirement(store)) is not None:
             requests = {item.request for item in (*unfinished.plan.attempts, *unfinished.plan.releases) if item.request}
             finish_retirement(store, observations=project_observations(
-                text, self.jobs.host, requests=requests, retired=retired_attempts(store, summaries),
+                text, self.jobs.host, self.folders.registries, requests=requests, retired=retired_attempts(store, summaries),
             ).roots, summaries=summaries)
-        observed = project_observations(text, self.jobs.host, requests=[item.request for item in kept.results])
+        observed = project_observations(text, self.jobs.host, self.folders.registries, requests=[item.request for item in kept.results])
         selection = Selection(
             selectors=(f"{command} {path}",), attempts=(),
             releases={item.request: item.label for item in kept.results},
@@ -522,7 +526,7 @@ class ResultKeeping:
         variants = self.folders.read_plan(project_id, revision=revision, steps=()).plan.variant_projects
         marked = {
             name for authored in variants.values() for name, step in authored.steps.items()
-            if step.kind == "analyze" and _marks_not_kept(authored, name)
+            if step.kind == "analyze" and _marks_not_kept(authored, self.folders.regions, name)
         }
         plan, kept = self._kept_results(project_id, revision, marked, lambda node: not node.keep)
         return plan, list(kept.results)

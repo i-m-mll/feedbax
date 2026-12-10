@@ -98,8 +98,7 @@ class CommandBackend:
         ``selectors`` name, as a step or by an element it holds, in every variant that has them (in ``variants`` only,
         when given) and the steps they read, or of every step when there are none. A selector that does not parse
         names no step. ``status`` hears what the read waits for."""
-        from feedbax.application.stored_regions import project_holders
-        from feedbax.contracts.result_address import AddressProblem, ResultAddress
+        from feedbax.contracts.result_address import AddressProblem, ResultAddress, project_holders
         from feedbax.jobs import counted, listed
         from feedbax.phases import mark
 
@@ -124,7 +123,9 @@ class CommandBackend:
             for variant, authored in authored_variants.items():
                 if address.card is None and address.name in authored.steps:
                     steps.add((variant, address.name))
-                elif not isinstance(found := project_holders(authored).card_of(address.card, address.name), AddressProblem):
+                elif not isinstance(found := project_holders(
+                    authored, regions=self.state.project_folders.regions,
+                ).card_of(address.card, address.name), AddressProblem):
                     steps.add((variant, found))
         if steps:
             asked = sorted({name for _, name in steps})

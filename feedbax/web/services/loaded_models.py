@@ -1,6 +1,5 @@
 """Publish fitted native weights and export retained model products."""
 
-from feedbax.application.stored_regions import compose_document
 from feedbax.contracts.artifact_custody import ArtifactBlobCustodyError, ContentTreeRef
 from feedbax.contracts.effective_success import success_content_ref
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID, ModelFitReport
@@ -8,7 +7,7 @@ from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, Stor
 from feedbax.contracts.model_checkpoint import SemanticModelEncoding
 from feedbax.contracts.project import LoadedModelDocument
 from feedbax.contracts.project_inputs import DocumentReference
-from feedbax.contracts.project_resolution import ProjectDiagnostic
+from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document
 from feedbax.contracts.studio_loaded_model import (
     StudioLoadedModelDoesNotFit, StudioLoadedModelExportRequest, StudioLoadedModelImported,
     StudioLoadedModelImportQuery, StudioLoadedModelImportResult, StudioLoadedModelUnreadableArchive,
@@ -36,10 +35,10 @@ def import_loaded_model(
 
     authored = folders.read_authored_snapshot(project, revision=query.revision)
     read = authored.project.documents.get
-    assert folders.components is not None
+    components = folders.registries.components
     reference = DocumentReference(document=query.model)
     if read(query.name) is not None:
-        saved = compose_document(read, query.name)
+        saved = compose_document(read, query.name, regions=folders.regions)
         if isinstance(saved, ProjectDiagnostic) or saved.schema_id != LOADED_MODEL_SCHEMA_ID:
             raise ProjectFileExists(f"documents/{query.name}.json")
         existing = LoadedModelDocument.model_validate(saved.payload)
@@ -48,20 +47,20 @@ def import_loaded_model(
         try:
             model = read_pinned_project_model(
                 authored.root, authored.store_path, existing.lower(),
-                lambda: composed_loaded_model_projection(existing, read, folders.components),
+                lambda: composed_loaded_model_projection(existing, read, folders.registries),
             )
         except (ModelAssetError, ArtifactBlobCustodyError) as error:
             raise ProjectFolderInvalid(str(error)) from error
     else:
         existing = None
-        composed = compose_document(read, query.model)
+        composed = compose_document(read, query.model, regions=folders.regions)
         if isinstance(composed, ProjectDiagnostic):
             raise ProjectFolderInvalid(composed.detail)
         if composed.schema_id != STORED_MODEL_DOCUMENT_SCHEMA_ID:
             raise ProjectFolderInvalid("Choose a Model document to fit the archive.")
-        model = StoredModelDocument.model_validate(composed.payload).lower(folders.components).with_keyed_root_ports()
-        model = complete_model_fields(model, folders.components)
-    with stage_project_archive(raw, model, folders.components) as (staging, staged):
+        model = StoredModelDocument.model_validate(composed.payload).lower(components).with_keyed_root_ports()
+        model = complete_model_fields(model, components)
+    with stage_project_archive(raw, model, components) as (staging, staged):
         if isinstance(staged, ModelFitReport):
             if existing is not None:
                 raise ProjectFileExists(f"documents/{query.name}.json")

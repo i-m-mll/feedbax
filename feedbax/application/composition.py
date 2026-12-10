@@ -10,7 +10,7 @@ from feedbax.component_registry.registry import installed_components
 from feedbax.plot.templates import FigureTemplateDeclaration
 from feedbax.registry_errors import RegistryCollisionError
 from feedbax.synthesis.methods import SynthesisMethodDeclaration
-from feedbax.tasks.registry import PythonTask, PythonTaskRegistry
+from feedbax.tasks.registry import PythonTask
 from feedbax.training.methods import TrainingMethodDeclaration
 
 from feedbax.application.bundle import BootstrapState, empty_application_registry_bundle
@@ -87,7 +87,3 @@ async def compose_application() -> BootstrapState:
     """Load the registry for Studio's backend, which reports a package that fails to import instead of stopping."""
     tolerate_package_failures()
     return load_application()
-
-
-def application_python_tasks() -> PythonTaskRegistry:
-    return load_application().bundle.python_tasks

@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from dataclasses import replace
 
 from feedbax.contracts.base import diagnostic_detail
-from feedbax.application.stored_regions import compose_document
 from feedbax.compiler.model_attachment import lower_model_difference_values, resolve_effective_model
 from feedbax.compiler.model_document import ModelCompilationProblem
 from feedbax.compiler.model_edit import model_ungroup_eligibility
@@ -26,7 +25,9 @@ from feedbax.contracts.project import (
 )
 from feedbax.planner.project_plan import EVALUATION_MODEL, ProjectPlan, RunKey, SelectedRunDefinition
 from feedbax.contracts.project_io import project_declaration_name
-from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCode
+from feedbax.component_registry import ComponentRegistry
+from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCode, compose_document
+from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.project_sources import ValueSource, pointer
 from feedbax.project_folder import ProjectFolderInvalid
 from feedbax.project_model_selection import selected_model
@@ -65,7 +66,7 @@ class EvaluateReading:
 
 
 def read_evaluate_model(
-    folders, project_id, body: EvaluateModelRequest, components=None, *, selected: ProjectPlan | None = None,
+    folders, project_id, body: EvaluateModelRequest, *, selected: ProjectPlan | None = None,
     model_document: str | None = None,
 ) -> EvaluateReading:
     """The Model the selected Evaluate run evaluates: the trained model with the run's Model differences applied."""
@@ -78,8 +79,9 @@ def read_evaluate_model(
         selected = folders.read_plan(
             project_id, revision=body.revision, source_runs=(key,), steps={(key.variant, key.step)},
         ).plan
-    if components is None:
-        components = folders.components
+    components = folders.registries.components
+    functions = folders.registries.expression_functions
+    regions = folders.regions
     definition = selected.selected_definitions.get(key)
     problems = [
         problem for problem in selected.diagnostics
@@ -107,17 +109,17 @@ def read_evaluate_model(
             raise ProjectFolderInvalid("The selected run does not use this Model.")
         authored = selected_model(definition, read)
         project = selected.variant_projects[key.variant]
-        changed = _document_changes(project, subject, read, authored)
+        changed = _document_changes(project, subject, read, regions, authored)
         if isinstance(changed, ProjectDiagnostic):
             problems.append(located(changed))
         else:
             shared, changes = changed
             try:
                 pinned = _read_changed_model(authored_model_payload(definition.pinned_model, components), changes, components)
-                pinned = pinned_model_labels(pinned, authored_pinned_model(project, read, authored))
+                pinned = pinned_model_labels(pinned, authored_pinned_model(project, read, regions, authored))
                 resolved = resolve_effective_model(
                     pinned, components, lower_model_difference_values(pinned, components, differences),
-                    functions=folders.functions,
+                    functions=functions,
                 )
             except ValueError as error:
                 problems.append(located(ProjectDiagnostic(
@@ -140,7 +142,7 @@ def read_evaluate_model(
                 raise ProjectFolderInvalid("The selected run does not use this Model.")
             if document and read and (model := selected_model(train, document)) is not None:
                 own = selected_model(definition, read)
-                changes_from_shared = _document_changes(snapshot.project, document, read, own)
+                changes_from_shared = _document_changes(snapshot.project, document, read, regions, own)
                 if isinstance(changes_from_shared, ProjectDiagnostic):
                     if not any(problem.path == EVALUATION_MODEL for problem in problems):
                         problems.append(located(changes_from_shared))
@@ -150,7 +152,7 @@ def read_evaluate_model(
                         base = _read_changed_model(model, changes, components)
                         resolved = resolve_effective_model(
                             base, components, lower_model_difference_values(base, components, differences),
-                            functions=folders.functions,
+                            functions=functions,
                         )
                     except (DifferenceNotApplied, ModelCompilationProblem) as error:
                         problems.append(located(ProjectDiagnostic(
@@ -184,23 +186,25 @@ def read_evaluate_model(
     ), changes, shared, resolved)
 
 
-def authored_pinned_model(project: Project, name: str, selected: object = None) -> StoredModelDocument:
+def authored_pinned_model(
+    project: Project, name: str, regions: StoredRegionResolver, selected: object = None,
+) -> StoredModelDocument:
     """Read the authored Model paired with a pinned revision, including the run's selected Model when present."""
     if selected is None:
-        document = compose_document(project.documents.get, name)
+        document = compose_document(project.documents.get, name, regions=regions)
         if isinstance(document, ProjectDiagnostic) or document.schema_id != STORED_MODEL_DOCUMENT_SCHEMA_ID:
             raise ValueError("The Loaded Model's authored Model cannot be read.")
         selected = document.payload
     return StoredModelDocument.model_validate(selected)
 
 
-def _read_changed_model(payload, changes: Differences, components=None) -> ModelDocument:
+def _read_changed_model(payload, changes: Differences, components: ComponentRegistry) -> ModelDocument:
     authored = apply_differences(payload, changes, keyed_collection=model_keyed_collection)
     return StoredModelDocument.model_validate(authored).lower(components)
 
 
 def _document_changes(
-    project: Project, subject: str, read: str, own: object = None,
+    project: Project, subject: str, read: str, regions: StoredRegionResolver, own: object = None,
 ) -> tuple[str | None, Differences] | ProjectDiagnostic:
     """The nearest document the read one shares with the subject's, and the run's copy of it, ``own`` when the run
     reads one, differs from it by."""
@@ -211,7 +215,7 @@ def _document_changes(
         return ProjectDiagnostic(
             ResolutionCode.BAD_REFERENCE, EVALUATION_MODEL, f"{read} shares no document with {subject}.", document=read,
         )
-    composed = [compose_document(project.documents.get, name) for name in (shared, read)]
+    composed = [compose_document(project.documents.get, name, regions=regions) for name in (shared, read)]
     if bad := next((entry for entry in composed if isinstance(entry, ProjectDiagnostic)), None):
         return replace(bad, path=EVALUATION_MODEL, document=read)
     changes = diff(

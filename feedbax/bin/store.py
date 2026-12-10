@@ -182,10 +182,13 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
 
     store = ImmutableArtifactBlobProvider(text.store_path)
     host = backend.state.job_service.host
+    registries = backend.state.bootstrap_state.bundle
     summaries = ReceiptSummaries.studio()
     if args.apply is not None and (unfinished := unfinished_retirement(store)) is not None:
         requests = {item.request for item in (*unfinished.plan.attempts, *unfinished.plan.releases) if item.request}
-        observed = project_observations(text, host, requests=requests, retired=retired_attempts(store, summaries))
+        observed = project_observations(
+            text, host, registries, requests=requests, retired=retired_attempts(store, summaries),
+        )
         finished = finish_retirement(store, observations=observed.roots, summaries=summaries)
         if finished is not None:
             output.write(f"Finished the interrupted retirement of {len(finished.plan.attempts)} attempts")
@@ -194,7 +197,7 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
         if isinstance(released, int):
             return released
         phases.mark("marked results", results=len(released.releases or {}))
-        observed = project_observations(text, host, requests=tuple(released.releases or {}))
+        observed = project_observations(text, host, registries, requests=tuple(released.releases or {}))
         phases.mark("observations", roots=len(observed.roots))
         return _decide(
             plan_release(
@@ -221,7 +224,8 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
     )
     phases.mark("selection", attempts=len(selection.attempts))
     observed = project_observations(
-        text, host, requests=set(selection.requests.values()), retired=retired_attempts(store, summaries) | set(selection.attempts),
+        text, host, registries, requests=set(selection.requests.values()),
+        retired=retired_attempts(store, summaries) | set(selection.attempts),
     )
     phases.mark("observations", roots=len(observed.roots))
     live = () if observed.snapshot is None else tuple(
@@ -274,7 +278,7 @@ def _not_kept(args: argparse.Namespace, output: CommandOutput, backend: CommandB
     plan, marked = backend.state.result_keeping.marked_not_kept(backend.open_project(args.project_dir))
     address = args.not_kept
     if address:
-        targets = _targets(output, plan, [address], None)
+        targets = _targets(output, plan, [address], None, backend.state.project_folders.regions)
         if isinstance(targets, int):
             return targets
         marked = [item for item in marked if _addressed(item.key, targets, plan)]
@@ -282,7 +286,9 @@ def _not_kept(args: argparse.Namespace, output: CommandOutput, backend: CommandB
             target for variant, found in (targets or {}).items() for target in found
             if plan.variant_projects[variant].steps.get(target.card) is not None
             and plan.variant_projects[variant].steps[target.card].kind == "analyze"
-            and marks_kept(plan.variant_projects[variant], target.card, target.element)
+            and marks_kept(
+                plan.variant_projects[variant], backend.state.project_folders.regions, target.card, target.element,
+            )
         ]
         if kept and not marked:
             output.error(
@@ -356,7 +362,7 @@ def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend
 
         from feedbax.project_retention import inspect_project_retention
 
-        report = inspect_project_retention(text, backend.state.job_service.host)
+        report = inspect_project_retention(text, backend.state.job_service.host, backend.state.bootstrap_state.bundle)
     except (HostError, ValueError, OSError) as error:
         output.failure(error, path=args.project_dir)
         return 2

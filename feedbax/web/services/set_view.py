@@ -65,7 +65,7 @@ def set_view(folders, project_id: str, body: StudioSetViewRequest, components: C
         uses = plan.run_set_fields(key)
     in_trials = any(field.axis.set == body.set for field in uses.values())
     base = _Model(model[1], components) if model is not None else None
-    training = _Training(step_training(project, body.step), folders.training_methods)
+    training = _Training(step_training(project, body.step), folders.registries.training_methods)
     labels: dict[str, None] = {}
     entries = []
     for key, entry in document.entries.items():

@@ -2392,7 +2392,7 @@ class ProjectPlanService:
         try:
             return result.replay(
                 body.show, checkpoint=body.checkpoint, replicate=body.replicate,
-                components=self.folders.components, set_choices=choices or None,
+                components=self.folders.registries.components, set_choices=choices or None,
             )
         except CannotRun as error:
             raise ProjectFolderInvalid(str(error)) from error

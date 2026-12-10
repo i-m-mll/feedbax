@@ -157,7 +157,7 @@ def read_train_authoring(
         step = snapshot.project.steps.get(step_id)
         try:
             projection = project_train_fields(
-                snapshot.project, step_id, bundle.training_methods, body.change, selection,
+                snapshot.project, step_id, bundle, body.change, selection,
                 read_plan=(
                     lambda keys: plans.read(keys).plan
                 ) if planned or (step is not None and step.kind == "evaluate") else None,
@@ -224,7 +224,7 @@ def project_train_numeric_fields(
         )
         try:
             projection = project_numeric_fields(
-                snapshot.project, step_id, bundle.training_methods, bundle.expression_functions, body, selection,
+                snapshot.project, step_id, bundle, bundle.expression_functions, body, selection,
                 (lambda keys: plans.read(keys).plan)
                 if planned else None,
             )
@@ -395,7 +395,7 @@ def read_scene_geometry(
                 except ValueError as error:
                     planned = diagnostic_detail(error)
             drawn = prepare_scene_geometry(
-                snapshot.project, body.document_id, body.draw, bundle.components,
+                snapshot.project, body.document_id, body.draw, bundle,
                 planned=planned, retained=retained,
             )
         except JobNotFound as error:
@@ -459,9 +459,8 @@ def replay_project(
 def review_model_connections(
     project_id: ProjectName, body: ModelConnectionReviewRequest, request: Request, response: Response,
 ) -> ModelConnectionReview:
-    bundle = request.app.state.bootstrap_state.bundle
     return _project_response(
-        response, lambda: request.app.state.project_folders.review_model_connections(project_id, body, bundle)
+        response, lambda: request.app.state.project_folders.review_model_connections(project_id, body)
     )
 
 
@@ -481,9 +480,8 @@ def read_model_projection(
 def edit_model(
     project_id: ProjectName, body: ModelEditRequest, request: Request, response: Response,
 ) -> ModelEditResponse:
-    components = request.app.state.bootstrap_state.bundle.components
     return _project_response(
-        response, lambda: request.app.state.project_folders.edit_model(project_id, body, components)
+        response, lambda: request.app.state.project_folders.edit_model(project_id, body)
     )
 
 
@@ -531,7 +529,7 @@ def read_evaluate_model(
     try:
         return _project_response(
             response, lambda: read_evaluate_model(
-                request.app.state.project_folders, project_id, body, request.app.state.bootstrap_state.bundle.components,
+                request.app.state.project_folders, project_id, body,
             ).state,
         )
     except (KeyError, ValueError) as error:

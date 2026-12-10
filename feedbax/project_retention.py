@@ -6,15 +6,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
-from feedbax.application.stored_regions import compose_document
+from feedbax.application.bundle import ApplicationRegistryBundle
+from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.compiler.model_assets import model_asset_refs
+from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import TerminalTrainSubject
 from feedbax.contracts.document_kinds import NAMES_NOTHING, document_kinds
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import TextProject
 from feedbax.planner.project_plan import compile_project
-from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic
+from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic, compose_document
+from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import ProductRef
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
@@ -73,7 +76,7 @@ def _observed(name: str, *objects: ContentObjectRef) -> RootObservation:
     return RootObservation(name, tuple(object_target(ref) for ref in objects))
 
 
-def _document_roots(project: Project, errors: list[str]) -> list[RootObservation]:
+def _document_roots(project: Project, regions: StoredRegionResolver, errors: list[str]) -> list[RootObservation]:
     """The objects the project's documents name directly, read from the authored snapshot without a compile.
 
     A document of a kind that names objects whose objects cannot be read is an error, which retirement and release
@@ -83,7 +86,7 @@ def _document_roots(project: Project, errors: list[str]) -> list[RootObservation
         traverse = document_kinds()[document.schema_id].store_roots
         if traverse == NAMES_NOTHING:
             continue
-        composed = compose_document(project.documents.get, name)
+        composed = compose_document(project.documents.get, name, regions=regions)
         if isinstance(composed, ProjectDiagnostic):
             errors.append(f"document {name}: {composed.detail}")
             continue
@@ -97,10 +100,12 @@ def _document_roots(project: Project, errors: list[str]) -> list[RootObservation
     return roots
 
 
-def _compiled_roots(text: TextProject, gaps: list[str]) -> list[RootObservation]:
+def _compiled_roots(text: TextProject, registries: ApplicationRegistryBundle, gaps: list[str]) -> list[RootObservation]:
     """The model assets of every authored Train run, which a compile of the whole project finds."""
     roots = []
-    plan = compile_project(text.project, readers=BaseReaders(imported_model=imported_model_reader(text.store_path)))
+    plan = compile_project(
+        text.project, registries, readers=BaseReaders(imported_model=imported_model_reader(text.store_path)),
+    )
     for (_, step), planned in plan.steps.items():
         if planned.kind != "train":
             gaps.append(f"step {step}: no complete Store-root traversal for {planned.kind}")
@@ -115,10 +120,9 @@ def _compiled_roots(text: TextProject, gaps: list[str]) -> list[RootObservation]
             decoded = decode_request(plan.requests[run.request_id], plan.documents.__getitem__)
             assert isinstance(decoded.spec, DocumentTrainingRequestSpec)
             from feedbax.compiler.model_document import lower_model_document
-            from feedbax.application.composition import load_application
 
             documents = decoded.spec.trial_documents
-            graph = lower_model_document(documents.model, load_application().bundle.components).graph
+            graph = lower_model_document(documents.model, registries.components).graph
             assets = tuple(ref for _, ref in model_asset_refs(graph))
             if assets:
                 key = run.key
@@ -164,6 +168,7 @@ def _receipt_objects(root: Path, completion: Mapping) -> tuple[ContentObjectRef,
 def _job_roots(
     root: Path,
     job: dict,
+    components: ComponentRegistry,
     gaps: list[str],
 ) -> tuple[RootObservation | None, list[tuple[PublishedTrainingCheckpoint, dict[Path, int]]]]:
     name = f"job:{job['id']}"
@@ -185,10 +190,9 @@ def _job_roots(
         if (imported := binding.canonical_request.imported_model) is not None:
             refs.extend(success_content_objects(ImmutableArtifactBlobProvider(root), imported))
         from feedbax.compiler.model_document import lower_model_document
-        from feedbax.application.composition import load_application
 
         documents = binding.spec.trial_documents
-        graph = lower_model_document(documents.model, load_application().bundle.components).graph
+        graph = lower_model_document(documents.model, components).graph
         refs.extend(ref for _, ref in model_asset_refs(graph))
         if binding.resume is not None:
             pointers.append(binding.resume)
@@ -323,7 +327,7 @@ def _snapshot(
 
 
 def project_observations(
-    text: TextProject, host: HostClient, *, requests: Collection[str] | None,
+    text: TextProject, host: HostClient, registries: ApplicationRegistryBundle, *, requests: Collection[str] | None,
     retired: frozenset[str] = frozenset(),
 ) -> ProjectObservations:
     """Read the roots the project and its Host name in its Store, skipping the jobs of ``retired`` attempts.
@@ -335,9 +339,9 @@ def project_observations(
     project = text.root.name
     errors: list[str] = []
     gaps: list[str] = []
-    roots = _document_roots(text.project, errors)
+    roots = _document_roots(text.project, StoredRegionRegistries(registries), errors)
     if requests is None:
-        roots.extend(_compiled_roots(text, gaps))
+        roots.extend(_compiled_roots(text, registries, gaps))
     summaries = {}
     checkpoint_files = {}
     snapshot = None
@@ -380,7 +384,7 @@ def project_observations(
             elif job["state"] not in LIVE_STATES and request in successes:
                 continue
             try:
-                observation, checkpoints = _job_roots(store.root, job, gaps)
+                observation, checkpoints = _job_roots(store.root, job, registries.components, gaps)
             except (ValueError, TypeError, KeyError, OSError) as error:
                 errors.append(f"job:{job['id']}: {error}")
                 continue
@@ -402,7 +406,9 @@ def project_observations(
     )
 
 
-def inspect_project_retention(text: TextProject, host: HostClient) -> ProjectRetention:
+def inspect_project_retention(
+    text: TextProject, host: HostClient, registries: ApplicationRegistryBundle,
+) -> ProjectRetention:
     """Read scoped Host evidence, then measure the Store under its existing lock."""
     now = datetime.now(UTC)
     days = superseded_days(
@@ -410,7 +416,7 @@ def inspect_project_retention(text: TextProject, host: HostClient) -> ProjectRet
     )
     store = ImmutableArtifactBlobProvider(text.store_path)
     project = text.root.name
-    observed = project_observations(text, host, requests=None, retired=retired_attempts(store))
+    observed = project_observations(text, host, registries, requests=None, retired=retired_attempts(store))
     objects = measure_store(
         store,
         now=now,

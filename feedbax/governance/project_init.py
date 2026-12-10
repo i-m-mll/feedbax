@@ -11,8 +11,9 @@ from pydantic import ValidationError
 
 from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.project import Project
-from feedbax.application.project_writer import dump_text_project
+from feedbax.contracts.stored_regions import DECLARED_REGIONS
 from feedbax.contracts.project_io import (
+    dump_text_project,
     PROJECT_DECLARATION_SUFFIX,
     ProjectConfiguration,
     ProjectReadError,
@@ -331,7 +332,7 @@ def plan_init(
             configuration = ProjectConfiguration(project=project_name, store=DEFAULT_STORE)
         except ValidationError as exc:
             raise ProjectInitError(diagnostic_detail(exc)) from exc
-        for path, content in dump_text_project(Project(), configuration).items():
+        for path, content in dump_text_project(Project(), configuration, registries=DECLARED_REGIONS).items():
             plan.create(path, root_path / path, content)
         store = DEFAULT_STORE
 

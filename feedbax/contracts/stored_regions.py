@@ -104,6 +104,15 @@ def declared_stored_region(owner: BaseModel, field: str) -> StoredRegion | None:
     return None
 
 
+class _DeclaredRegions:
+    def region(self, owner: BaseModel, field: str) -> StoredRegion | None:
+        return declared_stored_region(owner, field)
+
+
+DECLARED_REGIONS: StoredRegionResolver = _DeclaredRegions()
+"""The regions Feedbax's contracts declare, for writing a project that holds no installed declaration."""
+
+
 def inline_models() -> tuple[type[BaseModel], ...]:
     return (*_STEP_MODELS.values(), StoredRolloutSettings, AnalysisRequestSpec, ReportRequestSpec)
 

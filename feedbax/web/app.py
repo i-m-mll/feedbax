@@ -110,13 +110,7 @@ def create_app(
         app.state.bootstrap_state = await compose_application()
         start_phases.mark("registry")
         app.state.project_folders = ProjectFolderService(
-            project_root, operations=app.state.bootstrap_state.bundle.operations,
-            components=app.state.bootstrap_state.bundle.components,
-            functions=app.state.bootstrap_state.bundle.expression_functions,
-            python_tasks=app.state.bootstrap_state.bundle.python_tasks,
-            training_methods=app.state.bootstrap_state.bundle.training_methods,
-            synthesis_methods=app.state.bootstrap_state.bundle.synthesis_methods,
-            figure_templates=app.state.bootstrap_state.bundle.figure_templates,
+            project_root, app.state.bootstrap_state.bundle,
             load_examples=load_shipped_examples,
             packages=PackageAvailability.of(
                 app.state.bootstrap_state.bundle.package_sources, app.state.bootstrap_state.failures,
@@ -177,7 +171,6 @@ def create_app(
         lifespan=_lifespan,
     )
     app.add_middleware(_Answering)
-    app.state.project_folders = ProjectFolderService(project_root, load_examples=load_shipped_examples)
     app.state.launcher = launcher
     app.state.rules = rules
 

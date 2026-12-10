@@ -35,7 +35,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from feedbax.planner.project_plan import CompilerRegistries, RunKey, _PlanWork, _WorkEntry
+from feedbax.application.bundle import ApplicationRegistryBundle
+from feedbax.planner.project_plan import RunKey, _PlanWork, _WorkEntry
 
 type StepAt = tuple[str, str]
 
@@ -60,7 +61,7 @@ def _mapping_proxy(items: dict) -> MappingProxyType:
 class _Registered:
     """The values of one session's registries, each by its family and key."""
 
-    def __init__(self, registries: CompilerRegistries) -> None:
+    def __init__(self, registries: ApplicationRegistryBundle) -> None:
         self.values: dict[tuple[str, str], object] = {}
         self.names: dict[int, tuple[str, str]] = {}
         for family, key, value in registries.declarations():
@@ -132,14 +133,14 @@ class KeptProject:
         self._compiles = compiles
         self._project = folder
         self._folder: Path | None = None
-        self._registries: CompilerRegistries | None = None
+        self._registries: ApplicationRegistryBundle | None = None
         self._registered: _Registered | None = None
         self._sent: dict[StepAt, tuple[_WorkEntry, ...]] = {}
         """Each step's entries as read from its file or last given to the writer, for the folder this process writes;
         the writer leaves no file for a step it could not write. Holding them keeps their ``id`` theirs."""
         self._reads: Mapping[str, Mapping[object, object]] | None = None
 
-    def bind(self, root: Path, registries: CompilerRegistries) -> None:
+    def bind(self, root: Path, registries: ApplicationRegistryBundle) -> None:
         """Name the folder for the code that compiles the project at ``root``, with ``registries``."""
         folder = self._project / self._compiles.code_key(root)
         if folder != self._folder:

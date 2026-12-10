@@ -45,7 +45,9 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace, output: CommandOutput) -> int:
+    from feedbax.application.composition import load_application
     from feedbax.application.project_parsimony import restated_default_advice
+    from feedbax.application.stored_regions import StoredRegionRegistries
     from feedbax.bin.family_advice import step_family_advice, unrolled_family_advice
     from feedbax.bin.label_advice import redundant_label_advice
     from feedbax.contracts.project_io import locate_text_project, read_text_project_snapshot
@@ -82,9 +84,10 @@ def run(args: argparse.Namespace, output: CommandOutput) -> int:
         project = updated
 
     if args.attempt is None:
+        regions = StoredRegionRegistries(load_application().bundle)
         advice = (
-            *unrolled_family_advice(project.project), *step_family_advice(project.project),
-            *redundant_label_advice(project.project), *restated_default_advice(project),
+            *unrolled_family_advice(project.project, regions), *step_family_advice(project.project, regions),
+            *redundant_label_advice(project.project), *restated_default_advice(project, regions),
         )
         report = report.model_copy(update={"advice": advice})
     if output.json:

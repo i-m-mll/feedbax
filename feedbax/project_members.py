@@ -12,15 +12,15 @@ import unicodedata
 
 from pydantic import JsonValue
 
-from feedbax.application.stored_regions import compose_document, project_holders
 from feedbax.contracts.document_kinds import document_kinds, role_schemas
 from feedbax.contracts.project import (
     Document, Project, Step, diff, member_name,
 )
 from feedbax.contracts.project_inputs import DocumentReference, NamedSubset, StepReference
-from feedbax.contracts.project_resolution import ProjectDiagnostic
+from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document
+from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.result_address import (
-    ANALYSIS_SCHEMA, ELEMENT_FAMILIES, ElementHolders, payload_elements,
+    ANALYSIS_SCHEMA, ELEMENT_FAMILIES, ElementHolders, payload_elements, project_holders,
 )
 from feedbax.contracts.studio_project import MemberFamily, StudioMemberName
 
@@ -158,7 +158,7 @@ def _renamed_sweeps(project: dict[str, JsonValue], rename: _Rename) -> dict[str,
 
 
 def _member_references(
-    project: dict[str, JsonValue], family: MemberFamily, old: str, new: str | None,
+    project: dict[str, JsonValue], family: MemberFamily, old: str, new: str | None, regions: StoredRegionResolver,
 ) -> dict[str, JsonValue]:
     """Rewrite named references, or hold the spelling when an unused key would capture them."""
     holders: ElementHolders | None = None
@@ -176,7 +176,7 @@ def _member_references(
                         continue
                     if field == "step" and (element := value.get("element")) is not None:
                         if holders is None:
-                            holders = project_holders(Project.model_validate(project))
+                            holders = project_holders(Project.model_validate(project), regions=regions)
                         resolved = holders.card_of(old, element)
                         if isinstance(resolved, str):
                             return value | {field: new if resolved == old and new is not None else resolved}
@@ -194,15 +194,15 @@ def _member_references(
 
 
 def preserve_dangling_member(
-    project: dict[str, JsonValue], family: MemberFamily, key: str,
+    project: dict[str, JsonValue], family: MemberFamily, key: str, regions: StoredRegionResolver,
 ) -> dict[str, JsonValue]:
     """Keep references to a missing member unresolved when its spelling becomes a valid key."""
-    return _member_references(project, family, key, None)
+    return _member_references(project, family, key, None, regions)
 
 
 def label_member(
     project: dict[str, JsonValue], family: Literal["documents", "steps", "elements"], member: str, label: str,
-    *, document: str | None = None,
+    *, regions: StoredRegionResolver, document: str | None = None,
 ) -> dict[str, JsonValue]:
     """Return the project with the document's, step's, or ``document``'s operation's or figure's, label set.
 
@@ -214,7 +214,7 @@ def label_member(
         return {**project, family: {**project[family], member: entry}}
     assert document is not None
     typed = Project.model_validate(project)
-    composed = compose_document(typed.documents.get, document)
+    composed = compose_document(typed.documents.get, document, regions=regions)
     if isinstance(composed, ProjectDiagnostic):
         raise ValueError(f"{member_name(typed.documents, document)} cannot be composed: {composed.detail}")
     payload = deepcopy(composed.payload)
@@ -226,7 +226,7 @@ def label_member(
     if "payload" in entry:
         entry = {**entry, "payload": payload}
     else:
-        base = compose_document(typed.documents.get, entry["base"]["document"])
+        base = compose_document(typed.documents.get, entry["base"]["document"], regions=regions)
         if isinstance(base, ProjectDiagnostic):
             raise ValueError(f"{member_name(typed.documents, document)}'s base cannot be composed: {base.detail}")
         entry = {**entry, "differences": {
@@ -356,9 +356,11 @@ def regroup_refused(project: Project) -> frozenset[str]:
     )
 
 
-def _references_retargeted(project: dict[str, JsonValue], elements: set[str], cards: set[str], card: str) -> dict:
+def _references_retargeted(
+    project: dict[str, JsonValue], elements: set[str], cards: set[str], card: str, regions: StoredRegionResolver,
+) -> dict:
     """Rewrite each step's input reference to one of ``elements`` resolving to one of ``cards`` to qualify it by ``card``."""
-    holders = project_holders(Project.model_validate(project))
+    holders = project_holders(Project.model_validate(project), regions=regions)
 
     def rewrite(value: _Json) -> _Json:
         if isinstance(value, dict):
@@ -405,7 +407,7 @@ def _moved_presentation(entry: dict[str, _Json], moved: set[str]) -> tuple[dict[
 
 def split_card(
     project: dict[str, JsonValue], presentation: dict[str, JsonValue], step: str, elements: set[str],
-    document: StudioMemberName, card: StudioMemberName,
+    document: StudioMemberName, card: StudioMemberName, regions: StoredRegionResolver,
 ) -> tuple[dict[str, JsonValue], dict[str, JsonValue]]:
     """Return the project and presentation with ``elements`` of Analyze card ``step`` moved to ``document``, read by
     the new card ``card``.
@@ -485,7 +487,7 @@ def split_card(
         document.id: {"schema": ANALYSIS_SCHEMA, "label": document.label, "payload": new},
     }
     original = project["steps"][step]
-    steps = _references_retargeted(project, elements, {step}, card.id)
+    steps = _references_retargeted(project, elements, {step}, card.id, regions)
     steps[step] = {**steps[step], "inputs": kept_bound}
     steps[card.id] = {
         "kind": "analyze", "label": card.label, "base": {"document": document.id}, "inputs": moved_bound,
@@ -501,6 +503,7 @@ def split_card(
 
 def merge_cards(
     project: dict[str, JsonValue], presentation: dict[str, JsonValue], card: str, others: list[str],
+    regions: StoredRegionResolver,
 ) -> tuple[dict[str, JsonValue], dict[str, JsonValue]]:
     """Return the project and presentation with Analyze cards ``others`` joined into ``card``, the inverse of Split.
 
@@ -514,7 +517,7 @@ def merge_cards(
     for name in cards:
         if (refusal := regroup_refusal(project, name)) is not None:
             raise ValueError(f"{project['steps'][name]['label'] if name in project['steps'] else name}: {refusal}")
-    holders = project_holders(Project.model_validate(project))
+    holders = project_holders(Project.model_validate(project), regions=regions)
     joined = set(cards)
     target = project["steps"][card]["base"]["document"]
     payload = deepcopy(project["documents"][target]["payload"])
@@ -586,13 +589,13 @@ def merge_cards(
                     merged_presentation[section] = {**merged_presentation.get(section, {}), **entry[section]}
     payload = {**payload, "inputs": roles, **{family: members for family, members in sections.items() if members}}
     documents[target] = {**documents[target], "payload": payload}
-    retargeted = _references_retargeted(project, moved, joined, card)
+    retargeted = _references_retargeted(project, moved, joined, card, regions)
     steps = {name: step for name, step in retargeted.items() if name not in others}
     steps[card] = {**steps[card], "inputs": bound}
     merged = {**project, "documents": documents, "steps": steps}
     for name in others:
-        merged = preserve_dangling_member(merged, "steps", name)
-        merged = preserve_dangling_member(merged, "documents", project["steps"][name]["base"]["document"])
+        merged = preserve_dangling_member(merged, "steps", name, regions)
+        merged = preserve_dangling_member(merged, "documents", project["steps"][name]["base"]["document"], regions)
     if "documents" in shown:
         removed = {project["steps"][name]["base"]["document"] for name in others}
         shown["documents"] = {

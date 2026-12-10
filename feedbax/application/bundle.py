@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 
@@ -39,6 +40,15 @@ class ApplicationRegistryBundle:
             self.training_methods._declarations, self.synthesis_methods._declarations, self.operations._entries,
             self.figure_templates._declarations,
         )
+
+    def declarations(self) -> Iterator[tuple[str, str, object]]:
+        """Every registered value as its family, its key and itself; a renamed value once, by its current key."""
+        for registry in self.declaration_registries():
+            for family, key, declaration in registry.bindings():
+                if key == declaration.key:
+                    yield family, key, declaration.value
+        for key in self.expression_functions.keys():
+            yield "expression function", key, self.expression_functions.resolve(key)
 
     def seal(self) -> None:
         self.components.seal()
@@ -108,9 +118,3 @@ def empty_application_registry_bundle(
         package_sources=package_sources,
     )
 
-
-def new_application_registry_bundle() -> ApplicationRegistryBundle:
-    """Return a fresh, mutable copy of the discovered application registries."""
-    from feedbax.application.composition import build_application
-
-    return build_application().bundle

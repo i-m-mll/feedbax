@@ -4,9 +4,9 @@ from dataclasses import dataclass
 from importlib.resources import files
 from importlib.resources.abc import Traversable
 
-from feedbax.application.stored_regions import compose_document
 from feedbax.contracts.project import DOCUMENT, Document, RootDocument
-from feedbax.contracts.project_resolution import ProjectDiagnostic
+from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document
+from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.plugins.bootstrap import installed_packages
 from feedbax.plugins.declarations import DistributionSource
@@ -27,9 +27,9 @@ class LibrarySource:
     name: str
     folder: Traversable
 
-    def documents(self) -> dict[str, RootDocument | ProjectDiagnostic]:
+    def documents(self, regions: StoredRegionResolver) -> dict[str, RootDocument | ProjectDiagnostic]:
         stored = self._stored()
-        return {name: compose_document(stored.get, name) for name in sorted(stored)}
+        return {name: compose_document(stored.get, name, regions=regions) for name in sorted(stored)}
 
     def _stored(self) -> dict[str, Document]:
         folder = self.folder / "documents"
@@ -58,12 +58,12 @@ FIRST_TRAIN_TASK = ("point-mass-reaching", "simple-reaches-task")
 """The library and name of the task document a project's first Train reads: feedbax's simple reaches."""
 
 
-def first_train_task() -> RootDocument:
+def first_train_task(regions: StoredRegionResolver) -> RootDocument:
     library, name = FIRST_TRAIN_TASK
     (source,) = (
         source for source in installed_library_sources() if source.distribution == "feedbax" and source.name == library
     )
-    document = source.documents()[name]
+    document = source.documents(regions)[name]
     if isinstance(document, ProjectDiagnostic):
         raise ValueError(document.detail)
     return document
