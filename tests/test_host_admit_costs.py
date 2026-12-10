@@ -25,11 +25,25 @@ from feedbax.host.protocol import HostError, Job, Launch
 from feedbax.host.records import AdmissionItem, TerminalReuse
 from feedbax.host.store import Store
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.effective_success import SuccessView, store_request
+from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
+from feedbax.persistence.effective_success import PublicationConflict, SuccessView, run_ref_name, store_request
+from feedbax.persistence.store_sync import import_packet, sync_store
 
 SMALL = 4
 LARGE = 2 * SMALL
 PROJECT = "project"
+
+
+def _publish(blobs: ImmutableArtifactBlobProvider, index: int, attempt: str) -> tuple[str, ContentObjectRef]:
+    """Publish a result of the `index`th request as `attempt`, and return the request and its receipt."""
+    request = store_request(blobs, encode_request(
+        AnalysisRequestSpec(analysis_type="fixture.count", params={"index": index}), {},
+    ))
+    stored = blobs.store_object(b'{"index": %d}' % index)
+    product = Product(
+        name="figure", content=ContentRef(sha256=stored.sha256, size=stored.size_bytes, media_type="application/json"),
+    )
+    return request.id, SuccessView(blobs).publish(request, attempt=attempt, products={"figure": (product,)}).ref
 
 
 class _Saved:
@@ -44,24 +58,16 @@ class _Saved:
         self.runs: dict[str, dict] = {}
         self.admissions = 0
         for index in range(size + others):
-            request = store_request(self.blobs, encode_request(
-                AnalysisRequestSpec(analysis_type="fixture.count", params={"index": index}), {},
-            ))
-            stored = self.blobs.store_object(b'{"index": %d}' % index)
-            product = Product(
-                name="figure", content=ContentRef(sha256=stored.sha256, size=stored.size_bytes, media_type="application/json"),
-            )
             attempt = f"attempt-{index}"
-            published = SuccessView(self.blobs).publish(request, attempt=attempt, products={"figure": (product,)})
+            request, ref = _publish(self.blobs, index, attempt)
             if index >= size:
-                self.queue(f"other-{index}", request.id)
+                self.queue(f"other-{index}", request)
                 continue
             self.runs[f"run-{index}"] = {
-                "request_id": request.id, "reused_job_id": attempt,
-                "reused_receipt": published.ref.model_dump(mode="json"),
+                "request_id": request, "reused_job_id": attempt, "reused_receipt": ref.model_dump(mode="json"),
             }
             for earlier in range(history):
-                self.queue(f"earlier-{index}-{earlier}", request.id)
+                self.queue(f"earlier-{index}-{earlier}", request)
                 with self.host.db:
                     self.host.finished(self.host.get(f"earlier-{index}-{earlier}"), {"outcome": "failed"})
         for _ in range(history):
@@ -187,3 +193,25 @@ def test_a_reused_result_whose_receipt_was_replaced_is_refused(tmp_path):
     with pytest.raises(HostError) as refused:
         saved.admit(cursor)
     assert refused.value.code == "admission_changed"
+
+
+def test_an_imported_packet_changes_no_result_that_a_reuse_could_have_read(tmp_path):
+    """A packet import appends no Host event, so the admit's recheck relies on it changing no success index entry and
+    no existing run ref: it only gives a request with no result a run ref."""
+    source, packet = (ImmutableArtifactBlobProvider(tmp_path / name) for name in ("source", "packet"))
+    request, theirs = _publish(source, 0, "theirs")
+    sync_store(source, packet, StoreClosureRef(roots=(ReceiptRoot(receipt=theirs),)), destination_ref="packets/export")
+
+    holding = ImmutableArtifactBlobProvider(tmp_path / "holding")
+    _publish(holding, 0, "ours")
+    index, run = holding.read_ref(INDEX_REF), holding.read_ref(run_ref_name(request))
+    with pytest.raises(PublicationConflict):
+        import_packet(packet, holding, packet_ref="packets/export", name="theirs")
+    assert (holding.read_ref(INDEX_REF), holding.read_ref(run_ref_name(request))) == (index, run)
+
+    lacking = ImmutableArtifactBlobProvider(tmp_path / "lacking")
+    _publish(lacking, 1, "ours")
+    index = lacking.read_ref(INDEX_REF)
+    import_packet(packet, lacking, packet_ref="packets/export", name="theirs")
+    assert lacking.read_ref(INDEX_REF) == index
+    assert lacking.read_ref(run_ref_name(request)) is not None
