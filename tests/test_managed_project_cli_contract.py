@@ -537,6 +537,8 @@ def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inli
 
     def call(*args):
         code, out, err = command(state, *args)
+        if "--json" not in args:
+            return code, out, err
         return code, out, [StudioProjectWindowMapProblem.model_validate_json(line) for line in err.splitlines()]
 
     def settled(job_id):
@@ -591,6 +593,8 @@ def test_a_side_run_is_launched_listed_promoted_and_dismissed_from_the_command_l
 
     def call(*args):
         code, out, err = command(state, *args)
+        if "--json" not in args:
+            return code, out, err
         return code, out, [StudioProjectWindowMapProblem.model_validate_json(line) for line in err.splitlines()]
 
     def settled(job_id):
