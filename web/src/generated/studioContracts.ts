@@ -814,6 +814,7 @@ export interface StudioPlanStructure {
   rows: StudioPlanTrainRow[];
   window_map: StudioPlanMap;
   pending?: StudioPlanStepAddress[];
+  order?: StudioPlanStepAddress[];
 }
 
 export interface StudioPlanStepAddress {
@@ -901,6 +902,7 @@ export interface StudioSavedTrainRuns {
   step_checks?: StudioPlanStepCheck[];
   failed?: StudioPlanStepFailure[];
   started_check?: number | null;
+  order?: StudioPlanStepAddress[];
 }
 
 export interface StudioPlanRequestAddress {
@@ -9387,6 +9389,7 @@ export const StudioPlanStructureSchema: z.ZodType<StudioPlanStructure> = z.lazy(
       "rows": z.array(StudioPlanTrainRowSchema),
       "window_map": StudioPlanMapSchema,
       "pending": z.array(StudioPlanStepAddressSchema).optional(),
+      "order": z.array(StudioPlanStepAddressSchema).optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioPlanStructure>;
@@ -9526,6 +9529,7 @@ export const StudioSavedTrainRunsSchema: z.ZodType<StudioSavedTrainRuns> = z.laz
       "step_checks": z.array(StudioPlanStepCheckSchema).optional(),
       "failed": z.array(StudioPlanStepFailureSchema).optional(),
       "started_check": z.number().int().safe().nullable().optional(),
+      "order": z.array(StudioPlanStepAddressSchema).optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioSavedTrainRuns>;

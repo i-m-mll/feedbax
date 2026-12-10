@@ -10,7 +10,7 @@ import type {
 import { lastSeenQuery, recordAfterMs } from './lastSeen';
 import { ProjectEditController, type ProjectEditTransport } from './projectEditController';
 import { drawnPlanView, drawnStepPlan, type DrawnPlan } from './projectWindowPlan';
-import { withStepCompiled } from './planSteps';
+import { withStepChecked, withStepCompiled } from './planSteps';
 import { useSavedPlan } from './useSavedPlan';
 
 const fetchSavedTrainRuns = vi.hoisted(() => vi.fn());
@@ -443,8 +443,20 @@ function checkedReply(checked: Readonly<Record<string, [number, Status]>>): Stud
     ) as Partial<NonNullable<StudioSavedTrainRuns['window_map']>> },
     pending: ['first', 'second'].filter((step) => !checked[step]).map((step_id) => ({ variant: 'base', step_id })),
     step_checks: steps.map(([step_id, [check]]) => ({ variant: 'base', step_id, check })),
+    order: ['first', 'second'].map((step_id) => ({ variant: 'base', step_id })),
   };
 }
+
+// Catches: a plan whose lists follow the order its steps' checks arrived in rather than the pipeline's.
+it('holds each step of a checked reply in pipeline order whichever step is checked first', () => {
+  const event = (step: string, check: number) => ({
+    project_id: 'reach', revision: hex(1), step: { variant: 'base', step_id: step }, check, runs: checkedOf(hex(1), step, 'succeeded'),
+  });
+  const held = withStepChecked(checkedReply({ second: [1, 'succeeded'] }), event('first', 2));
+  const requests = held.window_map!.requests!.map(({ request_id }) => request_id);
+  expect(requests).toEqual(['request-first', 'request-second']);
+  expect(withStepChecked(held, event('second', 3)).window_map!.requests!.map(({ request_id }) => request_id)).toEqual(requests);
+});
 
 async function openChecked() {
   const reply = held<StudioSavedTrainRuns>();

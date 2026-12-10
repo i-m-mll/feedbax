@@ -756,6 +756,8 @@ class StudioPlanStructure(StrictModel):
     window_map: StudioPlanMap
     pending: list[StudioPlanStepAddress] = Field(default_factory=list, exclude_if=lambda value: not value)
     """Steps not compiled yet. Each arrives as a `plan_step` event, whose lists extend these."""
+    order: list[StudioPlanStepAddress] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """Every step of the revision in pipeline order, which orders each list by step; a step's share has none."""
 
 
 class StudioRunFollowedMember(StrictModel):
@@ -838,6 +840,8 @@ class StudioSavedTrainRuns(StrictModel):
     started_check: int | None = None
     """The check the request started, which supersedes any check in progress. A step's outcome numbered at or above
     it was read after the request arrived."""
+    order: list[StudioPlanStepAddress] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """Every step of the revision in pipeline order, which orders each list by step; a step's share has none."""
 
 
 class StudioPlanStepChecked(StrictModel):
