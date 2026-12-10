@@ -27,6 +27,7 @@ from feedbax.web.app import create_app
 from tests.support.host import job_row, token, wait_until
 from tests.support.saved_project import save_project
 from tests.support.portable_loaded_model import check_plan, expect, load, _loaded, seed
+from tests.support.model_archive import native_archive  # noqa: F401 -- pytest fixture
 
 
 @pytest.fixture
@@ -124,12 +125,12 @@ def test_loaded_evaluate_model_view_uses_current_authored_labels(tmp_path):
         assert "no matching wire" in problem["detail"]
 
 
-def test_copied_project_runs_loaded_evaluate_and_train_from_exact_portable_assets(host, tmp_path, monkeypatch, archive_bundle):
+def test_copied_project_runs_loaded_evaluate_and_train_from_exact_portable_assets(host, tmp_path, monkeypatch, native_archive):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1, light=1)
-    model, components, _, _, archive, checkpoint = archive_bundle
+    model, components, _, _, archive, checkpoint = native_archive
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
         seed(folders, "original")
@@ -183,8 +184,8 @@ def test_copied_project_runs_loaded_evaluate_and_train_from_exact_portable_asset
         assert check_plan(folders, "clone").plan.requests == warm.plan.requests
 
 
-def test_same_name_load_reuses_pins_and_repairs_missing_assets_at_the_checked_revision(tmp_path, archive_bundle):
-    model, components, first, _, archive, _ = archive_bundle
+def test_same_name_load_reuses_pins_and_repairs_missing_assets_at_the_checked_revision(tmp_path, native_archive):
+    model, components, first, _, archive, _ = native_archive
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
         seed(folders, "original")
@@ -226,8 +227,8 @@ def test_same_name_load_reuses_pins_and_repairs_missing_assets_at_the_checked_re
         assert len(read_active_roots(store, (_root_id(loaded),))) == 1
 
 
-def test_cold_plan_checks_assets_before_publishing_any_store_bytes(tmp_path, archive_bundle):
-    _, components, first, _, archive, _ = archive_bundle
+def test_cold_plan_checks_assets_before_publishing_any_store_bytes(tmp_path, native_archive):
+    _, components, first, _, archive, _ = native_archive
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
         seed(folders, "original")
@@ -266,8 +267,8 @@ def test_cold_plan_checks_assets_before_publishing_any_store_bytes(tmp_path, arc
         refused("linked-dir", "symlink")
 
 
-def test_loaded_model_locator_and_request_identity_survive_a_respelling(tmp_path, archive_bundle):
-    _, _, _, _, archive, _ = archive_bundle
+def test_loaded_model_locator_and_request_identity_survive_a_respelling(tmp_path, native_archive):
+    _, _, _, _, archive, _ = native_archive
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
         seed(folders, "original")

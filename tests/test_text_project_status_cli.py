@@ -28,6 +28,7 @@ from tests.support.host import run_rows
 from tests.support.store_damage import writable_store_object
 from tests.support.portable_loaded_model import check_plan, expect, load, _loaded, seed
 from tests.support.text_project_plan_cli import _edit, _files as _all_files, write_walkthrough
+from tests.support.model_archive import native_archive  # noqa: F401 -- pytest fixture
 
 
 @pytest.fixture
@@ -58,8 +59,8 @@ def _retain_train(host, folders, reviewed, registries, key):
     return snapshot
 
 
-def test_cli_reads_and_plans_a_portable_loaded_model(tmp_path, monkeypatch, capsys, archive_bundle):
-    _, _, _, _, archive, _ = archive_bundle
+def test_cli_reads_and_plans_a_portable_loaded_model(tmp_path, monkeypatch, capsys, native_archive):
+    _, _, _, _, archive, _ = native_archive
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
         seed(folders, "loaded")
