@@ -105,6 +105,48 @@ def populated_project(steps: int) -> Project:
     return Project.model_validate({"documents": documents, "steps": authored})
 
 
+def swept_project(steps: int, width: int) -> Project:
+    """A project of `steps` steps with `width` runs each, unrun: for every five, a Train swept by a Set or by values,
+    an Evaluate of each of its Models, two Analyzes of each Evaluate run and a Report of each Analyze run."""
+    groups, rest = divmod(steps, 5)
+    if rest or not groups:
+        raise ValueError(f"The project grows by five steps at a time, not to {steps}.")
+    documents, train, report = parts()
+    documents["rates"] = {"schema": "feedbax.set_document.v2", "label": "Rates", "payload": {"entries": {
+        f"r{index}": {"label": f"Rate {index}", "training": {
+            "/settings/optimizer/learning_rate/value": {"value": index / 1000},
+        }} for index in range(1, width + 1)
+    }}}
+    authored = {}
+    for group in range(groups):
+        fit = deepcopy(train) | {"label": f"Train {group}"}
+        fit["base"]["inline"]["seed"] = group
+        fit["sweep"] = {"axes": {"rate": {"values": {
+            f"v{index}": {"patches": {"settings.optimizer.learning_rate.value": {"value": index / 997}}}
+            for index in range(1, width + 1)
+        }}}} if group % 2 else {"axes": {"rate": {"set": "rates"}}}
+        evaluate = f"evaluate-{group}"
+        authored |= {
+            f"train-{group}": fit,
+            evaluate: evaluate_step(f"Evaluate {group}", group, {"step": f"train-{group}"}) | {
+                "sweep": {"axes": {"trained": {"input": "subject"}}},
+            },
+            **{f"{document}-{group}": {
+                "label": f"{document} {group}", "kind": "analyze", "base": {"document": document},
+                "inputs": {"states": {"step": evaluate}},
+                "sweep": {"axes": {"evaluated": {"input": "states"}}},
+            } for document in ("velocity-analysis", "wide-analysis")},
+            f"report-{group}": report | {
+                "label": f"Report {group}",
+                "inputs": {"velocity_summary": {
+                    "step": f"velocity-analysis-{group}", "element": "profile", "product": "figure",
+                }},
+                "sweep": {"axes": {"shown": {"input": "velocity_summary"}}},
+            },
+        }
+    return Project.model_validate({"documents": documents, "steps": authored})
+
+
 def write_project(root: Path, steps: int) -> None:
     for name, data in dump_text_project(
         populated_project(steps), ProjectConfiguration(project=root.name, store="results"),

@@ -268,9 +268,7 @@ class ProjectPlanRead:
         consumers of ``steps``, or of every step."""
         plan = self.settled.plan
         edges = {}
-        for row in plan.rows:
-            if not _within(row.key, steps):
-                continue
+        for row in plan.rows_of(steps):
             upstream = {}
             for binding in _run_inputs(row):
                 for source in binding.sources:
@@ -286,14 +284,9 @@ class ProjectPlanRead:
         this read read."""
         plan = self.settled.plan
         steps = self.steps if steps is None else steps
-        problems: dict[RunKey, list[ProjectDiagnostic]] = defaultdict(list)
-        for problem in plan.diagnostics:
-            if problem.variant is not None and problem.step is not None and problem.row is not None:
-                problems[RunKey(problem.variant, problem.step, problem.row)].append(problem)
+        problems = plan.row_diagnostics
 
-        for row in plan.rows:
-            if not _within(row.key, steps):
-                continue
+        for row in plan.rows_of(steps):
             label = row.label or row.key.row
             observed = self.history.get(row.key) or self.evaluations.get(row.key) or self.light.get(row.key)
             if observed is not None:
@@ -302,7 +295,7 @@ class ProjectPlanRead:
 
             row_problems = []
             element_problems: dict[str, list[ProjectDiagnostic]] = defaultdict(list)
-            for problem in problems[row.key]:
+            for problem in problems.get(row.key, ()):
                 if problem.element is None:
                     row_problems.append(problem)
                 else:
@@ -325,7 +318,7 @@ class ProjectPlanRead:
                         states.append(replace(
                             _analysis_status(key, label, element_problems[name], requests), requests=tuple(requests),
                         ))
-                yield _analysis_status(row.key, label, problems[row.key], states)
+                yield _analysis_status(row.key, label, list(problems.get(row.key, ())), states)
                 yield from states
             elif isinstance(row, PlannedRun):
                 yield _planned_status(row.key, label, [*row_problems, *row.problems])
@@ -405,8 +398,8 @@ class ProjectPlanRead:
                         for attempt in self.previous_train_attempts(run)
                     ],
                 )
-                for run in self.settled.plan.runs
-                if run.kind == "train" and (variants is None or run.key.variant in variants) and _within(run.key, steps)
+                for run in self.settled.plan.runs_of(steps)
+                if run.kind == "train" and (variants is None or run.key.variant in variants)
             ],
         )
         if include_window_map:
@@ -456,7 +449,12 @@ class ProjectPlanRead:
                 counts[key.variant, key.step][status.status.value] += 1
 
         rule_metrics: dict[tuple[str, str], set[str]] = defaultdict(set)
-        for key, attempts in self.attempts_by_run.items():
+        for key, attempts in (
+            self.attempts_by_run.items() if steps is None else (
+                (run.key, attempts) for run in plan.runs_of(steps)
+                if (attempts := self.attempts_by_run.get(run.key)) is not None
+            )
+        ):
             for attempt in attempts:
                 rule_metrics[key.variant, key.step].update(attempt.metric_names)
 
@@ -548,14 +546,19 @@ class ProjectPlanRead:
                     code="undeclared_metric", path="method", detail=attempts[-1].metric_problem,
                     variant=row.key.variant, step=row.key.step, row=row.key.row,
                     place=definition_place(("method",), row.document_ids.get),
-                ) for row in plan.rows if includes(row.key.variant, row.key.step)
+                ) for row in plan.rows_of(steps) if includes(row.key.variant, row.key.step)
                     if (attempts := self.attempts_by_run.get(row.key)) and attempts[-1].metric_problem is not None),
             ],
-            evaluations=[row for row in self.evaluations.values() if includes(row.key.variant, row.key.step)],
+            evaluations=[
+                row for row in (
+                    self.evaluations.values() if steps is None
+                    else (self.evaluations[run.key] for run in plan.runs_of(steps) if run.key in self.evaluations)
+                ) if includes(row.key.variant, row.key.step)
+            ],
             analysis_elements=[
                 element_results(element, requests)
                 for element, requests in zip(planned.analysis_elements, (
-                    requests for (run, _), requests in _by_element(plan.elements.values()).items()
+                    requests for (run, _), requests in _by_element(plan.elements_of(steps)).items()
                     if includes(run.variant, run.step)
                 ), strict=True)
             ],
@@ -748,13 +751,12 @@ def plan_map(
     """
     plan = settled.plan
 
-    def selected(variant: str, step: str) -> bool:
-        return (variants is None or variant in variants) and (steps is None or (variant, step) in steps)
-
+    rows = [row for row in plan.rows_of(steps) if variants is None or row.key.variant in variants]
+    runs = [run for run in plan.runs_of(steps) if variants is None or run.key.variant in variants]
     document_ids: dict[tuple[str, str], dict[str, str]] = {}
     document_uses: dict[tuple[str, str], set[str]] = defaultdict(set)
-    for row in plan.rows:
-        if not row.resolved or not selected(row.key.variant, row.key.step):
+    for row in rows:
+        if not row.resolved:
             continue
         key = row.key.variant, row.key.step
         document_uses[key].update(row.document_uses - row.followed_documents)
@@ -764,8 +766,13 @@ def plan_map(
             if shared is None
             else {path: name for path, name in shared.items() if row.document_ids.get(path) == name}
         )
-    elements = plan.elements.values()
+    elements = tuple(
+        element for element in plan.elements_of(steps) if variants is None or element.key.run.variant in variants
+    )
     conditions = _task_conditions(plan, evaluation_tasks)
+
+    def step_rows(at: tuple[str, str]) -> Sequence[PlannedRow]:
+        return plan.rows_of((at,))
 
     def bindings(variant: str, step_id: str) -> Iterator[tuple[str, InputBinding | None, bool]]:
         """Each role's authored binding, and each binding a sweep patch gives it, numbered per role."""
@@ -813,7 +820,7 @@ def plan_map(
                         row for source_variant in (
                             plan.variant_projects if reference.variants == "all"
                             else reference.variants or (variant,)
-                        ) for row in step_rows.get((source_variant, reference.step), ())
+                        ) for row in step_rows((source_variant, reference.step))
                     )),
                     subset=StudioPlanSubset(
                         terms=subset.terms, total=subset.candidates,
@@ -829,7 +836,7 @@ def plan_map(
                         ) if subset.metric_conditions is None else {}),
                     ) if subset is not None else StudioPlanSubset(
                         terms=reference.where, count=0,
-                        total=len(step_rows.get((variant, reference.step), ())), document=None,
+                        total=len(step_rows((variant, reference.step))), document=None,
                     ) if isinstance(reference.where, SubsetTerms) else None,
                 )
 
@@ -895,10 +902,10 @@ def plan_map(
     def includes(variant: str | None) -> bool:
         return variants is None or variant is None or variant in variants
 
-    step_rows: dict[tuple[str, str], list[PlannedRow]] = defaultdict(list)
-    for row in plan.rows:
-        step_rows[row.key.variant, row.key.step].append(row)
-    gathered = {at: gather_axes(rows) for at, rows in step_rows.items() if selected(*at)}
+    shown = [
+        (at, step) for at, step in plan.steps_of(steps) if variants is None or at[0] in variants
+    ]
+    gathered = {at: gather_axes(at_rows) for at, _ in shown if (at_rows := step_rows(at))}
     axis_values = {
         at: value for _, values in gathered.values() for at, value in values.items()
     }
@@ -939,7 +946,7 @@ def plan_map(
             return None
         candidates = [
             row.selection_coordinates
-            for row in step_rows[key.variant, key.step]
+            for row in step_rows((key.variant, key.step))
         ]
         row = plan.row(key)
         assert row is not None
@@ -984,11 +991,11 @@ def plan_map(
                     project.steps.get(step_id) if (project := plan.variant_projects.get(variant)) else None,
                     objective_required=any(
                         isinstance(row, PlannedAnalyzeRun) and row.objective_required
-                        for row in step_rows.get((variant, step_id), ())
+                        for row in step_rows((variant, step_id))
                     ),
                 ),
             )
-            for (variant, step_id), step in plan.steps.items() if selected(variant, step_id)
+            for (variant, step_id), step in shown
         ],
         rows=[
             StudioPlanMapRow(
@@ -1016,26 +1023,22 @@ def plan_map(
                     for axis, member in row.input_axes.items()
                 },
             )
-            for row in plan.rows if selected(row.key.variant, row.key.step)
+            for row in rows
         ],
         edges=[
             StudioPlanEdge(
                 from_key=StudioSavedTrainKey.model_validate(producer, from_attributes=True),
                 to_key=StudioSavedTrainKey.model_validate(consumer.key, from_attributes=True),
             )
-            for consumer in plan.rows if selected(consumer.key.variant, consumer.key.step)
+            for consumer in rows
             for producer in dict.fromkeys(source for binding in _run_inputs(consumer) for source in binding.sources)
         ],
         problems=problems,
         requests=[
             StudioPlanRequest(**plan_request_address(request.key), request_id=request.request_id)
-            for request in chain(plan.runs, elements)
-            if selected(run_key(request.key).variant, run_key(request.key).step)
+            for request in chain(runs, elements)
         ],
-        evaluations=[
-            _planned_evaluation(run) for run in plan.runs
-            if run.kind == "evaluate" and selected(run.key.variant, run.key.step)
-        ],
+        evaluations=[_planned_evaluation(run) for run in runs if run.kind == "evaluate"],
         analysis_elements=[
             StudioPlanElement(
                 key=StudioSavedTrainKey.model_validate(run, from_attributes=True),
@@ -1050,7 +1053,6 @@ def plan_map(
                 ],
             )
             for (run, name), requests in _by_element(elements).items()
-            if selected(run.variant, run.step)
         ],
         analysis_figures=[
             StudioProjectWindowMapFigure(
@@ -1058,7 +1060,7 @@ def plan_map(
                 name=name, caption=figure.caption,
                 data=[StudioFigureRole(id=role, name=label) for role, label in figure_role_names(figure.data).items()],
             )
-            for row in plan.rows if selected(row.key.variant, row.key.step) and isinstance(row, PlannedAnalyzeRun)
+            for row in rows if isinstance(row, PlannedAnalyzeRun)
             for name, figure in row.figures.items()
         ],
         regroup_refused=sorted(settled.regroup_refused),
@@ -1103,10 +1105,8 @@ def row_problems(
     plan: ProjectPlan, variants: tuple[str, ...] | None = None, steps: Collection[tuple[str, str]] | None = None,
 ) -> Iterator[StudioProjectWindowMapProblem]:
     """Each Problem that keeps a row of ``plan`` from running, once, at its own path."""
-    for row in plan.rows:
+    for row in plan.rows_of(steps):
         if variants is not None and row.key.variant not in variants:
-            continue
-        if steps is not None and (row.key.variant, row.key.step) not in steps:
             continue
         fields = plan.run_set_fields(row.key)
         documents = row.document_ids.get
@@ -1643,8 +1643,8 @@ class ProjectPlanService:
         )
         if reads.validity is not None:
             requests = {
-                node.request_id for node in chain(settled.plan.runs, settled.plan.light_requests.values())
-                if _within(node.key, batch)
+                node.request_id
+                for node in chain(settled.plan.runs_of(batch), settled.plan.light_requests_of(batch).values())
             }
             own = replace(view.jobs, by_request=MappingProxyType({
                 request: attempts for request, attempts in view.jobs.by_request.items() if request in requests
@@ -2308,8 +2308,8 @@ def read_settled_project_plan(
     assert checked is None or steps is not None
     reads = reads or reader.open_store(settled.store_path, settled.project_root)
     view = reads.view
-    light = {key: node for key, node in settled.plan.light_requests.items() if _within(key, steps)}
-    runs = tuple(run for run in settled.plan.runs if _within(run.key, steps))
+    light = settled.plan.light_requests_of(steps)
+    runs = settled.plan.runs_of(steps)
     requests = {run.request_id for run in runs} | {node.request_id for node in light.values()}
     jobs = reader.read_plan_attempts(
         project=settled.project_id, store=settled.store_path, requests=requests,

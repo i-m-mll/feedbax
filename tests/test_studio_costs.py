@@ -14,6 +14,7 @@ import io
 import json
 import os
 import re
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -974,6 +975,67 @@ def test_the_checked_reply_answers_before_any_step_and_the_step_checks_complete_
     for name in expected["window_map"]:
         assert merged["window_map"][name] == expected["window_map"][name], name
     assert merged == expected and runs["host_answered"] == whole["host_answered"]
+
+
+@contextmanager
+def _python_calls() -> Iterator[list[int]]:
+    """Count the Python function calls every thread makes while the block runs, in the yielded list's one item."""
+    monitoring = sys.monitoring
+    tool = next(identifier for identifier in range(6) if monitoring.get_tool(identifier) is None)
+    calls = [0]
+
+    def started(code, offset):
+        calls[0] += 1
+
+    monitoring.use_tool_id(tool, __name__)
+    try:
+        monitoring.register_callback(tool, monitoring.events.PY_START, started)
+        monitoring.set_events(tool, monitoring.events.PY_START)
+        yield calls
+    finally:
+        monitoring.set_events(tool, 0)
+        monitoring.register_callback(tool, monitoring.events.PY_START, None)
+        monitoring.free_tool_id(tool)
+
+
+def _whole_check_calls(root: Path, steps: int, width: int) -> int:
+    """The Python calls of one whole check of the swept project of ``steps`` steps of ``width`` runs, compiled."""
+    from threading import Event
+
+    from tests.support.environment_project import write_project
+    from tests.support.populated_project import swept_project
+
+    write_project(root / NAME, swept_project(steps, width))
+    with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
+        opened = client.get(_URL).json()
+        project, revision = opened["project_id"], opened["revision"]
+        folders = client.app.state.project_folders
+        folders.read_plan(project, revision=revision)
+        checked = Event()
+        with folders.step_events.subscribed([project], checked.set) as events, _python_calls() as calls:
+            reply = client.get(f"{_URL}/train-runs", params={"revision": revision})
+            assert reply.status_code == 200, reply.text
+            pending = {(step["variant"], step["step_id"]) for step in reply.json()["pending"]}
+            assert len(pending) == steps
+            while pending:
+                assert checked.wait(HANG_SECONDS)
+                checked.clear()
+                pending -= {
+                    (event.step.variant, event.step.step_id) for event in events()
+                    if event.__class__.__name__ == "StudioPlanStepChecked"
+                }
+    return calls[0]
+
+
+def test_a_whole_checks_calls_grow_with_its_rows_whether_steps_or_runs_per_step_grow(tmp_path, monkeypatch):
+    """Caught: a whole check rebuilds a plan-wide value for each row (rows squared), or walks the whole plan for each
+    step (steps times rows)."""
+    monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / "home"))
+    steps, width = 10, 3
+    base = _whole_check_calls(tmp_path / "base", steps, width)
+    more_steps = _whole_check_calls(tmp_path / "steps", 2 * steps, width)
+    wider = _whole_check_calls(tmp_path / "wider", steps, 2 * width)
+    assert more_steps < 2 * base and wider < 2 * base, (base, more_steps, wider)
 
 
 def test_checking_one_step_reads_the_receipts_of_its_own_requests_and_no_others(tmp_path, monkeypatch):
