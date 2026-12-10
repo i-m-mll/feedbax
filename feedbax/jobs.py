@@ -1652,6 +1652,8 @@ class JobService(PlanJobReader):
             # A reused producer whose output the Store does not keep, read by a run that is not reused, is reserved
             # instead: the Host runs it only if a reader will execute. Its readers then keep their edges to it.
             demand: set[str] = set()
+            # A reused Evaluate whose detail a run that is not reused cannot read runs again in the same submission.
+            unreadable: set[str] = set()
             while True:
                 decided: list[AdmissionItem | _Candidate] = []
                 needs_confirmation: dict[RunKey, str] = {}
@@ -1740,7 +1742,9 @@ class JobService(PlanJobReader):
                     unstated = unconfirmed is not None and candidate.run_key in unconfirmed
                     reusable = None
                     stale = "it is selected to run again"
-                    if eligible:
+                    if eligible and candidate.id in unreadable:
+                        stale = "its result cannot be read"
+                    elif eligible:
                         policy = (
                             "unconfirmed" if unstated
                             else "prerequisite" if not selected and unconfirmed is None
@@ -1796,9 +1800,11 @@ class JobService(PlanJobReader):
                         decided.append(candidate)
                         decisions[candidate.id] = (snapshot["cursor"] if eligible else None, reusable)
                 demand_now = _demanded(candidates, decided, reused)
-                if demand_now <= demand:
+                unreadable_now = _unreadable_producers(candidates, decided, reused, view)
+                if demand_now <= demand and unreadable_now <= unreadable:
                     break
                 demand |= demand_now
+                unreadable |= unreadable_now
             if needs_confirmation:
                 raise RunsUnconfirmed(tuple(needs_confirmation), needs_confirmation)
             decided = _within_volumes(
@@ -2643,6 +2649,24 @@ def _demanded(
         edge.job_id
         for candidate in candidates if isinstance(candidate, _Candidate) and candidate.id in admitted
         for edge in candidate.edges if not edge.authenticated_completion and edge.job_id in not_kept
+    }
+
+
+def _unreadable_producers(
+    candidates: Sequence[AdmissionItem | _Candidate], decided: Sequence[AdmissionItem | _Candidate],
+    reused: Mapping[str, PublishedSuccess], view: ResultView,
+) -> set[str]:
+    """The reused Evaluates, by candidate id, whose detail cannot be read and which a run admitted to execute or to
+    settle later reads."""
+    admitted = {candidate.id for candidate in decided if isinstance(candidate, _Candidate)}
+    read = {
+        edge.job_id
+        for candidate in candidates if isinstance(candidate, _Candidate) and candidate.id in admitted
+        for edge in candidate.edges if not edge.authenticated_completion and edge.job_id in reused
+    }
+    return {
+        job_id for job_id in read
+        if reused[job_id].receipt.evaluation_manifest is not None and isinstance(view.detail(reused[job_id].ref), str)
     }
 
 

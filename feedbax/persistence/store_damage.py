@@ -19,6 +19,10 @@ if TYPE_CHECKING:
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 
 
+EVALUATION_DETAIL = "evaluation detail"
+"""The verifier of an Evaluate manifest whose sound bytes the code cannot read as the result's detail. Only a detail
+read that succeeds clears its observation; a byte check does not."""
+
 _explicit_checks: ContextVar[frozenset[Path]] = ContextVar("explicit_store_checks", default=frozenset())
 _quiet_reads: ContextVar[bool] = ContextVar("inspect_store_without_recording_damage", default=False)
 
@@ -40,6 +44,10 @@ class KnownDamage(ArtifactBlobIntegrityError):
     def __init__(self, observation: DamageObservation) -> None:
         self.observation = observation
         super().__init__(observation.reason)
+
+
+READ_FAILURES = (OSError, ObjectVerificationError, KnownDamage)
+"""Failures of a Store read, rather than of the code reading the bytes it returned."""
 
 
 @contextmanager
@@ -184,3 +192,14 @@ def observe_failure(
     with store._exclusive_lock(create=False):
         if occurrence(store, ref) == before:
             record_damage(store, ref, error, verifier=verifier, descriptor_sha256=descriptor_sha256)
+
+
+def observe_unreadable(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, error: Exception) -> None:
+    """Record that the sound bytes of ``ref`` cannot be read as an Evaluate's detail.
+
+    Every read the failure made succeeded, so it does not depend on a writer racing the reader, and a read outside
+    the Store lock records it too.
+    """
+    with store._exclusive_lock(create=False):
+        if occurrence(store, ref) is not None:
+            record_damage(store, ref, error, verifier=EVALUATION_DETAIL)

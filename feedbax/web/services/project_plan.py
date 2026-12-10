@@ -2944,22 +2944,17 @@ class EvaluationStanding:
 
 
 def _evaluation_row(standing: EvaluationStanding) -> StudioSavedEvaluationRow:
-    """The row a response shows, with its results' detail, read now. A result whose detail cannot be read is not
-    shown, and its row says why."""
-    status, reason = standing.status, standing.reason
+    """The row a response shows, with its results' detail, read now. Its status is its standing's; a result whose
+    detail cannot be read is not shown, and the Store records why for the next status read."""
     result = None
-    if (success := standing.success) is not None:
-        detail = success.evaluation_detail()
-        if isinstance(detail, str):
-            if status in {JobStatus.SUCCEEDED, JobStatus.STALE}:
-                status, reason = JobStatus.CORRUPT, detail
-        else:
-            result = _saved_evaluation_result(success, detail, standing.subject)
+    if (success := standing.success) is not None and not isinstance(detail := success.evaluation_detail(), str):
+        result = _saved_evaluation_result(success, detail, standing.subject)
     prior = None
     if (previous := standing.previous) is not None and not isinstance(detail := previous.evaluation_detail(), str):
         prior = _saved_evaluation_result(previous, detail, None)
     return _with_results(
-        StudioSavedEvaluationRow, standing.planned, status=status, reason=reason, can_run=standing.can_run,
+        StudioSavedEvaluationRow, standing.planned, status=standing.status, reason=standing.reason,
+        can_run=standing.can_run,
         result=result, previous=prior, checkpoint_attempt=standing.checkpoint_attempt,
         bound_subject=_planned_bound(standing.latest.bound(), standing.subject) if standing.latest else None,
     )

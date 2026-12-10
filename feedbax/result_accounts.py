@@ -41,7 +41,7 @@ from feedbax.persistence.effective_success import SuccessView, run_ref_name, ter
 from feedbax.persistence.evidence import (
     EvidenceSegment, execution_evidence_identity, read_evidence_segment, read_sources, segment_objects, walk_evidence,
 )
-from feedbax.persistence.store_damage import require_sound
+from feedbax.persistence.store_damage import READ_FAILURES, observe_unreadable, require_sound
 
 if TYPE_CHECKING:
     from feedbax.planner.project_plan import ProjectPlan
@@ -113,6 +113,18 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
         if ref.sha256 not in self._sound:
             require_sound(self, ref)
             self._sound.add(ref.sha256)
+
+    def read_completely(self) -> bool:
+        """Whether every read of the current computation has succeeded so far."""
+        return not self._computing or self._computing[-1].complete
+
+    def damage_changed(self) -> None:
+        """Forget the damage records read in this request, after it has recorded one."""
+        folder = self.root / "integrity"
+        self._damage.clear()
+        self._sound.clear()
+        for path in [path for path in self._states if path.is_relative_to(folder)]:
+            del self._states[path]
 
     def damage_state(self) -> Hashable:
         """The state of the damage records' folders, read once per request: recording or clearing damage changes it."""
@@ -435,15 +447,11 @@ class ResultView(SuccessView):
         self.store.check_sound(ref)
 
     def standing(self, request: RequestId, ref: ContentObjectRef) -> ResultStanding | str:
-        """Read a result's standing, or say why something it owns cannot be read, or why its detail could not be.
+        """Read a result's standing, or say why something it owns cannot be read: a function of the Store alone.
 
         Raises ValueError or KeyError when the receipt is not a valid current receipt of the request.
         """
-        standing = self.keep(("standing", request, ref.root), lambda: self._standing(request, ref))
-        if not isinstance(standing, str) and isinstance(known := self._kept(("detail", ref.root)), _Kept):
-            if isinstance(known.value, str):
-                return known.value
-        return standing
+        return self.keep(("standing", request, ref.root), lambda: self._standing(request, ref))
 
     def _standing(self, request: RequestId, ref: ContentObjectRef) -> ResultStanding | str:
         try:
@@ -465,14 +473,21 @@ class ResultView(SuccessView):
 
     def detail(self, ref: ContentObjectRef) -> EvaluationDetail | str | None:
         """Read what an Evaluate result shows beyond its standing, checking the format of the objects it reads, or say
-        why it cannot be read; None for a result of another kind."""
+        why it cannot be read; None for a result of another kind.
+
+        A failure in which every Store read succeeded is recorded in the Store as damage to the result's manifest, so
+        that the result's standing says so in every process until a detail read succeeds.
+        """
         return self.keep(("detail", ref.root), lambda: self._detail(ref))
 
     def _detail(self, ref: ContentObjectRef) -> EvaluationDetail | str | None:
         success = self.read_receipt(ref)
         try:
-            return _read_evaluation(self.store, success)
+            return read_evaluation_detail(self.store, success)
         except (OSError, TypeError, KeyError, ValueError, ArtifactBlobIntegrityError) as error:
+            if self.store.read_completely() and not isinstance(error, READ_FAILURES):
+                observe_unreadable(self.store, success.evaluation_manifest or ref, error)
+                self.store.damage_changed()
             return f"Cannot assess the committed result: {error}"
 
     def job_standing(self, job: dict[str, Any]) -> ResultStanding | str:
@@ -528,7 +543,7 @@ def is_collected_train(job: dict[str, Any]) -> bool:
     return job["request"].startswith("train:") and job["data"].get("collected_train") is True
 
 
-def _read_evaluation(store: ImmutableArtifactBlobProvider, success: Success) -> EvaluationDetail | None:
+def read_evaluation_detail(store: ImmutableArtifactBlobProvider, success: Success) -> EvaluationDetail | None:
     """The detail of an Evaluate success, decoding its manifest, request, binding and states descriptor once each."""
     from feedbax.contracts.rollout_request import evaluation_checkpoint_coordinates
     from feedbax.persistence.canonical_evaluate import recorded_rollout_trials, states_ref
