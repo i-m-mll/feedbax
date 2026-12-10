@@ -19,6 +19,7 @@ from feedbax.contracts.effective_success import (
     Bindings,
     ExcludedInputs,
     BoundMember,
+    Product,
     Products,
     RequestObject,
     Selection,
@@ -264,9 +265,10 @@ class SuccessView:
         verify_success_content(self.store, product)
         return BoundMember(
             key=member.key,
-            content=product.content,
+            content=product.recorded,
             descriptor=product.descriptor,
             selection=Selection(receipt=origin, member=product.name, occurrence=occurrence),
+            kept=isinstance(product, Product),
         )
 
     def _verify_bound(self, decoded: DecodedRequest, member: InputMember, bound: BoundMember) -> None:

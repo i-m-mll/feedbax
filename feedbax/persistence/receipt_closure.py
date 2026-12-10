@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import (
     BoundMember,
+    Product,
     Success,
     SuccessIndex,
     read_committed_success,
@@ -194,8 +195,9 @@ class ReceiptClosure:
                         binding.selection is None
                         or product.name != binding.selection.member
                         or occurrence != binding.selection.occurrence
-                        or product.content != binding.content
+                        or product.recorded != binding.content
                         or product.descriptor != binding.descriptor
+                        or isinstance(product, Product) != binding.kept
                     ):
                         raise ValueError(f"Receipt input provenance differs for {binding.key!r}")
                     projection = product.model_dump_json().encode()
