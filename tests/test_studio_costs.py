@@ -10,6 +10,7 @@ from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from functools import wraps
 import io
+import json
 import os
 import re
 from pathlib import Path
@@ -977,8 +978,8 @@ def test_a_light_submission_calls_the_host_as_often_as_before_outputs_could_be_n
     kept, inline_host, tmp_path, monkeypatch,
 ):
     """Caught: admitting light runs, or counting their outputs against the volumes, reading the Host again, at a cost
-    that follows the project's job history. The counts are those develop made before stage 1 of 7d36171, for the
-    same submissions of a kept producer."""
+    that follows the project's job history. The counts are those develop made at 94d2cc6f4, before stage 1 of 7d36171
+    was merged into it, for the same submissions of a kept producer."""
     from feedbax.host.client import HostClient
     from tests.support.host import token
     from tests.test_held_outputs import _session
@@ -1005,8 +1006,10 @@ def test_a_light_submission_calls_the_host_as_often_as_before_outputs_could_be_n
             assert response.status_code == 202, response.text
             counts.append(dict(calls))
             session.settle(response.json())
-    before = {"jobs_snapshot": 2, "submissions": 1, "admit": 1, "warm": 1}
-    assert counts == [before, before], counts
+    assert counts == [
+        {"touched_requests": 2, "submissions": 1, "admit": 1, "warm": 1},
+        {"jobs_snapshot": 1, "touched_requests": 1, "submissions": 1, "admit": 1, "warm": 1},
+    ], counts
 
 
 def test_producers_with_equal_models_decode_to_one_model(first_compile):
@@ -1495,7 +1498,7 @@ def test_admitting_a_train_waits_for_the_steps_that_read_it_and_a_refused_train_
     launch lacks the updates a reader needs saved; or a Run refused for a Train it may not start waits for that
     Train's readers."""
     from feedbax.bin.project_commands import run_project_command
-    from feedbax.jobs import JobService
+    from feedbax.jobs import JobService, _Candidate
     from feedbax.planner.compile_session import CompileSession
 
     raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
@@ -1515,8 +1518,8 @@ def test_admitting_a_train_waits_for_the_steps_that_read_it_and_a_refused_train_
     def admit(self, token, candidates, record, *, current, **_):
         locked.update(row.key.step for row in current.plan.rows)
         catalogs.update({
-            item.run_key: item.job.launch.payload.get("checkpoint_catalog", [])
-            for item in candidates if item.job is not None and item.job.request.startswith("train:")
+            item.run_key: item.job().launch.payload.get("checkpoint_catalog", [])
+            for item in candidates if isinstance(item, _Candidate) and item.request.startswith("train:")
         })
         raise Admitted
 
@@ -1572,3 +1575,216 @@ def test_a_backend_starts_without_reading_its_recorded_folders_and_reads_only_th
         reply = client.get(f"/api/projects/{recorded[0].project_id}")
         assert reply.status_code == 200, reply.text
     assert locked.keys() == {recorded[0].path}
+
+
+def _admitted(tmp_path: Path, steps: int, monkeypatch, host, *, again: bool) -> tuple[int, Counter[str], Counter[str], int]:
+    """`feedbax run` of every step but the Trains of the populated project of ``steps`` steps, or `--again` of one
+    Evaluate step when ``again``: the rows admitted, the Host calls and Store writes it made, and the launches it built."""
+    from feedbax.bin.project_commands import run_project_command
+    from feedbax.host import HostClient
+    from feedbax.jobs import _Candidate
+    from feedbax.persistence import content_retention
+
+    root = tmp_path / str(steps)
+    calls: Counter[str] = Counter()
+    writes: Counter[str] = Counter()
+    built = Counter()
+    call, job = HostClient._call, _Candidate.job
+
+    def counted_call(self, op, **request):
+        calls[op] += 1
+        return call(self, op, **request)
+
+    def counted_job(self):
+        built[self.request] += 1
+        return job(self)
+
+    def writing(name, original):
+        def counted(*args, **kwargs):
+            writes[name] += 1
+            return original(*args, **kwargs)
+        return counted
+
+    with _studio(root, steps) as (client, _, _):
+        selectors = sorted({
+            name for name, step in client.get(_URL).json()["project"]["steps"].items() if step["kind"] != "train"
+        })
+        with monkeypatch.context() as patch:
+            patch.setattr(HostClient, "_call", counted_call)
+            patch.setattr(_Candidate, "job", counted_job)
+            patch.setattr(ImmutableArtifactBlobProvider, "store_object", writing(
+                "object", ImmutableArtifactBlobProvider.store_object,
+            ))
+            patch.setattr(content_retention, "register_roots", writing("roots", content_retention.register_roots))
+            out = io.StringIO()
+            code = run_project_command(
+                client.app.state, ["run", ".", *(("evaluate-0", "--again") if again else selectors), "--json"],
+                cwd=root / NAME, environment={}, stdout=out, stderr=io.StringIO(),
+            )
+        assert code == 0, out.getvalue()
+        items = json.loads(out.getvalue())["items"]
+    return len(items), calls, writes, sum(built.values())
+
+
+def test_a_repeated_admission_of_current_rows_reads_no_host_job_and_decides_no_validity(tmp_path, monkeypatch, inline_host):
+    """Caught: each `feedbax run` of current rows takes the Host's evidence of every row again, or decides every
+    row's validity again, though nothing happened to them since the previous one in the same backend; so a warm command
+    costs time per row, at any size."""
+    from feedbax.bin.project_commands import run_project_command
+    from feedbax.host import HostClient
+    from feedbax.validity import project_admission
+
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    repeated = {}
+    for steps in (SMALL, LARGE):
+        with _studio(tmp_path / str(steps), steps) as (client, _, _):
+            selectors = sorted({
+                name for name, step in client.get(_URL).json()["project"]["steps"].items() if step["kind"] != "train"
+            })
+
+            def run() -> tuple[int, Counter[str]]:
+                calls: Counter[str] = Counter()
+                call, decide = HostClient._call, project_admission.observe_differences
+                with monkeypatch.context() as patch:
+                    patch.setattr(HostClient, "_call", lambda self, op, **request: calls.update((op,)) or call(self, op, **request))
+                    patch.setattr(project_admission, "observe_differences", lambda *a, **k: calls.update(("decided",)) or decide(*a, **k))
+                    out = io.StringIO()
+                    code = run_project_command(
+                        client.app.state, ["run", ".", *selectors, "--json"], cwd=tmp_path / str(steps) / NAME,
+                        environment={}, stdout=out, stderr=io.StringIO(),
+                    )
+                assert code == 0, out.getvalue()
+                return len(json.loads(out.getvalue())["items"]), calls
+
+            run()
+            repeated[steps] = run()
+    (small_rows, small), (large_rows, large) = repeated[SMALL], repeated[LARGE]
+    assert small_rows < large_rows
+    assert small == large and not {"jobs_snapshot", "decided"} & small.keys(), (small, large)
+
+
+def test_admitting_current_rows_builds_writes_and_asks_the_host_nothing_per_row(tmp_path, monkeypatch, inline_host):
+    """Caught: an admission builds a launch, binds a request or writes to the Store for a row it reuses, or asks
+    the Host once per row; or, with a step to run again, builds more than that step's rows."""
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    small, large = (_admitted(tmp_path, steps, monkeypatch, inline_host, again=False) for steps in (SMALL, LARGE))
+    assert small[0] < large[0]
+    for rows, calls, writes, built in (small, large):
+        assert (built, writes) == (0, Counter()), (rows, writes, built)
+    assert small[1] == large[1]
+    small_again, large_again = (_admitted(tmp_path / "again", steps, monkeypatch, inline_host, again=True) for steps in (SMALL, LARGE))
+    assert small_again[3] == large_again[3] > 0
+
+
+def _first_build(tmp_path: Path, host, *, arms: int, others: int, earlier: int) -> dict[str, Counter]:
+    """The first `feedbax run --start-long` of a budget project's Train step of ``arms`` rows and of ``arms`` Evaluate
+    steps, all sharing their documents, with ``others`` Analyze steps it does not select, on a Store that holds
+    ``earlier`` imports of earlier admissions: how often building the rows that start decoded each document input
+    and request and stored each Store object, and the Store retention transactions it made."""
+    from hashlib import sha256
+
+    import feedbax.jobs as jobs
+    from feedbax.contracts import model_input, request_identity
+    from feedbax.jobs import JobService
+    from feedbax.persistence import artifact_custody, content_retention
+    from feedbax.web.services.project_folder import ProjectFolderService
+    from tests.support.commands import command_on
+    from tests.support.populated_project import evaluate_step
+    from tests.test_canonical_evaluate_admission import _save_project
+    from tests.test_train_dataset_inputs import budget_project
+
+    raw = budget_project(arms={"arm": "low"})
+    raw["steps"]["campaign"]["base"]["inline"]["seed"] = 0
+    raw["steps"]["campaign"]["sweep"] = {"axes": {
+        "calibration": {"input": "budget"}, "seed": {"path": "seed", "values": list(range(arms))},
+    }}
+    for index in range(arms):
+        raw["steps"][f"evaluate-{index}"] = evaluate_step(
+            f"Evaluate {index}", index, {"kind": "initial_model", "source": {"document": "point-mass"}}, "simple-reaches-task",
+        )
+    for index in range(others):
+        raw["steps"][f"other-{index}"] = deepcopy(raw["steps"]["calibration-low"]) | {"label": f"Other {index}"}
+        raw["steps"][f"other-{index}"]["deltas"][0]["patches"][0]["value"] = 10.0 + index
+    root = tmp_path / f"{arms}-{others}-{earlier}"
+    _save_project(ProjectFolderService(root), "budgets", Project.model_validate(raw))
+    store = ImmutableArtifactBlobProvider(root / "budgets" / "results")
+    for index in range(earlier):
+        store.store_rooted_object(f"earlier {index}".encode(), namespace="studio-train-request")
+
+    counts: dict[str, Counter] = {name: Counter() for name in ("inputs", "requests", "objects", "retention")}
+    building = False
+
+    def counting(name, original, key):
+        @wraps(original)
+        def counted(*args, **kwargs):
+            if building:
+                counts[name][key(*args, **kwargs)] += 1
+            return original(*args, **kwargs)
+        return counted
+
+    def built(*args):
+        nonlocal building
+        building = True
+        try:
+            return original_built(*args)
+        finally:
+            building = False
+
+    class Admitted(Exception):
+        pass
+
+    def admitted(*_, **__):
+        raise Admitted
+
+    original_built = jobs._built
+    restore, encode_input = request_identity._restore_request, model_input.encode_document_input
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(jobs, "_built", built)
+        patch.setattr(JobService, "_admit", admitted)
+        patch.setattr(model_input, "encode_document_input", counting(
+            "inputs", model_input.encode_document_input, lambda value: encode_input(value)[0].sha256,
+        ))
+        patch.setattr(request_identity, "_restore_request", counting(
+            "requests", restore, lambda payload, _: sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest(),
+        ))
+        patch.setattr(request_identity, "encode_request", counting(
+            "requests", request_identity.encode_request, lambda *_: "encoded",
+        ))
+        patch.setattr(ImmutableArtifactBlobProvider, "store_object", counting(
+            "objects", ImmutableArtifactBlobProvider.store_object, lambda self, data, **_: sha256(data).hexdigest(),
+        ))
+        for name in ("_read_index", "_write_index"):
+            patch.setattr(content_retention, name, counting(
+                "retention", getattr(content_retention, name), lambda *_, name=name: name,
+            ))
+        patch.setattr(ImmutableArtifactBlobProvider, "_exclusive_lock", counting(
+            "retention", ImmutableArtifactBlobProvider._exclusive_lock,
+            lambda self, **_: "nested" if str(self.root) in getattr(artifact_custody._store_lock_state, "held", {}) else "lock",
+        ))
+        with pytest.raises(Admitted):
+            command_on(
+                host, root, "run", root / "budgets", "campaign", *(f"evaluate-{index}" for index in range(arms)),
+                "--start-long",
+            )
+    return counts
+
+
+def test_rows_that_start_share_their_documents_and_one_store_transaction(tmp_path, monkeypatch, budget_bundle, inline_host):
+    """Caught: building the rows that start decodes or validates a document, decodes a request or stores an object
+    once per row that shares it, encodes a compile's request again to check it, or registers the Store's roots in a
+    transaction per object; or one of these grows with the rest of the project or with earlier admissions."""
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    first = _first_build(tmp_path, inline_host, arms=2, others=0, earlier=0)
+    for counts in (
+        first,
+        asked := _first_build(tmp_path, inline_host, arms=4, others=0, earlier=0),
+        project := _first_build(tmp_path, inline_host, arms=2, others=4, earlier=0),
+        history := _first_build(tmp_path, inline_host, arms=2, others=0, earlier=40),
+    ):
+        once = {name: max(counts[name].values()) for name in ("inputs", "requests", "objects")}
+        assert once == {"inputs": 1, "requests": 1, "objects": 1}, counts
+        assert "encoded" not in counts["requests"]
+        retention = counts["retention"]
+        assert (retention["lock"], retention["_read_index"], retention["_write_index"]) == (1, 1, 1), retention
+    assert len(asked["objects"]) > len(first["objects"])
+    assert project == history == first

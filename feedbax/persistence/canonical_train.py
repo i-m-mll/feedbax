@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -31,6 +30,7 @@ from feedbax.persistence.project_subject import read_imported_model
 
 if TYPE_CHECKING:
     from feedbax.contracts.request_identity import DecodedRequest
+    from feedbax.persistence.shared_build import SharedBuild
     from feedbax.execution.trial_resolution import ResolvedTrialExecution
     from feedbax.persistence.train_job import TrainJobEntry
     from feedbax.application.bundle import ApplicationRegistryBundle
@@ -198,10 +198,9 @@ def read_collected_train_job(launch: ResolvedTrainBinding) -> TrainJobEntry:
     return entry
 
 
-def _decode_train(
-    request_id: str, data: bytes, read_document: Callable[[str], bytes]
+def _train_inputs(
+    request_id: str, decoded: DecodedRequest,
 ) -> tuple[DocumentTrainingRequestSpec, ProductRef | None, ContentRef | None, ProductRef | None]:
-    decoded = decode_request(data, read_document)
     if decoded.id != request_id or not isinstance(
         decoded.spec, DocumentTrainingRequestSpec
     ):
@@ -281,53 +280,44 @@ def train_input_driver(
 
 
 def bind_canonical_train(
-    request_id: str,
-    data: bytes,
-    documents: Mapping[str, bytes],
-    store: ImmutableArtifactBlobProvider,
-    *, registries: ApplicationRegistryBundle,
+    request_id: str, data: bytes, build: SharedBuild, *, registries: ApplicationRegistryBundle,
 ) -> tuple[DocumentTrainingRequestSpec, CanonicalTrainRequestBinding]:
-    """Validate a compiler request and retain its exact factored objects in the project store."""
-    closure: dict[str, bytes] = {}
-
-    def read_document(digest: str) -> bytes:
-        raw = documents[digest]
-        closure[digest] = raw
-        return raw
-
-    request, checkpoint, imported_model, model = _decode_train(request_id, data, read_document)
+    """Validate a Train request and add its exact factored objects to ``build``'s imports."""
+    store = build.store
+    decoded, closure = build.request(request_id, data)
+    request, checkpoint, imported_model, model = _train_inputs(request_id, decoded)
     spec, method, settings = normalize_train_method(request, registries.training_methods)
     if _method_binding(spec) != _method_binding(request):
         raise ValueError("Train request must carry the resolved method key and normalized settings.")
-    datasets = train_dataset_inputs(decode_request(data, read_document))
+    datasets = train_dataset_inputs(decoded)
     if datasets.keys() != method.inputs.keys():
         raise ValueError(f"/inputs: the method reads {sorted(method.inputs)}, the request binds {sorted(datasets)}")
-    _resolve_trial(spec.trial_documents, registries, input_driver=method.input_driver(settings))
+    trial = spec.trial_documents
+    # Equal decoded trial documents are one object, which the kept value holds so that its id stays its own.
+    build.once(("trial", id(trial), spec.method, _method_binding(spec)[2]), lambda: (
+        trial, _resolve_trial(trial, registries, input_driver=method.input_driver(settings)),
+    ))
     model_receipt = None
     if model is not None:
         from feedbax.persistence.effective_success import SuccessView
         from feedbax.persistence.model_input import read_synthesized_model
 
-        model_receipt = SuccessView(store).authored_ref(model.request_id)
+        model_receipt = build.once(("model receipt", model.request_id), lambda: SuccessView(store).authored_ref(model.request_id))
         if model_receipt is None:
             raise ValueError("/inputs/checkpoint: run the selected Synthesize first.")
-        read_synthesized_model(store, model_receipt, model)
+        build.once(("synthesized", model_receipt.sha256, model.model_dump_json()), lambda: read_synthesized_model(store, model_receipt, model))
     if imported_model is not None:
         ref = document_input_object(imported_model)
-        if ref.sha256 in documents:
-            from feedbax.persistence.effective_success import store_document_inputs
-
-            decoded = decode_request(data, read_document)
-            store_document_inputs(store, decoded.inputs, documents.__getitem__)
-        source = read_document_input(imported_model, store)
+        if ref.sha256 in build.documents:
+            build.store_document_inputs(decoded.inputs)
+            source = build.document_input(imported_model)
+        else:
+            source = read_document_input(imported_model, store)
         assert isinstance(source, ImportedModelSource)
-        read_imported_model(store, source, verify_bytes=True)
-    refs = tuple(
-        store.store_rooted_object(raw, namespace="studio-train-document")
-        for _, raw in sorted(closure.items())
-    )
+        build.once(("imported", imported_model.sha256), lambda: read_imported_model(store, source, verify_bytes=True))
+    refs = tuple(build.imports.add(raw, "studio-train-document") for _, raw in sorted(closure.items()))
     return spec, CanonicalTrainRequestBinding(
-        request=store.store_rooted_object(data, namespace="studio-train-request"),
+        request=build.imports.add(data, "studio-train-request"),
         documents=refs,
         checkpoint=checkpoint,
         imported_model=imported_model,
@@ -366,11 +356,11 @@ def _verify_train_request(
         used.add(digest)
         return read_object(documents[digest])
 
-    data = read_object(binding.request)
-    request, checkpoint, imported_model, model = _decode_train(request_id, data, read_document)
+    decoded = decode_request(read_object(binding.request), read_document)
+    request, checkpoint, imported_model, model = _train_inputs(request_id, decoded)
     if (checkpoint, imported_model, model) != (binding.checkpoint, binding.imported_model, binding.model):
         raise ValueError("Canonical Train binding does not match its checkpoint input.")
-    if train_dataset_inputs(decode_request(data, read_document)) != binding.datasets:
+    if train_dataset_inputs(decoded) != binding.datasets:
         raise ValueError("Canonical Train binding does not match its dataset inputs.")
     if used != documents.keys():
         raise ValueError("Canonical Train binding does not name its exact document closure.")

@@ -221,7 +221,7 @@ def _reprepare(
     from feedbax.contracts.train_settings import normalize_train_method
     from feedbax.persistence.method_checkpoint import materialize_checkpoint_content, verify_method_checkpoint_content
     from feedbax.persistence.canonical_train import (
-        BoundStudioTrainingJobInput, CanonicalTrainRequestBinding, _decode_train, resolve_training_request_binding,
+        BoundStudioTrainingJobInput, CanonicalTrainRequestBinding, _train_inputs, resolve_training_request_binding,
         train_dataset_inputs,
     )
     from feedbax.contracts.request_identity import decode_request
@@ -230,10 +230,9 @@ def _reprepare(
     request = replay.request
     documents = {ref.sha256: ref for ref in request.documents}
     data = store.get_object(request.object)
-    spec, checkpoint, imported_model, model = _decode_train(
-        request.id, data, lambda digest: store.get_object(documents[digest]),
-    )
-    datasets = train_dataset_inputs(decode_request(data, lambda digest: store.get_object(documents[digest])))
+    decoded = decode_request(data, lambda digest: store.get_object(documents[digest]))
+    spec, checkpoint, imported_model, model = _train_inputs(request.id, decoded)
+    datasets = train_dataset_inputs(decoded)
     dataset_inputs = {}
     for role, reference in datasets.items():
         (bound,) = inputs[role]

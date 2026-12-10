@@ -1,0 +1,212 @@
+"""The Host evidence a backend keeps of the requests it has read, with the event cursor it was read at.
+
+A read lists what it needs once, keeps it, and afterwards asks the Host only which requests an event after the cursor
+touched; it reads those again and nothing else (list, then watch from the cursor). A request an event touched that the
+read did not ask for is forgotten, to be read in full when it is asked for again. An address is read again after this
+backend admits at it, since an admission can give an address a job that no event names. What the Host holds for the
+Store changes without an event, so every read takes it from the Host call it makes, and none keeps it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass, field
+from threading import Lock
+from typing import Any, cast
+
+from feedbax.contracts.request_refs import RequestId
+from feedbax.host.client import HostClient
+from feedbax.host.records import HeldState, JobsSnapshot
+
+_KEPT_WITHOUT_LAUNCH = frozenset({"succeeded", "reused", "not_chosen"})
+"""States whose rows no reader of kept evidence reads the launch of."""
+
+
+@dataclass
+class _Evidence:
+    """One project's kept evidence in one Store, valid as of ``cursor``."""
+
+    cursor: int
+    rows: dict[str, dict[str, Any]] = field(default_factory=dict)
+    own: dict[RequestId, tuple[str, ...]] = field(default_factory=dict)
+    """The jobs of each request read in full."""
+    derived: set[RequestId] = field(default_factory=set)
+    """The requests whose checkpoint evidence was read with their jobs."""
+    differences: dict[str, Any] = field(default_factory=dict)
+    catalogs: dict[RequestId, list[int]] = field(default_factory=dict)
+    finished: dict[RequestId, list[int]] = field(default_factory=dict)
+    retained: dict[RequestId, list[int]] = field(default_factory=dict)
+    terminal: dict[RequestId, dict[str, Any]] = field(default_factory=dict)
+    """Each Train request's terminal receipt by anchor job, for the Trains asked for."""
+    addresses: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    """The jobs recorded at each address read."""
+    address_requests: dict[str, frozenset[RequestId]] = field(default_factory=dict)
+    lock: Lock = field(default_factory=Lock)
+
+    def forget(self, requests: Iterable[RequestId]) -> None:
+        """Forget ``requests``, and the addresses whose jobs are theirs."""
+        self._drop(requests)
+        stale = [
+            address for address, requests in self.address_requests.items() if not requests <= self.own.keys()
+        ]
+        for address in stale:
+            del self.addresses[address], self.address_requests[address]
+
+    def _drop(self, requests: Iterable[RequestId]) -> None:
+        for request in requests:
+            for job in self.own.pop(request, ()):
+                self.differences.pop(job, None)
+            self.derived.discard(request)
+            self.terminal.pop(request, None)
+            for kept in (self.catalogs, self.finished, self.retained):
+                kept.pop(request, None)
+
+    def apply(self, snapshot: JobsSnapshot, read: Collection[RequestId], addresses: Collection[str],
+              terminal: Collection[RequestId]) -> None:
+        """Take in a Host read of the requests ``read`` with their checkpoint evidence, of ``addresses``, and of the
+        terminal receipts of the Trains ``terminal``."""
+        rows = cast(list[dict[str, Any]], snapshot["jobs"])
+        full = set(snapshot.get("requests", read))
+        jobs: dict[RequestId, list[str]] = {request: [] for request in full}
+        for row in rows:
+            if row["state"] in _KEPT_WITHOUT_LAUNCH:
+                row.pop("launch", None)
+            self.rows[row["id"]] = row
+            if row["request"] in jobs:
+                jobs[row["request"]].append(row["id"])
+        self._drop(read)
+        self.own.update((request, tuple(ids)) for request, ids in jobs.items())
+        self.derived.update(read)
+        differences = snapshot.get("checkpoint_differences", {})
+        self.differences.update(
+            (job, difference) for request in read for job in jobs[request]
+            if (difference := differences.get(job)) is not None
+        )
+        trains = {request for request in read if request.startswith("train:")}
+        trains.update(row["request"] for row in rows if row["request"].startswith("train:"))
+        for kept, read_values in (
+            (self.catalogs, snapshot.get("checkpoint_catalogs", {})),
+            (self.finished, snapshot.get("finished_checkpoints", {})),
+            (self.retained, snapshot.get("retained_checkpoints", {})),
+        ):
+            for request in trains:
+                if (value := read_values.get(request)) is None:
+                    kept.pop(request, None)
+                else:
+                    kept[request] = value
+        receipts = snapshot.get("terminal_train_receipts", {})
+        for request in terminal:
+            self.terminal[request] = {
+                job: receipts[job] for job in jobs.get(request, ()) if job in receipts
+            }
+        addressed = snapshot.get("attempt_addresses", {})
+        for address in addresses:
+            ids = tuple(job for job, named in addressed.items() if address in named)
+            self.addresses[address] = ids
+            self.address_requests[address] = frozenset(
+                row["request"] for row in rows
+                if row["request"] in full and (row["id"] in ids or row["data"].get("run_key") == address)
+            )
+
+    def snapshot(
+        self, requests: Collection[RequestId], addresses: Collection[str], terminal: Collection[RequestId],
+        held: HeldState | None,
+    ) -> JobsSnapshot:
+        """What is kept of ``requests``, the requests at ``addresses`` and the terminal receipts of ``terminal``, with
+        ``held`` as read now, in the form of the Host's snapshot."""
+        wanted = set(requests).union(*(self.address_requests[address] for address in addresses))
+        ids = [job for request in sorted(wanted) for job in self.own.get(request, ())]
+        parents = {edge["job_id"] for job in ids for edge in self.rows[job]["edges"]} - set(ids)
+        jobs = [self.rows[job] for job in (*ids, *sorted(parents)) if job in self.rows]
+        trains = {row["request"] for row in jobs if row["request"].startswith("train:")}
+        named: dict[str, list[str]] = {}
+        for address in addresses:
+            for job in self.addresses[address]:
+                named.setdefault(job, []).append(address)
+        snapshot = JobsSnapshot(
+            cursor=self.cursor, oldest_cursor=0, jobs=jobs,
+            checkpoint_differences={job: self.differences[job] for job in ids if job in self.differences},
+            checkpoint_catalogs={request: self.catalogs[request] for request in trains if request in self.catalogs},
+            finished_checkpoints={request: self.finished[request] for request in trains if request in self.finished},
+            retained_checkpoints={request: self.retained[request] for request in trains if request in self.retained},
+            attempt_addresses=named,
+            terminal_train_receipts={
+                job: receipt for request in terminal for job, receipt in self.terminal.get(request, {}).items()
+            },
+        )
+        if held is not None:
+            snapshot["held"] = held
+        return snapshot
+
+
+class KeptHostEvidence:
+    """One backend's Host evidence, by project, Store and Store identity."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._kept: dict[tuple[str, str, str | None], _Evidence] = {}
+
+    def read(
+        self, host: HostClient, *, project: str, root: str, store_id: str | None,
+        requests: Collection[RequestId], addresses: Collection[str] = (), terminal: Collection[RequestId] = (),
+    ) -> JobsSnapshot:
+        """The Host's evidence of ``requests``: their jobs and the producer jobs their edges name, their checkpoint
+        evidence, the jobs recorded at ``addresses`` and the requests of those jobs, the terminal receipts of the
+        Trains ``terminal``, and what the Host holds for the Store ``store_id``, as of the returned cursor. Raises the
+        Host's error, keeping what it kept."""
+        key = project, root, store_id
+        with self._lock:
+            evidence = self._kept.get(key)
+        if evidence is None:
+            snapshot = self._read(host, project, root, store_id, requests, addresses, terminal)
+            evidence = _Evidence(snapshot["cursor"])
+            evidence.apply(snapshot, set(requests) | set(terminal), addresses, terminal)
+            with self._lock:
+                self._kept.setdefault(key, evidence)
+            with evidence.lock:
+                return evidence.snapshot(requests, addresses, terminal, snapshot.get("held"))
+        with evidence.lock:
+            touched = host.touched_requests(
+                project=project, after=evidence.cursor, live_store_id=store_id, held_store=store_id,
+            )
+            changed = set(touched["requests"])
+            asked = set(requests) | set(terminal)
+            evidence.forget(changed - asked)
+            read = (set(requests) - evidence.derived) | (changed & asked) | (set(terminal) - evidence.terminal.keys())
+            unread = [address for address in addresses if address not in evidence.addresses]
+            if read or unread:
+                snapshot = self._read(host, project, root, store_id, read, unread, set(terminal) & read)
+                evidence.apply(snapshot, read, unread, set(terminal) & read)
+            evidence.cursor = touched["cursor"]
+            return evidence.snapshot(requests, addresses, terminal, touched.get("held"))
+
+    def admitted(
+        self, project: str, root: str, launched: Mapping[str, Collection[str]], reused: Mapping[str, str],
+    ) -> None:
+        """Read again on its next read each address an admission gave a job not yet kept there: a job it ``launched``
+        at the address, or the job it ``reused`` there when that is a job of this Host, as the Host records only those."""
+        with self._lock:
+            kept = [evidence for (name, store, _), evidence in self._kept.items() if (name, store) == (project, root)]
+        for evidence in kept:
+            with evidence.lock:
+                for address in launched.keys() | reused.keys():
+                    named = set(launched.get(address, ()))
+                    if (job := reused.get(address)) is not None and job in evidence.rows:
+                        named.add(job)
+                    if not named <= set(evidence.addresses.get(address, ())):
+                        evidence.addresses.pop(address, None)
+                        evidence.address_requests.pop(address, None)
+
+    @staticmethod
+    def _read(
+        host: HostClient, project: str, root: str, store_id: str | None, requests: Collection[RequestId],
+        addresses: Collection[str], terminal: Collection[RequestId],
+    ) -> JobsSnapshot:
+        asked = sorted(set(requests) | set(terminal))
+        return host.jobs_snapshot(
+            project=project, start_host=False, include_launch=True, requests=asked,
+            checkpoint_progress_root=root, checkpoint_admission=(root, asked),
+            attempt_addresses=(root, sorted(addresses)) if addresses else None,
+            terminal_train=(root, sorted(terminal)) if terminal else None,
+            live_store_id=store_id, held_store=store_id,
+        )

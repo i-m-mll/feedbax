@@ -146,7 +146,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
 
         # A Train that fails after a publication leaves an entry; the machine cannot close until it is collected.
         (gate / "fail-16").touch()
-        (failed_item,) = session.delegate(folders, reviewed, run_keys=(child,), token="fail").items
+        (failed_item,) = session.delegate(folders, reviewed, run_keys=(child,), token="fail", again=(child,)).items
         failed_id = failed_item.job_id
         failed = wait_until(lambda: (row := venue_row(failed_id))["outcome"] and row)
         (gate / "fail-16").unlink()
@@ -226,7 +226,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
         # The successor is held after each publication; what reaches this Mac while it runs is collected.
         for update in (16, 32, 48, 64):
             (gate / f"hold-{update}").touch()
-        (cut_item,) = session.delegate(folders, reviewed, run_keys=(child,), token="cut").items
+        (cut_item,) = session.delegate(folders, reviewed, run_keys=(child,), token="cut", again=(child,)).items
         cut = cut_item.job_id
         wait_until(lambda: (gate / "at-16").exists())
 

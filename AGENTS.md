@@ -15,7 +15,7 @@ Every project document and every file in the Store states each fact once, in the
 
 Compactness does not move work into a rollout, a training step or a keystroke. A new document kind registers a fixture with the harness.
 
-Never edit a receipt, a trace or a source list in the Store. A result leaves a Store only whole, through `feedbax store retire`, which records what it removed and why. Running it on a project's Store takes the owner's approval.
+Never edit a receipt, a trace or a source list in the Store. A result leaves a Store only whole, through `feedbax store retire`, which records what it removed and why. Running it on a project's Store takes the owner's approval. An output marked not kept is never written to the Store; its receipt records what it was.
 
 ## Processes
 
@@ -23,13 +23,15 @@ Never edit a receipt, a trace or a source list in the Store. A result leaves a S
 - Everything else is a client: a Studio window, every `feedbax` command, a script, an agent. A client asks the Service for the project's backend. A window makes its calls; a `feedbax` command sends its arguments to the backend's command route and prints what returns. It imports no project package, loads no registry, compiles no plan and runs no `uv`.
 - A client starts nothing that is already running. With no Service at the installed home it says Studio is not running; at any other home it starts that home's Service and ends it when it exits. A Host is not ended with the Service or the command that started it: admitted jobs run to their end.
 - A new command or entry adds a call to the backend, never a second way to load a project.
+- A project that tracks the installed Studio locks the Feedbax project in the installed release. No project environment reads a checkout that merges move.
 
 ## Speed
 
-- A request's cost follows what it returns, not the size of the project. It compiles no step and reads no saved result that it does not return, and it does not repeat work whose inputs are unchanged.
+- A request's cost follows what it returns, not the size of the project or of its history. It compiles no step and reads no saved result, job or record that it does not return, and it does not repeat work whose inputs are unchanged, within a request or across requests.
 - The page requests nothing for an item until that item is shown. A window shows what is ready; starting an environment or a backend is a state of the window, not a wait before it.
 - Nobody asks the owner for a speed budget. Start from the algorithm: what must be computed, from which inputs, and what can be shared, skipped or delivered in parts. Make each operation as fast as that allows, and stop when further gains are small.
 - A plan that changes a design says how the change affects speed, from reasoning about the algorithm and, where that is uncertain, from a prototype timed before the work is built.
+- A count test varies three sizes separately: what is asked, the rest of the project, and its history (earlier runs, attempts and submissions). Its counts may grow only with the first. A profile of a fixture where the request is the whole project cannot show a cost that grows with the rest, so a plan does not start from one.
 - A failed count test blocks a merge. Timed tests cover only a few high-overhead operations and record their measured floor. When one regresses, find the cause and fix it; do not raise the number. If repeated attempts give only minor progress, stop and ask the planner to reorient, and if its next best idea also gives only minor progress, finish your work and tell the owner what is still slow and why.
 
 ## Compile

@@ -73,6 +73,8 @@ def _measure(service, revision: str, selection: tuple[RunKey, ...], expected, mo
             assert replace(observed, settled=replace(
                 observed.settled, readers=expected.settled.readers,
             )) == expected
+    # A warm read takes its Host evidence from what the backend kept.
+    assert not samples.pop("snapshot")
     return {
         name: {"median_ms": median(values), "samples_ms": values}
         for name, values in samples.items()

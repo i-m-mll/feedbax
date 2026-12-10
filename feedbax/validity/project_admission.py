@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from datetime import timedelta
 from functools import cached_property
 from pathlib import Path
@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from feedbax.host.protocol import ReusePolicy
     from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
     from feedbax.application.bundle import ApplicationRegistryBundle
+    from feedbax.validity.kept import KeptValidity
 
 
 def reuse_disposition(
@@ -43,12 +44,15 @@ def reuse_disposition(
 class ProjectValidity:
     """One lock and registry observation, shared across a saved Plan or admission."""
 
-    def __init__(self, root: Path, registries: ApplicationRegistryBundle | AdmissionProjection):
+    def __init__(
+        self, root: Path, registries: ApplicationRegistryBundle | AdmissionProjection, kept: KeptValidity | None = None,
+    ):
         self.root = root
         self.registries = registries
+        self.kept = kept
 
     def refresh(self) -> ProjectValidity:
-        return type(self)(self.root, self.registries)
+        return type(self)(self.root, self.registries, self.kept)
 
     @cached_property
     def projection(self) -> AdmissionProjection:
@@ -86,6 +90,21 @@ class ProjectValidity:
     def _sources(self) -> SourceCatalog:
         return self._catalog
 
+    @property
+    def sources(self) -> SourceCatalog:
+        return self._sources
+
+    @cached_property
+    def environment_key(self) -> Hashable:
+        """What a decision reads of the registry and the environment."""
+        return tuple(sorted(self._registry.items())), tuple(sorted(self._environment.items()))
+
+    @cached_property
+    def kept_environment(self) -> int:
+        """Bring the kept decisions up to date with this observation, once, and name its registry and environment."""
+        assert self.kept is not None
+        return self.kept.begin(self)
+
     @cached_property
     def _environment(self):
         installed = (
@@ -99,15 +118,24 @@ class ProjectValidity:
         origins: Mapping[str, ContentObjectRef | ExcludedProduct] | None = None,
         checkpoint_differences: Sequence[InputDifference] = (),
     ) -> ReceiptValidity:
-        receipt = published.receipt
-        inputs = (*checkpoint_differences, *current_input_differences(view, receipt, origins=origins))
-        if receipt.evidence is None:
-            return decide_validity(published.ref, notice=VersionNotice(traced=False), input_differences=inputs)
-        notice, files = observe_differences(
-            receipt_traces(view, receipt), catalog=self._sources, registry=self._registry,
-            environment=self._environment, read_object=view.read_source,
+        from feedbax.result_accounts import ResultView
+
+        def decide(catalog: SourceCatalog) -> ReceiptValidity:
+            receipt = published.receipt
+            inputs = (*checkpoint_differences, *current_input_differences(view, receipt, origins=origins))
+            if receipt.evidence is None:
+                return decide_validity(published.ref, notice=VersionNotice(traced=False), input_differences=inputs)
+            notice, files = observe_differences(
+                receipt_traces(view, receipt), catalog=catalog, registry=self._registry,
+                environment=self._environment, read_object=view.read_source,
+            )
+            return decide_validity(published.ref, notice=notice, input_differences=inputs, file_differences=files)
+
+        if self.kept is None or not isinstance(view, ResultView):
+            return decide(self._sources)
+        return self.kept.inspect(
+            self, view, published, origins=origins, checkpoint_differences=checkpoint_differences, decide=decide,
         )
-        return decide_validity(published.ref, notice=notice, input_differences=inputs, file_differences=files)
 
 
 class RequestValidity(ProjectValidity):

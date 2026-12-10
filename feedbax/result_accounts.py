@@ -1,7 +1,9 @@
-"""What a Store says about its results, kept while the files it was read from are unchanged.
+"""What a Store says about its results, kept while what they read is unchanged.
 
-A kept value is a function of immutable Store content. Which result is current, known damage,
-validity records and validity decisions are read on every request and never kept.
+A kept value is a function of the Store objects it parsed, of the index entries it looked up, of the few files the
+Store keeps outside its objects, and of the Store's damage records. It is used again while each entry it looked up and
+each file it read, its parsed objects included, stat the same and no damage has been recorded or cleared since. The
+objects it only checked for soundness are not looked at again. Which result is current is read on every request.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
 from hashlib import sha256
+import os
 from pathlib import Path
 from threading import Lock
 from typing import Any, Literal, cast
@@ -34,36 +37,46 @@ from feedbax.contracts.request_refs import (
     BestCandidate, BestRank, ContentRef, ProductRef, RequestId, is_synthesized_model_product,
 )
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, _file_state
-from feedbax.persistence.effective_success import SuccessView, terminal_train_subject
+from feedbax.persistence.effective_success import SuccessView, run_ref_name, terminal_train_subject
 from feedbax.persistence.evidence import (
     EvidenceSegment, execution_evidence_identity, read_evidence_segment, segment_objects, walk_evidence,
 )
-from feedbax.persistence.store_damage import occurrence, require_sound
+from feedbax.persistence.store_damage import require_sound
 
 type _FileState = tuple[int, ...] | None
-type _Source = tuple[str, int] | Path
-"""A Store object's identity, or the path of a file the Store keeps outside its objects."""
+type _Source = Path | tuple[Literal["authored", "attempt"], str]
+"""A file the Store keeps outside its objects, or an entry of the success index: a request's authored receipt or an
+attempt's receipt."""
 
 
 @dataclass
 class _Reads:
-    """The files one computation has read, with their states from before each read."""
+    """What one computation has read: each file's state and each index entry, from before the read."""
 
-    sources: dict[_Source, _FileState] = field(default_factory=dict)
+    sources: dict[_Source, Any] = field(default_factory=dict)
     complete: bool = True
+
+
+@dataclass(frozen=True)
+class StoreStamp:
+    """What a kept value read from a Store, and the Store's damage records when it read them."""
+
+    sources: dict[_Source, Any]
+    damage: Hashable
 
 
 class _ObservedStore(ImmutableArtifactBlobProvider):
     """A Store reader that records what each kept computation reads, for one request."""
 
     _computing: list[_Reads]
-    _bytes: dict[_Source, bytes]
-    _states: dict[_Source, _FileState]
+    _bytes: dict[tuple[str, int], bytes]
+    _states: dict[Path, _FileState]
     _sound: set[str]
+    _damage: list[Hashable]
 
     def __init__(self, root: Path) -> None:
         super().__init__(root)
-        for name, value in (("_computing", []), ("_bytes", {}), ("_states", {}), ("_sound", set())):
+        for name, value in (("_computing", []), ("_bytes", {}), ("_states", {}), ("_sound", set()), ("_damage", [])):
             object.__setattr__(self, name, value)
 
     @contextmanager
@@ -84,9 +97,13 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
             else:
                 self._bytes.clear()
 
-    def reuse(self, sources: dict[_Source, _FileState]) -> None:
+    def reuse(self, sources: dict[_Source, Any]) -> None:
         if self._computing:
             self._computing[-1].sources.update(sources)
+
+    def record(self, source: _Source, value: Any) -> None:
+        if self._computing:
+            self._computing[-1].sources.setdefault(source, value)
 
     def check_sound(self, ref: ContentObjectRef) -> None:
         """Look up known damage once per object."""
@@ -94,35 +111,37 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
             require_sound(self, ref)
             self._sound.add(ref.sha256)
 
-    def unchanged(self, sources: dict[_Source, _FileState]) -> bool:
-        try:
-            for source, before in sources.items():
-                if not isinstance(source, Path):
-                    self.check_sound(ContentObjectRef(source))
-                if self._state(source) != before:
-                    return False
-        except (ArtifactBlobIntegrityError, OSError):
-            return False
-        return True
+    def damage_state(self) -> Hashable:
+        """The state of the damage records' folders, read once per request: recording or clearing damage changes it."""
+        if not self._damage:
+            folder = self.root / "integrity"
+            try:
+                names = sorted(name for name in os.listdir(folder) if not name.startswith("."))
+                state: Hashable = (
+                    self.path_state(folder), tuple((name, self.path_state(folder / name)) for name in names),
+                )
+            except FileNotFoundError:
+                state = None
+            self._damage.append(state)
+        return self._damage[0]
 
-    def _state(self, source: _Source) -> _FileState:
-        if source not in self._states:
-            if isinstance(source, Path):
-                try:
-                    self._states[source] = _file_state(source.lstat())
-                except FileNotFoundError:
-                    self._states[source] = None
-            else:
-                self._states[source] = occurrence(self, ContentObjectRef(source))
-        return self._states[source]
+    def path_state(self, path: Path) -> _FileState:
+        if path not in self._states:
+            try:
+                self._states[path] = _file_state(path.lstat())
+            except FileNotFoundError:
+                self._states[path] = None
+        return self._states[path]
 
     @contextmanager
-    def reading(self, source: _Source) -> Iterator[None]:
+    def reading(self, path: Path | None = None) -> Iterator[None]:
+        """Read inside the current computation: a read that fails leaves it incomplete, and a file is recorded."""
         if not self._computing:
             yield
             return
         reads = self._computing[-1]
-        reads.sources[source] = self._state(source)
+        if path is not None:
+            reads.sources.setdefault(path, self.path_state(path))
         try:
             yield
         except BaseException:
@@ -133,7 +152,7 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
         if not self._computing or not isinstance(object_ref, ContentObjectRef) or size_bytes is not None:
             return super().get_object(object_ref, size_bytes=size_bytes)
         source = object_ref.root
-        with self.reading(source):
+        with self.reading(self.object_path(object_ref)):
             if source not in self._bytes:
                 self._bytes[source] = super().get_object(object_ref)
             return self._bytes[source]
@@ -142,19 +161,24 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
     def open_owned_object(
         self, object_ref: ContentObjectRef, *, allow_damaged: bool = False,
     ) -> Iterator[Path]:
-        with self.reading(object_ref.root), super().open_owned_object(object_ref, allow_damaged=allow_damaged) as path:
+        with self.reading(), super().open_owned_object(object_ref, allow_damaged=allow_damaged) as path:
             yield path
 
     def verify_object(self, object_ref: ContentObjectRef, *, verifier: str = "object verification") -> None:
-        with self.reading(object_ref.root):
+        with self.reading():
             if not self._computing or object_ref.root not in self._bytes:
                 super().verify_object(object_ref, verifier=verifier)
+
+
+@dataclass
+class _Stamped:
+    value: StoreStamp | None = None
 
 
 @dataclass(frozen=True)
 class _Kept:
     value: Any
-    sources: dict[_Source, _FileState]
+    stamp: StoreStamp
 
 
 class _StoreAccounts:
@@ -240,26 +264,60 @@ class ResultView(SuccessView):
         self._request = self._accounts.begin()
 
     def keep[T](self, key: Hashable, compute: Callable[[], T], *, file: Path | None = None) -> T:
-        """Return a function of Store content, computed again if a file it read has changed.
+        """Return a function of Store content, computed again if anything it read has changed.
 
         ``compute`` reads only through this view, and ``file`` outside it. A computation in which a
         read fails is not kept.
         """
         kept = self._accounts.get(key)
-        if kept is None or not self.store.unchanged(kept.sources):
-            with self.store.recording() as reads:
+        if kept is None or not self.unchanged(kept.stamp):
+            with self.recorded() as stamp:
                 if file is None:
                     value = compute()
                 else:
                     with self.store.reading(file):
                         value = compute()
-            if not reads.complete:
+            if stamp.value is None:
                 return value
-            kept = _Kept(value, reads.sources)
+            kept = _Kept(value, stamp.value)
         else:
-            self.store.reuse(kept.sources)
+            self.store.reuse(kept.stamp.sources)
         self._accounts.publish(key, kept, self._request)
         return cast(T, kept.value)
+
+    @contextmanager
+    def recorded(self) -> Iterator[_Stamped]:
+        """Record what the block reads through this view; its stamp is set when every read succeeded."""
+        damage = self.store.damage_state()
+        stamped = _Stamped()
+        with self.store.recording() as reads:
+            yield stamped
+        if reads.complete:
+            stamped.value = StoreStamp(reads.sources, damage)
+
+    def unchanged(self, stamp: StoreStamp) -> bool:
+        """Whether everything ``stamp`` records reads the same in this view."""
+        if stamp.damage != self.store.damage_state():
+            return False
+        for source, before in stamp.sources.items():
+            if isinstance(source, Path):
+                current = self.store.path_state(source)
+            else:
+                ref = (self._index.authored if source[0] == "authored" else self._index.attempts).get(source[1])
+                current = ref.root if ref is not None else None
+            if current != before:
+                return False
+        return True
+
+    def authored_ref(self, request_id: RequestId) -> ContentObjectRef | None:
+        ref = super().authored_ref(request_id)
+        self.store.record(("authored", request_id), ref.root if ref is not None else None)
+        return ref
+
+    def attempt_ref(self, attempt: str) -> ContentObjectRef | None:
+        ref = super().attempt_ref(attempt)
+        self.store.record(("attempt", attempt), ref.root if ref is not None else None)
+        return ref
 
     def finish_project_read(self) -> None:
         self._accounts.finish_project_read(self._request)
@@ -300,16 +358,21 @@ class ResultView(SuccessView):
         return self.keep(("source", ref.root), lambda: self.store.get_object(ref))
 
     def terminal_train_subject(self, run: RequestId) -> TerminalTrainSubject | None:
+        with self.store.reading(self.store._ref_path(run_ref_name(run))):
+            return terminal_train_subject(self.store, run, read=self.terminal_train_subject_at)
+
+    def terminal_train_subject_at(
+        self, receipt: ContentObjectRef, request: RequestId, selection: ProductRef | None = None,
+    ) -> TerminalTrainSubject:
+        """The model product ``selection`` of ``request`` chooses in the committed receipt ``receipt``, by default its
+        last."""
         from feedbax.persistence.evaluation_subject import terminal_train_subject_at
 
-        def read(receipt: ContentObjectRef, request: RequestId, selection: ProductRef | None) -> TerminalTrainSubject:
-            selected = selection.model_dump_json() if selection is not None else None
-            return self.keep(
-                ("terminal", receipt.root, request, selected),
-                lambda: terminal_train_subject_at(self.store, receipt, request, selection=selection),
-            )
-
-        return terminal_train_subject(self.store, run, read=read)
+        selected = selection.model_dump_json() if selection is not None else None
+        return self.keep(
+            ("terminal", receipt.root, request, selected),
+            lambda: terminal_train_subject_at(self.store, receipt, request, selection=selection),
+        )
 
     def evidence_objects(self, receipt: Success) -> tuple[ContentObjectRef, ...]:
         if self._receipt_segment(receipt) is None:
@@ -346,6 +409,9 @@ class ResultView(SuccessView):
 
         Raises ValueError or KeyError when the receipt is not a valid current receipt of the request.
         """
+        return self.keep(("account", request, ref.root), lambda: self._account(request, ref))
+
+    def _account(self, request: RequestId, ref: ContentObjectRef) -> ResultAccount | str:
         try:
             success = self.read_current_format(ref)
         except (OSError, ArtifactBlobIntegrityError) as error:

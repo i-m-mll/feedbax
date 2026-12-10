@@ -555,12 +555,13 @@ def test_a_step_whose_outputs_not_kept_the_hosts_volume_cannot_take_is_refused_n
     inline_host, tmp_path, monkeypatch, reader_fails,
 ):
     """A failed reader leaves the producer's output held; the next run of the step counts it, and its own outputs not
-    kept, on one volume with room for the Evaluate's kept bytes and the held output but not for the step's runs too."""
+    kept, on one volume with room for the held output but not for the step's runs too: the producer again, and the
+    reader, which made nothing."""
     with _session(tmp_path, inline_host, monkeypatch) as session:
         jobs = session.submit("first")
         product = session.produced(session.element(jobs, PRODUCER))
         assert session.held(product) and product.recorded.size > 1000
-        _free(monkeypatch, 2 * product.recorded.size + 1000)
+        _free(monkeypatch, 2 * product.recorded.size - 1)
         response = session.client.post(f"/api/projects/{session.project}/train-runs", json={
             "revision": session.client.get(f"/api/projects/{session.project}").json()["revision"],
             "token": token("held-refused"), "again": True,

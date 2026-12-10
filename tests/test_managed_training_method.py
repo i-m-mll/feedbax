@@ -102,7 +102,7 @@ def _write_project(folders, project, store, *, evaluate_request=None):
 
 def _launch(jobs, folders, plan, step, token):
     key = next(row.key for row in plan.plan.runs if row.key.step == step)
-    (item,) = jobs.admit_plan(folders, plan, run_keys=(key,), token=token).items
+    (item,) = jobs.admit_plan(folders, plan, run_keys=(key,), token=token, again=(key,)).items
     assert item.disposition == "admitted", item.reason
     assert item.job_id is not None
     return item.job_id

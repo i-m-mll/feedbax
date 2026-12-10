@@ -190,7 +190,7 @@ def test_runs_from_temporary_interpreters_compute_with_a_host_that_outlives_them
             os.utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
             temporary = _interpreter(tmp_path / "temporary")
             run = subprocess.run(
-                [str(temporary), "-B", "-m", "feedbax.cli", "run", str(folder), "analysis-0", "--json"],
+                [str(temporary), "-B", "-m", "feedbax.cli", "run", str(folder), "analysis-0", "--again", "--json"],
                 env=os.environ | {"FEEDBAX_HOME": str(home), "PATH": f"{uv}{os.pathsep}{os.environ['PATH']}"},
                 cwd=repository, capture_output=True, text=True, timeout=HANG_SECONDS,
             )

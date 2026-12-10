@@ -18,7 +18,7 @@ from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import RunKey, compile_project
-from feedbax.contracts.request_identity import decode_request
+from feedbax.contracts.request_identity import decode_request, restore_request
 from feedbax.contracts.rollout import RolloutParameters
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.contracts.stored_model import StoredModelDocument
@@ -148,7 +148,7 @@ def test_two_crossed_wire_insertions_compose_through_saved_plan(tmp_path):
         scale = variant.graph.nodes[before.target_node]
         assert scale.type == "feedbax.Scale" and scale.params["scale"] == 0.5
     reader = PlanJobReader(HostClient(interpreter=None))
-    reader.evaluation_parameters(plan, run)
+    reader.evaluation_parameters(plan, restore_request(run.request_id, plan.requests[run.request_id], plan.documents.__getitem__))
 
 
 @pytest.mark.parametrize(("scope", "site", "stored_path"), [

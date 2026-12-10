@@ -14,9 +14,11 @@ import sqlite3
 import sys
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from feedbax._secure_fs import directory_operation
@@ -29,7 +31,7 @@ from feedbax.host.io import OWNER_ENV, encode, private_directory, socket_path, w
 from feedbax.host.executor import Executor, ProcessExecutor
 from feedbax.host.platform import FileChanges, ProcessExit, local_filesystem
 from feedbax.host.protocol import (
-    HANG_SECONDS, LIGHT_ENTRYPOINT, LIVE_STATES, MAX_RPC_BYTES, VERSION, HostError, JsonObject,
+    HANG_SECONDS, LIGHT_ENTRYPOINT, LIVE_STATES, MAX_RPC_BYTES, VERSION, WRITES, HostError, JsonObject,
     TERMINAL_STATES, SessionCloseClaim, SessionStatus,
 )
 from feedbax.host.session import SessionFence
@@ -52,11 +54,13 @@ _WAITING_OPERATIONS = {"events", "shutdown"}
 # Threads that answer reads, each with its own read-only connection.
 READERS = 4
 _READS = {
-    "jobs_snapshot", "jobs", "submissions", "record_get", "record_get_many", "checkpoint_producer",
+    "jobs_snapshot", "touched_requests", "jobs", "submissions", "record_get", "record_get_many", "checkpoint_producer",
     "stopped_checkpoint", "checkpoint_for_export",
 }
+# Session operations answered before the caller authenticates.
+_UNAUTHENTICATED = {"session_epoch", "adopt_session", "recover_session_close"}
 _SESSION_READS = {
-    "ping", "events", "jobs_snapshot", "stopped_checkpoint", "checkpoint_producer", "jobs", "submissions",
+    "ping", "events", "jobs_snapshot", "touched_requests", "stopped_checkpoint", "checkpoint_producer", "jobs", "submissions",
     "record_get", "record_get_many", "checkpoint_for_export",
 }
 
@@ -1123,25 +1127,17 @@ class Host:
                 "recover_session_close",
             }:
                 raise HostError("session_uninitialized", "This Host does not own a venue session.")
-        else:
-            if op == "session_epoch":
-                return await self._write(op, fence.epoch, **message)
-            if op == "adopt_session":
-                return await self._write(op, fence.adopt, **message)
-            if op == "recover_session_close":
-                return await self._write(op, fence.recover_close, **message)
+        elif op not in _UNAUTHENTICATED:
             fence.authenticate(access)
             if op == "session_status":
                 return await self._read(lambda store: self._session_status(store, fence))
-            if op == "claim_session_close":
-                return await self._write(op, self._claim_session_close, fence)
             policy_read = (op == "policy" and all(message.get(slot) is None for slot in ("compute", "light"))) or (
                 op == "memory" and message.get("limit") is None and not message.get("default")
             )
-            if op not in _SESSION_READS and not policy_read:
+            if op not in _SESSION_READS and op != "claim_session_close" and not policy_read:
                 fence.require_open()
-            if op == "acknowledge_collection":
-                return await self._write(op, self._acknowledge_collection, fence, **message)
+        if op in WRITES:
+            return await self._write(op, _WRITERS[op](self, message, fence))
         if op in _READS:
             return await self._read(lambda store: getattr(store, op)(**message))
         match op:
@@ -1157,27 +1153,6 @@ class Host:
                 return await self._events(**message)
             case "shutdown":
                 return await self._shutdown(**message)
-            case "retire_runtime":
-                return await self._write(op, self._retire_runtime, **message)
-            case "admit" | "admit_with_completion":
-                return await self._write(
-                    op, self._admit, message, allow_completion=op == "admit_with_completion",
-                    session_id=fence.state.session_id if fence is not None else None,
-                )
-            case "warm":
-                return await self._write(op, self.warm, **message)
-            case (
-                "policy"
-                | "memory"
-                | "stop"
-                | "mark_satisfied"
-                | "record_put"
-                | "hold_output"
-                | "keep_success"
-                | "mirror_collected_train"
-                | "mirror_collected_evaluate"
-            ):
-                return await self._write(op, self._store_write, op, message)
             case _:
                 raise HostError("invalid_request", f"Unknown host operation: {op}")
 
@@ -1325,3 +1300,39 @@ class Host:
             # Nothing will recover the jobs of an abandoned Host.
             self._end_all_workers()
         self.executor.hold_awake(False)
+
+
+def _fenced(fence: SessionFence | None) -> SessionFence:
+    assert fence is not None, "a session operation reaches its writer only on a Host that owns a session"
+    return fence
+
+
+type _Writer = Callable[[Host, dict, SessionFence | None], Callable[[], object]]
+
+# What each operation in `WRITES` runs on the writer thread, given the Host, the request and the Host's session.
+_WRITERS: dict[str, _Writer] = {
+    "session_epoch": lambda host, message, fence: partial(_fenced(fence).epoch, **message),
+    "adopt_session": lambda host, message, fence: partial(_fenced(fence).adopt, **message),
+    "recover_session_close": lambda host, message, fence: partial(_fenced(fence).recover_close, **message),
+    "claim_session_close": lambda host, message, fence: partial(host._claim_session_close, _fenced(fence)),
+    "acknowledge_collection": lambda host, message, fence: partial(
+        host._acknowledge_collection, _fenced(fence), **message,
+    ),
+    "retire_runtime": lambda host, message, fence: partial(host._retire_runtime, **message),
+    "warm": lambda host, message, fence: partial(host.warm, **message),
+    **{
+        op: lambda host, message, fence, op=op: partial(
+            host._admit, message, allow_completion=op == "admit_with_completion",
+            session_id=fence.state.session_id if fence is not None else None,
+        )
+        for op in ("admit", "admit_with_completion")
+    },
+    **{
+        op: lambda host, message, fence, op=op: partial(host._store_write, op, message)
+        for op in (
+            "policy", "memory", "stop", "mark_satisfied", "record_put", "hold_output", "keep_success",
+            "mirror_collected_train", "mirror_collected_evaluate",
+        )
+    },
+}
+assert _WRITERS.keys() == WRITES, "every operation in WRITES has a writer, and only those"
