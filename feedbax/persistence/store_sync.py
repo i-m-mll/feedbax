@@ -237,12 +237,13 @@ def _transfer[T](
     Yields the inventory, ``check``'s answer under the admission lock, and how many objects were transferred.
     The objects are read, verified and installed without either Store's lock, since a Store's objects are
     immutable; admission takes the destination's lock, asks ``check`` again, and moves the refs. A download from
-    another machine asks ``check`` first, so that a refused selection fetches nothing, and sends its bytes to
-    ``.incoming``.
+    another machine also sends its bytes to ``.incoming``. Either asks ``check`` before copying, so that a refused
+    selection copies nothing.
     """
     _open_destination(source, destination)
     if not isinstance(source, RemoteStore):
         inventory = source.read_section(partial(_inventory, source, selection))
+        destination.read_section(partial(check, inventory), create=True)
         transferred = sum(destination._clone_object_from(source, ref) for ref in inventory.objects)
         with _locked_store(destination, create=True):
             yield inventory, check(inventory), transferred
