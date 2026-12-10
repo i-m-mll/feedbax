@@ -3058,17 +3058,34 @@ class Store:
                 )
 
     def ready(self) -> list[sqlite3.Row]:
+        """The queued jobs to start now, in each slot up to its capacity: first the jobs that read a held output, last
+        those that would add one, so that the held outputs fall before they rise; otherwise in admission order."""
         return self.db.execute(
-            f"""WITH ready AS (
-                   SELECT jobs.*, row_number() OVER (PARTITION BY slot ORDER BY seq) AS position
+            f"""WITH waiting AS (
+                   SELECT jobs.*, CASE
+                       WHEN EXISTS (
+                           SELECT 1 FROM held_outputs held WHERE held.store_id=jobs.store_id AND (
+                               EXISTS (
+                                   SELECT 1 FROM edges JOIN jobs producer ON producer.id=edges.parent
+                                   WHERE edges.job=jobs.id AND producer.request=held.request
+                               )
+                               OR json_type(jobs.launch, '$.payload.retained."' || held.request || '"') IS NOT NULL
+                           )
+                       ) THEN 0
+                       WHEN json_extract(jobs.launch, '$.payload.keep') = 0 THEN 2
+                       ELSE 1
+                   END AS preference
                    FROM jobs WHERE state='queued'
                    AND NOT EXISTS (SELECT 1 FROM deferred_reuses WHERE job=jobs.id)
                    AND NOT EXISTS (SELECT 1 FROM edges WHERE job=jobs.id AND NOT satisfied)
+               ), ready AS (
+                   SELECT waiting.*, row_number() OVER (PARTITION BY slot ORDER BY preference, seq) AS position
+                   FROM waiting
                )
                SELECT ready.* FROM ready JOIN policy USING (slot)
                WHERE position <= capacity -
                    (SELECT count(*) FROM jobs active WHERE active.slot=ready.slot AND active.state IN {ACTIVE})
-               ORDER BY seq"""
+               ORDER BY preference, seq"""
         ).fetchall()
 
     def active(self) -> list[sqlite3.Row]:
