@@ -2,8 +2,9 @@ import { expect, type APIRequestContext, type APIResponse } from '@playwright/te
 import type {
   AnalysisDocument, Document, DocumentDifference, ReportDocument, SetDocument, Step, StoredFigureDocument,
   StoredModelDocument, StoredObjectiveDocument, StoredTaskDocument, StudioProjectSnapshot, StudioProjectWindowMap,
-  StudioJobSubmission, StudioProjectWindowMapStep, StudioSavedTrainRuns, StudioTrainAuthoring,
+  StudioEvaluationDetails, StudioJobSubmission, StudioProjectWindowMapStep, StudioSavedTrainRuns, StudioTrainAuthoring,
 } from '../../../src/generated/studioContracts';
+import { withEvaluationDetails, type EvaluationRow } from '../../../src/features/projectFolder/shownPlan';
 import { checkedTrainRuns, TrainRunsRefused } from './checkedRuns';
 import {
   analysisDocumentSchemaId, figureDocumentSchemaId, modelDocumentSchemaId, objectiveDocumentSchemaId, setDocumentSchemaId,
@@ -127,18 +128,33 @@ async function savedRevision(request: APIRequestContext, projectPath: string) {
   return (await saved.json() as StudioProjectSnapshot).revision;
 }
 
+/** A revision's checked runs, with the detail of every Evaluate run's results, as a window that shows them all reads it. */
+export type DetailedTrainRuns = Omit<StudioSavedTrainRuns, 'window_map'> & {
+  window_map?: Omit<StudioProjectWindowMap, 'evaluations'> & { evaluations?: EvaluationRow[] } | null;
+};
+
+async function withDetails(request: APIRequestContext, projectPath: string, runs: StudioSavedTrainRuns): Promise<DetailedTrainRuns> {
+  const keys = runs.window_map?.evaluations?.map(({ key }) => key) ?? [];
+  if (!keys.length) return runs as DetailedTrainRuns;
+  const reply = await request.post(`${projectPath}/evaluation-details`, { data: { revision: runs.revision, keys } });
+  expect(reply.ok(), await reply.text()).toBe(true);
+  const { runs: details } = await reply.json() as StudioEvaluationDetails;
+  const byRun = new Map(details.map((detail) => [JSON.stringify([detail.key.variant, detail.key.step, detail.key.row]), detail]));
+  return withEvaluationDetails(runs, byRun) as DetailedTrainRuns;
+}
+
 /**
  * The project's plan with every step checked, at `revision` or, when none is given, at the revision it is saved at; a
  * refusal that names a later revision is read again at that revision, as `atCurrentRevision` does.
  */
-export async function trainPlan(request: APIRequestContext, projectPath: string, revision?: string): Promise<StudioSavedTrainRuns> {
+export async function trainPlan(request: APIRequestContext, projectPath: string, revision?: string): Promise<DetailedTrainRuns> {
   const saved = await request.get(projectPath);
   expect(saved.ok(), await saved.text()).toBe(true);
   const origin = new URL(saved.url()).origin;
   let at = revision ?? (await saved.json() as StudioProjectSnapshot).revision;
   for (;;) {
     try {
-      return await checkedTrainRuns(origin, projectPath, at);
+      return await withDetails(request, projectPath, await checkedTrainRuns(origin, projectPath, at));
     } catch (error) {
       const current = error instanceof TrainRunsRefused && error.status === 409
         ? (JSON.parse(error.body) as { detail: { current?: string } }).detail.current : undefined;

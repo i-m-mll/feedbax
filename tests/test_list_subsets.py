@@ -6,7 +6,7 @@ import re
 import pytest
 
 from feedbax.contracts.project import Project
-from feedbax.planner.project_plan import compile_project
+from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.contracts.request_refs import BestRank, ProductRef
 from feedbax.contracts.studio_project import StudioProjectPatchBatch
 from feedbax.contracts.studio_subset import StudioSubsetToRowsRequest
@@ -135,13 +135,16 @@ def test_to_rows_freezes_one_selection_and_leaves_the_others_measured(host, tmp_
         run.key for run in plan.runs if run.kind == "evaluate" and run.inputs["subject"].member.key in first
     ), "first")
 
-    response = service.response(service.read(project, revision=saved.revision), include_window_map=True)
+    view = service.read(project, revision=saved.revision)
+    response = service.response(view, include_window_map=True)
     card = next(step for step in response.window_map.steps if step.step_id == "baseline")
     inputs = {item.id: item for item in card.inputs}
     assert [(inputs[id].subset.count, inputs[id].subset.total) for id in ("subject.0", "subject.2")] == [(2, 3), (1, 3)]
     attempts = {
-        item.bound_subject.key: item.result.job_id for item in response.window_map.evaluations
-        if item.key.step == "baseline" and item.bound_subject is not None and item.result is not None
+        bound.key: item.result.job_id for item in response.window_map.evaluations
+        if item.key.step == "baseline" and item.result is not None and (
+            bound := view.evaluations.detail(RunKey(item.key.variant, item.key.step, item.key.row)).bound_subject
+        ) is not None
     }
     assert set(attempts) == set(first) == set(inputs["subject.0"].subset.ranks)
     edit = service.subset_to_rows(project, StudioSubsetToRowsRequest(

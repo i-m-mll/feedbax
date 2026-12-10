@@ -10,7 +10,7 @@ from feedbax.cli import main
 from feedbax.contracts.jobs import JobReceipt
 from feedbax.contracts.manifest import canonical_manifest_path
 from feedbax.contracts.project import Project
-from feedbax.planner.project_plan import ElementChange, PlanRequests, compile_project, diff_plan_requests
+from feedbax.planner.project_plan import ElementChange, PlanRequests, RunKey, compile_project, diff_plan_requests
 from feedbax.application.composition import load_application
 from feedbax.planner.project_plan_io import dump_plan_requests, load_plan_requests
 from feedbax.contracts.project_sources import ValueSource
@@ -241,14 +241,18 @@ def test_saved_grouped_best_binds_and_freezes_each_group(host, tmp_path, monkeyp
         scores[run.key] = rank_train_metric(ImmutableArtifactBlobProvider(saved.store_path), path.read_bytes(), receipt, attempt, "train_loss").value
 
     restart(host)
-    response = service.response(service.read(project, revision=saved.revision), include_window_map=True)
+    checked = service.read(project, revision=saved.revision)
+    response = service.response(checked, include_window_map=True)
     subset = next(step for step in response.window_map.steps if step.step_id == "baseline").inputs[0].subset
     assert tuple(subset.ranks) == tuple(ranks)
     assert [(item.coordinates, tuple(item.ranks)) for item in subset.rank_groups] == [
         (group.coordinates, group.ranks) for group in groups
     ]
     assert {row.result.validity.state for row in response.window_map.evaluations} == {"current"}
-    bindings = {row.key.row: row.bound_subject for row in response.window_map.evaluations}
+    bindings = {
+        row.key.row: checked.evaluations.detail(RunKey(row.key.variant, row.key.step, row.key.row)).bound_subject
+        for row in response.window_map.evaluations
+    }
     view = SuccessView(ImmutableArtifactBlobProvider(saved.store_path))
     expected = {}
     snapshots = []

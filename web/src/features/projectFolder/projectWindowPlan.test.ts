@@ -3,7 +3,8 @@ import type { Project, StudioProjectWindowMapRow, StudioSavedTrainRuns } from '@
 import { layoutPipelineMap } from '@/components/pipeline/pipelineMapLayout';
 import { mapInputRows } from '@/components/pipeline/mapInputRows';
 import type { PlanStepView } from '@/features/pipeline/planView';
-import { projectWindowPlan, withAuthoredSteps } from './projectWindowPlan';
+import { projectWindowPlan, savedRunId, withAuthoredSteps } from './projectWindowPlan';
+import { withEvaluationDetails } from './shownPlan';
 
 it('counts a step\'s chosen runs only, so a step whose chosen runs all succeeded reads as done', () => {
   const row = (name: string, status: StudioProjectWindowMapRow['status']): StudioProjectWindowMapRow => ({
@@ -28,7 +29,7 @@ it('counts a step\'s chosen runs only, so a step whose chosen runs all succeeded
 });
 
 // Catches: an Evaluate's run reading the wrong result, or its attempt's times in the wrong unit.
-it('records an Evaluate run\'s trials, replicates and attempt times from its result', () => {
+it('records an Evaluate run\'s size and attempt times from its standing, and its trials and replicates once its detail is read', () => {
   const key = { variant: 'base', step: 'evaluate', row: 'default' };
   const project: Project = { steps: { evaluate: { kind: 'evaluate', label: 'Evaluate', base: { inline: {} } } } };
   const trials = 3;
@@ -41,15 +42,17 @@ it('records an Evaluate run\'s trials, replicates and attempt times from its res
       rows: [{ key, name: 'default', label: 'default', status: 'succeeded', on_run: 'settled', coordinates: {} }],
       edges: [], problems: [],
       evaluations: [{ key, request_id: 'r', status: 'succeeded', reason: null, can_run: true, trials, result: {
-        job_id: 'j', trials, replicates: 4, receipt: { manifest_id: 'm', manifest_sha256: 'a'.repeat(64) },
-        checkpoint_source: null, size_bytes: 2048,
+        job_id: 'j', receipt: { manifest_id: 'm', manifest_sha256: 'a'.repeat(64) }, size_bytes: 2048,
         provenance: { feedbax_commit: 'c', feedbax_dirty: false, lock_sha256: null, platform: 'darwin',
           started_at: '2026-11-27T10:00:00Z', ended_at: '2026-11-27T10:01:30Z' },
       } }],
     },
   };
   const names = { documents: {}, steps: { evaluate: 'Evaluate' }, elements: {} };
-  const [run] = projectWindowPlan(project, { base: names }, saved, 'base').steps[0].runs;
+  const standing = projectWindowPlan(project, { base: names }, saved, 'base').steps[0].runs[0];
+  expect(standing.record).toMatchObject({ trials: undefined, replicates: undefined, sizeBytes: 2048 });
+  const detailed = withEvaluationDetails(saved, new Map([[savedRunId(key), { key, result: { trials, replicates: 4 } }]]));
+  const [run] = projectWindowPlan(project, { base: names }, detailed, 'base').steps[0].runs;
   expect(run.record).toEqual({ trials: 3, replicates: 4, sizeBytes: 2048,
     span: { startMs: Date.UTC(2026, 10, 27, 10), endMs: Date.UTC(2026, 10, 27, 10, 1, 30) } });
 });

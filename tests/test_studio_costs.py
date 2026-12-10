@@ -2525,3 +2525,81 @@ def test_a_cold_run_of_trains_and_their_evaluates_reads_and_derives_each_asked_t
         assert len(found["terminal"]) == len(asked) and set(found["terminal"].values()) == {1}, (name, found)
     later = {name: sum(found["reads"][1:]) for name, found in counts.items()}
     assert later["one asked"] == later["rest of the project"] == later["history"] <= later["two asked"], counts
+
+
+def _shown_detail_decodes(
+    root: Path, steps: int, shown: int, again: int, monkeypatch, host,
+) -> tuple[dict[str, dict[str, Counter[str]]], Any]:
+    """What a window's map read, and then its detail read of the first ``shown`` Evaluate runs, decode from the Store in
+    a backend that has read nothing, after ``evaluate-0`` was run ``again`` more times: the Evaluate details, manifests,
+    resolved bindings and states descriptors, by the receipt or object they were read for; and the detail read's
+    reply."""
+    from feedbax import result_accounts
+    from feedbax.bin.project_commands import run_project_command
+    from feedbax.host_evidence import KeptHostEvidence
+    from feedbax.persistence import canonical_evaluate, evaluation_subject
+    from feedbax.validity.kept import KeptValidity
+
+    reads: dict[str, dict[str, Counter[str]]] = {}
+    with _studio(root, steps) as (client, _, revision):
+        for _ in range(again):
+            out = io.StringIO()
+            code = run_project_command(
+                client.app.state, ["run", ".", "evaluate-0", "--again", "--json"], cwd=root / NAME, environment={},
+                stdout=out, stderr=io.StringIO(),
+            )
+            assert code == 0, out.getvalue()
+            for item in json.loads(out.getvalue())["items"]:
+                wait_until(lambda job=item["job_id"]: (row := job_row(host, job)) and row["outcome"] is not None)
+        jobs = client.app.state.job_service
+        jobs._kept_validity, jobs._host_evidence = KeptValidity(), KeptHostEvidence()
+        result_accounts._store_accounts.cache_clear()
+        for phase, read in (
+            ("map", lambda: _plan(client, revision)),
+            ("detail", lambda: client.post(f"{_URL}/evaluation-details", json={"revision": revision, "keys": [
+                _row(f"evaluate-{index}") for index in range(shown)
+            ]})),
+        ):
+            decoded = reads[phase] = {name: Counter() for name in ("detail", "manifest", "binding", "descriptor")}
+            with monkeypatch.context() as patch:
+                for kind, module, name, digest in (
+                    ("detail", result_accounts, "read_evaluation_detail", lambda _, success: success.attempt),
+                    ("manifest", evaluation_subject, "read_success_evaluation", lambda _, success: success.attempt),
+                    ("binding", canonical_evaluate, "read_resolved_evaluation", lambda _, manifest: manifest.id),
+                    ("descriptor", result_accounts, "_states_descriptor", lambda _, states: states.descriptor_sha256),
+                ):
+                    def counted(*args, _kind=kind, _digest=digest, _original=getattr(module, name), **kwargs):
+                        if not in_host_process():
+                            decoded[_kind][_digest(*args)] += 1
+                        return _original(*args, **kwargs)
+                    patch.setattr(module, name, counted)
+                answered = read()
+    return reads, answered
+
+
+def test_a_window_reads_the_detail_of_the_evaluate_runs_it_shows_and_no_others(tmp_path, monkeypatch, inline_host):
+    """Caught: a window map that reads the detail of every Evaluate run it maps (its manifest, resolved binding and
+    states descriptor), so a window showing a step of 240 runs for the first time reads 240 results; or a detail read
+    whose cost grows with the runs it does not return or with their earlier attempts.
+
+    Varies the runs shown, the rest of the project and the earlier attempts of the shown run."""
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    variants = {
+        "one shown": (SMALL, 1, 0),
+        "two shown": (LARGE, 2, 0),
+        "rest of the project": (LARGE, 1, 0),
+        "earlier attempts": (SMALL, 1, 2),
+    }
+    counts = {}
+    for name, (steps, shown, again) in variants.items():
+        reads, answered = _shown_detail_decodes(
+            tmp_path / name.replace(" ", "-"), steps, shown, again, monkeypatch, inline_host,
+        )
+        assert not any(reads["map"].values()), (name, reads["map"])
+        assert answered.status_code == 200, answered.text
+        assert len(runs := answered.json()["runs"]) == shown and all("trials" in run["result"] for run in runs), runs
+        detail = reads["detail"]
+        assert len(detail["detail"]) == shown and set(detail["detail"].values()) == {1}, (name, detail)
+        counts[name] = {kind: sum(digests.values()) for kind, digests in detail.items()}
+    assert counts["rest of the project"] == counts["earlier attempts"] == counts["one shown"], counts
+    assert all(count == 2 * counts["one shown"][kind] for kind, count in counts["two shown"].items()), counts

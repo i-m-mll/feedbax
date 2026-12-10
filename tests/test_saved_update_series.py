@@ -3,6 +3,7 @@
 from copy import deepcopy
 import pytest
 
+from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.effective_success import EvaluationSubjectValue, success_content_ref
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.array_container import ArrayContainerReader
@@ -228,16 +229,18 @@ def test_saved_series_settles_late_partial_and_all_gap_results(host, trained, tm
     for item in submission.items:
         jobs.read_evaluation_result(store=plan.store_path, job_id=item.job_id)
     service = ProjectPlanService(folders, jobs)
-    projected = service.response(service.read(project, revision=plan.revision), include_window_map=True)
+    view = service.read(project, revision=plan.revision)
+    projected = service.response(view, include_window_map=True)
     results = {row.key.step: row for row in projected.window_map.evaluations}
     curves = {}
     for step, expected, observed in (("baseline", [1, 2, 3, 4], [1, 3]), ("empty", [2, 4], [])):
         evaluation = results[step]
+        detail = view.evaluations.detail(RunKey(evaluation.key.variant, step, evaluation.key.row)).result
         assert evaluation.checkpoint_series.requested == expected
         assert evaluation.checkpoint_series.subject.step == "train"
-        assert evaluation.result.placement == "ordinary"
-        assert [source.completed_updates for source in evaluation.result.checkpoint_sources or []] == observed
-        assert [gap.model_dump() for gap in evaluation.result.checkpoint_gaps] == [
+        assert detail.placement == "ordinary"
+        assert [source.completed_updates for source in detail.checkpoint_sources or []] == observed
+        assert [gap.model_dump() for gap in detail.checkpoint_gaps] == [
             {"update": update, "reason": "checkpoint_unavailable"} for update in expected if update not in observed
         ]
         read = StudioSavedEvaluationRead(revision=plan.revision, key=evaluation.key, job_id=evaluation.result.job_id)
@@ -251,8 +254,8 @@ def test_saved_series_settles_late_partial_and_all_gap_results(host, trained, tm
         assert curve.requested == expected
         assert curve.receipt == evaluation.result.receipt
         assert curve.lineage == [producer.job_id]
-        assert curve.gaps == evaluation.result.checkpoint_gaps
-        assert evaluation.result.trials == len(curve.trials)
+        assert curve.gaps == detail.checkpoint_gaps
+        assert detail.trials == len(curve.trials)
         assert [point.checkpoint.completed_updates for point in curve.points] == observed
         with jobs.read_evaluation_result(store=plan.store_path, job_id=read.job_id).open_states() as dataset:
             if observed:

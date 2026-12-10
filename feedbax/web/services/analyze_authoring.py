@@ -593,11 +593,11 @@ def _states_port(
         return None
     states = None
     for member in dict.fromkeys(members):
-        evaluation = view.evaluations.get(member)
-        if evaluation is None or evaluation.result is None:
+        standing = view.evaluations.standings.get(member)
+        if standing is None or (success := standing.success) is None or isinstance(success.evaluation_detail(), str):
             return None
-        result = service.jobs.read_evaluation_result(store=view.settled.store_path, job_id=evaluation.result.job_id)
-        if result.receipt != evaluation.result.receipt:
+        result = service.jobs.read_evaluation_result(store=view.settled.store_path, job_id=success.job_id)
+        if result.receipt != success.successful_receipt:
             raise ValueError("A selected Evaluate receipt changed.")
         with result.open_states() as dataset:
             descriptor = dataset.descriptor

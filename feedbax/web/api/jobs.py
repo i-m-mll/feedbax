@@ -61,6 +61,8 @@ from feedbax.contracts.jobs import (
     RunPodMachineOffers,
     RunPodNoAccount,
     StudioStepTrials,
+    StudioEvaluationDetails,
+    StudioEvaluationDetailsRead,
 )
 from feedbax.contracts.project import Sha256
 from feedbax.contracts.project_inputs import ProjectName
@@ -223,6 +225,19 @@ def step_trials(
     try:
         return _project_response(response, lambda: request.app.state.project_plan.step_trials(
             project_id, revision=revision, variant=variant, step=step,
+        ))
+    except HostError as exc:
+        raise _host_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/evaluation-details")
+def evaluation_details(
+    project_id: ProjectName, body: StudioEvaluationDetailsRead, request: Request, response: Response,
+) -> StudioEvaluationDetails:
+    """What the saved results of the Evaluate runs a window shows recorded."""
+    try:
+        return _project_response(response, lambda: request.app.state.project_plan.evaluation_details(
+            project_id, revision=body.revision, keys=[RunKey(key.variant, key.step, key.row) for key in body.keys],
         ))
     except HostError as exc:
         raise _host_error(exc) from exc

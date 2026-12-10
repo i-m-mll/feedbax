@@ -12,6 +12,7 @@ import {
   type RunMemory,
   type StudioJobEvent,
   type StudioMachineApproval,
+  type StudioEvaluationDetailsRead,
   type StudioSavedEvaluationRead,
   type StudioSavedEvaluationReplayRequest,
   type StudioSavedMachineQuoteRequest,
@@ -69,6 +70,12 @@ export function fetchRunFollowed(project: string, revision: string, variant: str
 export function fetchSavedTrainRuns(project: string, revision: string, signal?: AbortSignal) {
   const query = new URLSearchParams({ revision });
   return readContract(`${savedTrainRunsPath(project)}?${query}`, 'StudioSavedTrainRuns', { signal });
+}
+
+/** What the saved results of the Evaluate runs `keys` recorded, which the window reads for the runs it shows. */
+export function fetchEvaluationDetails(project: string, read: StudioEvaluationDetailsRead, signal?: AbortSignal) {
+  return readContract(`/api/projects/${encodeURIComponent(project)}/evaluation-details`, 'StudioEvaluationDetails', { signal },
+    { contract: 'StudioEvaluationDetailsRead', body: read });
 }
 
 /** The update a stopped Train job's checkpoint holds, which an Evaluate can start from. */
