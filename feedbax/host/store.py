@@ -6,7 +6,8 @@ import re
 import sqlite3
 import time
 import traceback
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NamedTuple
 from uuid import uuid4
@@ -308,9 +309,36 @@ class Store:
                 ALTER TABLE edges ADD COLUMN binding TEXT;
                 COMMIT;
             """)
-        self.event_head = self.db.execute("SELECT coalesce(max(cursor), 0) FROM events").fetchone()[
-            0
-        ]
+        self.event_head = self.head()
+
+    @classmethod
+    def reader(cls, path: Path) -> "Store":
+        """A Store over a read-only connection to the database at `path`, which a writer has already opened.
+
+        Its reads run inside `reading`; a write through it fails.
+        """
+        store = cls.__new__(cls)
+        store.db = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, isolation_level=None)
+        store.db.row_factory = sqlite3.Row
+        store.deferred = DeferredAdmissions(store)
+        store.event_head = 0
+        return store
+
+    def head(self) -> int:
+        return self.db.execute("SELECT coalesce(max(cursor), 0) FROM events").fetchone()[0]
+
+    @contextmanager
+    def reading(self) -> Iterator[None]:
+        """Run the block in one read transaction of a `reader`, so its rows and `event_head` are one state."""
+        self.db.execute("BEGIN")
+        try:
+            self.event_head = self.head()
+            yield
+            if not self.db.in_transaction:
+                raise RuntimeError("A Host read ended its own read transaction.")
+        finally:
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
 
     def _upgrade_progress(self) -> None:
         """Rewrite a Train's progress recorded as updates done out of a total as the one progress record."""
@@ -628,14 +656,14 @@ class Store:
     ) -> "TrainJobEntry":
         from feedbax.host.job_completion import training_binding_path
         from feedbax.host.train_success import bind_train_inputs
-        from feedbax.persistence.train_job import TrainJobEntry, read_train_job
+        from feedbax.persistence.train_job import TrainJobEntry, read_train_job_entry
 
         binding = payload["canonical_request"]
         request = RequestObject.model_validate({
             "id": row["request"], "object": binding["request"], "documents": binding["documents"],
         })
         if source := payload.get("collected_resume"):
-            original = read_train_job(view.store, source)
+            original = read_train_job_entry(view.store, source)
             if original.request != request:
                 raise ValueError("Collected Resume differs from its original Train request")
             inputs = original.inputs

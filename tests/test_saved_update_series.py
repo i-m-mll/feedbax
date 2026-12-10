@@ -352,10 +352,12 @@ def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(host, 
     resumed = jobs.resume(producer.job_id, token("resume"), guards=no_guards)
     try:
         wait_until(lambda: (tmp_path / "resumed-interior").exists())
-        pending = saved_evaluation().checkpoint_attempt.pending
+        # The worker has published update 4; the Host reports it once it has read that event.
+        pending = wait_until(lambda: (
+            pending if (pending := saved_evaluation().checkpoint_attempt.pending).next_update is None else None
+        ))
         assert pending.producer_job_id == resumed.job_id
         assert pending.state == "running"
-        assert pending.next_update is None
     finally:
         (tmp_path / "finish-train").touch()
     wait_until(lambda: job_row(host, resumed.job_id, "succeeded"))
