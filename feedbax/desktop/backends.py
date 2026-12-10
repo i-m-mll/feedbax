@@ -233,14 +233,13 @@ class Backends:
                 raise TicketRefused(fault)
             if isinstance(environment, StudioRuntime):
                 return None
-            starting()
             with ThreadPoolExecutor(max_workers=1, thread_name_prefix="studio-host") as checks:
                 matching = checks.submit(timed.call, "the Host check", require_matching_host, HostClient(
                     self._paths.host, interpreter=self._runtime.host_interpreter(environment.interpreter),
                 ))
                 try:
                     with timed("the backend's start"):
-                        backend = self._supervisor.serve(root, lambda: self._start(environment))
+                        backend = self._supervisor.serve(root, lambda: self._start(environment, starting))
                 except (OSError, ValueError) as error:
                     _LOG.warning("Could not start project backend: %s", error)
                     raise TicketRefused(TicketFault.BACKEND_FAILED) from error
@@ -265,7 +264,8 @@ class Backends:
         finally:
             gate.release()
 
-    def _start(self, environment: UvProject) -> _Backend:
+    def _start(self, environment: UvProject, starting: Callable[[], None]) -> _Backend:
+        starting()
         with ExitStack() as scope:
             listener = scope.enter_context(bind_studio(self._paths, environment=environment.root))
             endpoint = Endpoint.create(listener.getsockname()[1])

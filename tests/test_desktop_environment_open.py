@@ -296,7 +296,15 @@ def test_opening_streams_before_backend_ready_and_syncs_only_after_an_edit(tmp_p
                 connection.close()
 
             assert calls.read_text().splitlines() == ["lock", "workspace", "sync"]
-            call_ticket(address, body, timeout=HANG_SECONDS)
+            connection = _LocalConnection(address, timeout=HANG_SECONDS)
+            try:
+                connection.request(
+                    "POST", "/_desktop/ticket", body=json.dumps(body), headers={"Content-Type": "application/json"},
+                )
+                with connection.getresponse() as response:
+                    assert [json.loads(line)["state"] for line in response][1:] == ["ready"]
+            finally:
+                connection.close()
             assert calls.read_text().splitlines() == ["lock", "workspace", "sync"]
 
             lock = folder.parent / "uv.lock"
