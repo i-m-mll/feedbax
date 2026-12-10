@@ -181,6 +181,7 @@ async def _serve(
     from feedbax.desktop.remote_runs import load_remote_runs
     from feedbax.desktop.transport import DesktopTransport, ScriptedWindows
     from feedbax.web.app import create_studio_app
+    from feedbax.web.serve import log_config
 
     release = service.release
     runtime: dict[str, object] = (
@@ -214,6 +215,7 @@ async def _serve(
             proxy_headers=False,
             timeout_graceful_shutdown=5,
             lifespan="on",
+            log_config=log_config(),
         )
     )
 
