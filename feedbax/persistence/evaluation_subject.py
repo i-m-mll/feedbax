@@ -14,7 +14,7 @@ from feedbax.contracts.base import ParentRef, Provenance
 from feedbax.contracts.manifest import EvaluationRunManifest, TrainingRunManifest, load_manifest_bytes, training_run_manifest_id
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.model_origin import SynthesizedModelOrigin
-from feedbax.contracts.request_identity import DecodedRequest
+from feedbax.contracts.request_identity import DecodedRequest, effective_binding_id
 from feedbax.contracts.request_refs import (
     BatchMember, BatchSetMember, BestRank, ConditionalProduct, ContentRef, InputMember, LastMember, ProductRef, RequestId, UpdateSeriesMember,
     is_synthesized_model_product,
@@ -24,7 +24,8 @@ from feedbax.persistence.canonical_train import StoredTrainBinding
 from feedbax.contracts.rollout import ROLLOUT_TYPE, ResolvedRolloutMember, RolloutParameters
 from feedbax.contracts.jobs import JobReceipt
 from feedbax.persistence.canonical_evaluate import (
-    SynthesizedSubjectBinding, decode_evaluation_manifest, evaluation_manifest_id, read_resolved_evaluation,
+    EvaluationManifestRead, SynthesizedSubjectBinding, evaluation_manifest_id, read_evaluation_manifest,
+    read_resolved_evaluation,
     states_product, states_ref, verified_imported_subject, verify_initial_rollout, verify_rollout_selection,
     verify_rollout_trial_axis, verify_synthesized_rollout,
 )
@@ -411,16 +412,28 @@ def verify_initial_evaluation_states(
                 raise ValueError("Initial Evaluate summary differs from the retained objective")
 
 
-def verify_evaluation_success_evidence(
-    store: ImmutableArtifactBlobProvider, success: Success, *, visitors: ClosureVisitors | None = None,
-    verify_bound_closure: bool = True,
-) -> tuple[ContentObjectRef, ...]:
+def read_success_evaluation(store: ImmutableArtifactBlobProvider, success: Success) -> EvaluationManifestRead:
+    """The manifest, request and resolved binding of an Evaluate success, each decoded once."""
     ref = success.evaluation_manifest
     assert ref is not None
-    manifest, params, subject = decode_evaluation_manifest(
+    return read_evaluation_manifest(
         store, store.get_object(ref), ref, success.attempt, success.request.id,
         JobReceipt(manifest_id=evaluation_manifest_id(success.attempt), manifest_sha256=ref.sha256),
     )
+
+
+def verify_evaluation_success_evidence(
+    store: ImmutableArtifactBlobProvider, success: Success, *, visitors: ClosureVisitors | None = None,
+    verify_bound_closure: bool = True, read: EvaluationManifestRead | None = None,
+    descriptor: DatasetDescriptor | None = None,
+) -> tuple[ContentObjectRef, ...]:
+    """Check an Evaluate success against its manifest, request and binding: those of ``read`` when the caller has
+    decoded them, and the retained states' ``descriptor`` when it has read it."""
+    ref = success.evaluation_manifest
+    assert ref is not None
+    if read is None:
+        read = read_success_evaluation(store, success)
+    manifest, params, subject = read.manifest, read.params, read.subject
     if success.products != {"states": (states_product(manifest),)} or manifest.request != success.request.object:
         raise ValueError("Accepted Evaluate manifest differs from the typed Store success")
     manifest_objects = (ref,)
@@ -429,7 +442,11 @@ def verify_evaluation_success_evidence(
         if visitors is not None:
             visitors.object(manifest.resolved_binding)
     if isinstance(subject, ContentRef):
-        decoded = read_effective_request(success, store.get_object)
+        decoded = read.request
+        if success.request.documents or effective_binding_id(
+            decoded, success.inputs, excluded=success.excluded,
+        ) != success.effective:
+            raise ValueError("Receipt effective identity differs from its recorded bindings")
         refs = initial_evaluation_references(decoded.inputs)
         verify_initial_evaluation_states(store, manifest, refs, params)
         _, imported = verified_imported_subject(store, refs["subject"])
@@ -450,11 +467,11 @@ def verify_evaluation_success_evidence(
     assert source is not None
     value = EvaluationSubjectValue.model_validate(bound.descriptor)
     if (
-        read_resolved_evaluation(store, manifest) != value.resolved
+        read.binding != value.resolved
         or len(manifest.provenance.parents) != len(source.checkpoints) + int(source.terminal_checkpoint is not None)
     ):
         raise ValueError("Accepted Evaluate manifest differs from the typed Store success")
-    verify_rollout_trial_axis(store, manifest, value.resolved)
+    verify_rollout_trial_axis(store, manifest, read.binding, descriptor)
     occurrences = (source.terminal_checkpoint,) if source.terminal_checkpoint is not None else tuple(
         checkpoint.occurrence for checkpoint in source.checkpoints
     )

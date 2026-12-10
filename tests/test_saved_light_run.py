@@ -214,11 +214,14 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
         # The Plan can diagnose that record without decoding it or reusing it.
         from feedbax import result_accounts
 
-        read_evaluation = result_accounts._read_evaluation
+        read_evaluation, read_descriptor = result_accounts._read_evaluation, result_accounts._states_descriptor
 
         def with_legacy_states(store, success):
-            result = read_evaluation(store, success)
-            return replace(result, states=legacy) if success.attempt == source["job_id"] else result
+            if success.attempt != source["job_id"]:
+                return read_evaluation(store, success)
+            with monkeypatch.context() as patch:
+                patch.setattr(result_accounts, "_states_descriptor", lambda store, states: read_descriptor(store, legacy))
+                return read_evaluation(store, success)
 
         monkeypatch.setattr(result_accounts, "_read_evaluation", with_legacy_states)
         result_accounts._store_accounts.cache_clear()

@@ -339,7 +339,7 @@ def project_observations(
                 if request.startswith("train:"):
                     available = _verified_training_receipt(job, view) is not None
                 elif request.startswith("evaluate:"):
-                    available = not isinstance(view.job_account(job), str)
+                    available = not isinstance(view.job_standing(job), str)
                 else:
                     available = False
                 if not available:

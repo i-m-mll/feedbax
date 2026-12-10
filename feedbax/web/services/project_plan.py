@@ -44,6 +44,7 @@ from feedbax.contracts.operation import DatasetPort
 from feedbax.contracts.intent_diff import first_request_change
 from feedbax.contracts.jobs import (
     JobProgress,
+    StudioEvaluationCheckpointAttempt,
     StudioActivityJob,
     StudioBoundBestSubject,
     StudioJobSubmission,
@@ -189,7 +190,7 @@ from feedbax.project_folder import KEPT_COMPILE_SESSIONS, PlanProgress, SavedPro
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.store_damage import inspect_without_recording
-from feedbax.result_accounts import ResultView
+from feedbax.result_accounts import EvaluationDetail, ResultView
 from feedbax.persistence.canonical_evaluate import (
     EvaluationResult, decode_evaluation_request, decode_rollout_request, read_evaluation_objective,
 )
@@ -264,7 +265,7 @@ class ProjectPlanRead:
     jobs: PlanJobAttempts
     attempts_by_run: Mapping[RunKey, tuple[PlanJobAttempt, ...]]
     history: Mapping[RunKey, TrainRowHistory]
-    evaluations: Mapping[RunKey, StudioSavedEvaluationRow]
+    evaluations: EvaluationRows
     evaluation_problems: tuple[StudioProjectWindowMapProblem, ...]
     light: Mapping[RunKey | ElementKey, LightHistory]
     openings: Mapping[RunKey, ApprovedRowStatus] = field(default_factory=dict)
@@ -300,7 +301,9 @@ class ProjectPlanRead:
 
         for row in plan.rows_of(steps):
             label = row.label or row.key.row
-            observed = self.history.get(row.key) or self.evaluations.get(row.key) or self.light.get(row.key)
+            observed = (
+                self.history.get(row.key) or self.evaluations.standings.get(row.key) or self.light.get(row.key)
+            )
             if observed is not None:
                 yield PlanStatusRow(row.key, label, observed.status, observed.reason)
                 continue
@@ -381,7 +384,9 @@ class ProjectPlanRead:
     @classmethod
     def without_history(cls, settled: SettledProjectPlan) -> ProjectPlanRead:
         jobs = PlanJobAttempts(0, {}, host_answered=False)
-        return cls(settled, jobs, {}, _train_history(settled, jobs, ResultView(settled.store_path)), {}, (), {})
+        return cls(
+            settled, jobs, {}, _train_history(settled, jobs, ResultView(settled.store_path)), EvaluationRows({}), (), {},
+        )
 
     def response(
         self, *, include_window_map: bool, variants: tuple[str, ...] | None = None,
@@ -1768,7 +1773,7 @@ class ProjectPlanService:
         openings = self._remote_openings(settled) if self._remote_openings is not None else None
 
         number = batch_of.number
-        reads = self.jobs.open_store(settled.store_path, settled.project_root)
+        reads = self.jobs.open_store(settled.store_path, settled.project_root, settled.plan)
         view = read_settled_project_plan(
             settled, self.jobs, remote_attempts=remote,
             openings=openings, reads=reads, steps=batch, checked=batch_of.checked,
@@ -1833,7 +1838,7 @@ class ProjectPlanService:
         status(f"Checking {counted(runs, 'run')}")
         remote = self._remote_attempts(settled) if self._remote_attempts is not None else ()
         openings = self._remote_openings(settled) if self._remote_openings is not None else None
-        reads = self.jobs.open_store(settled.store_path, settled.project_root)
+        reads = self.jobs.open_store(settled.store_path, settled.project_root, settled.plan)
         view = read_settled_project_plan(
             settled, self.jobs, remote_attempts=remote, openings=openings, reads=reads, steps=checked,
         )
@@ -1970,7 +1975,7 @@ class ProjectPlanService:
         nodes = [node for node in settled.plan.light_requests.values() if node.request_id == request]
         if nodes and view.authored_ref(request) == ref:
             try:
-                account = view.account(request, ref)
+                account = view.standing(request, ref)
             except (ValueError, KeyError) as error:
                 raise JobNotFound(job_id) from error
             if isinstance(account, str):
@@ -2170,7 +2175,7 @@ class ProjectPlanService:
         groups = {tuple(coordinates[id(row)][axis].value_id for axis in best.per) for row in chosen.rows} if best else ()
         members = chosen.rows
         if chosen.conditions:
-            reads = self.jobs.open_store(settled.store_path, settled.project_root)
+            reads = self.jobs.open_store(settled.store_path, settled.project_root, settled.plan)
             attempts = self.jobs.read_plan_attempts(
                 project=settled.project_id, store=settled.store_path, project_root=settled.project_root,
                 requests={row.request_id for row in members if isinstance(row, PlannedRun)}, reads=reads,
@@ -2217,10 +2222,10 @@ class ProjectPlanService:
         }
         attempts = set(body.attempts)
         bound = {
-            attempt.job_id: _planned_bound(attempt.bound_subject, runs[key].inputs.get("subject"))
+            attempt.job_id: _planned_bound(bound, runs[key].inputs.get("subject"))
             for key, history in view.attempts_by_run.items()
             if key in runs
-            for attempt in history if attempt.job_id in attempts and attempt.bound_subject is not None
+            for attempt in history if attempt.job_id in attempts and (bound := attempt.bound()) is not None
         }
         by_rank = {member.key: member for member in bound.values() if member is not None}
         if (
@@ -2470,7 +2475,7 @@ def read_settled_project_plan(
     read, which ``settled`` also holds; without, reads every step.
     """
     assert checked is None or steps is not None
-    reads = reads or reader.open_store(settled.store_path, settled.project_root)
+    reads = reads or reader.open_store(settled.store_path, settled.project_root, settled.plan)
     view = reads.view
     light = settled.plan.light_requests_of(steps)
     runs = settled.plan.runs_of(steps)
@@ -2519,20 +2524,20 @@ def read_settled_project_plan(
     for key, opening in (openings or {}).items():
         if key in history and _within(key, steps):
             history[key] = replace(history[key], status=opening.status, reason=opening.reason)
-    evaluations = dict(checked.evaluations) if checked is not None else {}
+    evaluations = dict(checked.evaluations.standings) if checked is not None else {}
     evaluation_problems = [
         problem for problem in checked.evaluation_problems if (problem.variant, problem.step) not in steps
     ] if checked is not None and steps is not None else []
     for run in runs:
         if run.kind == "evaluate":
-            row, problem = _evaluation_row(settled, run, jobs, history, view)
+            row, problem = _evaluation_standing(settled, run, jobs, history, view)
             if (decision := decisions.get(run.key)) is not None:
                 status, reason = decision
-                row = row.model_copy(update={"status": status, "reason": reason, "can_run": False})
+                row = replace(row, status=status, reason=reason, can_run=False)
                 if status is JobStatus.NOT_CHOSEN:
                     problem = None
             if (opening := (openings or {}).get(run.key)) is not None:
-                row = row.model_copy(update={"status": opening.status, "reason": opening.reason})
+                row = replace(row, status=opening.status, reason=opening.reason)
             evaluations[run.key] = row
             if problem is not None:
                 evaluation_problems.append(problem)
@@ -2550,7 +2555,7 @@ def read_settled_project_plan(
             **{run.key: attempts for run in runs if (attempts := jobs.by_request.get(run.request_id)) is not None},
         }),
         MappingProxyType(history),
-        MappingProxyType(evaluations),
+        EvaluationRows(evaluations),
         tuple(evaluation_problems),
         light_histories,
         {**(checked.openings if checked is not None else {}), **{
@@ -2631,14 +2636,12 @@ def _light_history(
     key = node.key
     plan = settled.plan
     attempts = jobs.by_request.get(node.request_id, ())
-    successes = tuple(attempt for attempt in attempts if attempt.light_success is not None)
-    current = successes[-1] if successes else None
+    current = next((attempt for attempt in reversed(attempts) if attempt.light_success is not None), None)
+    superseded = _superseded(view, current)
     addressed = jobs.by_address.get(plan_attempt_key(key), ())
     prior = next((attempt for attempt in reversed(addressed) if (
         attempt.light_success is not None and attempt != current
-    )), None)
-    if prior is None and len(successes) > 1:
-        prior = successes[-2]
+    )), None) or superseded
     changed = None
     if prior is not None and not attempts:
         assert prior.light_success is not None
@@ -2661,7 +2664,7 @@ def _light_history(
         status, reason, result = JobStatus.NOT_RUN, None, None
     return LightHistory(
         status, reason, result, _light_result(settled, prior), changed,
-        _not_reproducible(node, current, successes[-2] if len(successes) > 1 else None),
+        _not_reproducible(node, current, superseded),
     )
 
 
@@ -2671,6 +2674,25 @@ def _released(attempt: PlanJobAttempt, jobs: PlanJobAttempts) -> bool:
     return attempt.request_id not in jobs.held and any(
         isinstance(product, NotKeptProduct)
         for members in attempt.light_success.products.values() for product in members
+    )
+
+
+def _superseded(view: ResultView, current: PlanJobAttempt | None) -> PlanJobAttempt | None:
+    """The earlier result of the same request that ``current`` supersedes, read from the receipt ``current`` names."""
+    if current is None or current.light_success is None or (ref := current.light_success.supersedes) is None:
+        return None
+    request = current.light_success.request.id
+    try:
+        standing = view.standing(request, ref)
+    except (KeyError, OSError, ValueError):
+        return None
+    if isinstance(standing, str):
+        return None
+    success = standing.success
+    return PlanJobAttempt(
+        success.attempt, JobStatus.SUCCEEDED, None, None, None, standing.receipt,
+        light_success=success, provenance=standing.provenance, request_id=request, target=success.target,
+        evidence=standing.evidence,
     )
 
 
@@ -2796,9 +2818,9 @@ def step_trials(
             continue
         names = run.trial_names or numbered_trial_parts(run.evaluation_trials)
         for attempt in _evaluation_successes(run, jobs):
-            if attempt is None:
+            if attempt is None or not isinstance(detail := attempt.evaluation_detail(), EvaluationDetail):
                 continue
-            trials = _named_trials(attempt.trials, names)
+            trials = _named_trials(detail.trials, names)
             index = indices.setdefault(tuple((trial.id, trial.name) for trial in trials), len(recorded))
             if index == len(recorded):
                 recorded.append(trials)
@@ -2810,10 +2832,10 @@ class _Refused(Exception):
     """The row's request cannot run, for the reason its row's Problem states."""
 
 
-def _evaluation_row(
+def _evaluation_standing(
     settled: SettledProjectPlan, run: PlannedRun, jobs: PlanJobAttempts,
     history: Mapping[RunKey, TrainRowHistory], view: ResultView,
-) -> tuple[StudioSavedEvaluationRow, StudioProjectWindowMapProblem | None]:
+) -> tuple[EvaluationStanding, StudioProjectWindowMapProblem | None]:
     """The run's row, and the Problem its saved inputs give it. The Model it reads is the plan's: the compile states
     why its request cannot run as the row's Problem, and admission decodes the request it admits."""
     row = _planned_evaluation(run)
@@ -2888,25 +2910,79 @@ def _evaluation_row(
         )
     attempts = jobs.by_request.get(run.request_id, ())
     success, previous = _evaluation_successes(run, jobs)
-    result = _saved_evaluation_result(success, planned)
-    prior = _saved_evaluation_result(previous, None)
     retained = bool(attempts and attempts[-1].collected_evaluate) or (
         success is not None and success.collected_evaluate
     )
     status, reason = saved_request_status(
-        attempts, success=success, refused=(problem is not None or run.admission_problem is not None) and not retained, changed=prior is not None,
+        attempts, success=success, refused=(problem is not None or run.admission_problem is not None) and not retained, changed=previous is not None,
     )
     if problem is None and run.admission_problem is None:
         status, reason = _dependency_status(dependency, status, reason)
     displayed_attempt = active_plan_attempt(attempts)
     if displayed_attempt is None and attempts:
         displayed_attempt = success if status is JobStatus.SUCCEEDED else attempts[-1]
-    return _with_results(
-        StudioSavedEvaluationRow, row, status=status, reason=reason, can_run=can_run, result=result, previous=prior,
-        checkpoint_attempt=displayed_attempt.checkpoint_attempt
-        if row.checkpoint_series is not None and displayed_attempt else None,
-        bound_subject=_planned_bound(attempts[-1].bound_subject, planned) if attempts else None,
+    return EvaluationStanding(
+        row, status, reason, can_run, success, previous, planned,
+        displayed_attempt.checkpoint_attempt if row.checkpoint_series is not None and displayed_attempt else None,
+        attempts[-1] if attempts else None,
     ), problem
+
+
+@dataclass(frozen=True)
+class EvaluationStanding:
+    """What an Evaluate row's status says: its status and reason, and the attempts whose detail its row shows."""
+
+    planned: StudioPlanEvaluationRow
+    status: JobStatus
+    reason: str | None
+    can_run: bool
+    success: PlanJobAttempt | None
+    previous: PlanJobAttempt | None
+    subject: PlannedInput | None
+    checkpoint_attempt: StudioEvaluationCheckpointAttempt | None
+    latest: PlanJobAttempt | None
+
+
+def _evaluation_row(standing: EvaluationStanding) -> StudioSavedEvaluationRow:
+    """The row a response shows, with its results' detail, read now. A result whose detail cannot be read is not
+    shown, and its row says why."""
+    status, reason = standing.status, standing.reason
+    result = None
+    if (success := standing.success) is not None:
+        detail = success.evaluation_detail()
+        if isinstance(detail, str):
+            if status in {JobStatus.SUCCEEDED, JobStatus.STALE}:
+                status, reason = JobStatus.CORRUPT, detail
+        else:
+            result = _saved_evaluation_result(success, detail, standing.subject)
+    prior = None
+    if (previous := standing.previous) is not None and not isinstance(detail := previous.evaluation_detail(), str):
+        prior = _saved_evaluation_result(previous, detail, None)
+    return _with_results(
+        StudioSavedEvaluationRow, standing.planned, status=status, reason=reason, can_run=standing.can_run,
+        result=result, previous=prior, checkpoint_attempt=standing.checkpoint_attempt,
+        bound_subject=_planned_bound(standing.latest.bound(), standing.subject) if standing.latest else None,
+    )
+
+
+class EvaluationRows(Mapping[RunKey, StudioSavedEvaluationRow]):
+    """A read's Evaluate rows: each row's standing, and its row with its results' detail, built when a response first
+    reads it."""
+
+    def __init__(self, standings: Mapping[RunKey, EvaluationStanding]) -> None:
+        self.standings = MappingProxyType(dict(standings))
+        self._rows: dict[RunKey, StudioSavedEvaluationRow] = {}
+
+    def __getitem__(self, key: RunKey) -> StudioSavedEvaluationRow:
+        if (row := self._rows.get(key)) is None:
+            row = self._rows.setdefault(key, _evaluation_row(self.standings[key]))
+        return row
+
+    def __iter__(self) -> Iterator[RunKey]:
+        return iter(self.standings)
+
+    def __len__(self) -> int:
+        return len(self.standings)
 
 
 def _evaluation_successes(
@@ -2925,23 +3001,21 @@ def _evaluation_successes(
 
 
 def _saved_evaluation_result(
-    attempt: PlanJobAttempt | None, planned: PlannedInput | None,
-) -> StudioSavedEvaluationResult | None:
-    if attempt is None:
-        return None
-    assert attempt.successful_receipt is not None and attempt.output_size_bytes is not None
+    attempt: PlanJobAttempt, detail: EvaluationDetail | None, planned: PlannedInput | None,
+) -> StudioSavedEvaluationResult:
+    assert attempt.successful_receipt is not None and attempt.output_size_bytes is not None and detail is not None
     return StudioSavedEvaluationResult(
         job_id=attempt.job_id, request_id=attempt.request_id, revision=attempt.revision,
-        receipt=attempt.successful_receipt, trials=len(attempt.trials),
-        checkpoint_source=attempt.checkpoint_source, size_bytes=attempt.output_size_bytes,
-        checkpoint_sources=list(attempt.checkpoint_sources) or None,
-        checkpoint_gaps=list(attempt.checkpoint_gaps) if attempt.checkpoint_gaps is not None else None,
-        placement=attempt.evaluation_placement if attempt.checkpoint_gaps is not None else None,
-        bound_subject=_planned_bound(attempt.bound_subject, planned), validity=attempt.validity,
+        receipt=attempt.successful_receipt, trials=len(detail.trials),
+        checkpoint_source=detail.checkpoint_source or attempt.checkpoint_source, size_bytes=attempt.output_size_bytes,
+        checkpoint_sources=list(detail.checkpoint_sources) or None,
+        checkpoint_gaps=list(detail.checkpoint_gaps) if detail.checkpoint_gaps is not None else None,
+        placement=detail.placement if detail.checkpoint_gaps is not None else None,
+        bound_subject=_planned_bound(detail.bound_subject, planned), validity=attempt.validity,
         provenance=attempt.provenance,
-        loaded_model=attempt.loaded_model,
-        origin=attempt.model_origin,
-        replicates=attempt.replicates,
+        loaded_model=detail.loaded_model,
+        origin=detail.model_origin,
+        replicates=detail.replicates,
     )
 
 def _subject_checkpoint_path(settled: SettledProjectPlan, run: PlannedRun, planned: PlannedInput) -> str:
