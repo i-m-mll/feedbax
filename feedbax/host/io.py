@@ -8,7 +8,7 @@ import socket
 import stat
 from pathlib import Path
 
-from .protocol import JsonObject
+from .protocol import HostError, JsonObject
 
 TOKEN_ENV = "FEEDBAX_PROCESS_IDENTITY"
 # The persistent JAX compilation cache of the Host's workers; `<root>/jax` when unset.
@@ -114,7 +114,7 @@ def receive(sock: socket.socket, limit: int) -> JsonObject:
 def decode_line(line: bytes, limit: int) -> JsonObject:
     """The message one received line carries, which ends at its newline and is at most `limit` bytes long."""
     if len(line) > limit:
-        raise ValueError("host message exceeds size limit")
+        raise HostError("message_too_large", "Host message exceeds size limit.")
     if not line.endswith(b"\n"):
         raise EOFError("host socket closed before a complete message")
     value = json.loads(line)

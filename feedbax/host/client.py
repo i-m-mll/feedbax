@@ -536,6 +536,12 @@ class HostClient:
     def record_get_many(self, keys: Sequence[str]) -> dict[str, JsonObject]:
         return cast(dict[str, JsonObject], self._call("record_get_many", keys=list(keys)))
 
+    def address_requests(self, addresses: Sequence[tuple[str, str, str]]) -> dict[tuple[str, str, str], str]:
+        """The current request of each `(project, root, address)` that has one: the request of the latest submission
+        that named the address, whether it started or reused a run there."""
+        rows = cast(list[list[str]], self._call("address_requests", addresses=[list(address) for address in addresses]))
+        return {(project, root, address): request for project, root, address, request in rows}
+
     def record_put(self, key: str, value: JsonObject) -> None:
         self._call("record_put", key=key, value=value)
 

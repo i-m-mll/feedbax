@@ -1751,8 +1751,9 @@ class JobService(PlanJobReader):
             if not self._accepting:
                 raise JobConflict("Studio is stopping and cannot start a run.")
             placement = attempt_target(record.get("target")).model_dump(mode="json")
+            stamp = {"target": placement, "actor": record["actor"]}
             placed = [
-                replace(item, job=replace(item.job, data=item.job.data | {"target": placement}))
+                replace(item, job=replace(item.job, data=item.job.data | stamp))
                 if item.job is not None else item for item in items
             ]
             try:
@@ -1822,7 +1823,7 @@ class JobService(PlanJobReader):
     def jobs(self, *, project: str | None = None) -> StudioJobSnapshot:
         snapshot = self.host.jobs_snapshot(project=project)
         return StudioJobSnapshot(
-            jobs=list(self._activity_rows(snapshot["jobs"], project=project).values()),
+            jobs=list(self._activity_rows(snapshot["jobs"]).values()),
             unreadable=[],
             cursor=snapshot["cursor"],
             oldest_cursor=snapshot["oldest_cursor"],
@@ -1834,7 +1835,7 @@ class JobService(PlanJobReader):
         snapshot = self.host.jobs_snapshot(project=project)
         return ActivitySnapshot(
             cursor=snapshot["cursor"], oldest_cursor=snapshot["oldest_cursor"],
-            rows=tuple(self._activity_results(snapshot["jobs"], project=project).values()),
+            rows=tuple(self._activity_results(snapshot["jobs"]).values()),
         )
 
     def project_venue_activity(
@@ -2335,25 +2336,15 @@ class JobService(PlanJobReader):
             case "explicit_run" | "execute" | "unconfirmed":
                 return validity_reason(result) or "its result is out of date"
 
-    def _activity_rows(
-        self,
-        rows: list[dict[str, Any]],
-        *,
-        project: str | None = None,
-    ) -> dict[str, StudioActivityJob]:
+    def _activity_rows(self, rows: list[dict[str, Any]]) -> dict[str, StudioActivityJob]:
         result = {}
-        for job_id, projected in self._activity_results(rows, project=project).items():
+        for job_id, projected in self._activity_results(rows).items():
             if isinstance(projected, InvalidJobRecord):
                 raise projected.error
             result[job_id] = projected
         return result
 
-    def _activity_results(
-        self,
-        rows: list[dict[str, Any]],
-        *,
-        project: str | None = None,
-    ) -> dict[str, StudioActivityJob | InvalidJobRecord]:
+    def _activity_results(self, rows: list[dict[str, Any]]) -> dict[str, StudioActivityJob | InvalidJobRecord]:
         """Project each Studio row on its own, so one invalid record fails only itself."""
         rows = [row for row in rows if _is_studio_job(row)]
         if not rows:
@@ -2361,19 +2352,11 @@ class JobService(PlanJobReader):
         seen = self.host.record_get_many(
             [_seen_key(row["id"]) for row in rows if row["state"] not in _LIVE_STATES]
         )
-        current: dict[tuple[str, str], str] = {}
-        job_ids = {row["id"] for row in rows}
-        actors: dict[str, StudioSubmissionActor | None] = {}
-        for submission in reversed(self.host.submissions(project=project)):
-            if not _is_studio_submission(submission):
-                continue
-            record = submission["record"]
-            for item in submission["items"]:
-                job_id = item.get("job_id")
-                if job_id in job_ids and item["disposition"] == "admitted":
-                    actors[job_id] = _submission_actor(record)
-            for run_key, run in record["runs"].items():
-                current.setdefault((record["project"], run_key), run["request_id"])
+        current = self.host.address_requests(sorted({
+            (row["project"], root, address) for row in rows
+            if isinstance(root := row["data"].get("manifest_root"), str)
+            and isinstance(address := row["data"].get("run_key"), str)
+        }))
         result: dict[str, StudioActivityJob | InvalidJobRecord] = {}
         retained_ids = {row["outcome"]["retained_attempt"] for row in rows if row["state"] == "reused"}
         retained = {row["id"]: row for row in rows if row["id"] in retained_ids}
@@ -2391,7 +2374,7 @@ class JobService(PlanJobReader):
 
         for row in rows:
             try:
-                key = (row["project"], row["data"]["run_key"])
+                key = (row["project"], row["data"].get("manifest_root"), row["data"]["run_key"])
                 request_id = row["request"]
                 reused = row["state"] == "reused"
                 source = retained.get(row["outcome"]["retained_attempt"]) if reused else row
@@ -2404,7 +2387,7 @@ class JobService(PlanJobReader):
                     reused_receipt=source["outcome"]["receipt"] if reused and intact else None,
                     seen=_seen_key(row["id"]) in seen,
                     earlier_definition=current.get(key, request_id) != request_id,
-                    actor=actors.get(row["id"]),
+                    actor=_submission_actor(row["data"]),
                 )
             except (KeyError, ValueError) as error:
                 label = row["data"].get("label")
