@@ -628,14 +628,14 @@ class Store:
     ) -> "TrainJobEntry":
         from feedbax.host.job_completion import training_binding_path
         from feedbax.host.train_success import bind_train_inputs
-        from feedbax.persistence.train_job import TrainJobEntry, read_train_job
+        from feedbax.persistence.train_job import TrainJobEntry, read_train_job_entry
 
         binding = payload["canonical_request"]
         request = RequestObject.model_validate({
             "id": row["request"], "object": binding["request"], "documents": binding["documents"],
         })
         if source := payload.get("collected_resume"):
-            original = read_train_job(view.store, source)
+            original = read_train_job_entry(view.store, source)
             if original.request != request:
                 raise ValueError("Collected Resume differs from its original Train request")
             inputs = original.inputs

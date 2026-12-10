@@ -10,10 +10,11 @@ from pathlib import Path, PurePosixPath
 
 from feedbax.checkpoint_coordinates import cadence_coordinates, finite_coordinates
 from feedbax.contracts.effective_success import (
-    RequestObject, exact_model_checkpoint_input, read_success_request,
+    RequestObject, exact_model_checkpoint_input,
 )
 from feedbax.contracts.request_refs import RequestId, UpdateSeriesMember
 from feedbax.persistence.completion import CompletionFileError, completion_checkpoint, verify_completion_files
+from feedbax.persistence.stored_request import read_stored_request
 
 
 @dataclass(frozen=True)
@@ -47,7 +48,7 @@ def requested_checkpoint_selection(request: str, launch: dict) -> CheckpointSele
         if reference.id != request:
             raise ValueError("Analyze checkpoint request differs from its admitted request")
         store = ImmutableArtifactBlobProvider(Path(payload["manifest_root"]))
-        exact = exact_model_checkpoint_input(read_success_request(reference, store.get_object))
+        exact = exact_model_checkpoint_input(read_stored_request(store, reference))
         if exact is not None:
             role, _, model = exact
             series = isinstance(model.select, UpdateSeriesMember)
