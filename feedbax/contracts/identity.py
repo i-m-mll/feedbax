@@ -20,7 +20,7 @@ from weakref import finalize
 from pydantic import BaseModel, JsonValue
 from pydantic_core import PydanticSerializationError, to_json
 
-from feedbax._recent import Recent, forgotten_with_every_recent
+from feedbax._recent import Recent
 from feedbax.contracts.canonical_json import refuse_non_string_keys, refuse_unspellable_text
 
 type Identified = object
@@ -43,12 +43,6 @@ _SEQUENCES: dict[tuple[int, ...], tuple[tuple, int]] = {}
 """By the ``id`` of each item of a tuple, a tuple of those items, which keeps those ``id`` theirs, and its number."""
 
 
-@forgotten_with_every_recent
-def _forget_contents() -> None:
-    for kept in (_CONTENTS, _CONTENT_OF, _DIGESTS, _MODELS, _SEQUENCES):
-        kept.clear()
-
-
 class _Unspellable(Exception):
     """A non-string mapping key or a lone surrogate, which canonical JSON refuses with a path."""
 
@@ -65,7 +59,8 @@ def content_key(value: Identified) -> Hashable:
         _MODELS.clear()
         _SEQUENCES.clear()
     if len(_CONTENTS) > _CONTENT_LIMIT:
-        _forget_contents()
+        for kept in (_CONTENTS, _CONTENT_OF, _DIGESTS, _MODELS, _SEQUENCES):
+            kept.clear()
     try:
         return _key(value)
     except _Unspellable:
