@@ -1,9 +1,9 @@
 """What a Store says about its results, kept while what they read is unchanged.
 
-A kept value is a function of immutable Store content, of the index entries it looked up, of the few files the Store
-keeps outside its objects, and of the Store's damage records. It is used again while each entry it looked up and each
-file it read are unchanged and no damage has been recorded or cleared since; the objects it read are content-addressed
-and are not looked at again. Which result is current is read on every request.
+A kept value is a function of the Store objects it parsed, of the index entries it looked up, of the few files the
+Store keeps outside its objects, and of the Store's damage records. It is used again while each entry it looked up and
+each file it read, its parsed objects included, stat the same and no damage has been recorded or cleared since. The
+objects it only checked for soundness are not looked at again. Which result is current is read on every request.
 """
 
 from __future__ import annotations
@@ -152,7 +152,7 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
         if not self._computing or not isinstance(object_ref, ContentObjectRef) or size_bytes is not None:
             return super().get_object(object_ref, size_bytes=size_bytes)
         source = object_ref.root
-        with self.reading():
+        with self.reading(self.object_path(object_ref)):
             if source not in self._bytes:
                 self._bytes[source] = super().get_object(object_ref)
             return self._bytes[source]
