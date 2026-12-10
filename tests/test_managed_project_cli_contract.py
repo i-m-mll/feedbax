@@ -568,8 +568,8 @@ def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inli
     assert code == 0
     second = out.split()[-1]
     assert settled(second)["checkpoint"]["completed_updates"] == 10
-    code, out, _ = call("resume", declaration, "train")
-    assert code == 0
+    code, out, err = call("resume", declaration, "train")
+    assert code == 0, (out, err)
     assert settled(out.split()[-1])["state"] == "succeeded"
     assert attempt().status.value == "succeeded"
     code, _, problems = call("resume", declaration, "train", "--json")
