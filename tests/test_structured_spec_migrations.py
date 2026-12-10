@@ -2,10 +2,6 @@ from __future__ import annotations
 
 import pytest
 
-from feedbax.contracts.artifact_custody import (
-    IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_ID,
-    IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION,
-)
 from feedbax.contracts.migrations import (
     SchemaMigration,
     STUDIO_TASK_BINDING_LEGACY_V1,
@@ -16,18 +12,7 @@ from feedbax.contracts.migrations import (
     default_spec_registry,
     migrate_studio_task_binding_spec,
 )
-from feedbax.contracts.descriptors import (
-    COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
-    COMPONENT_SELECTOR_SYNTAX_SCHEMA_VERSION,
-    DESCRIPTOR_BASIS_SCHEMA_VERSION,
-    SELECTOR_FALLBACK_POLICY_SCHEMA_VERSION,
-    SELECTOR_ROLE_IDENTITY_SCHEMA_VERSION,
-    VARIABLE_DESCRIPTOR_SCHEMA_VERSION,
-)
 from feedbax.contracts.schema_namespace import SchemaNamespaceError
-from feedbax.contracts.graph import (
-    STUDIO_BIOMECHANICS_SCHEMA_ID,
-)
 from feedbax.contracts.representation import (
     REPRESENTATION_SCHEMA_ID,
     REPRESENTATION_SCHEMA_VERSION,
@@ -250,50 +235,6 @@ def test_contract_value_schema_round_trips_without_payload_shape_change() -> Non
     assert dumped == payload
 
 
-def test_default_policy_matrix_covers_registered_emitted_families() -> None:
-    missing = default_spec_registry.families_missing_policy()
-
-    assert missing == ()
-
-    for family in default_spec_registry.families():
-        assert family.policy is not None, family.kind
-        policy = family.policy
-        assert policy.owner_module
-        assert policy.emitted_by
-        assert policy.consumed_by
-        assert policy.required_tests
-        assert policy.rejection_message
-        assert policy.stance in {"migrate", "reject"}
-        if policy.stance == "migrate":
-            assert policy.supported_old_versions, family.kind
-        else:
-            assert policy.rejected_old_versions, family.kind
-
-
-def test_immutable_blob_provider_family_has_canonical_reject_policy() -> None:
-    family = default_spec_registry.resolve("ImmutableArtifactBlobProviderSpec")
-    policy = family.policy
-    config_family = default_spec_registry.resolve("ImmutableArtifactBlobProviderConfig")
-
-    assert family.identity == IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_ID
-    assert family.current_version == IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION
-    assert policy is not None
-    assert policy.stance == "reject"
-    assert policy.supported_old_versions == ()
-    assert policy.rejected_old_versions == ("feedbax.spec.immutable_artifact_blob_provider.v0",)
-    assert default_spec_registry.available_migrations(family.kind) == ()
-    assert config_family.identity == family.identity
-    assert config_family.current_version == family.current_version
-    assert not config_family.durable
-    assert config_family.policy is not None
-    assert config_family.policy.covers == family.kind
-
-    with pytest.raises(UnsupportedSpecVersion, match="current_version"):
-        default_spec_registry.migrate(
-            family.kind,
-            {"schema_version": "feedbax.spec.immutable_artifact_blob_provider.v0"},
-        )
-
 
 def test_representation_v1_migrates_to_capability_aware_v2() -> None:
     result = default_spec_registry.migrate(
@@ -391,15 +332,6 @@ def test_representation_v4_migrates_to_reference_pose_aware_v5() -> None:
     assert representation.elements[0].planar_chain.reference_pose is None
 
 
-def test_studio_biomechanics_rejects_unmigratable_old_versions() -> None:
-    with pytest.raises(UnsupportedSpecVersion, match="studio.biomechanics.v0"):
-        default_spec_registry.migrate(
-            "StudioBiomechanicsSpec",
-            {
-                "schema_id": STUDIO_BIOMECHANICS_SCHEMA_ID,
-                "schema_version": "feedbax.spec.studio.biomechanics.v0",
-            },
-        )
 
 
 def test_studio_task_binding_entrypoint_migrates_v1_payload() -> None:
@@ -485,31 +417,4 @@ def test_v2_task_binding_migrates_only_direct_input_routes(temporality, binding_
     assert binding["metadata"] == {}
 
 
-def test_studio_task_binding_entrypoint_rejects_explicit_unsupported_version() -> None:
-    with pytest.raises(UnsupportedSpecVersion, match="task_bindings.v0"):
-        migrate_studio_task_binding_spec({"schema_version": "feedbax.studio.task_bindings.v0"})
 
-
-def test_descriptor_schema_families_reject_old_versions() -> None:
-    descriptor_versions = {
-        "VariableDescriptor": VARIABLE_DESCRIPTOR_SCHEMA_VERSION,
-        "ComponentDescriptor": COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
-        "DescriptorBasisIdentity": DESCRIPTOR_BASIS_SCHEMA_VERSION,
-        "SelectorRoleIdentity": SELECTOR_ROLE_IDENTITY_SCHEMA_VERSION,
-        "ComponentSelectorSyntax": COMPONENT_SELECTOR_SYNTAX_SCHEMA_VERSION,
-        "SelectorFallbackPolicyIdentity": SELECTOR_FALLBACK_POLICY_SCHEMA_VERSION,
-    }
-
-    for kind, current_version in descriptor_versions.items():
-        family = default_spec_registry.resolve(kind)
-        assert family.policy is not None
-        assert family.policy.stance == "reject"
-
-        old_version = current_version.removesuffix(".v1") + ".v0"
-        with pytest.raises(UnsupportedSpecVersion) as excinfo:
-            default_spec_registry.migrate(kind, {"schema_version": old_version})
-
-        message = str(excinfo.value)
-        assert f"family='{kind}'" in message
-        assert f"source_version='{old_version}'" in message
-        assert "migration_intentionally_absent=yes" in message

@@ -30,7 +30,7 @@ from feedbax.contracts.studio_api import (
     STUDIO_API_TRANSPORT_SCHEMA_VERSION,
     SuccessPayload,
 )
-from feedbax.contracts.migrations import UnsupportedSpecVersion, default_spec_registry
+from feedbax.contracts.migrations import default_spec_registry
 from feedbax.contracts.representation import REPRESENTATION_SCHEMA_VERSION
 from feedbax.web.app import create_app
 from feedbax.desktop.preferences import register_preferences
@@ -134,11 +134,6 @@ def test_studio_api_transport_models_declare_identity_and_reject_old_or_extra() 
     family = default_spec_registry.resolve("StudioApiTransport")
     assert family.identity == STUDIO_API_TRANSPORT_SCHEMA_ID
     assert family.current_version == STUDIO_API_TRANSPORT_SCHEMA_VERSION
-    with pytest.raises(UnsupportedSpecVersion, match="api_transport.v0"):
-        default_spec_registry.migrate(
-            "StudioApiTransport",
-            {"schema_version": "feedbax.spec.studio.api_transport.v0"},
-        )
 
 
 

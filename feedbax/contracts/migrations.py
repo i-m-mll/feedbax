@@ -6,7 +6,7 @@ from collections import deque
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, replace
-from typing import Any, Literal
+from typing import Any
 
 from feedbax.contracts.artifact_custody import (
     CONTENT_BINDING_SCHEMA_ID,
@@ -95,7 +95,6 @@ from feedbax.contracts.representation import (
     REPRESENTATION_SCHEMA_VERSION_V3,
     REPRESENTATION_SCHEMA_VERSION_V2,
     REPRESENTATION_SCHEMA_VERSION_V1,
-    REPRESENTATION_SCHEMA_VERSION_V0,
 )
 from feedbax.contracts.base import (
     ArtifactMigrationRecord,
@@ -343,45 +342,20 @@ class SpecSchemaFamily:
         kind: Stable public kind, usually the provider schema/model name.
         current_version: Current accepted version for this family.
         schema_id: Stable namespaced schema identity. Defaults to ``kind``.
-        durable: Whether payloads in this family are intended as saved artifacts.
-        emitted: Whether Feedbax emits this family through provider/manifest surfaces.
         description: Short human-facing context for registry consumers.
-        policy: Explicit migration/rejection policy for this family.
         namespace: Resolved governed namespace for this family.
     """
 
     kind: str
     current_version: str
     schema_id: str | None = None
-    durable: bool = True
-    emitted: bool = True
     description: str = ""
-    policy: "SpecFamilyMigrationPolicy | None" = None
     namespace: SchemaNamespaceKind | None = None
 
     @property
     def identity(self) -> str:
         """Return the stable schema identity for this family."""
         return self.schema_id or self.kind
-
-
-@dataclass(frozen=True)
-class SpecFamilyMigrationPolicy:
-    """Explicit old-version behavior for one emitted structured spec family."""
-
-    owner_module: str
-    emitted_by: tuple[str, ...]
-    consumed_by: tuple[str, ...]
-    stance: Literal["migrate", "reject"]
-    supported_old_versions: tuple[str, ...] = ()
-    rejected_old_versions: tuple[str, ...] = ()
-    rejection_message: str = (
-        "Unsupported-version errors must include family, schema_id, source_version, "
-        "current_version, migration_intentionally_absent, and the policy reason."
-    )
-    required_tests: tuple[str, ...] = ()
-    notes: str = ""
-    covers: str | None = None
 
 
 @dataclass(frozen=True)
@@ -453,22 +427,6 @@ class SpecSchemaRegistry:
     def families(self) -> tuple[SpecSchemaFamily, ...]:
         """Return registered families sorted by kind."""
         return tuple(self._families[kind] for kind in sorted(self._families))
-
-    def policy_matrix(self) -> dict[str, SpecFamilyMigrationPolicy]:
-        """Return explicit migration/rejection policies keyed by family kind."""
-        return {
-            kind: family.policy
-            for kind, family in sorted(self._families.items())
-            if family.policy is not None
-        }
-
-    def families_missing_policy(self) -> tuple[str, ...]:
-        """Return registered emitted family kinds that do not have policy rows."""
-        return tuple(
-            kind
-            for kind, family in sorted(self._families.items())
-            if family.emitted and family.policy is None
-        )
 
     def resolve(self, kind: str) -> SpecSchemaFamily:
         """Return the schema family for ``kind`` or raise a clear diagnostic."""
@@ -994,107 +952,33 @@ def migrate_structured_spec_payload(
 def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
     """Populate schema identities for emitted Feedbax spec families."""
 
-    def _old(schema_id: str) -> str:
-        return f"{schema_id}.v0"
-
-    def _policy(
-        *,
-        owner_module: str,
-        emitted_by: tuple[str, ...],
-        consumed_by: tuple[str, ...],
-        stance: Literal["migrate", "reject"] = "reject",
-        supported_old_versions: tuple[str, ...] = (),
-        rejected_old_versions: tuple[str, ...] | None = None,
-        required_tests: tuple[str, ...] = ("tests/test_structured_spec_migrations.py",),
-        notes: str = "",
-        covers: str | None = None,
-    ) -> SpecFamilyMigrationPolicy:
-        return SpecFamilyMigrationPolicy(
-            owner_module=owner_module,
-            emitted_by=emitted_by,
-            consumed_by=consumed_by,
-            stance=stance,
-            supported_old_versions=supported_old_versions,
-            rejected_old_versions=tuple(rejected_old_versions or ()),
-            required_tests=required_tests,
-            notes=notes,
-            covers=covers,
-        )
-
     def _family(
         kind: str,
         schema_id: str,
         current_version: str,
         *,
-        owner_module: str,
-        emitted_by: tuple[str, ...],
-        consumed_by: tuple[str, ...],
-        durable: bool = True,
         description: str,
-        stance: Literal["migrate", "reject"] = "reject",
-        supported_old_versions: tuple[str, ...] = (),
-        rejected_old_versions: tuple[str, ...] | None = None,
-        required_tests: tuple[str, ...] = ("tests/test_structured_spec_migrations.py",),
-        notes: str = "",
-        covers: str | None = None,
     ) -> SpecSchemaFamily:
-        rejected_versions = rejected_old_versions
-        if stance == "reject" and rejected_versions is None:
-            rejected_versions = (_old(schema_id),)
         return SpecSchemaFamily(
             kind=kind,
             schema_id=schema_id,
             current_version=current_version,
-            durable=durable,
             description=description,
-            policy=_policy(
-                owner_module=owner_module,
-                emitted_by=emitted_by,
-                consumed_by=consumed_by,
-                stance=stance,
-                supported_old_versions=supported_old_versions,
-                rejected_old_versions=rejected_versions,
-                required_tests=required_tests,
-                notes=notes,
-                covers=covers,
-            ),
         )
-
-    manifest_emitters = ("feedbax.contracts.manifest",)
 
     families = [
         _family(
             "GraphDocument",
             GRAPH_DOCUMENT_SCHEMA_ID,
             GRAPH_DOCUMENT_SCHEMA_VERSION,
-            owner_module="feedbax.compiler",
-            emitted_by=("feedbax.compiler.GraphDocument",),
-            consumed_by=("feedbax.compiler.compile_graph",),
             description="Complete authored semantic graph document.",
-            required_tests=("tests/test_graph_compiler.py",),
         ),
         *(
             _family(
                 kind,
                 schema_id,
                 schema_version,
-                owner_module="feedbax.contracts.artifact_custody",
-                emitted_by=(emitter,),
-                consumed_by=("canonical content-store retention and manual GC",),
                 description=description,
-                rejected_old_versions=(f"{schema_id}.v0",) + (
-                    (CONTENT_LEASE_RECORD_SCHEMA_VERSION_V1,)
-                    if kind == "ContentLeaseRecord"
-                    else (
-                        (CONTENT_RETENTION_INDEX_SCHEMA_VERSION_V1,)
-                        if kind == "ContentRetentionIndex"
-                        else ()
-                    )
-                ),
-                required_tests=(
-                    "tests/test_content_retention.py",
-                    "tests/test_structured_spec_migrations.py",
-                ),
             )
             for kind, schema_id, schema_version, emitter, description in (
                 (
@@ -1131,89 +1015,40 @@ def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
             "ResolvedGraph",
             RESOLVED_GRAPH_SCHEMA_ID,
             RESOLVED_GRAPH_SCHEMA_VERSION,
-            owner_module="feedbax.compiler",
-            emitted_by=("feedbax.compiler.compile_graph",),
-            consumed_by=("feedbax.compiler.ExecutableGraph",),
             description="Canonical executable semantic graph with source and key schedules.",
-            rejected_old_versions=("1", "2", "3", "4", "5"),
-            required_tests=("tests/test_graph_compiler.py", "tests/test_graph_key_schedule.py"),
         ),
         _family(
             "CompilationRecord",
             COMPILATION_RECORD_SCHEMA_ID,
             COMPILATION_RECORD_SCHEMA_VERSION,
-            owner_module="feedbax.compiler",
-            emitted_by=("feedbax.compiler.compile_graph",),
-            consumed_by=("compiler evidence readers",),
             description="Successful graph compilation evidence with structured diagnostics.",
-            rejected_old_versions=("1", "2", "3", "4", "5", "6"),
-            required_tests=("tests/test_graph_compiler.py", "tests/test_graph_key_schedule.py"),
         ),
         _family(
             "CompilationFailureRecord",
             COMPILATION_FAILURE_SCHEMA_ID,
             COMPILATION_FAILURE_SCHEMA_VERSION,
-            owner_module="feedbax.compiler",
-            emitted_by=("feedbax.compiler.GraphCompilationError",),
-            consumed_by=("Studio and CLI compiler diagnostic renderers",),
             description="Failed graph compilation evidence with source-mapped diagnostics.",
-            required_tests=("tests/test_graph_compiler.py",),
         ),
         _family(
             "ImmutableArtifactBlobProviderSpec",
             IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_ID,
             IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION,
-            owner_module="feedbax.contracts.artifact_custody",
-            emitted_by=("feedbax.persistence.artifact_custody",),
-            consumed_by=(
-                "feedbax.persistence.open_immutable_artifact_blob_provider",
-                "downstream staged execution",
-            ),
             description=(
                 "Portable root-free selection of the immutable local SHA-256 artifact CAS."
-            ),
-            rejected_old_versions=(f"{IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_ID}.v0",),
-            required_tests=(
-                "tests/test_artifact_custody.py",
-                "tests/test_structured_spec_migrations.py",
             ),
         ),
         _family(
             "ImmutableArtifactBlobProviderConfig",
             IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_ID,
             IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION,
-            owner_module="feedbax.contracts.artifact_custody",
-            emitted_by=("feedbax.persistence.artifact_custody",),
-            consumed_by=(
-                "feedbax.persistence.open_immutable_artifact_blob_provider",
-                "downstream staged execution",
-            ),
-            durable=False,
             description="Nested fixed-backend config covered by the portable provider spec.",
-            rejected_old_versions=(f"{IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_ID}.v0",),
-            required_tests=(
-                "tests/test_artifact_custody.py",
-                "tests/test_structured_spec_migrations.py",
-            ),
-            covers="ImmutableArtifactBlobProviderSpec",
         ),
         *(
             _family(
                 kind,
                 schema_id,
                 schema_version,
-                owner_module="feedbax.contracts.artifact_custody",
-                emitted_by=("feedbax.persistence.ImmutableArtifactBlobProvider",),
-                consumed_by=(
-                    "feedbax.persistence.ImmutableArtifactBlobProvider",
-                    "Feedbax orchestration content projection",
-                ),
                 description=description,
-                rejected_old_versions=(f"{schema_id}.v0",),
-                required_tests=(
-                    "tests/test_artifact_custody.py",
-                    "tests/test_structured_spec_migrations.py",
-                ),
             )
             for kind, schema_id, schema_version, description in (
                 (
@@ -1240,282 +1075,136 @@ def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
             "GraphSpec",
             GRAPH_SPEC_SCHEMA_ID,
             GRAPH_SPEC_SCHEMA_VERSION,
-            owner_module="feedbax.contracts.graph",
-            emitted_by=("Studio canvas save/load"),
-            consumed_by=(
-                "feedbax.compiler.compile_graph",
-                "Studio backend",
-                "worker",
-            ),
             description="Canvas-authored executable graph specification.",
-            required_tests=("tests/test_graphspec_schema_migrations.py",),
         ),
         _family(
             "AcausalGraphSpec",
             ACAUSAL_GRAPH_SCHEMA_ID,
             ACAUSAL_GRAPH_SCHEMA_VERSION,
-            owner_module="feedbax.contracts.acausal",
-            emitted_by=("GraphSpec.subgraphs"),
-            consumed_by=("Studio backend", "acausal domain compiler"),
             description="Durable acausal graph interior specification.",
-            rejected_old_versions=("feedbax.spec.acausal_graph.v0",),
-            required_tests=("tests/test_graphspec_schema_migrations.py",),
         ),
         _family(
             "DataDerivedAxisRange",
             DATA_DERIVED_AXIS_RANGE_SCHEMA_ID,
             DATA_DERIVED_AXIS_RANGE_SCHEMA_VERSION,
-            owner_module="feedbax.contracts.figure_layout",
-            emitted_by=("feedbax.contracts.figure_document.FigurePanel",),
-            consumed_by=("feedbax.plot.dataset_figure",),
             description="Finite rendered-data range shared by named Cartesian panel axes.",
-            rejected_old_versions=("feedbax.spec.data_derived_axis_range.v0",),
-            required_tests=("tests/test_dataset_figure.py",),
         ),
         _family(
             "ComponentDefinition",
             COMPONENT_DEFINITION_SCHEMA_ID,
             COMPONENT_DEFINITION_SCHEMA_VERSION,
-            owner_module="feedbax.contracts.component",
-            emitted_by=("GET /api/components", "Studio component registry"),
-            consumed_by=("Studio frontend", "component registry clients"),
             description="Discoverable component metadata and port typing contract.",
-            stance="migrate",
-            supported_old_versions=(
-                COMPONENT_DEFINITION_SCHEMA_VERSION_V1,
-                COMPONENT_DEFINITION_SCHEMA_VERSION_V2,
-                COMPONENT_DEFINITION_SCHEMA_VERSION_V3,
-            ),
-            rejected_old_versions=(),
-            required_tests=("tests/test_component_registration.py",),
         ),
         _family(
             "AdditiveGraphChannelAdapterSpec",
             "feedbax.spec.graph.additive_channel_adapter",
             GRAPH_SPEC_SCHEMA_VERSION,
-            owner_module="feedbax.contracts.graph",
-            emitted_by=("GraphSpec.additive_channel_adapters"),
-            consumed_by=("feedbax.graph_channel_adapters",),
             description="Graph-embedded external additive channel adapter.",
         ),
         _family(
             "AdditiveGraphChannelTargetSpec",
             "feedbax.spec.graph.additive_channel_target",
             GRAPH_SPEC_SCHEMA_VERSION,
-            owner_module="feedbax.contracts.graph",
-            emitted_by=("AdditiveGraphChannelAdapterSpec.target"),
-            consumed_by=("feedbax.graph_channel_adapters",),
             description="Target address for an additive graph-channel adapter.",
         ),
         _family(
             "PopulationStructureSpec",
             "feedbax.spec.population_structure",
             "feedbax.spec.population_structure.v1",
-            owner_module="feedbax.builtins.models.networks",
-            emitted_by=("PopulationStructure.to_spec", "GraphSpec node params"),
-            consumed_by=("population_structure_from_spec", "serialization_builders"),
             description="Reusable nested spec for hidden-unit population assignments.",
-            rejected_old_versions=("feedbax.population_structure.v1",),
-            required_tests=(
-                "tests/test_parameter_constraints.py",
-                "tests/test_structured_spec_migrations.py",
-            ),
         ),
         _family(
             "RetainedObservableSpec",
             "feedbax.spec.graph.retained_observable",
             "feedbax.spec.graph.retained_observable.v1",
-            owner_module="feedbax.contracts.graph",
-            emitted_by=("GraphSpec.retained_observables",),
-            consumed_by=("rollout retention planning", "analysis materialization"),
             description="Graph-embedded retained-observable request.",
         ),
         _family(
             "DomainRegistryPayload",
             DOMAIN_REGISTRY_PAYLOAD_SCHEMA_ID,
             DOMAIN_REGISTRY_PAYLOAD_SCHEMA_VERSION,
-            owner_module="feedbax.contracts.domain",
-            emitted_by=("GET /api/domains",),
-            consumed_by=("Studio domain registry clients",),
             description="Backend registry payload for graph-domain metadata.",
-            rejected_old_versions=("feedbax.spec.domain.v0",),
-            required_tests=("tests/test_domain_registry.py",),
         ),
         _family(
             "DomainCompileReport",
             DOMAIN_COMPILE_REPORT_SCHEMA_ID,
             DOMAIN_COMPILE_REPORT_SCHEMA_VERSION,
-            owner_module="feedbax.contracts.domain",
-            emitted_by=("POST /api/graphs/{graph_id}/nodes/compile", "Studio save/load"),
-            consumed_by=("Studio frontend", "Studio backend"),
             description=(
                 "Derived authoring compile report cache. Unknown or old versions are "
                 "dropped on project load and the node reverts to never_compiled."
             ),
-            rejected_old_versions=("feedbax.spec.domain_compile_report.v0",),
-            required_tests=("tests/test_acausal_compile_reports.py",),
         ),
         _family(
             "RepoSnapshotManifest",
             REPO_SNAPSHOT_MANIFEST_SCHEMA_ID,
             REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION,
-            owner_module="feedbax.orchestration.repo_snapshot",
-            emitted_by=("feedbax.orchestration.repo_snapshot.seal_repo_snapshots",),
-            consumed_by=("feedbax.orchestration.drivers.runpod.RunPodOrchestrationDriver",),
             description="Sealed source transfer authority with generated distribution provenance.",
-            rejected_old_versions=(
-                "feedbax.orchestration.repo_snapshot_manifest.v0",
-                REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V1,
-                REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V2,
-            ),
-            required_tests=(
-                "tests/test_repo_snapshot.py",
-                "tests/test_structured_spec_migrations.py",
-            ),
         ),
         _family(
             "RepoRealizationPlan",
             REPO_REALIZATION_PLAN_SCHEMA_ID,
             REPO_REALIZATION_PLAN_SCHEMA_VERSION,
-            owner_module="feedbax.orchestration.repo_realization",
-            emitted_by=("feedbax.orchestration.drivers.runpod.build_runpod_repo_realization_plan",),
-            consumed_by=("feedbax.orchestration.drivers.runpod.RunPodOrchestrationDriver",),
             description="Content-addressed multi-repository realization authority.",
-            rejected_old_versions=(f"{REPO_REALIZATION_PLAN_SCHEMA_ID}.v0",),
-            required_tests=(
-                "tests/test_repo_realization.py",
-                "tests/test_structured_spec_migrations.py",
-            ),
         ),
         _family(
             "EvaluationRunSpec",
             EVALUATION_RUN_SPEC_SCHEMA_ID,
             EVALUATION_RUN_SPEC_SCHEMA_VERSION,
-            owner_module="feedbax.contracts.manifest",
-            emitted_by=("feedbax.host.evaluate_worker",),
-            consumed_by=("feedbax.persistence.canonical_evaluate", "feedbax.persistence.evaluation_subject"),
             description="Managed rollout specification projected into its evaluation manifest.",
-            rejected_old_versions=(f"{EVALUATION_RUN_SPEC_SCHEMA_ID}.v0",),
-            required_tests=("tests/test_canonical_evaluate_admission.py",),
         ),
         _family(
             "SelectorRoleIdentity",
             SELECTOR_ROLE_IDENTITY_SCHEMA_ID,
             SELECTOR_ROLE_IDENTITY_SCHEMA_VERSION,
-            owner_module="feedbax.contracts.descriptors",
-            emitted_by=("VariableDescriptor.role"),
-            consumed_by=("descriptor resolution", "downstream selector validation"),
             description="Namespaced selector-role identity used by descriptor consumers.",
-            required_tests=(
-                "tests/test_descriptor_schema.py",
-                "tests/test_structured_spec_migrations.py",
-            ),
         ),
         _family(
             "ComponentSelectorSyntax",
             COMPONENT_SELECTOR_SYNTAX_SCHEMA_ID,
             COMPONENT_SELECTOR_SYNTAX_SCHEMA_VERSION,
-            owner_module="feedbax.contracts.descriptors",
-            emitted_by=("VariableDescriptor.selector_syntax"),
-            consumed_by=("descriptor resolution", "downstream selector validation"),
             description="Namespaced component-selector syntax identity.",
-            required_tests=(
-                "tests/test_descriptor_schema.py",
-                "tests/test_structured_spec_migrations.py",
-            ),
         ),
         _family(
             "SelectorFallbackPolicyIdentity",
             SELECTOR_FALLBACK_POLICY_SCHEMA_ID,
             SELECTOR_FALLBACK_POLICY_SCHEMA_VERSION,
-            owner_module="feedbax.contracts.descriptors",
-            emitted_by=("VariableDescriptor.fallback_policy"),
-            consumed_by=("descriptor resolution", "downstream selector validation"),
             description="Namespaced selector fallback-policy identity.",
-            required_tests=(
-                "tests/test_descriptor_schema.py",
-                "tests/test_structured_spec_migrations.py",
-            ),
         ),
         _family(
             "VariableDescriptor",
             VARIABLE_DESCRIPTOR_SCHEMA_ID,
             VARIABLE_DESCRIPTOR_SCHEMA_VERSION,
-            owner_module="feedbax.contracts.descriptors",
-            emitted_by=("GraphSpec/training/run metadata"),
-            consumed_by=("descriptor resolution", "downstream selector validation"),
             description="Selectable variable descriptor contract.",
-            required_tests=(
-                "tests/test_descriptor_schema.py",
-                "tests/test_structured_spec_migrations.py",
-            ),
         ),
         _family(
             "ComponentDescriptor",
             COMPONENT_DESCRIPTOR_SCHEMA_ID,
             COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
-            owner_module="feedbax.contracts.descriptors",
-            emitted_by=("VariableDescriptor components"),
-            consumed_by=("descriptor resolution", "downstream selector validation"),
             description="Selectable scalar or slice component descriptor contract.",
-            required_tests=(
-                "tests/test_descriptor_schema.py",
-                "tests/test_structured_spec_migrations.py",
-            ),
         ),
         _family(
             "DescriptorBasisIdentity",
             DESCRIPTOR_BASIS_SCHEMA_ID,
             DESCRIPTOR_BASIS_SCHEMA_VERSION,
-            owner_module="feedbax.contracts.descriptors",
-            emitted_by=("descriptor-bearing specs"),
-            consumed_by=("descriptor resolution", "analysis data-product basis pins"),
             description="Whole descriptor-basis identity and hash contract.",
-            required_tests=(
-                "tests/test_descriptor_schema.py",
-                "tests/test_structured_spec_migrations.py",
-            ),
         ),
         _family(
             "PathExpression",
             PATH_EXPRESSION_SCHEMA_ID,
             PATH_EXPRESSION_SCHEMA_VERSION,
-            owner_module="feedbax.contracts.expressions",
-            emitted_by=("bundle conditions", "data-product extraction", "report predicates"),
-            consumed_by=(
-                "feedbax.contracts.expressions.evaluate_expr",
-                "feedbax.contracts.expressions.evaluate_query",
-            ),
             description="Composable manifest path-expression and value-query AST.",
-            required_tests=(
-                "tests/test_path_expressions.py",
-                "tests/test_structured_spec_migrations.py",
-            ),
         ),
         _family(
             "CheckpointSelectionSpec",
             "feedbax.spec.checkpoint_selection",
             "feedbax.spec.checkpoint_selection.v1",
-            owner_module="feedbax.contracts.manifest",
-            emitted_by=("CheckpointSelectionManifest.selection_spec"),
-            consumed_by=("checkpoint-selection materializers", "downstream scorer plug-ins"),
             description="Declarative generic checkpoint-selection request.",
         ),
         _family(
             "SelectionSpec",
             SELECTION_SPEC_SCHEMA_ID,
             SELECTION_SPEC_SCHEMA_VERSION,
-            owner_module="feedbax.contracts.selection",
-            emitted_by=("Studio stage selection_spec"),
-            consumed_by=(
-                "Studio pipeline staging",
-                "evaluation/analysis/queue/lineage consumers",
-            ),
             description="Explicit, query, and frozen manifest input selection.",
-            required_tests=(
-                "tests/test_selection_spec.py",
-                "tests/test_structured_spec_migrations.py",
-            ),
         ),
     ]
 
@@ -1588,11 +1277,7 @@ def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
                 EVALUATION_RUN_MANIFEST_SCHEMA_VERSION
                 if kind == "EvaluationRunManifest"
                 else MANIFEST_SCHEMA_VERSION,
-                owner_module="feedbax.contracts.manifest",
-                emitted_by=manifest_emitters,
-                consumed_by=("manifest load/write", "provider handoff"),
                 description=description,
-                required_tests=("tests/test_structured_spec_migrations.py",),
             )
         )
 
@@ -1615,12 +1300,6 @@ def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
                 kind,
                 schema_id,
                 version,
-                owner_module="feedbax.contracts.artifact_schema",
-                emitted_by=("feedbax.contracts.artifact_schema"),
-                consumed_by=(
-                    "feedbax.contracts.artifact_schema.read_npz_array_store",
-                    "artifact materializer",
-                ),
                 description=description,
             )
         )
@@ -1630,15 +1309,7 @@ def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
             "StudioApiTransport",
             STUDIO_API_TRANSPORT_SCHEMA_ID,
             STUDIO_API_TRANSPORT_SCHEMA_VERSION,
-            owner_module="feedbax.contracts.studio_api",
-            emitted_by=("feedbax.contracts.studio_api", "scripts.generate_studio_contracts"),
-            consumed_by=("Studio frontend", "Studio HTTP API"),
             description="Shared schema identity for Studio HTTP transport models.",
-            rejected_old_versions=("feedbax.spec.studio.api_transport.v0",),
-            required_tests=(
-                "tests/test_studio_api_contracts.py",
-                "tests/test_structured_spec_migrations.py",
-            ),
         )
     )
     families.append(
@@ -1646,101 +1317,59 @@ def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
             "RepresentationSpec",
             REPRESENTATION_SCHEMA_ID,
             REPRESENTATION_SCHEMA_VERSION,
-            owner_module="feedbax.contracts.representation",
-            emitted_by=(
-                "feedbax.component_registry.registry.ComponentRegistry",
-                "scripts.generate_studio_contracts",
-            ),
-            consumed_by=("Studio frontend", "workspace renderer"),
             description="Component-owned workspace representation declaration.",
-            stance="migrate",
-            supported_old_versions=(
-                REPRESENTATION_SCHEMA_VERSION_V1,
-                REPRESENTATION_SCHEMA_VERSION_V2,
-                REPRESENTATION_SCHEMA_VERSION_V3,
-                REPRESENTATION_SCHEMA_VERSION_V4,
-            ),
-            rejected_old_versions=(REPRESENTATION_SCHEMA_VERSION_V0,),
-            required_tests=(
-                "tests/test_component_registration.py",
-                "tests/test_structured_spec_migrations.py",
-                "web/src/generated/studioContracts.ts",
-            ),
         )
     )
 
-    for kind, schema_id, description in (
+    for kind, schema_id, current_version, description in (
         (
             "StudioBiomechanicsSpec",
             STUDIO_BIOMECHANICS_SCHEMA_ID,
+            STUDIO_BIOMECHANICS_SCHEMA_VERSION,
             "Scenario-local biomechanics metadata boundary.",
         ),
         (
             "StudioTaskBindingSpec",
             "feedbax.spec.studio.task_bindings",
+            "feedbax.spec.studio.task_bindings.v3",
             "Scenario task-data to graph binding specification.",
         ),
-        ("StudioValueSpec", "feedbax.spec.studio.value", "Structured Studio-authored value."),
+        (
+            "StudioValueSpec",
+            "feedbax.spec.studio.value",
+            "feedbax.spec.studio.value.v2",
+            "Structured Studio-authored value.",
+        ),
     ):
-        if kind == "StudioBiomechanicsSpec":
-            current_version = STUDIO_BIOMECHANICS_SCHEMA_VERSION
-            stance = "reject"
-            supported = None
-            rejected = ("feedbax.spec.studio.biomechanics.v0",)
-        elif kind == "StudioTaskBindingSpec":
-            current_version = f"{schema_id}.v3"
-            stance = "migrate"
-            supported = (STUDIO_TASK_BINDING_LEGACY_V1, f"{schema_id}.v2")
-            rejected = ("feedbax.studio.task_bindings.v0",)
-        elif kind == "StudioValueSpec":
-            current_version = f"{schema_id}.v2"
-            stance = "migrate"
-            supported = ("feedbax.spec.studio.value.v1", "feedbax.studio.value.v1")
-            rejected = ("feedbax.spec.studio.value.v0",)
-        else:
-            current_version = f"{schema_id}.v1"
-            stance = "reject"
-            supported = None
-            rejected = None
-        families.append(
-            _family(
-                kind,
-                schema_id,
-                current_version,
-                owner_module="feedbax.contracts.graph",
-                emitted_by=("Studio save/load"),
-                consumed_by=("Studio backend", "worker"),
-                description=description,
-                stance=stance,
-                supported_old_versions=supported,
-                rejected_old_versions=rejected,
-            )
-        )
-
-
+        families.append(_family(kind, schema_id, current_version, description=description))
 
     for family in families:
         registry.register_family(family)
 
-    for family in registry.families():
-        if family.policy is None:
-            continue
-        for old_version in family.policy.rejected_old_versions:
-            remediation = (
-                f"{family.kind} has no registered migration from {old_version!r}; "
-                f"{family.policy.owner_module} owns this schema and current-version "
-                "recreation or an explicit new migration is required."
-            )
-            if family.kind in {"ResolvedGraph", "CompilationRecord"}:
-                remediation = (
+    rejected_old_versions = {
+        "ContentLeaseRecord": (CONTENT_LEASE_RECORD_SCHEMA_VERSION_V1,),
+        "ContentRetentionIndex": (CONTENT_RETENTION_INDEX_SCHEMA_VERSION_V1,),
+        "ResolvedGraph": ("1", "2", "3", "4", "5"),
+        "CompilationRecord": ("1", "2", "3", "4", "5", "6"),
+        "PopulationStructureSpec": ("feedbax.population_structure.v1",),
+        "RepoSnapshotManifest": (
+            REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V1,
+            REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V2,
+        ),
+    }
+    for kind, old_versions in rejected_old_versions.items():
+        for old_version in old_versions:
+            if kind in {"ResolvedGraph", "CompilationRecord"}:
+                reason = (
                     "Historical compiler evidence cannot establish current resolved "
                     "semantics; recompile the authored GraphDocument."
                 )
-            registry.reject_version(
-                family.kind,
-                old_version,
-                reason=remediation,
-            )
+            else:
+                reason = (
+                    f"{kind} has no registered migration from {old_version!r}; "
+                    "current-version recreation or an explicit new migration is required."
+                )
+            registry.reject_version(kind, old_version, reason=reason)
 
 
 def _parameter_free_acknowledgement_v2(payload: Mapping[str, Any]) -> dict[str, Any]:

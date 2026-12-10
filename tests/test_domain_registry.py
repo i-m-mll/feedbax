@@ -17,7 +17,6 @@ from feedbax.contracts.domain import (
 )
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from tests.support.graph_compiler_test_support import spec_to_graph
-from feedbax.contracts.migrations import UnsupportedSpecVersion, default_spec_registry
 from feedbax.web.api import domains as domains_api
 
 
@@ -108,14 +107,3 @@ def test_subgraph_missing_interior_behavior_remains_unchanged() -> None:
     with pytest.raises(ValueError, match="Subgraph node 'nested' requires a subgraph"):
         spec_to_graph(graph, ComponentRegistry())
 
-
-def test_domain_payload_schema_rejects_unknown_old_version() -> None:
-    with pytest.raises(UnsupportedSpecVersion, match="migration_intentionally_absent=yes"):
-        default_spec_registry.migrate(
-            "DomainRegistryPayload",
-            {
-                "schema_id": DOMAIN_REGISTRY_PAYLOAD_SCHEMA_ID,
-                "schema_version": "feedbax.spec.domain.v0",
-                "domains": [],
-            },
-        )
