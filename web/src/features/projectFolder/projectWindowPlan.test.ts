@@ -51,7 +51,7 @@ it('records an Evaluate run\'s size and attempt times from its standing, and its
   const names = { documents: {}, steps: { evaluate: 'Evaluate' }, elements: {} };
   const standing = projectWindowPlan(project, { base: names }, saved, 'base').steps[0].runs[0];
   expect(standing.record).toMatchObject({ trials: undefined, replicates: undefined, sizeBytes: 2048 });
-  const detailed = withEvaluationDetails(saved, new Map([[savedRunId(key), { key, result: { trials, replicates: 4 } }]]));
+  const detailed = withEvaluationDetails(saved, new Map([[savedRunId(key), { key, result: { trials, replicates: 4, checkpoint_source: null } }]]));
   const [run] = projectWindowPlan(project, { base: names }, detailed, 'base').steps[0].runs;
   expect(run.record).toEqual({ trials: 3, replicates: 4, sizeBytes: 2048,
     span: { startMs: Date.UTC(2026, 10, 27, 10), endMs: Date.UTC(2026, 10, 27, 10, 1, 30) } });

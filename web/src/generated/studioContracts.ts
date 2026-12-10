@@ -443,7 +443,7 @@ export interface StudioBoundBestSubject {
 export interface StudioEvaluationResultDetail {
   trials: number;
   replicates?: number | null;
-  checkpoint_source?: StudioTrainCheckpointSource | null;
+  checkpoint_source: StudioTrainCheckpointSource | null;
   loaded_model?: ImportedModelProvenance | null;
   origin?: InitialModelOrigin | LoadedModelOrigin | TrainedModelOrigin | SynthesizedModelOrigin | null;
   checkpoint_sources?: StudioTrainCheckpointSource[] | null;
@@ -8792,7 +8792,7 @@ export const StudioEvaluationResultDetailSchema: z.ZodType<StudioEvaluationResul
     .object({
       "trials": z.number().int().safe().gte(0),
       "replicates": z.number().int().safe().gte(1).nullable().optional(),
-      "checkpoint_source": StudioTrainCheckpointSourceSchema.nullable().optional(),
+      "checkpoint_source": StudioTrainCheckpointSourceSchema.nullable(),
       "loaded_model": ImportedModelProvenanceSchema.nullable().optional(),
       "origin": z.union([InitialModelOriginSchema, LoadedModelOriginSchema, TrainedModelOriginSchema, SynthesizedModelOriginSchema]).nullable().optional(),
       "checkpoint_sources": z.array(StudioTrainCheckpointSourceSchema).nullable().optional(),

@@ -179,7 +179,7 @@ class StudioEvaluationResultDetail(StrictModel):
     trials: int = Field(ge=0)
     """How many trials the result recorded."""
     replicates: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
-    checkpoint_source: StudioTrainCheckpointSource | None = Field(default=None, exclude_if=lambda value: value is None)
+    checkpoint_source: StudioTrainCheckpointSource | None
     loaded_model: ImportedModelProvenance | None = Field(default=None, exclude_if=lambda value: value is None)
     origin: ModelOrigin | None = Field(default=None, exclude_if=lambda value: value is None)
     checkpoint_sources: list[StudioTrainCheckpointSource] | None = Field(default=None, exclude_if=lambda value: value is None)
