@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 import os
 from dataclasses import dataclass
 from importlib import import_module
@@ -91,31 +91,41 @@ class CommandBackend:
     environment: Mapping[str, str]
 
     def read_project(
-        self, project_dir: Path, selectors: Sequence[str] = (), *, status: Callable[[str], None] = lambda text: None,
+        self, project_dir: Path, selectors: Sequence[str] = (), *, variants: Collection[str] | None = None,
+        status: Callable[[str], None] = lambda text: None,
     ) -> ProjectPlanRead:
         """The settled plan of the project at or above ``project_dir``, opened in this backend: of the steps
-        ``selectors`` name in every variant that has them and the steps they read, or of every step when there are
-        none. A selector that does not parse names no step. ``status`` hears what the read waits for."""
-        from feedbax.contracts.result_address import ResultAddress
+        ``selectors`` name, as a step or by an element it holds, in every variant that has them (in ``variants`` only,
+        when given) and the steps they read, or of every step when there are none. A selector that does not parse
+        names no step. ``status`` hears what the read waits for."""
+        from feedbax.application.stored_regions import project_holders
+        from feedbax.contracts.result_address import AddressProblem, ResultAddress
         from feedbax.jobs import counted, listed
         from feedbax.phases import mark
 
         project = self.open_project(project_dir)
         before = self.state.project_folders.read_plan(project, revision=None, steps=())
         mark("open")
-        variants = before.plan.variant_projects
-        if not selectors:
-            status(f"Compiling every step ({len({name for authored in variants.values() for name in authored.steps})})")
+        authored_variants = {
+            variant: authored for variant, authored in before.plan.variant_projects.items()
+            if variants is None or variant in variants
+        }
+        if not selectors and variants is None:
+            status(f"Compiling every step ({len({name for authored in authored_variants.values() for name in authored.steps})})")
             return self.state.project_plan.read(project, revision=before.revision, status=status)
-        names = set()
+        steps = set() if selectors else {
+            (variant, name) for variant, authored in authored_variants.items() for name in authored.steps
+        }
         for selector in selectors:
             try:
-                names.add(ResultAddress.parse(selector).name)
+                address = ResultAddress.parse(selector)
             except ValueError:
                 continue
-        steps = {
-            (variant, name) for variant, authored in variants.items() for name in names if name in authored.steps
-        }
+            for variant, authored in authored_variants.items():
+                if address.card is None and address.name in authored.steps:
+                    steps.add((variant, address.name))
+                elif not isinstance(found := project_holders(authored).card_of(address.card, address.name), AddressProblem):
+                    steps.add((variant, found))
         if steps:
             asked = sorted({name for _, name in steps})
             read = len({name for at in steps for _, name in before.plan.closure(at)} - set(asked))

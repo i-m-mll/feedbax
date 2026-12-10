@@ -36,6 +36,11 @@ def host(inline_host):
     return inline_host
 
 
+def _problems(err: str) -> list[str]:
+    """What a command said on standard error besides what it waits for."""
+    return [line for line in err.splitlines() if not line.startswith(("feedbax status: Compiling", "feedbax status: Checking"))]
+
+
 def _files(root):
     """The folder's files but the lock a backend makes when it opens the folder."""
     return {name: data for name, data in _all_files(root).items() if name != STUDIO_WRITE_LOCK_FILENAME}
@@ -77,7 +82,7 @@ def test_cli_reads_and_plans_a_portable_loaded_model(tmp_path, monkeypatch, caps
     monkeypatch.setattr(HostClient, "jobs_snapshot", jobs_snapshot)
     with backend(tmp_path) as state:
         code, out, err = command(state, "status", root / "steps")
-    assert code == 0 and not err
+    assert code == 0 and not _problems(err)
     assert {name: state for name, (_, state, _) in _status_table(out).items()} == {
         "evaluate": "not_run", "train": "not_run",
     }
@@ -164,7 +169,7 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path,
     def compare(state):
         before = _files(root)
         code, out, err = command(backend_state, "status", "--variant", "default", cwd=root / "steps")
-        assert code == 0 and not err
+        assert code == 0 and not _problems(err)
         table = _status_table(out)
         code, out, _ = command(backend_state, "status", "--json", cwd=root / "steps")
         assert code == 0 and json.loads(out)["host_answered"] is True

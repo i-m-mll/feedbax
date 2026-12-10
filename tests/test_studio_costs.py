@@ -49,7 +49,7 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import job_row, wait_until
-from tests.support.object_memo import in_host_process
+from tests.support.object_memo import forget_read_objects, in_host_process
 from tests.support.checked_runs import whole_train_runs
 from tests.support.compile_projects import analyzed_model, kept_runs, repeated_report, shared_rows
 from tests.support.device_number import boot
@@ -2768,6 +2768,66 @@ def test_a_cold_run_or_status_decides_each_asked_row_once_and_compares_no_source
                 work = {kind: count for kind, count in counts.items() if not kind.startswith("decision")}
                 assert not work, (changed, command, name, counts)
                 assert len(decisions) == 2 * pairs and set(decisions.values()) == {1}, (changed, command, name, counts)
+
+
+def test_a_status_of_steps_compiles_and_reads_the_receipts_of_their_closure_whatever_the_rest_of_the_project(
+    tmp_path, monkeypatch, inline_host,
+):
+    """Caught: `feedbax status <step>` compiles every step of the project and reads the receipts of every row, to
+    print the rows of one step, so its cost grows with the project, or with the earlier attempts of rows it does not
+    ask for.
+
+    Varies the steps asked (one Evaluate, then two), the rest of the project (pairs not asked) and the earlier
+    attempts of the asked rows. The steps compiled are the asked Evaluates and the Trains they read; the receipts
+    opened are of those steps' rows, counted per row asked and not per row of the project."""
+    from feedbax import result_accounts
+    from feedbax.bin.project_commands import run_project_command
+    from feedbax.persistence.effective_success import SuccessView
+    from feedbax.planner.compile_session import CompileSession
+    from tests.support.trained_pairs import NAME as PAIRS, trained_pairs
+
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    session = CompileSession.__init__
+    monkeypatch.setattr(CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}))
+    small, large, earlier = tmp_path / "small", tmp_path / "large", tmp_path / "earlier"
+    trained_pairs(small, inline_host, pairs=2, history=False)
+    trained_pairs(large, inline_host, pairs=6, history=False)
+    trained_pairs(earlier, inline_host, pairs=2, history=True)
+    variants = {
+        "one asked": (small, [0]),
+        "two asked": (small, [0, 1]),
+        "rest of the project": (large, [0]),
+        "earlier attempts": (earlier, [0]),
+    }
+    opened_receipts = {}
+    for name, (root, asked) in variants.items():
+        store = root / PAIRS / "results"
+        closure = {f"{kind}-{index}" for index in asked for kind in ("train", "evaluate")}
+        plan = ProjectFolderService(root).read_plan(PAIRS, revision=None).plan
+        requests = {run.request_id for run in plan.runs if run.key.step in closure}
+        view = SuccessView(ImmutableArtifactBlobProvider(store))
+        attempts = view._index.attempts.values()
+        receipts = {ref.sha256 for ref in attempts if view.read_receipt(ref).request.id in requests}
+        composed: Counter[str] = Counter()
+        with TemporaryDirectory(dir=root.parent) as home, monkeypatch.context() as patch:
+            patch.setenv(WEB_DATA_VARIABLE, home)
+            with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
+                out = io.StringIO()
+                result_accounts._store_accounts.cache_clear()
+                forget_read_objects(patch)
+                with _compiled(composed), _opened(store, monkeypatch) as opened:
+                    code = run_project_command(
+                        client.app.state, ["status", ".", *(f"evaluate-{index}" for index in asked), "--json"],
+                        cwd=root / PAIRS, environment={}, stdout=out, stderr=io.StringIO(),
+                    )
+        assert code == 0, out.getvalue()
+        assert composed.keys() == closure, (name, composed)
+        read = opened.keys() & {ref.sha256 for ref in attempts}
+        assert read and read <= receipts, (name, len(read), len(receipts))
+        opened_receipts[name] = len(read)
+    assert opened_receipts["two asked"] == 2 * opened_receipts["one asked"], opened_receipts
+    assert opened_receipts["rest of the project"] == opened_receipts["one asked"], opened_receipts
 
 
 def test_the_notices_of_shown_runs_parse_and_compare_each_changed_source_once_whatever_the_runs(
