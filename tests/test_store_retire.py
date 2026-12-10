@@ -24,8 +24,9 @@ from feedbax.host.plan_history import plan_run_key
 from feedbax.jobs import JobService
 from feedbax.persistence import retirement
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.receipt_summaries import scan_references
 from feedbax.persistence.retirement import (
-    RetirementRefused, apply_retirement, finish_retirement, plan_retirement, select_attempts,
+    PlanChanged, RetirementRefused, apply_retirement, finish_retirement, plan_retirement, select_attempts,
 )
 from feedbax.persistence.store_check import check_store
 from feedbax.persistence.store_sync import sync_store
@@ -337,20 +338,18 @@ def test_receipts_the_current_format_rejects_protect_their_objects_and_are_retir
     assert any(finding.code == "check_incomplete" for finding in check_store(store).findings)
     render = _index(store).attempts[stores.attempts["render-0"]]
     planned = _retire(store, list(stores.base_attempts))
-    assert not planned.refusals and render.sha256 in planned.remaining
-    assert retirement.scan_references(store, (render,)) <= planned.remaining
+    assert not planned.refusals
+    assert not set(scan_references(store, (render,))) & {ref.sha256 for ref in planned.plan.objects}
     record = _apply(store, light)
     assert all(item.scanned for item in record.plan.attempts)
     assert not set(light) & set(_index(store).attempts)
     _check(store)
 
 
-def test_a_root_published_during_the_scan_keeps_what_it_reaches_or_stops_the_commit(stores, tmp_path, monkeypatch):
+def test_a_root_published_after_the_plan_stops_the_commit(stores, tmp_path):
+    """Apply computes the plan again under the lock: a root that now reaches a retired result refuses it, and one
+    that now holds an object the plan removes changes the plan's id."""
     store = _store(stores, stores.full, tmp_path)
-    walked = []
-    monkeypatch.setattr(retirement._Walker, "receipt_closure", lambda self, ref, _w=retirement._Walker.receipt_closure: walked.append(ref) or _w(self, ref))
-    monkeypatch.setattr(retirement._Walker, "ref_closure", lambda self, name, value, _w=retirement._Walker.ref_closure: walked.append(name) or _w(self, name, value))
-
     render = stores.attempts["render-0"]
     planned = _retire(store, [render])
     receipt = _index(store).attempts[render]
@@ -363,7 +362,6 @@ def test_a_root_published_during_the_scan_keeps_what_it_reaches_or_stops_the_com
     assert store.compare_and_swap_ref("holds/late", expected=hold, replacement=None)
 
     planned = _retire(store, list(stores.base_attempts))
-    walked.clear()
     receipts = {item.receipt.sha256 for item in planned.plan.attempts if item.receipt is not None}
     kept = max(
         (ref for ref in planned.plan.objects if ref.sha256 not in receipts),
@@ -371,16 +369,15 @@ def test_a_root_published_during_the_scan_keeps_what_it_reaches_or_stops_the_com
     )
     late = StoreClosureRef(roots=(kept,)).model_dump(mode="json")
     assert store.compare_and_swap_ref("holds/late", expected=None, replacement=late)
-    record = apply_retirement(planned, planned.plan.id, reason="test", source="test")
-    assert walked == ["holds/late"]
-    assert kept in record.shared and kept not in record.plan.objects
-    assert store.object_path(kept).exists()
+    before = _tree(store.root)
+    with pytest.raises(PlanChanged) as changed:
+        apply_retirement(planned, planned.plan.id, reason="test", source="test")
+    assert _tree(store.root) == before
+    now = changed.value.planned
+    assert kept in now.plan.shared and kept not in now.plan.objects
+    record = apply_retirement(now, now.plan.id, reason="test", source="test")
+    assert kept in record.shared and store.object_path(kept).exists()
     _check(store)
-
-    planned = _retire(store, [render])
-    walked.clear()
-    apply_retirement(planned, planned.plan.id, reason="test", source="test")
-    assert walked == []
 
 
 @pytest.mark.parametrize("step", ["roots", "files", "objects"])

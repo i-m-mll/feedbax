@@ -42,7 +42,7 @@ from feedbax.web.api import (
     statistics,
     trajectories,
 )
-from feedbax.home import COMPILE_CACHE_VARIABLE, studio_data_root
+from feedbax.home import CACHE_VARIABLE, studio_data_root
 from feedbax.web import start_phases
 from feedbax.web.launcher import StudioLauncher
 from feedbax.web.services.desktop_jobs import StudioJobLifecycle
@@ -129,7 +129,7 @@ def create_app(
                 running_environment(),
             ),
             recorded_folders=recorded_folders,
-            compile_cache=Path(cache) if (cache := os.environ.get(COMPILE_CACHE_VARIABLE)) else None,
+            compile_cache=Path(cache) / "compiled" if (cache := os.environ.get(CACHE_VARIABLE)) else None,
         )
         app.state.job_service = JobService(
             host if host is not None else HostClient(interpreter=Path(sys.executable), owner=os.getpid()), app.state.bootstrap_state.bundle,
