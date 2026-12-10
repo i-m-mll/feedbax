@@ -2578,29 +2578,6 @@ export interface RepresentationValidationIssue {
   path: string;
 }
 
-export interface EditorCapability {
-  kind: "canvas" | "tree" | "inspector" | "none";
-  editable: boolean;
-}
-
-export interface DomainTheme {
-  color: string;
-  icon: string;
-  edge_style: "directed" | "undirected";
-}
-
-export interface DomainMeta {
-  id: string;
-  display_name: string;
-  interior_schema_id: string | null;
-  edge_semantics: "directed" | "undirected";
-  allows_multi_edge_per_port: boolean;
-  nestable_domains: string[];
-  editor: EditorCapability;
-  theme: DomainTheme;
-  compiler_id: string | null;
-}
-
 export interface DomainDiagnostic {
   schema_id?: "feedbax.diagnostic.domain";
   schema_version?: "feedbax.diagnostic.domain.v1";
@@ -2743,12 +2720,6 @@ export interface StudioSceneGeometryResponse {
   document_id: string;
   project_id: string;
   drawn: SceneRest | ScenePlanned | SceneUnposed | SceneRecorded;
-}
-
-export interface DomainRegistryPayload {
-  schema_id?: "feedbax.spec.domain";
-  schema_version?: "feedbax.spec.domain.v1";
-  domains: DomainMeta[];
 }
 
 export interface StudioErrorReport {
@@ -3203,12 +3174,6 @@ export interface ComponentDetailResponse {
   data: ComponentDefinition;
 }
 
-export interface DomainListResponse {
-  schema_id?: "feedbax.spec.studio.api_transport";
-  schema_version?: "feedbax.spec.studio.api_transport.v3";
-  data: DomainRegistryPayload;
-}
-
 export interface PenzaiBuilderInfo {
   schema_id?: "feedbax.spec.studio.api_transport";
   schema_version?: "feedbax.spec.studio.api_transport.v3";
@@ -3288,152 +3253,6 @@ export interface TrainingTrajectoryPayload {
   effector?: unknown[] | null;
   target?: unknown | null;
   t?: unknown[] | null;
-}
-
-export interface DatasetInfo {
-  name: string;
-  file_size: number;
-  modified: number;
-}
-
-export interface TrajectoryMetadata {
-  n_trajectories: number;
-  n_timesteps: number;
-  n_joints: number;
-  n_muscles: number;
-  n_bodies: number;
-  rollouts_per_body: number;
-  task_types: number[];
-  body_indices: number[];
-  angle_convention?: string;
-}
-
-export interface FilterResult {
-  indices: number[];
-  count: number;
-}
-
-export interface TrajectoryData {
-  timestamps: number[];
-  joint_angles: number[][];
-  muscle_activations: number[][];
-  effector_pos: number[][];
-  task_target: number[][];
-  body_preset_flat: number[];
-  task_type: number;
-  body_idx: number;
-}
-
-export interface MetricSummary {
-  mean: number;
-  std: number;
-  median: number;
-  q25: number;
-  q75: number;
-  min: number;
-  max: number;
-  count: number;
-}
-
-export interface GroupStatistics {
-  group_key: string;
-  group_label: string;
-  metrics: Record<string, MetricSummary>;
-}
-
-export interface StatisticsResponse {
-  dataset: string;
-  group_by: string;
-  groups: GroupStatistics[];
-}
-
-export interface TimeseriesPercentiles {
-  group_key: string;
-  group_label: string;
-  timesteps: number[];
-  p50: number[];
-  p25: number[];
-  p75: number[];
-  p05: number[];
-  p95: number[];
-}
-
-export interface TimeseriesResponse {
-  dataset: string;
-  metric: string;
-  group_by: string;
-  series: TimeseriesPercentiles[];
-}
-
-export interface HistogramBin {
-  lo: number;
-  hi: number;
-  count: number;
-}
-
-export interface HistogramGroup {
-  group_key: string;
-  group_label: string;
-  bins: HistogramBin[];
-}
-
-export interface HistogramResponse {
-  dataset: string;
-  metric: string;
-  group_by: string;
-  groups: HistogramGroup[];
-}
-
-export interface ScatterPoint {
-  x: number;
-  y: number;
-  body_idx: number;
-  task_type: number;
-}
-
-export interface ScatterResponse {
-  dataset: string;
-  x_metric: string;
-  y_metric: string;
-  points: ScatterPoint[];
-}
-
-export interface DiagnosticCheck {
-  name: string;
-  status: string;
-  reason: string;
-  evidence: Record<string, unknown>;
-  hint?: string | null;
-}
-
-export interface DiagnosticsResponse {
-  dataset: string;
-  checks: DiagnosticCheck[];
-}
-
-export interface CycleAnnotationModel {
-  source: string;
-  target: string;
-}
-
-export interface InlineTreescopeRequest {
-  graph: GraphSpec;
-  max_depth?: number;
-  project_cycles?: boolean;
-}
-
-export interface TreescopeResponse {
-  html: string;
-  has_cycles?: boolean;
-  cycle_count?: number;
-  cycles?: CycleAnnotationModel[];
-  execution_order?: string[] | null;
-}
-
-export interface InspectionStatusResponse {
-  treescope_available: boolean;
-  treescope_configured: boolean;
-  treescope_version?: string | null;
 }
 
 export type AddIndexValue = {
@@ -5759,14 +5578,6 @@ export type StudioAuthoringSource = {
   "path": string;
 };
 
-export type StudioAuthoringSurface = {
-  "project_grammar": Record<string, JsonValue>;
-  "step_payloads": Record<string, Record<string, JsonValue>>;
-  "document_schemas": Record<string, Record<string, JsonValue>>;
-  "training_methods": Array<StudioAuthoringDeclaration>;
-  "synthesis_methods": Array<StudioAuthoringDeclaration>;
-};
-
 export type StudioAxisValue = {
   "axis": string;
   "value": string;
@@ -8025,12 +7836,6 @@ export const firstTrainTask: Document = {
 
 function hasDuplicate(values: readonly unknown[]): boolean {
   return new Set(values).size !== values.length;
-}
-
-function validDomainId(value: string): boolean {
-  if (!value.startsWith('feedbax.domain.')) return false;
-  const suffix = value.slice('feedbax.domain.'.length);
-  return suffix.length > 0 && suffix.split('.').every((part) => part.length > 0);
 }
 
 function validGeneratedPortTemplate(value: string): boolean {
@@ -12488,49 +12293,6 @@ export const RepresentationValidationIssueSchema: z.ZodType<RepresentationValida
     .strict()
 ) as unknown as z.ZodType<RepresentationValidationIssue>;
 
-export const EditorCapabilitySchema: z.ZodType<EditorCapability> = z.lazy(() =>
-  z
-    .object({
-      "kind": z.union([z.literal("canvas"), z.literal("tree"), z.literal("inspector"), z.literal("none")]),
-      "editable": z.boolean(),
-    })
-    .strict()
-) as unknown as z.ZodType<EditorCapability>;
-
-export const DomainThemeSchema: z.ZodType<DomainTheme> = z.lazy(() =>
-  z
-    .object({
-      "color": z.string(),
-      "icon": z.string(),
-      "edge_style": z.union([z.literal("directed"), z.literal("undirected")]),
-    })
-    .strict()
-) as unknown as z.ZodType<DomainTheme>;
-
-export const DomainMetaSchema: z.ZodType<DomainMeta> = z.lazy(() =>
-  z
-    .object({
-      "id": z.string(),
-      "display_name": z.string(),
-      "interior_schema_id": z.string().nullable(),
-      "edge_semantics": z.union([z.literal("directed"), z.literal("undirected")]),
-      "allows_multi_edge_per_port": z.boolean(),
-      "nestable_domains": z.array(z.string()),
-      "editor": EditorCapabilitySchema,
-      "theme": DomainThemeSchema,
-      "compiler_id": z.string().nullable(),
-    })
-    .strict()
-    .superRefine((value, ctx) => {
-      if (!validDomainId(value.id) || value.nestable_domains.some((domainId) => !validDomainId(domainId))) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: "domain ids must use the feedbax.domain namespace with non-empty parts",
-        });
-      }
-    })
-) as unknown as z.ZodType<DomainMeta>;
-
 export const DomainDiagnosticSchema: z.ZodType<DomainDiagnostic> = z.lazy(() =>
   z
     .object({
@@ -12838,16 +12600,6 @@ export const StudioSceneGeometryResponseSchema: z.ZodType<StudioSceneGeometryRes
     })
     .strict()
 ) as unknown as z.ZodType<StudioSceneGeometryResponse>;
-
-export const DomainRegistryPayloadSchema: z.ZodType<DomainRegistryPayload> = z.lazy(() =>
-  z
-    .object({
-      "schema_id": z.literal("feedbax.spec.domain").optional(),
-      "schema_version": z.literal("feedbax.spec.domain.v1").optional(),
-      "domains": z.array(DomainMetaSchema),
-    })
-    .strict()
-) as unknown as z.ZodType<DomainRegistryPayload>;
 
 export const StudioErrorReportSchema: z.ZodType<StudioErrorReport> = z.lazy(() =>
   z
@@ -13576,16 +13328,6 @@ export const ComponentDetailResponseSchema: z.ZodType<ComponentDetailResponse> =
     .strict()
 ) as unknown as z.ZodType<ComponentDetailResponse>;
 
-export const DomainListResponseSchema: z.ZodType<DomainListResponse> = z.lazy(() =>
-  z
-    .object({
-      "schema_id": z.literal("feedbax.spec.studio.api_transport").optional(),
-      "schema_version": z.literal("feedbax.spec.studio.api_transport.v3").optional(),
-      "data": DomainRegistryPayloadSchema,
-    })
-    .strict()
-) as unknown as z.ZodType<DomainListResponse>;
-
 export const PenzaiBuilderInfoSchema: z.ZodType<PenzaiBuilderInfo> = z.lazy(() =>
   z
     .object({
@@ -13720,232 +13462,6 @@ export const TrainingTrajectoryPayloadSchema: z.ZodType<TrainingTrajectoryPayloa
     })
     .strict()
 ) as unknown as z.ZodType<TrainingTrajectoryPayload>;
-
-export const DatasetInfoSchema: z.ZodType<DatasetInfo> = z.lazy(() =>
-  z
-    .object({
-      "name": z.string(),
-      "file_size": z.number().int().safe(),
-      "modified": z.number().finite(),
-    })
-    .strict()
-) as unknown as z.ZodType<DatasetInfo>;
-
-export const TrajectoryMetadataSchema: z.ZodType<TrajectoryMetadata> = z.lazy(() =>
-  z
-    .object({
-      "n_trajectories": z.number().int().safe(),
-      "n_timesteps": z.number().int().safe(),
-      "n_joints": z.number().int().safe(),
-      "n_muscles": z.number().int().safe(),
-      "n_bodies": z.number().int().safe(),
-      "rollouts_per_body": z.number().int().safe(),
-      "task_types": z.array(z.number().int().safe()),
-      "body_indices": z.array(z.number().int().safe()),
-      "angle_convention": z.string().optional(),
-    })
-    .strict()
-) as unknown as z.ZodType<TrajectoryMetadata>;
-
-export const FilterResultSchema: z.ZodType<FilterResult> = z.lazy(() =>
-  z
-    .object({
-      "indices": z.array(z.number().int().safe()),
-      "count": z.number().int().safe(),
-    })
-    .strict()
-) as unknown as z.ZodType<FilterResult>;
-
-export const TrajectoryDataSchema: z.ZodType<TrajectoryData> = z.lazy(() =>
-  z
-    .object({
-      "timestamps": z.array(z.number().finite()),
-      "joint_angles": z.array(z.array(z.number().finite())),
-      "muscle_activations": z.array(z.array(z.number().finite())),
-      "effector_pos": z.array(z.array(z.number().finite())),
-      "task_target": z.array(z.array(z.number().finite())),
-      "body_preset_flat": z.array(z.number().finite()),
-      "task_type": z.number().int().safe(),
-      "body_idx": z.number().int().safe(),
-    })
-    .strict()
-) as unknown as z.ZodType<TrajectoryData>;
-
-export const MetricSummarySchema: z.ZodType<MetricSummary> = z.lazy(() =>
-  z
-    .object({
-      "mean": z.number().finite(),
-      "std": z.number().finite(),
-      "median": z.number().finite(),
-      "q25": z.number().finite(),
-      "q75": z.number().finite(),
-      "min": z.number().finite(),
-      "max": z.number().finite(),
-      "count": z.number().int().safe(),
-    })
-    .strict()
-) as unknown as z.ZodType<MetricSummary>;
-
-export const GroupStatisticsSchema: z.ZodType<GroupStatistics> = z.lazy(() =>
-  z
-    .object({
-      "group_key": z.string(),
-      "group_label": z.string(),
-      "metrics": z.record(z.string(), MetricSummarySchema),
-    })
-    .strict()
-) as unknown as z.ZodType<GroupStatistics>;
-
-export const StatisticsResponseSchema: z.ZodType<StatisticsResponse> = z.lazy(() =>
-  z
-    .object({
-      "dataset": z.string(),
-      "group_by": z.string(),
-      "groups": z.array(GroupStatisticsSchema),
-    })
-    .strict()
-) as unknown as z.ZodType<StatisticsResponse>;
-
-export const TimeseriesPercentilesSchema: z.ZodType<TimeseriesPercentiles> = z.lazy(() =>
-  z
-    .object({
-      "group_key": z.string(),
-      "group_label": z.string(),
-      "timesteps": z.array(z.number().int().safe()),
-      "p50": z.array(z.number().finite()),
-      "p25": z.array(z.number().finite()),
-      "p75": z.array(z.number().finite()),
-      "p05": z.array(z.number().finite()),
-      "p95": z.array(z.number().finite()),
-    })
-    .strict()
-) as unknown as z.ZodType<TimeseriesPercentiles>;
-
-export const TimeseriesResponseSchema: z.ZodType<TimeseriesResponse> = z.lazy(() =>
-  z
-    .object({
-      "dataset": z.string(),
-      "metric": z.string(),
-      "group_by": z.string(),
-      "series": z.array(TimeseriesPercentilesSchema),
-    })
-    .strict()
-) as unknown as z.ZodType<TimeseriesResponse>;
-
-export const HistogramBinSchema: z.ZodType<HistogramBin> = z.lazy(() =>
-  z
-    .object({
-      "lo": z.number().finite(),
-      "hi": z.number().finite(),
-      "count": z.number().int().safe(),
-    })
-    .strict()
-) as unknown as z.ZodType<HistogramBin>;
-
-export const HistogramGroupSchema: z.ZodType<HistogramGroup> = z.lazy(() =>
-  z
-    .object({
-      "group_key": z.string(),
-      "group_label": z.string(),
-      "bins": z.array(HistogramBinSchema),
-    })
-    .strict()
-) as unknown as z.ZodType<HistogramGroup>;
-
-export const HistogramResponseSchema: z.ZodType<HistogramResponse> = z.lazy(() =>
-  z
-    .object({
-      "dataset": z.string(),
-      "metric": z.string(),
-      "group_by": z.string(),
-      "groups": z.array(HistogramGroupSchema),
-    })
-    .strict()
-) as unknown as z.ZodType<HistogramResponse>;
-
-export const ScatterPointSchema: z.ZodType<ScatterPoint> = z.lazy(() =>
-  z
-    .object({
-      "x": z.number().finite(),
-      "y": z.number().finite(),
-      "body_idx": z.number().int().safe(),
-      "task_type": z.number().int().safe(),
-    })
-    .strict()
-) as unknown as z.ZodType<ScatterPoint>;
-
-export const ScatterResponseSchema: z.ZodType<ScatterResponse> = z.lazy(() =>
-  z
-    .object({
-      "dataset": z.string(),
-      "x_metric": z.string(),
-      "y_metric": z.string(),
-      "points": z.array(ScatterPointSchema),
-    })
-    .strict()
-) as unknown as z.ZodType<ScatterResponse>;
-
-export const DiagnosticCheckSchema: z.ZodType<DiagnosticCheck> = z.lazy(() =>
-  z
-    .object({
-      "name": z.string(),
-      "status": z.string(),
-      "reason": z.string(),
-      "evidence": z.record(z.string(), z.unknown()),
-      "hint": z.string().nullable().optional(),
-    })
-    .strict()
-) as unknown as z.ZodType<DiagnosticCheck>;
-
-export const DiagnosticsResponseSchema: z.ZodType<DiagnosticsResponse> = z.lazy(() =>
-  z
-    .object({
-      "dataset": z.string(),
-      "checks": z.array(DiagnosticCheckSchema),
-    })
-    .strict()
-) as unknown as z.ZodType<DiagnosticsResponse>;
-
-export const CycleAnnotationModelSchema: z.ZodType<CycleAnnotationModel> = z.lazy(() =>
-  z
-    .object({
-      "source": z.string(),
-      "target": z.string(),
-    })
-    .strict()
-) as unknown as z.ZodType<CycleAnnotationModel>;
-
-export const InlineTreescopeRequestSchema: z.ZodType<InlineTreescopeRequest> = z.lazy(() =>
-  z
-    .object({
-      "graph": GraphSpecSchema,
-      "max_depth": z.number().int().safe().gte(1).lte(50).optional(),
-      "project_cycles": z.boolean().optional(),
-    })
-    .strict()
-) as unknown as z.ZodType<InlineTreescopeRequest>;
-
-export const TreescopeResponseSchema: z.ZodType<TreescopeResponse> = z.lazy(() =>
-  z
-    .object({
-      "html": z.string(),
-      "has_cycles": z.boolean().optional(),
-      "cycle_count": z.number().int().safe().optional(),
-      "cycles": z.array(CycleAnnotationModelSchema).optional(),
-      "execution_order": z.array(z.string()).nullable().optional(),
-    })
-    .strict()
-) as unknown as z.ZodType<TreescopeResponse>;
-
-export const InspectionStatusResponseSchema: z.ZodType<InspectionStatusResponse> = z.lazy(() =>
-  z
-    .object({
-      "treescope_available": z.boolean(),
-      "treescope_configured": z.boolean(),
-      "treescope_version": z.string().nullable().optional(),
-    })
-    .strict()
-) as unknown as z.ZodType<InspectionStatusResponse>;
 
 export const AddIndexValueSchema: z.ZodType<AddIndexValue> = z.lazy(() =>
   z.object({
@@ -17100,16 +16616,6 @@ export const StudioAuthoringSourceSchema: z.ZodType<StudioAuthoringSource> = z.l
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringSource>;
 
-export const StudioAuthoringSurfaceSchema: z.ZodType<StudioAuthoringSurface> = z.lazy(() =>
-  z.object({
-    "project_grammar": z.record(z.string(), jsonValueSchema),
-    "step_payloads": z.record(z.string(), z.record(z.string(), jsonValueSchema)),
-    "document_schemas": z.record(z.string(), z.record(z.string(), jsonValueSchema)),
-    "training_methods": z.array(StudioAuthoringDeclarationSchema),
-    "synthesis_methods": z.array(StudioAuthoringDeclarationSchema),
-  }).strict()
-) as unknown as z.ZodType<StudioAuthoringSurface>;
-
 export const StudioAxisValueSchema: z.ZodType<StudioAxisValue> = z.lazy(() =>
   z.object({
     "axis": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -19686,7 +19192,6 @@ export const contractSchemas = {
   StudioOperationDatasetPage: StudioOperationDatasetPageSchema,
   StudioAnalyzeRequest: StudioAnalyzeRequestSchema,
   StudioAuthoringCatalog: StudioAuthoringCatalogSchema,
-  StudioAuthoringSurface: StudioAuthoringSurfaceSchema,
   StudioInputBindingEdit: StudioInputBindingEditSchema,
   StudioInputBindingRequest: StudioInputBindingRequestSchema,
   StudioTrainAuthoring: StudioTrainAuthoringSchema,
@@ -19724,7 +19229,6 @@ export const contractSchemas = {
   ProjectValueEdit: ProjectValueEditSchema,
   ComponentListResponse: ComponentListResponseSchema,
   ComponentDetailResponse: ComponentDetailResponseSchema,
-  DomainListResponse: DomainListResponseSchema,
   DomainCompileReport: DomainCompileReportSchema,
   StudioSceneGeometryRequest: StudioSceneGeometryRequestSchema,
   StudioSceneGeometryResponse: StudioSceneGeometryResponseSchema,
@@ -19740,18 +19244,6 @@ export const contractSchemas = {
   SuccessResponse: SuccessResponseSchema,
   SelectionSpec: SelectionSpecSchema,
   SelectionPreview: SelectionPreviewSchema,
-  DatasetInfo: DatasetInfoSchema,
-  TrajectoryMetadata: TrajectoryMetadataSchema,
-  FilterResult: FilterResultSchema,
-  TrajectoryData: TrajectoryDataSchema,
-  StatisticsResponse: StatisticsResponseSchema,
-  TimeseriesResponse: TimeseriesResponseSchema,
-  HistogramResponse: HistogramResponseSchema,
-  ScatterResponse: ScatterResponseSchema,
-  DiagnosticsResponse: DiagnosticsResponseSchema,
-  InlineTreescopeRequest: InlineTreescopeRequestSchema,
-  TreescopeResponse: TreescopeResponseSchema,
-  InspectionStatusResponse: InspectionStatusResponseSchema,
   StudioRunTaskTrialSampleRequest: StudioRunTaskTrialSampleRequestSchema,
   TaskTrialSampleRequest: TaskTrialSampleRequestSchema,
   TaskTrialSampleResponse: TaskTrialSampleResponseSchema,
@@ -19987,7 +19479,6 @@ export interface ContractTypeMap {
   StudioOperationDatasetPage: StudioOperationDatasetPage;
   StudioAnalyzeRequest: StudioAnalyzeRequest;
   StudioAuthoringCatalog: StudioAuthoringCatalog;
-  StudioAuthoringSurface: StudioAuthoringSurface;
   StudioInputBindingEdit: StudioInputBindingEdit;
   StudioInputBindingRequest: StudioInputBindingRequest;
   StudioTrainAuthoring: StudioTrainAuthoring;
@@ -20025,7 +19516,6 @@ export interface ContractTypeMap {
   ProjectValueEdit: ProjectValueEdit;
   ComponentListResponse: ComponentListResponse;
   ComponentDetailResponse: ComponentDetailResponse;
-  DomainListResponse: DomainListResponse;
   DomainCompileReport: DomainCompileReport;
   StudioSceneGeometryRequest: StudioSceneGeometryRequest;
   StudioSceneGeometryResponse: StudioSceneGeometryResponse;
@@ -20041,18 +19531,6 @@ export interface ContractTypeMap {
   SuccessResponse: SuccessResponse;
   SelectionSpec: SelectionSpec;
   SelectionPreview: SelectionPreview;
-  DatasetInfo: DatasetInfo;
-  TrajectoryMetadata: TrajectoryMetadata;
-  FilterResult: FilterResult;
-  TrajectoryData: TrajectoryData;
-  StatisticsResponse: StatisticsResponse;
-  TimeseriesResponse: TimeseriesResponse;
-  HistogramResponse: HistogramResponse;
-  ScatterResponse: ScatterResponse;
-  DiagnosticsResponse: DiagnosticsResponse;
-  InlineTreescopeRequest: InlineTreescopeRequest;
-  TreescopeResponse: TreescopeResponse;
-  InspectionStatusResponse: InspectionStatusResponse;
   StudioRunTaskTrialSampleRequest: StudioRunTaskTrialSampleRequest;
   TaskTrialSampleRequest: TaskTrialSampleRequest;
   TaskTrialSampleResponse: TaskTrialSampleResponse;

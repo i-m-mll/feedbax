@@ -56,7 +56,7 @@ def run(args: argparse.Namespace, output: CommandOutput) -> int:
     except BootstrapError as error:
         output.failure(error, path="installed packages")
         return 2
-    catalog = authoring_surface(state, catalog=True)
+    catalog = authoring_surface(state)
     result = catalog
     if args.selector is not None:
         try:

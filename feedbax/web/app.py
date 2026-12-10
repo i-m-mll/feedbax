@@ -29,18 +29,12 @@ from feedbax.project_folder import ProjectFolderLocation
 
 from feedbax.web.api import (
     components,
-    domains,
     execution,
-    figures,
     folders,
-    graphs,
     help,
-    inspection,
     jobs,
     penzai,
     projects,
-    statistics,
-    trajectories,
 )
 from feedbax.home import CACHE_VARIABLE, studio_data_root
 from feedbax.web import start_phases
@@ -187,9 +181,7 @@ def create_app(
     app.state.launcher = launcher
     app.state.rules = rules
 
-    app.include_router(graphs.router, prefix="/api/graphs", tags=["graphs"])
     app.include_router(components.router, prefix="/api/components", tags=["components"])
-    app.include_router(domains.router, prefix="/api/domains", tags=["domains"])
     app.include_router(penzai.router, prefix="/api/penzai", tags=["penzai"])
     @app.get("/api/health")
     async def health():
@@ -204,19 +196,6 @@ def create_app(
         app.include_router(folders.router)
     app.include_router(projects.router)
     app.include_router(execution.router, prefix="/api/execution", tags=["execution"])
-    app.include_router(inspection.router, prefix="/api/inspection", tags=["inspection"])
-    app.include_router(
-        trajectories.router,
-        prefix="/api/trajectories",
-        tags=["trajectories"],
-    )
-    app.include_router(
-        statistics.router,
-        prefix="/api/trajectories",
-        tags=["statistics"],
-    )
-
-    app.include_router(figures.router, prefix="/api/figures", tags=["figures"])
     app.include_router(help.router)
 
     return app

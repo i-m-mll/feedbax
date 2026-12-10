@@ -529,13 +529,6 @@ CROSS_FIELD_REFINEMENTS.update(
                 "hasDuplicate(value.anchors.map((anchor) => anchor.id)) || hasDuplicate(value.elements.map((element) => element.id)) || (value.reachability != null && !value.anchors.some((anchor) => anchor.id === value.reachability?.origin_anchor)) || value.elements.some((element) => (element.anchors ?? []).some((anchor) => !value.anchors.some((candidate) => candidate.id === anchor)))",
             ),
         ),
-        "DomainMeta": (
-            _typescript_refinement(
-                "domain-meta.identifiers",
-                "domain ids must use the feedbax.domain namespace with non-empty parts",
-                "!validDomainId(value.id) || value.nestable_domains.some((domainId) => !validDomainId(domainId))",
-            ),
-        ),
         "DomainCompileReport": (
             _typescript_refinement(
                 "domain-report.status",
@@ -647,7 +640,6 @@ REGISTERED_CONSTRAINT_VALIDATORS: dict[str, frozenset[str]] = {
     "RepresentationStyleSpec": frozenset({"validate_style_source"}),
     "RepresentationElementSpec": frozenset({"validate_registered_renderer"}),
     "RepresentationSpec": frozenset({"canonicalize_and_validate"}),
-    "DomainMeta": frozenset({"_validate_id", "_validate_nestable_domains"}),
     "DomainCompileReport": frozenset({"validate_status_matches_diagnostics"}),
     "StudioTrajectorySampleAxis": frozenset({"validate_values_length"}),
     "StudioTrajectoryTrack": frozenset({"validate_samples_shape"}),

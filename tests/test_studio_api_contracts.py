@@ -49,13 +49,9 @@ from scripts.generate_studio_contracts import (
 
 GENERATED_STUDIO_PREFIXES = (
     "/api/components",
-    "/api/domains",
-    "/api/graphs",
-    "/api/inspection",
     "/api/penzai",
     "/api/projects",
     "/api/runs",
-    "/api/trajectories",
 )
 
 def _response_model_members(response_model: object) -> list[type[BaseModel]]:

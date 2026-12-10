@@ -10,7 +10,7 @@ from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.jobs import StudioSubmissionActor
 from feedbax.contracts.manifest import canonical_manifest_path
 from feedbax.host import AdmissionItem
-from feedbax.jobs import JobService
+from feedbax.jobs import JobService, _project_submission
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -23,6 +23,10 @@ from tests.support.saved_project import save_project
 @pytest.fixture
 def host(inline_host):
     return inline_host
+
+
+def stored(host, submission_id):
+    return _project_submission(host.submissions(id=submission_id)[0])
 
 
 def test_saved_cli_actor_and_studio_activity_survive_restart(host, tmp_path, monkeypatch):
@@ -61,15 +65,15 @@ def test_saved_cli_actor_and_studio_activity_survive_restart(host, tmp_path, mon
     env_id = cli(env_label="environment actor")
     unlabelled_id = cli()
     jobs = JobService(host, new_application_registry_bundle())
-    labelled = jobs.submission(labelled_id)
+    labelled = stored(host, labelled_id)
     (origin,) = labelled.items
     assert origin.disposition == "admitted"
     assert labelled.actor == StudioSubmissionActor(client="cli", label="explicit actor")
-    assert jobs.submission(env_id).actor == StudioSubmissionActor(client="cli", label="environment actor")
-    assert jobs.submission(unlabelled_id).actor == StudioSubmissionActor(client="cli")
+    assert stored(host, env_id).actor == StudioSubmissionActor(client="cli", label="environment actor")
+    assert stored(host, unlabelled_id).actor == StudioSubmissionActor(client="cli")
     assert all(
         item.job_id == origin.job_id and item.disposition == "attached"
-        for submission_id in (env_id, unlabelled_id) for item in jobs.submission(submission_id).items
+        for submission_id in (env_id, unlabelled_id) for item in stored(host, submission_id).items
     )
     assert jobs.admit_plan(folders, reviewed, run_keys=(key,), token=labelled.token) == labelled
     raw = host.submissions(id=labelled_id)[0]["record"]
@@ -93,10 +97,9 @@ def test_saved_cli_actor_and_studio_activity_survive_restart(host, tmp_path, mon
     )
     restart(host)
     with TestClient(create_app(projects_dir=projects)) as client:
-        assert "actor" not in client.get(f"/api/submissions/{old_submission['id']}").json()
+        assert stored(host, old_submission["id"]).actor is None
         assert "actor" not in client.get("/api/jobs", params={"project": legacy_project}).json()["jobs"][0]
-        stored = client.get(f"/api/submissions/{labelled_id}").json()
-        assert stored["actor"] == {"client": "cli", "label": "explicit actor"}
+        assert stored(host, labelled_id).actor == StudioSubmissionActor(client="cli", label="explicit actor")
         attached = client.post(f"/api/projects/{project}/train-runs", json={
             "revision": reviewed.revision, "run_keys": [asdict(key)], "token": token("studio-attached"),
         })
@@ -104,7 +107,7 @@ def test_saved_cli_actor_and_studio_activity_survive_restart(host, tmp_path, mon
         assert attached.json()["actor"] == {"client": "studio"}
         assert attached.json()["items"][0]["disposition"] == "attached"
         activity = client.get("/api/jobs", params={"project": reviewed.project_id}).json()["jobs"]
-        assert [(job["job_id"], job["actor"]) for job in activity] == [(origin.job_id, stored["actor"])]
+        assert [(job["job_id"], job["actor"]) for job in activity] == [(origin.job_id, {"client": "cli", "label": "explicit actor"})]
         _, events = jobs.events(after=0, projects=(reviewed.project_id,), wait=0, machine=False)
         assert any(event.activity and event.activity.actor == labelled.actor for event in events.events)
 
@@ -115,7 +118,7 @@ def test_saved_cli_actor_and_studio_activity_survive_restart(host, tmp_path, mon
             record=legacy_record | {"actor": {"client": "cli", "label": "Later actor"}},
         )
         assert legacy_attachment["items"][0]["disposition"] == "attached"
-        assert jobs.submission(legacy_attachment["id"]).actor.label == "Later actor"
+        assert stored(host, legacy_attachment["id"]).actor.label == "Later actor"
         assert jobs.jobs(project=legacy_project).jobs[0].actor is None
 
         release.touch()
@@ -148,6 +151,6 @@ def test_saved_cli_actor_and_studio_activity_survive_restart(host, tmp_path, mon
         assert studio["items"][0]["disposition"] == "admitted"
         activity = client.get("/api/jobs", params={"project": reviewed.project_id}).json()["jobs"]
         assert [(job["request_id"], job["actor"]) for job in activity] == [
-            (planned.request_id, stored["actor"]), (changed.request_id, studio["actor"]),
+            (planned.request_id, {"client": "cli", "label": "explicit actor"}), (changed.request_id, studio["actor"]),
         ]
         wait_until(lambda: job_row(host, studio["items"][0]["job_id"], "succeeded"))

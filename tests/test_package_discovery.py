@@ -26,7 +26,6 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset, publish_dataset
 from feedbax.persistence.effective_success import SuccessView, store_request
 from feedbax.web.api.components import router as component_router
-from feedbax.web.api.figures import router as figure_router
 from feedbax.web.api.help import router as help_router
 from feedbax.web.api.projects import router
 from feedbax.application.composition import load_application
@@ -52,7 +51,6 @@ def test_installed_package_appears_in_cli_and_studio_catalogs(installed_site, mo
     app = FastAPI()
     app.include_router(router)
     app.include_router(component_router, prefix="/api/components")
-    app.include_router(figure_router, prefix="/api/figures")
     app.include_router(help_router)
     app.state.bootstrap_state = state
     app.state.rules = None
@@ -94,15 +92,10 @@ def test_installed_package_appears_in_cli_and_studio_catalogs(installed_site, mo
     assert components.status_code == 200, components.text
     assert any(entry["name"] == "entry_point_provider.ExternalGain" for entry in components.json()["data"]["components"])
 
-    templates = client.get("/api/figures/templates")
-    assert templates.status_code == 200
     (external_plot,) = [
-        item for item in templates.json() if item["name"] == "entry_point_provider.external_plot"
+        item for item in entries["figure_templates"]["entries"] if item["key"] == "entry_point_provider.external_plot"
     ]
-    metadata = external_plot["metadata"]
-    assert metadata["distribution"] == "feedbax-discovery-fixture"
-    assert metadata["version"] == "2.7.1"
-    increments = metadata["settings_schema"]["properties"]["increments"]
+    increments = external_plot["settings_schema"]["properties"]["increments"]
     assert (increments["type"], increments["items"]["type"]) == ("array", "integer")
 
     catalogue = client.get("/api/help").json()["catalogue"]

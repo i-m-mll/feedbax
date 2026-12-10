@@ -9,7 +9,6 @@ from pathlib import Path
 
 
 WEB_DATA_VARIABLE = "FEEDBAX_WEB_DATA"
-TRAJECTORIES_VARIABLE = "FEEDBAX_TRAJECTORIES_DIR"
 HOST_ROOT_VARIABLE = "FEEDBAX_HOST_ROOT"
 HOME_VARIABLE = "FEEDBAX_HOME"
 """The Studio home a command addresses when it is given no ``--home``; only ``addressed_home`` reads it."""
