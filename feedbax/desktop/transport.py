@@ -15,6 +15,7 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import anyio.to_thread
 from fastapi import HTTPException
 from pydantic import Field
 from starlette.concurrency import run_in_threadpool
@@ -33,6 +34,8 @@ if TYPE_CHECKING:
     from feedbax.host.source import HostSource
 
 _LOG = logging.getLogger("uvicorn.error")
+_SLOW_SECONDS = 1.0
+"""How long a request may take to answer before its timing is logged."""
 _CONNECT = CONTROL_ROUTE + "/connect"
 _EXCHANGE = CONTROL_ROUTE + "/exchange"
 _BOOTSTRAP = """<!doctype html>
@@ -354,6 +357,42 @@ class DesktopTransport:
             return {"declaration": str(path)}
 
     async def __call__(self, scope, receive, send) -> None:
+        """Route the request; log one that took over a second to answer: its time to the start of the answer and to
+        its last content, and how many of the threads that run handlers were busy when it arrived."""
+        if scope["type"] != "http":
+            await self._route(scope, receive, send)
+            return
+        threads = anyio.to_thread.current_default_thread_limiter()
+        busy = threads.borrowed_tokens
+        arrived = time.perf_counter()
+        started: float | None = None
+        content: float | None = None
+        events = False
+
+        async def timed_send(message) -> None:
+            nonlocal started, content, events
+            if message["type"] == "http.response.start":
+                started = time.perf_counter()
+                events = (b"content-type", b"text/event-stream") in (
+                    (key.lower(), value.split(b";")[0]) for key, value in message["headers"]
+                )
+            elif message.get("body"):
+                content = time.perf_counter()
+            await send(message)
+
+        try:
+            await self._route(scope, receive, timed_send)
+        finally:
+            answered = (content if content is not None else time.perf_counter()) - arrived
+            if answered > _SLOW_SECONDS and not events:
+                _LOG.info(
+                    "Slow request %s %s: answered in %.2f s, started after %s, %d of %d handler threads busy on arrival.",
+                    scope["method"], scope["path"], answered,
+                    f"{started - arrived:.2f} s" if started is not None else "never",
+                    busy, threads.total_tokens,
+                )
+
+    async def _route(self, scope, receive, send) -> None:
         if scope["type"] == "lifespan":
             await self.app(scope, receive, send)
             return

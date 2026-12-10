@@ -92,8 +92,11 @@ class CommandBackend:
         none. A selector that does not parse names no step."""
         from feedbax.contracts.result_address import ResultAddress
 
+        from feedbax.phases import mark
+
         project = self.open_project(project_dir)
         if not selectors:
+            mark("open")
             return self.state.project_plan.read(project, revision=None)
         names = set()
         for selector in selectors:
@@ -102,6 +105,7 @@ class CommandBackend:
             except ValueError:
                 continue
         before = self.state.project_folders.read_plan(project, revision=None, steps=())
+        mark("open")
         steps = {
             (variant, name) for variant, authored in before.plan.variant_projects.items()
             for name in names if name in authored.steps
@@ -478,8 +482,13 @@ def run_project_command(
     args = _parse(name, argv[1:], stdout=stdout, stderr=stderr)
     if isinstance(args, int):
         return args
+    import shlex
+
+    from feedbax import phases
+
     output = CommandOutput(name, json=args.json, stdout=stdout, stderr=stderr)
-    return getattr(_module(command), command.execute)(args, output, CommandBackend(state, cwd, environment))
+    with phases.logged(f"Command {shlex.join(argv)}", last="answer"):
+        return getattr(_module(command), command.execute)(args, output, CommandBackend(state, cwd, environment))
 
 
 def _usage_error(
