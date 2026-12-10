@@ -1022,6 +1022,8 @@ class ProjectPlan:
     variant_projects: Mapping[str, Project] = field(default_factory=dict, repr=False, compare=False)
     """Each variant's project, its row applied; a variant whose row does not apply has none."""
     variant_labels: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
+    uncompiled: frozenset[tuple[str, str]] = field(default=frozenset(), repr=False, compare=False)
+    """The steps of a plan published mid-compile that it does not hold yet."""
 
     _definition_reader: Callable[[RunKey], SelectedRunDefinition | None] | None = field(
         default=None, repr=False, compare=False,
@@ -1104,6 +1106,10 @@ class ProjectPlan:
         return frozenset(row.evaluated_model for row in self.rows if row.evaluated_model is not None)
 
     def document_users(self, variant: str, document: str) -> frozenset[str]:
+        """The steps of ``variant`` whose rows read ``document``. The plan must hold every step of ``variant``: a
+        reader asks for them (`ProjectFolder.read_variant_plan`) before it asks for their users."""
+        if any(at[0] == variant for at in self.uncompiled):
+            raise AssertionError(f"A plan without every step of variant {variant!r} cannot list a document's users.")
         return frozenset(
             row.key.step for row in self.rows
             if row.key.variant == variant and document in row.document_uses - row.followed_documents
@@ -3249,7 +3255,10 @@ class _Compiler:
                 name: _variant_label(self.variant_rows[name], number)
                 for number, name in enumerate(self.variant_order, 1) if name in self.variant_rows
             }),
-            (definitions or self.run_definition) if self.retain_definitions or self.wanted_sources else None,
+            _definition_reader=(
+                (definitions or self.run_definition) if self.retain_definitions or self.wanted_sources else None
+            ),
+            uncompiled=frozenset(at for at in self.order() if at not in self.runs),
         )
 
     def holders(self, variant: str) -> ElementHolders:
