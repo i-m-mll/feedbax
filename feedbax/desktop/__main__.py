@@ -80,8 +80,7 @@ def _register_stop(app, server, windows: ScriptedWindows) -> None:
 
 
 async def _serve_until_stopped(
-    server, app, sockets, stop_requested: asyncio.Event,
-    backend_exit: asyncio.Future[int | Exception] | None = None, *, windows: ScriptedWindows, retire: bool = True,
+    server, app, sockets, stop_requested: asyncio.Event, *, windows: ScriptedWindows, retire: bool = True,
 ) -> None:
     """Serve until ``stop_requested``; then, when ``retire``, interrupt the jobs of this Service's runtime first.
 
@@ -101,18 +100,9 @@ async def _serve_until_stopped(
     serving = asyncio.create_task(server.serve(sockets=sockets))
     stopping = asyncio.create_task(interrupt())
     try:
-        watched = (serving, stopping) if backend_exit is None else (serving, stopping, backend_exit)
-        done, _ = await asyncio.wait(watched, return_when=asyncio.FIRST_COMPLETED)
+        done, _ = await asyncio.wait((serving, stopping), return_when=asyncio.FIRST_COMPLETED)
         if stopping in done:
             await stopping
-        if backend_exit is not None and backend_exit in done:
-            server.should_exit = True
-            windows.end()
-            await serving
-            result = backend_exit.result()
-            if isinstance(result, Exception):
-                raise result
-            raise SystemExit(result)
         await serving
     finally:
         for task in (serving, stopping):
@@ -232,20 +222,7 @@ async def _serve(
             "runtime": runtime,
         }
 
-    loop = asyncio.get_running_loop()
-    backend_exit: asyncio.Future[int | Exception] = loop.create_future()
-
-    def report_exit(result: int | Exception) -> None:
-        def report() -> None:
-            if not backend_exit.done():
-                backend_exit.set_result(result)
-
-        loop.call_soon_threadsafe(report)
-
-    backends = Backends(
-        paths, service, report_exit,
-        remote_runs=paths.service_socket if remote_runs is not None else None,
-    )
+    backends = Backends(paths, service, remote_runs=paths.service_socket if remote_runs is not None else None)
     windows = ScriptedWindows()
     transport.register_ticket_route(
         lambda: server.should_exit,
@@ -268,6 +245,7 @@ async def _serve(
     control_socket_path = paths.service_socket
     control_socket_path.unlink(missing_ok=True)
     stop_requested = asyncio.Event()
+    loop = asyncio.get_running_loop()
     signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
     for signum in signals:
         loop.add_signal_handler(signum, stop_requested.set)
@@ -276,7 +254,7 @@ async def _serve(
             control_socket.bind(str(control_socket_path))
             control_socket_path.chmod(0o600)
             await _serve_until_stopped(
-                server, app, [control_socket, studio_socket], stop_requested, backend_exit, windows=windows,
+                server, app, [control_socket, studio_socket], stop_requested, windows=windows,
                 retire=service.owns_runtime,
             )
             if not server.started:

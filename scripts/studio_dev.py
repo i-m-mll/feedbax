@@ -251,7 +251,7 @@ class BrowserBackends:
 
             process = BackendProcess(start, str(root) if root is not None else "Studio")
             scope.callback(process.close)
-            self.supervisor.watch(process, f"studio-backend-{port}")
+            self.supervisor.watch(root, process, f"studio-backend-{port}")
             return BrowserBackend(scope.pop_all(), path, record, Lock())
 
     def open(self, folder: Path, *, listed: bool, running: BrowserBackend | None = None) -> str:
