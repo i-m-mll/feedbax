@@ -786,7 +786,10 @@ async def job_events(
                 await asyncio.sleep(_JOB_RETRY_INTERVAL)
                 continue
             except FollowerStopped:
-                return
+                if not folders:
+                    return
+                await asyncio.sleep(_JOB_RETRY_INTERVAL)
+                continue
             wait = 5 if remote is None else 0.75
             if boundary is None:
                 boundary = head

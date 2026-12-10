@@ -1,31 +1,38 @@
-"""What a Host status read costs in Store work, counted on a Train collected from another Host at two lengths.
+"""What a Host status read costs.
 
-A whole-plan snapshot compares every saved Analyze with the checkpoints it selected. Its hashing follows the
-checkpoints selected, not the Train's length, and a repeated read over an unchanged Store hashes nothing.
+A whole-plan snapshot compares every saved Analyze with the checkpoints it selected, counted on a Train collected
+from another Host at two lengths: its hashing follows the checkpoints selected, not the Train's length, and a
+repeated read over an unchanged Store hashes nothing. Activity's reads for one event page follow the rows the page
+shows, not the Host's other jobs or the submissions it accepted before.
 """
 
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import sqlite3
 
 import pytest
 
+from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.application.composition import load_application
 from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.model_checkpoint import model_replica_array_path
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import ProjectConfiguration
+from feedbax.contracts.jobs import StudioActivityJob
+from feedbax.host import AdmissionItem, Edge, HostClient, HostError
 from feedbax.jobs import JobService, take_custody
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.method_checkpoint import verify_method_checkpoint_content
 from feedbax.persistence.train_job import read_train_job_entry
 from feedbax.project_folder import ProjectFolder
-from tests.support.host import token, wait_until
+from tests.support.host import held_until_released, inline_job, token, wait_until
 from tests.support.inline_host import inline_host_at
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.object_memo import forget_read_objects
@@ -182,3 +189,147 @@ def test_a_replaced_checkpoint_object_is_noticed_by_the_next_read(collected, mon
     with writable_store_object(path):
         path.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
     assert read["id"] in _snapshot(host, local, read)["checkpoint_differences"]
+
+
+_FAILS = "raise RuntimeError('ends failed')"
+"""An inline job's source: it ends failed at once, so its row is terminal and reads nothing from a Store."""
+
+
+def _studio_record(project: str, store: str, runs: dict) -> dict:
+    return {
+        "project": project, "continues": None, "runs": runs, "command": {"store": store},
+        "actor": {"client": "cli", "label": "probe"},
+    }
+
+
+def _admit_rows(
+    host: HostClient, name: str, project: str, store: str, addresses: list[str], *, actor: bool = True,
+    waiting_on: str | None = None,
+):
+    """Admit one failing Studio job per address under one submission, as the backend does, and wait for them to end;
+    or, `waiting_on` a live job, leave them queued behind it."""
+    jobs = [
+        replace(
+            inline_job(
+                f"{name}-{address}", _FAILS, project=project, request=f"train:{name}-{address}",
+                edges=(Edge(waiting_on),) if waiting_on is not None else (),
+            ),
+            data={
+                "run_key": address, "manifest_root": store, "label": address, "stage_id": "train",
+                "scenario_id": "default", "coordinates": {},
+                **({"actor": {"client": "cli", "label": "probe"}} if actor else {}),
+            },
+        )
+        for address in addresses
+    ]
+    host.admit(
+        token(name), [AdmissionItem(job.data["run_key"], job) for job in jobs],
+        record=_studio_record(project, store, {job.data["run_key"]: {"request_id": job.request} for job in jobs}),
+    )
+    if waiting_on is None:
+        for job in jobs:
+            wait_until(lambda job=job: host.jobs(job_id=job.id)[0]["outcome"])
+    return jobs
+
+
+def _nodes(value) -> int:
+    if isinstance(value, dict):
+        return 1 + sum(_nodes(item) for item in value.values())
+    if isinstance(value, list):
+        return 1 + sum(_nodes(item) for item in value)
+    return 1
+
+
+def _activity_reads(tmp_path: Path, *, shown: int, others: int, history: int) -> dict[str, int]:
+    """The JSON values of each Host reply one Activity event page reads, on a Host of its own that holds `others`
+    ended jobs and `history` submissions of 50 reused rows, accepted before the page's `shown` jobs. The shown jobs
+    wait on a held job, so each page holds the same events whatever state a worker is in; inline deliveries run one
+    at a time, so the held job starts after the others end."""
+    project, store = "probe", str(tmp_path / "results")
+    release = tmp_path / f"release-{shown}-{others}-{history}"
+    with inline_host_at(tmp_path / f"host-{shown}-{others}-{history}") as host:
+        if others:
+            _admit_rows(host, "other", project, store, [f"other-{index}" for index in range(others)])
+        for index in range(history):
+            runs = {f"row-{row}": {"request_id": f"train:history-{index}-{row}"} for row in range(50)}
+            host.admit(
+                token(f"history-{index}"), [AdmissionItem(address, disposition="reused") for address in runs],
+                record=_studio_record(project, store, runs),
+            )
+        gate = inline_job("gate", held_until_released(release), project=project)
+        host.admit(token("gate"), [AdmissionItem(gate.id, gate)], record={})
+        wait_until(lambda: host.jobs(job_id=gate.id)[0]["state"] == "running")
+        after = host.events(wait=0)["head"]
+        _admit_rows(host, "shown", project, store, [f"shown-{index}" for index in range(shown)], waiting_on=gate.id)
+        replies: Counter[str] = Counter()
+        call = host._call
+
+        def counted(op, **request):
+            reply = call(op, **request)
+            replies[op] += _nodes(reply)
+            return reply
+
+        host._call = counted
+        page = JobService(host, new_application_registry_bundle()).activity_page(after=after, wait=0)
+        host._call = call
+        release.touch()
+        assert sum(isinstance(entry.activity, StudioActivityJob) for entry in page.entries) == shown
+        return dict(replies)
+
+
+def test_an_activity_page_reads_what_it_shows_and_not_the_other_jobs_or_earlier_submissions(tmp_path):
+    """Caught: each Activity page read every submission the Host ever accepted, twice a second while a Train ran,
+    and failed for every window once they summed past the 32 MiB message cap."""
+    shown = _activity_reads(tmp_path, shown=1, others=0, history=0)
+    assert _activity_reads(tmp_path, shown=2, others=0, history=0) != shown
+    assert _activity_reads(tmp_path, shown=1, others=3, history=0) == shown
+    assert _activity_reads(tmp_path, shown=1, others=0, history=4) == shown
+
+
+def test_activity_marks_the_row_a_later_submission_gave_another_request(tmp_path):
+    """Caught: the row of request B stays the current definition after a later run reuses A's result at its
+    address, or a Host upgraded from before jobs carried their actor loses who submitted each."""
+    project, store, address = "probe", str(tmp_path / "results"), "row"
+    root = tmp_path / "host"
+    with inline_host_at(root) as host:
+        (a,) = _admit_rows(host, "a", project, store, [address], actor=False)
+        (b,) = _admit_rows(host, "b", project, store, [address], actor=False)
+    with sqlite3.connect(root / "host.sqlite") as database:
+        database.execute("DROP TABLE address_requests")
+    database.close()
+
+    def activity(host):
+        rows = JobService(host, new_application_registry_bundle()).activity_snapshot(project=project).rows
+        return {row.job_id: (row.earlier_definition, row.actor and row.actor.label) for row in rows}
+
+    with inline_host_at(root) as host:
+        assert activity(host) == {a.id: (True, "probe"), b.id: (False, "probe")}
+        host.admit(
+            token("reuse-a"), [AdmissionItem(address, disposition="reused")],
+            record=_studio_record(project, store, {address: {"request_id": a.request, "reused_job_id": a.id}}),
+        )
+        assert activity(host) == {a.id: (False, "probe"), b.id: (True, "probe")}
+
+
+def test_a_host_whose_submissions_sum_past_the_message_cap_still_serves_activity(tmp_path, monkeypatch):
+    """Caught: once the stored submissions summed past the cap, every Activity read failed on every window. The cap
+    is lowered to 64 KiB here so that a few submissions pass it."""
+    import feedbax.host.client as client
+
+    monkeypatch.setattr(client, "MAX_RPC_BYTES", 64 * 1024)
+    project, store = "probe", str(tmp_path / "results")
+    with inline_host_at(tmp_path / "host") as host:
+        for index in range(4):
+            runs = {f"row-{row}": {"request_id": f"train:history-{index}-{row}"} for row in range(300)}
+            host.admit(
+                token(f"history-{index}"), [AdmissionItem(address, disposition="reused") for address in runs],
+                record=_studio_record(project, store, runs),
+            )
+        (shown,) = _admit_rows(host, "shown", project, store, ["shown"])
+        with pytest.raises(HostError) as refused:
+            host.submissions(project=project)
+        assert refused.value.code == "message_too_large"
+        service = JobService(host, new_application_registry_bundle())
+        assert [row.job_id for row in service.activity_snapshot(project=project).rows] == [shown.id]
+        page = service.activity_page(after=0, wait=0)
+        assert {entry.activity.job_id for entry in page.entries if entry.activity is not None} == {shown.id}

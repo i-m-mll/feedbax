@@ -152,6 +152,16 @@ CREATE TABLE attempt_addresses (
 ) WITHOUT ROWID
 """
 
+ADDRESS_REQUESTS_SCHEMA = """
+CREATE TABLE address_requests (
+    project TEXT NOT NULL,
+    root TEXT NOT NULL,
+    address TEXT NOT NULL,
+    request TEXT NOT NULL,
+    PRIMARY KEY (project, root, address)
+) WITHOUT ROWID
+"""
+
 LIVE = "('queued','assigned','running','stopping')"
 ACTIVE = "('assigned','running','stopping')"
 TERMINAL = "('succeeded','reused','stopped','failed','interrupted','blocked','not_chosen')"
@@ -312,6 +322,7 @@ class Store:
         self._upgrade_progress()
         upgrade_deferred_reuses(self.db)
         self._upgrade_attempt_addresses()
+        self._upgrade_address_requests()
         self.deferred = DeferredAdmissions(self)
         if "authenticated_completion" not in {
             row["name"] for row in self.db.execute("PRAGMA table_info(edges)")
@@ -379,6 +390,41 @@ class Store:
             self.db.execute(ATTEMPT_ADDRESSES_SCHEMA)
             for (response,) in self.db.execute("SELECT response FROM submissions ORDER BY rowid").fetchall():
                 self._record_attempt_addresses(json.loads(response))
+
+    def _upgrade_address_requests(self) -> None:
+        """Create the record of each address's current request and fill it, and the actor of each job admitted
+        before jobs carried one, from the submissions recorded before it, in the order they were accepted."""
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='address_requests'").fetchone():
+            return
+        with self.db:
+            self.db.execute("BEGIN")
+            self.db.execute(ADDRESS_REQUESTS_SCHEMA)
+            for (response,) in self.db.execute("SELECT response FROM submissions ORDER BY rowid").fetchall():
+                response = json.loads(response)
+                self._record_address_requests(response)
+                if (actor := response["record"].get("actor")) is not None:
+                    self.db.executemany(
+                        "UPDATE jobs SET data=json_set(data, '$.actor', json(?)) WHERE id=?",
+                        (
+                            (dump(actor), item["job_id"]) for item in response.get("items", ())
+                            if item.get("disposition") == "admitted" and item.get("job_id") is not None
+                        ),
+                    )
+
+    def _record_address_requests(self, response: dict) -> None:
+        """Record the request a submission gave each address it names, reused or started, as that address's current
+        request."""
+        record = response["record"]
+        project, root = record.get("project"), (record.get("command") or {}).get("store")
+        runs = record.get("runs") or {}
+        if project is None or root is None or not runs:
+            return
+        self.db.execute(
+            """INSERT INTO address_requests(project, root, address, request)
+               SELECT ?, ?, key, value->>'request_id' FROM json_each(?) WHERE value->>'request_id' IS NOT NULL
+               ON CONFLICT(project, root, address) DO UPDATE SET request=excluded.request""",
+            (project, root, dump(runs)),
+        )
 
     def _record_attempt_addresses(self, response: dict) -> None:
         """Record which jobs a submission gave each authored address: its items' jobs and the attempt each reused
@@ -1556,6 +1602,7 @@ class Store:
                 ((response["id"], project) for project in projects),
             )
             self._record_attempt_addresses(response)
+            self._record_address_requests(response)
         return response
 
     def insert_queued(self, job: dict) -> sqlite3.Row:
@@ -1911,13 +1958,17 @@ class Store:
         job_ids: list[str] | None = None,
         live_store_id: str | None = None,
         requests: list[str] | None = None,
+        states: list[str] | None = None,
     ) -> list[dict]:
         """Read job rows and their lifecycle times. Older venue mirrors recorded only local custody time.
 
-        With ``requests``, reads only the jobs made for those requests."""
+        With ``requests``, reads only the jobs made for those requests; with ``states``, only the jobs in those states,
+        through ``jobs_by_state``."""
         selection = "AND jobs.id IN (" + ",".join("?" * len(job_ids)) + ")" if job_ids else ""
         if requests is not None:
             selection += " AND jobs.request IN (SELECT value FROM json_each(?))"
+        if states is not None:
+            selection += " AND jobs.state IN (" + ",".join("?" * len(states)) + ")"
         rows = self.db.execute(
             f"""SELECT jobs.*, {_STUDIO_CONTINUATION} AS continued,
                        coalesce(
@@ -1944,7 +1995,7 @@ class Store:
                 AND (? IS NULL OR jobs.id=?) {selection} ORDER BY jobs.seq""",
             (
                 project, project, live_store_id, request, request, job_id, job_id, *(job_ids or ()),
-                *((dump(requests),) if requests is not None else ()),
+                *((dump(requests),) if requests is not None else ()), *(states or ()),
             ),
         )
         result = []
@@ -2321,12 +2372,21 @@ class Store:
                 return update
         return None
 
+    def address_requests(self, addresses: list[list[str]]) -> list[list[str]]:
+        """The current request of each `[project, root, address]` that has one, as `[project, root, address, request]`."""
+        return [
+            list(row) for row in self.db.execute(
+                """SELECT a.project, a.root, a.address, a.request FROM json_each(?) c JOIN address_requests a
+                   ON a.project = c.value->>0 AND a.root = c.value->>1 AND a.address = c.value->>2""",
+                (dump(addresses),),
+            )
+        ]
+
     def record_get_many(self, keys: list[str]) -> dict:
         return {
             key: json.loads(value)
             for key, value in self.db.execute(
-                "SELECT key, value FROM records WHERE key IN (" + ",".join("?" * len(keys)) + ")",
-                keys,
+                "SELECT key, value FROM records WHERE key IN (SELECT value FROM json_each(?))", (dump(keys),),
             )
         }
 

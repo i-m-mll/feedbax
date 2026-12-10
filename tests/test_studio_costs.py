@@ -9,10 +9,12 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from functools import wraps
+import gc
 import io
 import json
 import os
 import re
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -41,7 +43,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.planner.compile_counts import Derivation, Target, counting
 from feedbax.planner.project_analyze import lower_analyze
 from feedbax.planner.project_plan import compile_project
-from feedbax.project_folder import ProjectFolder
+from feedbax.project_folder import _SAVED_PLAN_CACHE_SIZE, ProjectFolder
 from feedbax.web.app import create_app
 from tests.support.hang import HANG_SECONDS
 from tests.support.checked_runs import whole_train_runs
@@ -676,6 +678,21 @@ def test_a_new_revision_compiles_only_the_step_it_changed(tmp_path):
     assert dict(counts["compose_step"].inputs) == {"alone": 1}
 
 
+def test_the_compile_sessions_alive_stay_within_the_memos_bound_however_many_revisions_are_saved(tmp_path):
+    """Caught: each session held the one before it, so every session a backend made stayed alive."""
+    from feedbax.planner.compile_session import CompileSession
+    from tests.support.compile_projects import branching
+
+    folders, project = _branching_folder(tmp_path)
+    edited = branching()
+    for number in range(3 * _SAVED_PLAN_CACHE_SIZE):
+        edited.steps["alone"].label = f"Alone {number}"
+        _write_project(tmp_path / project, edited)
+        folders.read_plan(project, revision=folders.read(project).revision)
+    gc.collect()
+    assert sum(isinstance(item, CompileSession) for item in gc.get_objects()) <= _SAVED_PLAN_CACHE_SIZE
+
+
 def test_moving_a_group_composes_no_step(tmp_path):
     """Caught: renaming or moving a group composes again every step beneath it, though no derivation reads a group."""
     from tests.support.compile_projects import branching
@@ -1123,6 +1140,67 @@ def test_automatic_runs_are_admitted_when_a_whole_check_ends_while_reports_keep_
             for gate in gates:
                 gate.set()
     assert len(admitted) == 1
+
+
+@contextmanager
+def _python_calls() -> Iterator[list[int]]:
+    """Count the Python function calls every thread makes while the block runs, in the yielded list's one item."""
+    monitoring = sys.monitoring
+    tool = next(identifier for identifier in range(6) if monitoring.get_tool(identifier) is None)
+    calls = [0]
+
+    def started(code, offset):
+        calls[0] += 1
+
+    monitoring.use_tool_id(tool, __name__)
+    try:
+        monitoring.register_callback(tool, monitoring.events.PY_START, started)
+        monitoring.set_events(tool, monitoring.events.PY_START)
+        yield calls
+    finally:
+        monitoring.set_events(tool, 0)
+        monitoring.register_callback(tool, monitoring.events.PY_START, None)
+        monitoring.free_tool_id(tool)
+
+
+def _whole_check_calls(root: Path, steps: int, width: int) -> int:
+    """The Python calls of one whole check of the swept project of ``steps`` steps of ``width`` runs, compiled."""
+    from threading import Event
+
+    from tests.support.environment_project import write_project
+    from tests.support.populated_project import swept_project
+
+    write_project(root / NAME, swept_project(steps, width))
+    with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
+        opened = client.get(_URL).json()
+        project, revision = opened["project_id"], opened["revision"]
+        folders = client.app.state.project_folders
+        folders.read_plan(project, revision=revision)
+        checked = Event()
+        with folders.step_events.subscribed([project], checked.set) as events, _python_calls() as calls:
+            reply = client.get(f"{_URL}/train-runs", params={"revision": revision})
+            assert reply.status_code == 200, reply.text
+            pending = {(step["variant"], step["step_id"]) for step in reply.json()["pending"]}
+            assert len(pending) == steps
+            while pending:
+                assert checked.wait(HANG_SECONDS)
+                checked.clear()
+                pending -= {
+                    (event.step.variant, event.step.step_id) for event in events()
+                    if event.__class__.__name__ == "StudioPlanStepChecked"
+                }
+    return calls[0]
+
+
+def test_a_whole_checks_calls_grow_with_its_rows_whether_steps_or_runs_per_step_grow(tmp_path, monkeypatch):
+    """Caught: a whole check rebuilds a plan-wide value for each row (rows squared), or walks the whole plan for each
+    step (steps times rows)."""
+    monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / "home"))
+    steps, width = 10, 3
+    base = _whole_check_calls(tmp_path / "base", steps, width)
+    more_steps = _whole_check_calls(tmp_path / "steps", 2 * steps, width)
+    wider = _whole_check_calls(tmp_path / "wider", steps, 2 * width)
+    assert more_steps < 2 * base and wider < 2 * base, (base, more_steps, wider)
 
 
 def test_checking_one_step_reads_the_receipts_of_its_own_requests_and_no_others(tmp_path, monkeypatch):

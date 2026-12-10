@@ -288,6 +288,24 @@ def test_plan_events_do_not_wait_for_the_hosts_job_log():
     ]
 
 
+def test_a_stopped_job_follower_does_not_end_a_windows_plan_events(monkeypatch):
+    """Caught: Activity's follower stopping (reloading after a failure) closes every window's whole event connection,
+    so no window hears that its plan changed; or job events do not resume once the follower is back."""
+    monkeypatch.setattr(jobs, "_JOB_RETRY_INTERVAL", 0.01)
+    folders = _FolderObservations({"training-project": _revision("training-project")})
+    job_events = _JobEvents(
+        FollowerStopped("Studio is reloading host jobs."), _job_page(1, 1, 1), _job_page(1, 1), idle=True,
+    )
+
+    def until(frames):
+        return "folders_ready" in [frame.event for frame in frames] and ("heartbeat", "1") in _jobs_from(frames)
+
+    frames = asyncio.run(frames_until(
+        _app(job_events, folders), "project=training-project&folder=training-project", job_events.closing(until),
+    ))
+    assert _jobs_from(frames)[:2] == [("message", "1"), ("replay_complete", "1")]
+
+
 def test_disconnecting_during_a_folder_notice_stops_the_observation():
     """Caught: a connection that names only folders reads the Host's jobs, which starts the Host."""
     folders = _FolderObservations({"first": _revision("first")})
