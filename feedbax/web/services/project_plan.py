@@ -125,7 +125,7 @@ from feedbax.contracts.studio_subset import (
 from feedbax.contracts.project_io import project_declaration_name
 from feedbax.planner.project_plan import (
     BlockedRow, DefinitionMember, ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedInput, PlannedRow, PlannedRun, PlannedSubset,
-    ProjectPlan, RunKey,
+    ProjectPlan, RunKey, authored_sources,
     RunProblem,
     authored_request_change, common_train_metrics, planned_input_groups,
 )
@@ -268,9 +268,7 @@ class ProjectPlanRead:
         consumers of ``steps``, or of every step."""
         plan = self.settled.plan
         edges = {}
-        for row in plan.rows:
-            if not _within(row.key, steps):
-                continue
+        for row in plan.rows_of(steps):
             upstream = {}
             for binding in _run_inputs(row):
                 for source in binding.sources:
@@ -286,14 +284,9 @@ class ProjectPlanRead:
         this read read."""
         plan = self.settled.plan
         steps = self.steps if steps is None else steps
-        problems: dict[RunKey, list[ProjectDiagnostic]] = defaultdict(list)
-        for problem in plan.diagnostics:
-            if problem.variant is not None and problem.step is not None and problem.row is not None:
-                problems[RunKey(problem.variant, problem.step, problem.row)].append(problem)
+        problems = plan.row_diagnostics
 
-        for row in plan.rows:
-            if not _within(row.key, steps):
-                continue
+        for row in plan.rows_of(steps):
             label = row.label or row.key.row
             observed = self.history.get(row.key) or self.evaluations.get(row.key) or self.light.get(row.key)
             if observed is not None:
@@ -302,7 +295,7 @@ class ProjectPlanRead:
 
             row_problems = []
             element_problems: dict[str, list[ProjectDiagnostic]] = defaultdict(list)
-            for problem in problems[row.key]:
+            for problem in problems.get(row.key, ()):
                 if problem.element is None:
                     row_problems.append(problem)
                 else:
@@ -325,7 +318,7 @@ class ProjectPlanRead:
                         states.append(replace(
                             _analysis_status(key, label, element_problems[name], requests), requests=tuple(requests),
                         ))
-                yield _analysis_status(row.key, label, problems[row.key], states)
+                yield _analysis_status(row.key, label, list(problems.get(row.key, ())), states)
                 yield from states
             elif isinstance(row, PlannedRun):
                 yield _planned_status(row.key, label, [*row_problems, *row.problems])
@@ -405,8 +398,8 @@ class ProjectPlanRead:
                         for attempt in self.previous_train_attempts(run)
                     ],
                 )
-                for run in self.settled.plan.runs
-                if run.kind == "train" and (variants is None or run.key.variant in variants) and _within(run.key, steps)
+                for run in self.settled.plan.runs_of(steps)
+                if run.kind == "train" and (variants is None or run.key.variant in variants)
             ],
         )
         if include_window_map:
@@ -456,7 +449,12 @@ class ProjectPlanRead:
                 counts[key.variant, key.step][status.status.value] += 1
 
         rule_metrics: dict[tuple[str, str], set[str]] = defaultdict(set)
-        for key, attempts in self.attempts_by_run.items():
+        for key, attempts in (
+            self.attempts_by_run.items() if steps is None else (
+                (run.key, attempts) for run in plan.runs_of(steps)
+                if (attempts := self.attempts_by_run.get(run.key)) is not None
+            )
+        ):
             for attempt in attempts:
                 rule_metrics[key.variant, key.step].update(attempt.metric_names)
 
@@ -548,14 +546,19 @@ class ProjectPlanRead:
                     code="undeclared_metric", path="method", detail=attempts[-1].metric_problem,
                     variant=row.key.variant, step=row.key.step, row=row.key.row,
                     place=definition_place(("method",), row.document_ids.get),
-                ) for row in plan.rows if includes(row.key.variant, row.key.step)
+                ) for row in plan.rows_of(steps) if includes(row.key.variant, row.key.step)
                     if (attempts := self.attempts_by_run.get(row.key)) and attempts[-1].metric_problem is not None),
             ],
-            evaluations=[row for row in self.evaluations.values() if includes(row.key.variant, row.key.step)],
+            evaluations=[
+                row for row in (
+                    self.evaluations.values() if steps is None
+                    else (self.evaluations[run.key] for run in plan.runs_of(steps) if run.key in self.evaluations)
+                ) if includes(row.key.variant, row.key.step)
+            ],
             analysis_elements=[
                 element_results(element, requests)
                 for element, requests in zip(planned.analysis_elements, (
-                    requests for (run, _), requests in _by_element(plan.elements.values()).items()
+                    requests for (run, _), requests in _by_element(plan.elements_of(steps)).items()
                     if includes(run.variant, run.step)
                 ), strict=True)
             ],
@@ -671,17 +674,39 @@ _log = logging.getLogger(__name__)
 
 @dataclass(eq=False)
 class _Check:
-    """One check of a revision's statuses, which reads each step's requests once the step has compiled."""
+    """The checks of one compile session's statuses, which one thread reads a batch of steps at a time.
+
+    A check that starts takes a new number and adds its steps to those not yet read; what the checks before it read
+    stays, and the batch being read when it starts is kept under the number it was read for.
+    """
 
     number: int
+    """The latest check's number."""
     project_id: str
     queue: list[StepAt]
-    """Steps compiled and not yet checked."""
+    """Steps compiled and not yet read."""
+    admits: bool
+    """Whether automatic runs are admitted once every step has been read since the latest whole check started."""
+    whole: int = 0
+    """The number of whole checks started: a batch taken under an earlier one adds nothing to ``first`` or
+    ``automatic``, and admits nothing."""
     draining: bool = False
+    anew: bool = True
+    """Whether the next batch reads anew, as the first of a whole check, rather than adding to ``read``."""
     read: ProjectPlanRead | None = None
-    """What the check has read so far."""
+    """What the checks have read so far."""
     first: ResultView | None = None
     automatic: AutomaticRuns = AutomaticRuns()
+
+
+@dataclass(frozen=True)
+class _Batch:
+    """What one batch of a session's checks is read under, taken with its steps."""
+
+    number: int
+    whole: int
+    admits: bool
+    checked: ProjectPlanRead | None
 
 
 @dataclass
@@ -697,10 +722,49 @@ class _SessionStructure:
     checked: dict[StepAt, tuple[int, StudioSavedTrainRuns]] = field(default_factory=dict)
     """Each step's share of the checked plan, with the number of the check it came from."""
     check: _Check | None = None
-    """The latest check, which supersedes the others."""
+    """The session's checks, once its statuses have been asked for."""
     failed: dict[StepAt, tuple[int, str]] = field(default_factory=dict)
     """Each step whose check failed, with the number of that check and its code."""
     lock: Lock = field(default_factory=Lock)
+
+
+def _holding_steps(plan: ProjectPlan, requests: Collection[RequestId]) -> set[StepAt]:
+    """The steps whose runs or light requests are one of ``requests``."""
+    def steps_by_request() -> Mapping[RequestId, frozenset[StepAt]]:
+        found: dict[RequestId, set[StepAt]] = defaultdict(set)
+        for key, node in chain(((run.key, run) for run in plan.runs), plan.light_requests.items()):
+            run = key.run if isinstance(key, ElementKey) else key
+            found[node.request_id].add((run.variant, run.step))
+        return MappingProxyType({request: frozenset(steps) for request, steps in found.items()})
+
+    held = plan.once(("steps by request",), steps_by_request)
+    return {at for request in requests for at in held.get(request, ())}
+
+
+def _reading_steps(plan: ProjectPlan, steps: Collection[StepAt]) -> set[StepAt]:
+    """``steps`` and the steps that read them, transitively."""
+    def readers_by_step() -> Mapping[StepAt, tuple[StepAt, ...]]:
+        found: dict[StepAt, list[StepAt]] = defaultdict(list)
+        for at in plan.steps:
+            for source in authored_sources(plan.variant_projects, *at):
+                found[source].append(at)
+        return MappingProxyType({source: tuple(readers) for source, readers in found.items()})
+
+    readers = plan.once(("readers by step",), readers_by_step)
+    found = set(steps)
+    pending = list(steps)
+    while pending:
+        for reader in readers.get(pending.pop(), ()):
+            if reader not in found:
+                found.add(reader)
+                pending.append(reader)
+    return found
+
+
+def _held_check(kept: _SessionStructure, at: StepAt) -> int:
+    """The number of the latest check whose share or failure of ``at`` is kept; 0 for none."""
+    share, failure = kept.checked.get(at), kept.failed.get(at)
+    return max(share[0] if share is not None else 0, failure[0] if failure is not None else 0)
 
 
 _RUNS_HEADER_ONLY = frozenset({"variants", "regroup_refused"})
@@ -748,13 +812,12 @@ def plan_map(
     """
     plan = settled.plan
 
-    def selected(variant: str, step: str) -> bool:
-        return (variants is None or variant in variants) and (steps is None or (variant, step) in steps)
-
+    rows = [row for row in plan.rows_of(steps) if variants is None or row.key.variant in variants]
+    runs = [run for run in plan.runs_of(steps) if variants is None or run.key.variant in variants]
     document_ids: dict[tuple[str, str], dict[str, str]] = {}
     document_uses: dict[tuple[str, str], set[str]] = defaultdict(set)
-    for row in plan.rows:
-        if not row.resolved or not selected(row.key.variant, row.key.step):
+    for row in rows:
+        if not row.resolved:
             continue
         key = row.key.variant, row.key.step
         document_uses[key].update(row.document_uses - row.followed_documents)
@@ -764,8 +827,13 @@ def plan_map(
             if shared is None
             else {path: name for path, name in shared.items() if row.document_ids.get(path) == name}
         )
-    elements = plan.elements.values()
+    elements = tuple(
+        element for element in plan.elements_of(steps) if variants is None or element.key.run.variant in variants
+    )
     conditions = _task_conditions(plan, evaluation_tasks)
+
+    def step_rows(at: tuple[str, str]) -> Sequence[PlannedRow]:
+        return plan.rows_of((at,))
 
     def bindings(variant: str, step_id: str) -> Iterator[tuple[str, InputBinding | None, bool]]:
         """Each role's authored binding, and each binding a sweep patch gives it, numbered per role."""
@@ -813,7 +881,7 @@ def plan_map(
                         row for source_variant in (
                             plan.variant_projects if reference.variants == "all"
                             else reference.variants or (variant,)
-                        ) for row in step_rows.get((source_variant, reference.step), ())
+                        ) for row in step_rows((source_variant, reference.step))
                     )),
                     subset=StudioPlanSubset(
                         terms=subset.terms, total=subset.candidates,
@@ -829,7 +897,7 @@ def plan_map(
                         ) if subset.metric_conditions is None else {}),
                     ) if subset is not None else StudioPlanSubset(
                         terms=reference.where, count=0,
-                        total=len(step_rows.get((variant, reference.step), ())), document=None,
+                        total=len(step_rows((variant, reference.step))), document=None,
                     ) if isinstance(reference.where, SubsetTerms) else None,
                 )
 
@@ -895,10 +963,10 @@ def plan_map(
     def includes(variant: str | None) -> bool:
         return variants is None or variant is None or variant in variants
 
-    step_rows: dict[tuple[str, str], list[PlannedRow]] = defaultdict(list)
-    for row in plan.rows:
-        step_rows[row.key.variant, row.key.step].append(row)
-    gathered = {at: gather_axes(rows) for at, rows in step_rows.items() if selected(*at)}
+    shown = [
+        (at, step) for at, step in plan.steps_of(steps) if variants is None or at[0] in variants
+    ]
+    gathered = {at: gather_axes(at_rows) for at, _ in shown if (at_rows := step_rows(at))}
     axis_values = {
         at: value for _, values in gathered.values() for at, value in values.items()
     }
@@ -939,7 +1007,7 @@ def plan_map(
             return None
         candidates = [
             row.selection_coordinates
-            for row in step_rows[key.variant, key.step]
+            for row in step_rows((key.variant, key.step))
         ]
         row = plan.row(key)
         assert row is not None
@@ -984,11 +1052,11 @@ def plan_map(
                     project.steps.get(step_id) if (project := plan.variant_projects.get(variant)) else None,
                     objective_required=any(
                         isinstance(row, PlannedAnalyzeRun) and row.objective_required
-                        for row in step_rows.get((variant, step_id), ())
+                        for row in step_rows((variant, step_id))
                     ),
                 ),
             )
-            for (variant, step_id), step in plan.steps.items() if selected(variant, step_id)
+            for (variant, step_id), step in shown
         ],
         rows=[
             StudioPlanMapRow(
@@ -1016,26 +1084,22 @@ def plan_map(
                     for axis, member in row.input_axes.items()
                 },
             )
-            for row in plan.rows if selected(row.key.variant, row.key.step)
+            for row in rows
         ],
         edges=[
             StudioPlanEdge(
                 from_key=StudioSavedTrainKey.model_validate(producer, from_attributes=True),
                 to_key=StudioSavedTrainKey.model_validate(consumer.key, from_attributes=True),
             )
-            for consumer in plan.rows if selected(consumer.key.variant, consumer.key.step)
+            for consumer in rows
             for producer in dict.fromkeys(source for binding in _run_inputs(consumer) for source in binding.sources)
         ],
         problems=problems,
         requests=[
             StudioPlanRequest(**plan_request_address(request.key), request_id=request.request_id)
-            for request in chain(plan.runs, elements)
-            if selected(run_key(request.key).variant, run_key(request.key).step)
+            for request in chain(runs, elements)
         ],
-        evaluations=[
-            _planned_evaluation(run) for run in plan.runs
-            if run.kind == "evaluate" and selected(run.key.variant, run.key.step)
-        ],
+        evaluations=[_planned_evaluation(run) for run in runs if run.kind == "evaluate"],
         analysis_elements=[
             StudioPlanElement(
                 key=StudioSavedTrainKey.model_validate(run, from_attributes=True),
@@ -1050,7 +1114,6 @@ def plan_map(
                 ],
             )
             for (run, name), requests in _by_element(elements).items()
-            if selected(run.variant, run.step)
         ],
         analysis_figures=[
             StudioProjectWindowMapFigure(
@@ -1058,7 +1121,7 @@ def plan_map(
                 name=name, caption=figure.caption,
                 data=[StudioFigureRole(id=role, name=label) for role, label in figure_role_names(figure.data).items()],
             )
-            for row in plan.rows if selected(row.key.variant, row.key.step) and isinstance(row, PlannedAnalyzeRun)
+            for row in rows if isinstance(row, PlannedAnalyzeRun)
             for name, figure in row.figures.items()
         ],
         regroup_refused=sorted(settled.regroup_refused),
@@ -1103,10 +1166,8 @@ def row_problems(
     plan: ProjectPlan, variants: tuple[str, ...] | None = None, steps: Collection[tuple[str, str]] | None = None,
 ) -> Iterator[StudioProjectWindowMapProblem]:
     """Each Problem that keeps a row of ``plan`` from running, once, at its own path."""
-    for row in plan.rows:
+    for row in plan.rows_of(steps):
         if variants is not None and row.key.variant not in variants:
-            continue
-        if steps is not None and (row.key.variant, row.key.step) not in steps:
             continue
         fields = plan.run_set_fields(row.key)
         documents = row.document_ids.get
@@ -1488,6 +1549,10 @@ class ProjectPlanService:
         self._closing = Event()
         self._checks: set[Thread] = set()
         self._checks_lock = Lock()
+        self._rechecked: dict[tuple[RequestId, bool], int] = {}
+        """By request, and whether its readers were checked too, the cursor of the latest Host event rechecked."""
+        self._shown: dict[str, _SessionStructure] = {}
+        """By project, the session whose statuses were asked for last: the saved revision's, as a window shows it."""
         folders.on_steps_compiled(self._steps_compiled)
 
     def stop(self) -> None:
@@ -1569,10 +1634,12 @@ class ProjectPlanService:
         with kept.lock:
             header = self._header(kept, progress)
             kept.order = progress.order
-            check = kept.check = _Check(
-                next(_checks), progress.prepared.project_id, list(kept.published),
-                draining=bool(kept.published),
-            )
+            check = kept.check
+            if check is None:
+                check = kept.check = _Check(0, progress.prepared.project_id, [], admits=True)
+            check.anew, check.admits, check.whole = True, True, check.whole + 1
+            check.first, check.automatic = None, AutomaticRuns()
+            start = self._queue(check, kept.published)
             shares, failed, pending = [], [], []
             for at in progress.order:
                 share, failure = kept.checked.get(at), kept.failed.get(at)
@@ -1582,9 +1649,52 @@ class ProjectPlanService:
                     shares.append((at, *share))
                 else:
                     pending.append(at)
-        if check.draining:
+        with self._structures_lock:
+            self._shown[progress.prepared.project_id] = kept
+        if start:
             self._start_drain(kept, check)
         return joined_runs(progress.prepared.revision, header.window_map, shares, failed, pending, check.number)
+
+    def recheck(self, project_id: str, requests: Mapping[RequestId, int | None], *, readers: bool) -> None:
+        """Check again, in the revision of ``project_id`` whose statuses were asked for last, the compiled steps that
+        hold one of ``requests`` and, with ``readers``, the steps that read those, transitively.
+
+        Each request names the cursor of the latest Host event that changed it, or None for an event of another
+        source. A request whose event at that cursor was already given here for the same ``readers`` is passed over,
+        so the connections that all see one event check its steps once.
+        """
+        with self._structures_lock:
+            fresh = set()
+            for request, cursor in requests.items():
+                if cursor is None or self._rechecked.get((request, readers), 0) < cursor:
+                    fresh.add(request)
+                    if cursor is not None:
+                        self._rechecked[request, readers] = cursor
+            kept = self._shown.get(project_id)
+        if not fresh or kept is None:
+            return
+        with kept.lock:
+            settled, check = kept.settled, kept.check
+            if check is None or settled is None:
+                return
+            steps = _holding_steps(settled.plan, fresh)
+            if readers:
+                steps = _reading_steps(settled.plan, steps)
+            steps = [at for at in steps if at in kept.steps]
+            if not steps or set(steps) <= set(check.queue):
+                return
+            start = self._queue(check, steps)
+        if start:
+            self._start_drain(kept, check)
+
+    @staticmethod
+    def _queue(check: _Check, steps: Iterable[StepAt]) -> bool:
+        """Start a check of ``steps`` with a new number, under its session's lock; whether a thread must drain it."""
+        check.number = next(_checks)
+        check.queue = list(dict.fromkeys((*check.queue, *steps)))
+        start = bool(check.queue) and not check.draining
+        check.draining = check.draining or start
+        return start
 
     def _header(self, kept: _SessionStructure, progress: PlanProgress) -> StudioPlanStructure:
         if kept.header is None:
@@ -1595,22 +1705,26 @@ class ProjectPlanService:
         return kept.header
 
     def _drain(self, kept: _SessionStructure, check: _Check) -> None:
-        """Check the compiled steps ``check`` has not checked, until none is left or a newer check supersedes it.
+        """Read the steps ``check`` has queued, a batch at a time, until none is left; each batch under the number of
+        the check that was latest when it was taken.
 
-        A batch whose check fails is recorded as failed and sent to the event connections, and the check goes on.
+        A batch that fails is recorded as failed and sent to the event connections, and the checks go on.
         """
         while True:
             with kept.lock:
                 batch = tuple(dict.fromkeys(check.queue))
                 check.queue.clear()
-                if kept.check is not check or not batch or self._closing.is_set():
+                if not batch or self._closing.is_set():
                     check.draining = False
                     return
+                number, whole, admits = check.number, check.whole, check.admits
+                checked = None if check.anew else check.read
+                check.anew = False
                 settled = kept.settled
                 planned = {at: kept.steps[at].window_map for at in batch}
             assert settled is not None
             try:
-                self._check_steps(kept, check, settled, planned)
+                self._check_steps(kept, check, settled, planned, _Batch(number, whole, admits, checked))
             except Exception as error:
                 if self._closing.is_set():
                     check.draining = False
@@ -1618,54 +1732,63 @@ class ProjectPlanService:
                 _log.exception("The statuses of %s could not be checked", check.project_id)
                 code = error.code if isinstance(error, HostError) else "check_failed"
                 with kept.lock:
-                    if kept.check is not check:
-                        continue
-                    for at in batch:
-                        kept.failed[at] = check.number, code
-                self.folders.step_events.publish(StudioPlanCheckFailed(
-                    project_id=check.project_id, revision=settled.revision, check=check.number, code=code,
-                    steps=[StudioPlanStepAddress(variant=variant, step_id=step) for variant, step in batch],
-                ))
+                    failed = [at for at in batch if _held_check(kept, at) < number]
+                    for at in failed:
+                        kept.failed[at] = number, code
+                if failed:
+                    self.folders.step_events.publish(StudioPlanCheckFailed(
+                        project_id=check.project_id, revision=settled.revision, check=number, code=code,
+                        steps=[StudioPlanStepAddress(variant=variant, step_id=step) for variant, step in failed],
+                    ))
 
     def _check_steps(
         self, kept: _SessionStructure, check: _Check, settled: SettledProjectPlan, planned: Mapping[StepAt, StudioPlanMap],
+        batch_of: _Batch,
     ) -> None:
         batch = frozenset(planned)
         remote = self._remote_attempts(settled) if self._remote_attempts is not None else ()
         openings = self._remote_openings(settled) if self._remote_openings is not None else None
 
+        number = batch_of.number
         reads = self.jobs.open_store(settled.store_path, settled.project_root)
-        if check.first is None:
-            check.first = reads.view
         view = read_settled_project_plan(
             settled, self.jobs, remote_attempts=remote,
-            openings=openings, reads=reads, steps=batch, checked=check.read,
+            openings=openings, reads=reads, steps=batch, checked=batch_of.checked,
         )
-        if reads.validity is not None:
+        automatic = AutomaticRuns()
+        if reads.validity is not None and batch_of.admits:
             requests = {
-                node.request_id for node in chain(settled.plan.runs, settled.plan.light_requests.values())
-                if _within(node.key, batch)
+                node.request_id
+                for node in chain(settled.plan.runs_of(batch), settled.plan.light_requests_of(batch).values())
             }
             own = replace(view.jobs, by_request=MappingProxyType({
                 request: attempts for request, attempts in view.jobs.by_request.items() if request in requests
             }))
-            check.automatic |= self.jobs.choose_automatic_runs(settled, own, reads, steps=batch)
+            automatic = self.jobs.choose_automatic_runs(settled, own, reads, steps=batch)
         evaluation_tasks = self.jobs.registries.python_tasks
         shares = {
             at: view.response(include_window_map=True, evaluation_tasks=evaluation_tasks, steps={at}, planned=map)
             for at, map in planned.items()
         }
         with kept.lock:
-            if kept.check is not check:
-                return
             check.read = view
+            shares = {at: share for at, share in shares.items() if _held_check(kept, at) < number}
             for at, share in shares.items():
-                kept.checked[at] = check.number, share
-            whole = all(at in view.steps for at in kept.order) if view.steps is not None else True
+                kept.checked[at] = number, share
+            whole = False
+            if batch_of.whole == check.whole and check.admits:
+                if check.first is None:
+                    check.first = reads.view
+                check.automatic |= automatic
+                whole = not check.anew and (
+                    all(at in view.steps for at in kept.order) if view.steps is not None else True
+                )
+                if whole:
+                    check.admits = False
         for (variant, step), share in shares.items():
             self.folders.step_events.publish(StudioPlanStepChecked(
                 project_id=check.project_id, revision=settled.revision,
-                step=StudioPlanStepAddress(variant=variant, step_id=step), check=check.number, runs=share,
+                step=StudioPlanStepAddress(variant=variant, step_id=step), check=number, runs=share,
             ))
         if whole:
             self.jobs.admit_automatic(self.folders, settled, check.automatic)
@@ -2308,8 +2431,8 @@ def read_settled_project_plan(
     assert checked is None or steps is not None
     reads = reads or reader.open_store(settled.store_path, settled.project_root)
     view = reads.view
-    light = {key: node for key, node in settled.plan.light_requests.items() if _within(key, steps)}
-    runs = tuple(run for run in settled.plan.runs if _within(run.key, steps))
+    light = settled.plan.light_requests_of(steps)
+    runs = settled.plan.runs_of(steps)
     requests = {run.request_id for run in runs} | {node.request_id for node in light.values()}
     jobs = reader.read_plan_attempts(
         project=settled.project_id, store=settled.store_path, requests=requests,
@@ -2356,7 +2479,9 @@ def read_settled_project_plan(
         if key in history and _within(key, steps):
             history[key] = replace(history[key], status=opening.status, reason=opening.reason)
     evaluations = dict(checked.evaluations) if checked is not None else {}
-    evaluation_problems = list(checked.evaluation_problems) if checked is not None else []
+    evaluation_problems = [
+        problem for problem in checked.evaluation_problems if (problem.variant, problem.step) not in steps
+    ] if checked is not None and steps is not None else []
     for run in runs:
         if run.kind == "evaluate":
             row, problem = _evaluation_row(settled, run, jobs, history, view)

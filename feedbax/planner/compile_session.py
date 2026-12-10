@@ -127,7 +127,8 @@ class CompileSession:
     ) -> None:
         self.number = next(_numbers)
         """Distinguishes this session from every other in the process."""
-        self._open = open
+        self._open: Callable[[], _Compiler] | None = open
+        """Dropped once used: it reads the session before this one, which would otherwise stay alive."""
         self._compiler: _Compiler | None = None
         self._listener = listener
         self._keep = keep
@@ -275,7 +276,9 @@ class CompileSession:
 
     def _prepare(self) -> None:
         with self._lock:
-            self._compiler = compiler = self._open()
+            open, self._open = self._open, None
+            assert open is not None
+            self._compiler = compiler = open()
             compiler.prepare()
             prepared = compiler.snapshot(self.definition)
             work = compiler.work.copy()

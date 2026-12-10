@@ -1086,21 +1086,73 @@ class ProjectPlan:
     def _rows_by_key(self) -> Mapping[RunKey, PlannedRow]:
         return MappingProxyType({row.key: row for row in self.rows})
 
+    def steps_of(self, steps: Collection[tuple[str, str]] | None) -> Iterable[tuple[tuple[str, str], PlannedStep]]:
+        """The compiled steps of ``steps`` in plan order, or every compiled step."""
+        if steps is None:
+            return self.steps.items()
+        order = self.once("step order", lambda: {at: index for index, at in enumerate(self.steps)})
+        return [(at, self.steps[at]) for at in sorted((at for at in steps if at in order), key=order.__getitem__)]
+
+    def rows_of(self, steps: Collection[tuple[str, str]] | None) -> Sequence[PlannedRow]:
+        """The rows of ``steps`` in plan order, or every row: the cost follows the rows returned."""
+        return self._of("rows", self.rows, steps)
+
+    def runs_of(self, steps: Collection[tuple[str, str]] | None) -> Sequence[PlannedRun]:
+        """The runs of ``steps`` in plan order, or every run."""
+        return self._of("runs", self.runs, steps)
+
+    def elements_of(self, steps: Collection[tuple[str, str]] | None) -> Iterator[PlannedElement]:
+        """The elements of the Analyze rows of ``steps`` in plan order, or every element."""
+        for row in self.rows_of(steps):
+            if isinstance(row, PlannedAnalyzeRun):
+                yield from row.elements.values()
+
+    def light_requests_of(
+        self, steps: Collection[tuple[str, str]] | None,
+    ) -> Mapping[RunKey | ElementKey, PlannedRun | PlannedElement]:
+        """`light_requests` of ``steps``, or all of them."""
+        if steps is None:
+            return self.light_requests
+        return {
+            **{run.key: run for run in self.runs_of(steps) if run.kind in {"report", "synthesize"}},
+            **{element.key: element for element in self.elements_of(steps)},
+        }
+
+    def _of[T: PlannedRow](
+        self, name: str, items: tuple[T, ...], steps: Collection[tuple[str, str]] | None,
+    ) -> Sequence[T]:
+        if steps is None:
+            return items
+        positions = self.once(("positions", name), lambda: _step_positions(items))
+        if len(steps) == 1:
+            return tuple(items[index] for at in steps for index in positions.get(at, ()))
+        return tuple(items[index] for index in sorted(
+            index for at in steps for index in positions.get(at, ())
+        ))
+
+    @cached_property
+    def row_diagnostics(self) -> Mapping[RunKey, tuple[ProjectDiagnostic, ...]]:
+        """The diagnostics of each row, in plan order. A copy has its own, since copies' diagnostics can differ."""
+        problems: dict[RunKey, list[ProjectDiagnostic]] = {}
+        for problem in self.diagnostics:
+            if problem.variant is not None and problem.step is not None and problem.row is not None:
+                problems.setdefault(RunKey(problem.variant, problem.step, problem.row), []).append(problem)
+        return MappingProxyType({key: tuple(found) for key, found in problems.items()})
+
     @property
     def elements(self) -> Mapping[ElementKey, PlannedElement]:
-        return MappingProxyType({
+        return self.once("elements", lambda: MappingProxyType({
             key: element
             for row in self.rows if isinstance(row, PlannedAnalyzeRun)
             for key, element in row.elements.items()
-        })
+        }))
 
     @property
     def light_requests(self) -> Mapping[RunKey | ElementKey, PlannedRun | PlannedElement]:
-        requests: dict[RunKey | ElementKey, PlannedRun | PlannedElement] = {
-            run.key: run for run in self.runs if run.kind in {"report", "synthesize"}
-        }
-        requests.update(self.elements)
-        return requests
+        return self.once("light requests", lambda: MappingProxyType({
+            **{run.key: run for run in self.runs if run.kind in {"report", "synthesize"}},
+            **self.elements,
+        }))
 
     @cached_property
     def evaluated_models(self) -> frozenset[tuple[str, str]]:
@@ -1122,6 +1174,13 @@ class ProjectPlan:
         return MappingProxyType(
             {key: definition.sources for key, definition in self.selected_definitions.items()}
         )
+
+
+def _step_positions(items: Sequence[PlannedRow]) -> Mapping[tuple[str, str], tuple[int, ...]]:
+    positions: dict[tuple[str, str], list[int]] = {}
+    for index, item in enumerate(items):
+        positions.setdefault((item.key.variant, item.key.step), []).append(index)
+    return MappingProxyType({at: tuple(indices) for at, indices in positions.items()})
 
 
 def _variant_label(row: ExpandedRow, number: int) -> str:

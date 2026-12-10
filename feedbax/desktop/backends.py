@@ -184,19 +184,17 @@ def _call(control: Path, action: str, body: dict, *, timeout: float) -> dict:
 
 
 class Backends:
-    """One backend per uv project and one Host for the Studio home."""
+    """One backend per uv project and one Host for the Studio home. A backend that exits ends alone, and the next
+    ticket for its environment starts another."""
 
-    def __init__(
-        self, paths: AppPaths, runtime: ServiceRuntime, on_exit: Callable[[int | Exception], None],
-        *, remote_runs: Path | None = None,
-    ) -> None:
+    def __init__(self, paths: AppPaths, runtime: ServiceRuntime, *, remote_runs: Path | None = None) -> None:
         self._paths = paths
         self._remote_runs = remote_runs
         self._uv = str(runtime.uv)
         self._frontend = runtime.frontend
         self._runtime = runtime
         self._feedbax = StudioFeedbax(host_source(), runtime.feedbax_project)
-        self._supervisor = BackendSupervisor[_Backend](on_exit)
+        self._supervisor = BackendSupervisor[_Backend]()
         self._log = _error_log()
 
     def location(self, project: str) -> ProjectFolderLocation | None:
@@ -239,7 +237,7 @@ class Backends:
                 ))
                 try:
                     with timed("the backend's start"):
-                        backend = self._supervisor.serve(root, lambda: self._start(environment, starting))
+                        backend = self._supervisor.serve(root, lambda: self._start(root, environment, starting))
                 except (OSError, ValueError) as error:
                     _LOG.warning("Could not start project backend: %s", error)
                     raise TicketRefused(TicketFault.BACKEND_FAILED) from error
@@ -264,7 +262,7 @@ class Backends:
         finally:
             gate.release()
 
-    def _start(self, environment: UvProject, starting: Callable[[], None]) -> _Backend:
+    def _start(self, root: Path, environment: UvProject, starting: Callable[[], None]) -> _Backend:
         starting()
         with ExitStack() as scope:
             listener = scope.enter_context(bind_studio(self._paths, environment=environment.root))
@@ -304,7 +302,7 @@ class Backends:
             scope.callback(process.close)
             backend = _Backend(scope.pop_all(), record_path, control, record, process)
             self._supervisor.watch(
-                process, f"studio-backend-{endpoint.port}",
+                root, process, f"studio-backend-{endpoint.port}",
                 before_exit=lambda result: backend.close(
                     TicketRefused(TicketFault.BACKEND_EXITED, status=result, log=self._log)
                     if isinstance(result, int) else TicketRefused(TicketFault.BACKEND_FAILED)
