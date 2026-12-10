@@ -85,6 +85,8 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 CREATE INDEX IF NOT EXISTS jobs_by_state ON jobs(state, slot, seq);
 CREATE INDEX IF NOT EXISTS jobs_by_continues ON jobs(continues, seq);
+CREATE INDEX IF NOT EXISTS jobs_by_request ON jobs(request, seq);
+CREATE INDEX IF NOT EXISTS jobs_by_run_key ON jobs(json_extract(data, '$.run_key'));
 CREATE TABLE IF NOT EXISTS edges (
     job TEXT NOT NULL REFERENCES jobs(id),
     parent TEXT NOT NULL,
@@ -138,6 +140,16 @@ CREATE TABLE IF NOT EXISTS memory_claims (
     device_limit INTEGER,
     granted INTEGER
 );
+"""
+
+ATTEMPT_ADDRESSES_SCHEMA = """
+CREATE TABLE attempt_addresses (
+    project TEXT NOT NULL,
+    root TEXT NOT NULL,
+    address TEXT NOT NULL,
+    job TEXT NOT NULL REFERENCES jobs(id),
+    PRIMARY KEY (project, root, address, job)
+) WITHOUT ROWID
 """
 
 LIVE = "('queued','assigned','running','stopping')"
@@ -299,6 +311,7 @@ class Store:
         self._upgrade_train_entries()
         self._upgrade_progress()
         upgrade_deferred_reuses(self.db)
+        self._upgrade_attempt_addresses()
         self.deferred = DeferredAdmissions(self)
         if "authenticated_completion" not in {
             row["name"] for row in self.db.execute("PRAGMA table_info(edges)")
@@ -356,6 +369,43 @@ class Store:
         with self.db:
             self.db.execute(f"UPDATE jobs SET progress={rewritten('progress')} WHERE {old('progress')}")
             self.db.execute(f"UPDATE events SET data={rewritten('data')} WHERE kind='progress' AND {old('data')}")
+
+    def _upgrade_attempt_addresses(self) -> None:
+        """Create the address record and fill it from the submissions recorded before it."""
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='attempt_addresses'").fetchone():
+            return
+        with self.db:
+            self.db.execute("BEGIN")
+            self.db.execute(ATTEMPT_ADDRESSES_SCHEMA)
+            for (response,) in self.db.execute("SELECT response FROM submissions ORDER BY rowid").fetchall():
+                self._record_attempt_addresses(json.loads(response))
+
+    def _record_attempt_addresses(self, response: dict) -> None:
+        """Record which jobs a submission gave each authored address: its items' jobs and the attempt each reused
+        run names, when the job belongs to the submission's project and Store and was made for the run's request."""
+        record = response["record"]
+        project, root = record.get("project"), (record.get("command") or {}).get("store")
+        if project is None or root is None:
+            return
+        by_address: dict[str, set[str]] = {}
+        for item in response.get("items", ()):
+            if item.get("job_id") is not None and item.get("run_key") is not None:
+                by_address.setdefault(item["run_key"], set()).add(item["job_id"])
+        candidates = []
+        for address, run in (record.get("runs") or {}).items():
+            jobs = set(by_address.get(address, ()))
+            if run.get("reused_job_id") is not None:
+                jobs.add(run["reused_job_id"])
+            candidates.extend((address, job, run.get("request_id")) for job in jobs)
+        if not candidates:
+            return
+        self.db.execute(
+            """INSERT OR IGNORE INTO attempt_addresses(project, root, address, job)
+               SELECT ?, ?, c.value->>0, j.id
+               FROM json_each(?) c JOIN jobs j ON j.id = c.value->>1
+               WHERE j.project=? AND j.request = c.value->>2 AND json_extract(j.data, '$.manifest_root')=?""",
+            (project, root, dump(candidates), project, root),
+        )
 
     def _upgrade_train_entries(self) -> None:
         if "train_entry" in {row["name"] for row in self.db.execute("PRAGMA table_info(jobs)")}:
@@ -1135,15 +1185,12 @@ class Store:
                 projects.add(record["project"])
             item = None
             try:
+                self._recheck_reuses(items, record, allow_completion=allow_completion)
                 for item in items:
                     job = item["job"]
                     run_key = require_text(item["run_key"], "run key")
                     if job is None:
                         disposition = item["disposition"]
-                        if disposition == "reused":
-                            if item.get("terminal_reuse") is not None and not allow_completion:
-                                raise HostError("invalid_request", "Terminal Evaluate reuse requires authenticated admission.")
-                            self._recheck_reuse(item, record)
                         if disposition not in ("reused", "rejected"):
                             raise HostError(
                                 "invalid_request", "Admission item needs a job or disposition."
@@ -1508,6 +1555,7 @@ class Store:
                 "INSERT INTO submission_projects VALUES (?,?)",
                 ((response["id"], project) for project in projects),
             )
+            self._record_attempt_addresses(response)
         return response
 
     def insert_queued(self, job: dict) -> sqlite3.Row:
@@ -1520,30 +1568,86 @@ class Store:
         self.append(row, "queued", {})
         return row
 
-    def _recheck_reuse(self, item: dict, record: dict) -> None:
-        cursor = item.get("checked_through")
-        if cursor is None:
+    def _recheck_reuses(self, items: list[dict], record: dict, *, allow_completion: bool) -> None:
+        """Refuse an admission whose reused results changed after the backend's snapshot.
+
+        Each reused item is checked against one read of the Store's success index. Its Host state (its request
+        succeeding again, its terminal Train, its checkpoint selection) is checked again only when an event after
+        the snapshot's cursor names its request, its terminal anchor's request or a request its reused attempt read.
+        The soundness of a result's objects is not checked here: the backend checked it on this Store, and every
+        reader of the result checks it again.
+        """
+        reused = [item for item in items if item["job"] is None and item["disposition"] == "reused"]
+        if any(item.get("terminal_reuse") is not None for item in reused) and not allow_completion:
+            raise HostError("invalid_request", "Terminal Evaluate reuse requires authenticated admission.")
+        checked = [item for item in reused if item.get("checked_through") is not None]
+        if not checked:
             return
-        run = record.get("runs", {}).get(item["run_key"], {})
-        reused = run.get("reused_job_id")
+        cursors = {item["checked_through"] for item in checked}
+        if any(type(cursor) is not int or cursor < 0 for cursor in cursors):
+            raise HostError("invalid_request", "Admission cursor must be a nonnegative integer.")
         root = require_text((record.get("command") or {}).get("store"), "store")
         project = require_text(record.get("project"), "project")
-        request = require_text(run.get("request_id"), "request id")
         try:
-            ref = ContentObjectRef.model_validate(run["reused_receipt"])
             view = self._success_view(root)
+            store_id = view.store.read_store_id()
+        except (OSError, ValueError) as error:
+            raise HostError("admission_changed", str(error)) from error
+        changed = {cursor: self._requests_changed_after(cursor, project, store_id) for cursor in cursors}
+        for item in checked:
+            run = record.get("runs", {}).get(item["run_key"], {})
+            request = require_text(run.get("request_id"), "request id")
+            attempt = run.get("reused_job_id")
+            try:
+                ref = ContentObjectRef.model_validate(run["reused_receipt"])
+                terminal = (
+                    _TERMINAL_REUSE.validate_python(value) if (value := item.get("terminal_reuse")) is not None
+                    else None
+                )
+            except (KeyError, TypeError, ValueError) as error:
+                raise HostError("admission_changed", str(error)) from error
             if view.authored_ref(request) != ref:
-                raise ValueError("The current Store receipt changed.")
-            receipt = view.read_current_format(ref)
-            if (receipt.attempt, receipt.request.id) != (reused, request):
+                raise HostError("admission_changed", "The current Store receipt changed.")
+            if view.attempt_ref(attempt) != ref:
+                raise HostError("admission_changed", "The Store receipt differs from its admitted run.")
+            requests = changed[item["checked_through"]]
+            if requests and self._reads_any(requests, request, attempt, terminal):
+                self._recheck_reuse(view, root, store_id, project, request, ref, terminal, item["checked_through"])
+
+    def _requests_changed_after(self, cursor: int, project: str, store_id: str | None) -> frozenset[str]:
+        """The requests of this project's or Store's jobs that have an event after `cursor`."""
+        return frozenset(row[0] for row in self.db.execute(
+            """SELECT DISTINCT j.request FROM events e JOIN jobs j ON j.id=e.job
+               WHERE e.cursor>? AND (e.project=? OR j.store_id=?)""",
+            (cursor, project, store_id),
+        ))
+
+    def _reads_any(
+        self, requests: frozenset[str], request: str, attempt: str | None, terminal: TerminalReuse | None,
+    ) -> bool:
+        """Whether a reused result's Host state can have changed with an event on one of `requests`."""
+        if request in requests:
+            return True
+        if terminal is not None and terminal.anchor is not None:
+            anchor = self.get(terminal.anchor)
+            if anchor is None or anchor["request"] in requests:
+                return True
+        return any(row[0] in requests for row in self.db.execute(
+            "SELECT j.request FROM edges e JOIN jobs j ON j.id=e.parent WHERE e.job=?", (attempt,),
+        ))
+
+    def _recheck_reuse(
+        self, view, root: str, store_id: str | None, project: str, request: str, ref: ContentObjectRef,
+        terminal: TerminalReuse | None, cursor: int,
+    ) -> None:
+        try:
+            receipt = view.read_receipt(ref)
+            if receipt.request.id != request:
                 raise ValueError("The Store receipt differs from its admitted run.")
-            if (damage := view.owned_damage(receipt.attempt, ref)) is not None:
-                raise ValueError(damage)
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise HostError("admission_changed", str(error)) from error
-        if (terminal := item.get("terminal_reuse")) is not None:
-            self._recheck_terminal_reuse(receipt, project, root, terminal)
-        store_id = view.store.read_store_id()
+        if terminal is not None:
+            self._recheck_terminal_reuse(receipt, project, view, root, terminal)
         row = self.get(receipt.attempt)
         if (
             row is not None and row["project"] == project and row["store_id"] == store_id
@@ -1557,13 +1661,11 @@ class Store:
                 raise HostError("admission_changed", difference.detail)
         self._require_admission_current({"project": project, "request": request, "store_id": store_id}, cursor)
 
-    def _recheck_terminal_reuse(self, receipt, project: str, root: str, value: dict) -> None:
+    def _recheck_terminal_reuse(self, receipt, project: str, view, root: str, expected: TerminalReuse) -> None:
         from feedbax.contracts.effective_success import EvaluationSubjectValue
         from feedbax.persistence.effective_success import terminal_train_subject
 
         try:
-            expected = _TERMINAL_REUSE.validate_python(value)
-            view = self._success_view(root)
             (bound,) = receipt.inputs["subject"]
             source = bound.evaluation_subject
             if source is None or source.terminal_receipt is None:
@@ -1808,9 +1910,14 @@ class Store:
         include_launch: bool,
         job_ids: list[str] | None = None,
         live_store_id: str | None = None,
+        requests: list[str] | None = None,
     ) -> list[dict]:
-        """Read job rows and their lifecycle times. Older venue mirrors recorded only local custody time."""
+        """Read job rows and their lifecycle times. Older venue mirrors recorded only local custody time.
+
+        With ``requests``, reads only the jobs made for those requests."""
         selection = "AND jobs.id IN (" + ",".join("?" * len(job_ids)) + ")" if job_ids else ""
+        if requests is not None:
+            selection += " AND jobs.request IN (SELECT value FROM json_each(?))"
         rows = self.db.execute(
             f"""SELECT jobs.*, {_STUDIO_CONTINUATION} AS continued,
                        coalesce(
@@ -1835,7 +1942,10 @@ class Store:
                 WHERE (? IS NULL OR jobs.project=? OR (jobs.store_id=? AND jobs.state IN {LIVE}))
                 AND (? IS NULL OR jobs.request=?)
                 AND (? IS NULL OR jobs.id=?) {selection} ORDER BY jobs.seq""",
-            (project, project, live_store_id, request, request, job_id, job_id, *(job_ids or ())),
+            (
+                project, project, live_store_id, request, request, job_id, job_id, *(job_ids or ()),
+                *((dump(requests),) if requests is not None else ()),
+            ),
         )
         result = []
         for row in rows:
@@ -1975,7 +2085,7 @@ class Store:
                        VALUES (?) UNION ALL
                        SELECT child.id FROM jobs child JOIN lineage ON child.continues=lineage.id
                    )
-                   SELECT jobs.* FROM jobs JOIN lineage USING (id) ORDER BY jobs.seq""",
+                   SELECT jobs.* FROM lineage CROSS JOIN jobs USING (id) ORDER BY jobs.seq""",
                 (anchor,),
             )
         }
@@ -2011,9 +2121,24 @@ class Store:
         checkpoint_objective_root: str | None = None, terminal_train: tuple[str, list[str]] | None = None,
         checkpoint_admission: tuple[str, list[str]] | None = None,
         attempt_addresses: tuple[str, list[str]] | None = None,
+        requests: list[str] | None = None,
         **filters,
     ) -> dict:
-        snapshot = {"cursor": self.event_head, "oldest_cursor": 0, "jobs": self.jobs(**filters)}
+        """Read jobs and what is derived from them.
+
+        With ``requests``, reads the jobs of those requests, of the requests whose jobs were given an asked
+        address, and the producers their edges name, and nothing else of the project.
+        """
+        addressed = None
+        if attempt_addresses is not None:
+            if (project := filters.get("project")) is None:
+                raise HostError("invalid_request", "Attempt addresses require one project.")
+            addressed = self._attempt_addresses(project, *attempt_addresses)
+        if requests is None:
+            jobs = self.jobs(**filters)
+        else:
+            jobs = self._jobs_of_requests(requests, attempt_addresses, addressed, filters)
+        snapshot = {"cursor": self.event_head, "oldest_cursor": 0, "jobs": jobs}
         if checkpoint_objective_root is not None and not filters.get("job_id"):
             raise HostError("invalid_request", "A checkpoint objective read needs one Evaluate attempt.")
         root = checkpoint_objective_root or checkpoint_progress_root
@@ -2049,34 +2174,37 @@ class Store:
                 checkpoint_differences=differences, checkpoint_catalogs=producers, finished_checkpoints=held,
                 retained_checkpoints=retained,
             )
-        if attempt_addresses is not None:
-            if (project := filters.get("project")) is None:
-                raise HostError("invalid_request", "Attempt addresses require one project.")
-            snapshot["attempt_addresses"] = self._attempt_addresses(project, *attempt_addresses)
+        if addressed is not None:
+            snapshot["attempt_addresses"] = addressed
         return snapshot
+
+    def _jobs_of_requests(
+        self, requests: list[str], attempt_addresses: tuple[str, list[str]] | None,
+        addressed: dict[str, list[str]] | None, filters: dict,
+    ) -> list[dict]:
+        wanted = set(requests)
+        if attempt_addresses is not None and filters.get("project") is not None:
+            _, addresses = attempt_addresses
+            wanted.update(request for (request,) in self.db.execute(
+                f"""SELECT request FROM jobs WHERE id IN (SELECT value FROM json_each(?))
+                   UNION SELECT request FROM jobs
+                   WHERE json_extract(data, '$.run_key') IN (SELECT value FROM json_each(?))
+                     AND (project=? OR (store_id=? AND state IN {LIVE}))""",
+                (dump(sorted(addressed or ())), dump(addresses), filters["project"], filters.get("live_store_id")),
+            ))
+        rows = self.jobs(**filters, requests=sorted(wanted))
+        read = {row["id"] for row in rows}
+        if producers := sorted({edge["job_id"] for row in rows for edge in row["edges"]} - read):
+            rows += self.jobs(**{**filters, "job_ids": producers})
+        return rows
 
     def _attempt_addresses(self, project: str, root: str, addresses: list[str]) -> dict[str, list[str]]:
         """Read which authored rows were given each exact attempt, including attached aliases and reused results."""
         result: dict[str, list[str]] = {}
         for job, address in self.db.execute(
-            """
-            SELECT DISTINCT j.id, run.key
-            FROM submission_projects p
-            JOIN submissions s ON s.id=p.submission
-            JOIN json_each(s.response, '$.record.runs') run
-            JOIN jobs j ON j.id IN (
-                SELECT json_extract(item.value, '$.job_id') FROM json_each(s.response, '$.items') item
-                WHERE json_extract(item.value, '$.run_key')=run.key
-                UNION SELECT json_extract(run.value, '$.reused_job_id')
-            )
-            WHERE p.project=? AND j.project=p.project
-              AND json_extract(s.response, '$.record.project')=p.project
-              AND json_extract(s.response, '$.record.command.store')=?
-              AND json_extract(j.data, '$.manifest_root')=?
-              AND j.request=json_extract(run.value, '$.request_id')
-              AND run.key IN (SELECT value FROM json_each(?))
-            """,
-            (project, root, root, dump(addresses)),
+            """SELECT job, address FROM attempt_addresses
+               WHERE project=? AND root=? AND address IN (SELECT value FROM json_each(?))""",
+            (project, root, dump(addresses)),
         ):
             result.setdefault(job, []).append(address)
         return result
@@ -2527,7 +2655,7 @@ class Store:
                    VALUES (?) UNION ALL
                    SELECT child.id FROM jobs child JOIN lineage ON child.continues=lineage.id
                )
-               SELECT jobs.* FROM jobs JOIN lineage USING (id) ORDER BY jobs.seq""",
+               SELECT jobs.* FROM lineage CROSS JOIN jobs USING (id) ORDER BY jobs.seq""",
             (anchor,),
         )
         pinned_tip = tip
