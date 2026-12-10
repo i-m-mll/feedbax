@@ -63,7 +63,9 @@ _requests = _Requests()
 def answering() -> Iterator[None]:
     """A request being answered: until it ends, no session starts a step that nothing waits for.
 
-    A stream's body and a long poll are not answering; the span ends when the response starts.
+    An HTTP request's span ends when its response starts: a stream's body and a long poll are not answering. A
+    command's span is its work, through its last phase, though its response streams from the start; a phase that only
+    waits for runs or follows them would not be answering.
     """
     with _requests.lock:
         _requests.count += 1

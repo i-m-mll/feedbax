@@ -12,7 +12,9 @@ from functools import wraps
 import gc
 import io
 import json
+import logging
 import os
+import pickle
 import re
 import sys
 from pathlib import Path
@@ -1489,12 +1491,15 @@ def _kept_read(projects: Path, cache: Path) -> tuple[frozenset[str], Counter[str
     return frozenset(plan.requests), Counter(counts["compose_step"].inputs)
 
 
-def test_a_new_process_over_unchanged_project_and_code_compiles_no_step(kept_code, tmp_path):
-    """Caught: a backend restart compiles the whole project again although nothing it read changed."""
+def test_a_new_process_over_unchanged_project_and_code_misses_no_kept_entry(kept_code, tmp_path):
+    """Caught: a backend restart compiles the whole project again although nothing it read changed, or some of its
+    entries, because the first compile kept one whose stamp holds a composition it then composed again."""
+    from feedbax.application.composition import load_application
+
     first, composed = _kept_read(kept_code, tmp_path / "cache")
     assert composed
-    again, composed = _kept_read(kept_code, tmp_path / "cache")
-    assert (again, composed) == (first, Counter())
+    again, missed = _kept_misses(kept_code, tmp_path / "cache", load_application().bundle, "branching")
+    assert (again, missed) == (first, Counter())
 
 
 def test_a_compile_kept_before_a_reboot_is_used_after_it(kept_code, tmp_path, monkeypatch):
@@ -1555,19 +1560,123 @@ def test_kept_work_is_not_used_once_a_store_object_it_read_reads_differently(kep
     from feedbax.planner.project_plan import BaseReaders, CompilerRegistries, _PlanWork, open_compiler
 
     project = ProjectFolder(kept_code).read("branching").project
+    registries = CompilerRegistries.of(project)
     compiles = KeptCompiles(tmp_path / "cache", lambda _root: "code")
     kept = compiles.project("branching")
-    kept.bind(kept_code / "branching")
+    kept.bind(kept_code / "branching", registries)
     kept.keep(_PlanWork(external_reads={"terminal_train": {"run": "before"}}), complete=True)
     compiles.flush()
     for stored, reused in (("before", True), ("after", False)):
         kept = KeptCompiles(tmp_path / "cache", lambda _root: "code").project("branching")
-        kept.bind(kept_code / "branching")
+        kept.bind(kept_code / "branching", registries)
         work = kept.read()
         assert work is not None
         readers = BaseReaders(terminal_train=lambda _name, stored=stored: stored)
-        compiler = open_compiler(project, readers, CompilerRegistries.of(project), work)
+        compiler = open_compiler(project, readers, registries, work)
         assert (compiler.previous is work) == reused
+
+
+@pytest.fixture
+def recorded_plugin(tmp_path, monkeypatch):
+    """The registries with a plug-in whose Train method declares a metric whose coordinates are a lambda, which pickles
+    by no name, as a method may build its metrics in a function."""
+    from feedbax.application.composition import load_application
+    from tests.support import array_metric_method
+
+    plugins = tmp_path / "plugins"
+    package = plugins / "array_metric_probe"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text(Path(array_metric_method.__file__).read_text())
+    metadata = plugins / "array_metric_probe-1.0.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text("Name: array-metric-probe\nVersion: 1.0\n")
+    (metadata / "entry_points.txt").write_text("[feedbax.plugins]\narray_metric_probe = array_metric_probe\n")
+    monkeypatch.syspath_prepend(str(plugins))
+    yield load_application().bundle
+    for name in [name for name in sys.modules if name.split(".")[0] == "array_metric_probe"]:
+        del sys.modules[name]
+
+
+def _recorded_project(rows: int, others: int) -> Project:
+    """A Train ``recorded`` of the plug-in's method over ``rows`` seeds, its Evaluate, and ``others`` Trains of the
+    built-in method."""
+    raw = managed_train_project(batches=4).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    plain = deepcopy(raw["steps"]["train"])
+    recorded = raw["steps"].pop("train")
+    recorded["base"]["inline"].update(method="array_metric_probe.recorded", settings={"bands": ["low", "high"]}, seed=0)
+    recorded["sweep"] = {"axes": {"seed": {"path": "seed", "values": list(range(rows))}}}
+    evaluate = managed_evaluation_step("recorded") | {"sweep": {"axes": {"model": {"input": "subject"}}}}
+    raw["steps"] = {"recorded": recorded, "evaluate": evaluate} | {
+        f"plain-{number}": plain for number in range(others)
+    }
+    return Project.model_validate(raw)
+
+
+def _kept_misses(projects: Path, cache: Path, registries, project: str = "recorded") -> tuple[frozenset[str], Counter[str]]:
+    """In a new folder service, as in a new process, the whole plan's request ids, and its work entries computed rather
+    than reused, by step."""
+    from feedbax.planner import kept_compile, project_plan
+
+    work = project_plan._work
+    misses: Counter[str] = Counter()
+
+    def counted(previous, current, key, *arguments):
+        result = work(previous, current, key, *arguments)
+        if current[key] is not previous.get(key):
+            misses[kept_compile._step_of(key)[1]] += 1
+        return result
+
+    folders = ProjectFolder(
+        projects, components=registries.components, python_tasks=registries.python_tasks,
+        operations=registries.operations, functions=registries.expression_functions,
+        training_methods=registries.training_methods, compile_cache=cache,
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(project_plan, "_work", counted)
+        plan = folders.read_plan(project, revision=None).plan
+    folders.close()
+    assert not plan.diagnostics, plan.diagnostics
+    return frozenset(plan.requests), misses
+
+
+@pytest.mark.parametrize(("rows", "others"), [(1, 0), (2, 0), (1, 1)])
+def test_a_new_process_misses_no_kept_entry_of_a_plugin_method_whose_metric_pickles_by_no_name(
+    rows, others, kept_code, recorded_plugin, tmp_path, caplog,
+):
+    """Caught: a step that reaches a plug-in method whose metric holds a local function is not kept, without a word,
+    so every new backend compiles it again."""
+    project = _recorded_project(rows, others)
+    _write_project(kept_code / "recorded", project)
+    _, first = _kept_misses(kept_code, tmp_path / "cache", recorded_plugin)
+    assert first.keys() == set(project.steps)
+    assert _kept_misses(kept_code, tmp_path / "cache", recorded_plugin)[1] == Counter()
+    (kept,) = (tmp_path / "cache").glob("*/*")
+    assert len(list(kept.iterdir())) == len(project.steps) + 1, "one file per step, and the external reads"
+    assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
+
+
+def test_a_step_that_cannot_be_kept_is_a_logged_error_and_loses_no_other_step(
+    kept_code, recorded_plugin, tmp_path, caplog, monkeypatch,
+):
+    """Caught: a step whose work cannot be written is dropped without a word, and takes with it the steps written in
+    the same batch."""
+    from feedbax.planner import kept_compile
+
+    reduce = kept_compile._Pickler.reducer_override
+
+    def refused_train(self, obj):
+        if (scope := getattr(obj, "guard_scope", None)) is not None and scope[0].key == "array_metric_probe.recorded":
+            raise pickle.PicklingError("refused")
+        return reduce(self, obj)
+
+    project = _recorded_project(1, 1)
+    _write_project(kept_code / "recorded", project)
+    with monkeypatch.context() as patch:
+        patch.setattr(kept_compile._Pickler, "reducer_override", refused_train)
+        _kept_misses(kept_code, tmp_path / "cache", recorded_plugin)
+    refused = [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR]
+    assert len(refused) == 1 and "'recorded'" in refused[0], refused
+    assert _kept_misses(kept_code, tmp_path / "cache", recorded_plugin)[1].keys() == {"recorded"}
 
 
 def test_a_trains_progress_events_are_at_most_one_each_report_interval(tmp_path, inline_host):
@@ -1831,6 +1940,48 @@ def test_a_backend_starts_without_reading_its_recorded_folders_and_reads_only_th
         reply = client.get(f"/api/projects/{recorded[0].project_id}")
         assert reply.status_code == 200, reply.text
     assert locked.keys() == {recorded[0].path}
+
+
+def test_a_command_holds_the_background_compile_until_it_has_answered(tmp_path, monkeypatch):
+    """Caught: a command answers in a response that starts streaming at once, so the project's session compiles the
+    steps nothing asked for beside the command for its whole length, and takes the interpreter from it."""
+    from feedbax import phases
+    from feedbax.jobs import JobService
+    from feedbax.planner import compile_session
+    from feedbax.planner.project_plan import _Compiler
+    from tests.support.commands import backend, command
+    from tests.support.compile_projects import branching
+    from tests.support.host import wait_until
+
+    class Admitted(Exception):
+        pass
+
+    def admit(*_, **__):
+        raise Admitted
+
+    _write_project(tmp_path / "branching", branching())
+    asked = {"velocity", "evaluate", "train"}
+    mark = phases.Phases.mark
+    during: set[str] = set()
+
+    with backend(tmp_path / "projects") as state, counting(
+        Derivation(_Compiler.compile_step, key=lambda arguments: arguments["name"]),
+    ) as counts:
+        compiled = counts["_Compiler.compile_step"].inputs
+
+        def marked(self, part, **marks):
+            if part == "open":  # The session is prepared; its next background step either waits or compiles.
+                wait_until(lambda: compile_session._requests.held or compiled.keys() - asked)
+            if part == "answer":
+                during.update(compiled)
+            mark(self, part, **marks)
+
+        monkeypatch.setattr(phases.Phases, "mark", marked)
+        monkeypatch.setattr(JobService, "_retry", lambda *_, **__: None)
+        monkeypatch.setattr(JobService, "_admit_with_reuse", admit)
+        with pytest.raises(Admitted):
+            command(state, "run", ".", "velocity", "--start-long", cwd=tmp_path / "branching")
+    assert during and during <= asked, during
 
 
 def _admitted(tmp_path: Path, steps: int, monkeypatch, host, *, again: bool) -> tuple[int, Counter[str], Counter[str], int]:
