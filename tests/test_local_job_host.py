@@ -297,6 +297,19 @@ def test_admission_of_cyclic_dependencies_leaves_no_partial_jobs(local_host):
     assert local_host.events()["events"] == []
 
 
+def test_an_operation_that_cannot_read_its_store_answers_with_the_file_error(local_host, tmp_path, caplog):
+    """Caught: the Host closing the connection unanswered and unlogged when an operation met a file error, which a
+    client reported as "host socket closed before a complete message" and as a Studio that is not running."""
+    blocking = tmp_path / "blocking"
+    blocking.write_text("")
+    with pytest.raises(HostError) as raised:
+        local_host.checkpoint_producer(project="p", manifest_root=str(blocking / "results"), request="train:t")
+    assert raised.value.code == "io_failed"
+    assert str(blocking) in str(raised.value)
+    assert any(record.exc_info and record.name == "feedbax.host" for record in caplog.records)
+    assert local_host.ping()["pid"] == os.getpid()
+
+
 def test_admit_rechecks_success_after_service_snapshot(local_host):
     first = run_job("first", "", request="request")
     followup = run_job("followup", "", request=first.request)

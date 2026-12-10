@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import logging
 import signal
 import sys
 from contextlib import suppress
@@ -61,10 +62,14 @@ def main() -> None:
     root = options.root.resolve()
     match options.operation:
         case "serve":
+            logging.basicConfig(
+                stream=sys.stderr, level=logging.INFO, format="%(asctime)s Host %(process)d %(levelname)s %(message)s",
+            )
             try:
                 asyncio.run(run(root, required_expiry_ms=options.require_session_until_ms))
             except HostError as error:
-                parser.exit(ROOT_HELD_EXIT if error.code == "root_held" else 1, f"{error.code}: {error}\n")
+                logging.getLogger("feedbax.host").error("%s: %s", error.code, error)
+                sys.exit(ROOT_HELD_EXIT if error.code == "root_held" else 1)
         case "attach":
             attach(root, start_host=not options.no_start)
         case "init-session":

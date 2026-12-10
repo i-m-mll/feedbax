@@ -1,9 +1,11 @@
 """The only writer of the local job store."""
 
 import asyncio
+import contextlib
 import fcntl
 import hashlib
 import json
+import logging
 import os
 import secrets
 import shutil
@@ -31,6 +33,8 @@ from feedbax.host.session import SessionFence
 from feedbax.host.source import host_source
 from feedbax.host.store import TERMINAL, Store, StorePublicationPending
 
+_log = logging.getLogger("feedbax.host")
+
 LOG_LINE_LIMIT = 8192
 EVENT_LINE_LIMIT = 2 * 1024 * 1024
 POLL_SECONDS = 0.20
@@ -40,6 +44,9 @@ RESERVE_BYTES = 2 * 1024 * 1024
 # Long enough to keep warm workers for a run started minutes after the last, short enough that an unused Host's
 # workers do not hold memory for hours.
 IDLE_EXIT_SECONDS = 600.0
+# Every request is answered on the Host's one event loop, so an operation that holds it this long delays every client.
+SLOW_OPERATION_SECONDS = 1.0
+_WAITING_OPERATIONS = {"events", "shutdown"}
 _SESSION_READS = {
     "ping", "events", "jobs_snapshot", "stopped_checkpoint", "checkpoint_producer", "jobs", "submissions",
     "record_get", "record_get_many", "checkpoint_for_export",
@@ -261,7 +268,7 @@ class Host:
                 try:
                     self._spawn(key, profile)
                 except OSError as error:
-                    print(f"Could not prewarm project worker: {error}", file=sys.stderr, flush=True)
+                    _log.warning("Could not prewarm a worker with %s: %s", profile["interpreter"], error)
                     self.profiles.pop(key)
                     break
 
@@ -857,7 +864,7 @@ class Host:
         while not self.shutdown_acknowledged:
             self.wake.clear()
             if (abandonment := self._abandonment()) is not None:
-                print(f"{abandonment}; exiting.", file=sys.stderr, flush=True)
+                _log.info("%s; exiting.", abandonment)
                 return
             try:
                 with directory_operation():
@@ -866,18 +873,12 @@ class Host:
                 if error.sqlite_errorcode != sqlite3.SQLITE_FULL or not self.reserve.exists():
                     raise
                 self.reserve.unlink()
-                print(
-                    "Released host emergency disk reserve after SQLite reported a full disk.",
-                    file=sys.stderr,
-                    flush=True,
-                )
+                _log.warning("Released host emergency disk reserve after SQLite reported a full disk.")
                 continue
             recovering = False
             await self._announce()
             if self._idle():
-                print(
-                    f"No job or client for {self.idle_exit_seconds:g} s; exiting.", file=sys.stderr, flush=True,
-                )
+                _log.info("No job or client for %g s; exiting.", self.idle_exit_seconds)
                 return
             try:
                 await asyncio.wait_for(self.wake.wait(), timeout=POLL_SECONDS)
@@ -1056,6 +1057,39 @@ class Host:
         self.last_used = time.monotonic()
         return self.serve(reader, writer)
 
+    async def _answer(self, raw: bytes) -> dict:
+        """The reply to one request line: its value, or the error that ended it, which the Host logs unless the request
+        itself was at fault."""
+        op = "request"
+        started = time.monotonic()
+        try:
+            message = json.loads(raw)
+            if isinstance(message, dict) and isinstance(message.get("op"), str):
+                op = message["op"]
+            with directory_operation():
+                return {"value": await self._call(message)}
+        except HostError as error:
+            return {"error": {"code": error.code, "message": str(error)}}
+        except (KeyError, TypeError, ValueError) as error:
+            return {"error": {"code": "invalid_request", "message": str(error)}}
+        except sqlite3.OperationalError as error:
+            if error.sqlite_errorcode == sqlite3.SQLITE_FULL:
+                return {"error": {"code": "disk_full", "message": "The host's state disk is full."}}
+            _log.exception("Host operation %s failed.", op)
+            return {"error": {"code": "host_failed", "message": f"The Host failed during {op}; host.log has the cause."}}
+        except OSError as error:
+            _log.exception("Host operation %s could not use a file.", op)
+            where = f" {error.filename}" if error.filename is not None else ""
+            reason = error.strerror or type(error).__name__
+            return {"error": {"code": "io_failed", "message": f"The Host's {op} could not use a file: {reason}{where}."}}
+        except Exception:
+            _log.exception("Host operation %s failed.", op)
+            return {"error": {"code": "host_failed", "message": f"The Host failed during {op}; host.log has the cause."}}
+        finally:
+            held = time.monotonic() - started
+            if held >= SLOW_OPERATION_SECONDS and op not in _WAITING_OPERATIONS:
+                _log.warning("Host operation %s held the Host for %.1f s.", op, held)
+
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         exiting = False
         request = asyncio.current_task()
@@ -1066,26 +1100,18 @@ class Host:
                 return
             try:
                 raw = await asyncio.wait_for(reader.readline(), HANG_SECONDS)
+            except (OSError, TimeoutError):
+                return
+            except ValueError as error:
+                reply: dict = {"error": {"code": "invalid_request", "message": str(error)}}
+            else:
                 if not raw.endswith(b"\n"):
                     return
-                message = json.loads(raw)
-                with directory_operation():
-                    value = await self._call(message)
+                reply = await self._answer(raw)
+                value = reply.get("value")
                 exiting = isinstance(value, dict) and value.get("status") == "exiting" and self.exiting
-                reply = {"value": value}
-            except HostError as error:
-                reply = {"error": {"code": error.code, "message": str(error)}}
-            except (KeyError, TypeError, ValueError) as error:
-                reply = {"error": {"code": "invalid_request", "message": str(error)}}
-            except sqlite3.OperationalError as error:
-                if error.sqlite_errorcode != sqlite3.SQLITE_FULL:
-                    raise
-                reply = {
-                    "error": {"code": "disk_full", "message": "The host's state disk is full."}
-                }
-            writer.write(encode(reply))
-        except (OSError, TimeoutError):
-            pass
+            with contextlib.suppress(OSError):
+                writer.write(encode(reply))
         finally:
             # The request and its connection stay registered until the transport has closed, buffered reply
             # included, so a shutdown meanwhile cancels this handler and aborts the transport.
