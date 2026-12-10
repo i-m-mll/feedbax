@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 import os
 
-from feedbax.contracts.artifact_custody import ArtifactBlobCustodyError, ContentObjectRef
+from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import INDEX_REF, decode_success_index, read_success_object
 from feedbax.contracts.store_check import AttemptScope, CheckResult, StoreCheckFinding, StoreScope
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
@@ -154,7 +154,7 @@ class _Check:
                 continue
             try:
                 success = read_success_object(ref, self.store.get_object)
-            except (OSError, ArtifactBlobCustodyError):
+            except (OSError, ValueError):
                 continue  # The receipt's own read is reported by its byte check or its closure walk.
             if (manifest := success.evaluation_manifest) is None or not self.sound.get(manifest.sha256, True):
                 continue
