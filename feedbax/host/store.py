@@ -1185,15 +1185,12 @@ class Store:
                 projects.add(record["project"])
             item = None
             try:
+                self._recheck_reuses(items, record, allow_completion=allow_completion)
                 for item in items:
                     job = item["job"]
                     run_key = require_text(item["run_key"], "run key")
                     if job is None:
                         disposition = item["disposition"]
-                        if disposition == "reused":
-                            if item.get("terminal_reuse") is not None and not allow_completion:
-                                raise HostError("invalid_request", "Terminal Evaluate reuse requires authenticated admission.")
-                            self._recheck_reuse(item, record)
                         if disposition not in ("reused", "rejected"):
                             raise HostError(
                                 "invalid_request", "Admission item needs a job or disposition."
@@ -1571,30 +1568,86 @@ class Store:
         self.append(row, "queued", {})
         return row
 
-    def _recheck_reuse(self, item: dict, record: dict) -> None:
-        cursor = item.get("checked_through")
-        if cursor is None:
+    def _recheck_reuses(self, items: list[dict], record: dict, *, allow_completion: bool) -> None:
+        """Refuse an admission whose reused results changed after the backend's snapshot.
+
+        Each reused item is checked against one read of the Store's success index. Its Host state (its request
+        succeeding again, its terminal Train, its checkpoint selection) is checked again only when an event after
+        the snapshot's cursor names its request, its terminal anchor's request or a request its reused attempt read.
+        The soundness of a result's objects is not checked here: the backend checked it on this Store, and every
+        reader of the result checks it again.
+        """
+        reused = [item for item in items if item["job"] is None and item["disposition"] == "reused"]
+        if any(item.get("terminal_reuse") is not None for item in reused) and not allow_completion:
+            raise HostError("invalid_request", "Terminal Evaluate reuse requires authenticated admission.")
+        checked = [item for item in reused if item.get("checked_through") is not None]
+        if not checked:
             return
-        run = record.get("runs", {}).get(item["run_key"], {})
-        reused = run.get("reused_job_id")
+        cursors = {item["checked_through"] for item in checked}
+        if any(type(cursor) is not int or cursor < 0 for cursor in cursors):
+            raise HostError("invalid_request", "Admission cursor must be a nonnegative integer.")
         root = require_text((record.get("command") or {}).get("store"), "store")
         project = require_text(record.get("project"), "project")
-        request = require_text(run.get("request_id"), "request id")
         try:
-            ref = ContentObjectRef.model_validate(run["reused_receipt"])
             view = self._success_view(root)
+            store_id = view.store.read_store_id()
+        except (OSError, ValueError) as error:
+            raise HostError("admission_changed", str(error)) from error
+        changed = {cursor: self._requests_changed_after(cursor, project, store_id) for cursor in cursors}
+        for item in checked:
+            run = record.get("runs", {}).get(item["run_key"], {})
+            request = require_text(run.get("request_id"), "request id")
+            attempt = run.get("reused_job_id")
+            try:
+                ref = ContentObjectRef.model_validate(run["reused_receipt"])
+                terminal = (
+                    _TERMINAL_REUSE.validate_python(value) if (value := item.get("terminal_reuse")) is not None
+                    else None
+                )
+            except (KeyError, TypeError, ValueError) as error:
+                raise HostError("admission_changed", str(error)) from error
             if view.authored_ref(request) != ref:
-                raise ValueError("The current Store receipt changed.")
-            receipt = view.read_current_format(ref)
-            if (receipt.attempt, receipt.request.id) != (reused, request):
+                raise HostError("admission_changed", "The current Store receipt changed.")
+            if view.attempt_ref(attempt) != ref:
+                raise HostError("admission_changed", "The Store receipt differs from its admitted run.")
+            requests = changed[item["checked_through"]]
+            if requests and self._reads_any(requests, request, attempt, terminal):
+                self._recheck_reuse(view, root, store_id, project, request, ref, terminal, item["checked_through"])
+
+    def _requests_changed_after(self, cursor: int, project: str, store_id: str | None) -> frozenset[str]:
+        """The requests of this project's or Store's jobs that have an event after `cursor`."""
+        return frozenset(row[0] for row in self.db.execute(
+            """SELECT DISTINCT j.request FROM events e JOIN jobs j ON j.id=e.job
+               WHERE e.cursor>? AND (e.project=? OR j.store_id=?)""",
+            (cursor, project, store_id),
+        ))
+
+    def _reads_any(
+        self, requests: frozenset[str], request: str, attempt: str | None, terminal: TerminalReuse | None,
+    ) -> bool:
+        """Whether a reused result's Host state can have changed with an event on one of `requests`."""
+        if request in requests:
+            return True
+        if terminal is not None and terminal.anchor is not None:
+            anchor = self.get(terminal.anchor)
+            if anchor is None or anchor["request"] in requests:
+                return True
+        return any(row[0] in requests for row in self.db.execute(
+            "SELECT j.request FROM edges e JOIN jobs j ON j.id=e.parent WHERE e.job=?", (attempt,),
+        ))
+
+    def _recheck_reuse(
+        self, view, root: str, store_id: str | None, project: str, request: str, ref: ContentObjectRef,
+        terminal: TerminalReuse | None, cursor: int,
+    ) -> None:
+        try:
+            receipt = view.read_receipt(ref)
+            if receipt.request.id != request:
                 raise ValueError("The Store receipt differs from its admitted run.")
-            if (damage := view.owned_damage(receipt.attempt, ref)) is not None:
-                raise ValueError(damage)
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise HostError("admission_changed", str(error)) from error
-        if (terminal := item.get("terminal_reuse")) is not None:
-            self._recheck_terminal_reuse(receipt, project, root, terminal)
-        store_id = view.store.read_store_id()
+        if terminal is not None:
+            self._recheck_terminal_reuse(receipt, project, view, root, terminal)
         row = self.get(receipt.attempt)
         if (
             row is not None and row["project"] == project and row["store_id"] == store_id
@@ -1608,13 +1661,11 @@ class Store:
                 raise HostError("admission_changed", difference.detail)
         self._require_admission_current({"project": project, "request": request, "store_id": store_id}, cursor)
 
-    def _recheck_terminal_reuse(self, receipt, project: str, root: str, value: dict) -> None:
+    def _recheck_terminal_reuse(self, receipt, project: str, view, root: str, expected: TerminalReuse) -> None:
         from feedbax.contracts.effective_success import EvaluationSubjectValue
         from feedbax.persistence.effective_success import terminal_train_subject
 
         try:
-            expected = _TERMINAL_REUSE.validate_python(value)
-            view = self._success_view(root)
             (bound,) = receipt.inputs["subject"]
             source = bound.evaluation_subject
             if source is None or source.terminal_receipt is None:
