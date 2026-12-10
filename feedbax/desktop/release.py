@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from feedbax.home import (
-    COMPILE_CACHE_VARIABLE, HOME_VARIABLE, HOST_ROOT_VARIABLE, KEPT_PROJECT_IDS_VARIABLE, TRAJECTORIES_VARIABLE,
+    CACHE_VARIABLE, HOME_VARIABLE, HOST_ROOT_VARIABLE, KEPT_PROJECT_IDS_VARIABLE, TRAJECTORIES_VARIABLE,
     WEB_DATA_VARIABLE,
 )
 from feedbax.host.io import socket_path
@@ -182,7 +182,7 @@ class AppPaths:
                 WEB_DATA_VARIABLE: str(self.web),
                 TRAJECTORIES_VARIABLE: str(self.state / "trajectories"),
                 HOST_ROOT_VARIABLE: str(self.host),
-                COMPILE_CACHE_VARIABLE: str(self.cache / "compiled"),
+                CACHE_VARIABLE: str(self.cache),
                 KEPT_PROJECT_IDS_VARIABLE: str(self.settings / "studio-projects.json"),
             },
             FEEDBAX_EXPERIMENTS_CONFIG_DIR=str(self.config),

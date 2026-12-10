@@ -12,6 +12,7 @@ from feedbax.contracts.effective_success import (
     Products,
     Success,
     SuccessIndex,
+    releasable as is_releasable,
     custody_pair,
     kept_form,
     read_committed_success,
@@ -55,7 +56,26 @@ def result_objects(
 
 
 type _Pending = tuple[ReceiptRoot, tuple[DecodedRequest, BoundMember] | None]
-type _Ancestry = tuple[tuple[ContentObjectRef, ...], tuple[_Pending, ...]]
+type _Ancestry = tuple[tuple[ContentObjectRef, ...], tuple[ContentObjectRef, ...], tuple[_Pending, ...]]
+"""What a receipt's inputs need that the receipt owns (exclusion proofs, content inputs), what they need that a
+producer holds (checkpoint and evaluation subjects), and the producer selections it reads."""
+
+
+@dataclass(frozen=True)
+class ReceiptParts:
+    """What one receipt names, apart from what its producers' receipts name: a function of the receipt's bytes."""
+
+    own: tuple[ContentObjectRef, ...]
+    """The receipt, its request and documents, its evidence and continuation, and what its inputs need that only it
+    holds."""
+    products: tuple[ContentObjectRef, ...]
+    """Its products' objects, in the receipt's own form."""
+    inputs: tuple[ContentObjectRef, ...]
+    """What its inputs need that a producer's custody holds."""
+    producers: tuple[ContentObjectRef, ...]
+    """The producer receipts its inputs bound."""
+    releasable: tuple[ContentObjectRef, ...]
+    """The objects of its products that a release can drop: kept datasets, in the receipt's own form."""
 
 
 class ReceiptClosure:
@@ -278,8 +298,8 @@ class ReceiptClosure:
             for ref in self._own(root.receipt, receipt):
                 add(ref)
             if closure.include_ancestry:
-                needed, inputs = self._ancestry(root.receipt, receipt)
-                for ref in needed:
+                owned, held, inputs = self._ancestry(root.receipt, receipt)
+                for ref in (*owned, *held):
                     add(ref)
                 pending.extend(inputs)
             for product in products:
@@ -327,6 +347,7 @@ class ReceiptClosure:
         visitors = self.visitors
         decoded = self._request_at(ref, receipt)
         needed: list[ContentObjectRef] = []
+        held: list[ContentObjectRef] = []
         inputs: list[_Pending] = []
         for role, members in decoded.inputs.items():
             for member in members:
@@ -338,13 +359,32 @@ class ReceiptClosure:
                 reference = member.reference
                 if bound.checkpoint_bound:
                     derive = checkpoint_model_objects if bound.checkpoint_model is not None else checkpoint_series_objects
-                    needed.extend(derive(self.store, member, bound, visitors=visitors))
+                    held.extend(derive(self.store, member, bound, visitors=visitors))
                 elif bound.evaluation_subject is not None:
-                    needed.extend(evaluation_subject_objects(self.store, decoded, member, bound, visitors=visitors, read=self.read))
+                    held.extend(evaluation_subject_objects(self.store, decoded, member, bound, visitors=visitors, read=self.read))
                 elif isinstance(reference, ProductRef):
                     assert bound.selection is not None
                     inputs.append((ReceiptRoot(receipt=bound.selection.receipt, product=reference), (decoded, bound)))
                 else:
                     needed.extend(success_content_objects(self.store, reference, visitors=visitors))
-        ancestry = self._ancestries[ref.sha256] = tuple(needed), tuple(inputs)
+        ancestry = self._ancestries[ref.sha256] = tuple(needed), tuple(held), tuple(inputs)
         return ancestry
+
+    def parts(self, ref: ContentObjectRef) -> ReceiptParts:
+        """What the receipt at ``ref`` names, read without the index: each part as `ReceiptParts` describes it."""
+        receipt = read_success_object(ref, self.read)
+        own = [ref, *self._own(ref, receipt)]
+        owned, held, inputs = self._ancestry(ref, receipt)
+        own.extend(owned)
+        if receipt.continuation is not None:
+            own.extend(continuation_objects(receipt.continuation))
+        products = [
+            item for group in receipt.products.values() for product in group
+            for item in success_content_objects(self.store, product)
+        ]
+        producers = {root.receipt.sha256: root.receipt for root, _ in inputs}
+        releasable = [
+            item for group in receipt.products.values() for product in group if is_releasable(product)
+            for item in success_content_objects(self.store, product)
+        ]
+        return ReceiptParts(tuple(own), tuple(products), held, tuple(producers.values()), tuple(releasable))

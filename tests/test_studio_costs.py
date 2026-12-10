@@ -2299,20 +2299,89 @@ def _lone_analysis(root: Path, steps: int, monkeypatch, *, keep: bool | None = N
     return ProjectFolderService(root)
 
 
+def _kept_history(folders: ProjectFolderService, attempts: int) -> dict[str, list[str]]:
+    """Give each request of `lone-analysis` ``attempts`` kept results, each superseding the one before; the receipts
+    of each request, oldest first. The receipts are of a stand-in request, named in the index as the request's: what
+    the edit reads of the Store is the index and the receipts it names."""
+    from feedbax.contracts.effective_success import INDEX_REF
+    from feedbax.contracts.project_sweep import DEFAULT_SWEEP_ROW
+    from feedbax.contracts.request_identity import encode_request
+    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+    from feedbax.persistence.effective_success import SuccessView, store_request
+    import numpy as np
+
+    from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
+    from feedbax.contracts.effective_success import Product
+    from feedbax.dataset import Dataset, Variable
+    from feedbax.persistence.dataset import publish_dataset
+    from scripts.proofs.effective_binding_witness import report_request
+
+    def kept(value: float) -> Product:
+        ref = publish_dataset(store, Dataset.from_arrays({"value": Variable(np.full((2,), value), ("trial",))}))
+        return Product(
+            name="output", content=ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
+            descriptor={"descriptor_sha256": ref.descriptor_sha256},
+        )
+
+    at = {(DEFAULT_SWEEP_ROW, "lone-analysis")}
+    settled = folders.read_plan("edited", revision=None, steps=at)
+    store = ImmutableArtifactBlobProvider(settled.store_path)
+    receipts: dict[str, list[str]] = {}
+    for node in settled.plan.elements_of(at):
+        if node.kind != "analyze" or node.request_id in receipts:
+            continue
+        stand_in = store_request(store, encode_request(report_request(node.request_id), {}))
+        receipts[node.request_id] = [
+            SuccessView(store).publish(stand_in, attempt=f"{node.key.name}-{attempt}", products={
+                "output": (kept(attempt + 1000.0 * len(receipts)),),
+            }).ref.sha256
+            for attempt in range(attempts)
+        ]
+        index = store.read_ref(INDEX_REF)
+        assert store.compare_and_swap_ref(INDEX_REF, expected=index, replacement=index | {
+            "authored": index["authored"] | {node.request_id: index["authored"][stand_in.id]},
+        })
+    return receipts
+
+
 @pytest.mark.parametrize("steps", (SMALL, LARGE))
-def test_stop_keeping_result_compiles_only_the_heavy_readers_of_the_steps_it_reaches(tmp_path, monkeypatch, steps):
+@pytest.mark.parametrize("history", (1, 3))
+@pytest.mark.parametrize("element", ("summarize", None))
+def test_stop_keeping_result_compiles_and_reads_only_the_steps_it_reaches(tmp_path, monkeypatch, steps, history, element):
     """Caught: an edit of whether a result is kept compiling every step of the project to learn which steps use the
-    edited document, or which steps read them; here it reaches one Analyze step that no Train or Evaluate reads."""
+    edited document, which steps read them, or which kept results the nodes it marks have; or reading the receipts
+    those results superseded. Here it reaches one Analyze step that no Train or Evaluate reads; it compiles that step
+    and the Evaluate it reads, and reads the current receipt of each node it marks, whatever the size of the rest of
+    the project or of the results' history. A step's edit marks more nodes than one node's. The receipt summaries
+    in Studio's cache are warm, as after any earlier read of these results; a cold one reads each receipt once."""
+    from feedbax.contracts.artifact_custody import ContentObjectRef
+    from feedbax.home import CACHE_VARIABLE
+    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+    from feedbax.persistence.receipt_closure import ReceiptClosure
+    from feedbax.persistence.receipt_summaries import ReceiptSummaries
     from feedbax.web.services.result_keeping import ResultKeeping
 
-    folders = _lone_analysis(tmp_path / "projects", steps, monkeypatch)
+    receipts = _kept_history(_lone_analysis(tmp_path / "projects", steps, monkeypatch), history)
+    folders = ProjectFolderService(tmp_path / "projects")
     keeping = ResultKeeping(folders, None, None)
     revision = folders.read("edited").revision
+    store = tmp_path / "projects" / "edited" / "results"
+    monkeypatch.setenv(CACHE_VARIABLE, str(tmp_path / "cache"))
+    results = ImmutableArtifactBlobProvider(store)
+    ReceiptSummaries.studio().ensure(ReceiptClosure(results), (
+        ContentObjectRef((digest, results.object_path(ContentObjectRef((digest, 1))).stat().st_size))
+        for digests in receipts.values() for digest in digests
+    ))
 
-    with _compiled(composed := Counter()):
-        edit = keeping.keep_edit("edited", revision, "lone-analysis", "summarize", False)
+    with _compiled(composed := Counter()), _opened(store, monkeypatch) as opened:
+        edit = keeping.keep_edit("edited", revision, "lone-analysis", element, False)
 
-    assert edit.files and edit.reached == {"lone-analysis"} and not composed, composed
+    marked = {item.request for item in edit.kept.results}
+    assert edit.files and edit.reached == {"lone-analysis"}
+    assert set(composed) == {"lone-analysis", "evaluate-0"}, composed
+    assert marked and (element is None or {item.key.name for item in edit.kept.results} == {element})
+    assert {digest for request in marked for digest in receipts[request][:-1]}.isdisjoint(opened), opened
+    assert all(opened[receipts[request][-1]] <= 1 for request in marked), opened
 
 
 @pytest.mark.parametrize("steps", (SMALL, LARGE))

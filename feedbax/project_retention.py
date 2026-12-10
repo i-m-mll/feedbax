@@ -1,9 +1,10 @@
 """Root evidence for a saved project's read-only Store report."""
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, cast
 
 from feedbax.application.stored_regions import compose_document
 from feedbax.compiler.model_assets import model_asset_refs
@@ -77,7 +78,8 @@ def _observed(name: str, *objects: ContentObjectRef) -> RootObservation:
     return RootObservation(name, tuple(object_target(ref) for ref in objects))
 
 
-def _authored_roots(text: TextProject, errors: list[str], gaps: list[str]) -> list[RootObservation]:
+def _document_roots(text: TextProject, errors: list[str], gaps: list[str]) -> list[RootObservation]:
+    """The objects the project's documents name directly, read from the authored snapshot without a compile."""
     roots = []
     graph_schemas = {GRAPH_SPEC_SCHEMA_ID: GraphSpec, ACAUSAL_GRAPH_SCHEMA_ID: AcausalGraphSpec}
     for name, document in text.project.documents.items():
@@ -108,7 +110,12 @@ def _authored_roots(text: TextProject, errors: list[str], gaps: list[str]) -> li
         else:
             if assets:
                 roots.append(_observed(f"document:{name}", *assets))
+    return roots
 
+
+def _compiled_roots(text: TextProject, gaps: list[str]) -> list[RootObservation]:
+    """The model assets of every authored Train run, which a compile of the whole project finds."""
+    roots = []
     plan = compile_project(text.project, readers=BaseReaders(imported_model=imported_model_reader(text.store_path)))
     for (_, step), planned in plan.steps.items():
         if planned.kind != "train":
@@ -292,49 +299,69 @@ class ProjectObservations:
     snapshot: JobsSnapshot | None
     checkpoint_files: Size
     checkpoints: tuple[CheckpointSize, ...]
+    host_error: str | None = None
+    """Why the Host's job roots could not be read: a retirement refuses, and a release has no live reader to check."""
 
-    def live_reads(self) -> dict[str, str]:
-        """The requests whose outputs a live job reads, each with the label (else the id) of one such job: by an edge
-        to a job of the request, or by the request's receipt pinned in its delivery's ``retained``."""
+    @property
+    def retirement_errors(self) -> tuple[str, ...]:
+        return self.errors if self.host_error is None else (*self.errors, self.host_error)
+
+    def live_reads(self) -> dict[str, tuple[str, str]]:
+        """The requests whose outputs a live job (queued, assigned, running or stopping) reads, each with the label
+        (else the id) and state of one such job: by an edge to a job of the request, or by the request's receipt pinned
+        in its delivery's ``retained``."""
         if self.snapshot is None:
             return {}
-        jobs = {job["id"]: job for job in self.snapshot["jobs"]}
+        jobs: dict[str, dict[str, Any]] = {job["id"]: job for job in cast(list[dict[str, Any]], self.snapshot["jobs"])}
         found: dict[str, str] = {}
         for job in jobs.values():
             if job["state"] not in LIVE_STATES:
                 continue
-            requests = {jobs[edge["job_id"]]["request"] for edge in job.get("edges", ()) if edge["job_id"] in jobs}
+            requests: set[str] = {
+                jobs[edge["job_id"]]["request"] for edge in job.get("edges", ()) if edge["job_id"] in jobs
+            }
             requests.update(job.get("launch", {}).get("payload", {}).get("retained", {}))
             for request in requests:
-                found.setdefault(request, job["data"].get("label") or job["id"])
+                found.setdefault(request, (job["data"].get("label") or job["id"], job["state"]))
         return found
 
 
-def _snapshot(host: HostClient, project: str, store_id: str | None) -> JobsSnapshot:
+def _snapshot(
+    host: HostClient, project: str, store_id: str | None, requests: Collection[str] | None = None,
+) -> JobsSnapshot:
     return host.jobs_snapshot(
         project=project,
         start_host=False,
         include_launch=True,
         **({"live_store_id": store_id} if store_id is not None else {}),
+        **({"reading": sorted(requests)} if requests is not None else {}),
     )
 
 
 def project_observations(
-    text: TextProject, host: HostClient, *, retired: frozenset[str] = frozenset(),
+    text: TextProject, host: HostClient, *, requests: Collection[str] | None,
+    retired: frozenset[str] = frozenset(),
 ) -> ProjectObservations:
-    """Read the project's authored roots and its Host's job roots, skipping the jobs of ``retired`` attempts."""
+    """Read the roots the project and its Host name in its Store, skipping the jobs of ``retired`` attempts.
+
+    With ``requests``, only what bears on them: the objects the project's documents name, and the Host's jobs of
+    those requests and the jobs that read them. With None, everything: every authored Train run's model assets, which
+    takes a compile of the project, and every job of the project."""
     store = ImmutableArtifactBlobProvider(text.store_path)
     project = text.root.name
     errors: list[str] = []
     gaps: list[str] = []
-    roots = _authored_roots(text, errors, gaps)
+    roots = _document_roots(text, errors, gaps)
+    if requests is None:
+        roots.extend(_compiled_roots(text, gaps))
     summaries = {}
     checkpoint_files = {}
     snapshot = None
+    host_error = None
     try:
-        snapshot = _snapshot(host, project, store.read_store_id())
+        snapshot = _snapshot(host, project, store.read_store_id(), requests)
     except HostError as error:
-        errors.append(f"Host job roots unavailable: {error}")
+        host_error = f"Host job roots unavailable: {error}"
     else:
         jobs = {
             job["id"]: job
@@ -387,7 +414,7 @@ def project_observations(
     return ProjectObservations(
         tuple(roots), tuple(errors), tuple(gaps), snapshot,
         Size(len(checkpoint_files), sum(checkpoint_files.values())),
-        tuple(summary for _, summary in sorted(summaries.items())),
+        tuple(summary for _, summary in sorted(summaries.items())), host_error,
     )
 
 
@@ -399,13 +426,13 @@ def inspect_project_retention(text: TextProject, host: HostClient) -> ProjectRet
     )
     store = ImmutableArtifactBlobProvider(text.store_path)
     project = text.root.name
-    observed = project_observations(text, host, retired=retired_attempts(store))
+    observed = project_observations(text, host, requests=None, retired=retired_attempts(store))
     objects = measure_store(
         store,
         now=now,
         keep_superseded_days=days,
         observations=observed.roots,
-        gaps=(*observed.errors, *observed.gaps),
+        gaps=(*observed.retirement_errors, *observed.gaps),
     )
     if objects.eligible is not None and objects.eligible.objects:
         try:

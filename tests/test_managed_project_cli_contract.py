@@ -639,6 +639,7 @@ def test_results_are_kept_stopped_recomputed_and_listed_from_the_command_line(
     from feedbax.contracts.effective_success import Product, success_content_ref
     from feedbax.contracts.result_keeping import StudioMarkedNotKept, StudioResultKeepSaved, StudioResultRecomputed
     from feedbax.persistence.effective_success import SuccessView
+    from feedbax.persistence.retirement import retirement_records
     from feedbax.web.services.project_folder import ProjectFolderService
     from tests.support.host import job_row, wait_until
     from tests.test_canonical_evaluate_admission import _save_project
@@ -669,10 +670,12 @@ def test_results_are_kept_stopped_recomputed_and_listed_from_the_command_line(
     code, out, _ = call("result", "list", "--marked-not-kept")
     assert code == 0 and StudioMarkedNotKept.model_validate_json(out).results == []
     code, out, _ = call("result", "stop-keeping", f"analyze/{READER}")
-    assert code == 0 and StudioResultKeepSaved.model_validate_json(out).kept == []
+    saved = StudioResultKeepSaved.model_validate_json(out)
+    assert code == 0 and saved.kept == [] and saved.removed == []
     code, out, _ = call("result", "list", "--marked-not-kept")
     (listed,) = StudioMarkedNotKept.model_validate_json(out).results
     assert listed.address == f"analyze/{READER}" and listed.size_bytes > 0
+    assert saved.left is not None and (saved.left.count, saved.left.size_bytes) == (1, listed.size_bytes)
 
     code, out, _ = call("result", "recompute", PRODUCER)
     assert code == 0, out
@@ -686,6 +689,17 @@ def test_results_are_kept_stopped_recomputed_and_listed_from_the_command_line(
     view = SuccessView(store)
     (product,) = [product for members in view.read_receipt(view.authored_ref(made["request"])).products.values() for product in members]
     assert isinstance(product, Product) and store.object_path(success_content_ref(product.content)).is_file()
+
+    code, out, _ = call("result", "stop-keeping", f"analyze/{READER}", "--remove-kept")
+    (removed,) = StudioResultKeepSaved.model_validate_json(out).removed
+    assert code == 0 and (removed.count, removed.size_bytes) == (1, listed.size_bytes) and removed.record is not None
+    (record,) = [record for name, record in retirement_records(store) if name == removed.record]
+    assert record.command is not None and record.reason is None
+    assert (record.command.command, record.command.subject, record.command.actor.client) == (
+        "stopKeepingResult", f"/steps/analyze/{READER}", "cli",
+    )
+    code, out, _ = call("result", "list", "--marked-not-kept")
+    assert code == 0 and StudioMarkedNotKept.model_validate_json(out).results == []
 
     code, _, problems = call("result", "keep", "no-such-node")
     assert code == 2 and problems[0].code == "unknown_address"

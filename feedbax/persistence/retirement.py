@@ -2,9 +2,11 @@
 
 A retirement names a set of attempts, or releases the kept output of results whose nodes are now marked not kept: each
 such result's newest receipt is superseded by the same result not kept, and the output's objects that nothing else
-holds leave the Store. A retirement names a set of attempts. `OWNERSHIP` declares, per namespace, how to find what an attempt owns; a new
-attempt-keyed namespace adds a row there. The plan is computed without the Store lock from a snapshot of the Store's
-root authorities; `apply_retirement` takes the lock only to walk the roots that changed since the scan and commit.
+holds leave the Store. `OWNERSHIP` declares, per namespace, how to find what an attempt owns; a new attempt-keyed
+namespace adds a row there. The plan is computed without the Store lock, and reads what the selection names; whether
+anything else holds an object is a lookup by digest in the summaries of receipts (`receipt_summaries`) and in the few
+roots that name objects directly. `apply_retirement` computes the plan
+again under the Store lock and commits it only if it is the plan that was reviewed.
 """
 
 from __future__ import annotations
@@ -12,39 +14,51 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import cached_property
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import re
 import sqlite3
+from stat import S_ISDIR
 from typing import Literal
 
-from pydantic import AwareDatetime, Field, JsonValue, ValidationError
+from pydantic import AwareDatetime, Field, JsonValue, ValidationError, model_validator
 
-from feedbax.contracts.artifact_custody import ContentObjectRef, ContentRetentionIndex, ContentTreeRef
+from feedbax.contracts.artifact_custody import (
+    ContentObjectRef, ContentRetentionIndex, ContentRetentionTarget, ContentRootRecord,
+)
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
+from feedbax.contracts.code_validity import CheckpointEvidenceRoot
+from feedbax.contracts.jobs import StudioSubmissionActor
+from feedbax.contracts.request_refs import Sha256
 from feedbax.contracts.effective_success import INDEX_REF, Success, SuccessIndex, decode_success_index
 from feedbax.contracts.manifest import canonical_manifest_path, training_run_manifest_id
-from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef, read_store_closure_ref
+from feedbax.contracts.side_run import SIDE_RUN_REFS, SideRunRecord
+from feedbax.contracts.store_closure import (
+    STORE_CLOSURE_REF_SCHEMA, ReceiptRoot, StoreClosureRef, read_store_closure_ref,
+)
 from feedbax.contracts.strict_json import StrictJsonError, strict_json_loads
+from feedbax import phases
 from feedbax.persistence._store_metadata import sync_directory
 from feedbax.persistence.artifact_custody import (
     ImmutableArtifactBlobProvider, _encode_store_document, content_object_relative_path,
 )
 from feedbax.persistence.content_retention import _read_index, _target_objects, _write_index
+from feedbax.persistence.evidence import execution_evidence_objects
 from feedbax.persistence.reachability import (
     RootObservation,
     _files,
-    manifest_ref_files,
     manifest_root,
     read_manifest_ref,
     read_ref_file,
-    ref_files,
     ref_root,
     retention_roots,
 )
 from feedbax.persistence.receipt_closure import ReceiptClosure
+from feedbax.persistence.receipt_summaries import ReceiptSummaries, ReceiptSummary, RefSummary
 from feedbax.persistence.store_damage import clear_damage, inspect_without_recording, read_damage
 
 
@@ -52,7 +66,6 @@ RECORD_SCHEMA = "feedbax.store.retirement.v1"
 RETIRING_REF = "retiring"
 RETIRED_REFS = "retired"
 _MANIFEST_KINDS = ("TrainingRunManifest", "EvaluationRunManifest")
-_DIGEST = re.compile(rb"[0-9a-f]{64}")
 _ATTEMPT = re.compile(r"[A-Za-z0-9_-]+")
 
 
@@ -143,14 +156,46 @@ class RetirementPlan(StrictModel):
         return sha256(canonical_json_v2_bytes(self.model_dump(mode="json"))).hexdigest()[:16]
 
 
+class RetirementCommand(StrictModel):
+    """The command that released kept outputs, recorded in place of a reason: Studio's, or `feedbax result
+    stop-keeping --remove-kept`."""
+
+    command: Literal["stopKeepingResult", "removeKeptResult"]
+    subject: str
+    """The node or step it was invoked on, as ``/steps/<step>[/<operation>]``."""
+    actor: StudioSubmissionActor
+    revision: Sha256
+    """The saved revision whose marks it released."""
+
+
 class RetirementRecord(StrictModel):
     schema_version: Literal["feedbax.store.retirement.v1"] = RECORD_SCHEMA
     retired_at: AwareDatetime
     source: str
-    reason: str = Field(min_length=1)
+    reason: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+    command: RetirementCommand | None = Field(default=None, exclude_if=lambda value: value is None)
     selectors: tuple[str, ...]
     plan: RetirementPlan
     shared: tuple[ContentObjectRef, ...] = ()
+
+    @model_validator(mode="after")
+    def _one_cause(self) -> RetirementRecord:
+        if (self.reason is None) == (self.command is None):
+            raise ValueError("A retirement record states a reason or the command that made it, not both")
+        return self
+
+    @property
+    def why(self) -> str:
+        """Its reason, or the command and what it was invoked on."""
+        if self.command is None:
+            assert self.reason is not None
+            return self.reason
+        return f"{self.command.command} {self.command.subject}"
+
+    @property
+    def id(self) -> str:
+        """The digest it is stored under."""
+        return sha256(canonical_json_v2_bytes(self.model_dump(mode="json"))).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -177,154 +222,323 @@ class Selection:
 class Planned:
     plan: RetirementPlan
     selection: Selection
-    snapshot: StoreSnapshot
+    store: ImmutableArtifactBlobProvider
     refusals: tuple[Refusal, ...]
-    remaining: frozenset[str]
-    """Every object a remaining root or observation reaches, at the scan."""
-    labels: Mapping[str, str] = field(default_factory=dict)
+    labels: Mapping[str, str]
     """The step and node of each attempt the Host knows, as Studio showed them, by attempt."""
+    again: Callable[[], Planned] = field(repr=False, compare=False)
+    """The plan computed again from the same selection and observations, against the Store as it is then."""
 
 
-# The Store's root authorities, read without the lock
+# The Store's root authorities, each read when a plan asks for it
+
+
+_ATTEMPT_FAMILIES = ("jobs", "checkpoints", "execution")
+"""The families of refs an attempt writes. Every plan checks them, through summaries kept by name and file identity."""
+_NAMED_FAMILIES = frozenset(("proof", "runs", "jobs", "checkpoints", "execution", "held", RETIRED_REFS, RETIRING_REF))
+"""Ref families whose names follow from an attempt or a request: a plan reads only those of its selection, apart from
+the attempt families' summaries. Every other ref is read by every plan."""
+
+
+class _Roots:
+    """The Store's root authorities as one plan reads them, without the lock: the proof index, the retention index and
+    each ref by name, each read once when first asked for, and the summaries of receipts."""
+
+    def __init__(self, store: ImmutableArtifactBlobProvider, summaries: ReceiptSummaries) -> None:
+        self.store = store
+        self.summaries = summaries
+        self.closures = ReceiptClosure(store)
+        self.errors: list[str] = []
+        self._refs: dict[str, dict | None] = {}
+        self.attempt_ref_names: frozenset[str] = frozenset()
+        """The job, checkpoint and execution refs on disk, once ``attempt_refs`` has run."""
+
+    def ref(self, name: str) -> dict | None:
+        if name not in self._refs:
+            path = self.store._ref_path(name)
+            value = None
+            if os.path.lexists(path):
+                try:
+                    value = read_ref_file(self.store, name, path)[1]
+                except (ValueError, OSError) as error:
+                    self.errors.append(f"ref {name}: {error}")
+            self._refs[name] = value
+        return self._refs[name]
+
+    def names(self, directory: str) -> list[str]:
+        """The names of the refs under ``directory``, listed without reading them."""
+        root = self.store.root / "refs"
+        return [path.relative_to(root).as_posix() for path in _files(root / directory)]
+
+    def unnamed(self) -> list[str]:
+        """Every ref outside the families named by an attempt or a request."""
+        try:
+            entries = sorted(os.listdir(self.store.root / "refs"))
+        except FileNotFoundError:
+            return []
+        found = []
+        for entry in entries:
+            if entry.startswith(".") or entry in _NAMED_FAMILIES:
+                continue
+            found.extend(self.names(entry) if (self.store.root / "refs" / entry).is_dir() else [entry])
+        return found
+
+    @cached_property
+    def attempt_refs(self) -> str:
+        """Bring the summaries of the Store's job, checkpoint and execution refs up to date, reading only refs whose
+        file is new or replaced; the key the summaries keep them under."""
+        key = str(self.store.root)
+        on_disk: dict[str, str] = {}
+        for family in _ATTEMPT_FAMILIES:
+            _ref_identities(self.store.root / "refs" / family, family, on_disk)
+        known = self.summaries.ref_signatures(key)
+        made = []
+        for name in sorted(name for name, signature in on_disk.items() if known.get(name) != signature):
+            phases.count("attempt refs read")
+            value = self.ref(name)
+            if value is None:
+                continue
+            try:
+                objects, receipts = _ref_parts(self, name, value)
+                made.append(RefSummary(name, on_disk[name], objects, receipts))
+            except (ValueError, OSError) as error:
+                made.append(RefSummary(name, on_disk[name], error=str(error)))
+        self.summaries.keep_refs(key, made, known.keys() - on_disk.keys())
+        self.attempt_ref_names = frozenset(on_disk)
+        return key
+
+    @cached_property
+    def index_value(self) -> dict:
+        return self.ref(INDEX_REF) or SuccessIndex().model_dump(mode="json")
+
+    @cached_property
+    def index(self) -> SuccessIndex:
+        return decode_success_index(self.ref(INDEX_REF))
+
+    @cached_property
+    def committed(self) -> ReceiptClosure:
+        return self.closures.committed(self.index)
+
+    @cached_property
+    def retention(self) -> ContentRetentionIndex:
+        return _read_index(self.store)
+
+    def summary(self, ref: ContentObjectRef) -> ReceiptSummary:
+        return self.summaries.get(self.closures, ref)
+
+    def targets(self, targets: Iterable[ContentRetentionTarget]) -> set[str]:
+        found = set()
+        for target in targets:
+            if target.ref_kind == "tree":
+                assert target.tree is not None
+                found.update(ref.sha256 for ref in self.summaries.tree(self.store, target.tree))
+            else:
+                found.update(ref.sha256 for ref in _target_objects(self.store, target))
+        return found
+
+
+class _Holds:
+    """What roots other than the committed results hold, for one plan. ``after`` gives the products of attempts the
+    plan gives a new newest receipt, in its form."""
+
+    def __init__(self, roots: _Roots, after: Mapping[str, frozenset[str]]) -> None:
+        self.roots = roots
+        self.after = after
+        self._receipts: dict[str, frozenset[str]] = {}
+
+    def receipt(self, ref: ContentObjectRef) -> frozenset[str]:
+        """What a root naming the receipt at ``ref`` holds: the receipt and what its custody holds, its attempt's
+        products in their newest form, and what its producers' receipts hold."""
+        if (found := self._receipts.get(ref.sha256)) is not None:
+            return found
+        summary = self.roots.summary(ref)
+        held = {ref.sha256, *(item.sha256 for item in (*summary.own, *summary.inputs))}
+        if not summary.scanned:
+            assert summary.attempt is not None
+            newest = self.roots.index.attempts.get(summary.attempt)
+            if summary.attempt in self.after:
+                held |= self.after[summary.attempt]
+            elif newest is None or newest == ref:
+                held.update(item.sha256 for item in summary.products)
+            else:
+                held.update(item.sha256 for item in self.roots.summary(newest).products)
+            for producer in summary.producers:
+                held |= self.receipt(producer)
+        found = self._receipts[ref.sha256] = frozenset(held)
+        return found
+
+    def ref(self, name: str, value: dict) -> frozenset[str]:
+        """What the ref ``name`` holds; raises when it cannot be walked."""
+        objects, receipts = _ref_parts(self.roots, name, value)
+        return frozenset(objects.union(*(self.receipt(receipt) for receipt in receipts)))
+
+    def side_run(self, value: dict) -> frozenset[str]:
+        """A side run keeps its record and the current result of its request."""
+        (record,) = read_store_closure_ref(value).roots
+        if not isinstance(record, ContentObjectRef):
+            raise ValueError("a side run's ref names its record object")
+        request = SideRunRecord.model_validate_json(self.roots.store.get_object(record)).request_id
+        held = {record.sha256}
+        if (current := self.roots.index.authored.get(request)) is not None:
+            held |= self.receipt(current)
+        return frozenset(held)
+
+
+def _ref_identities(directory: Path, prefix: str, found: dict[str, str]) -> None:
+    """Add each ref file under ``directory`` to ``found``, by name, with its identity on disk (inode, size and
+    modification time): one stat of each entry."""
+    try:
+        entries = list(os.scandir(directory))
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    for entry in entries:
+        if entry.name.startswith("."):
+            continue
+        try:
+            stat = entry.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        name = f"{prefix}/{entry.name}"
+        if S_ISDIR(stat.st_mode):
+            _ref_identities(Path(entry.path), name, found)
+        else:
+            found[name] = f"{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}"
+
+
+def _ref_parts(roots: _Roots, name: str, value: dict) -> tuple[frozenset[str], tuple[ContentObjectRef, ...]]:
+    """What the ref ``name`` holds itself, and the receipts whose holds it holds; raises when it cannot be walked."""
+    store = roots.store
+    if value.get("schema_version") != STORE_CLOSURE_REF_SCHEMA:
+        return frozenset(roots.targets(ref_root(store, roots.committed, name, value, retention_gaps=[]).targets)), ()
+    held: set[str] = set()
+    receipts: list[ContentObjectRef] = []
+    for root in read_store_closure_ref(value).roots:
+        if isinstance(root, ReceiptRoot):
+            receipts.append(root.receipt)
+            held.update(item.sha256 for item in root.validity_records)
+        elif isinstance(root, CheckpointEvidenceRoot):
+            held.update(item.sha256 for item in execution_evidence_objects(store, root))
+        elif isinstance(root, ContentObjectRef):
+            held.add(root.sha256)
+        else:
+            held |= roots.targets((ContentRetentionTarget(ref_kind="tree", tree=root),))
+    return frozenset(held), tuple(receipts)
+
+
+def _remaining_refs(
+    roots: _Roots, holds: _Holds, owned: set[str], named: Iterable[str],
+) -> Iterator[tuple[str, frozenset[str] | str]]:
+    """Each ref that stays after the plan and that a plan reads: every ref outside the named families, and ``named``;
+    with what it holds, or why it cannot be walked."""
+    for name in (*roots.unnamed(), *named):
+        if name in owned or (value := roots.ref(name)) is None:
+            continue
+        try:
+            yield name, holds.side_run(value) if name.startswith(f"{SIDE_RUN_REFS}/") else holds.ref(name, value)
+        except (ValueError, OSError) as error:
+            yield name, f"cannot be walked: {error}"
 
 
 @dataclass
-class StoreSnapshot:
-    """The bytes of every root authority of a Store: the refs, the manifest refs and the retention index."""
+class _Held:
+    """Of a plan's candidate objects, those a remaining root holds."""
 
-    store: ImmutableArtifactBlobProvider
-    refs: dict[str, tuple[bytes, dict]]
-    manifest_refs: dict[str, tuple[bytes, object]]
-    retention: ContentRetentionIndex
-    retention_bytes: bytes
-    errors: list[str]
-
-    @property
-    def index(self) -> SuccessIndex:
-        return decode_success_index(self.refs[INDEX_REF][1] if INDEX_REF in self.refs else None)
-
-    @property
-    def fingerprint(self) -> str:
-        hasher = sha256()
-        for name, (raw, _) in sorted(self.refs.items()):
-            hasher.update(f"ref\0{name}\0".encode() + raw)
-        for name, (raw, _) in sorted(self.manifest_refs.items()):
-            hasher.update(f"manifest\0{name}\0".encode() + raw)
-        hasher.update(b"retention\0" + self.retention_bytes)
-        return hasher.hexdigest()
+    objects: set[str]
+    refusals: list[Refusal]
 
 
-def read_snapshot(store: ImmutableArtifactBlobProvider) -> StoreSnapshot:
-    errors: list[str] = []
-    refs = {}
-    for name, path in ref_files(store):
-        try:
-            refs[name] = read_ref_file(store, name, path)
-        except (ValueError, OSError) as error:
-            errors.append(f"ref {name}: {error}")
-    manifests = {}
-    for path in manifest_ref_files(store):
-        relative = path.relative_to(store.root).as_posix()
-        try:
-            manifests[relative] = read_manifest_ref(store, path)
-        except (ValueError, OSError) as error:
-            errors.append(f"{relative}: {error}")
-    path = store.root / "retention" / "index.json"
-    raw = path.read_bytes() if path.exists() else b""
-    return StoreSnapshot(store, refs, manifests, _read_index(store), raw, errors)
+def _held(
+    roots: _Roots, candidates: set[str], *, retired: frozenset[str], retired_receipts: Mapping[str, str],
+    labels: Mapping[str, str], remaining: frozenset[str], owned_refs: set[str], named_refs: Iterable[str], skipped_retention: set[str],
+    owned_manifest_rows: set[str], observations: tuple[RootObservation, ...], after: Mapping[str, frozenset[str]],
+) -> _Held:
+    """Which of ``candidates`` a root that stays holds, each found by a lookup by digest: a committed result in
+    ``remaining`` (newest receipts) naming it, a receipt of a remaining attempt or a producer receipt a remaining
+    result binds, a ref outside the named families or in ``named_refs``, a retention record, a manifest row, or an
+    observation. A root that reaches one of ``retired_receipts`` (each with its attempt) is refused."""
+    summaries = roots.summaries
+    held: set[str] = set()
+    refusals: list[Refusal] = []
+    for digest, receipts in summaries.holders(candidates).items():
+        if receipts & remaining:
+            held.add(digest)
+    for digest, (attempt, _) in summaries.attempts(candidates).items():
+        if attempt is not None and attempt in roots.index.attempts and attempt not in retired:
+            held.add(digest)
+    for digest, readers in summaries.readers(candidates).items():
+        if readers & remaining:
+            held.add(digest)
+    phases.mark("held by results", candidates=len(candidates), held=len(held))
 
-
-def scan_references(store: ImmutableArtifactBlobProvider, roots: Iterable[ContentObjectRef]) -> set[str]:
-    """Every object reachable by digest from ``roots``: each 64-hex string that names a stored object, scanning
-    every such object that is JSON in turn. Over-counts, which is safe both for what is kept and for what is
-    removed."""
-    found: set[str] = set()
-    pending = [ref.sha256 for ref in roots]
-    while pending:
-        digest = pending.pop()
-        if digest in found:
+    holds = _Holds(roots, after)
+    key = roots.attempt_refs
+    live = roots.attempt_ref_names - owned_refs
+    for digest, names in summaries.ref_holders(key, candidates | retired_receipts.keys()).items():
+        for name in sorted(names & live):
+            held |= {digest} & candidates
+            if digest in retired_receipts:
+                refusals.append(Refusal(f"ref:{name}", _reaches(roots, f"ref:{name}", (digest,), retired_receipts, labels)))
+    for name, receipts in summaries.ref_receipts(key).items():
+        if name in live:
+            reached = frozenset().union(*(holds.receipt(receipt) for receipt in receipts))
+            held |= reached & candidates
+            if used := reached & retired_receipts.keys():
+                refusals.append(Refusal(f"ref:{name}", _reaches(roots, f"ref:{name}", used, retired_receipts, labels)))
+    for name, error in summaries.ref_errors(key).items():
+        if name in live:
+            refusals.append(Refusal(f"ref:{name}", f"cannot be walked: {error}"))
+    phases.mark("held by attempt refs", refs=len(live))
+    for name, reached in _remaining_refs(roots, holds, owned_refs, named_refs):
+        phases.count("refs")
+        if isinstance(reached, str):
+            refusals.append(Refusal(f"ref:{name}", reached))
             continue
-        path = store.root / content_object_relative_path(digest)
-        try:
-            with open(path, "rb") as stream:
-                first = stream.read(1)
-                found.add(digest)
-                if first not in (b"{", b"["):
-                    continue
-                raw = first + stream.read()
-        except FileNotFoundError:
-            continue
-        pending.extend(match.decode() for match in set(_DIGEST.findall(raw)))
-    return found
-
-
-def _format_error(error: BaseException) -> bool:
-    return isinstance(error, (ValidationError, StrictJsonError)) or (
-        error.__cause__ is not None and _format_error(error.__cause__)
-    )
-
-
-class _Walker:
-    """Resolves roots to object digests in one snapshot, sharing receipt derivations across roots. ``staged`` holds
-    receipts the snapshot names that are not yet written, by digest."""
-
-    def __init__(self, snapshot: StoreSnapshot, staged: dict[str, bytes] | None = None) -> None:
-        self.store = snapshot.store
-        self.index = snapshot.index
-        self.closures = ReceiptClosure(self.store).committed(self.index)
-        if staged:
-            self.closures.stage(staged)
-        self.unreadable: set[str] = set()
-
-    def receipt(self, ref: ContentObjectRef) -> Success | None:
-        """The receipt, or None when it fails the current format."""
-        if ref.sha256 in self.unreadable:
-            return None
-        try:
-            return self.closures.receipt_at(ref)
-        except (ValidationError, StrictJsonError):
-            self.unreadable.add(ref.sha256)
-            return None
-
-    def earlier_receipts(self, ref: ContentObjectRef) -> tuple[ContentObjectRef, ...]:
-        """The earlier custody receipts of the attempt whose newest receipt is at ``ref``; none when that receipt fails
-        the current format."""
-        return self.closures.earlier_receipts(ref) if self.receipt(ref) is not None else ()
-
-    def receipt_closure(self, ref: ContentObjectRef) -> set[str]:
-        """What the attempt whose newest receipt is at ``ref`` reaches, through each of its custody receipts."""
-        if self.receipt(ref) is not None:
+        held |= reached & candidates
+        if used := reached & retired_receipts.keys():
+            refusals.append(Refusal(f"ref:{name}", _reaches(roots, f"ref:{name}", used, retired_receipts, labels)))
+    for key, root in retention_roots(roots.retention, datetime.now(UTC), [], retention_gaps=[]):
+        if key not in skipped_retention:
             try:
-                selection = StoreClosureRef(
-                    roots=tuple(ReceiptRoot(receipt=item) for item in (ref, *self.earlier_receipts(ref))),
-                    include_ancestry=True,
-                )
-                return {item.sha256 for item in self.closures.walk(selection)}
+                held |= roots.targets(root.targets) & candidates
             except (ValueError, OSError) as error:
-                if not _format_error(error):
-                    raise
-        return scan_references(self.store, (ref,))
-
-    def ref_closure(self, name: str, value: dict) -> set[str]:
+                refusals.append(Refusal(root.name, f"cannot be walked: {error}"))
+    held |= _manifest_rows(roots.store, candidates, owned_manifest_rows)
+    for root in observations:
+        if root.name.removeprefix("job:") in retired:
+            continue
         try:
-            observed = ref_root(self.store, self.closures, name, value, retention_gaps=[])
+            reached = frozenset(roots.targets(root.targets))
         except (ValueError, OSError) as error:
-            if not _format_error(error):
-                raise
-            closure = read_store_closure_ref(value)
-            starts = []
-            for root in closure.roots:
-                if isinstance(root, ReceiptRoot):
-                    starts.append(root.receipt)
-                elif isinstance(root, ContentObjectRef):
-                    starts.append(root)
-                elif isinstance(root, ContentTreeRef):
-                    starts.append(root.descriptor)
-            return scan_references(self.store, starts)
-        return self.targets(observed)
+            refusals.append(Refusal(root.name, f"cannot be walked: {error}"))
+            continue
+        held |= reached & candidates
+        if used := reached & retired_receipts.keys():
+            refusals.append(Refusal(root.name, _reaches(roots, root.name, used, retired_receipts, labels)))
+    phases.mark("held by other roots", held=len(held))
+    return _Held(held, refusals)
 
-    def targets(self, root: RootObservation) -> set[str]:
-        return {ref.sha256 for target in root.targets for ref in _target_objects(self.store, target)}
+
+def _manifest_rows(store: ImmutableArtifactBlobProvider, candidates: set[str], owned: set[str]) -> set[str]:
+    """Those of ``candidates`` that a manifest row other than ``owned`` names."""
+    database = store.root / "index" / "feedbax.sqlite"
+    if not candidates or not database.exists():
+        return set()
+    connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+    try:
+        return {row[0] for row in connection.execute(
+            """SELECT DISTINCT sha256 FROM artifacts WHERE sha256 IN (SELECT value FROM json_each(?))
+               AND manifest_id NOT IN (SELECT value FROM json_each(?))""",
+            (json.dumps(sorted(candidates)), json.dumps(sorted(owned))),
+        )}
+    finally:
+        connection.close()
+
+
+def _reaches(
+    roots: _Roots, reader: str, used: Iterable[str], retired_receipts: Mapping[str, str], labels: Mapping[str, str],
+) -> str:
+    attempts = sorted({retired_receipts[receipt] for receipt in used})
+    return f"{reader} reaches the retired result of {', '.join(_result(roots, attempt, labels) for attempt in attempts)}"
 
 
 # What an attempt owns
@@ -332,7 +546,7 @@ class _Walker:
 
 @dataclass
 class _Owned:
-    """What one attempt owns, found in a snapshot."""
+    """What one attempt owns."""
 
     attempt: str
     receipt: ContentObjectRef | None = None
@@ -349,8 +563,7 @@ class _Owned:
 
 @dataclass(frozen=True)
 class _Context:
-    snapshot: StoreSnapshot
-    walker: _Walker
+    roots: _Roots
     retired: frozenset[str]
     retired_receipts: frozenset[str]
 
@@ -362,15 +575,30 @@ def _ref(entry: ContentObjectRef | None) -> JsonValue:
     return None if entry is None else entry.model_dump(mode="json")
 
 
+def _receipt(roots: _Roots, ref: ContentObjectRef) -> Success | None:
+    """The committed receipt at ``ref``, or None when it fails the current format."""
+    try:
+        return roots.committed.receipt_at(ref)
+    except (ValidationError, StrictJsonError):
+        return None
+
+
+def _earlier_receipts(roots: _Roots, ref: ContentObjectRef) -> tuple[ContentObjectRef, ...]:
+    """The earlier custody receipts of the attempt whose newest receipt is at ``ref``; none when that receipt fails
+    the current format."""
+    return roots.committed.earlier_receipts(ref) if _receipt(roots, ref) is not None else ()
+
+
 def _fallback(context: _Context, ref: ContentObjectRef, key: str | None) -> ContentObjectRef | None:
     """The nearest remaining receipt down ``ref``'s supersession chain, with effective key ``key`` if given."""
-    committed = {item.sha256 for item in context.snapshot.index.attempts.values()}
-    committed.update(item.sha256 for item in context.walker.earlier_receipts(ref))
-    receipt = context.walker.receipt(ref)
+    roots = context.roots
+    committed = {item.sha256 for item in roots.index.attempts.values()}
+    committed.update(item.sha256 for item in _earlier_receipts(roots, ref))
+    receipt = _receipt(roots, ref)
     while receipt is not None and (previous := receipt.supersedes) is not None:
         if previous.sha256 not in committed:
             return None
-        receipt = context.walker.receipt(previous)
+        receipt = _receipt(roots, previous)
         if previous.sha256 in context.retired_receipts:
             continue
         if receipt is None or key is None or receipt.effective == key:
@@ -379,11 +607,12 @@ def _fallback(context: _Context, ref: ContentObjectRef, key: str | None) -> Cont
 
 
 def _index_entries(context: _Context, owned: _Owned) -> None:
-    index = context.snapshot.index
+    roots = context.roots
+    index = roots.index
     if (ref := index.attempts.get(owned.attempt)) is None:
         return
     owned.receipt = ref
-    receipt = context.walker.receipt(ref)
+    receipt = _receipt(roots, ref)
     if receipt is not None:
         owned.request = receipt.request.id
     owned.index.append(IndexEntry(field="attempts", key=owned.attempt, before=_ref(ref)))
@@ -398,18 +627,21 @@ def _index_entries(context: _Context, owned: _Owned) -> None:
             owned.index.append(IndexEntry(
                 field="effective", key=key, before=_ref(ref), after=_ref(_fallback(context, ref, key)),
             ))
-    raw = context.snapshot.refs[INDEX_REF][1]
-    for receipt_ref in (ref, *context.walker.earlier_receipts(ref)):
-        if (when := raw.get("supersession_times", {}).get(receipt_ref.sha256)) is not None:
+    times = roots.index_value.get("supersession_times", {})
+    for receipt_ref in (ref, *_earlier_receipts(roots, ref)):
+        if (when := times.get(receipt_ref.sha256)) is not None:
             owned.index.append(IndexEntry(field="supersession_times", key=receipt_ref.sha256, before=when))
 
 
 def _run_refs(context: _Context, owned: _Owned) -> None:
+    from feedbax.persistence.effective_success import run_ref_name
+
     if owned.receipt is None:
         return
     authored = {entry.key: entry.after for entry in owned.index if entry.field == "authored"}
-    for name, (_, value) in context.snapshot.refs.items():
-        if not name.startswith("runs/"):
+    for request in sorted({*authored, *([owned.request] if owned.request else [])}):
+        name = run_ref_name(request)
+        if (value := context.roots.ref(name)) is None:
             continue
         try:
             closure = read_store_closure_ref(value)
@@ -417,7 +649,7 @@ def _run_refs(context: _Context, owned: _Owned) -> None:
             continue
         if not any(isinstance(root, ReceiptRoot) and root.receipt == owned.receipt for root in closure.roots):
             continue
-        previous = authored.get(name.split("/", 2)[-1])
+        previous = authored.get(request)
         after = None if previous is None else StoreClosureRef(
             roots=(ReceiptRoot(receipt=ContentObjectRef.model_validate(previous)),),
         ).model_dump(mode="json")
@@ -426,31 +658,35 @@ def _run_refs(context: _Context, owned: _Owned) -> None:
 
 def _side_run_refs(context: _Context, owned: _Owned) -> None:
     """A side run whose request keeps no result once the attempt is retired."""
-    from feedbax.contracts.side_run import SIDE_RUN_REFS, SideRunRecord
-
     if owned.request is None or any(
         entry.field == "authored" and entry.key == owned.request and entry.after is not None for entry in owned.index
     ):
         return
-    for name, (_, value) in sorted(context.snapshot.refs.items()):
-        if not name.startswith(f"{SIDE_RUN_REFS}/"):
+    roots = context.roots
+    for name in roots.names(SIDE_RUN_REFS):
+        if (value := roots.ref(name)) is None:
             continue
         (root,) = read_store_closure_ref(value).roots
         assert isinstance(root, ContentObjectRef)
-        if SideRunRecord.model_validate_json(context.snapshot.store.get_object(root)).request_id == owned.request:
+        if SideRunRecord.model_validate_json(roots.store.get_object(root)).request_id == owned.request:
             owned.refs.append(RefEntry(name=name, before=value))
 
 
 def _attempt_refs(context: _Context, owned: _Owned) -> None:
-    attempt = owned.attempt
-    for name, (_, value) in sorted(context.snapshot.refs.items()):
-        parts = name.split("/")
-        if (
-            name == f"jobs/{attempt}"
-            or (parts[0] == "checkpoints" and len(parts) == 3 and parts[1] == attempt)
-            or (parts[0] == "execution" and len(parts) == 3 and parts[2] == attempt)
-        ):
+    roots, attempt = context.roots, owned.attempt
+    names = [f"jobs/{attempt}"]
+    names.extend(name for name in roots.names(f"checkpoints/{attempt}") if name.count("/") == 2)
+    names.extend(f"execution/{kind}/{attempt}" for kind in _directories(roots.store.root / "refs" / "execution"))
+    for name in sorted(names):
+        if (value := roots.ref(name)) is not None:
             owned.refs.append(RefEntry(name=name, before=value))
+
+
+def _directories(directory: Path) -> list[str]:
+    try:
+        return sorted(entry.name for entry in os.scandir(directory) if entry.is_dir(follow_symlinks=False))
+    except FileNotFoundError:
+        return []
 
 
 def _earlier_job_entries(context: _Context, owned: _Owned) -> None:
@@ -458,11 +694,11 @@ def _earlier_job_entries(context: _Context, owned: _Owned) -> None:
     a proper prefix, since an advance accepts only an entry that extends the one held."""
     from feedbax.persistence.train_job import TrainJobEntry
 
-    found = context.snapshot.refs.get(f"jobs/{owned.attempt}")
-    if found is None:
+    value = context.roots.ref(f"jobs/{owned.attempt}")
+    if value is None:
         return
-    store = context.snapshot.store
-    (ref, *_) = read_store_closure_ref(found[1]).roots
+    store = context.roots.store
+    (ref, *_) = read_store_closure_ref(value).roots
     assert isinstance(ref, ContentObjectRef)
     entry = TrainJobEntry.model_validate_json(store.get_object(ref))
     for length in range(1, len(entry.checkpoints)):
@@ -485,17 +721,15 @@ def _store_files(root: Path, directory: Path) -> list[StoreFile]:
 
 
 def _checkpoint_files(context: _Context, owned: _Owned) -> None:
-    root = context.snapshot.store.root
+    root = context.roots.store.root
     owned.files.extend(_store_files(root, root / "checkpoints" / owned.attempt))
 
 
 def _transactions(context: _Context, attempt: str) -> set[str]:
-    root = context.snapshot.store.root
-    found = {
-        name.split("/")[2] for name in context.snapshot.refs if name.startswith(f"checkpoints/{attempt}/")
-    }
+    roots = context.roots
+    found = {name.split("/")[2] for name in roots.names(f"checkpoints/{attempt}")}
     try:
-        found.update(os.listdir(root / "checkpoints" / attempt / "transactions"))
+        found.update(os.listdir(roots.store.root / "checkpoints" / attempt / "transactions"))
     except FileNotFoundError:
         pass
     return found
@@ -508,7 +742,7 @@ def _retention_records(context: _Context, owned: _Owned) -> None:
     keys = {light_staging_id(owned.attempt), evaluation_manifest_id(owned.attempt)}
     for transaction in _transactions(context, owned.attempt):
         keys.update((f"checkpoint-custody:{transaction}", f"checkpoint-model-custody:{transaction}"))
-    index = context.snapshot.retention
+    index = context.roots.retention
     for records, key in ((index.roots, "root_id"), (index.holds, "hold_id"), (index.leases, "lease_id")):
         owned.retention.extend(getattr(record, key) for record in records if getattr(record, key) in keys)
 
@@ -520,12 +754,19 @@ def _manifest_ids(attempt: str) -> set[str]:
 
 
 def _manifests(context: _Context, owned: _Owned) -> None:
-    store = context.snapshot.store
+    from feedbax.persistence.artifact_custody import _manifest_reference_key
+
+    store = context.roots.store
     ids = _manifest_ids(owned.attempt)
-    for name, (_, ref) in sorted(context.snapshot.manifest_refs.items()):
-        if ref.id in ids:  # type: ignore[attr-defined]
-            owned.manifest_refs.append(name)
-            owned.files.append(StoreFile(path=name, size=(store.root / name).lstat().st_size))
+    for kind in _MANIFEST_KINDS:
+        for manifest_id in sorted(ids):
+            path = store._manifest_reference_path(_manifest_reference_key(kind, manifest_id))
+            if os.path.lexists(path):
+                name = path.relative_to(store.root).as_posix()
+                owned.manifest_refs.append(name)
+                owned.files.append(StoreFile(path=name, size=path.lstat().st_size))
+    owned.manifest_refs.sort()
+    owned.files.sort(key=lambda file: file.path)
     for kind in _MANIFEST_KINDS:
         for manifest_id in sorted(ids):
             path = canonical_manifest_path(kind, manifest_id, root=store.root)
@@ -573,33 +814,39 @@ def _owned(context: _Context, attempt: str) -> _Owned:
 def select_attempts(
     store: ImmutableArtifactBlobProvider, *, attempts: Iterable[str] = (), requests: Iterable[str] = (),
     host_jobs: Iterable[tuple[str, str, str]] = (), selectors: tuple[str, ...],
+    summaries: ReceiptSummaries | None = None,
 ) -> Selection:
-    """Resolve selectors to attempt ids. ``host_jobs`` holds (job id, request, state) from a Host database."""
-    snapshot = read_snapshot(store)
-    walker = _Walker(snapshot)
+    """Resolve selectors to attempt ids, each with its request where the Store or the Host knows it. ``host_jobs``
+    holds (job id, request, state) from a Host database."""
+    roots = _Roots(store, summaries if summaries is not None else ReceiptSummaries(None))
     chosen: dict[str, None] = {}
     known: dict[str, str] = {}
     live: list[str] = []
-    context = _Context(snapshot, walker, frozenset(), frozenset())
+    context = _Context(roots, frozenset(), frozenset())
     for attempt in attempts:
-        if _ATTEMPT.fullmatch(attempt) is None or _owned(context, attempt) == _Owned(attempt):
+        if _ATTEMPT.fullmatch(attempt) is None or (owned := _owned(context, attempt)) == _Owned(attempt):
             raise ValueError(f"No attempt {attempt!r} in the Store")
         chosen[attempt] = None
-    index = snapshot.index
-    for request in requests:
-        found = []
-        for attempt, ref in index.attempts.items():
-            receipt = walker.receipt(ref)
-            if receipt is not None and receipt.request.id == request:
-                found.append(attempt)
-        for name, (_, value) in snapshot.refs.items():
-            if name.startswith("jobs/") and _job_request(store, value) == request:
-                found.append(name.removeprefix("jobs/"))
-        if not found:
-            raise ValueError(f"No attempt of {request!r} in the Store")
-        for attempt in found:
-            chosen[attempt] = None
-            known[attempt] = request
+        if owned.request is not None:
+            known[attempt] = owned.request
+    requests = tuple(requests)
+    if requests:
+        index = roots.index
+        roots.summaries.ensure(roots.closures, index.attempts.values())
+        by_receipt = roots.summaries.attempts({ref.sha256 for ref in index.attempts.values()})
+        jobs = {name.removeprefix("jobs/"): _job_request(store, value) for name in roots.names("jobs")
+                if (value := roots.ref(name)) is not None}
+        for request in requests:
+            found = [
+                attempt for attempt, ref in index.attempts.items()
+                if by_receipt.get(ref.sha256, (None, None))[1] == request
+            ]
+            found.extend(attempt for attempt, job_request in jobs.items() if job_request == request)
+            if not found:
+                raise ValueError(f"No attempt of {request!r} in the Store")
+            for attempt in found:
+                chosen[attempt] = None
+                known[attempt] = request
     for job, request, state in host_jobs:
         chosen[job] = None
         known[job] = request
@@ -630,112 +877,102 @@ def plan_retirement(
     observation_errors: tuple[str, ...] = (),
     live_jobs: Iterable[tuple[str, str]] = (),
     labels: Mapping[str, str] | None = None,
+    summaries: ReceiptSummaries | None = None,
 ) -> Planned:
     """Plan the retirement of ``selection`` without the Store lock.
 
-    ``observations`` are the project's and the Host's roots; ``live_jobs`` holds (job id, request) of every job the
-    Host has queued or running against this Store; ``labels`` names the step and node of each attempt the Host knows.
-    """
-    with inspect_without_recording():
-        return _plan(read_snapshot(store), selection, observations, observation_errors, tuple(live_jobs), labels or {})
+    ``observations`` are the roots the project and the Host name for the selected requests; ``live_jobs`` holds (job
+    id, request) of each job the Host has queued or running of those requests; ``labels`` names the step and node of
+    each attempt the Host knows. ``summaries`` keeps receipt summaries for later plans."""
+    live = tuple(live_jobs)
+    summaries = summaries if summaries is not None else ReceiptSummaries(None)
+
+    def plan() -> Planned:
+        with inspect_without_recording():
+            return _plan(_Roots(store, summaries), selection, observations, observation_errors, live, labels or {}, plan)
+
+    return plan()
 
 
-@dataclass(frozen=True)
-class _Root:
-    subject: str
-    identity: bytes
-    resolve: Callable[[], set[str]]
-    receipt: ContentObjectRef | None = None
-
-
-def _remaining_roots(
-    snapshot: StoreSnapshot, walker: _Walker, *, retired: frozenset[str], owned_refs: set[str],
-    owned_manifests: set[str], skipped_retention: set[str], observations: tuple[RootObservation, ...],
-) -> Iterator[_Root]:
-    """Every root that stays after the retirement, each with the bytes that name it."""
-    for attempt, ref in snapshot.index.attempts.items():
-        if attempt not in retired:
-            yield _Root(
-                f"success:{attempt}", f"{attempt}\0{ref.sha256}".encode(),
-                lambda ref=ref: walker.receipt_closure(ref), ref,
-            )
-    for name, (raw, value) in snapshot.refs.items():
-        if name not in (INDEX_REF, RETIRING_REF) and name not in owned_refs:
-            yield _Root(f"ref:{name}", raw, lambda name=name, value=value: walker.ref_closure(name, value))
-    for name, (raw, ref) in snapshot.manifest_refs.items():
-        if name not in owned_manifests:
-            yield _Root(name, raw, lambda ref=ref: walker.targets(manifest_root(ref)))  # type: ignore[arg-type]
-    for key, root in retention_roots(snapshot.retention, datetime.now(UTC), [], retention_gaps=[]):
-        if key not in skipped_retention:
-            yield _Root(root.name, canonical_json_v2_bytes([
-                target.model_dump(mode="json") for target in root.targets
-            ]), lambda root=root: walker.targets(root))
-    for root in observations:
-        if root.name.removeprefix("job:") not in retired:
-            yield _Root(root.name, b"", lambda root=root: walker.targets(root))
-
-
-def _retired_receipts(walker: _Walker, retired: Iterable[str]) -> frozenset[str]:
-    """The receipts of the `retired` attempts: each one's newest, and its earlier custody receipts."""
-    found = set()
+def _retired_receipts(roots: _Roots, retired: Iterable[str]) -> dict[str, str]:
+    """The receipts of the `retired` attempts, each with its attempt: each one's newest, and its earlier custody
+    receipts."""
+    found = {}
     for attempt in retired:
-        if (ref := walker.index.attempts.get(attempt)) is not None:
-            found.add(ref.sha256)
-            found.update(earlier.sha256 for earlier in walker.earlier_receipts(ref))
-    return frozenset(found)
+        if (ref := roots.index.attempts.get(attempt)) is not None:
+            for receipt in (ref, *_earlier_receipts(roots, ref)):
+                found[receipt.sha256] = attempt
+    return found
 
 
-def _result(walker: _Walker, attempt: str, labels: Mapping[str, str]) -> str:
+def _result(roots: _Roots, attempt: str, labels: Mapping[str, str]) -> str:
     """A result by request id, with its step and node where known."""
-    ref = walker.index.attempts.get(attempt)
-    receipt = walker.receipt(ref) if ref is not None else None
-    name = receipt.request.id if receipt is not None else f"attempt {attempt}"
+    ref = roots.index.attempts.get(attempt)
+    summary = roots.summary(ref) if ref is not None else None
+    name = summary.request if summary is not None and summary.request is not None else f"attempt {attempt}"
     return f"{name} ({label})" if (label := labels.get(attempt)) else name
 
 
-def _walk_remaining(
-    roots: Iterable[_Root], walker: _Walker, retired: frozenset[str], refusals: list[Refusal],
-    labels: Mapping[str, str],
-) -> set[str]:
-    retired_receipts = _retired_receipts(walker, retired)
-    kept: set[str] = set()
-    for root in roots:
-        try:
-            reached = root.resolve()
-        except (ValueError, OSError) as error:
-            refusals.append(Refusal(root.subject, f"cannot be walked: {error}"))
-            continue
-        if used := reached & retired_receipts:
-            attempts = sorted(a for a in retired if _retired_receipts(walker, (a,)) & used)
-            reader = (
-                f"The result of {_result(walker, root.subject.removeprefix('success:'), labels)}"
-                if root.receipt is not None else root.subject
-            )
-            refusals.append(Refusal(root.subject, (
-                f"{reader} reaches the retired result of "
-                f"{', '.join(_result(walker, attempt, labels) for attempt in attempts)}"
-            )))
-        if root.receipt is not None and (receipt := walker.receipt(root.receipt)) is not None:
-            if receipt.supersedes is not None and receipt.supersedes.sha256 in retired_receipts:
-                refusals.append(Refusal(root.subject, "supersedes a retired result"))
-        kept |= reached
-    return kept
+def _summarise_committed(roots: _Roots, refusals: list[Refusal]) -> None:
+    """Summarise each committed result that has no summary; refuse those that cannot be walked."""
+    attempts = {ref.sha256: attempt for attempt, ref in roots.index.attempts.items()}
+    for digest, error in sorted(roots.summaries.ensure(roots.closures, roots.index.attempts.values()).items()):
+        refusals.append(Refusal(f"success:{attempts[digest]}", f"cannot be walked: {error}"))
+
+
+def _readers(
+    roots: _Roots, retired_receipts: Mapping[str, str], remaining: frozenset[str], labels: Mapping[str, str],
+) -> list[Refusal]:
+    """A refusal for each remaining result that reads a retired one, directly or through other results, and for each
+    that supersedes one. A result reads a receipt its inputs bound or its summary names, as an Evaluate names the
+    Train receipt whose checkpoints it read."""
+    summaries = roots.summaries
+    attempts = {ref.sha256: attempt for attempt, ref in roots.index.attempts.items()}
+    reaches: dict[str, set[str]] = {receipt: {attempt} for receipt, attempt in retired_receipts.items()}
+    frontier = set(retired_receipts)
+    while frontier:
+        found: set[str] = set()
+        named = summaries.readers(frontier)
+        for receipt, holders in summaries.holders(frontier).items():
+            named.setdefault(receipt, set()).update(holders - {receipt})
+        for producer, readers in named.items():
+            for reader in readers & attempts.keys():
+                before = len(reaches.setdefault(reader, set()))
+                reaches[reader] |= reaches[producer]
+                if len(reaches[reader]) > before:
+                    found.add(reader)
+        frontier = found
+    refusals = []
+    for receipt in sorted(remaining & reaches.keys(), key=attempts.__getitem__):
+        attempt = attempts[receipt]
+        refusals.append(Refusal(f"success:{attempt}", (
+            f"The result of {_result(roots, attempt, labels)} reaches the retired result of "
+            f"{', '.join(_result(roots, item, labels) for item in sorted(reaches[receipt]))}"
+        )))
+    for superseded, successors in summaries.successors(retired_receipts).items():
+        for receipt in sorted(successors & remaining):
+            refusals.append(Refusal(f"success:{attempts[receipt]}", "supersedes a retired result"))
+    return refusals
 
 
 def _plan(
-    snapshot: StoreSnapshot, selection: Selection, observations: tuple[RootObservation, ...],
+    roots: _Roots, selection: Selection, observations: tuple[RootObservation, ...],
     observation_errors: tuple[str, ...], live_jobs: tuple[tuple[str, str], ...], labels: Mapping[str, str],
+    again: Callable[[], Planned],
 ) -> Planned:
-    store = snapshot.store
-    refusals = [Refusal("Store", error) for error in snapshot.errors]
-    refusals.extend(Refusal("project", error) for error in observation_errors)
-    if RETIRING_REF in snapshot.refs:
+    store = roots.store
+    refusals = [Refusal("project", error) for error in observation_errors]
+    if roots.ref(RETIRING_REF) is not None:
         refusals.append(Refusal(f"refs/{RETIRING_REF}", "an earlier retirement is unfinished"))
-    walker = _Walker(snapshot)
+    index = roots.index
+    phases.mark("retire index", attempts=len(index.attempts))
+    _summarise_committed(roots, refusals)
+    phases.mark("retire summaries")
     retired = frozenset(selection.attempts)
-    retired_receipts = _retired_receipts(walker, retired)
-    context = _Context(snapshot, walker, retired, retired_receipts)
+    retired_receipts = _retired_receipts(roots, retired)
+    context = _Context(roots, retired, frozenset(retired_receipts))
     owned = [_owned(context, attempt) for attempt in selection.attempts]
+    phases.mark("retire owned", attempts=len(owned))
     requests = {item.request or selection.requests.get(item.attempt) for item in owned} - {None}
     for job, request in live_jobs:
         if job in retired or request in requests:
@@ -744,55 +981,71 @@ def _plan(
         refusals.append(Refusal(f"job:{job}", "the selecting Host still has this job queued or running"))
 
     owned_refs = {entry.name for item in owned for entry in item.refs}
-    owned_manifests = {name for item in owned for name in item.manifest_refs}
     owned_retention = {key for item in owned for key in item.retention}
     imports = {
-        record.root_id: record for record in snapshot.retention.roots
+        record.root_id: record for record in roots.retention.roots
         if record.root_kind == "import" and not record.released and record.root_id not in owned_retention
     }
-    kept = _walk_remaining(
-        _remaining_roots(
-            snapshot, walker, retired=retired, owned_refs=owned_refs, owned_manifests=owned_manifests,
-            skipped_retention=owned_retention | imports.keys(), observations=observations,
-        ),
-        walker, retired, refusals, labels,
-    )
 
     removed: set[str] = set()
+    holds = _Holds(roots, {})
 
-    def walk(subject: str, resolve: Callable[[], set[str]]) -> None:
+    def walk(subject: str, resolve: Callable[[], Iterable[str]]) -> None:
         try:
             removed.update(resolve())
         except (ValueError, OSError) as error:
             refusals.append(Refusal(subject, f"cannot be walked: {error}"))
 
-    retention = dict(retention_roots(snapshot.retention, datetime.now(UTC), [], retention_gaps=[]))
+    retention = dict(retention_roots(roots.retention, datetime.now(UTC), [], retention_gaps=[]))
+    scanned: set[str] = set()
     for item in owned:
         if item.receipt is not None:
-            walk(f"success:{item.attempt}", lambda ref=item.receipt: walker.receipt_closure(ref))
+            for ref in (item.receipt, *_earlier_receipts(roots, item.receipt)):
+                try:
+                    summary = roots.summary(ref)
+                except (ValueError, OSError) as error:
+                    refusals.append(Refusal(f"success:{item.attempt}", f"cannot be walked: {error}"))
+                    continue
+                if summary.scanned:
+                    scanned.add(ref.sha256)
+                removed.update(part.sha256 for part in (*summary.own, *summary.products, *summary.inputs))
         for entry in item.refs:
             if not entry.name.startswith("runs/"):
-                walk(f"ref:{entry.name}", lambda e=entry: walker.ref_closure(e.name, e.before))
+                walk(f"ref:{entry.name}", lambda e=entry: holds.ref(e.name, e.before))
         for name in item.manifest_refs:
-            ref = snapshot.manifest_refs[name][1]
-            walk(name, lambda ref=ref: walker.targets(manifest_root(ref)))  # type: ignore[arg-type]
+            walk(name, lambda name=name: roots.targets(manifest_root(
+                read_manifest_ref(store, store.root / name)[1],
+            ).targets))
         for key in item.retention:
             if (root := retention.get(key)) is not None:
-                walk(root.name, lambda root=root: walker.targets(root))
+                walk(root.name, lambda root=root: roots.targets(root.targets))
         removed.update(ref.sha256 for ref in item.objects)
     for root in observations:
         if root.name.removeprefix("job:") in retired:
-            walk(root.name, lambda root=root: walker.targets(root))
-    for key in _owned_plans(snapshot, walker, imports, retired, requests, {request for _, request in live_jobs}):
-        removed.update(walker.targets(RootObservation(key, imports[key].targets)))
+            walk(root.name, lambda root=root: roots.targets(root.targets))
+    for key in _owned_plans(roots, imports, retired, requests, {request for _, request in live_jobs}):
+        removed |= roots.targets(imports[key].targets)
+    phases.mark("retire candidates", objects=len(removed))
+
+    remaining = frozenset(ref.sha256 for attempt, ref in index.attempts.items() if attempt not in retired)
+    refusals.extend(_readers(roots, retired_receipts, remaining, labels))
+    held = _held(
+        roots, removed, retired=retired, retired_receipts=retired_receipts, labels=labels, remaining=remaining,
+        owned_refs=owned_refs, named_refs=[f"held/{request}" for request in sorted(requests)],
+        skipped_retention=owned_retention | imports.keys(),
+        owned_manifest_rows={row for item in owned for row in item.manifest_rows},
+        observations=observations, after={},
+    )
+    refusals.extend(held.refusals)
+    kept = held.objects
 
     import_roots = []
     for key, record in sorted(imports.items()):
-        protected = walker.targets(RootObservation(key, record.targets))
+        protected = roots.targets(record.targets)
         if protected and protected <= removed - kept:
             import_roots.append(key)
         else:
-            kept |= protected
+            kept |= protected & removed
 
     objects, shared = [], []
     for digest in sorted(removed):
@@ -801,13 +1054,14 @@ def _plan(
         except FileNotFoundError:
             continue
         (shared if digest in kept else objects).append(ContentObjectRef((digest, size)))
+    refusals[:0] = [Refusal("Store", error) for error in roots.errors]
     plan = RetirementPlan(
         attempts=tuple(
             AttemptRetirement(
                 attempt=item.attempt,
                 request=item.request or selection.requests.get(item.attempt),
                 receipt=item.receipt,
-                scanned=item.receipt is not None and item.receipt.sha256 in walker.unreadable,
+                scanned=item.receipt is not None and item.receipt.sha256 in scanned,
                 index=tuple(item.index), refs=tuple(item.refs), files=tuple(item.files),
                 retention=tuple(sorted(item.retention)), manifest_rows=tuple(item.manifest_rows),
             )
@@ -818,29 +1072,36 @@ def _plan(
         damage=tuple(ref.sha256 for ref in objects if read_damage(store, ref.sha256) is not None),
         shared=tuple(shared),
     )
-    return Planned(plan, selection, snapshot, tuple(refusals), frozenset(kept), labels)
+    phases.mark("retire plan", objects=len(objects))
+    return Planned(plan, selection, store, tuple(refusals), labels, again)
 
 
 def _owned_plans(
-    snapshot: StoreSnapshot, walker: _Walker, imports: Mapping[str, object], retired: frozenset[str],
-    requests: set[str], live: set[str],
+    roots: _Roots, imports: Mapping[str, ContentRootRecord], retired: frozenset[str], requests: set[str],
+    live: set[str],
 ) -> Iterator[str]:
     """The `studio-train-plan` import roots whose plan lists at least one request of a retired attempt, and no
     request that a remaining attempt or a queued or live job has. A plan admitted with more rows than were run lists
     requests that never ran; they keep it only while work admitted under it remains."""
-    remaining = set(live)
-    for attempt, ref in snapshot.index.attempts.items():
-        if attempt not in retired and (receipt := walker.receipt(ref)) is not None:
-            remaining.add(receipt.request.id)
-    for name, (_, value) in snapshot.refs.items():
-        if name.startswith("jobs/") and name.removeprefix("jobs/") not in retired:
-            remaining.add(_job_request(snapshot.store, value))
+    listed: dict[str, set[str]] = {}
     for key, record in imports.items():
-        if not key.startswith("studio-train-plan:"):
-            continue
-        (target,) = record.targets  # type: ignore[attr-defined]
-        listed = set(strict_json_loads(snapshot.store.get_object(target.object)).get("requests", {}).values())
-        if listed & requests and not listed & remaining:
+        if key.startswith("studio-train-plan:"):
+            (target,) = record.targets
+            assert target.object is not None
+            plan = set(strict_json_loads(roots.store.get_object(target.object)).get("requests", {}).values())
+            if plan & requests:
+                listed[key] = plan
+    if not listed:
+        return
+    remaining = set(live)
+    index = roots.index
+    newest = {ref.sha256 for attempt, ref in index.attempts.items() if attempt not in retired}
+    remaining.update(request for _, request in roots.summaries.attempts(newest).values() if request is not None)
+    for name in roots.names("jobs"):
+        if name.removeprefix("jobs/") not in retired and (value := roots.ref(name)) is not None:
+            remaining.add(_job_request(roots.store, value))
+    for key, plan in listed.items():
+        if not plan & remaining:
             yield key
 
 
@@ -853,83 +1114,155 @@ def plan_release(
     *,
     observations: tuple[RootObservation, ...] = (),
     observation_errors: tuple[str, ...] = (),
-    live_reads: Mapping[str, str] | None = None,
+    live_reads: Mapping[str, tuple[str, str]] | None = None,
+    summaries: ReceiptSummaries | None = None,
 ) -> Planned:
-    """Plan the release of the kept output of each current result of ``selection.releases``, without the Store lock.
+    """Plan the release of the kept output of ``selection.releases``, without the Store lock.
 
-    Each result's receipt is superseded by the same result not kept; the plan removes the output's objects that no
-    root holds once it is, as the walk of the Store with the superseding receipts in place finds. ``live_reads`` names,
-    by request, a live job that reads that request's output from the Store; its release is refused."""
-    with inspect_without_recording():
-        snapshot = read_snapshot(store)
-        refusals = [Refusal("Store", error) for error in snapshot.errors]
-        refusals.extend(Refusal("project", error) for error in observation_errors)
-        if RETIRING_REF in snapshot.refs:
-            refusals.append(Refusal(f"refs/{RETIRING_REF}", "an earlier retirement is unfinished"))
-        walker = _Walker(snapshot)
-        index = snapshot.index
-        releases: list[Release] = []
-        staged: dict[str, bytes] = {}
-        for request, label in (selection.releases or {}).items():
-            if (reader := (live_reads or {}).get(request)) is not None:
-                refusals.append(Refusal(request, f"{reader} is running and reads this output from the Store"))
-                continue
-            try:
-                release, raw = _release(snapshot, walker, index, request, label)
-            except ValueError as error:
-                refusals.append(Refusal(request, str(error)))
-                continue
-            releases.append(release)
-            staged[release.released.sha256] = raw
+    A release covers each committed attempt of a selected request whose newest receipt keeps its output, found by
+    following ``supersedes`` from the request's current result: each such receipt is superseded by the same result
+    not kept. The plan removes the output's objects that no root holds once they are. ``live_reads`` names, by
+    request, a live job that reads that request's output from the Store, with its state; its release is refused. ``summaries`` keeps
+    receipt summaries for later plans."""
+    summaries = summaries if summaries is not None else ReceiptSummaries(None)
 
-        after = _released_snapshot(snapshot, releases)
-        released = _Walker(after, staged)
-        refused: list[Refusal] = []
-        kept = _walk_remaining(
-            _remaining_roots(
-                after, released, retired=frozenset(), owned_refs=set(), owned_manifests=set(),
-                skipped_retention=set(), observations=observations,
-            ),
-            released, frozenset(), refused, {},
-        )
-        refusals.extend(refused)
-        objects, shared = [], []
-        for digest, ref in sorted({ref.sha256: ref for release in releases for ref in release.output}.items()):
-            if not store.object_path(ref).exists():
-                continue
-            (shared if digest in kept else objects).append(ref)
-        plan = RetirementPlan(
-            releases=tuple(releases), objects=tuple(objects),
-            damage=tuple(ref.sha256 for ref in objects if read_damage(store, ref.sha256) is not None),
-            shared=tuple(shared),
-        )
-    return Planned(plan, selection, snapshot, tuple(refusals), frozenset(kept))
+    def plan() -> Planned:
+        with inspect_without_recording():
+            return _plan_release(
+                _Roots(store, summaries), selection, observations, observation_errors, live_reads or {}, plan,
+            )
+
+    return plan()
 
 
-def _release(
-    snapshot: StoreSnapshot, walker: _Walker, index: SuccessIndex, request: str, label: str | None,
-) -> tuple[Release, bytes]:
-    """The release of the current result of ``request``, and the bytes of the receipt it publishes."""
-    from feedbax.contracts.effective_success import not_kept_form, releasable
-    from feedbax.persistence.array_container import open_array_container
-    from feedbax.persistence.receipt_content import success_content_objects
+def _plan_release(
+    roots: _Roots, selection: Selection, observations: tuple[RootObservation, ...],
+    observation_errors: tuple[str, ...], live_reads: Mapping[str, tuple[str, str]], again: Callable[[], Planned],
+) -> Planned:
+    store = roots.store
+    refusals = [Refusal("project", error) for error in observation_errors]
+    if roots.ref(RETIRING_REF) is not None:
+        refusals.append(Refusal(f"refs/{RETIRING_REF}", "an earlier retirement is unfinished"))
+    index = roots.index
+    phases.mark("release index", attempts=len(index.attempts))
+    _summarise_committed(roots, refusals)
+    phases.mark("release summaries")
+    releases: list[Release] = []
+    for request, label in (selection.releases or {}).items():
+        if (reader := live_reads.get(request)) is not None:
+            job, state = reader
+            refusals.append(Refusal(request, f"{job} is {state} and reads this output from the Store"))
+            continue
+        try:
+            releases.extend(_releases(roots, request, label))
+        except ValueError as error:
+            refusals.append(Refusal(request, str(error)))
+    phases.mark("release receipts", results=len(releases))
 
+    outputs = {ref.sha256: ref for release in releases for ref in release.output}
+    kept = {release.kept.sha256 for release in releases}
+    remaining = frozenset(ref.sha256 for ref in index.attempts.values()) - kept
+    held = _held(
+        roots, set(outputs), retired=frozenset(), retired_receipts={}, labels={}, remaining=remaining,
+        owned_refs={entry.name for release in releases for entry in release.refs}, named_refs=(),
+        skipped_retention=set(),
+        owned_manifest_rows={row for release in releases for row in _manifest_ids(release.attempt)},
+        observations=observations, after={release.attempt: frozenset(ref.sha256 for ref in release.descriptors) for release in releases},
+    )
+    refusals.extend(held.refusals)
+    objects, shared = [], []
+    for digest, ref in sorted(outputs.items()):
+        if not store.object_path(ref).exists():
+            continue
+        (shared if digest in held.objects else objects).append(ref)
+    refusals[:0] = [Refusal("Store", error) for error in roots.errors]
+    plan = RetirementPlan(
+        releases=tuple(releases), objects=tuple(objects),
+        damage=tuple(ref.sha256 for ref in objects if read_damage(store, ref.sha256) is not None),
+        shared=tuple(shared),
+    )
+    phases.mark("release plan", objects=len(objects))
+    return Planned(plan, selection, store, tuple(refusals), {}, again)
+
+
+def _releases(roots: _Roots, request: str, label: str | None) -> list[Release]:
+    """The release of the current result of ``request``, then of each earlier attempt its ``supersedes`` reach whose
+    newest receipt keeps its output."""
     from feedbax.persistence.effective_success import run_ref_name
 
-    store = snapshot.store
+    index = roots.index
     ref = index.authored.get(request)
-    if ref is None and (found := snapshot.refs.get(run_ref_name(request))) is not None:
-        (root, *rest) = read_store_closure_ref(found[1]).roots
+    if ref is None and (found := roots.ref(run_ref_name(request))) is not None:
+        (root, *rest) = read_store_closure_ref(found).roots
         if not rest and isinstance(root, ReceiptRoot) and root.product is None:
             ref = root.receipt  # An imported result: its run ref names it, and its attempt's entry its custody.
-    receipt = None if ref is None else walker.receipt(ref)
+    receipt = None if ref is None else _receipt(roots, ref)
     if ref is None or receipt is None:
         raise ValueError("has no current result in the Store")
     if index.attempts.get(receipt.attempt) != ref:
         raise ValueError("its current result is not its attempt's newest receipt")
+    current = _release(roots, ref, receipt, request, label)
+    if current is None:
+        raise ValueError("its result keeps no dataset output")
+    releases = [current]
+    for newest in _earlier_attempts(roots, receipt.attempt, receipt.supersedes):
+        if (earlier := _receipt(roots, newest)) is not None and (
+            release := _release(roots, newest, earlier, request, label)
+        ) is not None:
+            releases.append(release)
+    return releases
+
+
+def _earlier_attempts(roots: _Roots, attempt: str, previous: ContentObjectRef | None) -> Iterator[ContentObjectRef]:
+    """The newest receipt of each other attempt that ``previous`` and the receipts it supersedes in turn belong to,
+    nearest first: the earlier results of the request that a release of ``attempt``'s result also covers."""
+    seen = {attempt}
+    while previous is not None:
+        try:
+            summary = roots.summary(previous)
+        except (ValueError, OSError):
+            return  # An earlier result no longer in the Store.
+        if (earlier := summary.attempt) is not None and earlier not in seen:
+            seen.add(earlier)
+            if (newest := roots.index.attempts.get(earlier)) is not None:
+                yield newest
+        previous = summary.supersedes
+
+
+def kept_outputs(
+    store: ImmutableArtifactBlobProvider, current: Mapping[str, ContentObjectRef], summaries: ReceiptSummaries,
+) -> dict[str, tuple[ContentObjectRef, ...]]:
+    """For each request's current receipt in ``current``, the objects a release of the request would drop: the kept
+    datasets of that result and of each earlier result the release covers. Read from summaries, so a warm call opens
+    no receipt."""
+    roots = _Roots(store, summaries)
+    found: dict[str, tuple[ContentObjectRef, ...]] = {}
+    for request, ref in current.items():
+        summary = roots.summary(ref)
+        if summary.attempt is None:
+            continue
+        newest = roots.index.attempts.get(summary.attempt, ref)
+        objects = {item.sha256: item for item in roots.summary(newest).releasable}
+        for earlier in _earlier_attempts(roots, summary.attempt, summary.supersedes):
+            objects.update((item.sha256, item) for item in roots.summary(earlier).releasable)
+        found[request] = tuple(objects.values())
+    return found
+
+
+def _release(
+    roots: _Roots, ref: ContentObjectRef, receipt: Success, request: str, label: str | None,
+) -> Release | None:
+    """The release of the newest receipt ``ref`` of an attempt of ``request``; None when it keeps no dataset output."""
+    from feedbax.contracts.effective_success import not_kept_form, releasable
+    from feedbax.persistence.array_container import open_array_container
+    from feedbax.persistence.effective_success import run_ref_name
+    from feedbax.persistence.receipt_content import success_content_objects
+
+    store = roots.store
+    index = roots.index
     outputs = [product for members in receipt.products.values() for product in members if releasable(product)]
     if not outputs:
-        raise ValueError("its result keeps no dataset output")
+        return None
     descriptors: dict[str, ContentObjectRef] = {}
     output: list[ContentObjectRef] = []
     for product in outputs:
@@ -957,43 +1290,25 @@ def _release(
         for key, value in index.effective.items() if value == ref
     )
     refs = []
-    if (found := snapshot.refs.get(name := run_ref_name(request))) is not None:
-        if read_store_closure_ref(found[1]) == StoreClosureRef(roots=(ReceiptRoot(receipt=ref),)):
+    if (found := roots.ref(name := run_ref_name(request))) is not None:
+        if read_store_closure_ref(found) == StoreClosureRef(roots=(ReceiptRoot(receipt=ref),)):
             refs.append(RefEntry(
-                name=name, before=found[1],
+                name=name, before=found,
                 after=StoreClosureRef(roots=(ReceiptRoot(receipt=released_ref),)).model_dump(mode="json"),
             ))
     return Release(
         attempt=receipt.attempt, request=request, label=label, kept=ref, released=released_ref,
         descriptors=tuple(descriptors.values()), output=tuple(output), index=tuple(entries), refs=tuple(refs),
-    ), raw
-
-
-def _released_snapshot(snapshot: StoreSnapshot, releases: Iterable[Release]) -> StoreSnapshot:
-    """``snapshot`` with each release's index entries and refs as the release leaves them."""
-    value = snapshot.refs[INDEX_REF][1] if INDEX_REF in snapshot.refs else SuccessIndex().model_dump(mode="json")
-    tables = {key: dict(value.get(key, {})) for key in ("attempts", "authored", "effective")}
-    refs = dict(snapshot.refs)
-    for release in releases:
-        for entry in release.index:
-            tables[entry.field][entry.key] = entry.after
-        for ref in release.refs:
-            assert ref.after is not None
-            refs[ref.name] = (canonical_json_v2_bytes(ref.after), ref.after)
-    index = SuccessIndex.model_validate({**value, **tables}).model_dump(mode="json")
-    refs[INDEX_REF] = (canonical_json_v2_bytes(index), index)
-    return StoreSnapshot(
-        snapshot.store, refs, snapshot.manifest_refs, snapshot.retention, snapshot.retention_bytes, snapshot.errors,
     )
 
 
-def _write_release(store: ImmutableArtifactBlobProvider, walker: _Walker, release: Release, at: datetime) -> Release:
+def _write_release(store: ImmutableArtifactBlobProvider, closures: ReceiptClosure, release: Release, at: datetime) -> Release:
     """Store the release's descriptor objects and its receipt, read again from the Store, and add the receipt's
     supersession time ``at`` to its index entries. Raises when the Store no longer gives the planned receipt."""
     from feedbax.contracts.effective_success import not_kept_form
     from feedbax.persistence.array_container import open_array_container
 
-    receipt = walker.closures.receipt_at(release.kept)
+    receipt = closures.receipt_at(release.kept)
     by_digest = {ref.sha256: ref for ref in release.descriptors}
     for product in (product for members in receipt.products.values() for product in members):
         digest = product.descriptor.get("descriptor_sha256") if isinstance(product.descriptor, dict) else None
@@ -1013,12 +1328,14 @@ def _write_release(store: ImmutableArtifactBlobProvider, walker: _Walker, releas
 
 
 def apply_retirement(
-    planned: Planned, plan_id: str, *, reason: str, source: str,
+    planned: Planned, plan_id: str, *, reason: str | None = None, command: RetirementCommand | None = None,
+    source: str,
 ) -> RetirementRecord:
-    """Commit ``planned`` under the Store lock, after walking only the roots that changed since its scan.
+    """Commit ``planned`` under the Store lock, after computing the plan again there from the same selection and
+    observations.
 
-    Raises `PlanChanged` when ``plan_id`` is not the plan's, and `RetirementRefused` when a root that appeared since
-    the scan uses a retired result. Apply may remove less than the plan listed, never anything else.
+    Raises `PlanChanged` when ``plan_id`` is not the plan's, or the plan computed under the lock differs, and
+    `RetirementRefused` when the plan is refused.
 
     A retired receipt's products not kept have no bytes in the Store; any the Host holds for a retired request are
     the Host's to drop, from ``record.plan.attempts``."""
@@ -1026,73 +1343,35 @@ def apply_retirement(
         raise RetirementRefused(planned.refusals)
     if planned.plan.id != plan_id:
         raise PlanChanged(planned)
-    store = planned.snapshot.store
-    plan = planned.plan
-    retired = frozenset(planned.selection.attempts)
+    store = planned.store
     with store._exclusive_lock(create=False), inspect_without_recording():
-        current = read_snapshot(store)
-        kept: set[str] = set()
-        if current.fingerprint != planned.snapshot.fingerprint:
-            kept = _changed_roots(planned, current, retired)
-        objects = tuple(ref for ref in plan.objects if ref.sha256 not in kept)
-        left = {ref.sha256 for ref in objects}
-        walker = _Walker(current)
-        import_roots = tuple(
-            key for key in plan.import_roots
-            if (record := next((r for r in current.retention.roots if r.root_id == key), None)) is not None
-            and walker.targets(RootObservation(key, record.targets)) <= left
-        )
+        current = planned.again()
+        phases.mark("apply plan", objects=len(current.plan.objects))
+        if current.refusals:
+            raise RetirementRefused(current.refusals)
+        if current.plan.id != plan_id:
+            raise PlanChanged(current)
+        plan = current.plan
         retired_at = datetime.now(UTC)
+        closures = ReceiptClosure(store).committed(decode_success_index(store.read_ref(INDEX_REF)))
         committed = plan.model_copy(update={
-            "objects": objects, "import_roots": import_roots,
-            "damage": tuple(digest for digest in plan.damage if digest in left),
-            "releases": tuple(_write_release(store, walker, release, retired_at) for release in plan.releases),
+            "releases": tuple(_write_release(store, closures, release, retired_at) for release in plan.releases),
         })
         record = RetirementRecord(
-            retired_at=retired_at, source=source, reason=reason, selectors=planned.selection.selectors,
-            plan=committed, shared=(*plan.shared, *(ref for ref in plan.objects if ref.sha256 in kept)),
+            retired_at=retired_at, source=source, reason=reason, command=command,
+            selectors=planned.selection.selectors, plan=committed, shared=plan.shared,
         )
         ref = store.store_object(canonical_json_v2_bytes(record.model_dump(mode="json")))
         value = StoreClosureRef(roots=(ref,)).model_dump(mode="json")
         for name in (f"{RETIRED_REFS}/{ref.sha256}", RETIRING_REF):
             if not store.compare_and_swap_ref(name, expected=None, replacement=value):
                 raise RetirementRefused((Refusal(f"refs/{name}", "is already set"),))
+        phases.mark("apply write", releases=len(committed.releases))
         _remove_roots(store, record)
         _remove_files(store, record, record.plan.objects)
         store.compare_and_swap_ref(RETIRING_REF, expected=value, replacement=None)
+        phases.mark("apply remove", objects=len(record.plan.objects))
     return record
-
-
-def _changed_roots(planned: Planned, current: StoreSnapshot, retired: frozenset[str]) -> set[str]:
-    """Walk the roots that are new or changed since the scan; refuse if one uses a retired result."""
-    plan = planned.plan
-    owned_refs = {entry.name for item in (*plan.attempts, *plan.releases) for entry in item.refs}
-    owned_manifests = {file.path for item in plan.attempts for file in item.files} & current.manifest_refs.keys()
-    owned_retention = {key for item in plan.attempts for key in item.retention}
-    imports = {record.root_id for record in current.retention.roots if record.root_kind == "import"}
-
-    def roots(snapshot: StoreSnapshot, walker: _Walker) -> Iterator[_Root]:
-        return _remaining_roots(
-            snapshot, walker, retired=retired, owned_refs=owned_refs, owned_manifests=owned_manifests,
-            skipped_retention=owned_retention | imports, observations=(),
-        )
-
-    walker = _Walker(current)
-    before = {(root.subject, root.identity) for root in roots(planned.snapshot, _Walker(planned.snapshot))}
-    changed = [root for root in roots(current, walker) if (root.subject, root.identity) not in before]
-    refusals: list[Refusal] = []
-    kept = _walk_remaining(changed, walker, retired, refusals, planned.labels)
-    context = _Context(current, walker, retired, frozenset())
-    for item in plan.attempts:
-        now = _owned(context, item.attempt)
-        if (tuple(now.index), tuple(now.refs)) != (item.index, item.refs):
-            refusals.append(Refusal(item.attempt, "its index entries or refs changed since the plan"))
-    for release in plan.releases:
-        if current.index.attempts.get(release.attempt) != release.kept:
-            refusals.append(Refusal(release.request, "its result changed since the plan"))
-    if refusals:
-        raise RetirementRefused(tuple(refusals))
-    return kept
 
 
 def _remove_roots(store: ImmutableArtifactBlobProvider, record: RetirementRecord) -> None:
@@ -1277,8 +1556,22 @@ def retirement_records(store: ImmutableArtifactBlobProvider) -> tuple[tuple[str,
     return tuple(sorted(_records(store), key=lambda item: item[1].retired_at))
 
 
-def retired_attempts(store: ImmutableArtifactBlobProvider) -> frozenset[str]:
-    return frozenset(item.attempt for _, record in _records(store) for item in record.plan.attempts)
+def retired_attempts(store: ImmutableArtifactBlobProvider, summaries: ReceiptSummaries | None = None) -> frozenset[str]:
+    """Every attempt a retirement of the Store retired; with ``summaries``, reading only records it has not read."""
+    directory = store.root / "refs" / RETIRED_REFS
+    try:
+        names = [name for name in os.listdir(directory) if not name.startswith(".")]
+    except FileNotFoundError:
+        return frozenset()
+
+    def read(name: str) -> Iterable[str]:
+        value = read_ref_file(store, f"{RETIRED_REFS}/{name}", directory / name)[1]
+        (ref,) = read_store_closure_ref(value).roots
+        assert isinstance(ref, ContentObjectRef)
+        record = RetirementRecord.model_validate(strict_json_loads(store.get_object(ref)))
+        return (item.attempt for item in record.plan.attempts)
+
+    return (summaries if summaries is not None else ReceiptSummaries(None)).retired(names, read)
 
 
 def retirement_of(store: ImmutableArtifactBlobProvider, attempt: str) -> RetirementRecord | None:
@@ -1300,31 +1593,30 @@ def unfinished_retirement(store: ImmutableArtifactBlobProvider) -> RetirementRec
 
 def finish_retirement(
     store: ImmutableArtifactBlobProvider, *, observations: tuple[RootObservation, ...] = (),
+    summaries: ReceiptSummaries | None = None,
 ) -> RetirementRecord | None:
     """Finish a retirement whose commit was interrupted, from its record. Every step makes something absent, so
-    repeating one is safe; an object that a root now reaches is kept."""
+    repeating one is safe; an object that a root now holds is kept."""
     with store._exclusive_lock(create=False), inspect_without_recording():
         record = unfinished_retirement(store)
         if record is None:
             return None
         value = read_ref_file(store, RETIRING_REF, store._ref_path(RETIRING_REF))[1]
         _remove_roots(store, record)
-        snapshot = read_snapshot(store)
-        walker = _Walker(snapshot)
-        retired = frozenset(item.attempt for item in record.plan.attempts)
+        roots = _Roots(store, summaries if summaries is not None else ReceiptSummaries(None))
         refusals: list[Refusal] = []
-        kept = _walk_remaining(
-            _remaining_roots(
-                snapshot, walker, retired=retired, owned_refs=set(),
-                owned_manifests={file.path for item in record.plan.attempts for file in item.files}
-                & snapshot.manifest_refs.keys(),
-                skipped_retention=set(), observations=observations,
-            ),
-            walker, retired, refusals, {},
+        _summarise_committed(roots, refusals)
+        held = _held(
+            roots, {ref.sha256 for ref in record.plan.objects},
+            retired=frozenset(item.attempt for item in record.plan.attempts), retired_receipts={}, labels={},
+            remaining=frozenset(ref.sha256 for ref in roots.index.attempts.values()), owned_refs=set(),
+            named_refs=sorted({f"held/{item.request}" for item in record.plan.attempts if item.request}),
+            skipped_retention=set(), owned_manifest_rows=set(), observations=observations, after={},
         )
-        if any("cannot be walked" in refusal.detail for refusal in refusals):
+        refusals.extend(held.refusals)
+        if refusals:
             raise RetirementRefused(tuple(refusals))
-        _remove_files(store, record, tuple(ref for ref in record.plan.objects if ref.sha256 not in kept))
+        _remove_files(store, record, tuple(ref for ref in record.plan.objects if ref.sha256 not in held.objects))
         store.compare_and_swap_ref(RETIRING_REF, expected=value, replacement=None)
         return record
 
@@ -1336,5 +1628,5 @@ def no_committed_receipt(store: ImmutableArtifactBlobProvider, attempt: str) -> 
         return f"No committed receipt for attempt {attempt!r}"
     return (
         f"No committed receipt for attempt {attempt!r}: it was retired on {record.retired_at.isoformat()} "
-        f"({record.reason})"
+        f"({record.why})"
     )

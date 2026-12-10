@@ -116,7 +116,7 @@ def _show_plan(planned: Planned, output: CommandOutput) -> None:
     plan = planned.plan
     if output.json:
         print(json.dumps({
-            **plan_listing(planned.snapshot.store, plan, plan.shared),
+            **plan_listing(planned.store, plan, plan.shared),
             "refusals": [{"subject": item.subject, "detail": item.detail} for item in planned.refusals],
         }, indent=2), file=output.stdout)
         return
@@ -163,6 +163,7 @@ def _show_plan(planned: Planned, output: CommandOutput) -> None:
 
 def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+    from feedbax.persistence.receipt_summaries import ReceiptSummaries
     from feedbax.persistence.retirement import (
         finish_retirement, plan_release, plan_retirement, retired_attempts, select_attempts, unfinished_retirement,
     )
@@ -177,22 +178,28 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
         raise ValueError("Name the attempts to retire with --attempt, --request or --host-db, or use --not-kept")
     if args.apply is not None and not args.reason:
         raise ValueError("--apply requires --reason")
+    from feedbax import phases
+
     store = ImmutableArtifactBlobProvider(text.store_path)
     host = backend.state.job_service.host
-    if args.apply is not None and unfinished_retirement(store) is not None:
-        observed = project_observations(text, host, retired=retired_attempts(store))
-        finished = finish_retirement(store, observations=observed.roots)
+    summaries = ReceiptSummaries.studio()
+    if args.apply is not None and (unfinished := unfinished_retirement(store)) is not None:
+        requests = {item.request for item in (*unfinished.plan.attempts, *unfinished.plan.releases) if item.request}
+        observed = project_observations(text, host, requests=requests, retired=retired_attempts(store, summaries))
+        finished = finish_retirement(store, observations=observed.roots, summaries=summaries)
         if finished is not None:
             output.write(f"Finished the interrupted retirement of {len(finished.plan.attempts)} attempts")
     if args.not_kept is not None:
         released = _not_kept(args, output, backend)
         if isinstance(released, int):
             return released
-        observed = project_observations(text, host, retired=retired_attempts(store))
+        phases.mark("marked results", results=len(released.releases or {}))
+        observed = project_observations(text, host, requests=tuple(released.releases or {}))
+        phases.mark("observations", roots=len(observed.roots))
         return _decide(
             plan_release(
                 store, released, observations=observed.roots, observation_errors=observed.errors,
-                live_reads=observed.live_reads(),
+                live_reads=observed.live_reads(), summaries=summaries,
             ),
             args, output,
         )
@@ -210,8 +217,13 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
         )
     selection = select_attempts(
         store, attempts=args.attempt, requests=args.request, host_jobs=host_jobs, selectors=_selectors(args),
+        summaries=summaries,
     )
-    observed = project_observations(text, host, retired=retired_attempts(store) | set(selection.attempts))
+    phases.mark("selection", attempts=len(selection.attempts))
+    observed = project_observations(
+        text, host, requests=set(selection.requests.values()), retired=retired_attempts(store, summaries) | set(selection.attempts),
+    )
+    phases.mark("observations", roots=len(observed.roots))
     live = () if observed.snapshot is None else tuple(
         (job["id"], job["request"]) for job in observed.snapshot["jobs"] if job["state"] in LIVE_STATES
     )
@@ -219,8 +231,8 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
         job["id"]: label for job in observed.snapshot["jobs"] if (label := job["data"].get("label"))
     }
     planned = plan_retirement(
-        store, selection, observations=observed.roots, observation_errors=observed.errors, live_jobs=live,
-        labels=labels,
+        store, selection, observations=observed.roots, observation_errors=observed.retirement_errors, live_jobs=live,
+        labels=labels, summaries=summaries,
     )
     return _decide(planned, args, output)
 
@@ -229,7 +241,7 @@ def _decide(planned: Planned, args: argparse.Namespace, output: CommandOutput) -
     """Show the plan, or apply it when ``--apply`` names it."""
     from feedbax.persistence.retirement import PlanChanged, RetirementRefused, apply_retirement
 
-    store = planned.snapshot.store
+    store = planned.store
     if args.apply is None:
         _show_plan(planned, output)
         return 2 if planned.refusals else 0
@@ -293,7 +305,7 @@ def _show_record(
     plan = record.plan
     if output.json:
         print(json.dumps({
-            "record": name, "retired_at": record.retired_at.isoformat(), "reason": record.reason,
+            "record": name or record.id, "retired_at": record.retired_at.isoformat(), "reason": record.why,
             "source": record.source, "selectors": list(record.selectors),
             **plan_listing(store, plan, record.shared),
         }, indent=2), file=output.stdout)
@@ -301,7 +313,7 @@ def _show_record(
     subjects = f"{len(plan.releases)} releases" if plan.releases else f"{len(plan.attempts)} attempts"
     output.write(
         f"{record.retired_at.isoformat()}\t{subjects}\t{len(plan.objects)} objects "
-        f"({_size(sum(ref.size_bytes for ref in plan.objects))})\t{record.reason}"
+        f"({_size(sum(ref.size_bytes for ref in plan.objects))})\t{record.why}"
         + (f"\t{name}" if name else "")
     )
 

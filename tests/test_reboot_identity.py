@@ -12,7 +12,7 @@ from feedbax.desktop import transport as desktop_transport
 from feedbax.desktop.control import Endpoint
 from feedbax.desktop.preferences import register_preferences
 from feedbax.desktop.release import AppPaths
-from feedbax.home import COMPILE_CACHE_VARIABLE, KEPT_PROJECT_IDS_VARIABLE
+from feedbax.home import CACHE_VARIABLE, KEPT_PROJECT_IDS_VARIABLE
 from feedbax.host import HostClient
 from feedbax.project_environment import EnvironmentFailure, project_environment
 from feedbax.web.app import create_app
@@ -76,7 +76,7 @@ def _home(tmp_path: Path, monkeypatch) -> AppPaths:
     paths = AppPaths.resolve(instance_root=tmp_path / "home")
     paths.settings.mkdir(parents=True)
     monkeypatch.setenv(KEPT_PROJECT_IDS_VARIABLE, str(paths.settings / "studio-projects.json"))
-    monkeypatch.setenv(COMPILE_CACHE_VARIABLE, str(paths.cache / "compiled"))
+    monkeypatch.setenv(CACHE_VARIABLE, str(paths.cache))
     return paths
 
 

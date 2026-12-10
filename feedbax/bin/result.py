@@ -39,7 +39,9 @@ def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend
 def _keep(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend, *, keep: bool) -> int:
     from feedbax.application.stored_regions import project_holders
     from feedbax.contracts.result_address import AddressProblem, ResultAddress
-    from feedbax.contracts.result_keeping import StudioResultKeepSaved
+    from feedbax.contracts.jobs import StudioSubmissionActor
+    from feedbax.contracts.result_keeping import StudioKeptRemoved, StudioResultKeepSaved
+    from feedbax.web.services.result_keeping import KeptResults, MarkedNotKept, kept_results
 
     project_id = backend.open_project(args.project_dir)
     keeping = backend.state.result_keeping
@@ -63,16 +65,35 @@ def _keep(args: argparse.Namespace, output: CommandOutput, backend: CommandBacke
         targets.append(target)
     reached: dict[str, None] = {}
     kept: list[str] = []
+    left: dict[str, MarkedNotKept] = {}
+    removed: list[StudioKeptRemoved] = []
+    actor = StudioSubmissionActor(client="cli", label=backend.environment.get("FEEDBAX_ACTOR_LABEL"))
     for target in targets:
-        _, changed, made = keeping.set_keep(project_id, target.card, target.element, keep)
-        reached |= dict.fromkeys(sorted(changed))
+        _, stored, made = keeping.set_keep(project_id, target.card, target.element, keep)
+        reached |= dict.fromkeys(sorted(stored.reached))
         kept.extend(made)
+        if keep:
+            continue
+        if not args.remove_kept:
+            left |= {item.request: item for item in stored.kept.results}
+            continue
+        released, record = keeping.remove_kept(  # Also the results of a node marked before.
+            project_id, [target.card, *sorted(stored.reached)], target.element,
+            plan=stored.kept.plan if stored.kept.results else None, command="stopKeepingResult", actor=actor,
+        )
+        if record is not None:
+            removed.append(StudioKeptRemoved(record=record.id, count=len(released.results), size_bytes=released.size))
+    shown_left = kept_results(KeptResults(tuple(left.values())))
     if output.json:
-        output.response(StudioResultKeepSaved(reached=list(reached), kept=kept))
+        output.response(StudioResultKeepSaved(reached=list(reached), kept=kept, left=shown_left, removed=removed))
     for step in reached:
         output.write(f"changed {step}")
     for request in kept:
         output.write(f"kept {request}")
+    if shown_left is not None:
+        output.write(f"left {shown_left.count} kept results ({shown_left.size_bytes} bytes)")
+    for item in removed:
+        output.write(f"removed {item.count} kept results ({item.size_bytes} bytes), record {item.record}")
     return 0
 
 

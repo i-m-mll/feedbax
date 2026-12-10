@@ -355,6 +355,11 @@ def configure_result_parser(parser: argparse.ArgumentParser) -> None:
     ):
         command = commands.add_parser(name, help=summary)
         command.add_argument("addresses", nargs="+", metavar="[card/]element[@row][:label=value,...]")
+        if name == "stop-keeping":
+            command.add_argument(
+                "--remove-kept", action="store_true",
+                help="Also remove from the Store the kept results of the nodes it marks, and record the removal.",
+            )
         common(command)
     listed = commands.add_parser("list", help="List results.")
     listed.add_argument(
