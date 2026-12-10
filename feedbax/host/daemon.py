@@ -977,7 +977,6 @@ class Host:
                 if state != "succeeded" or worker.profile_key not in self.profiles:
                     self._close_control(worker)
         self.store.resolve_completions()
-        self.store.settle_blocked()
         if self.session is None or self.session.accepts_work:
             self.store.deferred.settle()
         for row in self.store.ready():
