@@ -38,6 +38,7 @@ from feedbax.persistence.evidence import read_result_evidence, stage_evidence
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection, read_settled_project_plan
 from tests.support.trial_replay import trial_rows
+from tests.test_not_kept_receipts import _walked
 from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until
 from tests.support.store_damage import writable_store_object
 from tests.support.host import no_guards
@@ -424,7 +425,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     np.testing.assert_array_equal(heavy_pos[:, 0], base_pos[:, 0])
     assert base_condition != heavy_condition
 
-    live = {decision.sha256 for decision in store.collect_garbage().decisions if decision.decision == "live"}
+    live = _walked(store)
     for result in outcomes.values():
         assert result.receipt.manifest_sha256 in live
         assert result._manifest().artifacts[0].sha256 in live

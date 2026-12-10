@@ -9,7 +9,7 @@ import json
 import numpy as np
 import pytest
 
-from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.contracts.artifact_custody import ContentObjectRef, ContentRetentionTarget, ContentRootRecord
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
 from feedbax.contracts.effective_success import INDEX_REF, NotKeptProduct, Product, custody_pair, decode_success_index
 from feedbax.contracts.request_identity import encode_request
@@ -17,6 +17,7 @@ from feedbax.contracts.request_refs import ContentRef, InputMember, ProductRef
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.dataset import Dataset, Variable
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.canonical_evaluate import evaluation_manifest_id
 from feedbax.persistence.dataset import encode_dataset, publish_dataset
 from feedbax.persistence.reachability import measure_store
 from feedbax.persistence.effective_success import PublishedSuccess, SuccessView, store_request
@@ -244,6 +245,29 @@ def test_releasing_a_kept_output_leaves_its_result_not_kept_and_its_earlier_read
 
     again = plan_release(store, Selection(selectors=("test",), attempts=(), releases={request: None}))
     assert [refusal.subject for refusal in again.refusals] == [request]  # Nothing is kept now.
+
+
+@pytest.mark.parametrize("attempt", ("producer-01", "unfinished-01"))
+def test_an_evaluate_staging_root_holds_an_output_only_until_its_attempt_commits(tmp_path, attempt):
+    """A Store whose Evaluate staging roots were never released: the root of a committed attempt holds nothing, so
+    the output is released and freed; the root of an attempt with no receipt still holds it."""
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    producer = _kept_producer(store, "linearisation", "producer-01")
+    (output,) = producer.receipt.products["output"]
+    store.register_root(ContentRootRecord(
+        root_id=evaluation_manifest_id(attempt), root_kind="run",
+        targets=(ContentRetentionTarget(ref_kind="object", object=_object(output)),),
+    ))
+    committed = attempt == "producer-01"
+    measured = measure_store(store, now=datetime.now(UTC), keep_superseded_days=14)
+    assert (f"legacy-root:{evaluation_manifest_id(attempt)}" in {root.name for root in measured.roots}) is not committed
+
+    planned, record = _release(store, producer.receipt.request.id)
+
+    freed = [ref.sha256 for ref in record.plan.objects]
+    assert freed == ([output.content.sha256] if committed else [])
+    assert store.object_path(_object(output)).exists() is not committed
+    assert check_store(store).findings == ()
 
 
 def test_an_output_another_kept_result_holds_survives_its_release(tmp_path):
