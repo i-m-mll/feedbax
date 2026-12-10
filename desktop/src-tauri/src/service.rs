@@ -1404,7 +1404,10 @@ mod tests {
         });
         assert_eq!(
             shown,
-            [Step::Create(opening(), Phase::Opening), Step::Show(problem.clone())]
+            [
+                Step::Create(opening(), Phase::Opening),
+                Step::Show(problem.clone())
+            ]
         );
 
         let service = Service::start();

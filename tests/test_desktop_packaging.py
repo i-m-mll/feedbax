@@ -333,10 +333,11 @@ class FakeToolchain:
                 return str(Path(python).parents[1] / "lib" / "python3.12" / "site-packages")
             case (python, "-I", "-B", "-m", "compileall", *_) if python.endswith("python3.12"):
                 pass
-            case (python, "-I", "-B", "-c", _, _, _, runpod, revision, _) if python.endswith("python3.12"):
-                (Path(runpod) / "source").mkdir()
-                (Path(runpod) / "source" / "commit").write_text(revision)
-                (Path(runpod) / "environment.json").write_text(revision)
+            case (python, "-I", "-B", "-c", _, _, _, project, environment, revision, _) if python.endswith("python3.12"):
+                Path(project).mkdir()
+                (Path(project) / "commit").write_text(revision)
+                Path(environment).parent.mkdir(exist_ok=True)
+                Path(environment).write_text(revision)
             case _:
                 raise AssertionError(f"unexpected command {argv}")
         return ""
