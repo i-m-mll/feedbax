@@ -199,14 +199,15 @@ class KeptHostEvidence:
             )
             changed = set(touched["requests"])
             asked = set(requests) | set(terminal)
-            evidence.forget(changed - asked)
+            damage = damaged_digests(ImmutableArtifactBlobProvider(root))
+            damaged = damage != evidence.damage
+            evidence.forget((evidence.derived if damaged else changed) - asked)
             read = (set(requests) - evidence.derived) | (changed & asked) | (set(terminal) - evidence.terminal.keys())
             unread = [address for address in addresses if address not in evidence.addresses]
             if read or unread:
                 snapshot = self._read(host, project, root, store_id, read, unread, set(terminal) & read)
                 evidence.apply(snapshot, read, unread, set(terminal) & read)
-            if (damage := damaged_digests(ImmutableArtifactBlobProvider(root))) != evidence.damage:
-                evidence.forget(evidence.derived - asked)
+            if damaged:
                 evidence.compare(host, project, root, store_id, asked - read)
                 evidence.damage = damage
             evidence.cursor = touched["cursor"]
