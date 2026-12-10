@@ -6,9 +6,7 @@ records that describe specs, executions, lineage, and large output artifacts.
 
 from __future__ import annotations
 
-import json
 import uuid
-from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, Optional
@@ -94,94 +92,6 @@ class OverridePatch(SharedModel):
         if not has_value:
             raise ValueError(f"OverridePatch {self.op} operation requires value")
         return self
-
-
-class TrainingSweepAxisVariation(StrictModel):
-    """Authored enumerable variation for one training run-set axis."""
-
-    kind: Literal["explicit", "linspace", "logspace", "sampler"] = "explicit"
-    values: list[Any] = Field(default_factory=list)
-    min: Optional[float] = None
-    max: Optional[float] = None
-    n: Optional[int] = None
-    sampler: Optional[str] = None
-    seed: Optional[int] = None
-    params: dict[str, Any] = Field(default_factory=dict)
-
-    @model_validator(mode="after")
-    def _validate_variation(self) -> "TrainingSweepAxisVariation":
-        if self.kind == "explicit":
-            if not self.values:
-                raise ValueError("explicit sweep variation requires at least one value")
-            return self
-        if self.kind in {"linspace", "logspace"}:
-            if self.min is None or self.max is None or self.n is None:
-                raise ValueError(f"{self.kind} sweep variation requires min, max, and n")
-            if self.n <= 0:
-                raise ValueError(f"{self.kind} sweep variation n must be positive")
-            if self.kind == "logspace" and (self.min <= 0 or self.max <= 0):
-                raise ValueError("logspace sweep variation min and max must be positive")
-            return self
-        if self.sampler is None or self.n is None:
-            raise ValueError("sampler sweep variation requires sampler and n")
-        if self.n <= 0:
-            raise ValueError("sampler sweep variation n must be positive")
-        return self
-
-
-class TrainingSweepAxis(StrictModel):
-    """One authored run-set axis and its durable expanded values."""
-
-    id: str
-    path: str
-    variation: TrainingSweepAxisVariation
-    role: Literal["authored_sweep"] = "authored_sweep"
-    label: Optional[str] = None
-    authored_parameter: dict[str, Any] | None = None
-    values: list[Any] = Field(default_factory=list)
-    metadata: dict[str, Any] = Field(default_factory=dict)
-
-
-class TrainingSweepAxisGroup(StrictModel):
-    """Axes that combine internally before the run-set groups are crossed."""
-
-    id: str
-    axes: list[str]
-    mode: Literal["cross", "zip"] = "zip"
-
-    @model_validator(mode="after")
-    def _validate_group(self) -> "TrainingSweepAxisGroup":
-        if not self.axes:
-            raise ValueError("sweep axis group requires at least one axis")
-        return self
-
-
-class TrainingSweepCombinationSpec(StrictModel):
-    """How run-set axes are combined into concrete training runs."""
-
-    mode: Literal["cross", "zip", "manual"] = "cross"
-    groups: list[TrainingSweepAxisGroup] = Field(default_factory=list)
-    manual_coordinates: list[dict[str, int]] = Field(default_factory=list)
-    metadata: dict[str, Any] = Field(default_factory=dict)
-
-
-class TrainingRunAxisCoordinate(StrictModel):
-    """Concrete coordinate for one pending run inside a run set."""
-
-    run_id: str
-    index: int
-    value_indices: dict[str, int] = Field(default_factory=dict)
-    values: dict[str, Any] = Field(default_factory=dict)
-    label: Optional[str] = None
-
-
-class TrainingRunSetAxes(StrictModel):
-    """Durable axis block stored on a training run-set manifest."""
-
-    axes: list[TrainingSweepAxis] = Field(default_factory=list)
-    combination: TrainingSweepCombinationSpec = Field(default_factory=TrainingSweepCombinationSpec)
-    runs: list[TrainingRunAxisCoordinate] = Field(default_factory=list)
-    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class BaseManifest(StrictModel):
@@ -295,7 +205,7 @@ class TrainingRunManifest(BaseManifest):
 
     @model_validator(mode="after")
     def _validate_execution_identity(self) -> "TrainingRunManifest":
-        from feedbax.contracts.spec_storage import validate_sha256
+        from feedbax.contracts.validation import validate_sha256
 
         if self.stopped and self.completed_at is None:
             raise ValueError("stopped training runs require completed_at")
@@ -355,15 +265,6 @@ class TrainingRunManifest(BaseManifest):
                 )
             object.__setattr__(self, "execution_hash", expected)
         return self
-
-
-def has_training_checkpoint_custody(payload: Mapping[str, Any]) -> bool:
-    """Read checkpoint availability from an indexed training manifest payload."""
-    custody = payload.get("checkpoint_custody")
-    inherited = payload.get("inherited_terminal_checkpoint")
-    return bool(isinstance(custody, list) and custody) or (
-        isinstance(inherited, Mapping) and isinstance(inherited.get("checkpoint"), Mapping)
-    )
 
 
 EVALUATION_RUN_SPEC_SCHEMA_ID = "feedbax.spec.evaluation_run"
@@ -771,11 +672,6 @@ def manifest_kind_directory(kind: str) -> str:
         ) from exc
 
 
-def canonical_manifest_relative_path(kind: str, manifest_id: str) -> str:
-    """Return the root-relative POSIX location of one manifest's canonical bytes."""
-    return f"manifests/{manifest_kind_directory(kind)}/{safe_manifest_key(manifest_id)}.json"
-
-
 def canonical_manifest_path(
     kind: str,
     manifest_id: str,
@@ -796,24 +692,6 @@ def canonical_manifest_path(
     root_path = Path(root) if root is not None else default_manifest_root()
     directory = root_path / "manifests" / manifest_kind_directory(kind)
     return directory / f"{safe_manifest_key(manifest_id)}.json"
-
-
-def canonical_manifest_candidate_paths(
-    manifest_id: str,
-    *,
-    root: Path | str | None = None,
-) -> list[Path]:
-    """Return every canonical path one manifest id could occupy, in declared kind order.
-
-    A manifest identifier does not encode its kind, so canonical resolution
-    probes each declared kind directory instead of inferring a kind from the
-    identifier's prefix. The order follows :data:`MANIFEST_KIND_DIRECTORIES`.
-    """
-    root_path = Path(root) if root is not None else default_manifest_root()
-    return [
-        canonical_manifest_path(kind, manifest_id, root=root_path)
-        for kind in MANIFEST_KIND_DIRECTORIES
-    ]
 
 
 def _manifest_dir(root: Path, kind: str) -> Path:
@@ -949,37 +827,6 @@ def normalize_checkpoint_selection_lineage(
 SPEC_SCHEMA_IDENTITY_FIELDS: tuple[str, ...] = ("schema_id", "schema_version")
 
 
-def planned_training_run_manifest_id(
-    *,
-    graph_spec: dict[str, Any],
-    training_spec: dict[str, Any],
-    task_spec: dict[str, Any],
-    task_binding_spec: dict[str, Any] | None = None,
-    seed: Any | None = None,
-    axis_coordinates: dict[str, Any] | None = None,
-    row_provenance_identity: dict[str, Any] | None = None,
-) -> str:
-    """Return deterministic identity for a planned Studio training run."""
-    identity = {
-        "graph_spec": graph_spec,
-        "training_spec": training_spec,
-        "task_spec": task_spec,
-        "task_binding_spec": task_binding_spec,
-        "seed": seed,
-        "axis_coordinates": axis_coordinates or {},
-    }
-    if row_provenance_identity is not None:
-        identity["row_provenance_identity"] = row_provenance_identity
-    digest = sha256_bytes(canonical_json_bytes(identity))
-    return f"feedbax-training-run:{digest[:32]}"
-
-
-def checkpoint_selection_manifest_id(spec: CheckpointSelectionSpec) -> str:
-    """Return deterministic identity for a checkpoint-selection spec."""
-    digest = sha256_bytes(canonical_json_bytes(spec))
-    return f"feedbax-checkpoint-selection:{digest[:32]}"
-
-
 def load_manifest_bytes(raw: bytes, *, component_registry: Any | None = None) -> AnyManifest:
     """Parse one known Feedbax manifest from already-authenticated raw bytes."""
     data = strict_json_loads(raw, ref="manifest document")
@@ -998,157 +845,6 @@ def load_manifest_bytes(raw: bytes, *, component_registry: Any | None = None) ->
 def load_manifest(path: Path | str, *, component_registry: Any | None = None) -> AnyManifest:
     """Load a known Feedbax manifest from disk."""
     return load_manifest_bytes(Path(path).read_bytes(), component_registry=component_registry)
-
-
-def load_graph_spec_from_manifest(
-    manifest: GraphSpecManifest | ModelArtifactManifest | Path | str,
-    *,
-    root: Path | str | None = None,
-    component_registry: Any | None = None,
-) -> GraphSpecLoadResult:
-    """Load a manifest-owned GraphSpec while preserving migration-record custody.
-
-    Feedbax GraphSpec migration records stay on the manifest that directly owns
-    the inline GraphSpec payload. Downstream legacy-conversion records already
-    present on a model artifact remain distinct and are surfaced separately.
-    Supplying a component registry interprets persisted component revisions;
-    current-format nodes remain opaque without one.
-    """
-    manifest_obj, manifest_path = _load_graph_spec_manifest_source(manifest, component_registry=component_registry)
-    base = (
-        Path(root)
-        if root is not None
-        else (manifest_path.parent if manifest_path is not None else Path("."))
-    )
-
-    if isinstance(manifest_obj, GraphSpecManifest):
-        return _migrate_manifest_graph_spec_payload(
-            manifest_obj,
-            manifest_obj.graph_spec,
-            existing_records=manifest_obj.migration_records,
-            custody_manifest_kind="GraphSpecManifest",
-            component_registry=component_registry,
-        )
-
-    graph_spec = manifest_obj.graph_spec
-    if isinstance(graph_spec, ParentRef):
-        referenced = _load_parent_graph_spec_manifest(graph_spec, base=base, component_registry=component_registry)
-        referenced_result = load_graph_spec_from_manifest(referenced, root=base, component_registry=component_registry)
-        downstream_records = _append_unique_migration_records(
-            referenced_result.downstream_migration_records,
-            _downstream_migration_records(manifest_obj.migration_records),
-        )
-        return referenced_result.model_copy(
-            update={"downstream_migration_records": downstream_records}
-        )
-
-    return _migrate_manifest_graph_spec_payload(
-        manifest_obj,
-        graph_spec,
-        existing_records=manifest_obj.migration_records,
-        custody_manifest_kind="ModelArtifactManifest",
-        component_registry=component_registry,
-    )
-
-
-def _load_graph_spec_manifest_source(
-    manifest: GraphSpecManifest | ModelArtifactManifest | Path | str,
-    *, component_registry: Any | None = None,
-) -> tuple[GraphSpecManifest | ModelArtifactManifest, Path | None]:
-    if isinstance(manifest, GraphSpecManifest | ModelArtifactManifest):
-        return manifest, None
-    path = Path(manifest)
-    loaded = load_manifest(path, component_registry=component_registry)
-    if not isinstance(loaded, GraphSpecManifest | ModelArtifactManifest):
-        raise TypeError(
-            f"Expected GraphSpecManifest or ModelArtifactManifest, got {type(loaded).__name__}."
-        )
-    return loaded, path
-
-
-def _load_parent_graph_spec_manifest(parent: ParentRef, *, base: Path, component_registry: Any | None = None) -> GraphSpecManifest:
-    if parent.uri is None:
-        raise ValueError(
-            f"Model artifact graph_spec parent {parent.id!r} has no URI; "
-            "GraphSpec migration custody is not discoverable."
-        )
-    path = Path(parent.uri)
-    if not path.is_absolute():
-        path = base / path
-    loaded = load_manifest(path, component_registry=component_registry)
-    if not isinstance(loaded, GraphSpecManifest):
-        raise TypeError(
-            f"Model artifact graph_spec parent {parent.id!r} resolved to "
-            f"{type(loaded).__name__}, expected GraphSpecManifest."
-        )
-    return loaded
-
-
-def _migrate_manifest_graph_spec_payload(
-    manifest: GraphSpecManifest | ModelArtifactManifest,
-    payload: SpecPayload,
-    *,
-    existing_records: list[ArtifactMigrationRecord],
-    custody_manifest_kind: Literal["GraphSpecManifest", "ModelArtifactManifest"],
-    component_registry: Any | None = None,
-) -> GraphSpecLoadResult:
-    if payload.kind != "GraphSpec":
-        raise TypeError(f"Expected GraphSpec payload, got {payload.kind!r}.")
-
-    migrated_payload = migrate_spec_payload(payload, path="graph_spec", component_registry=component_registry)
-    applied_records = [
-        record for record in migrated_payload.migration_records if record.tool == "feedbax"
-    ]
-    migration_records = _append_unique_migration_records(
-        existing_records,
-        applied_records,
-    )
-    updated_manifest = manifest.model_copy(
-        update={
-            "graph_spec": migrated_payload,
-            "migration_records": migration_records,
-        }
-    )
-    return GraphSpecLoadResult(
-        payload=migrated_payload.inline,
-        manifest=updated_manifest,
-        custody_manifest_kind=custody_manifest_kind,
-        custody_manifest_id=manifest.id,
-        applied_migration_records=applied_records,
-        migration_records=migration_records,
-        downstream_migration_records=_downstream_migration_records(migration_records),
-    )
-
-
-def _append_unique_migration_records(
-    existing: list[ArtifactMigrationRecord],
-    added: list[ArtifactMigrationRecord],
-) -> list[ArtifactMigrationRecord]:
-    records = list(existing)
-    seen = {_migration_record_key(record) for record in records}
-    for record in added:
-        key = _migration_record_key(record)
-        if key not in seen:
-            records.append(record)
-            seen.add(key)
-    return records
-
-
-def _migration_record_key(record: ArtifactMigrationRecord) -> tuple[str, str, str, str, str]:
-    metadata = json.dumps(record.metadata, sort_keys=True, separators=(",", ":"))
-    return (
-        record.tool,
-        record.migration_id,
-        record.source_schema_version,
-        record.target_schema_version,
-        metadata,
-    )
-
-
-def _downstream_migration_records(
-    records: list[ArtifactMigrationRecord],
-) -> list[ArtifactMigrationRecord]:
-    return [record for record in records if record.tool != "feedbax"]
 
 
 def training_run_manifest_id(job_id: Optional[str] = None) -> str:

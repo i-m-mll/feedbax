@@ -25,8 +25,6 @@ from feedbax.contracts.artifact_custody import (
     CONTENT_ROOT_RECORD_SCHEMA_VERSION,
     CONTENT_TREE_SCHEMA_ID,
     CONTENT_TREE_SCHEMA_VERSION,
-    IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_ID,
-    IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION,
 )
 from feedbax.contracts.component import (
     COMPONENT_DEFINITION_DYNAMIC_PORT_POLICY_MIGRATION_ID,
@@ -40,27 +38,11 @@ from feedbax.contracts.component import (
     migrate_component_definition_v2_to_v3_payload,
     migrate_component_definition_v3_to_v4_payload,
 )
-from feedbax.contracts.descriptors import (
-    COMPONENT_DESCRIPTOR_SCHEMA_ID,
-    COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
-    COMPONENT_SELECTOR_SYNTAX_SCHEMA_ID,
-    COMPONENT_SELECTOR_SYNTAX_SCHEMA_VERSION,
-    DESCRIPTOR_BASIS_SCHEMA_ID,
-    DESCRIPTOR_BASIS_SCHEMA_VERSION,
-    SELECTOR_FALLBACK_POLICY_SCHEMA_ID,
-    SELECTOR_FALLBACK_POLICY_SCHEMA_VERSION,
-    SELECTOR_ROLE_IDENTITY_SCHEMA_ID,
-    SELECTOR_ROLE_IDENTITY_SCHEMA_VERSION,
-    VARIABLE_DESCRIPTOR_SCHEMA_ID,
-    VARIABLE_DESCRIPTOR_SCHEMA_VERSION,
-)
 from feedbax.contracts.expressions import (
     PATH_EXPRESSION_SCHEMA_ID,
     PATH_EXPRESSION_SCHEMA_VERSION,
 )
 from feedbax.contracts.execution_schema import (
-    REPO_REALIZATION_PLAN_SCHEMA_ID,
-    REPO_REALIZATION_PLAN_SCHEMA_VERSION,
     REPO_SNAPSHOT_MANIFEST_SCHEMA_ID,
     REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION,
     REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V1,
@@ -109,10 +91,6 @@ from feedbax.contracts.schema_namespace import (
     SchemaNamespaceKind,
     validate_schema_identity,
     validate_schema_version,
-)
-from feedbax.contracts.selection import (
-    SELECTION_SPEC_SCHEMA_ID,
-    SELECTION_SPEC_SCHEMA_VERSION,
 )
 from feedbax.contracts.studio_api import (
     STUDIO_API_TRANSPORT_SCHEMA_ID,
@@ -1025,20 +1003,6 @@ def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
             COMPILATION_FAILURE_SCHEMA_VERSION,
             description="Failed graph compilation evidence with source-mapped diagnostics.",
         ),
-        _family(
-            "ImmutableArtifactBlobProviderSpec",
-            IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_ID,
-            IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION,
-            description=(
-                "Portable root-free selection of the immutable local SHA-256 artifact CAS."
-            ),
-        ),
-        _family(
-            "ImmutableArtifactBlobProviderConfig",
-            IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_ID,
-            IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION,
-            description="Nested fixed-backend config covered by the portable provider spec.",
-        ),
         *(
             _family(
                 kind,
@@ -1131,52 +1095,10 @@ def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
             description="Sealed source transfer authority with generated distribution provenance.",
         ),
         _family(
-            "RepoRealizationPlan",
-            REPO_REALIZATION_PLAN_SCHEMA_ID,
-            REPO_REALIZATION_PLAN_SCHEMA_VERSION,
-            description="Content-addressed multi-repository realization authority.",
-        ),
-        _family(
             "EvaluationRunSpec",
             EVALUATION_RUN_SPEC_SCHEMA_ID,
             EVALUATION_RUN_SPEC_SCHEMA_VERSION,
             description="Managed rollout specification projected into its evaluation manifest.",
-        ),
-        _family(
-            "SelectorRoleIdentity",
-            SELECTOR_ROLE_IDENTITY_SCHEMA_ID,
-            SELECTOR_ROLE_IDENTITY_SCHEMA_VERSION,
-            description="Namespaced selector-role identity used by descriptor consumers.",
-        ),
-        _family(
-            "ComponentSelectorSyntax",
-            COMPONENT_SELECTOR_SYNTAX_SCHEMA_ID,
-            COMPONENT_SELECTOR_SYNTAX_SCHEMA_VERSION,
-            description="Namespaced component-selector syntax identity.",
-        ),
-        _family(
-            "SelectorFallbackPolicyIdentity",
-            SELECTOR_FALLBACK_POLICY_SCHEMA_ID,
-            SELECTOR_FALLBACK_POLICY_SCHEMA_VERSION,
-            description="Namespaced selector fallback-policy identity.",
-        ),
-        _family(
-            "VariableDescriptor",
-            VARIABLE_DESCRIPTOR_SCHEMA_ID,
-            VARIABLE_DESCRIPTOR_SCHEMA_VERSION,
-            description="Selectable variable descriptor contract.",
-        ),
-        _family(
-            "ComponentDescriptor",
-            COMPONENT_DESCRIPTOR_SCHEMA_ID,
-            COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
-            description="Selectable scalar or slice component descriptor contract.",
-        ),
-        _family(
-            "DescriptorBasisIdentity",
-            DESCRIPTOR_BASIS_SCHEMA_ID,
-            DESCRIPTOR_BASIS_SCHEMA_VERSION,
-            description="Whole descriptor-basis identity and hash contract.",
         ),
         _family(
             "PathExpression",
@@ -1189,12 +1111,6 @@ def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
             "feedbax.spec.checkpoint_selection",
             "feedbax.spec.checkpoint_selection.v1",
             description="Declarative generic checkpoint-selection request.",
-        ),
-        _family(
-            "SelectionSpec",
-            SELECTION_SPEC_SCHEMA_ID,
-            SELECTION_SPEC_SCHEMA_VERSION,
-            description="Explicit, query, and frozen manifest input selection.",
         ),
     ]
 

@@ -8,8 +8,7 @@ deterministic; hosts are responsible for registering reviewed callable
 components and for mapping typed evaluator failures to host-specific statuses.
 
 ``Compare(op="exists")`` checks whether a payload path exists inside the bound
-expression context. It does not check whether a source file exists on disk;
-filesystem existence is handled by extraction ``SourceBinding`` loading.
+expression context. It does not check whether a source file exists on disk.
 
 Additive changelog, 2026-07-05: v1 accepts optional value-query defaults,
 ``Coalesce`` value expressions, ``Filter`` list subsets, and string

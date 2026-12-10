@@ -3104,46 +3104,6 @@ export interface ParentRef {
   metadata?: Record<string, unknown>;
 }
 
-export interface TopKByMetricPerGroup {
-  metric_path: string;
-  group_by_path: string;
-  k?: number;
-  order?: "asc" | "desc";
-}
-
-export interface ManifestPredicate {
-  manifest_kind?: string;
-  run_ids?: string[];
-  source_set_ids?: string[];
-  statuses?: string[];
-  has_checkpoint?: boolean | null;
-  tags?: string[];
-  metadata_equals?: Record<string, unknown>;
-  params_equals?: Record<string, unknown>;
-  path_equals?: Record<string, unknown>;
-  expression?: Record<string, unknown> | null;
-  top_k_by_metric_per_group?: TopKByMetricPerGroup | null;
-}
-
-export interface SelectionSpec {
-  schema_id?: "feedbax.spec.selection";
-  schema_version?: "feedbax.spec.selection.v2";
-  mode?: "explicit" | "query" | "frozen";
-  manifest_kind?: string;
-  ids?: string[];
-  query?: ManifestPredicate | null;
-  frozen_refs?: ParentRef[];
-  frozen_at?: unknown | null;
-  metadata?: Record<string, unknown>;
-}
-
-export interface SelectionPreview {
-  selection_spec: SelectionSpec;
-  match_count: number;
-  parent_refs: ParentRef[];
-  truncated?: boolean;
-}
-
 export interface SuccessPayload {
   schema_id?: "feedbax.spec.studio.api_transport";
   schema_version?: "feedbax.spec.studio.api_transport.v3";
@@ -13207,77 +13167,6 @@ export const ParentRefSchema: z.ZodType<ParentRef> = z.lazy(() =>
     .strict()
 ) as unknown as z.ZodType<ParentRef>;
 
-export const TopKByMetricPerGroupSchema: z.ZodType<TopKByMetricPerGroup> = z.lazy(() =>
-  z
-    .object({
-      "metric_path": z.string(),
-      "group_by_path": z.string(),
-      "k": z.number().int().safe().gte(1).optional(),
-      "order": z.union([z.literal("asc"), z.literal("desc")]).optional(),
-    })
-    .strict()
-) as unknown as z.ZodType<TopKByMetricPerGroup>;
-
-export const ManifestPredicateSchema: z.ZodType<ManifestPredicate> = z.lazy(() =>
-  z
-    .object({
-      "manifest_kind": z.string().optional(),
-      "run_ids": z.array(z.string()).optional(),
-      "source_set_ids": z.array(z.string()).optional(),
-      "statuses": z.array(z.string()).optional(),
-      "has_checkpoint": z.boolean().nullable().optional(),
-      "tags": z.array(z.string()).optional(),
-      "metadata_equals": z.record(z.string(), z.unknown()).optional(),
-      "params_equals": z.record(z.string(), z.unknown()).optional(),
-      "path_equals": z.record(z.string(), z.unknown()).optional(),
-      "expression": z.record(z.string(), z.unknown()).nullable().optional(),
-      "top_k_by_metric_per_group": TopKByMetricPerGroupSchema.nullable().optional(),
-    })
-    .strict()
-) as unknown as z.ZodType<ManifestPredicate>;
-
-export const SelectionSpecSchema: z.ZodType<SelectionSpec> = z.lazy(() =>
-  z
-    .object({
-      "schema_id": z.literal("feedbax.spec.selection").optional(),
-      "schema_version": z.literal("feedbax.spec.selection.v2").optional(),
-      "mode": z.union([z.literal("explicit"), z.literal("query"), z.literal("frozen")]).optional(),
-      "manifest_kind": z.string().optional(),
-      "ids": z.array(z.string()).optional(),
-      "query": ManifestPredicateSchema.nullable().optional(),
-      "frozen_refs": z.array(ParentRefSchema).optional(),
-      "frozen_at": z.unknown().nullable().optional(),
-      "metadata": z.record(z.string(), z.unknown()).optional(),
-    })
-    .strict()
-    .superRefine((input, ctx) => {
-      const value = { ...{"schema_id": "feedbax.spec.selection", "schema_version": "feedbax.spec.selection.v2", "mode": "explicit", "manifest_kind": "TrainingRunManifest", "ids": [], "frozen_refs": [], "metadata": {}}, ...input };
-      if (value.schema_id !== 'feedbax.spec.selection' || value.schema_version !== 'feedbax.spec.selection.v2') {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: "unsupported SelectionSpec schema identity",
-        });
-      }
-      if ((value.mode === 'explicit' && (value.query != null || value.frozen_refs.length > 0 || value.frozen_at != null)) || (value.mode === 'query' && (value.query == null || value.ids.length > 0 || value.frozen_refs.length > 0 || value.frozen_at != null)) || (value.mode === 'frozen' && (value.query == null || value.frozen_refs.length === 0 || value.ids.length > 0))) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: "selection fields must match selection mode",
-        });
-      }
-    })
-) as unknown as z.ZodType<SelectionSpec>;
-
-export const SelectionPreviewSchema: z.ZodType<SelectionPreview> = z.lazy(() =>
-  z
-    .object({
-      "selection_spec": SelectionSpecSchema,
-      "match_count": z.number().int().safe(),
-      "parent_refs": z.array(ParentRefSchema),
-      "truncated": z.boolean().optional(),
-    })
-    .strict()
-) as unknown as z.ZodType<SelectionPreview>;
-
 export const SuccessPayloadSchema: z.ZodType<SuccessPayload> = z.lazy(() =>
   z
     .object({
@@ -19242,8 +19131,6 @@ export const contractSchemas = {
   PenzaiInspectorResponse: PenzaiInspectorResponseSchema,
   PenzaiNodeRequest: PenzaiNodeRequestSchema,
   SuccessResponse: SuccessResponseSchema,
-  SelectionSpec: SelectionSpecSchema,
-  SelectionPreview: SelectionPreviewSchema,
   StudioRunTaskTrialSampleRequest: StudioRunTaskTrialSampleRequestSchema,
   TaskTrialSampleRequest: TaskTrialSampleRequestSchema,
   TaskTrialSampleResponse: TaskTrialSampleResponseSchema,
@@ -19529,8 +19416,6 @@ export interface ContractTypeMap {
   PenzaiInspectorResponse: PenzaiInspectorResponse;
   PenzaiNodeRequest: PenzaiNodeRequest;
   SuccessResponse: SuccessResponse;
-  SelectionSpec: SelectionSpec;
-  SelectionPreview: SelectionPreview;
   StudioRunTaskTrialSampleRequest: StudioRunTaskTrialSampleRequest;
   TaskTrialSampleRequest: TaskTrialSampleRequest;
   TaskTrialSampleResponse: TaskTrialSampleResponse;

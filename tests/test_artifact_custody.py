@@ -1,13 +1,9 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
-import shutil
-import stat
 import subprocess
 import sys
-import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tests.support.object_memo import forget_read_objects
@@ -18,22 +14,18 @@ from tests.support.store_walk import walked
 import pytest
 
 import feedbax.persistence.artifact_custody as custody_module
-from feedbax.contracts.base import ArtifactRef
-from feedbax.persistence.artifact_custody import store_bytes_artifact
 from feedbax.contracts.artifact_custody import (
     ContentBinding,
+    ContentObjectRef,
     ContentManifestConflictError,
     ContentTree,
     ContentTreeFile,
 )
 from feedbax.persistence import (
     ArtifactBlobContainmentError,
-    ArtifactBlobCustodyError,
     ArtifactBlobIntegrityError,
     ArtifactBlobReferenceError,
     ImmutableArtifactBlobProvider,
-    ImmutableArtifactBlobProviderSpec,
-    open_immutable_artifact_blob_provider,
 )
 from feedbax.persistence.artifact_custody import (
     ImmutableArtifactBlobProvider as CanonicalProvider,
@@ -41,10 +33,6 @@ from feedbax.persistence.artifact_custody import (
 
 
 pytestmark = pytest.mark.feedbax_contract
-
-_VALID_DIGEST = "a" * 64
-_VALID_ARTIFACT_ID = f"artifact://sha256/{_VALID_DIGEST}"
-
 
 def _artifact_path(root: Path, digest: str) -> Path:
     return root / "artifacts" / "sha256" / digest[:2] / digest
@@ -184,95 +172,41 @@ def test_content_tree_rejects_links_and_portable_name_collisions(tmp_path: Path)
         ContentTree(directories=("data",), files=(ContentTreeFile(relative_path="data", object=object_ref),))
 
 
-def test_store_uses_existing_suffixless_cas_and_round_trips_exact_binary_bytes(
-    tmp_path: Path,
-) -> None:
-    data = b"\x00\xffbinary\x00payload\n"
+
+def test_store_round_trips_exact_bytes_at_the_suffixless_path(tmp_path: Path) -> None:
+    data = b'\x00\xffbinary\x00{"z": 1, "a": [3, 2, 1]}  \n'
     root = tmp_path / "custody"
     provider = ImmutableArtifactBlobProvider(root)
-    artifact = provider.store_bytes(
-        data,
-        role="opaque_payload",
-        logical_name="payload.bin",
-        metadata={"purpose": "round-trip"},
-    )
+    ref = provider.store_object(data)
     digest = hashlib.sha256(data).hexdigest()
     canonical_path = _artifact_path(root, digest)
 
-    assert artifact.artifact_id == f"artifact://sha256/{digest}"
-    assert artifact.uri == artifact.artifact_id
-    assert artifact.sha256 == digest
-    assert artifact.size_bytes == len(data)
-    assert artifact.metadata == {"purpose": "round-trip"}
+    assert (ref.sha256, ref.size_bytes) == (digest, len(data))
+    assert provider.object_path(ref) == canonical_path
     assert canonical_path.read_bytes() == data
     assert set(path for path in root.rglob("*") if path.is_file()) == {
         root / ".content-store.lock",
         canonical_path,
     }
-    assert provider.get_bytes(artifact) == data
-    assert provider.get_bytes(artifact.artifact_id, size_bytes=len(data)) == data
-
-
-def test_exact_json_bytes_and_trailing_newline_are_not_canonicalized(tmp_path: Path) -> None:
-    data = b'{"z": 1, "a": [3, 2, 1]}  \n'
-    provider = ImmutableArtifactBlobProvider(tmp_path / "custody")
-
-    artifact = provider.store_bytes(
-        data,
-        role="manifest",
-        logical_name="manifest.json",
-        media_type="application/json",
-    )
-
-    assert provider.get_bytes(artifact) == data
+    assert provider.get_object(ref) == data
+    assert provider.get_object(ref.object_id, size_bytes=len(data)) == data
 
 
 def test_repeated_store_has_stable_identity_and_does_not_rewrite(tmp_path: Path) -> None:
     data = b"stored exactly once"
     root = tmp_path / "custody"
     provider = ImmutableArtifactBlobProvider(root)
-    first = provider.store_bytes(data, role="first", logical_name="first.bin")
-    path = _artifact_path(root, first.sha256 or "")
+    first = provider.store_object(data)
+    path = _artifact_path(root, first.sha256)
     first_stat = path.stat()
 
-    second = provider.store_bytes(data, role="second", logical_name="second.bin")
+    second = provider.store_object(data)
     second_stat = path.stat()
 
-    assert second.artifact_id == first.artifact_id
-    assert second.sha256 == first.sha256
+    assert second == first
     assert second_stat.st_ino == first_stat.st_ino
     assert second_stat.st_mtime_ns == first_stat.st_mtime_ns
     assert path.read_bytes() == data
-
-
-def test_custody_survives_source_directory_deletion_and_materializes_copy(
-    tmp_path: Path,
-) -> None:
-    source_directory = tmp_path / "removable-run-set"
-    source_directory.mkdir()
-    source = source_directory / "manifest.json"
-    data = b'{\n  "schema": "exact"\n}\n'
-    source.write_bytes(data)
-    root = tmp_path / "durable-custody"
-    provider = ImmutableArtifactBlobProvider(root)
-    artifact = provider.store_bytes(
-        source.read_bytes(),
-        role="manifest",
-        logical_name=source.name,
-        media_type="application/json",
-    )
-    custody_path = _artifact_path(root, artifact.sha256 or "")
-
-    shutil.rmtree(source_directory)
-    destination = tmp_path / "materialized" / "manifest.json"
-    result = provider.materialize(artifact, destination)
-
-    assert result == destination
-    assert provider.get_bytes(artifact) == data
-    assert destination.read_bytes() == data
-    assert custody_path.read_bytes() == data
-    assert os.stat(destination).st_ino != os.stat(custody_path).st_ino
-    assert stat.S_IMODE(destination.stat().st_mode) & 0o077 == 0
 
 
 def test_public_imports_do_not_load_web_package(tmp_path: Path) -> None:
@@ -282,17 +216,9 @@ def test_public_imports_do_not_load_web_package(tmp_path: Path) -> None:
             "-c",
             (
                 "import sys; "
-                "from feedbax.persistence import (ImmutableArtifactBlobProvider, "
-                "ImmutableArtifactBlobProviderSpec, "
-                "open_immutable_artifact_blob_provider); "
-                "from feedbax.contracts.artifact_custody import "
-                "ImmutableArtifactBlobProviderConfig; "
-                "from feedbax.persistence.artifact_custody import "
-                "ArtifactBlobIntegrityError; "
+                "from feedbax.persistence import ImmutableArtifactBlobProvider; "
+                "from feedbax.persistence.artifact_custody import ArtifactBlobIntegrityError; "
                 "assert ImmutableArtifactBlobProvider; "
-                "assert ImmutableArtifactBlobProviderSpec; "
-                "assert ImmutableArtifactBlobProviderConfig; "
-                "assert open_immutable_artifact_blob_provider; "
                 "assert ArtifactBlobIntegrityError; "
                 "assert not any(n == 'feedbax.web' or n.startswith('feedbax.web.') "
                 "for n in sys.modules)"
@@ -309,39 +235,10 @@ def test_public_imports_do_not_load_web_package(tmp_path: Path) -> None:
     assert CanonicalProvider is ImmutableArtifactBlobProvider
 
 
-def test_portable_provider_spec_has_exact_root_free_json_and_round_trips() -> None:
-    expected = {
-        "schema_id": "feedbax.spec.immutable_artifact_blob_provider",
-        "schema_version": "feedbax.spec.immutable_artifact_blob_provider.v1",
-        "kind": "feedbax-local-sha256-cas",
-        "config": {"storage_backend": "feedbax-local"},
-    }
-    spec = ImmutableArtifactBlobProviderSpec()
-
-    assert spec.model_dump(mode="json") == expected
-    assert spec.model_dump_json() == json.dumps(expected, separators=(",", ":"))
-    assert ImmutableArtifactBlobProviderSpec.model_validate_json(spec.model_dump_json()) == spec
-    assert "root" not in spec.model_dump_json()
-
-
-def test_mapping_and_model_factory_bind_the_same_explicit_root(tmp_path: Path) -> None:
-    explicit_root = tmp_path / "custody"
-    spec = ImmutableArtifactBlobProviderSpec()
-
-    from_model = open_immutable_artifact_blob_provider(spec, explicit_root=explicit_root)
-    from_mapping = open_immutable_artifact_blob_provider(
-        spec.model_dump(mode="json"),
-        explicit_root=explicit_root,
-    )
-
-    assert from_model == from_mapping
-    assert from_model.root == explicit_root.resolve()
-    assert from_model.storage_backend == "feedbax-local"
-
-
 @pytest.mark.parametrize(
     "explicit_root",
     [
+        None,
         "",
         "relative/custody",
         "~/custody",
@@ -350,27 +247,9 @@ def test_mapping_and_model_factory_bind_the_same_explicit_root(tmp_path: Path) -
         "/tmp/custody\0escape",
     ],
 )
-def test_provider_and_factory_reject_ambient_or_unsafe_roots(explicit_root: str) -> None:
+def test_provider_rejects_ambient_or_unsafe_roots(explicit_root: str | None) -> None:
     with pytest.raises(ArtifactBlobReferenceError):
-        ImmutableArtifactBlobProvider(explicit_root)
-    with pytest.raises(ArtifactBlobReferenceError):
-        open_immutable_artifact_blob_provider({}, explicit_root=explicit_root)
-
-
-def test_factory_does_not_expand_environment_or_use_ambient_state(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    ambient = tmp_path / "ambient"
-    ambient.mkdir()
-    literal_root = tmp_path / "$FEEDBAX_CUSTODY"
-    monkeypatch.chdir(ambient)
-    monkeypatch.setenv("FEEDBAX_CUSTODY", str(tmp_path / "expanded"))
-
-    provider = open_immutable_artifact_blob_provider({}, explicit_root=literal_root)
-
-    assert provider.root == literal_root
-    assert provider.root != Path(os.environ["FEEDBAX_CUSTODY"])
+        ImmutableArtifactBlobProvider(explicit_root)  # type: ignore[arg-type]
 
 
 def test_provider_canonicalizes_explicit_macos_alias_root() -> None:
@@ -394,187 +273,52 @@ def test_provider_rejects_arbitrary_explicit_root_symlink(tmp_path: Path) -> Non
     assert list(target.iterdir()) == []
 
 
-@pytest.mark.parametrize(
-    ("update", "diagnostic"),
-    [
-        ({"schema_id": "feedbax.spec.other"}, "schema_id"),
-        ({"root": "/tmp/ambient-root"}, "root"),
-        (
-            {"schema_version": "feedbax.spec.immutable_artifact_blob_provider.v0"},
-            "current_version",
-        ),
-        ({"kind": "python:dynamic.provider"}, "kind"),
-        ({"config": {"storage_backend": "s3"}}, "storage_backend"),
-    ],
-)
-def test_factory_rejects_unsupported_portable_provider_fields(
-    tmp_path: Path,
-    update: dict[str, object],
-    diagnostic: str,
-) -> None:
-    payload = ImmutableArtifactBlobProviderSpec().model_dump(mode="json")
-    payload.update(update)
-
-    with pytest.raises(ArtifactBlobReferenceError, match=diagnostic):
-        open_immutable_artifact_blob_provider(payload, explicit_root=tmp_path / "custody")
-
 
 @pytest.mark.parametrize(
-    "artifact_id",
+    "object_id",
     [
         "",
         "/tmp/blob",
         "file:///tmp/blob",
-        "http://sha256/" + "a" * 64,
-        "artifact://other/" + "a" * 64,
-        "artifact://sha256/abc",
-        "artifact://sha256/" + "g" * 64,
-        "artifact://sha256/" + "A" * 64,
-        "artifact://sha256/" + "a" * 64 + ".json",
-        "artifact://sha256/" + "a" * 64 + "/extra",
-        "artifact://sha256/" + "a" * 64 + "/",
-        "artifact://sha256/" + "a" * 64 + "?download=1",
-        "artifact://sha256/" + "a" * 64 + "#fragment",
-        "artifact://user@sha256/" + "a" * 64,
-        "artifact://sha256:443/" + "a" * 64,
-        "artifact://sha256/" + "%61" * 64,
+        "artifact://sha256/" + "a" * 64,
+        "content-object://other/" + "a" * 64,
+        "content-object://sha256/abc",
+        "content-object://sha256/" + "g" * 64,
+        "content-object://sha256/" + "A" * 64,
+        "content-object://sha256/" + "a" * 64 + ".json",
+        "content-object://sha256/" + "a" * 64 + "/extra",
+        "content-object://sha256/" + "a" * 62 + "/..",
+        "content-object://sha256/" + "a" * 64 + "?download=1",
+        "content-object://sha256/" + "%61" * 64,
     ],
 )
-def test_malformed_or_mutable_artifact_ids_are_rejected(
-    tmp_path: Path,
-    artifact_id: str,
-) -> None:
+def test_malformed_object_ids_are_rejected(tmp_path: Path, object_id: str) -> None:
     provider = ImmutableArtifactBlobProvider(tmp_path / "custody")
 
     with pytest.raises(ArtifactBlobReferenceError):
-        provider.get_bytes(artifact_id, size_bytes=0)
-
-
-@pytest.mark.parametrize(
-    "reference",
-    [
-        ArtifactRef(role="payload", logical_name="blob", sha256="a" * 64, size_bytes=0),
-        ArtifactRef(
-            role="payload",
-            logical_name="blob",
-            artifact_id=_VALID_ARTIFACT_ID,
-            uri=_VALID_ARTIFACT_ID,
-            size_bytes=0,
-        ),
-        ArtifactRef(
-            role="payload",
-            logical_name="blob",
-            artifact_id=_VALID_ARTIFACT_ID,
-            sha256=_VALID_DIGEST,
-            uri=_VALID_ARTIFACT_ID,
-        ),
-        ArtifactRef(
-            role="payload",
-            logical_name="blob",
-            artifact_id=_VALID_ARTIFACT_ID,
-            sha256="b" * 64,
-            uri=_VALID_ARTIFACT_ID,
-            size_bytes=0,
-        ),
-        ArtifactRef(
-            role="payload",
-            logical_name="blob",
-            artifact_id=_VALID_ARTIFACT_ID,
-            sha256=_VALID_DIGEST,
-            uri=_VALID_ARTIFACT_ID,
-            size_bytes=-1,
-        ),
-        ArtifactRef(
-            role="payload",
-            logical_name="blob",
-            artifact_id=_VALID_ARTIFACT_ID,
-            sha256=_VALID_DIGEST,
-            uri=_VALID_ARTIFACT_ID,
-            size_bytes=0,
-            storage_backend="unsupported",
-        ),
-        ArtifactRef.model_construct(
-            role="payload",
-            logical_name="blob",
-            artifact_id=_VALID_ARTIFACT_ID,
-            sha256=_VALID_DIGEST,
-            uri=_VALID_ARTIFACT_ID,
-            size_bytes=True,
-            storage_backend="feedbax-local",
-        ),
-    ],
-)
-def test_invalid_artifact_ref_fields_are_rejected(
-    tmp_path: Path,
-    reference: ArtifactRef,
-) -> None:
-    provider = ImmutableArtifactBlobProvider(tmp_path / "custody")
-
-    with pytest.raises(ArtifactBlobReferenceError):
-        provider.get_bytes(reference)
+        provider.get_object(object_id, size_bytes=0)
 
 
 def test_raw_id_requires_valid_size_and_ref_override_must_agree(tmp_path: Path) -> None:
     provider = ImmutableArtifactBlobProvider(tmp_path / "custody")
     data = b"size-bound"
-    artifact = provider.store_bytes(data, role="payload", logical_name="blob")
+    ref = provider.store_object(data)
 
     with pytest.raises(ArtifactBlobReferenceError, match="required"):
-        provider.get_bytes(artifact.artifact_id or "")
+        provider.get_object(ref.object_id)
     with pytest.raises(ArtifactBlobReferenceError):
-        provider.get_bytes(artifact.artifact_id or "", size_bytes=-1)
+        provider.get_object(ref.object_id, size_bytes=-1)
     with pytest.raises(ArtifactBlobReferenceError):
-        provider.get_bytes(artifact.artifact_id or "", size_bytes=True)
+        provider.get_object(ref.object_id, size_bytes=True)
     with pytest.raises(ArtifactBlobReferenceError, match="does not match"):
-        provider.get_bytes(artifact, size_bytes=len(data) + 1)
+        provider.get_object(ref, size_bytes=len(data) + 1)
 
 
-@pytest.mark.parametrize(
-    "uri",
-    [
-        None,
-        "/tmp/local-blob",
-        "artifact://sha256/abc",
-        "artifact://sha256/" + "b" * 64,
-    ],
-)
-def test_artifact_ref_requires_exact_canonical_uri(tmp_path: Path, uri: str | None) -> None:
+def test_missing_object_is_rejected(tmp_path: Path) -> None:
     provider = ImmutableArtifactBlobProvider(tmp_path / "custody")
-    artifact = provider.store_bytes(b"data", role="payload", logical_name="blob")
-
-    with pytest.raises(ArtifactBlobReferenceError):
-        provider.get_bytes(artifact.model_copy(update={"uri": uri}))
-
-
-def test_fixed_provider_identity_and_reserved_metadata_are_enforced(tmp_path: Path) -> None:
-    with pytest.raises(ArtifactBlobReferenceError, match="unsupported"):
-        ImmutableArtifactBlobProvider(
-            tmp_path / "named-custody",
-            storage_backend="feedbax-archive",
-        )
-    with pytest.raises(ArtifactBlobCustodyError, match="explicit"):
-        ImmutableArtifactBlobProvider(None)  # type: ignore[arg-type]
-
-    provider = ImmutableArtifactBlobProvider(tmp_path / "custody")
-    artifact = provider.store_bytes(b"data", role="payload", logical_name="blob")
-    assert artifact.storage_backend == "feedbax-local"
-    with pytest.raises(ArtifactBlobReferenceError, match="relative_path"):
-        provider.store_bytes(
-            b"data",
-            role="payload",
-            logical_name="blob",
-            metadata={"relative_path": "elsewhere"},
-        )
-    with pytest.raises(ArtifactBlobReferenceError, match="relative_path"):
-        provider.get_bytes(artifact.model_copy(update={"metadata": {"relative_path": "elsewhere"}}))
-
-
-def test_missing_blob_is_rejected(tmp_path: Path) -> None:
-    provider = ImmutableArtifactBlobProvider(tmp_path / "custody")
-    missing_id = "artifact://sha256/" + "a" * 64
 
     with pytest.raises(FileNotFoundError, match="missing"):
-        provider.get_bytes(missing_id, size_bytes=1)
+        provider.get_object("content-object://sha256/" + "a" * 64, size_bytes=1)
 
 
 @pytest.mark.parametrize("tampered", [b"VWXYZ", b"abc", b"abcdefgh"])
@@ -583,29 +327,26 @@ def test_hash_truncation_and_extension_tampering_are_rejected(
     tampered: bytes,
 ) -> None:
     provider = ImmutableArtifactBlobProvider(tmp_path / tampered.hex())
-    original = b"abcde"
-    artifact = provider.store_bytes(original, role="payload", logical_name="blob")
-    path = _artifact_path(provider.root, artifact.sha256 or "")
+    ref = provider.store_object(b"abcde")
+    path = provider.object_path(ref)
     assert not path.stat().st_mode & 0o222
     with writable_store_object(path):
         path.write_bytes(tampered)
 
     with pytest.raises(ArtifactBlobIntegrityError):
-        provider.get_bytes(artifact)
+        provider.get_object(ref)
 
 
 def test_verified_publication_replaces_corrupt_canonical_blob(tmp_path: Path) -> None:
     provider = ImmutableArtifactBlobProvider(tmp_path / "custody")
     intended = b"right"
-    corrupt = b"wrong"
     digest = hashlib.sha256(intended).hexdigest()
     path = _artifact_path(provider.root, digest)
     path.parent.mkdir(parents=True)
-    path.write_bytes(corrupt)
+    path.write_bytes(b"wrong")
 
     old_inode = path.stat().st_ino
-    artifact = provider.store_bytes(intended, role="payload", logical_name="blob")
-    assert artifact.sha256 == digest
+    assert provider.store_object(intended).sha256 == digest
     assert path.read_bytes() == intended
     assert path.stat().st_ino != old_inode
 
@@ -695,12 +436,7 @@ def test_shared_writer_parent_swap_cannot_write_outside_custody(
     )
 
     with pytest.raises(ArtifactBlobContainmentError, match="identity changed"):
-        store_bytes_artifact(
-            data,
-            root=root,
-            role="payload",
-            logical_name="blob",
-        )
+        ImmutableArtifactBlobProvider(root).store_object(data)
 
     assert swapped
     assert not (outside / digest).exists()
@@ -731,7 +467,7 @@ def test_shared_writer_never_cleanup_deletes_late_foreign_replacement(
     )
 
     with pytest.raises(ArtifactBlobContainmentError, match="forced failure"):
-        store_bytes_artifact(data, root=root, role="payload", logical_name="blob")
+        ImmutableArtifactBlobProvider(root).store_object(data)
 
     assert canonical_path.read_bytes() == foreign
     assert not list(canonical_path.parent.glob(".feedbax-artifact-*.tmp"))
@@ -741,20 +477,15 @@ def test_shared_writer_is_atomic_and_idempotent_under_concurrent_calls(tmp_path:
     root = tmp_path / "custody"
     data = b"concurrent exact bytes"
 
-    def store_once(index: int) -> ArtifactRef:
-        return store_bytes_artifact(
-            data,
-            root=root,
-            role=f"payload-{index}",
-            logical_name=f"blob-{index}",
-        )
+    def store_once(index: int) -> ContentObjectRef:
+        return ImmutableArtifactBlobProvider(root).store_object(data)
 
     with ThreadPoolExecutor(max_workers=8) as executor:
         refs = list(executor.map(store_once, range(16)))
 
     digest = hashlib.sha256(data).hexdigest()
     canonical_path = _artifact_path(root, digest)
-    assert {ref.artifact_id for ref in refs} == {f"artifact://sha256/{digest}"}
+    assert {ref.sha256 for ref in refs} == {digest}
     assert canonical_path.read_bytes() == data
     assert list(canonical_path.parent.glob(".feedbax-materialization-staging/*")) == []
 
@@ -795,9 +526,9 @@ def test_shared_writer_preserves_replaced_staging_container(
         custody_module, "_publish_materialized_file_no_replace", replace_staging_then_link
     )
 
-    artifact = store_bytes_artifact(data, root=root, role="payload", logical_name="blob")
+    ref = ImmutableArtifactBlobProvider(root).store_object(data)
 
-    assert artifact.sha256 == digest
+    assert ref.sha256 == digest
     assert foreign_identity is not None
     surviving_stat = staging_path.stat()
     assert (surviving_stat.st_dev, surviving_stat.st_ino) == foreign_identity
@@ -814,16 +545,12 @@ def test_shared_writer_suffix_works_through_trusted_darwin_var_alias(tmp_path: P
     alias_root = Path("/var") / Path(str(tmp_path)[len(canonical_prefix) :]) / "suffix-root"
     data = b"suffix-compatible"
 
-    artifact = store_bytes_artifact(
-        data,
-        root=alias_root,
-        role="payload",
-        logical_name="blob.bin",
-    )
+    provider = ImmutableArtifactBlobProvider(alias_root)
+    ref = provider.store_object(data)
 
     digest = hashlib.sha256(data).hexdigest()
-    assert artifact.sha256 == digest
-    assert Path(artifact.uri or "").read_bytes() == data
+    assert ref.sha256 == digest
+    assert provider.object_path(ref).read_bytes() == data
     assert (
         alias_root.resolve() / "artifacts" / "sha256" / digest[:2] / digest
     ).read_bytes() == data
@@ -842,7 +569,7 @@ def test_parent_symlink_escape_is_rejected(tmp_path: Path) -> None:
     provider = ImmutableArtifactBlobProvider(root)
 
     with pytest.raises(ArtifactBlobContainmentError):
-        provider.get_bytes(f"artifact://sha256/{digest}", size_bytes=len(data))
+        provider.get_object(f"content-object://sha256/{digest}", size_bytes=len(data))
 
 
 def test_canonical_file_symlink_is_rejected(tmp_path: Path) -> None:
@@ -856,208 +583,29 @@ def test_canonical_file_symlink_is_rejected(tmp_path: Path) -> None:
     path.symlink_to(outside)
 
     with pytest.raises(ArtifactBlobContainmentError):
-        provider.get_bytes(f"artifact://sha256/{digest}", size_bytes=len(data))
+        provider.get_object(f"content-object://sha256/{digest}", size_bytes=len(data))
 
 
-def test_non_regular_blob_and_hardlink_alias_are_rejected(tmp_path: Path) -> None:
+def test_non_regular_blob_and_hardlink_alias_are_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     non_regular_provider = ImmutableArtifactBlobProvider(tmp_path / "non-regular")
     data = b"payload"
     digest = hashlib.sha256(data).hexdigest()
     directory_blob = _artifact_path(non_regular_provider.root, digest)
     directory_blob.mkdir(parents=True)
     with pytest.raises(ArtifactBlobIntegrityError, match="regular"):
-        non_regular_provider.get_bytes(
-            f"artifact://sha256/{digest}",
+        non_regular_provider.get_object(
+            f"content-object://sha256/{digest}",
             size_bytes=len(data),
         )
 
     alias_provider = ImmutableArtifactBlobProvider(tmp_path / "hardlink")
-    artifact = alias_provider.store_bytes(data, role="payload", logical_name="blob")
-    canonical_path = _artifact_path(alias_provider.root, artifact.sha256 or "")
-    os.link(canonical_path, tmp_path / "mutable-alias.bin")
+    ref = alias_provider.store_object(data)
+    forget_read_objects(monkeypatch)
+    os.link(alias_provider.object_path(ref), tmp_path / "mutable-alias.bin")
     with pytest.raises(ArtifactBlobIntegrityError, match="hard-link"):
-        alias_provider.get_bytes(artifact)
-
-
-def test_materialize_rejects_existing_symlink_and_cas_destinations(tmp_path: Path) -> None:
-    provider = ImmutableArtifactBlobProvider(tmp_path / "custody")
-    data = b"payload"
-    artifact = provider.store_bytes(data, role="payload", logical_name="blob")
-
-    existing = tmp_path / "existing.bin"
-    existing.write_bytes(b"do not replace")
-    with pytest.raises(FileExistsError):
-        provider.materialize(artifact, existing)
-    assert existing.read_bytes() == b"do not replace"
-
-    symlink = tmp_path / "destination-link"
-    target = tmp_path / "symlink-target"
-    symlink.symlink_to(target)
-    with pytest.raises(FileExistsError):
-        provider.materialize(artifact, symlink)
-
-    inside_cas = provider.root / "artifacts" / "sha256" / "materialized.bin"
-    with pytest.raises(ArtifactBlobContainmentError):
-        provider.materialize(artifact, inside_cas)
-
-    real_parent = tmp_path / "real-parent"
-    real_parent.mkdir()
-    symlink_parent = tmp_path / "symlink-parent"
-    symlink_parent.symlink_to(real_parent, target_is_directory=True)
-    with pytest.raises(ArtifactBlobContainmentError):
-        provider.materialize(artifact, symlink_parent / "output.bin")
-
-
-def test_materialize_works_through_trusted_darwin_tmp_alias(tmp_path: Path) -> None:
-    if sys.platform != "darwin" or not Path("/tmp").is_symlink():
-        pytest.skip("requires Darwin's canonical /tmp alias")
-    provider = ImmutableArtifactBlobProvider(tmp_path / "custody")
-    data = b"trusted-alias-materialization"
-    artifact = provider.store_bytes(data, role="payload", logical_name="blob")
-    alias_parent = Path(tempfile.mkdtemp(prefix="feedbax-materialize-", dir="/tmp"))
-    destination = alias_parent / "output.bin"
-    try:
-        result = provider.materialize(artifact, destination)
-
-        assert result == destination
-        assert destination.read_bytes() == data
-        custody_path = _artifact_path(provider.root, artifact.sha256 or "")
-        assert destination.stat().st_ino != custody_path.stat().st_ino
-    finally:
-        shutil.rmtree(alias_parent)
-
-
-@pytest.mark.parametrize(
-    "destination",
-    ["relative.bin", "~/output.bin", "$FEEDBAX_OUTPUT/output.bin", "/tmp/../output.bin"],
-)
-def test_materialize_rejects_ambient_or_unsafe_destinations(
-    tmp_path: Path,
-    destination: str,
-) -> None:
-    provider = ImmutableArtifactBlobProvider(tmp_path / "custody")
-    artifact = provider.store_bytes(b"payload", role="payload", logical_name="blob")
-
-    with pytest.raises(ArtifactBlobReferenceError):
-        provider.materialize(artifact, destination)
-
-
-def test_materialize_parent_swap_fails_closed_and_preserves_complete_owned_orphan(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    provider = ImmutableArtifactBlobProvider(tmp_path / "custody")
-    artifact = provider.store_bytes(b"payload", role="payload", logical_name="blob")
-    destination_parent = tmp_path / "destination"
-    destination_parent.mkdir()
-    moved_parent = tmp_path / "pinned-destination"
-    cas_alias_target = provider.root / "artifacts" / "sha256" / "alias-target"
-    cas_alias_target.mkdir()
-    destination = destination_parent / "output.bin"
-    original_link = custody_module._publish_materialized_file_no_replace
-    swapped = False
-
-    def swap_parent_then_link(
-        temporary_name: str,
-        destination_name: str,
-        *,
-        temporary_parent_descriptor: int,
-        parent_descriptor: int,
-    ) -> None:
-        nonlocal swapped
-        destination_parent.rename(moved_parent)
-        destination_parent.symlink_to(cas_alias_target, target_is_directory=True)
-        swapped = True
-        original_link(
-            temporary_name,
-            destination_name,
-            temporary_parent_descriptor=temporary_parent_descriptor,
-            parent_descriptor=parent_descriptor,
-        )
-
-    monkeypatch.setattr(
-        custody_module, "_publish_materialized_file_no_replace", swap_parent_then_link
-    )
-
-    with pytest.raises(ArtifactBlobContainmentError, match="identity changed"):
-        provider.materialize(artifact, destination)
-
-    assert swapped
-    assert (moved_parent / destination.name).read_bytes() == b"payload"
-    assert not (cas_alias_target / destination.name).exists()
-
-
-def test_materialize_never_cleanup_deletes_late_foreign_replacement(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    provider = ImmutableArtifactBlobProvider(tmp_path / "custody")
-    artifact = provider.store_bytes(b"payload", role="payload", logical_name="blob")
-    destination = tmp_path / "destination" / "output.bin"
-    foreign = b"foreign-materialization-replacement"
-    original_recheck = custody_module._recheck_directory_chain
-
-    def replace_after_verification(records: object) -> None:
-        original_recheck(records)  # type: ignore[arg-type]
-        if not destination.exists():
-            return
-        destination.unlink()
-        destination.write_bytes(foreign)
-        raise ArtifactBlobContainmentError("forced failure after foreign replacement")
-
-    monkeypatch.setattr(custody_module, "_recheck_directory_chain", replace_after_verification)
-
-    with pytest.raises(ArtifactBlobContainmentError, match="forced failure"):
-        provider.materialize(artifact, destination)
-
-    assert destination.read_bytes() == foreign
-    assert not list(destination.parent.glob(".feedbax-materialize-*.tmp"))
-
-
-def test_materialize_preserves_replaced_staging_container(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    provider = ImmutableArtifactBlobProvider(tmp_path / "custody")
-    artifact = provider.store_bytes(b"payload", role="payload", logical_name="blob")
-    destination_parent = tmp_path / "destination"
-    destination = destination_parent / "output.bin"
-    staging_path = destination_parent / ".feedbax-materialization-staging"
-    moved_staging = tmp_path / "moved-materialization-staging"
-    original_link = custody_module._publish_materialized_file_no_replace
-    foreign_identity: tuple[int, int] | None = None
-
-    def replace_staging_then_link(
-        temporary_name: str,
-        destination_name: str,
-        *,
-        temporary_parent_descriptor: int,
-        parent_descriptor: int,
-    ) -> None:
-        nonlocal foreign_identity
-        staging_path.rename(moved_staging)
-        staging_path.mkdir(mode=0o700)
-        foreign_stat = staging_path.stat()
-        foreign_identity = (foreign_stat.st_dev, foreign_stat.st_ino)
-        original_link(
-            temporary_name,
-            destination_name,
-            temporary_parent_descriptor=temporary_parent_descriptor,
-            parent_descriptor=parent_descriptor,
-        )
-
-    monkeypatch.setattr(
-        custody_module, "_publish_materialized_file_no_replace", replace_staging_then_link
-    )
-
-    assert provider.materialize(artifact, destination) == destination
-
-    assert destination.read_bytes() == b"payload"
-    assert foreign_identity is not None
-    surviving_stat = staging_path.stat()
-    assert (surviving_stat.st_dev, surviving_stat.st_ino) == foreign_identity
-    assert list(staging_path.iterdir()) == []
-    assert list(moved_staging.iterdir()) == []
+        alias_provider.get_object(ref)
 
 
 def test_missing_descriptor_capability_fails_closed_with_public_error(
@@ -1065,9 +613,9 @@ def test_missing_descriptor_capability_fails_closed_with_public_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider = ImmutableArtifactBlobProvider(tmp_path / "custody")
-    artifact = provider.store_bytes(b"payload", role="payload", logical_name="blob")
+    ref = provider.store_object(b"payload")
     forget_read_objects(monkeypatch)
     monkeypatch.setattr(custody_module.os, "O_NOFOLLOW", 0)
 
     with pytest.raises(ArtifactBlobContainmentError, match="no-follow"):
-        provider.get_bytes(artifact)
+        provider.get_object(ref)

@@ -579,18 +579,6 @@ CROSS_FIELD_REFINEMENTS.update(
                 " patch.path === 'model_attachments' || patch.path.startsWith('model_attachments.')))",
             ),
         ),
-        "SelectionSpec": (
-            _typescript_refinement(
-                "selection.identity",
-                "unsupported SelectionSpec schema identity",
-                "value.schema_id !== 'feedbax.spec.selection' || value.schema_version !== 'feedbax.spec.selection.v2'",
-            ),
-            _typescript_refinement(
-                "selection.mode",
-                "selection fields must match selection mode",
-                "(value.mode === 'explicit' && (value.query != null || value.frozen_refs.length > 0 || value.frozen_at != null)) || (value.mode === 'query' && (value.query == null || value.ids.length > 0 || value.frozen_refs.length > 0 || value.frozen_at != null)) || (value.mode === 'frozen' && (value.query == null || value.frozen_refs.length === 0 || value.ids.length > 0))",
-            ),
-        ),
     }
 )
 
@@ -644,7 +632,6 @@ REGISTERED_CONSTRAINT_VALIDATORS: dict[str, frozenset[str]] = {
     "StudioTrajectorySampleAxis": frozenset({"validate_values_length"}),
     "StudioTrajectoryTrack": frozenset({"validate_samples_shape"}),
     "BatchScheduleOriginSpec": frozenset({"_validate_origin"}),
-    "SelectionSpec": frozenset({"_validate_selection_spec"}),
     "ModelEditRequest": frozenset({"_variant_has_step"}),
     "AddSetEntry": frozenset({"_one_set"}),
     "SetEntryTask": frozenset({"_one_set"}),

@@ -1,4 +1,4 @@
-"""Portable contract for opening the immutable local artifact blob provider."""
+"""Contracts of the content Store: object, tree and manifest references, retention records and the provider protocol."""
 
 from __future__ import annotations
 
@@ -6,17 +6,13 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 import unicodedata
-from typing import Annotated, Any, Literal, Protocol
+from typing import Annotated, Literal, Protocol
 
 from pydantic import Field, RootModel, field_validator, model_validator
 
-from feedbax.contracts.base import ArtifactRef, StrictModel
+from feedbax.contracts.base import StrictModel
 
 
-IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_ID = "feedbax.spec.immutable_artifact_blob_provider"
-IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION = "feedbax.spec.immutable_artifact_blob_provider.v1"
-IMMUTABLE_ARTIFACT_BLOB_PROVIDER_KIND = "feedbax-local-sha256-cas"
-IMMUTABLE_ARTIFACT_BLOB_STORAGE_BACKEND = "feedbax-local"
 CONTENT_OBJECT_REF_SCHEMA_ID = "feedbax.spec.content_object_ref"
 CONTENT_OBJECT_REF_SCHEMA_VERSION = "feedbax.spec.content_object_ref.v1"
 CONTENT_TREE_SCHEMA_ID = "feedbax.spec.content_tree"
@@ -58,10 +54,6 @@ class ArtifactBlobContainmentError(ArtifactBlobCustodyError):
 
 class ContentManifestConflictError(ArtifactBlobCustodyError):
     """One manifest kind/id was already pinned to different exact bytes."""
-
-
-class LegacyContentFormatError(ArtifactBlobCustodyError):
-    """A successor runtime was given input accepted only by the offline migrator."""
 
 
 def _canonical_content_path(value: str) -> str:
@@ -210,10 +202,6 @@ class ContentBinding(StrictModel):
     binding_name: str = Field(min_length=1)
     root_kind: str = Field(min_length=1)
     tree: ContentTreeRef
-
-
-
-
 
 
 def _require_utc(value: datetime) -> datetime:
@@ -372,22 +360,6 @@ class ArtifactBlobProvider(Protocol):
     @property
     def root(self) -> Path: ...
 
-    def store_bytes(
-        self,
-        data: bytes,
-        *,
-        role: str,
-        logical_name: str,
-        media_type: str = "application/octet-stream",
-        metadata: Mapping[str, Any] | None = None,
-    ) -> ArtifactRef: ...
-
-    def get_bytes(
-        self,
-        artifact: ArtifactRef | str,
-        *,
-        size_bytes: int | None = None,
-    ) -> bytes: ...
 
     def store_object(self, data: bytes) -> ContentObjectRef: ...
 
@@ -437,27 +409,6 @@ class ArtifactBlobProvider(Protocol):
     ) -> tuple[ContentTreeRef, ContentRootRecord]: ...
 
 
-class ImmutableArtifactBlobProviderConfig(StrictModel):
-    """Portable configuration for the fixed local SHA-256 CAS provider."""
-
-    storage_backend: Literal["feedbax-local"] = IMMUTABLE_ARTIFACT_BLOB_STORAGE_BACKEND
-
-
-class ImmutableArtifactBlobProviderSpec(StrictModel):
-    """Root-free portable specification for immutable artifact blob custody."""
-
-    schema_id: Literal["feedbax.spec.immutable_artifact_blob_provider"] = (
-        IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_ID
-    )
-    schema_version: Literal["feedbax.spec.immutable_artifact_blob_provider.v1"] = (
-        IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION
-    )
-    kind: Literal["feedbax-local-sha256-cas"] = IMMUTABLE_ARTIFACT_BLOB_PROVIDER_KIND
-    config: ImmutableArtifactBlobProviderConfig = Field(
-        default_factory=ImmutableArtifactBlobProviderConfig
-    )
-
-
 __all__ = [
     "CONTENT_BINDING_SCHEMA_ID",
     "CONTENT_BINDING_SCHEMA_VERSION",
@@ -480,10 +431,6 @@ __all__ = [
     "CONTENT_TREE_REF_PREFIX",
     "CONTENT_TREE_SCHEMA_ID",
     "CONTENT_TREE_SCHEMA_VERSION",
-    "IMMUTABLE_ARTIFACT_BLOB_PROVIDER_KIND",
-    "IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_ID",
-    "IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION",
-    "IMMUTABLE_ARTIFACT_BLOB_STORAGE_BACKEND",
     "ArtifactBlobContainmentError",
     "ArtifactBlobCustodyError",
     "ArtifactBlobIntegrityError",
@@ -504,7 +451,4 @@ __all__ = [
     "ContentTree",
     "ContentTreeFile",
     "ContentTreeRef",
-    "ImmutableArtifactBlobProviderConfig",
-    "ImmutableArtifactBlobProviderSpec",
-    "LegacyContentFormatError",
 ]

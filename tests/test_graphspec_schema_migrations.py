@@ -25,15 +25,6 @@ from feedbax.contracts.array_values import (
     ARRAY_VALUE_SCHEMA_ID,
     ARRAY_VALUE_SCHEMA_VERSION,
 )
-from feedbax.contracts.base import ParentRef
-from feedbax.contracts.manifest import (
-    GraphSpecManifest,
-    ModelArtifactManifest,
-    SpecPayload,
-    load_graph_spec_from_manifest,
-    spec_payload,
-)
-from feedbax.persistence.manifest_index import write_manifest
 from feedbax.contracts.migrations import (
     UnsupportedSpecVersion,
     migrate_graph_spec,
@@ -131,10 +122,6 @@ def test_acausal_graph_spec_rejects_unknown_extra_fields() -> None:
         AcausalGraphSpec.model_validate({**_acausal_graph_payload(), "unknown": True})
 
 
-
-
-
-
 def test_nested_acausal_reader_preserves_component_revisions_through_containers(tmp_path):
     from feedbax.contracts.component_history import Change, History
     from tests.support.component_owners import register_owners
@@ -159,7 +146,6 @@ def test_nested_acausal_reader_preserves_component_revisions_through_containers(
     ReaderOwner.component_history = ReaderMass.component_history = history
     registry = ComponentRegistry()
     register_owners(registry, "reader", ReaderOwner, ReaderMass)
-    node = {"type": "reader.ReaderOwner", "params": {"value": 0}, "revision": 1}
     physical_node = {"type": "reader.ReaderMass", "params": {"value": 0}, "revision": 1}
     inner = {
         "schema_id": ACAUSAL_GRAPH_SCHEMA_ID,
@@ -176,34 +162,13 @@ def test_nested_acausal_reader_preserves_component_revisions_through_containers(
     direct = migrate_structured_spec_payload(
         "AcausalGraphSpec", acausal, component_registry=registry
     )
-    causal = {
-        "schema_id": GRAPH_SPEC_SCHEMA_ID,
-        "schema_version": GRAPH_SPEC_SCHEMA_VERSION,
-        "nodes": {
-            "owner": node,
-            "plant": {"type": "feedbax.AcausalSystem"},
-        },
-        "subgraphs": {"plant": acausal},
-    }
-    manifest = GraphSpecManifest(
-        id="feedbax-graph-spec:reader",
-        graph_spec=SpecPayload(kind="GraphSpec", inline=causal),
-    )
-    manifest_path = tmp_path / "manifest.json"
-    manifest_path.write_text(manifest.model_dump_json())
-    loaded_manifest = load_graph_spec_from_manifest(manifest_path, component_registry=registry)
     expected = {"type": "reader.ReaderMass", "params": {"value": 1}, "revision": 2}
-    for graph in (
-        direct.payload,
-        loaded_manifest.payload["subgraphs"]["plant"],
-    ):
-        assert graph["schema_version"] == ACAUSAL_GRAPH_SCHEMA_VERSION
-        assert {key: graph["nodes"]["owner"][key] for key in expected} == expected
-        nested = graph["subgraphs"]["child"]
-        assert nested["schema_version"] == ACAUSAL_GRAPH_SCHEMA_VERSION
-        assert {key: nested["nodes"]["owner"][key] for key in expected} == expected
-    assert loaded_manifest.payload["nodes"]["owner"]["params"] == {"value": 1}
-    assert node == {"type": "reader.ReaderOwner", "params": {"value": 0}, "revision": 1}
+    graph = direct.payload
+    assert graph["schema_version"] == ACAUSAL_GRAPH_SCHEMA_VERSION
+    assert {key: graph["nodes"]["owner"][key] for key in expected} == expected
+    nested = graph["subgraphs"]["child"]
+    assert nested["schema_version"] == ACAUSAL_GRAPH_SCHEMA_VERSION
+    assert {key: nested["nodes"]["owner"][key] for key in expected} == expected
 
 
 @pytest.mark.parametrize("version", ["feedbax.spec.acausal_graph.v0", "feedbax.spec.acausal_graph.v1"])
@@ -258,26 +223,3 @@ def test_acausal_interior_rejects_component_param_array_values_at_typed_boundary
         AcausalGraphSpec.model_validate(payload)
 
 
-def test_model_artifact_parent_graph_spec_records_are_discoverable(tmp_path) -> None:
-    graph_manifest = GraphSpecManifest(
-        id="feedbax-graph-spec:referenced",
-        graph_spec=spec_payload("GraphSpec", _current_graph_payload()),
-    )
-    graph_manifest_path = write_manifest(graph_manifest, root=tmp_path, index=False)
-    model_manifest = ModelArtifactManifest(
-        id="feedbax-model-artifact:referenced",
-        graph_spec=ParentRef(
-            kind="GraphSpecManifest",
-            id=graph_manifest.id,
-            role="graph_spec",
-            uri=str(graph_manifest_path),
-        ),
-    )
-
-    result = load_graph_spec_from_manifest(model_manifest)
-
-    loaded_manifest = result.manifest
-    assert isinstance(loaded_manifest, GraphSpecManifest)
-    assert result.custody_manifest_id == graph_manifest.id
-    assert result.migration_records == loaded_manifest.migration_records
-    assert loaded_manifest.graph_spec.inline["schema_version"] == GRAPH_SPEC_SCHEMA_VERSION

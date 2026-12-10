@@ -295,12 +295,6 @@ from feedbax.contracts.jobs import (
     StudioTrainCheckpointSource,
     StudioSubmissionItem,
 )
-from feedbax.contracts.selection import (
-    ManifestPredicate,
-    SelectionPreview,
-    SelectionSpec,
-    TopKByMetricPerGroup,
-)
 from feedbax.contracts.value_schema import ValueSchema
 from feedbax.contracts.model_address import (
     AttachmentElement,
@@ -1055,10 +1049,6 @@ MODEL_TYPES: list[type[BaseModel]] = [
     TaskTrialSampleRequest,
     TaskTrialSampleResponse,
     ParentRef,
-    TopKByMetricPerGroup,
-    ManifestPredicate,
-    SelectionSpec,
-    SelectionPreview,
     SuccessPayload,
     SuccessResponse,
     ComponentListPayload,
@@ -1175,8 +1165,6 @@ CONTRACT_MODEL_NAMES = [
     "PenzaiInspectorResponse",
     "PenzaiNodeRequest",
     "SuccessResponse",
-    "SelectionSpec",
-    "SelectionPreview",
     "StudioRunTaskTrialSampleRequest",
     "TaskTrialSampleRequest",
     "TaskTrialSampleResponse",
@@ -1189,7 +1177,6 @@ MIGRATION_OR_NORMALIZATION_VALIDATORS = {
     ("StudioTaskBindingSpec", "reject_legacy_task_binding_contract"),
     ("PortType", "migrate_legacy_signal_port"),
     ("ComponentDefinition", "migrate_legacy_definition"),
-    ("SelectionSpec", "_normalize_mode_fields"),
     ("TaskTrialSampleRequest", "_normalize_model_without_period"),
 }
 
