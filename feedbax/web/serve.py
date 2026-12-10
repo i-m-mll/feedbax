@@ -111,7 +111,10 @@ def log_config() -> dict:
         name: formatter | {"fmt": "%(asctime)s %(process)d " + formatter["fmt"]}
         for name, formatter in LOGGING_CONFIG["formatters"].items()
     }
-    return LOGGING_CONFIG | {"formatters": formatters}
+    # Feedbax's own loggers write their warnings and errors to the same log; the package's NullHandler would otherwise
+    # drop them.
+    loggers = LOGGING_CONFIG["loggers"] | {"feedbax": {"handlers": ["default"], "level": "WARNING", "propagate": False}}
+    return LOGGING_CONFIG | {"formatters": formatters, "loggers": loggers}
 
 
 def _serve_worker(factory: str, listeners: list[socket.socket]) -> None:

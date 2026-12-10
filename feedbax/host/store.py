@@ -2189,13 +2189,18 @@ class Store:
         attempt_addresses: tuple[str, list[str]] | None = None,
         held_store: str | None = None,
         requests: list[str] | None = None,
+        standing_root: str | None = None,
+        launch_states: list[str] | None = None,
         **filters,
     ) -> dict:
         """Read jobs and what is derived from them.
 
         With ``requests``, reads the jobs of those requests, of the requests whose jobs were given an asked
         address, and the producers their edges name, and nothing else of the project. ``requests`` in the answer
-        names the requests whose jobs it holds in full.
+        names the requests whose jobs it holds in full. With ``standing_root`` as well, the jobs of a request are only
+        its live jobs and the job of its current receipt in that Store; its earlier attempts are detail, read by job
+        id. With ``launch_states``, a returned job carries its launch
+        only in one of those states; what is derived from the launches is the same.
         """
         addressed = None
         if attempt_addresses is not None:
@@ -2206,7 +2211,7 @@ class Store:
         if requests is None:
             jobs = self.jobs(**filters)
         else:
-            jobs, read = self._jobs_of_requests(requests, attempt_addresses, addressed, filters)
+            jobs, read = self._jobs_of_requests(requests, attempt_addresses, addressed, standing_root, filters)
         snapshot = {"cursor": self.event_head, "oldest_cursor": 0, "jobs": jobs}
         if read is not None:
             snapshot["requests"] = sorted(read)
@@ -2249,11 +2254,15 @@ class Store:
             )
         if addressed is not None:
             snapshot["attempt_addresses"] = addressed
+        if launch_states is not None:
+            for job in snapshot["jobs"]:
+                if job["state"] not in launch_states:
+                    job.pop("launch", None)
         return snapshot
 
     def _jobs_of_requests(
         self, requests: list[str], attempt_addresses: tuple[str, list[str]] | None,
-        addressed: dict[str, list[str]] | None, filters: dict,
+        addressed: dict[str, list[str]] | None, standing_root: str | None, filters: dict,
     ) -> tuple[list[dict], set[str]]:
         wanted = set(requests)
         if attempt_addresses is not None and filters.get("project") is not None:
@@ -2265,11 +2274,31 @@ class Store:
                      AND (project=? OR (store_id=? AND state IN {LIVE}))""",
                 (dump(sorted(addressed or ())), dump(addresses), filters["project"], filters.get("live_store_id")),
             ))
-        rows = self.jobs(**filters, requests=sorted(wanted))
+        if standing_root is None:
+            rows = self.jobs(**filters, requests=sorted(wanted))
+        else:
+            rows = self.jobs(**filters, requests=sorted(wanted), states=list(LIVE_STATES))
+            if current := self._current_attempts(standing_root, wanted) - {row["id"] for row in rows}:
+                rows += self.jobs(**{**filters, "job_ids": sorted(current)})
         read = {row["id"] for row in rows}
         if producers := sorted({edge["job_id"] for row in rows for edge in row["edges"]} - read):
             rows += self.jobs(**{**filters, "job_ids": producers})
         return rows, wanted
+
+    def _current_attempts(self, root: str, requests: set[str]) -> set[str]:
+        """The jobs of ``requests`` whose receipt is their request's current receipt in the Store at ``root``, found
+        from the Store's index without reading a receipt."""
+        view = self._success_view(root)
+        current = {
+            request: ref for request in requests if (ref := view.authored_ref(request)) is not None
+        }
+        return {
+            job for job, request in self.db.execute(
+                "SELECT id, request FROM jobs WHERE request IN (SELECT value FROM json_each(?))",
+                (dump(sorted(current)),),
+            )
+            if view.attempt_ref(job) == current[request]
+        }
 
     def touched_requests(
         self, *, project: str, after: int, live_store_id: str | None = None, held_store: str | None = None,

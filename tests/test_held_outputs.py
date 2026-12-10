@@ -34,10 +34,11 @@ from tests.test_project_report_plan import _report_project
 PRODUCER, READER, LAST = "align", "summarize", "spread"
 
 
-def _definition(producer_kept: bool, *, chain: bool = False, later: bool = False) -> dict:
+def _definition(producer_kept: bool, *, chain: bool = False, later: bool = False, twin: bool = False) -> dict:
     """An Evaluate whose states an Analyze aligns (the producer) and then summarizes (its reader). With ``chain``, the
     summary is not kept either, and a third node reads it; with ``later``, the summary is not kept and a node of
-    another step, ``later``, reads it."""
+    another step, ``later``, reads it; with ``twin``, a second Analyze `twin` of the same Analysis document reads a
+    second Evaluate, `twin-baseline`."""
     definition = _report_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     shipped = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
     task = shipped["documents"]["simple-reaches-task"]
@@ -93,6 +94,13 @@ def _definition(producer_kept: bool, *, chain: bool = False, later: bool = False
             },
         },
     }
+    if twin:
+        definition["steps"]["twin"] = definition["steps"]["analyze"] | {"label": "Twin", "inputs": {"states": {"step": "twin-baseline"}}}
+        baseline = definition["steps"]["baseline"]
+        definition["steps"]["twin-baseline"] = baseline | {
+            "label": "Twin baseline",
+            "base": {"inline": baseline["base"]["inline"] | {"params": baseline["base"]["inline"]["params"] | {"seed": 18}}},
+        }
     return definition
 
 
@@ -213,14 +221,14 @@ class Session:
 @contextmanager
 def _session(
     tmp_path: Path, host: HostClient, monkeypatch, project: str = "held", *, producer_kept: bool = False,
-    chain: bool = False, later: bool = False,
+    chain: bool = False, later: bool = False, twin: bool = False,
 ):
     """A Studio over a new project whose producer is not kept, unless ``producer_kept``."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     _save_project(
-        ProjectFolderService(tmp_path), project, Project.model_validate(_definition(producer_kept, chain=chain, later=later)),
+        ProjectFolderService(tmp_path), project, Project.model_validate(_definition(producer_kept, chain=chain, later=later, twin=twin)),
     )
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         yield Session(host, client, project, ImmutableArtifactBlobProvider(tmp_path / project / "results"))

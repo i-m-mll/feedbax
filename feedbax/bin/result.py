@@ -13,7 +13,7 @@ def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend
     from feedbax.contracts.project_io import ProjectReadError
     from feedbax.host import HostError
     from feedbax.jobs import JobConflict, RunsUnconfirmed
-    from feedbax.project_folder import ProjectFolderInvalid
+    from feedbax.project_folder import ProjectFolderInvalid, ProjectRevisionConflict
     from feedbax.web.services.result_keeping import ResultKeepingRefused
 
     try:
@@ -28,6 +28,9 @@ def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend
     except RunsUnconfirmed as error:
         output.error("runs_unconfirmed", str(error), path="/runs", address="/runs")
         return 2
+    except ProjectRevisionConflict as error:
+        output.error("project_changed", f"{error} Run the command again.", path=args.project_dir, address=args.project_dir)
+        return 2
     except (HostError, JobConflict, OSError, ProjectFolderInvalid, ProjectReadError) as error:
         output.failure(error, path=args.project_dir)
         return 2
@@ -36,7 +39,7 @@ def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend
 def _keep(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend, *, keep: bool) -> int:
     from feedbax.application.stored_regions import project_holders
     from feedbax.contracts.result_address import AddressProblem, ResultAddress
-    from feedbax.contracts.result_keeping import StudioResultsKept
+    from feedbax.contracts.result_keeping import StudioResultKeepSaved
 
     project_id = backend.open_project(args.project_dir)
     keeping = backend.state.result_keeping
@@ -58,11 +61,16 @@ def _keep(args: argparse.Namespace, output: CommandOutput, backend: CommandBacke
             )
             return 2
         targets.append(target)
+    reached: dict[str, None] = {}
     kept: list[str] = []
     for target in targets:
-        kept.extend(keeping.set_keep(project_id, target.card, target.element, keep)[1])
+        _, changed, made = keeping.set_keep(project_id, target.card, target.element, keep)
+        reached |= dict.fromkeys(sorted(changed))
+        kept.extend(made)
     if output.json:
-        output.response(StudioResultsKept(kept=kept))
+        output.response(StudioResultKeepSaved(reached=list(reached), kept=kept))
+    for step in reached:
+        output.write(f"changed {step}")
     for request in kept:
         output.write(f"kept {request}")
     return 0
@@ -115,11 +123,10 @@ def _list(args: argparse.Namespace, output: CommandOutput, backend: CommandBacke
 
     from .project_plan import _address
 
-    view = backend.read_project(args.project_dir, status=output.status)
-    plan = view.settled.plan
+    plan, marked = backend.state.result_keeping.marked_not_kept(backend.open_project(args.project_dir))
     found = [
         StudioMarkedNotKeptResult(address=_address(key, plan), request_id=request, size_bytes=size)
-        for key, request, size in backend.state.result_keeping.marked_not_kept(plan, view.settled.store_path)
+        for key, request, size in marked
     ]
     if output.json:
         output.response(StudioMarkedNotKept(results=found))
