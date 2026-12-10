@@ -1,4 +1,4 @@
-use crate::opening::{State, Ticket};
+use crate::opening::{Fault, State, Ticket};
 use block2::RcBlock;
 use objc2_foundation::{NSBundle, NSError, NSString};
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
@@ -738,7 +738,9 @@ impl Connected<'_> {
     pub fn page_ticket(&self, request: &Value) -> Result<Ticket> {
         match self.states(request)?.next() {
             Some(Ok(State::Ready(ticket))) => Ok(ticket),
-            Some(Ok(State::Refused { fault })) => Err(fault.to_string().into()),
+            Some(Ok(State::Refused { fault, feedbax })) => {
+                Err(Fault::refused(fault, feedbax).to_string().into())
+            }
             answer => Err(format!("The Studio service sent no ticket: {answer:?}").into()),
         }
     }
@@ -998,6 +1000,7 @@ pub fn fail(error: impl std::fmt::Display) -> ! {
 mod tests {
     use super::*;
     use crate::opening::{follow, Fault, Phase, ProjectTicket, Step};
+    use std::path::PathBuf;
     use std::{
         io::{BufRead, BufReader},
         os::unix::net::{UnixListener, UnixStream},
@@ -1401,7 +1404,7 @@ mod tests {
         });
         assert_eq!(
             shown,
-            [Step::Create(opening(), Phase::Opening), Step::Show(problem)]
+            [Step::Create(opening(), Phase::Opening), Step::Show(problem.clone())]
         );
 
         let service = Service::start();
@@ -1421,6 +1424,28 @@ mod tests {
             service.open(Duration::ZERO, |_| {}),
             [Step::Refuse(Fault::NotFound)]
         );
+    }
+
+    #[test]
+    fn a_project_that_locks_another_feedbax_is_told_which_to_lock() {
+        let service = Service::start();
+        service.states.send(OPENING).unwrap();
+        service
+            .states
+            .send(r#"{"state":"refused","fault":"feedbax_differs","feedbax":"/Studio.app/Contents/Resources/feedbax-project"}"#)
+            .unwrap();
+        let project = PathBuf::from("/Studio.app/Contents/Resources/feedbax-project");
+        let steps = service.open(Duration::from_secs(30), |_| {});
+        assert_eq!(
+            steps,
+            [Step::Create(
+                opening(),
+                Phase::Refused(Fault::FeedbaxUnlocked(project.clone()))
+            )]
+        );
+        assert!(Phase::Refused(Fault::FeedbaxUnlocked(project))
+            .to_string()
+            .contains("/Studio.app/Contents/Resources/feedbax-project"));
     }
 
     #[test]

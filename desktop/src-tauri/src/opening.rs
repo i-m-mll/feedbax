@@ -54,7 +54,7 @@ pub struct ProjectTicket {
     pub declaration: PathBuf,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Fault {
     LockStale,
@@ -70,10 +70,30 @@ pub enum Fault {
     /// The stream ended before its last state. The Service never sends this one.
     #[serde(skip)]
     Disconnected,
+    /// `FeedbaxDiffers` for a project whose environment must lock the Feedbax project at this path.
+    #[serde(skip)]
+    FeedbaxUnlocked(PathBuf),
+}
+
+impl Fault {
+    /// What a refusal states: its fault, naming the Feedbax project to lock when the Service gave one.
+    pub fn refused(fault: Fault, feedbax: Option<PathBuf>) -> Fault {
+        match (fault, feedbax) {
+            (Self::FeedbaxDiffers, Some(project)) => Self::FeedbaxUnlocked(project),
+            (fault, _) => fault,
+        }
+    }
 }
 
 impl fmt::Display for Fault {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        if let Self::FeedbaxUnlocked(project) = self {
+            return write!(
+                formatter,
+                "The project must lock Studio’s Feedbax project at {}",
+                project.display()
+            );
+        }
         formatter.write_str(match self {
             Self::LockStale => "The project’s package lock is out of date",
             Self::SyncFailed => "The project’s packages could not be installed",
@@ -86,6 +106,7 @@ impl fmt::Display for Fault {
             Self::BackendExited => "The project’s backend stopped",
             Self::Stopping => "The Studio service is stopping",
             Self::Disconnected => "The Studio service stopped responding",
+            Self::FeedbaxUnlocked(_) => unreachable!(),
         })
     }
 }
@@ -98,11 +119,16 @@ pub enum State<T> {
     Preparing,
     Starting,
     Ready(T),
-    Refused { fault: Fault },
+    Refused {
+        fault: Fault,
+        /// For `FeedbaxDiffers`, the Feedbax project the project's environment must lock.
+        #[serde(default)]
+        feedbax: Option<PathBuf>,
+    },
 }
 
 /// What a project window shows until its project is ready.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Phase {
     Opening,
     Preparing,
@@ -187,14 +213,17 @@ pub fn follow<E: fmt::Display>(
             Err(RecvTimeoutError::Timeout) => None,
             Ok(State::Preparing) => Some(Phase::Preparing),
             Ok(State::Starting) => Some(Phase::Starting),
-            Ok(State::Refused { fault }) => Some(Phase::Refused(fault)),
+            Ok(State::Refused { fault, feedbax }) => {
+                Some(Phase::Refused(Fault::refused(fault, feedbax)))
+            }
             Err(RecvTimeoutError::Disconnected) => Some(Phase::Refused(Fault::Disconnected)),
         };
         let refused = matches!(phase, Some(Phase::Refused(_)));
         let shown = match (window, phase) {
             (Window::Held(opening, held, until), phase) => {
+                let changed = phase.is_some();
                 let current = phase.unwrap_or(held);
-                if phase.is_some() && !refused {
+                if changed && !refused {
                     window = Window::Held(opening, current, until);
                     continue;
                 }

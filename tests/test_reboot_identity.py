@@ -15,13 +15,12 @@ from feedbax.desktop.release import AppPaths
 from feedbax.home import COMPILE_CACHE_VARIABLE, KEPT_PROJECT_IDS_VARIABLE
 from feedbax.host import HostClient
 from feedbax.project_environment import EnvironmentFailure, project_environment
-from feedbax.host.source import host_source
 from feedbax.web.app import create_app
 from tests.support.checked_runs import whole_train_runs
 from tests.support.device_number import FIRST_BOOT, Boot, boot
 from tests.support.inline_host import inline_host_at
 from tests.test_desktop_project_open import _ticket_result, _write_train
-from tests.test_run_project_runtime import _fake_uv, _interpreter, _uv_project
+from tests.test_run_project_runtime import STUDIO, _fake_uv, _interpreter, _uv_project
 
 _ARRANGEMENT = {
     "mode": "details", "primaryView": "model", "secondaryView": "scene", "mapDrawerOpen": False,
@@ -113,7 +112,7 @@ def test_a_project_keeps_its_id_window_and_compile_through_a_reboot(tmp_path, mo
     calls = tmp_path / "calls"
     uv = _fake_uv(tmp_path / "bin", _interpreter(environment.parent / ".venv"), calls=calls) / "uv"
     assert not isinstance(
-        project_environment(environment, uv=str(uv), feedbax=host_source(), preparing=lambda: None), EnvironmentFailure,
+        project_environment(environment, uv=str(uv), feedbax=STUDIO, preparing=lambda: None), EnvironmentFailure,
     )
 
     before = _Studio(paths)

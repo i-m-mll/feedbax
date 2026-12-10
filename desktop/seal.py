@@ -41,6 +41,10 @@ RUNTIME_PYTHON = f"{RUNTIME_BUNDLE}/Contents/Resources/python"
 PACKAGES = "Resources/feedbax"
 """The Feedbax package and its dist-info, outside the runtime so that a new Feedbax does not re-sign the runtime; a
 path file in the runtime's site-packages adds it to `sys.path`."""
+FEEDBAX_PROJECT = "Resources/feedbax-project"
+"""The Feedbax project of the release's commit, read-only: the one copy of Feedbax that a project tracking the release
+locks and that the RunPod venue ships. Its `feedbax` package is the one at `PACKAGES`."""
+RUNPOD_ENVIRONMENT = "Resources/runpod/environment.json"
 COMPONENTS = ("launcher", "runtime", "studio", "uv", "installer", "feedbax", "venue", "release")
 _ROOTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("feedbax", tuple(PACKAGES.split("/"))),
@@ -48,8 +52,8 @@ _ROOTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("studio", ("Resources", "studio")),
     ("uv", ("Resources", "uv")),
     ("installer", ("Resources", "installer")),
-    ("venue", ("Resources", "runpod", "source")),
-    ("venue", ("Resources", "runpod", "environment.json")),
+    ("venue", tuple(FEEDBAX_PROJECT.split("/"))),
+    ("venue", tuple(RUNPOD_ENVIRONMENT.split("/"))),
     ("launcher", ("Resources", "icon.icns")),
     ("launcher", ("Resources", "rust-notices.json")),
     ("launcher", ("Resources", "rust-standard-library-notices")),

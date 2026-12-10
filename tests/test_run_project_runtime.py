@@ -27,7 +27,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evidence import read_result_evidence
-from feedbax.project_environment import EnvironmentFailure, EnvironmentFault, project_environment
+from feedbax.project_environment import EnvironmentFailure, EnvironmentFault, StudioFeedbax, project_environment
 from tests.support.device_number import boot
 from tests.support.environment_project import OPERATION, PACKAGE_SOURCE, rollout_project, write_project
 from tests.support.hang import HANG_SECONDS
@@ -35,6 +35,7 @@ from tests.support.host import wait_until
 from tests.support.managed_train_fixture import managed_train_project
 
 REPO = Path(__file__).resolve().parents[1]
+STUDIO = StudioFeedbax(host_source(), REPO)
 SITE_PACKAGES = sysconfig.get_paths()["purelib"]
 
 
@@ -97,9 +98,31 @@ def test_an_environment_holding_another_feedbax_is_refused(tmp_path, monkeypatch
     (other / "feedbax" / "jobs.py").write_text((other / "feedbax" / "jobs.py").read_text() + "\n# another Feedbax\n")
     uv = _fake_uv(tmp_path / "bin", _interpreter(folder.parent / ".venv", other)) / "uv"
 
-    environment = project_environment(folder, uv=str(uv), feedbax=host_source())
+    environment = project_environment(folder, uv=str(uv), feedbax=STUDIO)
     assert isinstance(environment, EnvironmentFailure)
-    assert environment.fault is EnvironmentFault.FEEDBAX_DIFFERS
+    assert (environment.fault, environment.feedbax) == (EnvironmentFault.FEEDBAX_DIFFERS, REPO)
+
+
+def test_a_change_to_a_locked_path_projects_requirements_checks_the_lock_again(tmp_path):
+    """Caught: a reused sync after the Feedbax project a lock names by path changed its requirements, which the
+    backend would meet as an import error rather than as a stale lock."""
+    folder = _uv_project(tmp_path / "repository")
+    locked = tmp_path / "feedbax-project"
+    locked.mkdir()
+    (locked / "pyproject.toml").write_text('[project]\nname = "locked"\nversion = "1"\n')
+    pyproject = folder.parent / "pyproject.toml"
+    pyproject.write_text(pyproject.read_text() + '\n[tool.uv.sources]\nlocked = { path = "../feedbax-project", editable = true }\n')
+    calls = tmp_path / "calls"
+    uv = _fake_uv(tmp_path / "bin", _interpreter(folder.parent / ".venv"), calls=calls) / "uv"
+
+    def checks() -> int:
+        assert not isinstance(project_environment(folder, uv=str(uv), feedbax=STUDIO, preparing=lambda: None), EnvironmentFailure)
+        return calls.read_text().split().count("lock")
+
+    assert checks() == 1
+    assert checks() == 1
+    (locked / "pyproject.toml").write_text('[project]\nname = "locked"\nversion = "1"\ndependencies = ["numpy"]\n')
+    assert checks() == 2
 
 
 def test_a_synced_environment_stays_synced_when_device_numbers_change(tmp_path, monkeypatch):
@@ -109,11 +132,11 @@ def test_a_synced_environment_stays_synced_when_device_numbers_change(tmp_path, 
     calls = tmp_path / "calls"
     uv = _fake_uv(tmp_path / "bin", _interpreter(folder.parent / ".venv"), calls=calls) / "uv"
     booted = boot(monkeypatch, tmp_path)
-    assert not isinstance(project_environment(folder, uv=str(uv), feedbax=host_source(), preparing=lambda: None), EnvironmentFailure)
+    assert not isinstance(project_environment(folder, uv=str(uv), feedbax=STUDIO, preparing=lambda: None), EnvironmentFailure)
     synced = calls.read_text()
 
     booted.reboot()
-    assert not isinstance(project_environment(folder, uv=str(uv), feedbax=host_source(), preparing=lambda: None), EnvironmentFailure)
+    assert not isinstance(project_environment(folder, uv=str(uv), feedbax=STUDIO, preparing=lambda: None), EnvironmentFailure)
     assert calls.read_text() == synced
 
 

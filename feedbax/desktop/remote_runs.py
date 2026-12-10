@@ -77,7 +77,7 @@ def load_remote_runs(
 
 
 def _sealed_source(environment: RunPodEnvironment, release: Release) -> SealedRepoSnapshot:
-    source = release.resource("runpod_source")
+    source = release.resource("feedbax_project")
     record = environment.snapshot
     if record.dirty or record.commit != release.document["source_commit"]:
         raise ValueError("The RunPod snapshot must match the installed Studio source commit.")

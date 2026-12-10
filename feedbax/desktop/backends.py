@@ -31,8 +31,8 @@ from feedbax.host import HostClient, HostError, require_matching_host
 from feedbax.host.python import python_argv
 from feedbax.host.source import host_source
 from feedbax.project_environment import (
-    ENVIRONMENT_VARIABLE, EnvironmentFailure, EnvironmentFault, StudioRuntime, UvProject, environment_root,
-    project_environment,
+    ENVIRONMENT_VARIABLE, EnvironmentFailure, EnvironmentFault, StudioFeedbax, StudioRuntime, UvProject,
+    environment_root, project_environment,
 )
 from feedbax.project_folder import ProjectFolderLocation
 
@@ -159,7 +159,7 @@ class _Phases:
 
 
 def _again(refusal: TicketRefused) -> TicketRefused:
-    return TicketRefused(refusal.fault, status=refusal.status, log=refusal.log)
+    return TicketRefused(refusal.fault, status=refusal.status, log=refusal.log, feedbax=refusal.feedbax)
 
 
 def _error_log() -> Path | None:
@@ -195,7 +195,7 @@ class Backends:
         self._uv = str(runtime.uv)
         self._frontend = runtime.frontend
         self._runtime = runtime
-        self._source = host_source()
+        self._feedbax = StudioFeedbax(host_source(), runtime.feedbax_project)
         self._supervisor = BackendSupervisor[_Backend](on_exit)
         self._log = _error_log()
 
@@ -222,7 +222,7 @@ class Backends:
         try:
             with timed("the environment check"):
                 environment = project_environment(
-                    location.path, uv=self._uv, feedbax=self._source, preparing=preparing,
+                    location.path, uv=self._uv, feedbax=self._feedbax, preparing=preparing,
                 )
             if isinstance(environment, EnvironmentFailure):
                 _LOG.info("%s", environment)
@@ -230,7 +230,7 @@ class Backends:
                     TicketFault.SYNC_FAILED if environment.fault is EnvironmentFault.NO_UV
                     else TicketFault(environment.fault.value)
                 )
-                raise TicketRefused(fault)
+                raise TicketRefused(fault, feedbax=environment.feedbax)
             if isinstance(environment, StudioRuntime):
                 return None
             starting()

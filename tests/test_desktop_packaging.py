@@ -108,7 +108,7 @@ def test_bundle_clears_readonly_payload_attributes_without_following_links(
 ):
     seal = importlib.import_module("seal")
     app = tmp_path / seal.APP_NAME
-    source = app / "Contents" / "Resources" / "runpod" / "source"
+    source = app / "Contents" / "Resources" / "feedbax-project"
     source.mkdir(parents=True)
     payload = source / "pyproject.toml"
     payload.touch()
