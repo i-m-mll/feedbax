@@ -36,7 +36,7 @@ from feedbax.host.protocol import (
     StopMode,
 )
 from feedbax.host.python import python_argv
-from feedbax.host.records import Admission, AdmissionItem, JobsSnapshot
+from feedbax.host.records import Admission, AdmissionItem, JobsSnapshot, TouchedRequests
 from feedbax.host.source import host_source
 from feedbax.home import HOST_ROOT_VARIABLE, home_directory
 
@@ -512,6 +512,12 @@ class HostClient:
                 attempt: ContentObjectRef.model_validate(ref) for attempt, ref in receipts.items()
             }
         return snapshot
+
+    def touched_requests(self, *, project: str, after: int, live_store_id: str | None = None) -> TouchedRequests:
+        return cast(TouchedRequests, self._call(
+            "touched_requests", start_host=False, project=project, after=after,
+            **({"live_store_id": live_store_id} if live_store_id is not None else {}),
+        ))
 
     def checkpoint_producer(self, *, project: str, manifest_root: str, request: str) -> str | None:
         return cast(str | None, self._call(

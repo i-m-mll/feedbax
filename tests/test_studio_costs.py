@@ -1491,6 +1491,43 @@ def _admitted(tmp_path: Path, steps: int, monkeypatch, host, *, again: bool) -> 
     return len(items), calls, writes, sum(built.values())
 
 
+def test_a_repeated_admission_of_current_rows_reads_no_host_job_and_decides_no_validity(tmp_path, monkeypatch, inline_host):
+    """Caught: each `feedbax run` of current rows takes the Host's evidence of every row again, or decides every
+    row's validity again, though nothing happened to them since the previous one in the same backend; so a warm command
+    costs time per row, at any size."""
+    from feedbax.bin.project_commands import run_project_command
+    from feedbax.host import HostClient
+    from feedbax.validity import project_admission
+
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    repeated = {}
+    for steps in (SMALL, LARGE):
+        with _studio(tmp_path / str(steps), steps) as (client, _, _):
+            selectors = sorted({
+                name for name, step in client.get(_URL).json()["project"]["steps"].items() if step["kind"] != "train"
+            })
+
+            def run() -> tuple[int, Counter[str]]:
+                calls: Counter[str] = Counter()
+                call, decide = HostClient._call, project_admission.observe_differences
+                with monkeypatch.context() as patch:
+                    patch.setattr(HostClient, "_call", lambda self, op, **request: calls.update((op,)) or call(self, op, **request))
+                    patch.setattr(project_admission, "observe_differences", lambda *a, **k: calls.update(("decided",)) or decide(*a, **k))
+                    out = io.StringIO()
+                    code = run_project_command(
+                        client.app.state, ["run", ".", *selectors, "--json"], cwd=tmp_path / str(steps) / NAME,
+                        environment={}, stdout=out, stderr=io.StringIO(),
+                    )
+                assert code == 0, out.getvalue()
+                return len(json.loads(out.getvalue())["items"]), calls
+
+            run()
+            repeated[steps] = run()
+    (small_rows, small), (large_rows, large) = repeated[SMALL], repeated[LARGE]
+    assert small_rows < large_rows
+    assert small == large and not {"jobs_snapshot", "decided"} & small.keys(), (small, large)
+
+
 def test_admitting_current_rows_builds_writes_and_asks_the_host_nothing_per_row(tmp_path, monkeypatch, inline_host):
     """Caught: an admission builds a launch, binds a request or writes to the Store for a row it reuses, or asks
     the Host once per row; or, with a step to run again, builds more than that step's rows."""
