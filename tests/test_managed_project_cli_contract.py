@@ -637,7 +637,7 @@ def test_results_are_kept_stopped_recomputed_and_listed_from_the_command_line(
     inline_host, tmp_path, backend_at, monkeypatch,
 ):
     from feedbax.contracts.effective_success import Product, success_content_ref
-    from feedbax.contracts.result_keeping import StudioMarkedNotKept, StudioResultRecomputed, StudioResultsKept
+    from feedbax.contracts.result_keeping import StudioMarkedNotKept, StudioResultKeepSaved, StudioResultRecomputed
     from feedbax.persistence.effective_success import SuccessView
     from feedbax.web.services.project_folder import ProjectFolderService
     from tests.support.host import job_row, wait_until
@@ -669,7 +669,7 @@ def test_results_are_kept_stopped_recomputed_and_listed_from_the_command_line(
     code, out, _ = call("result", "list", "--marked-not-kept")
     assert code == 0 and StudioMarkedNotKept.model_validate_json(out).results == []
     code, out, _ = call("result", "stop-keeping", f"analyze/{READER}")
-    assert code == 0 and StudioResultsKept.model_validate_json(out).kept == []
+    assert code == 0 and StudioResultKeepSaved.model_validate_json(out).kept == []
     code, out, _ = call("result", "list", "--marked-not-kept")
     (listed,) = StudioMarkedNotKept.model_validate_json(out).results
     assert listed.address == f"analyze/{READER}" and listed.size_bytes > 0
@@ -682,7 +682,7 @@ def test_results_are_kept_stopped_recomputed_and_listed_from_the_command_line(
     assert code == 0 and StudioResultRecomputed.model_validate_json(out).submissions == []
 
     code, out, _ = call("result", "keep", PRODUCER)
-    assert code == 0 and StudioResultsKept.model_validate_json(out).kept == [made["request"]]
+    assert code == 0 and StudioResultKeepSaved.model_validate_json(out).kept == [made["request"]]
     view = SuccessView(store)
     (product,) = [product for members in view.read_receipt(view.authored_ref(made["request"])).products.values() for product in members]
     assert isinstance(product, Product) and store.object_path(success_content_ref(product.content)).is_file()

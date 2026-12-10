@@ -81,6 +81,27 @@ def _operations(project: Project, document: str) -> Mapping[str, object]:
     return operations if isinstance(operations, dict) else {}
 
 
+def _unset_operations(project: Project, step: str) -> set[str]:
+    """The operations of the Analyze step ``step`` that set no keep of their own, and so take the step's."""
+    document = analysis_document(project, step)
+    return {
+        name for name, operation in (_operations(project, document) if document is not None else {}).items()
+        if isinstance(operation, dict) and operation.get("keep") is None
+    }
+
+
+def _marks_not_kept(project: Project, step: str) -> bool:
+    """Whether the Analyze step ``step`` marks one of its operations not kept, by the operation's setting or by the
+    step's."""
+    document = analysis_document(project, step)
+    operations = _operations(project, document) if document is not None else {}
+    unset = step_keep(project.steps, step)
+    return any(
+        isinstance(operation, dict) and not (unset if operation.get("keep") is None else operation["keep"])
+        for operation in operations.values()
+    )
+
+
 def _not_kept_products(receipt: Success) -> tuple[NotKeptProduct, ...]:
     return tuple(product for members in receipt.products.values() for product in members if isinstance(product, NotKeptProduct))
 
@@ -113,67 +134,84 @@ class ResultKeeping:
             )
         return document
 
-    def _refuse_heavy_readers(self, project_id: str, revision: str, project: Project, node: _Node) -> None:
-        """Refuse Stop Keeping Result on a node, or on a step's nodes that take its setting, that a Train or an
-        Evaluate reads. Only the Train and Evaluate steps whose documents name the node's step are compiled."""
-        document = analysis_document(project, node.step)
-        operations = _operations(project, document) if document is not None else {}
-        affected = {node.element} if node.element is not None else {
-            name for name, operation in operations.items()
-            if isinstance(operation, dict) and operation.get("keep") is None
-        }
+    def _refuse_heavy_readers(
+        self, project_id: str, revision: str, project: Project, node: _Node, unkept: Mapping[str, Collection[str]],
+    ) -> None:
+        """Refuse Stop Keeping Result when a Train or an Evaluate, in any variant, reads a node the edit stops keeping:
+        ``unkept`` names those nodes by step. Only the Train and Evaluate steps whose documents name one of those steps
+        are compiled."""
+        if not unkept:
+            return
         variants = self.folders.read_plan(project_id, revision=revision, steps=()).plan.variant_projects
         readers = {
             (variant, name) for variant, authored in variants.items() for name, step in authored.steps.items()
             if step.kind in HEAVY_READERS and any(
-                source[1] == node.step for source in authored_sources(variants, variant, name)
+                source[1] in unkept for source in authored_sources(variants, variant, name)
             )
         }
-        if not affected or not readers:
+        if not readers:
             return
         plan = self.folders.read_plan(project_id, revision=revision, steps=readers).plan
-        for (run, name), steps in heavy_readers(plan.rows_of(readers)).items():
-            if run.step == node.step and name in affected:
-                reader = min(steps)  # The first by name, whatever the order compiled.
-                operation = operations.get(name)
-                label = operation.get("label", name) if isinstance(operation, dict) else name
-                raise ResultKeepingRefused(
-                    "read_by_heavy_step", f"/steps/{node.step}" + ("" if node.element is None else f"/{node.element}"),
-                    f"{member_name(project.steps, reader)} reads {label} from "
-                    f"{member_name(project.steps, node.step)}, so it is kept.", reader=reader,
-                )
+        found = [
+            (min(steps), run.step, name)  # The first reader by name, whatever the order compiled.
+            for (run, name), steps in heavy_readers(plan.rows_of(readers)).items() if name in unkept.get(run.step, ())
+        ]
+        if not found:
+            return
+        reader, source, name = min(found)
+        document = analysis_document(project, source)
+        operation = _operations(project, document).get(name) if document is not None else None
+        label = operation.get("label", name) if isinstance(operation, dict) else name
+        raise ResultKeepingRefused(
+            "read_by_heavy_step", f"/steps/{node.step}" + ("" if node.element is None else f"/{node.element}"),
+            f"{member_name(project.steps, reader)} reads {label} from {member_name(project.steps, source)}, so it is "
+            "kept.", reader=reader,
+        )
 
     def keep_edit(
         self, project_id: str, revision: str, step: str, element: str | None, keep: bool,
         chosen: Collection[str] = (),
     ) -> StoredEdit:
         """The edit that sets whether the Store keeps the output of ``element`` of ``step``, or of the step's
-        operations that set nothing; refused for Stop Keeping Result on a node that a Train or an Evaluate reads."""
+        operations that set nothing. Its ``reached`` are the steps whose setting it changes, in every variant: Stop
+        Keeping Result is refused when a Train or an Evaluate reads a node of one of them that it stops keeping."""
         project = self.folders.read_authored_snapshot(project_id, revision=revision).project
         document = self._target(project, step, element)
-        if not keep:
-            self._refuse_heavy_readers(project_id, revision, project, _Node(step, element))
-        if element is not None:
+        if element is None:
+            edit = self._step_edit(project, step, keep)
+            unkept = {} if keep else {
+                name: _unset_operations(project, name) for name in edit.reached
+            }
+        else:
             assert document is not None
-            return self._node_edit(project_id, revision, project, step, document, element, keep, chosen)
-        return self._step_edit(project, step, keep)
+            value = None if keep == step_keep(project.steps, step) else keep
+            edit = self._node_edit(project, document, element, value, chosen)
+            unkept = {} if keep else {
+                name: {element} for name in edit.reached
+                if not (value if value is not None else step_keep(project.steps, name))
+            }
+        self._refuse_heavy_readers(project_id, revision, project, _Node(step, element), unkept)
+        return edit
 
+    @staticmethod
     def _node_edit(
-        self, project_id: str, revision: str, project: Project, step: str, document: str, element: str, keep: bool,
-        chosen: Collection[str],
+        project: Project, document: str, element: str, value: bool | None, chosen: Collection[str],
     ) -> StoredEdit:
-        value = None if keep == step_keep(project.steps, step) else keep
+        """Write ``value`` as the operation's setting in its Analysis document, for the ``chosen`` steps, by default
+        every step that reads the document or one based on it."""
         operation = _operations(project, document)[element]
         assert isinstance(operation, dict)
         if operation.get("keep") == value:
             return StoredEdit([])
         path = pointer(("operations", element, "keep"))
         edit = RemoveProjectValue(op="remove", path=path) if value is None else SetProjectValue(op="add", path=path, value=value)
-        variant = self.folders.read_plan(project_id, revision=revision, steps=()).plan.variants[0]
-        users_plan = self.folders.read_variant_plan(project_id, revision=revision, variant=variant).plan
+        readers: dict[str, set[str]] = {}
+        for name, step in project.steps.items():
+            if step.kind == "analyze" and (read := analysis_document(project, name)) is not None:
+                readers.setdefault(read, set()).add(name)
 
         def users(name: str) -> frozenset[str]:
-            return users_plan.document_users(variant, name)
+            return frozenset(readers.get(name, ()))
 
         return document_write(project, document, [edit], frozenset(chosen) or lit_steps(project.documents, users, document), users)
 
@@ -195,21 +233,31 @@ class ResultKeeping:
         for name, other in project.steps.items():
             if isinstance(other.base, StepBase) and other.base.step == step and other.keep == keep:
                 write(name, None)
-        return StoredEdit(files, reached=frozenset({step}))
+        # The steps whose setting changes: this one and those that take their setting from it.
+        reached, pending = ({step}, [step]) if step_keep(project.steps, step) != keep else (set(), [])
+        while pending:
+            source = pending.pop()
+            for name, other in project.steps.items():
+                if isinstance(other.base, StepBase) and other.base.step == source and other.keep is None:
+                    if name not in reached:
+                        reached.add(name)
+                        pending.append(name)
+        return StoredEdit(files, reached=frozenset(reached))
 
     def set_keep(
         self, project_id: str, step: str, element: str | None, keep: bool,
-    ) -> tuple[str, tuple[str, ...]]:
+    ) -> tuple[str, frozenset[str], tuple[str, ...]]:
         """Save the keep setting for every step that reads the node's document, and on Keep Result give the Store the
-        outputs the Host holds. The saved revision, and the requests whose outputs the Store now keeps."""
-        revision = self.folders.read(project_id).revision
+        outputs the Host holds. The saved revision, the steps whose setting changed, and the requests whose outputs
+        the Store now keeps."""
+        revision = self.folders.read_authored_snapshot(project_id, revision=None).revision
         stored = self.keep_edit(project_id, revision, step, element, keep)
         if stored.files or stored.created:
             revision = self.folders.patch(project_id, StudioProjectPatchBatch(
                 revision=revision, files=stored.files, created=list(stored.created),
             )).revision
         kept = self.keep_held(project_id, step, element) if keep else ()
-        return revision, kept
+        return revision, stored.reached, kept
 
     def keep_held(self, project_id: str, step: str, element: str | None) -> tuple[str, ...]:
         """Give the Store each output the Host holds of the current results of the kept nodes of ``step`` (of
@@ -291,12 +339,20 @@ class ResultKeeping:
             actor=actor,
         )
 
-    @staticmethod
-    def marked_not_kept(plan: ProjectPlan, store_path: Path) -> list[tuple[ElementKey, str, int]]:
-        """Each current result the Store keeps whose node ``plan`` marks not kept: its node, request and kept bytes."""
-        view = SuccessView(ImmutableArtifactBlobProvider(store_path))
+    def marked_not_kept(self, project_id: str) -> tuple[ProjectPlan, list[tuple[ElementKey, str, int]]]:
+        """Each current result the Store keeps whose node the project marks not kept: its node, request and kept
+        bytes, with the plan that names them. Only the Analyze steps with a node marked not kept are compiled, and the
+        steps they read."""
+        revision = self.folders.read_authored_snapshot(project_id, revision=None).revision
+        variants = self.folders.read_plan(project_id, revision=revision, steps=()).plan.variant_projects
+        marked = {
+            (variant, name) for variant, authored in variants.items() for name, step in authored.steps.items()
+            if step.kind == "analyze" and _marks_not_kept(authored, name)
+        }
+        settled = self.folders.read_plan(project_id, revision=revision, steps=marked)
+        view = SuccessView(ImmutableArtifactBlobProvider(settled.store_path))
         found = []
-        for key, node in plan.elements.items():
+        for node in settled.plan.elements_of(marked):
             if node.keep or node.kind != "analyze" or (ref := view.authored_ref(node.request_id)) is None:
                 continue
             size = sum(
@@ -304,6 +360,5 @@ class ResultKeeping:
                 for product in members if isinstance(product, Product)
             )
             if size:
-                found.append((key, node.request_id, size))
-        return found
-
+                found.append((node.key, node.request_id, size))
+        return settled.plan, found

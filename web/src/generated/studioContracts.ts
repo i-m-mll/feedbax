@@ -611,6 +611,11 @@ export interface StudioResultsKept {
   kept: string[];
 }
 
+export interface StudioResultKeepSaved {
+  reached: string[];
+  kept: string[];
+}
+
 export interface StudioResultRecomputeRequest {
   revision: string;
   token: string;
@@ -9013,6 +9018,15 @@ export const StudioResultsKeptSchema: z.ZodType<StudioResultsKept> = z.lazy(() =
     })
     .strict()
 ) as unknown as z.ZodType<StudioResultsKept>;
+
+export const StudioResultKeepSavedSchema: z.ZodType<StudioResultKeepSaved> = z.lazy(() =>
+  z
+    .object({
+      "reached": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))),
+      "kept": z.array(z.string().regex(new RegExp("^(train|synthesize|evaluate|analyze|render|report):[0-9a-f]{64}$"))),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioResultKeepSaved>;
 
 export const StudioResultRecomputeRequestSchema: z.ZodType<StudioResultRecomputeRequest> = z.lazy(() =>
   z
@@ -19546,6 +19560,7 @@ export const contractSchemas = {
   StudioResultKeepEdit: StudioResultKeepEditSchema,
   StudioResultKeepHeldRequest: StudioResultKeepHeldRequestSchema,
   StudioResultsKept: StudioResultsKeptSchema,
+  StudioResultKeepSaved: StudioResultKeepSavedSchema,
   StudioResultRecomputeRequest: StudioResultRecomputeRequestSchema,
   StudioResultRecomputed: StudioResultRecomputedSchema,
   StudioResultHoldRequest: StudioResultHoldRequestSchema,
@@ -19836,6 +19851,7 @@ export interface ContractTypeMap {
   StudioResultKeepEdit: StudioResultKeepEdit;
   StudioResultKeepHeldRequest: StudioResultKeepHeldRequest;
   StudioResultsKept: StudioResultsKept;
+  StudioResultKeepSaved: StudioResultKeepSaved;
   StudioResultRecomputeRequest: StudioResultRecomputeRequest;
   StudioResultRecomputed: StudioResultRecomputed;
   StudioResultHoldRequest: StudioResultHoldRequest;

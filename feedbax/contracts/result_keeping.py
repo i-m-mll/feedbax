@@ -49,6 +49,14 @@ class StudioResultsKept(StrictModel):
     kept: list[RequestId]
 
 
+class StudioResultKeepSaved(StrictModel):
+    """What Keep Result or Stop Keeping Result saved: the steps whose setting changed, which are every step that reads
+    a shared Analysis document, and the requests whose outputs the Store now keeps."""
+
+    reached: list[ProjectName]
+    kept: list[RequestId]
+
+
 class StudioResultRecomputeRequest(StrictModel):
     """Make the outputs of ``request_ids``, nodes of the run ``key``, again and hold them for a viewer. A request
     whose output is held or kept is not run."""

@@ -34,3 +34,23 @@ def test_the_route_runs_argv_from_the_clients_directory_and_streams_its_lines_an
 
         lines, end = run("plan", ".")
         assert end == {"exit_code": 2} and any("unknown command" in line["text"] for line in lines)
+
+
+def test_a_command_that_raises_ends_with_an_exit_code_and_says_what_it_raised(tmp_path, monkeypatch):
+    """Caught: a command that raised in the backend ending its reply with no exit code, and its error nowhere the
+    client could read it."""
+    from feedbax.bin import command_route
+
+    def raises(*_args, **_kwargs):
+        raise RuntimeError("Project changed before this edit.")
+
+    monkeypatch.setattr(command_route, "run_project_command", raises)
+    app = create_app(projects_dir=tmp_path, automatic_run="off", host=HostClient(tmp_path / "host", interpreter=None))
+    register_command_route(app)
+    with TestClient(app) as client, client.stream(
+        "POST", COMMAND_ROUTE, json={"argv": ["result", "stop-keeping"], "cwd": str(tmp_path)},
+    ) as shown:
+        *lines, end = [json.loads(line) for line in shown.iter_lines() if line]
+
+    assert end == {"exit_code": 1}
+    assert [line["stream"] for line in lines] == ["stderr"] and "Project changed before this edit." in lines[0]["text"]
