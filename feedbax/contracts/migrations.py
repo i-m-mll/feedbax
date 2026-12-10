@@ -21,7 +21,6 @@ from feedbax.contracts.artifact_custody import (
     CONTENT_RETENTION_INDEX_SCHEMA_ID,
     CONTENT_RETENTION_INDEX_SCHEMA_VERSION,
     CONTENT_RETENTION_INDEX_SCHEMA_VERSION_V1,
-    CONTENT_RETENTION_INDEX_SCHEMA_VERSION_V2,
     CONTENT_ROOT_RECORD_SCHEMA_ID,
     CONTENT_ROOT_RECORD_SCHEMA_VERSION,
     CONTENT_TREE_SCHEMA_ID,
@@ -1245,9 +1244,7 @@ def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
 
     rejected_old_versions = {
         "ContentLeaseRecord": (CONTENT_LEASE_RECORD_SCHEMA_VERSION_V1,),
-        "ContentRetentionIndex": (
-            CONTENT_RETENTION_INDEX_SCHEMA_VERSION_V1, CONTENT_RETENTION_INDEX_SCHEMA_VERSION_V2,
-        ),
+        "ContentRetentionIndex": (CONTENT_RETENTION_INDEX_SCHEMA_VERSION_V1,),
         "ResolvedGraph": ("1", "2", "3", "4", "5"),
         "CompilationRecord": ("1", "2", "3", "4", "5", "6"),
         "PopulationStructureSpec": ("feedbax.population_structure.v1",),
