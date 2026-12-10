@@ -590,20 +590,18 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
 
 
 @pytest.mark.real_process(
-    "A venue built by a real `uv sync` removes its own pod at an 18 s cutoff after its Host and"
+    "A venue built by a real `uv sync` removes its own pod at its cutoff after its Host and"
     " controller detach."
 )
 def test_runpod_native_cutoff_removes_only_its_pod_after_host_and_controller_detach(native_execution):
     run = native_execution
     driver, fake = run.driver, run.fake
-    # An 18 s machine is created only when its pod may take less than that to open.
-    resources = run.resources.model_copy(update={"startup_seconds": 10})
     request = SessionRequest(
-        id=uuid4(), target=run.provider.target, resources=resources.model_dump(mode="json"),
-        environment=run.environment.digest, lifecycle=KeepOpen(), maximum_microusd=3_750,
+        id=uuid4(), target=run.provider.target, resources=run.resources.model_dump(mode="json"),
+        environment=run.environment.digest, lifecycle=KeepOpen(), maximum_microusd=750_000,
     )
     opened = driver.open(request, _authorization(request), adoption_token=secrets.token_urlsafe())
-    assert opened.launch.ends_at_ms - opened.launch.acquired_at_ms == 18_000
+    assert opened.launch.ends_at_ms - opened.launch.acquired_at_ms > 1000 * HANG_SECONDS
     assert run.fake.boot_armed.is_file()
     assert opened.realization.probe["running_cutoff"]["ends_at_ms"] == opened.launch.ends_at_ms
     foreign = {"id": "other-pod", "name": "unrelated run"}
@@ -614,13 +612,14 @@ def test_runpod_native_cutoff_removes_only_its_pod_after_host_and_controller_det
     (run.venue / "ready").unlink()
     os.kill(pid, signal.SIGKILL)
     fake.controller_attached = False
-    wait_until(lambda: any(method == "GET" and status == 404 for method, _, status, _ in fake.scoped_requests))
+    # The session ends beyond the hang limit; its watchdog's cutoff record stands for the clock reaching it.
+    assert not any(method == "DELETE" for method, _, _ in fake.scoped_requests)
+    (run.venue / "watchdog.cutoff").touch(mode=0o600)
+    wait_until(lambda: any(method == "GET" and status == 404 for method, _, status in fake.scoped_requests))
     assert fake.pods == {foreign["id"]: foreign}
-    requests = [(status, when) for method, path, status, when in fake.scoped_requests
-                if method == "DELETE" and path == f"/v2/pods/{fake.pod_id}"]
-    assert [status for status, _ in requests] == [503, 204]
-    assert all(when >= opened.launch.ends_at_ms for _, when in requests)
-    assert not run.venue.exists()
+    assert [status for method, path, status in fake.scoped_requests
+            if method == "DELETE" and path == f"/v2/pods/{fake.pod_id}"] == [503, 204]
+    wait_until(lambda: not run.venue.exists())
 
     # The detached venue uses only its pod key, leaving its account-level boot secret.
     assert fake.secret_id in fake.secrets

@@ -7,7 +7,6 @@ import os
 import subprocess
 import sys
 import threading
-import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,12 +24,15 @@ POD_KEY = "feedbax-local-test-pod-key"
 
 class NativeLoopbackRunPod(FakeRunPod):
     def __init__(self, resources, *, workspace: Path, scratch: Path, on_delete):
-        super().__init__(resources, on_delete=on_delete)
+        # RunPod answers a pod's DELETE before its machine stops, so the machine stops after the reply.
+        self._deleted: list[str] = []
+        self._stop = on_delete
+        super().__init__(resources, on_delete=self._deleted.append)
         self.workspace = workspace
         self.scratch = scratch
         self.secret_value = ""
         self.controller_attached = True
-        self.scoped_requests: list[tuple[str, str, int, int]] = []
+        self.scoped_requests: list[tuple[str, str, int]] = []
         self.boot_armed = scratch / "startup-ran"
         self.login_ssh = scratch / "image-root" / ".ssh"
         self.refuse_delete_once = False
@@ -48,7 +50,12 @@ class NativeLoopbackRunPod(FakeRunPod):
             self.secret_value = json.loads(request.content)["value"]
         if request.method == "POST" and request.url.path == "/v2/pods":
             self._run_entrypoint()
+        self._stop_deleted()
         return result
+
+    def _stop_deleted(self) -> None:
+        while self._deleted:
+            self._stop(self._deleted.pop())
 
     def _run_entrypoint(self) -> None:
         assert self.created_pod["env"].keys() == {"FEEDBAX_BOOT_SSH_KEY"}
@@ -83,7 +90,6 @@ Path({str(self.boot_armed)!r}).touch()
 
         class Handler(BaseHTTPRequestHandler):
             def respond(self):
-                received_ms = time.time_ns() // 1_000_000
                 path = f"/v2/pods/{fake.pod_id}"
                 if self.path != path or self.headers.get("Authorization") != f"Bearer {POD_KEY}":
                     status, content = 403, b""
@@ -95,12 +101,14 @@ Path({str(self.boot_armed)!r}).touch()
                         self.command, "https://api.runpod.io" + self.path,
                     ))
                     status, content = reply.status_code, reply.content
-                fake.scoped_requests.append((self.command, self.path, status, received_ms))
+                fake.scoped_requests.append((self.command, self.path, status))
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(content)))
                 self.end_headers()
                 self.wfile.write(content)
+                self.wfile.flush()
+                fake._stop_deleted()
 
             do_GET = do_DELETE = respond
 
