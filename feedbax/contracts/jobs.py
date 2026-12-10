@@ -844,11 +844,14 @@ class StudioSavedMachineQuoteRequest(StrictModel):
 
 class StudioSavedTrainRunRequest(StudioSavedMachineQuoteRequest):
     token: Token
-    start_trains: list[StudioSavedTrainKey] = Field(default_factory=list)
+    confirmed: list[StudioSavedTrainKey] = Field(default_factory=list)
+    """The long runs not in ``run_keys`` that the user confirmed to start."""
+    again: bool = False
+    """Run Again: run ``run_keys`` even if their results are current."""
 
 
 class StudioRunRefusal(StrictModel):
-    code: Literal["trains_unconfirmed"]
+    code: Literal["runs_unconfirmed"]
     run_keys: list[StudioSavedTrainKey]
 
 

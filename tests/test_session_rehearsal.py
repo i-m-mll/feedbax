@@ -343,8 +343,8 @@ TrainingLoop.run_block = execute
         reconnected = SessionJobs(_driver(controller_root, provider), request.id, _jobs)
         second = reconnected.poll(limit=1)
         assert second["events"][0]["cursor"] > first["cursor"]
-        def submit_session(selected, app_folders, reviewed, *, run_keys, token, reuse_completed):
-            assert selected == profile and not reuse_completed
+        def submit_session(selected, app_folders, reviewed, *, run_keys, token, again):
+            assert selected == profile and not again
             return reconnected.delegate(app_folders, reviewed, run_keys=run_keys, token=token)
 
         with TestClient(create_app(projects_dir=folders.root, targets=registry, submit_session=submit_session)) as client:

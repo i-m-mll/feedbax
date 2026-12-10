@@ -86,7 +86,7 @@ def launch_side_run(args: argparse.Namespace, output: CommandOutput, backend: Co
     from feedbax.contracts.project_io import ProjectReadError
     from feedbax.contracts.side_run import SideRunPatches, StudioSideRunLaunched
     from feedbax.host import HostError
-    from feedbax.jobs import JobConflict, TrainsUnconfirmed
+    from feedbax.jobs import JobConflict, RunsUnconfirmed
     from feedbax.project_folder import ProjectFolderInvalid
     from feedbax.web.services.side_runs import SideRunRefused
 
@@ -120,9 +120,9 @@ def launch_side_run(args: argparse.Namespace, output: CommandOutput, backend: Co
             )
             return 2
         key, = selected
-        confirmed = [row.key for row in plan.runs if row.kind == "train"] if args.start_trains else []
+        confirmed = [row.key for row in plan.runs] if args.start_long else []
         record, submission = backend.state.side_runs.launch(
-            project, key, patches, note=args.note, token=uuid4().hex, until=args.until, start_trains=confirmed,
+            project, key, patches, note=args.note, token=uuid4().hex, until=args.until, confirmed=confirmed,
             actor=StudioSubmissionActor(
                 client="cli", label=args.label if args.label is not None else backend.environment.get("FEEDBAX_ACTOR_LABEL"),
             ),
@@ -130,8 +130,8 @@ def launch_side_run(args: argparse.Namespace, output: CommandOutput, backend: Co
     except SideRunRefused as error:
         output.error(error.code, error.detail, path=error.path, address=error.path)
         return 2
-    except TrainsUnconfirmed as error:
-        output.error("trains_unconfirmed", f"{error}. Pass --start-trains to start them.", path="/runs", address="/runs")
+    except RunsUnconfirmed as error:
+        output.error("runs_unconfirmed", f"{error}. Pass --start-long to start them.", path="/runs", address="/runs")
         return 2
     except (HostError, JobConflict, OSError, ProjectFolderInvalid, ProjectReadError) as error:
         output.failure(error, path=args.project_dir)
@@ -150,12 +150,15 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput, backend: 
     if args.note is not None and not args.changes:
         output.error("note_without_set", "--note notes a side run, which --set launches.", path="--note", address="--note")
         return 2
+    if args.again and not args.runs:
+        output.error("again_without_runs", "--again runs the selected rows again; select them.", path="--again", address="--again")
+        return 2
     if args.changes:
         return launch_side_run(args, output, backend)
     from feedbax.contracts.jobs import StudioSubmissionActor
     from feedbax.contracts.project_io import ProjectReadError, project_declaration_name
     from feedbax.host import HostError
-    from feedbax.jobs import JobConflict, TrainsUnconfirmed
+    from feedbax.jobs import JobConflict, RunsUnconfirmed
     from feedbax.project_folder import ProjectFolderInvalid
     from feedbax.web.services.project_plan import admit_run_selection
 
@@ -175,16 +178,16 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput, backend: 
             output.diagnostic(problem, declaration=project_declaration_name(view.settled.configuration.project))
         if not selected:
             return 2
-        confirmed = [row.key for row in plan.runs if row.kind == "train"] if args.start_trains else []
+        confirmed = [row.key for row in plan.runs] if args.start_long else []
         submission = admit_run_selection(
             view, tuple(selected), backend.state.project_folders, backend.state.job_service, token=uuid4().hex,
-            named=selected if args.runs else (), start_trains=confirmed, rerun_targets=bool(args.runs), until=args.until,
+            named=selected if args.runs else (), confirmed=confirmed, again=selected if args.again else (), until=args.until,
             actor=StudioSubmissionActor(
                 client="cli", label=args.label if args.label is not None else backend.environment.get("FEEDBAX_ACTOR_LABEL"),
             ),
         )
-    except TrainsUnconfirmed as error:
-        output.error("trains_unconfirmed", f"{error}. Pass --start-trains to start them.", path="/runs", address="/runs")
+    except RunsUnconfirmed as error:
+        output.error("runs_unconfirmed", f"{error}. Pass --start-long to start them.", path="/runs", address="/runs")
         return 2
     except (HostError, JobConflict, OSError, ProjectFolderInvalid, ProjectReadError) as error:
         output.failure(error, path=args.project_dir)

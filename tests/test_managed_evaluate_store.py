@@ -179,7 +179,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(host, tmp_pa
     store = ImmutableArtifactBlobProvider(plan.store_path)
 
     def submit(name):
-        return jobs.admit_plan(folders, plan, run_keys=(runs["evaluate"].key,), token=token(name))
+        return jobs.admit_plan(folders, plan, run_keys=(runs["evaluate"].key,), token=token(name), again=(runs["evaluate"].key,))
 
     (first,) = submit("prior").items
     prior = wait_until(lambda: job_row(host, first.job_id, "succeeded"))

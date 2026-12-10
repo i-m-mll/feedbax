@@ -87,11 +87,11 @@ class QuoteRefused(StudioFailed):
         return STOCK_REFUSAL.search(str(self)) is not None
 
 
-class TrainsUnconfirmed(StudioFailed):
-    """Starting the selection also starts these Trains, which the caller must name."""
+class RunsUnconfirmed(StudioFailed):
+    """Starting the selection also starts these long runs, which the caller must name or confirm."""
 
     def __init__(self, run_keys: list[dict]) -> None:
-        super().__init__(f"The selection also starts {len(run_keys)} Trains.")
+        super().__init__(f"The selection also starts {len(run_keys)} long runs.")
         self.run_keys = run_keys
 
 
@@ -202,8 +202,8 @@ class Studio:
         except httpx.HTTPError as error:
             raise StudioFailed(f"POST train-runs: {error!r}") from error
         if response.status_code == 409 and isinstance(detail := response.json().get("detail"), dict) \
-                and detail.get("code") == "trains_unconfirmed":
-            raise TrainsUnconfirmed(detail["run_keys"])
+                and detail.get("code") == "runs_unconfirmed":
+            raise RunsUnconfirmed(detail["run_keys"])
         if response.status_code != 202:
             raise StudioFailed(f"POST train-runs: HTTP {response.status_code} {response.text}")
         return response.json()

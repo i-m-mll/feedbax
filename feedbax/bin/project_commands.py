@@ -258,7 +258,15 @@ def configure_run_parser(parser: argparse.ArgumentParser) -> None:
         help="Project declaration file or directory. Use . before selectors for the current project.",
     )
     parser.add_argument("runs", nargs="*", metavar="step[@row][:axis=value,...]")
-    parser.add_argument("--start-trains", action="store_true", help="Confirm starting every Train without a current result, including those no selector names.")
+    parser.add_argument(
+        "--start-long", action="store_true",
+        help="Confirm starting every long run without a current result, including those no selector names: a Train, "
+        "or a run whose last success took more than a minute.",
+    )
+    parser.add_argument(
+        "--again", action="store_true",
+        help="Run the selected rows again even if their results are current; the rows they read are reused.",
+    )
     parser.add_argument(
         "--set", dest="changes", action="append", default=[], metavar="PATH=VALUE",
         help="Run the one selected row with this change as a side run, which the project does not record. VALUE is "

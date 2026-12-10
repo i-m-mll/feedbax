@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 
 QUICK_RECEIPT_DURATION = timedelta(seconds=2)
+LONG_RECEIPT_DURATION = timedelta(seconds=60)
 
 
 def _canonical_order[T: ReferenceValue](items: Iterable[T]) -> tuple[T, ...]:

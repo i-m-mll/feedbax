@@ -59,7 +59,7 @@ from uuid import UUID, uuid4
 
 from feedbax.contracts.jobs import LOCAL_TARGET_ID, RunPodMachine
 from scripts.remote_studio import (
-    TERMINAL, Interrupted, Machines, OpeningFailed, Studio, StudioFailed, TrainsUnconfirmed, close_sessions,
+    TERMINAL, Interrupted, Machines, OpeningFailed, Studio, StudioFailed, RunsUnconfirmed, close_sessions,
     commit_argument, installed_control, installed_studio, open_window, opening_timeline, preflight, runpod_machines,
     signals_tear_down,
 )
@@ -204,9 +204,9 @@ def prepare(studio: Studio, project: str, step: str, inputs: Sequence[tuple[str,
     body: dict[str, Any] = {"revision": revision, "run_keys": keys, "target": "local"}
     try:
         submission = studio.run(project, body | {"token": uuid4().hex})
-    except TrainsUnconfirmed as refusal:
+    except RunsUnconfirmed as refusal:
         log(f"Running on This Mac first: {', '.join(key['step'] for key in refusal.run_keys)} and what they feed.")
-        submission = studio.run(project, body | {"token": uuid4().hex, "start_trains": refusal.run_keys})
+        submission = studio.run(project, body | {"token": uuid4().hex, "confirmed": refusal.run_keys})
     jobs = {item["job_id"] for item in submission["items"] if item.get("job_id")}
     started = time.monotonic()
 

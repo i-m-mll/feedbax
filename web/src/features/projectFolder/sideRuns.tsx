@@ -211,7 +211,7 @@ export interface SideRunInputs {
   readonly refusal?: Refusal;
   readonly perform: Perform;
   /** Asks to start upstream Trains, by run ID, then calls `start` with those confirmed. */
-  confirmTrains(trains: readonly string[], start: (confirmed: readonly string[]) => void): void;
+  confirmLong(runs: readonly string[], start: (confirmed: readonly string[]) => void): void;
   stop(jobIds: string[], mode: 'checkpoint' | 'force'): void;
   resume(jobId: string): Promise<unknown>;
   refresh(): void;
@@ -283,10 +283,10 @@ export function useSideRuns(inputs: SideRunInputs) {
       try {
         const answer = await launchSideRun(project, {
           revision, run: gathered.run, patches, ...note && { note },
-          token: token([revision, gathered.run, patches, note, start]), start_trains: start,
+          token: token([revision, gathered.run, patches, note, start]), confirmed: start,
         });
         if (answer.refused) {
-          inputs.confirmTrains(answer.refusal.run_keys.map(savedRunId), (trains) => launch(gathered, trains));
+          inputs.confirmLong(answer.refusal.run_keys.map(savedRunId), (runs) => launch(gathered, runs));
           return;
         }
         const { id, submission: result } = answer.answer;
@@ -310,9 +310,9 @@ export function useSideRuns(inputs: SideRunInputs) {
     const { id } = line.sideRun;
     void perform(async () => {
       const start = confirmed.map(savedRunKey);
-      const answer = await rerunSideRun(project, id, { token: token(['rerun', id, start]), start_trains: start });
+      const answer = await rerunSideRun(project, id, { token: token(['rerun', id, start]), confirmed: start });
       if (answer.refused) {
-        inputs.confirmTrains(answer.refusal.run_keys.map(savedRunId), (trains) => rerun(line, trains));
+        inputs.confirmLong(answer.refusal.run_keys.map(savedRunId), (runs) => rerun(line, runs));
         return;
       }
       const reason = admitted(answer.answer.submission);

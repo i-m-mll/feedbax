@@ -1341,14 +1341,16 @@ def saved_step_guards(folders: ProjectFolderService) -> StepGuards:
 
 def admit_run_selection(
     read: ProjectPlanRead, targets: Sequence[RunKey], folders: SavedProjectPlans, jobs: JobService, *,
-    token: str, named: Collection[RunKey], start_trains: Collection[RunKey] = (), rerun_targets: bool = False,
+    token: str, named: Collection[RunKey], confirmed: Collection[RunKey] = (), again: Collection[RunKey] = (),
     actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"), until: int | None = None,
     side_run: tuple[SettledProjectPlan, SideRunAdmission] | None = None,
 ) -> StudioJobSubmission:
-    """Admit ``targets`` and the rows they wait for, starting only the Trains the user ``named`` or confirmed in
-    ``start_trains``. With ``side_run``, the one target is the row a side run was launched from, and the side run's
-    row in its edited plan is admitted in its place."""
+    """Admit ``targets`` and the rows they wait for, making each current: a current result is reused, except for the
+    rows ``again``, and a long run starts only if the user ``named`` or ``confirmed`` it. With ``side_run``, the one
+    target is the row a side run was launched from, and the side run's row in its edited plan is admitted in its
+    place."""
     named = set(named)
+    again = set(again)
     selected = run_selection(read, targets)
     reviewed = read.settled
     if side_run is not None:
@@ -1360,20 +1362,20 @@ def admit_run_selection(
         )
         targets = (admission.row,)
         named = {admission.row} if origin in named else set()
+        again = {admission.row} if origin in again else set()
     labels = {option.profile.id: option.profile.label for option in jobs.execution_targets().targets}
     refused = run_refusals(selected, LOCAL_TARGET_ID, labels)
     keys = tuple(row.key for row in selected)
-    confirmed = set(start_trains).intersection(keys)
+    confirmed = set(confirmed).intersection(keys)
     trains = {row.key for row in reviewed.plan.runs if row.kind == "train"}
-    trains_to_confirm = tuple(
+    to_confirm = tuple(
         row.key for row in selected
         if row.action == "submit" and not row.live_target
         and row.key in trains and row.key not in refused and row.key not in named and row.key not in confirmed
     )
     return jobs.admit_plan(
         folders, reviewed, run_keys=keys, token=token, actor=actor,
-        reuse_completed=not rerun_targets,
-        expanded=PlanRunAdmission(targets, named, confirmed, refused, trains_to_confirm), until=until,
+        again=again, expanded=PlanRunAdmission(targets, named, confirmed, refused, to_confirm), until=until,
         side_run=side_run[1] if side_run is not None else None,
     )
 
