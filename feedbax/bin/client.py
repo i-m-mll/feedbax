@@ -44,6 +44,7 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
 
     def send() -> httpx.Response | int:
         """The backend's response, or the protocol the Service speaks when it is not this command's."""
+        states.clear()
         with service_at(addressed, on_busy=lambda: notice("Studio is busy; waiting.")) as service:
             protocol = service.health["protocol"]
             if protocol != SERVICE_PROTOCOL:
