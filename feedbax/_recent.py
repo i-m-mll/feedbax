@@ -1,7 +1,6 @@
 """The most recently used results of pure work, shared by every caller in the process."""
 
 from collections import OrderedDict
-from collections.abc import Callable
 from threading import Lock
 from weakref import WeakSet
 
@@ -38,18 +37,9 @@ class Recent[K, V]:
 
 
 _EVERY: WeakSet[Recent] = WeakSet()
-_FORGETS: list[Callable[[], None]] = []
-
-
-def forgotten_with_every_recent[F: Callable[[], None]](forget: F) -> F:
-    """Have `forget_every_recent` call ``forget``, which empties process-wide state that is not a `Recent`."""
-    _FORGETS.append(forget)
-    return forget
 
 
 def forget_every_recent() -> None:
-    """Clear every `Recent` and all other registered process-wide state, as a new process starts."""
+    """Clear every `Recent` in the process, as a new process starts."""
     for recent in tuple(_EVERY):
         recent.clear()
-    for forget in _FORGETS:
-        forget()
