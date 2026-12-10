@@ -137,6 +137,8 @@ async function withDetails(request: APIRequestContext, projectPath: string, runs
   const keys = runs.window_map?.evaluations?.map(({ key }) => key) ?? [];
   if (!keys.length) return runs as DetailedTrainRuns;
   const reply = await request.post(`${projectPath}/evaluation-details`, { data: { revision: runs.revision, keys } });
+  // A save between the two reads refuses the details as it would the runs; `trainPlan` reads both again.
+  if (reply.status() === 409) throw new TrainRunsRefused(409, await reply.text());
   expect(reply.ok(), await reply.text()).toBe(true);
   const { runs: details } = await reply.json() as StudioEvaluationDetails;
   const byRun = new Map(details.map((detail) => [JSON.stringify([detail.key.variant, detail.key.step, detail.key.row]), detail]));
