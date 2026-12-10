@@ -16,10 +16,11 @@ from typing import Any, cast
 
 from feedbax.contracts.request_refs import RequestId
 from feedbax.host.client import HostClient
+from feedbax.host.protocol import LIVE_STATES
 from feedbax.host.records import HeldState, JobsSnapshot
 
-_KEPT_WITHOUT_LAUNCH = frozenset({"succeeded", "reused", "not_chosen"})
-"""States whose rows no reader of kept evidence reads the launch of."""
+_LAUNCH_READ = (*LIVE_STATES, "stopped", "failed", "interrupted", "blocked")
+"""States whose rows a reader of kept evidence reads the launch of; the Host returns no other launch."""
 
 
 @dataclass
@@ -69,8 +70,6 @@ class _Evidence:
         full = set(snapshot.get("requests", read))
         jobs: dict[RequestId, list[str]] = {request: [] for request in full}
         for row in rows:
-            if row["state"] in _KEPT_WITHOUT_LAUNCH:
-                row.pop("launch", None)
             self.rows[row["id"]] = row
             if row["request"] in jobs:
                 jobs[row["request"]].append(row["id"])
@@ -204,7 +203,7 @@ class KeptHostEvidence:
     ) -> JobsSnapshot:
         asked = sorted(set(requests) | set(terminal))
         return host.jobs_snapshot(
-            project=project, start_host=False, include_launch=True, requests=asked,
+            project=project, start_host=False, include_launch=True, launch_states=_LAUNCH_READ, requests=asked,
             checkpoint_progress_root=root, checkpoint_admission=(root, asked),
             attempt_addresses=(root, sorted(addresses)) if addresses else None,
             terminal_train=(root, sorted(terminal)) if terminal else None,

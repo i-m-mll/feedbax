@@ -333,3 +333,69 @@ def test_a_host_whose_submissions_sum_past_the_message_cap_still_serves_activity
         assert [row.job_id for row in service.activity_snapshot(project=project).rows] == [shown.id]
         page = service.activity_page(after=0, wait=0)
         assert {entry.activity.job_id for entry in page.entries if entry.activity is not None} == {shown.id}
+
+
+def _evidence_reply(tmp_path: Path, *, succeeded: int, failed: int, monkeypatch) -> tuple[list[dict], list[str]]:
+    """The jobs of one Host reply to a backend's evidence read of `succeeded` succeeded and `failed` failed Trains,
+    each its own request, and the Host's warnings while it answered, with every call counted as slow."""
+    import logging
+
+    from feedbax.host import daemon
+    from feedbax.host_evidence import KeptHostEvidence
+
+    monkeypatch.setattr(daemon, "SLOW_OPERATION_SECONDS", 0.0)
+    project, store = "probe", str(tmp_path / f"results-{succeeded}-{failed}")
+    with inline_host_at(tmp_path / f"host-{succeeded}-{failed}") as host:
+        jobs = [
+            inline_job(f"{kind}-{index}", source, project=project, request=f"train:{kind}-{index}")
+            for kind, count, source in (("ok", succeeded, "pass"), ("bad", failed, _FAILS)) for index in range(count)
+        ]
+        host.admit(token("rows"), [AdmissionItem(job.id, job) for job in jobs], record={})
+        for job in jobs:
+            wait_until(lambda job=job: host.jobs(job_id=job.id)[0]["outcome"])
+        replies = []
+        call = host._call
+
+        def recorded(op, **request):
+            reply = call(op, **request)
+            if op == "jobs_snapshot":
+                replies.append(json.loads(json.dumps(reply)))
+            return reply
+
+        host._call = recorded
+        records: list[logging.LogRecord] = []
+        handler = logging.Handler()
+        handler.emit = records.append
+        logger = logging.getLogger("feedbax.host")
+        logger.addHandler(handler)
+        try:
+            KeptHostEvidence().read(
+                host, project=project, root=store, store_id=None, requests=[job.request for job in jobs],
+            )
+        finally:
+            logger.removeHandler(handler)
+            host._call = call
+    (reply,) = replies
+    return reply["jobs"], [
+        record.getMessage() for record in records
+        if record.levelno == logging.WARNING and record.getMessage().startswith("Host operation jobs_snapshot")
+    ]
+
+
+def test_an_evidence_read_returns_launches_only_of_jobs_whose_launch_a_reader_reads(tmp_path, monkeypatch):
+    """Caught: the Host returns the launch of every succeeded job a backend reads evidence of, most of a 3 MB reply,
+    which the backend then drops; or drops the launch of a failed job, which a reader reads."""
+    for succeeded in (2, 5):
+        rows, _ = _evidence_reply(tmp_path, succeeded=succeeded, failed=1, monkeypatch=monkeypatch)
+        assert sorted((row["state"], "launch" in row) for row in rows) == [
+            ("failed", True), *[("succeeded", False)] * succeeded,
+        ]
+
+
+def test_a_slow_host_call_logs_its_arguments_times_and_rows(tmp_path, monkeypatch):
+    """Caught: a slow Host read logs nothing that says whether its time was spent waiting for a thread or running,
+    or how much it was asked and returned (23 s for 565 jobs on 9 Dec, not attributable)."""
+    _, lines = _evidence_reply(tmp_path, succeeded=3, failed=0, monkeypatch=monkeypatch)
+    (line,) = lines
+    assert "requests 3," in line and "returned 3 rows" in line
+    assert "for its thread" in line and " ran " in line and "in all" in line

@@ -2189,13 +2189,15 @@ class Store:
         attempt_addresses: tuple[str, list[str]] | None = None,
         held_store: str | None = None,
         requests: list[str] | None = None,
+        launch_states: list[str] | None = None,
         **filters,
     ) -> dict:
         """Read jobs and what is derived from them.
 
         With ``requests``, reads the jobs of those requests, of the requests whose jobs were given an asked
         address, and the producers their edges name, and nothing else of the project. ``requests`` in the answer
-        names the requests whose jobs it holds in full.
+        names the requests whose jobs it holds in full. With ``launch_states``, a returned job carries its launch
+        only in one of those states; what is derived from the launches is the same.
         """
         addressed = None
         if attempt_addresses is not None:
@@ -2249,6 +2251,10 @@ class Store:
             )
         if addressed is not None:
             snapshot["attempt_addresses"] = addressed
+        if launch_states is not None:
+            for job in snapshot["jobs"]:
+                if job["state"] not in launch_states:
+                    job.pop("launch", None)
         return snapshot
 
     def _jobs_of_requests(

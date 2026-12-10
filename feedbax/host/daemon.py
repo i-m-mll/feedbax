@@ -17,7 +17,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
@@ -105,10 +105,37 @@ def _runtime_inventory() -> HostRuntime:
 
 @dataclass(slots=True)
 class _Timing:
-    """Where one request's time went: waiting for its thread, and running on it."""
+    """One request's operation and the sizes of its arguments, and where its time went: waiting for its thread, and
+    running on it."""
 
+    op: str = "request"
+    arguments: dict[str, int] = field(default_factory=dict)
     queued: float = 0.0
     running: float = 0.0
+
+    def report(self, request: bytes, reply: dict, encoded: bytes, seconds: float) -> str:
+        """The log line of a request that took ``seconds`` from its line's arrival to its encoded reply."""
+        sizes = ", ".join(f"{name} {size}" for name, size in self.arguments.items())
+        value = reply.get("value")
+        rows = value if isinstance(value, list) else value.get("jobs") if isinstance(value, dict) else None
+        answer = (
+            f"failed with {reply['error']['code']}" if "error" in reply
+            else f"returned {len(rows)} rows" if isinstance(rows, list) else "returned"
+        )
+        return (
+            f"Host operation {self.op} ({sizes + '; ' if sizes else ''}{len(request)} bytes) waited "
+            f"{self.queued:.2f} s for its thread, ran {self.running:.2f} s and {answer} in {len(encoded)} bytes; "
+            f"{seconds:.2f} s in all."
+        )
+
+
+def _size(value) -> int:
+    """The number of scalar values in an argument."""
+    if isinstance(value, dict):
+        value = value.values()
+    elif not isinstance(value, list):
+        return 1
+    return sum(_size(item) for item in value)
 
 
 _timing: ContextVar[_Timing | None] = ContextVar("feedbax_host_timing", default=None)
@@ -1179,11 +1206,9 @@ class Host:
         self.connections.add(writer)
         return self.serve(reader, writer)
 
-    async def _answer(self, raw: bytes, writer: asyncio.StreamWriter) -> dict:
+    async def _answer(self, raw: bytes, writer: asyncio.StreamWriter, timing: _Timing) -> dict:
         """The reply to one request line: its value, or the error that ended it, which the Host logs unless the request
         itself was at fault. A request not marked `background` makes its connection count as use of the Host."""
-        op = "request"
-        timing = _Timing()
         _timing.set(timing)
         try:
             message = json.loads(raw)
@@ -1191,7 +1216,11 @@ class Host:
                 self.using.add(writer)
                 self.last_used = time.monotonic()
             if isinstance(message, dict) and isinstance(message.get("op"), str):
-                op = message["op"]
+                timing.op = message["op"]
+                timing.arguments = {
+                    name: _size(value) for name, value in message.items()
+                    if name not in {"op", "version", "session"} and isinstance(value, (list, dict))
+                }
             return {"value": await self._call(message)}
         except HostError as error:
             return {"error": {"code": error.code, "message": str(error)}}
@@ -1200,19 +1229,16 @@ class Host:
         except sqlite3.OperationalError as error:
             if error.sqlite_errorcode == sqlite3.SQLITE_FULL:
                 return {"error": {"code": "disk_full", "message": "The host's state disk is full."}}
-            _log.exception("Host operation %s failed.", op)
-            return {"error": {"code": "host_failed", "message": f"The Host failed during {op}; host.log has the cause."}}
+            _log.exception("Host operation %s failed.", timing.op)
+            return {"error": {"code": "host_failed", "message": f"The Host failed during {timing.op}; host.log has the cause."}}
         except OSError as error:
-            _log.exception("Host operation %s could not use a file.", op)
+            _log.exception("Host operation %s could not use a file.", timing.op)
             where = f" {error.filename}" if error.filename is not None else ""
             reason = error.strerror or type(error).__name__
-            return {"error": {"code": "io_failed", "message": f"The Host's {op} could not use a file: {reason}{where}."}}
+            return {"error": {"code": "io_failed", "message": f"The Host's {timing.op} could not use a file: {reason}{where}."}}
         except Exception:
-            _log.exception("Host operation %s failed.", op)
-            return {"error": {"code": "host_failed", "message": f"The Host failed during {op}; host.log has the cause."}}
-        finally:
-            if timing.queued + timing.running >= SLOW_OPERATION_SECONDS and op not in _WAITING_OPERATIONS:
-                _log.warning("Host operation %s waited %.1f s for its thread and ran %.1f s.", op, timing.queued, timing.running)
+            _log.exception("Host operation %s failed.", timing.op)
+            return {"error": {"code": "host_failed", "message": f"The Host failed during {timing.op}; host.log has the cause."}}
 
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         exiting = False
@@ -1227,15 +1253,21 @@ class Host:
             except (OSError, TimeoutError):
                 return
             except ValueError as error:
-                reply: dict = {"error": {"code": "invalid_request", "message": str(error)}}
+                encoded = encode({"error": {"code": "invalid_request", "message": str(error)}})
             else:
                 if not raw.endswith(b"\n"):
                     return
-                reply = await self._answer(raw, writer)
+                received = time.monotonic()
+                reply = await self._answer(raw, writer, timing := _Timing())
                 value = reply.get("value")
                 exiting = isinstance(value, dict) and value.get("status") == "exiting" and self.exiting
+                encoded = encode(reply)
+                if (seconds := time.monotonic() - received) >= SLOW_OPERATION_SECONDS and (
+                    timing.op not in _WAITING_OPERATIONS
+                ):
+                    _log.warning("%s", timing.report(raw, reply, encoded, seconds))
             with contextlib.suppress(OSError):
-                writer.write(encode(reply))
+                writer.write(encoded)
         finally:
             # The request and its connection stay registered until the transport has closed, buffered reply
             # included, so a shutdown meanwhile cancels this handler and aborts the transport.
