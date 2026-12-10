@@ -1,5 +1,6 @@
 """Detached worker that accepts each delivery before touching its payload."""
 
+import ctypes
 import fcntl
 import importlib
 import json
@@ -52,7 +53,28 @@ def _sources_changed(snapshots: dict[Path, tuple[int, int]]) -> bool:
     return False
 
 
+def raise_open_file_limit() -> None:
+    """Raise this process's soft limit on open files to the most it may hold.
+
+    A delivery holds each input it reads open until it returns, so an Analyze over a few hundred datasets holds
+    hundreds of descriptors. launchd starts the Service with a soft limit of 256, and every process under it inherits
+    that unless it raises its own. On macOS the most is the lesser of the hard limit and `kern.maxfilesperproc`.
+    """
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    ceiling = hard
+    if sys.platform == "darwin":
+        value, size = ctypes.c_int(), ctypes.c_size_t(ctypes.sizeof(ctypes.c_int))
+        if ctypes.CDLL(None, use_errno=True).sysctlbyname(
+            b"kern.maxfilesperproc", ctypes.byref(value), ctypes.byref(size), None, ctypes.c_size_t(0),
+        ):
+            raise OSError(ctypes.get_errno(), "Could not read kern.maxfilesperproc")
+        ceiling = min(hard, value.value)
+    if soft < ceiling:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (ceiling, hard))
+
+
 def main(control_fd: str, report_fd: str, profile_path: str) -> int:
+    raise_open_file_limit()
     profile = json.loads(Path(profile_path).read_text())
     control = socket.socket(fileno=int(control_fd))
     site = Process(int(report_fd))

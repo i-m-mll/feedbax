@@ -2740,6 +2740,15 @@ def _encode_row(
             refusals = (RunProblem("/trial_documents/model/interior/components", "Model has no components."),)
         elif documents is not None and not any(term.enabled for term in documents.objective.terms):
             refusals = (RunProblem("/trial_documents/objective/terms", "Objective has no enabled terms."),)
+        elif isinstance(spec, EvaluationRequestSpec):
+            from feedbax.contracts.rollout_request import check_rollout_request
+
+            try:
+                check_rollout_request(spec, {role: (binding.request_member,) for role, binding in inputs.items()})
+            except CannotRun as error:
+                refusals = (RunProblem(error.path, error.reason),)
+            else:
+                refusals = ()
         else:
             refusals = (checkpoint_problem,) if checkpoint_problem is not None else ()
         return _LoweredRow(

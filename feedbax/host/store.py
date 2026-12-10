@@ -663,14 +663,14 @@ class Store:
     ) -> "TrainJobEntry":
         from feedbax.host.job_completion import training_binding_path
         from feedbax.host.train_success import bind_train_inputs
-        from feedbax.persistence.train_job import TrainJobEntry, read_train_job
+        from feedbax.persistence.train_job import TrainJobEntry, read_train_job_entry
 
         binding = payload["canonical_request"]
         request = RequestObject.model_validate({
             "id": row["request"], "object": binding["request"], "documents": binding["documents"],
         })
         if source := payload.get("collected_resume"):
-            original = read_train_job(view.store, source)
+            original = read_train_job_entry(view.store, source)
             if original.request != request:
                 raise ValueError("Collected Resume differs from its original Train request")
             inputs = original.inputs
@@ -1265,9 +1265,9 @@ class Store:
                     elif initial is not None:
                         from feedbax.contracts.model_input import read_document_input
                         from feedbax.persistence.canonical_evaluate import (
-                            BoundEvaluationJobInput, decode_rollout_request, initial_evaluation_references,
-                            verified_imported_subject,
+                            BoundEvaluationJobInput, decode_rollout_request, verified_imported_subject,
                         )
+                        from feedbax.contracts.rollout_request import initial_evaluation_references
 
                         try:
                             launch = BoundEvaluationJobInput.model_validate(payload)
@@ -1281,7 +1281,7 @@ class Store:
                             _, _, subject = decode_rollout_request(launch.request_id, view.store.get_object(request.object))
                             if subject != launch.canonical_request.subject:
                                 raise ValueError("Initial Evaluate differs from its canonical request.")
-                            for content in initial_evaluation_references(view.read_request(request)).values():
+                            for content in initial_evaluation_references(view.read_request(request).inputs).values():
                                 read_document_input(content, view.store)
                             verified_imported_subject(view.store, launch.canonical_request.initial_model, verify_bytes=True)
                         except (OSError, TypeError, ValueError, KeyError) as error:

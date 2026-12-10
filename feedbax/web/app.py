@@ -4,12 +4,11 @@ import asyncio
 import logging
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import ExitStack, asynccontextmanager, suppress
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
-from threading import Event, Thread
 
 from fastapi import FastAPI
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -44,6 +43,7 @@ from feedbax.web.api import (
     trajectories,
 )
 from feedbax.home import COMPILE_CACHE_VARIABLE, studio_data_root
+from feedbax.web import start_phases
 from feedbax.web.launcher import StudioLauncher
 from feedbax.web.services.desktop_jobs import StudioJobLifecycle
 from feedbax.web.services.job_activity import JobActivity
@@ -101,17 +101,19 @@ def create_app(
     launcher: StudioLauncher | None = None,
     rules: str | None = None,
     host: HostClient | None = None,
-    opened_folders: tuple[tuple[Path, int | None], ...] = (),
-    opened_location: Callable[[str], ProjectFolderLocation | None] | None = None,
+    recorded_folders: Callable[[], Iterable[ProjectFolderLocation]] = tuple,
 ) -> FastAPI:
     """Serve Studio; ``launcher`` holds the project folders opened in place, wherever they lie, and opens more, and
-    ``rules`` is the origin of the rules process the Interface asks for structure draws. Without ``host``, Studio uses
+    ``rules`` is the origin of the rules process the Interface asks for structure draws. ``recorded_folders`` reads the
+    folders the backend's record lists, each opened when a request names its project. Without ``host``, Studio uses
     the Host of the home the process names, and a Host it starts there ends with this process."""
     project_root = projects_dir if projects_dir is not None else studio_data_root() / "projects"
 
     @asynccontextmanager
     async def _lifespan(app: FastAPI):
+        start_phases.mark("imports")
         app.state.bootstrap_state = await compose_application()
+        start_phases.mark("registry")
         app.state.project_folders = ProjectFolderService(
             project_root, operations=app.state.bootstrap_state.bundle.operations,
             components=app.state.bootstrap_state.bundle.components,
@@ -125,15 +127,9 @@ def create_app(
                 app.state.bootstrap_state.bundle.package_sources, app.state.bootstrap_state.failures,
                 running_environment(),
             ),
-            opened_location=opened_location,
+            recorded_folders=recorded_folders,
             compile_cache=Path(cache) if (cache := os.environ.get(COMPILE_CACHE_VARIABLE)) else None,
         )
-        opened = []
-        for folder, inode in opened_folders:
-            try:
-                opened.append(app.state.project_folders.open_native_folder(folder, inode)[1].project_id)
-            except (OSError, ValueError):
-                service_log.warning("Could not open %s in place.", folder, exc_info=True)
         app.state.job_service = JobService(
             host if host is not None else HostClient(interpreter=Path(sys.executable), owner=os.getpid()), app.state.bootstrap_state.bundle,
             targets=targets, submit_session=submit_session,
@@ -160,16 +156,10 @@ def create_app(
                 "Could not refresh the machine activity.", remote.refresh_seconds,
             )),
         )
-        # Shutdown does not wait for this daemon thread: closing the Host client ends a call in flight, and closing the
-        # compile sessions answers the compile it waits for.
-        stopped = Event()
-        Thread(
-            target=app.state.project_plan.read_ahead, args=(opened, stopped), name="plan-read-ahead", daemon=True,
-        ).start()
+        start_phases.mark("lifespan")
         try:
             yield
         finally:
-            stopped.set()
             for task in maintenance:
                 task.cancel()
             for task in maintenance:
@@ -237,12 +227,11 @@ def create_studio_app(
     launcher: StudioLauncher | None = None,
     rules: str | None = None,
     host: HostClient | None = None,
-    opened_folders: tuple[tuple[Path, int | None], ...] = (),
-    opened_location: Callable[[str], ProjectFolderLocation | None] | None = None,
+    recorded_folders: Callable[[], Iterable[ProjectFolderLocation]] = tuple,
 ) -> FastAPI:
     """Start a Studio Service on the same JAX cache as the workers it submits to."""
     jax_cache.install(jax_cache.directory_for_host(private_directory(default_root())))
     return create_app(
         desktop_release=desktop_release, remote_runs=remote_runs, launcher=launcher,
-        rules=rules, host=host, opened_folders=opened_folders, opened_location=opened_location,
+        rules=rules, host=host, recorded_folders=recorded_folders,
     )

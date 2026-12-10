@@ -10,6 +10,7 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from tests.support.object_memo import forget_read_objects
 from tests.support.store_damage import writable_store_object
 
 import pytest
@@ -1064,6 +1065,7 @@ def test_missing_descriptor_capability_fails_closed_with_public_error(
 ) -> None:
     provider = ImmutableArtifactBlobProvider(tmp_path / "custody")
     artifact = provider.store_bytes(b"payload", role="payload", logical_name="blob")
+    forget_read_objects(monkeypatch)
     monkeypatch.setattr(custody_module.os, "O_NOFOLLOW", 0)
 
     with pytest.raises(ArtifactBlobContainmentError, match="no-follow"):

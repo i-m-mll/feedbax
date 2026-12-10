@@ -362,16 +362,16 @@ def installed_runpod(tmp_path, monkeypatch, local_host):
     launcher = tmp_path / "Contents" / "MacOS" / "feedbax-studio"
     launcher.parent.mkdir(parents=True)
     launcher.touch()
-    venue = launcher.parent.parent / "Resources" / "runpod"
-    venue.mkdir(parents=True)
-    shutil.copytree(snapshot.staging_root, venue / "source")
-    (venue / "environment.json").write_text(environment.model_dump_json())
+    resources = launcher.parent.parent / "Resources"
+    (resources / "runpod").mkdir(parents=True)
+    shutil.copytree(snapshot.staging_root, resources / "feedbax-project")
+    (resources / "runpod" / "environment.json").write_text(environment.model_dump_json())
     (launcher.parent.parent / "Resources" / "uv").write_bytes(toolchain)
     release = Release(launcher.parent.parent, {
         "source_commit": snapshot.record.commit, "resources": {
             "launcher": "MacOS/feedbax-studio", "uv": "Resources/uv",
             "runpod_environment": "Resources/runpod/environment.json",
-            "runpod_source": "Resources/runpod/source",
+            "feedbax_project": "Resources/feedbax-project",
         },
     }, "fixture")
     unconfigured = installed_remote.load_remote_runs(paths, release, credentials=MemoryCredentials())

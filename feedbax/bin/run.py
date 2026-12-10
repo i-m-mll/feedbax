@@ -163,7 +163,7 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput, backend: 
     from feedbax.web.services.project_plan import admit_run_selection
 
     try:
-        view = backend.read_project(args.project_dir, args.runs)
+        view = backend.read_project(args.project_dir, args.runs, status=output.status)
         plan = view.settled.plan
         chosen = select_runs(plan, args.runs, output)
         if isinstance(chosen, int):
@@ -185,6 +185,7 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput, backend: 
             actor=StudioSubmissionActor(
                 client="cli", label=args.label if args.label is not None else backend.environment.get("FEEDBAX_ACTOR_LABEL"),
             ),
+            status=output.status,
         )
     except RunsUnconfirmed as error:
         output.error("runs_unconfirmed", f"{error}. Pass --start-long to start them.", path="/runs", address="/runs")

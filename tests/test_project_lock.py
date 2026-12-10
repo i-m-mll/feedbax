@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from feedbax._distribution_provenance import PROVENANCE_PATH, build_provenance_from_git
 from feedbax.orchestration.project_lock import ProjectLock, seal_project_lock
 from feedbax.orchestration.repo_snapshot import RepoSnapshotSourceFault
 from tests.support.git_fixtures import run_fixture_git
@@ -180,6 +181,32 @@ def test_a_project_ships_the_wheel_of_the_feedbax_checkout_its_lock_names(tmp_pa
     run_fixture_git(checkout, "commit", "-am", "edited")
     assert seal_project_lock(root, tmp_path / "snapshots", uv=uv).feedbax != head
     assert _builds(tmp_path) == 5
+
+
+def test_a_project_ships_the_wheel_of_a_release_feedbax_project_its_lock_names(tmp_path):
+    """Caught: a project that locks a Studio release's Feedbax project, which is not a Git checkout, refused a machine,
+    or a release project whose package differs from its provenance shipped as that commit."""
+    checkout = _feedbax(tmp_path)
+    head = run_fixture_git(checkout, "rev-parse", "HEAD").strip()
+    release = tmp_path / "release" / "feedbax-project"
+    shutil.copytree(checkout, release, ignore=shutil.ignore_patterns(".git"))
+    (release / PROVENANCE_PATH).write_bytes(build_provenance_from_git(checkout))
+    shutil.rmtree(checkout)
+    root = _project(tmp_path, lock=LOCAL.replace("../../feedbax", "../../release/feedbax-project"))
+    uv = _uv(tmp_path)
+    for directory in (release, release / "feedbax"):
+        directory.chmod(0o555)
+    try:
+        sealed = seal_project_lock(root, tmp_path / "snapshots", uv=uv)
+        assert sealed.feedbax == head
+        assert "project/feedbax-0.2.0-py3-none-any.whl" in _sealed_files(tmp_path / "snapshots", sealed)
+    finally:
+        for directory in (release, release / "feedbax"):
+            directory.chmod(0o755)
+
+    (release / "feedbax" / "__init__.py").write_text("WIDTH = 5\n")
+    with pytest.raises(RepoSnapshotSourceFault, match="neither a Git checkout nor a Studio release"):
+        seal_project_lock(root, tmp_path / "other-snapshots", uv=uv)
 
 
 @pytest.mark.parametrize(("pyproject", "lock", "current"), [

@@ -5,7 +5,7 @@ from __future__ import annotations
 from base64 import b64decode, urlsafe_b64encode
 from binascii import Error as Base64Error
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from copy import deepcopy
 from hmac import compare_digest, digest
 import os
@@ -80,7 +80,7 @@ class ProjectFolderService(ProjectFolder):
         figure_templates: FigureTemplateRegistry | None = None,
         load_examples: Callable[[], Mapping[str, ShippedExample]] = dict,
         packages: PackageAvailability | None = None,
-        opened_location: Callable[[str], ProjectFolderLocation | None] | None = None,
+        recorded_folders: Callable[[], Iterable[ProjectFolderLocation]] = tuple,
         compile_cache: Path | None = None,
     ) -> None:
         super().__init__(
@@ -95,13 +95,13 @@ class ProjectFolderService(ProjectFolder):
         """Each compiled step's share of its plan structure, for the event connections."""
         self._task_choice_problems: OrderedDict[tuple[object, ...], tuple[Problem, ...]] = OrderedDict()
         self._task_choice_lock = Lock()
-        self._opened_location = opened_location
+        self._recorded_folders = recorded_folders
 
     def _folder(self, project_id: str) -> ProjectFolderLocation:
         try:
             return super()._folder(project_id)
         except ProjectFolderNotFound:
-            location = self._opened_location(project_id) if self._opened_location is not None else None
+            location = next((found for found in self._recorded_folders() if found.project_id == project_id), None)
             if location is None:
                 raise
             self._remember_location(location)

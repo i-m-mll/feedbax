@@ -44,26 +44,36 @@ class TicketFault(StrEnum):
 
 class TicketRefused(ValueError):
     """A refused ticket; a ``BACKEND_EXITED`` refusal gives the backend's exit ``status`` and the ``log`` it wrote to,
-    when that is a file."""
+    when that is a file, and a ``FEEDBAX_DIFFERS`` refusal the Feedbax project the environment must lock."""
 
-    def __init__(self, fault: TicketFault, *, status: int | None = None, log: Path | None = None) -> None:
+    def __init__(
+        self, fault: TicketFault, *, status: int | None = None, log: Path | None = None, feedbax: Path | None = None,
+    ) -> None:
         self.fault = fault
         self.status = status
         self.log = log
+        self.feedbax = feedbax
         super().__init__(fault)
 
     def state(self) -> dict:
         """The ``refused`` line of a ticket stream."""
         return {"state": "refused", "fault": self.fault} | (
             {"status": self.status} if self.status is not None else {}
-        ) | ({"log": str(self.log)} if self.log is not None else {})
+        ) | ({"log": str(self.log)} if self.log is not None else {}) | (
+            {"feedbax": str(self.feedbax)} if self.feedbax is not None else {}
+        )
 
     @classmethod
     def from_state(cls, state: dict) -> TicketRefused:
-        log = state.get("log")
-        return cls(TicketFault(state["fault"]), status=state.get("status"), log=Path(log) if log is not None else None)
+        log, feedbax = state.get("log"), state.get("feedbax")
+        return cls(
+            TicketFault(state["fault"]), status=state.get("status"), log=Path(log) if log is not None else None,
+            feedbax=Path(feedbax) if feedbax is not None else None,
+        )
 
     def __str__(self) -> str:
+        if self.fault is TicketFault.FEEDBAX_DIFFERS and self.feedbax is not None:
+            return f"the project must lock Studio's Feedbax project at {self.feedbax}"
         if self.fault is not TicketFault.BACKEND_EXITED:
             return str(self.fault)
         log = f"; its log is {self.log}" if self.log is not None else ""

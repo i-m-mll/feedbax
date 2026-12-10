@@ -4,7 +4,6 @@ from collections import Counter
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-import threading
 from types import SimpleNamespace
 
 import pytest
@@ -30,6 +29,7 @@ from feedbax.persistence.store_damage import record_damage
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import job_row, token, wait_until
+from tests.support.object_memo import forget_read_objects, in_host_process
 from tests.test_canonical_evaluate_admission import _save_project
 from web.e2e.studio.fixtures.report_task_names import report_task_names_project
 
@@ -40,12 +40,12 @@ def host(inline_host):
 
 @contextmanager
 def opened_objects(store: ImmutableArtifactBlobProvider):
-    """Count the Store's opens of its objects; the threads of an `inline_host` stand for the Host's process."""
+    """Count the Store's opens of its objects outside the threads that stand for the Host's process."""
     opens: Counter[str] = Counter()
     original = _secure_fs.open_existing_path
 
     def counted(path, **options):
-        if not threading.current_thread().name.startswith(("inline-", "feedbax-host-")):
+        if not in_host_process():
             opens[Path(path).name] += 1
         return original(path, **options)
 
@@ -144,6 +144,7 @@ def test_results_that_share_a_prefix_read_it_once_and_a_second_read_opens_no_obj
     built = SuccessView.__init__
     monkeypatch.setattr(SuccessView, "__init__", lambda self, store: (views.append(self), built(self, store))[1])
 
+    forget_read_objects(monkeypatch)
     with opened_objects(reports.store) as first:
         before = reports.read()
     assert first[reports.store.object_path(reports.prefix).name] == 1
@@ -265,6 +266,7 @@ def test_a_figure_read_and_a_run_read_only_the_results_they_need(host, tmp_path,
             (report.products["report"].replace("report.html", "plotly.min.js"), report),
         ):
             result_accounts._store_accounts.cache_clear()
+            forget_read_objects(monkeypatch)
             with opened_objects(store) as opens:
                 expect(client.get(url))
             assert opens.keys() & receipts == {name(receipt(shown.job_id)[0])}
@@ -274,6 +276,7 @@ def test_a_figure_read_and_a_run_read_only_the_results_they_need(host, tmp_path,
         evidence = {name(SuccessView(store).read_receipt(ref).evidence) for ref in committed_receipts}
         jobs = service.jobs
         result_accounts._store_accounts.cache_clear()
+        forget_read_objects(monkeypatch)
         with opened_objects(store) as opens:
             reused = jobs.admit_plan(
                 service.folders, settled, run_keys=keys, token=token("reuse"),

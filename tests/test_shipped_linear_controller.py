@@ -204,16 +204,21 @@ def test_shipped_synthesize_then_evaluate_attains_the_riccati_cost(host, tmp_pat
 
 
 def _assert_position_replay(result, components, expected, producer_request, monkeypatch):
-    get_object = ImmutableArtifactBlobProvider.get_object
     requests = []
 
-    def read(store, ref):
-        if ref == producer_request:
-            requests.append(ref)
-        return get_object(store, ref)
+    def recorded(method):
+        def read(store, ref, **options):
+            if ref == producer_request:
+                requests.append(ref)
+            return method(store, ref, **options)
+
+        return read
 
     with monkeypatch.context() as recording:
-        recording.setattr(ImmutableArtifactBlobProvider, "get_object", read)
+        for name in ("get_object", "verify_object"):
+            recording.setattr(
+                ImmutableArtifactBlobProvider, name, recorded(getattr(ImmutableArtifactBlobProvider, name)),
+            )
         replay = result.replay(ReplayTrials(kind="trials"), components=components)
     assert requests == [producer_request]
     assert replay.position is not None

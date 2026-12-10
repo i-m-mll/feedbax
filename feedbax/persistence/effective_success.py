@@ -30,7 +30,6 @@ from feedbax.contracts.effective_success import (
     exact_model_checkpoint_input,
     read_committed_success,
     read_effective_request,
-    read_success_request,
     select_bound_product,
 )
 from feedbax.contracts.request_identity import (
@@ -165,7 +164,9 @@ class SuccessView:
         self._index = decode_success_index(self._expected)
 
     def read_request(self, request: RequestObject) -> DecodedRequest:
-        return read_success_request(request, self.store.get_object)
+        from feedbax.persistence.stored_request import read_stored_request
+
+        return read_stored_request(self.store, request)
 
     def read_receipt(self, ref: ContentObjectRef) -> Success:
         return read_committed_success(self._index, ref, self.store.get_object)

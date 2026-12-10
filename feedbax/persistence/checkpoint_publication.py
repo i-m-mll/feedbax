@@ -3,7 +3,7 @@
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import (
     CHECKPOINT_SERIES_MEDIA_TYPE, BoundMember, CheckpointModelSourceEvidence, CheckpointPublicationSource,
-    CheckpointSeriesValue, Product, RequestObject, read_success_request, success_content_ref,
+    CheckpointSeriesValue, Product, RequestObject, success_content_ref,
 )
 from feedbax.contracts.method_checkpoint import MethodCheckpointManifest
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
@@ -14,6 +14,7 @@ from feedbax.persistence.method_checkpoint import parse_method_checkpoint_manife
 from feedbax.persistence.receipt_content import ClosureVisitors, success_content_objects
 from feedbax.persistence.canonical_train import StoredTrainBinding
 from feedbax.persistence.completion import CompletionFileError
+from feedbax.persistence.stored_request import read_stored_request
 
 
 def read_retained_checkpoint(
@@ -21,7 +22,7 @@ def read_retained_checkpoint(
     producer: RequestObject,
 ) -> tuple[MethodCheckpointManifest, DocumentTrainingRequestSpec]:
     binding = StoredTrainBinding.model_validate_json(store.get_object(source.train_binding))
-    request = read_success_request(producer, store.get_object)
+    request = read_stored_request(store, producer)
     spec = request.spec
     manifest = parse_method_checkpoint_manifest(store.get_object(source.transaction), source.pointer)
     identity = manifest.identity

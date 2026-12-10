@@ -16,6 +16,7 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Lock
 import time
+import tomllib
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
@@ -76,6 +77,8 @@ class EnvironmentFailure:
     root: Path
     reason: str
     """uv's own message, or what the environment lacks."""
+    feedbax: Path | None = None
+    """For ``FEEDBAX_DIFFERS``, the Feedbax project the environment must lock: the one Studio runs."""
 
     def __str__(self) -> str:
         fix = {
@@ -84,7 +87,8 @@ class EnvironmentFailure:
             EnvironmentFault.NO_FEEDBAX: f"Add `feedbax[web]` to the dependencies in {self.root / 'pyproject.toml'}.",
             EnvironmentFault.NO_UV: "Install uv: https://docs.astral.sh/uv/",
             EnvironmentFault.FEEDBAX_DIFFERS: (
-                f"Lock {self.root / 'pyproject.toml'} to the Feedbax in use, or use the Feedbax the project locks."
+                f"Lock Feedbax in {self.root / 'pyproject.toml'} to the Feedbax project at {self.feedbax}, "
+                "which Studio runs."
             ),
         }[self.fault]
         return f"Studio cannot make the environment of {self.root / 'pyproject.toml'}.\n{self.reason}\n{fix}"
@@ -102,16 +106,36 @@ _SYNC_RECORD = ".feedbax-studio-sync.json"
 _BYTECODE_RULE = "checked-hash-v1"
 
 
+def _path_sources(pyproject: bytes, directory: Path) -> list[Path]:
+    """The local directories that a ``pyproject.toml`` in ``directory`` names as ``[tool.uv.sources]`` paths."""
+    try:
+        sources = tomllib.loads(pyproject.decode()).get("tool", {}).get("uv", {}).get("sources", {})
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return []
+    if not isinstance(sources, dict):
+        return []
+    entries = [entry for value in sources.values() for entry in (value if isinstance(value, list) else [value])]
+    return [directory / entry["path"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("path"), str)]
+
+
 def _uv_inputs(root: Path) -> dict[str, str]:
+    """What a sync of ``root`` depends on: the ``pyproject.toml`` files up to the ``uv.lock``, the lock, and the
+    ``pyproject.toml`` of each local project they name as a path source, whose requirements the lock records."""
     inputs = {"root": str(root)}
+
+    def add(path: Path) -> bytes | None:
+        try:
+            data = path.read_bytes()
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        inputs[str(path)] = sha256(data).hexdigest()
+        return data
+
     for directory in (root, *root.parents):
-        for name in ("pyproject.toml", "uv.lock"):
-            path = directory / name
-            try:
-                inputs[str(path)] = sha256(path.read_bytes()).hexdigest()
-            except FileNotFoundError:
-                continue
-        if str(directory / "uv.lock") in inputs:
+        if (pyproject := add(directory / "pyproject.toml")) is not None:
+            for source in _path_sources(pyproject, directory):
+                add(source / "pyproject.toml")
+        if add(directory / "uv.lock") is not None:
             break
     return inputs
 
@@ -156,21 +180,33 @@ def _synced_environment(root: Path, inputs: dict[str, str]) -> tuple[Path, Path,
     return None
 
 
+@dataclass(frozen=True)
+class StudioFeedbax:
+    """The Feedbax a Studio Service runs, which a project's environment must import byte for byte."""
+
+    source: HostSource
+    """The bytes of the ``feedbax`` package the Service imports."""
+    project: Path
+    """The Feedbax project a project environment locks to import that package: the release's own, or the checkout
+    a Service outside a release runs from."""
+
+
 def _matching_environment(
-    root: Path, interpreter: Path, package: Path, version: str, feedbax: HostSource,
+    root: Path, interpreter: Path, package: Path, version: str, feedbax: StudioFeedbax,
 ) -> UvProject | EnvironmentFailure:
     source = host_source(package)
-    if source["sha256"] != feedbax["sha256"]:
+    if source["sha256"] != feedbax.source["sha256"]:
         return EnvironmentFailure(
             EnvironmentFault.FEEDBAX_DIFFERS, root,
             f"The project's environment uses Feedbax {version} at {package}. "
-            f"Studio uses Feedbax {feedbax_version()} at {feedbax['package']}.",
+            f"Studio uses Feedbax {feedbax_version()} at {feedbax.source['package']}.",
+            feedbax.project,
         )
     return UvProject(root, interpreter, package, source)
 
 
 def project_environment(
-    folder: Path, *, uv: str | None, feedbax: HostSource, preparing: Callable[[], None] | None = None,
+    folder: Path, *, uv: str | None, feedbax: StudioFeedbax, preparing: Callable[[], None] | None = None,
 ) -> ProjectEnvironment | EnvironmentFailure:
     """Sync the folder's uv project as locked and find its interpreter. Studio reuses a successful sync."""
     folder = folder.resolve()

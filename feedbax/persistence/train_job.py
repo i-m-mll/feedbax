@@ -217,14 +217,29 @@ def advance_train_job(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry
 def read_train_job(
     store: ImmutableArtifactBlobProvider, attempt: str, *, expected: ContentObjectRef | None = None,
 ) -> TrainJobEntry:
-    """Read a committed job entry and authenticate the custody needed for Resume."""
+    """Read a committed job entry and authenticate the custody needed for Resume: its origin and every checkpoint."""
+    return _read_train_job(store, attempt, expected, _verify_entry, history=True)
 
+
+def read_train_job_entry(store: ImmutableArtifactBlobProvider, attempt: str) -> TrainJobEntry:
+    """Read a committed job entry and authenticate it and its origin, but not its checkpoints.
+
+    A reader verifies the checkpoints it uses, so the cost follows what it returns, not the lineage: the entry's
+    metric history is not read either.
+    """
+    return _read_train_job(store, attempt, None, _verify_origin, history=False)
+
+
+def _read_train_job(
+    store: ImmutableArtifactBlobProvider, attempt: str, expected: ContentObjectRef | None,
+    verify: Callable[[ImmutableArtifactBlobProvider, TrainJobEntry], None], *, history: bool,
+) -> TrainJobEntry:
     def section() -> TrainJobEntry | None:
         raw = store.read_ref(_job_ref(attempt))
         if raw is None:
             return None
-        entry = _read_entry(store, read_store_closure_ref(raw), attempt, expected=expected)
-        _verify_entry(store, entry)
+        entry = _read_entry(store, read_store_closure_ref(raw), attempt, expected=expected, history=history)
+        verify(store, entry)
         return entry
 
     if (entry := store.read_section(section)) is None:
@@ -332,15 +347,18 @@ def _entry_ref(closure: StoreClosureRef, expected: ContentObjectRef | None) -> C
 
 def _read_entry(
     store: ImmutableArtifactBlobProvider, closure: StoreClosureRef, attempt: str,
-    *, expected: ContentObjectRef | None,
+    *, expected: ContentObjectRef | None, history: bool = True,
 ) -> TrainJobEntry:
+    """Read the entry ``closure`` names; ``history=False`` leaves its metric history roots unread and unchecked."""
     ref = _entry_ref(closure, expected)
     data = store.get_object(ref)
     entry = TrainJobEntry.model_validate_json(data)
-    if (
-        entry.attempt != attempt or closure != _closure(store, ref, entry)
-        or data != entry._canonical_bytes()
-    ):
+    if history:
+        named = closure == _closure(store, ref, entry)
+    else:
+        own = _entry_closure(ref, entry, ())
+        named = closure.include_ancestry == own.include_ancestry and closure.roots[:len(own.roots)] == own.roots
+    if entry.attempt != attempt or not named or data != entry._canonical_bytes():
         raise ValueError("Train job entry differs from its named closure")
     return entry
 

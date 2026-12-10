@@ -27,7 +27,7 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest, verify_method_checkpoint_content
 from feedbax.persistence.receipt_content import verify_success_content
 from feedbax.persistence.store_damage import inspect_without_recording
-from feedbax.persistence.train_job import TrainJobEntry, read_held_lineage, read_train_job
+from feedbax.persistence.train_job import TrainJobEntry, read_held_lineage, read_train_job_entry
 
 if TYPE_CHECKING:
     from feedbax.host.store import Store
@@ -53,6 +53,7 @@ class CurrentCheckpoints:
         self.root = str(view.store.root)
         self.producers: dict[RequestId, _Producer | None] = {}
         self.native: dict[tuple[str, str | None, CheckpointSelection | None], dict | None] = {}
+        self.entries: dict[str, TrainJobEntry | None] = {}
 
     @cached_property
     def store_id(self) -> str | None:
@@ -243,9 +244,7 @@ class CurrentCheckpoints:
                 row = self.host.get(attempt)
                 if row is None or not json.loads(row["data"]).get("collected_train"):
                     continue
-                try:
-                    retained = read_train_job(self.view.store, attempt)
-                except FileNotFoundError:
+                if (retained := self._entry(attempt)) is None:
                     continue
             if retained.request.id != request:
                 raise _SelectionUnavailable("collected Train custody names a different request")
@@ -269,6 +268,14 @@ class CurrentCheckpoints:
                 verify_success_content(self.view.store, product)
                 models.setdefault(manifest.clock.completed_updates, product)
         return models
+
+    def _entry(self, attempt: str) -> TrainJobEntry | None:
+        if attempt not in self.entries:
+            try:
+                self.entries[attempt] = read_train_job_entry(self.view.store, attempt)
+            except FileNotFoundError:
+                self.entries[attempt] = None
+        return self.entries[attempt]
 
     def _best(self, rule: BestRank, bound: BoundMember) -> tuple[RequestId, tuple[tuple[int, Product], ...]]:
         subject = bound.evaluation_subject

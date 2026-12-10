@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 import os
 from dataclasses import dataclass
 from importlib import import_module
@@ -86,27 +86,38 @@ class CommandBackend:
     cwd: Path
     environment: Mapping[str, str]
 
-    def read_project(self, project_dir: Path, selectors: Sequence[str] = ()) -> ProjectPlanRead:
+    def read_project(
+        self, project_dir: Path, selectors: Sequence[str] = (), *, status: Callable[[str], None] = lambda text: None,
+    ) -> ProjectPlanRead:
         """The settled plan of the project at or above ``project_dir``, opened in this backend: of the steps
         ``selectors`` name in every variant that has them and the steps they read, or of every step when there are
-        none. A selector that does not parse names no step."""
+        none. A selector that does not parse names no step. ``status`` hears what the read waits for."""
         from feedbax.contracts.result_address import ResultAddress
+        from feedbax.jobs import counted, listed
+        from feedbax.phases import mark
 
         project = self.open_project(project_dir)
+        before = self.state.project_folders.read_plan(project, revision=None, steps=())
+        mark("open")
+        variants = before.plan.variant_projects
         if not selectors:
-            return self.state.project_plan.read(project, revision=None)
+            status(f"Compiling every step ({len({name for authored in variants.values() for name in authored.steps})})")
+            return self.state.project_plan.read(project, revision=before.revision, status=status)
         names = set()
         for selector in selectors:
             try:
                 names.add(ResultAddress.parse(selector).name)
             except ValueError:
                 continue
-        before = self.state.project_folders.read_plan(project, revision=None, steps=())
         steps = {
-            (variant, name) for variant, authored in before.plan.variant_projects.items()
-            for name in names if name in authored.steps
+            (variant, name) for variant, authored in variants.items() for name in names if name in authored.steps
         }
-        return self.state.project_plan.read(project, revision=before.revision, steps=steps)
+        if steps:
+            asked = sorted({name for _, name in steps})
+            read = len({name for at in steps for _, name in before.plan.closure(at)} - set(asked))
+            reads = f" and the {counted(read, 'step')} {'it reads' if len(asked) == 1 else 'they read'}" if read else ""
+            status(f"Compiling {listed(asked)}{reads}")
+        return self.state.project_plan.read(project, revision=before.revision, steps=steps, status=status)
 
     def open_project(self, project_dir: Path) -> str:
         """The id of the project at or above ``project_dir``, opened in this backend."""
@@ -131,6 +142,11 @@ class CommandOutput:
     def write(self, line: str) -> None:
         if not self.json:
             print(line, file=self.stdout)
+
+    def status(self, text: str) -> None:
+        """Say what the command waits for now, on standard error, unless it writes JSON."""
+        if not self.json:
+            print(f"feedbax {self.command}: {text}", file=self.stderr, flush=True)
 
     def response(self, result: BaseModel, *, exclude_unset: bool = True) -> None:
         print(result.model_dump_json(by_alias=True, exclude_unset=exclude_unset), file=self.stdout)
@@ -478,8 +494,13 @@ def run_project_command(
     args = _parse(name, argv[1:], stdout=stdout, stderr=stderr)
     if isinstance(args, int):
         return args
+    import shlex
+
+    from feedbax import phases
+
     output = CommandOutput(name, json=args.json, stdout=stdout, stderr=stderr)
-    return getattr(_module(command), command.execute)(args, output, CommandBackend(state, cwd, environment))
+    with phases.logged(f"Command {shlex.join(argv)}", last="answer"):
+        return getattr(_module(command), command.execute)(args, output, CommandBackend(state, cwd, environment))
 
 
 def _usage_error(

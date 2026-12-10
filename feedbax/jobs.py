@@ -17,6 +17,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 from uuid import uuid4
 
+from feedbax import phases
 from feedbax._secure_fs import (
     SecurePathRigor,
     directory_chain,
@@ -441,6 +442,7 @@ class PlanJobReader:
                 raise
             host_answered = False
             snapshot = JobsSnapshot(cursor=0, oldest_cursor=0, jobs=[])
+        phases.mark("results host", jobs=len(snapshot["jobs"]))
         wanted = set(requests)
         attempts: dict[RequestId, list[PlanJobAttempt]] = {}
         addressed_attempts: dict[str, list[PlanJobAttempt]] = {}
@@ -698,9 +700,11 @@ class JobService(PlanJobReader):
         until: int | None = None,
         side_run: SideRunAdmission | None = None,
         steps: Collection[StepAt] | None = None,
+        status: Callable[[str], None] = lambda text: None,
     ) -> StudioJobSubmission:
         """Admit selected rows from a server-issued saved Plan; each Train attempt stops at update ``until``. A row
-        with a current result is reused, except the rows ``again``, which execute.
+        with a current result is reused, except the rows ``again``, which execute. ``status`` hears what the admission
+        waits for, as it starts waiting.
 
         With ``steps``, ``reviewed`` is compiled for those steps and the steps they read, which hold every selected row.
         A Train that may launch also waits for the steps that read it and what those read, whose fixed updates its
@@ -753,7 +757,9 @@ class JobService(PlanJobReader):
                 raise JobConflict("/inputs/subject/checkpoint: checkpoint catalogue belongs to Train.")
             checkpoint_catalog = finite_coordinates(checkpoint_catalog)
             command["checkpoint_catalog"] = list(checkpoint_catalog)
-        if previous := self._retry(token, project=project, continues=None, command=command, placement=placement):
+        previous = self._retry(token, project=project, continues=None, command=command, placement=placement)
+        phases.mark("earlier submission")
+        if previous:
             return previous
         if expanded is not None and expanded.to_confirm:
             raise RunsUnconfirmed(expanded.to_confirm)
@@ -765,8 +771,13 @@ class JobService(PlanJobReader):
         if steps is not None and side_run is None and launched:
             waited = admission_steps(reviewed.plan, steps, launched)
             if waited != frozenset(steps):
+                added = {name for _, name in waited} - {name for _, name in steps}
+                if added:
+                    trains = listed(sorted({name for _, name in launched}))
+                    status(f"Compiling the {counted(len(added), 'step')} that read{'s' * (len(added) == 1)} {trains}")
                 reviewed = folders.read_plan(project, revision=reviewed.revision, steps=waited)
                 before = {run.key: run for run in reviewed.plan.runs}
+                phases.mark("readers compile", steps=len(waited))
             steps = waited
 
         items = {plan_attempt_key(key): _rejected(plan_attempt_key(key), reason) for key, reason in refused.items()}
@@ -777,6 +788,7 @@ class JobService(PlanJobReader):
         names_by_key = {key: name for name, key in selected.items()}
         known_anchors: dict[RequestId, str | None] = {}
         reviewed_catalogs = _planned_checkpoint_catalogs(reviewed.plan) if train else {}
+        status(f"Admitting {counted(len(set(selected.values()) - refused.keys()), 'run')}")
         with (
             folders.admission_plan(project, steps=steps) if side_run is None else folders.admission_plan(project, side_run.edit)
         ) as current:
@@ -833,7 +845,7 @@ class JobService(PlanJobReader):
                             from feedbax.persistence.effective_success import terminal_train_subject
 
                             terminal = terminal_train_subject(store, checkpoint.request_id)
-                        from feedbax.persistence.canonical_evaluate import evaluation_checkpoint_coordinates
+                        from feedbax.contracts.rollout_request import evaluation_checkpoint_coordinates
 
                         held = None
                         exact = (
@@ -1073,6 +1085,7 @@ class JobService(PlanJobReader):
                 if item.job is not None and item.job.request in again_requests:
                     item = replace(item, force_execution=True)
                 candidates.append(item)
+            phases.mark("items", items=len(candidates))
             admitted = (
                 self._admit(token, candidates, record)
                 if not light and expanded is None and all(item.force_execution for item in candidates if item.job)
@@ -1612,6 +1625,7 @@ class JobService(PlanJobReader):
                 checkpoint_admission=(str(current.store_path), requested),
                 live_store_id=store_id,
             )
+            phases.mark(f"admission {attempt + 1} snapshot", jobs=len(snapshot["jobs"]))
             terminal_receipts = snapshot.get("terminal_train_receipts", {})
             history: dict[str, list[dict[str, Any]]] = {}
             attempts: dict[str, dict[str, Any]] = {}
@@ -1802,6 +1816,7 @@ class JobService(PlanJobReader):
                 demand |= demand_now
             if needs_confirmation:
                 raise RunsUnconfirmed(tuple(needs_confirmation), needs_confirmation)
+            phases.mark(f"admission {attempt + 1} reuse", items=len(chosen))
             try:
                 admission_record = record | {"runs": runs}
                 if any(item.deferred_reuse is not None for item in chosen):
@@ -1839,6 +1854,7 @@ class JobService(PlanJobReader):
 
     def _admit(self, token: str, items: list[AdmissionItem], record: dict[str, Any]) -> Admission:
         with self._launch_lock:
+            phases.mark("launch lock")
             if not self._accepting:
                 raise JobConflict("Studio is stopping and cannot start a run.")
             placement = attempt_target(record.get("target")).model_dump(mode="json")
@@ -1846,7 +1862,10 @@ class JobService(PlanJobReader):
                 replace(item, job=replace(item.job, data=item.job.data | {"target": placement}))
                 if item.job is not None else item for item in items
             ]
-            return self.host.admit(token, placed, record=record | {"target": placement})
+            try:
+                return self.host.admit(token, placed, record=record | {"target": placement})
+            finally:
+                phases.mark("admission host", items=len(placed))
 
     def warm(self) -> None:
         """Ask the host to keep a training worker ready; a host that cannot leaves the next run to start cold."""
@@ -2759,6 +2778,16 @@ def _project_event(
 
 def _seen_key(job_id: str) -> str:
     return f"activity/seen/{job_id}"
+
+
+def counted(count: int, noun: str) -> str:
+    """``count`` of ``noun``, as a status says it."""
+    return f"{count} {noun}{'s' * (count != 1)}"
+
+
+def listed(names: Sequence[str]) -> str:
+    """``names`` in a sentence: ``a``, ``a and b``, ``a, b and c``."""
+    return " and ".join((", ".join(names[:-1]), names[-1])) if len(names) > 1 else "".join(names)
 
 
 def admission_steps(
