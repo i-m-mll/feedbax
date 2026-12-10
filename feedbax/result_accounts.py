@@ -426,9 +426,9 @@ def is_collected_train(job: dict[str, Any]) -> bool:
 def _read_evaluation(store: ImmutableArtifactBlobProvider, success: Success) -> EvaluationAccount | None:
     from feedbax.persistence.evaluation_subject import verify_evaluation_success_evidence
     from feedbax.persistence.canonical_evaluate import (
-        decode_evaluation_manifest, evaluation_checkpoint_coordinates, evaluation_manifest_id,
-        read_resolved_evaluation, recorded_rollout_trials, states_ref,
+        decode_evaluation_manifest, evaluation_manifest_id, read_resolved_evaluation, recorded_rollout_trials, states_ref,
     )
+    from feedbax.contracts.rollout_request import evaluation_checkpoint_coordinates
 
     if (manifest_object := success.evaluation_manifest) is None:
         if success.request.id.startswith("evaluate:"):

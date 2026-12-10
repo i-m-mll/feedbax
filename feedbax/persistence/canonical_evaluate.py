@@ -8,11 +8,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from pydantic import Field, TypeAdapter, ValidationError, model_validator
+from pydantic import Field, TypeAdapter, model_validator
 
-from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.base import ParentRef, Provenance, StrictModel, validation_failures
+from feedbax.contracts.base import ParentRef, Provenance, StrictModel
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE as STATES_MEDIA_TYPE, REPLICATE_DIM, DatasetProductRef
 from feedbax.contracts.effective_success import HeldTrainSubject, TerminalTrainSubject
 from feedbax.contracts.jobs import (
@@ -29,7 +28,7 @@ from feedbax.contracts.manifest import (
     load_manifest_bytes,
 )
 from feedbax.contracts.model_input import (
-    INITIAL_MODEL_MEDIA_TYPE, OBJECTIVE_INPUT_MEDIA_TYPE, TASK_INPUT_MEDIA_TYPE, InitialModelSource,
+    INITIAL_MODEL_MEDIA_TYPE, InitialModelSource,
     document_input_object, read_document_input,
 )
 from feedbax.contracts.model_origin import ModelProductKey, SynthesizedModelOrigin
@@ -37,10 +36,13 @@ from feedbax.contracts.objective_document import ObjectiveDocument, objective_te
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import DecodedRequest, decode_request
 from feedbax.contracts.request_refs import (
-    BatchMember, BatchSetMember, BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, UpdateSeriesMember,
-    is_synthesized_model_product,
+    BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, UpdateSeriesMember, is_synthesized_model_product,
 )
 from feedbax.contracts.request_specs import EvaluationRequestSpec
+from feedbax.contracts.rollout_request import (
+    EvaluationSubject, check_rollout_request, evaluation_checkpoint_coordinates, evaluation_objective_reference,
+    initial_evaluation_references,
+)
 from feedbax.contracts.rollout import (
     RAW_STATES_SCHEMA as RAW_STATES_SCHEMA,
     CannotRun,
@@ -77,7 +79,6 @@ if TYPE_CHECKING:
 ROLLOUT_JAX_BACKEND = "cpu"
 _LIVE_POINTS = TypeAdapter(tuple[BoundLiveEvaluationPoint, ...])
 ROLLOUT_JAX_ENABLE_X64 = False
-type EvaluationSubject = ProductRef | BestRank | ContentRef
 
 
 class EvaluationRequestBinding(StrictModel):
@@ -142,18 +143,6 @@ def _unexpected_document(digest: str) -> bytes:
     raise CannotRun("/params", f"this candidate does not support a factored document {digest}")
 
 
-def evaluation_checkpoint_coordinates(subject: EvaluationSubject) -> tuple[int, ...] | None:
-    if not isinstance(subject, ProductRef):
-        return None
-    if isinstance(subject.select, BatchMember):
-        return finite_coordinates((subject.select.batch,))
-    if isinstance(subject.select, UpdateSeriesMember):
-        return subject.select.updates
-    if isinstance(subject.select, BatchSetMember):
-        return subject.select.batches
-    return None
-
-
 @lru_cache(maxsize=64)
 def decode_evaluation_request(raw: bytes) -> DecodedRequest:
     return decode_request(raw, _unexpected_document)
@@ -167,78 +156,12 @@ def decode_rollout_request(
     spec = decoded.spec
     if decoded.id != request_id or not isinstance(spec, EvaluationRequestSpec):
         raise ValueError("Launch differs from the canonical Evaluate request.")
-    if spec.evaluation_type != ROLLOUT_TYPE:
-        raise CannotRun("/evaluation_type", "requires the built-in rollout evaluation")
-    if spec.numerical_settings.model_dump(exclude_none=True):
-        raise CannotRun("/numerical_settings", "numerical overrides are unavailable")
-    members = decoded.inputs.get("subject", ())
-    if len(members) != 1:
-        raise CannotRun("/inputs/subject", "requires one Model subject")
-    subject = members[0].reference
-    if isinstance(subject, ContentRef):
-        initial_evaluation_references(decoded)
-    elif decoded.inputs.keys() - {"subject", "objective"}:
-        raise CannotRun("/inputs", "a model product rollout takes its subject and an optional Objective")
-    elif not is_synthesized_model_product(subject) and not isinstance(subject, BestRank) and (
-        not isinstance(subject, ProductRef)
-        or subject.role != "checkpoint"
-        or not subject.request_id.startswith("train:")
-        or not isinstance(subject.select, (LastMember, BatchMember, BatchSetMember, UpdateSeriesMember))
-    ):
-        raise CannotRun(
-            "/inputs/subject/checkpoint",
-            "requires a Train checkpoint selected by last, an exact batch, a batch set, or an update series",
-        )
-    evaluation_objective_reference(decoded)
-    try:
-        evaluation_checkpoint_coordinates(subject)
-    except ValueError as error:
-        raise CannotRun("/inputs/subject/checkpoint", str(error)) from error
-    try:
-        params = RolloutParameters.model_validate(spec.params)
-    except ValidationError as error:
-        failure = validation_failures(error, "params")[0]
-        path = pointer(tuple(map(str, failure.loc)))
-        raise CannotRun(path, failure.message) from error
-    if params.best_variant_tasks and (
-        not isinstance(subject, BestRank)
-        or params.best_variant_tasks.keys() - {candidate.key for candidate in subject.candidates}
-    ):
-        raise CannotRun("/params/best_variant_tasks", "Task variants must name candidates of the ranked subject")
-    for path, patch in authored_variation(params.variation):
-        if "op" not in patch.model_fields_set:
-            raise CannotRun(f"{path}/op", "declare the override operation explicitly")
+    params, subject = check_rollout_request(spec, decoded.inputs)
     return spec, params, subject
 
 
-def initial_evaluation_references(decoded: DecodedRequest) -> dict[str, ContentRef]:
-    required = {
-        "subject": {INITIAL_MODEL_MEDIA_TYPE, IMPORTED_MODEL_MEDIA_TYPE},
-        "task": {TASK_INPUT_MEDIA_TYPE},
-    }
-    if "objective" in decoded.inputs:
-        required["objective"] = {OBJECTIVE_INPUT_MEDIA_TYPE}
-    if decoded.inputs.keys() != required.keys():
-        raise CannotRun("/inputs", "initial Evaluate requires a Model and Task, with an optional Objective")
-    return {role: _evaluation_document_reference(decoded, role, media_types) for role, media_types in required.items()}
-
-
-def _evaluation_document_reference(decoded: DecodedRequest, role: str, media_types: set[str]) -> ContentRef:
-    members = decoded.inputs[role]
-    if len(members) == 1 and isinstance(content := members[0].reference, ContentRef):
-        if not content.tree and content.media_type in media_types:
-            return content
-    raise CannotRun(f"/inputs/{role}", "requires one immutable document of the declared kind")
-
-
-def evaluation_objective_reference(decoded: DecodedRequest) -> ContentRef | None:
-    if "objective" in decoded.inputs:
-        return _evaluation_document_reference(decoded, "objective", {OBJECTIVE_INPUT_MEDIA_TYPE})
-    return None
-
-
 def read_evaluation_objective(decoded: DecodedRequest, store: ImmutableArtifactBlobProvider) -> ObjectiveDocument | None:
-    if (ref := evaluation_objective_reference(decoded)) is None:
+    if (ref := evaluation_objective_reference(decoded.inputs)) is None:
         return None
     objective = read_document_input(ref, store)
     assert isinstance(objective, ObjectiveDocument)
@@ -349,7 +272,7 @@ def verify_synthesized_rollout(
     if effective is None:
         raise ValueError("Synthesize rollout manifest lacks its resolved inputs")
     (member,) = effective.members
-    explicit = evaluation_objective_reference(decode_evaluation_request(store.get_object(manifest.request)))
+    explicit = evaluation_objective_reference(decode_evaluation_request(store.get_object(manifest.request)).inputs)
     objective = rollout_objective_sha256(spec.trial_documents.objective) if explicit is None else explicit.sha256
     if (
         not isinstance(member, ResolvedSynthesizedRollout) or member.model_tree != source.tree.descriptor.sha256
@@ -523,7 +446,7 @@ def decode_evaluation_manifest(
         isinstance(subject, ContentRef) and subject.media_type == IMPORTED_MODEL_MEDIA_TYPE
     ):
         raise ValueError("Evaluate result differs from its canonical request and declared inputs.")
-    if (objective := evaluation_objective_reference(decode_evaluation_request(raw_request))) is not None:
+    if (objective := evaluation_objective_reference(decode_evaluation_request(raw_request).inputs)) is not None:
         store.verify_object(document_input_object(objective))
         if (effective := read_resolved_evaluation(store, manifest)) is not None and effective.objective != objective.sha256:
             raise ValueError("Evaluate result used a different Objective than the request.")
@@ -555,7 +478,7 @@ def verify_evaluation_receipt(
     if isinstance(subject, ContentRef):
         if binding:
             raise ValueError("Initial Evaluate cannot have a Train binding")
-        refs = initial_evaluation_references(decode_request(store.get_object(manifest.request), _unexpected_document))
+        refs = initial_evaluation_references(decode_request(store.get_object(manifest.request), _unexpected_document).inputs)
         for content in refs.values():
             store.verify_object(document_input_object(content))
         verify_initial_rollout(store, manifest, refs, params)
