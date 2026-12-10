@@ -47,6 +47,7 @@ from feedbax.project_folder import _SAVED_PLAN_CACHE_SIZE, ProjectFolder
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.hang import HANG_SECONDS
+from tests.support.object_memo import in_host_process
 from tests.support.checked_runs import whole_train_runs
 from tests.support.compile_projects import analyzed_model, kept_runs, repeated_report, shared_rows
 from tests.support.device_number import boot
@@ -2126,3 +2127,75 @@ def test_the_list_of_results_marked_not_kept_compiles_only_the_marked_steps_and_
         _, found = keeping.marked_not_kept("edited")
 
     assert found == [] and set(composed) == ({"lone-analysis", "evaluate-0"} if keep is False else set()), composed
+
+
+def _cold_run_decodes(root: Path, steps: int, asked: list[str], again: int, monkeypatch) -> dict[str, Counter[str]]:
+    """What a `feedbax run` of the current rows ``asked`` decodes from the Store in a backend that has read nothing,
+    by kind of object and digest, after each of ``asked`` was run ``again`` more times. The inline Host's reads are its
+    process's, not the backend's."""
+    from feedbax import result_accounts
+    from feedbax.contracts import effective_success
+    from feedbax.bin.project_commands import run_project_command
+    from feedbax.host_evidence import KeptHostEvidence
+    from feedbax.persistence import canonical_evaluate, evidence
+    from feedbax.validity.kept import KeptValidity
+
+    def run(*selection: str) -> None:
+        out = io.StringIO()
+        code = run_project_command(
+            client.app.state, ["run", ".", *selection, "--json"], cwd=root / NAME, environment={}, stdout=out,
+            stderr=io.StringIO(),
+        )
+        assert code == 0, out.getvalue()
+
+    decoded: dict[str, Counter[str]] = {name: Counter() for name in ("receipt", "request", "binding", "sources")}
+    with _studio(root, steps) as (client, _, _):
+        for _ in range(again):
+            run(*asked, "--again")
+        jobs = client.app.state.job_service
+        jobs._kept_validity, jobs._host_evidence = KeptValidity(), KeptHostEvidence()
+        result_accounts._store_accounts.cache_clear()
+        canonical_evaluate.decode_rollout_request.cache_clear()
+        canonical_evaluate.decode_evaluation_request.cache_clear()
+        with monkeypatch.context() as patch:
+            for kind, module, name, digest in (
+                ("receipt", result_accounts, "read_success_object", lambda ref, *_: ref.sha256),
+                ("request", effective_success, "read_success_request", lambda request, *_: request.id),
+                ("request", canonical_evaluate, "decode_rollout_request", lambda request, *_: request),
+                ("binding", canonical_evaluate, "read_resolved_evaluation", lambda _, manifest: manifest.id),
+                ("sources", evidence, "read_sources", lambda _, roster: roster and roster.sha256),
+            ):
+                def counted(*args, _kind=kind, _digest=digest, _original=getattr(module, name)):
+                    if not in_host_process():
+                        decoded[_kind][_digest(*args)] += 1
+                    return _original(*args)
+                patch.setattr(module, name, counted)
+            run(*asked)
+    return decoded
+
+
+def test_a_cold_run_of_current_evaluates_reads_each_asked_receipt_once_whatever_the_rest_and_history(
+    tmp_path, monkeypatch, inline_host,
+):
+    """Caught: the first `feedbax run` in a backend decodes an Evaluate's request or resolved binding from the Store,
+    decodes a receipt or a source list twice, or reads the results of rows it did not ask for or of earlier attempts,
+    so a new backend's first command costs time per row, per step of the project and per earlier run.
+
+    Varies the rows asked, the rest of the project and the earlier attempts of the asked rows."""
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    variants = {
+        "one asked": (SMALL, ["evaluate-0"], 0),
+        "two asked": (LARGE, ["evaluate-0", "evaluate-1"], 0),
+        "rest of the project": (LARGE, ["evaluate-0"], 0),
+        "earlier attempts": (SMALL, ["evaluate-0"], 2),
+    }
+    counts = {}
+    for name, (steps, asked, again) in variants.items():
+        decoded = _cold_run_decodes(tmp_path / name.replace(" ", "-"), steps, asked, again, monkeypatch)
+        assert not decoded["request"] and not decoded["binding"], (name, decoded)
+        assert all(count == 1 for kind in decoded.values() for count in kind.values()), (name, decoded)
+        counts[name] = {kind: len(digests) for kind, digests in decoded.items()}
+    one = counts["one asked"]
+    assert one["receipt"] == 1, counts
+    assert counts["two asked"]["receipt"] == 2, counts
+    assert counts["rest of the project"] == counts["earlier attempts"] == one, counts

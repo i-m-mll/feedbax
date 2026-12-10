@@ -2280,10 +2280,24 @@ class Store:
             rows = self.jobs(**filters, requests=sorted(wanted), states=list(LIVE_STATES))
             if current := self._current_attempts(standing_root, wanted) - {row["id"] for row in rows}:
                 rows += self.jobs(**{**filters, "job_ids": sorted(current)})
+            if anchors := self._anchors({row["id"] for row in rows if row["continues"] is not None}) - {
+                row["id"] for row in rows
+            }:
+                rows += self.jobs(**{**filters, "job_ids": sorted(anchors)})
         read = {row["id"] for row in rows}
         if producers := sorted({edge["job_id"] for row in rows for edge in row["edges"]} - read):
             rows += self.jobs(**{**filters, "job_ids": producers})
         return rows, wanted
+
+    def _anchors(self, jobs: set[str]) -> set[str]:
+        """The first attempt of each continued job's lineage, which a Train's terminal receipt is read from."""
+        return {anchor for (anchor,) in self.db.execute(
+            """WITH RECURSIVE lineage(id, continues) AS (
+                   SELECT id, continues FROM jobs WHERE id IN (SELECT value FROM json_each(?))
+                   UNION SELECT jobs.id, jobs.continues FROM jobs JOIN lineage ON jobs.id = lineage.continues
+               ) SELECT id FROM lineage WHERE continues IS NULL""",
+            (dump(sorted(jobs)),),
+        )}
 
     def _current_attempts(self, root: str, requests: set[str]) -> set[str]:
         """The jobs of ``requests`` whose receipt is their request's current receipt in the Store at ``root``, found
