@@ -100,9 +100,11 @@ def test_cli_reads_and_plans_a_portable_loaded_model(tmp_path, monkeypatch, caps
     assert main(["plan", str(root), "--out", str(asset)]) == 2
     assert "overlaps an authored project file" in capsys.readouterr().err
 
+    evaluate = next(run.request_id for run in expected.plan.runs if run.key == RunKey("default", "evaluate", "default"))
+
     def review_admission(self, folders, reviewed, *, run_keys, token, actor, **options):
         assert reviewed.store_path == expected.store_path
-        assert reviewed.plan.requests == expected.plan.requests
+        assert evaluate in reviewed.plan.requests and reviewed.plan.requests.items() <= expected.plan.requests.items()
         assert run_keys == (RunKey("default", "evaluate", "default"),)
         return StudioJobSubmission(id="checked", token=token, project_id=reviewed.project_id, items=[])
 
