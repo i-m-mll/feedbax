@@ -82,7 +82,7 @@ def test_accepted_saved_evaluate_recovers_committed_store_attempt(private_host, 
     wait_until(lambda: job_row(host, gate.id, "running"))
 
     def submit(name):
-        return jobs.admit_plan(folders, plan, run_keys=(runs["evaluate"].key,), token=token(name))
+        return jobs.admit_plan(folders, plan, run_keys=(runs["evaluate"].key,), token=token(name), again=(runs["evaluate"].key,))
 
     first = submit("prior")
     release.touch()

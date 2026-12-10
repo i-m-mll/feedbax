@@ -60,6 +60,8 @@ class Delegation(SessionModel):
     environment: str | None = None
     upstream: tuple[RequestId, ...] = Field(default=(), exclude_if=lambda value: not value)
     """The requests whose results the delegated runs read and do not themselves make."""
+    again: tuple[RunKey, ...] = Field(default=(), exclude_if=lambda value: not value)
+    """The delegated runs to execute even if the venue holds a current result for them; the others are reused."""
     until: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
     """The update each delegated Train attempt stops at; none runs it to the end."""
     continues: tuple[dict[str, JsonValue], ...] = Field(default=(), exclude_if=lambda value: not value)
@@ -101,10 +103,12 @@ def continued_attempts(host: HostClient, job_id: str) -> tuple[dict[str, JsonVal
 
 def _saved_delegation(
     reviewed: SettledProjectPlan, run_keys: Sequence[RunKey], *, destination: bool,
-    continues: Sequence[dict[str, JsonValue]] = (),
+    continues: Sequence[dict[str, JsonValue]] = (), again: Sequence[RunKey] = (),
 ) -> Delegation:
     if not run_keys:
         raise SessionError("Delegation requires saved runs and a submission token.")
+    if not set(again) <= set(run_keys):
+        raise SessionError("Only delegated runs can run again.")
     selected = {run.key: run for run in reviewed.plan.runs if run.kind in SESSION_RUN_KINDS}
     if any(key not in selected for key in run_keys):
         raise SessionError("This session accepts saved Train and Evaluate runs.")
@@ -124,7 +128,7 @@ def _saved_delegation(
         run_keys=tuple(run_keys), request_ids=requests,
         local_store=str(reviewed.store_path) if destination else None,
         project_root=str(reviewed.project_root) if destination else None,
-        upstream=tuple(sorted(read - set(requests))), continues=tuple(continues),
+        upstream=tuple(sorted(read - set(requests))), continues=tuple(continues), again=tuple(again),
     )
 
 
@@ -535,6 +539,7 @@ def admit_saved_delegation(
     if (resumed := request.resumed) is None:
         return jobs.admit_plan(
             folders, reviewed, run_keys=request.run_keys, token=token, placement=placement, until=request.until,
+            again=request.again,
         )
     for attempt in request.continues:
         jobs.mirror_session_attempt(
@@ -578,10 +583,14 @@ class SessionJobs:
     def delegate(
         self, folders: ProjectFolder, reviewed: SettledProjectPlan, *,
         run_keys: Sequence[RunKey], token: str, continues: Sequence[dict[str, JsonValue]] = (),
+        again: Sequence[RunKey] = (),
     ) -> StudioJobSubmission:
+        """Admit ``run_keys`` on the venue, reusing its current results except those of the runs ``again``."""
         if not token:
             raise SessionError("Delegation requires saved runs and a submission token.")
-        request = _saved_delegation(reviewed, run_keys, destination=self._venue_jobs is not None, continues=continues)
+        request = _saved_delegation(
+            reviewed, run_keys, destination=self._venue_jobs is not None, continues=continues, again=again,
+        )
         with self.driver.connection() as db:
             select = "SELECT request, submission FROM session_delegations WHERE session=? AND token=?"
             key = (self.session_id, token)

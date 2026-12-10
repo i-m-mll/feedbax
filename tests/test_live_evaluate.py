@@ -238,7 +238,9 @@ _Events.append = append
     assert [point.checkpoint.completed_updates for point in retained_curve.points] == [2, 4, 6, 8]
     with live.open_states() as dataset:
         assert dataset.data("update").tolist() == [2, 4, 6, 8]
-    (late,) = jobs.admit_plan(folders, plan, run_keys=(rows["baseline"].key,), token=token("late")).items
+    (late,) = jobs.admit_plan(
+        folders, plan, run_keys=(rows["baseline"].key,), token=token("late"), again=(rows["baseline"].key,),
+    ).items
     wait_until(lambda: job_row(host, late.job_id, "succeeded"))
     ordinary_result = jobs.read_evaluation_result(store=plan.store_path, job_id=late.job_id)
     assert job_row(host, late.job_id)["data"]["placement_detail"]["reason"] == "late"
