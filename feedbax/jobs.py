@@ -1169,6 +1169,7 @@ class JobService(PlanJobReader):
             project_id=project, manifest_root=Path(store.root), request=store_request(store, encoded), excluded=excluded,
             retained=retained, held=held,
             declaration=AdmittedDeclaration.of(operation) if operation is not None else None,
+            keep=node.keep if isinstance(node, PlannedElement) else True,
         )
         profile = self._light_worker
         slot = "light"

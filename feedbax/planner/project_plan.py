@@ -677,6 +677,9 @@ class PlannedElement:
     """Current labels by role, available to the worker outside the request's identity."""
     view_document: FigureDocument | TableDocument | None = None
     table_dataset: DatasetPort | None = None
+    keep: bool = field(default=True, compare=False, kw_only=True)
+    """Whether the Store keeps an operation's output: the operation's own setting, else its step's. A figure or table
+    is always kept. It is no part of what the element computes or reads, so it does not take part in equality."""
 
     @property
     def stack_key(self) -> str:
@@ -758,6 +761,8 @@ class PlannedStep:
     """The roles its Analysis document declares read only for their definitions."""
     guards: tuple[Guard, ...] = ()
     """A Train's guards, which apply to every run of the step."""
+    keep: bool = True
+    """An Analyze step's setting for the operations that do not set whether their output is kept."""
 
     @property
     def name(self) -> str:
@@ -1388,8 +1393,8 @@ type _DocumentStamp = tuple[str, str | None]
 
 
 def _composed_digest(step: Step) -> str:
-    """The digest of what a step's composition reads of it: all of it but its group, which no derivation reads."""
-    return content_digest({name: value for name, value in step.__dict__.items() if name != "group"})
+    """The digest of what a step's composition reads of it: all of it but its group and its keep setting."""
+    return content_digest({name: value for name, value in step.__dict__.items() if name not in ("group", "keep")})
 
 
 class _AuthoredInputs:
@@ -5216,7 +5221,7 @@ class _Compiler:
         kind = authored.kind
         step = PlannedStep(
             kind, tuple(authored.group), MappingProxyType(dict(authored.inputs)), label=authored.label,
-            guards=authored.guards,
+            guards=authored.guards, keep=authored.keep,
         )
         self.steps[variant, name] = step
         role = _ROLES.get(kind)
@@ -6513,7 +6518,7 @@ class _Compiler:
         return _work(
             self.previous.analyze_rows, self.work.analyze_rows, key,
             (
-                self.rows[key], objective_bound, tuple(inputs.items()),
+                self.rows[key], objective_bound, project.steps[key.step].keep, tuple(inputs.items()),
                 tuple(source_facts), tuple(upstream), resolved.payload, resolved.document_ids, resolved.document_pointers,
                 resolved.document_uses, resolved.document_problems, resolved.input_documents,
             ),
@@ -6656,6 +6661,7 @@ class _Compiler:
             self.operations,
             figure_templates=self.figure_templates,
             objective_bound=objective_bound,
+            keep=self.variants[key.variant].steps[key.step].keep,
             task_trial_fields=trial_fields,
             model_state_field=state_field,
             model_address_choices=address_choices,

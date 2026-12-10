@@ -100,7 +100,7 @@ _ANALYSIS = {
             "ddof": 0, "bounds_scale": {"of": "adversary", "value": "settings.grad_clip"},
             "variable": "parallel_velocity", "over": ["trial"],
         },
-        "inputs": {"dataset": {"input": "states"}},
+        "inputs": {"dataset": {"input": "states"}}, "keep": False,
     }},
     "views": {
         "profile": {"label": "Profile", "figure": _FIGURE, "inputs": {"summary": {"input": "states"}}},
@@ -420,7 +420,7 @@ def test_each_inline_step_has_a_parsimonious_file(tmp_path, kind):
     step = Step.model_validate({
         "kind": kind, "label": kind.title(), "base": {"inline": _STEP_FIXTURES[kind]},
         "group": ["Hold pilot", "Test bank", "Responses"],
-    })
+    } | ({"keep": False} if kind == "analyze" else {}))
     _verify_parsimony(tmp_path, Project(steps={kind: step}))
 
 
@@ -642,6 +642,7 @@ def test_a_based_objective_retains_the_expression_and_default_it_writes(tmp_path
     ("documents", STORED_FIGURE_DOCUMENT_SCHEMA_ID, ("payload", "theme"), "plotly_white"),
     ("steps", "synthesize", ("base", "inline", "settings"), {"value": 0.0}),
     ("steps", "evaluate", ("base", "inline", "params", "trial_policy"), "paired"),
+    ("steps", "analyze", ("keep",), True),
 ])
 def test_the_harness_refuses_a_restated_registry_default(tmp_path, family, name, path, value):
     if family == "documents":
