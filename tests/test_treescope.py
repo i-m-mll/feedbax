@@ -187,7 +187,7 @@ class TestRenderModelHtml:
 class TestPerformance:
     """Tests for performance requirements."""
 
-    @pytest.mark.real_process("Rendering a model of 20 entries to HTML takes under 2 s of real time.")
+    @pytest.mark.timed("Rendering a model of 20 entries to HTML takes under 2 s of real time.")
     def test_render_typical_model_under_2_seconds(self):
         """Test that rendering completes in reasonable time."""
         import time
@@ -206,5 +206,6 @@ class TestPerformance:
         html = render_model_html(model, max_depth=5)
         elapsed = time.time() - start
 
+        # Floor 0.17 s, the first render in a new process, measured alone on ed8af630f, 10 December 2026.
         assert elapsed < 2.0, f"Rendering took {elapsed:.2f}s, expected < 2s"  # real clock: the rendering budget
         assert len(html) > 0

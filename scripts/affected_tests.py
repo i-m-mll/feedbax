@@ -39,10 +39,10 @@ class TestGate(TypedDict):
 
 
 class PythonGate(TestGate):
-    """`scope` and `tests` select the in-process group. `real_process` holds the node ids of the changed tests, a
-    whole file where its shared code changed; the real-process group runs those of them that are real-process."""
+    """`scope` and `tests` select the in-process group. `changed` holds the node ids of the changed tests, a whole
+    file where its shared code changed; the real-process and timed groups run those of them that they hold."""
 
-    real_process: list[str]
+    changed: list[str]
 
 
 @dataclass(frozen=True)
@@ -163,12 +163,12 @@ def _changed_tests(path: str, before: str | None, after: str | None) -> list[str
 def _python_gate(changes: list[Change], sources: Sources) -> PythonGate:
     """The whole in-process group for any changed Python input but a test file, else the changed test files.
 
-    Real-process tests run only where their own code changed.
+    Real-process and timed tests run only where their own code changed.
     """
     inputs = [change for change in changes if _python_input(change.path)]
     shared = [change.path for change in inputs if not _python_test(change.path)]
     tests = [change.path for change in inputs if _python_test(change.path)]
-    real_process = [
+    changed = [
         node
         for path in tests
         for node in _changed_tests(
@@ -180,7 +180,7 @@ def _python_gate(changes: list[Change], sources: Sources) -> PythonGate:
         "scope": "all" if shared else "selected" if existing else "none",
         "tests": [] if shared else existing,
         "reason": f"Python input changed: {shared[0]}" if shared else "",
-        "real_process": real_process,
+        "changed": changed,
     }
 
 

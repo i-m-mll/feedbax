@@ -549,8 +549,9 @@ def test_to_rows_can_pin_empty_fanout_without_inventing_an_implicit_row():
     assert expand_sweep(manual, inputs={"subject": [SweepInputMember("new")]}) == ()
 
 
-@pytest.mark.real_process("Counting and expanding a sweep of 100 and 10 000 rows takes under 0.2 s and 2 s of real time.")
+@pytest.mark.timed("Counting and expanding a sweep of 100 and 10 000 rows takes under 0.2 s and 2 s of real time.")
 def test_sweep_editor_expansion_budget():
+    # Floors 0.0013 s and 0.17 s, measured alone on ed8af630f, 10 December 2026.
     for width, seconds in ((10, 0.2), (100, 2.0)):
         sweep = Sweep.model_validate(
             {

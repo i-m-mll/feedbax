@@ -55,7 +55,7 @@ def test_a_source_change_runs_the_in_process_group_and_no_real_process_test(tmp_
 
     gate = _gate(root, base)
 
-    assert (gate["scope"], gate["tests"], gate["real_process"]) == ("all", [], [])
+    assert (gate["scope"], gate["tests"], gate["changed"]) == ("all", [], [])
 
 
 def test_a_changed_test_runs_its_file_in_process_and_only_itself_as_real_process(tmp_path: Path) -> None:
@@ -66,7 +66,7 @@ def test_a_changed_test_runs_its_file_in_process_and_only_itself_as_real_process
     gate = _gate(root, base)
 
     assert (gate["scope"], gate["tests"]) == ("selected", ["tests/test_core.py"])
-    assert sorted(gate["real_process"]) == [
+    assert sorted(gate["changed"]) == [
         "tests/test_core.py::TestGroup::test_method",
         "tests/test_core.py::test_real",
     ]
@@ -77,14 +77,14 @@ def test_moving_a_test_without_changing_it_selects_no_real_process_test(tmp_path
     _edit(root, "tests/test_core.py", "def test_plain():\n    assert True\n", "")
     _edit(root, "tests/test_core.py", "def helper():", "def test_plain():\n    assert True\n\n\ndef helper():")
 
-    assert _gate(root, base)["real_process"] == []
+    assert _gate(root, base)["changed"] == []
 
 
 def test_a_change_to_shared_test_code_runs_every_test_of_its_file(tmp_path: Path) -> None:
     root, base = _repo(tmp_path)
     _edit(root, "tests/test_core.py", "return 1", "return 2")
 
-    assert _gate(root, base)["real_process"] == ["tests/test_core.py"]
+    assert _gate(root, base)["changed"] == ["tests/test_core.py"]
 
 
 def test_a_new_test_file_runs_whole_in_both_groups(tmp_path: Path) -> None:
@@ -93,7 +93,7 @@ def test_a_new_test_file_runs_whole_in_both_groups(tmp_path: Path) -> None:
 
     gate = _gate(root, base)
 
-    assert (gate["scope"], gate["tests"], gate["real_process"]) == (
+    assert (gate["scope"], gate["tests"], gate["changed"]) == (
         "selected",
         ["tests/test_new.py"],
         ["tests/test_new.py"],
@@ -106,4 +106,4 @@ def test_a_branch_without_python_changes_runs_no_python_test(tmp_path: Path) -> 
 
     gate = _gate(root, base)
 
-    assert (gate["scope"], gate["tests"], gate["real_process"]) == ("none", [], [])
+    assert (gate["scope"], gate["tests"], gate["changed"]) == ("none", [], [])

@@ -115,7 +115,7 @@ def _timed(node: ast.AST, names: set[str]) -> bool:
     return False
 
 
-_REAL_MARKS = {"real_process", "distribution"}
+_REAL_MARKS = {"real_process", "timed", "distribution"}
 
 
 def _is_real_process(decorators: list[ast.expr]) -> bool:

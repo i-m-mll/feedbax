@@ -17,7 +17,7 @@ from pathlib import Path
 import re
 import shutil
 
-from scripts.full_suite import auto_worker_count, configure_native_threads
+from scripts.full_suite import PROCESS_MARKS, auto_worker_count, configure_native_threads
 
 configure_native_threads()
 
@@ -35,39 +35,43 @@ pytest_plugins = [
 ]
 
 
-# Each real-process test can start a Host and job workers of its own; twelve at once exhausted memory.
+# Each real-process or timed test can start a Host and job workers of its own; twelve at once exhausted memory.
 REAL_PROCESS_WORKERS = 4
-# What `admit` books for each real-process worker. `pytest -m round -n 4` on develop, 6 December 2026, measured
+# What `admit` books for each real-process or timed worker. `pytest -m round -n 4` on develop, 6 December 2026, measured
 # each xdist worker's peak physical footprint with the Hosts and job workers it starts at 3.16 to 4.45 GiB (the
 # session's peak 11.84 GiB). admit.toml books the in-process tests' workers.
 REAL_PROCESS_COST = {"mem_per_worker": "4.5GiB", "min": 1}
 _MARKER_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
-def runs_real_process_tests_only(config: pytest.Config) -> bool:
-    """Whether the session's `-m` selects `real_process` tests and nothing else, whatever other markers they carry.
+def runs_process_tests_only(config: pytest.Config) -> bool:
+    """Whether the session's `-m` selects only tests marked `real_process` or `timed`, whatever other markers they
+    carry.
 
-    The default `-m` of `addopts` leaves `real_process` tests out, so a session that names none selects no
-    real-process test.
+    The default `-m` of `addopts` leaves those tests out, so a session that names neither mark selects none of them.
     """
     markexpr = config.option.markexpr
     if not markexpr:
         return False
     expression = Expression.compile(markexpr)
-    others = sorted(set(_MARKER_NAME.findall(markexpr)) - {"and", "or", "not", "real_process"})
+    others = sorted(set(_MARKER_NAME.findall(markexpr)) - {"and", "or", "not", *PROCESS_MARKS})
 
-    def selects(real_process: bool) -> bool:
+    def selects(process_marks: tuple[bool, ...]) -> bool:
         return any(
-            expression.evaluate(lambda name, **_: {**dict(zip(others, values)), "real_process": real_process}.get(name, False))
+            expression.evaluate(
+                lambda name, **_: {**dict(zip(others, values)), **dict(zip(PROCESS_MARKS, process_marks))}.get(name, False)
+            )
             for values in itertools.product((False, True), repeat=len(others))
         )
 
-    return selects(True) and not selects(False)
+    unmarked = (False,) * len(PROCESS_MARKS)
+    marked = [marks for marks in itertools.product((False, True), repeat=len(PROCESS_MARKS)) if marks != unmarked]
+    return any(selects(marks) for marks in marked) and not selects(unmarked)
 
 
 @pytest.hookimpl(optionalhook=True)
 def pytest_admit_cost(config: pytest.Config) -> dict | None:
-    return REAL_PROCESS_COST if runs_real_process_tests_only(config) else None
+    return REAL_PROCESS_COST if runs_process_tests_only(config) else None
 
 
 @pytest.hookimpl(optionalhook=True)
@@ -77,7 +81,7 @@ def pytest_xdist_auto_num_workers(config: pytest.Config) -> int:
         return auto_worker_count(None)
     here = config.invocation_params.dir
     workers = auto_worker_count([here / arg.split("::", 1)[0] for arg in config.args])
-    return min(workers, REAL_PROCESS_WORKERS) if runs_real_process_tests_only(config) else workers
+    return min(workers, REAL_PROCESS_WORKERS) if runs_process_tests_only(config) else workers
 
 
 @pytest.fixture(scope="session", autouse=True)

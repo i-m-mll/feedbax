@@ -3,7 +3,7 @@
 CPU and memory are counted for each pytest process, for every process that inherits its
 `TAG_ENV`, which includes Hosts and job workers that leave the pytest process tree, and for every
 descendant of those, which includes children started with an environment that drops the tag. Each
-Host and Studio server a test not marked `real_process` spawned is listed under the test's `servers`.
+Host and Studio server a test not marked `real_process` or `timed` spawned is listed under the test's `servers`.
 Each test's spawned CPU is also split by `process_role`.
 """
 
@@ -19,7 +19,7 @@ import uuid
 import psutil
 import pytest
 
-from scripts.full_suite import PROFILE_SCHEMA_ID, PROFILE_SCHEMA_VERSION
+from scripts.full_suite import PROCESS_MARKS, PROFILE_SCHEMA_ID, PROFILE_SCHEMA_VERSION
 from scripts.process_memory import memory_reader
 from feedbax.host import launcher
 
@@ -36,6 +36,10 @@ MODULE_ROLES = {
     "pytest": "pytest",
 }
 HOST_CLIENT_COMMANDS = {"attach", "init-session"}
+def _starts_processes(item: pytest.Item) -> bool:
+    return any(item.get_closest_marker(name) is not None for name in PROCESS_MARKS)
+
+
 XDIST_BOOTSTRAP = "import sys;exec(eval(sys.stdin.readline()))"
 
 
@@ -255,7 +259,7 @@ class SuiteProfiler:
 
     @pytest.hookimpl(wrapper=True)
     def pytest_runtest_protocol(self, item, nextitem):
-        if self.runs_tests and item.get_closest_marker("real_process") is None:
+        if self.runs_tests and not _starts_processes(item):
             self.tagged.test = item.nodeid
         try:
             return (yield)
@@ -269,7 +273,7 @@ class SuiteProfiler:
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_makereport(self, item, call):
         outcome = yield
-        if call.when == "teardown" and item.get_closest_marker("real_process") is not None:
+        if call.when == "teardown" and _starts_processes(item):
             outcome.get_result().feedbax_real_process = True
         if call.when == "teardown" and self.test_start is not None:
             report = outcome.get_result()

@@ -29,10 +29,11 @@ from tests.support.environment_project import environment_project
 from tests.support.hang import HANG_SECONDS
 from tests.support.populated_project import LARGE, NAME, saved_project
 
-REPEATED_PLAN_SECONDS = 0.3
-REPORT_FILE_SECONDS = 0.3
-FIRST_STRUCTURE_SECONDS = 0.3
-COLD_TICKET_SECONDS = 3.5
+# Floors measured in the timed group alone on ed8af630f, 10 December 2026, best of three sessions.
+REPEATED_PLAN_SECONDS = 0.3  # floor 0.010 s
+REPORT_FILE_SECONDS = 0.3  # floor 0.005 s (report.html), 0.006 s (plotly.min.js)
+FIRST_STRUCTURE_SECONDS = 0.3  # floor 0.006 s
+COLD_TICKET_SECONDS = 3.5  # floor 2.12 s
 
 REPEATS = 5
 FIRST_READS = 3
@@ -52,7 +53,7 @@ def _served(response):
     return response
 
 
-@pytest.mark.real_process("A repeated plan read and a Report's files are read within real processor time.")
+@pytest.mark.timed("A repeated plan read and a Report's files are read within real processor time.")
 def test_a_repeated_plan_and_a_report_file_are_read_within_budget(tmp_path, monkeypatch):
     """Caught: an open project's map, or an open Report, takes seconds to answer."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
@@ -92,12 +93,9 @@ print(seconds)
 """
 
 
-@pytest.mark.real_process("The first structure reply of a new process compiles in real processor time.")
+@pytest.mark.timed("The first structure reply of a new process compiles in real processor time.")
 def test_a_new_backend_gives_the_plan_structure_within_budget(tmp_path):
-    """Caught: a project opened on a new backend waits longer before its map and runs are drawn.
-
-    Floor 0.207 s, measured on ee7d3229c. The budget is below 1.5 times the floor.
-    """
+    """Caught: a project opened on a new backend waits longer before its map and runs are drawn."""
     projects = tmp_path / "projects"
     saved_project(LARGE, projects / NAME)
     env = os.environ | {"FEEDBAX_HOST_ROOT": str(tmp_path / "host"), "FEEDBAX_WEB_DATA": str(tmp_path / "home")}
@@ -127,7 +125,7 @@ def _ticket(control: Path, folder: Path) -> tuple[float, dict]:
     return elapsed, json.loads(states[-1])
 
 
-@pytest.mark.real_process("A real Service starts a real backend in a project's own environment, in real time.")
+@pytest.mark.timed("A real Service starts a real backend in a project's own environment, in real time.")
 def test_a_cold_backend_gives_its_window_a_ticket_within_budget(tmp_path):
     """Caught: a project's window waits seconds longer for a backend that is not running."""
     folder = environment_project(tmp_path / "repository")
