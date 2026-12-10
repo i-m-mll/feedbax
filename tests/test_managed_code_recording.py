@@ -592,8 +592,11 @@ def test_recorder_follows_each_delivery_project_until_it_loads_project_code(tmp_
 
 def test_a_second_delivery_reads_parses_and_archives_no_unchanged_source(tmp_path, monkeypatch):
     """A warm worker serves job after job, for any project; each delivery paying again for every loaded module's
-    bytes, syntax and archive makes every job cost the whole product's source."""
+    bytes, syntax and archive makes every job cost the whole product's source.
+
+    Code that other tests' threads run in this process is neither the deliveries' sources nor their work."""
     import ast
+    from threading import get_ident
 
     from feedbax.validity import environment
 
@@ -623,25 +626,31 @@ def test_a_second_delivery_reads_parses_and_archives_no_unchanged_source(tmp_pat
         evidence = ContentObjectRef.model_validate_json(log.with_name(EVIDENCE_FILE).read_bytes())
         return read_execution_evidence(store, evidence).trace
 
+    work = []
+    delivering = get_ident()
+
+    def did(*item):
+        if get_ident() == delivering:
+            work.append(item)
+
     with SourceRoster(3, "test warm worker source") as roster:
         roster.enable()
         recorder = WorkerRecorder(roster, boot_ns=time.time_ns())
-        with recorder.monitor():
+        with recorder.monitor(only_this_thread=True):
             first = deliver(recorder, "first")
-            work = []
             read_bytes, parse, store_object = Path.read_bytes, ast.parse, ImmutableArtifactBlobProvider.store_object
             version = environment._distribution_version
             monkeypatch.setattr(
                 Path, "read_bytes",
-                lambda self: (self.suffix == ".py" and work.append(("read", self))) or read_bytes(self),
+                lambda self: (self.suffix == ".py" and did("read", self)) or read_bytes(self),
             )
-            monkeypatch.setattr(ast, "parse", lambda *args, **kwargs: work.append(("parse",)) or parse(*args, **kwargs))
-            monkeypatch.setattr(environment, "_distribution_version", lambda entry: work.append(("metadata", entry)) or version(entry))
+            monkeypatch.setattr(ast, "parse", lambda *args, **kwargs: did("parse") or parse(*args, **kwargs))
+            monkeypatch.setattr(environment, "_distribution_version", lambda entry: did("metadata", entry) or version(entry))
             sources = {item.content.sha256 for item in first.sources}
             monkeypatch.setattr(
                 ImmutableArtifactBlobProvider, "store_object",
                 lambda self, data, **kwargs: (
-                    sha256(data).hexdigest() in sources and work.append(("archive", len(data)))
+                    sha256(data).hexdigest() in sources and did("archive", len(data))
                 ) or store_object(self, data, **kwargs),
             )
             second = deliver(recorder, "second")
