@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from functools import cache, cached_property
 from itertools import chain, count
@@ -1479,7 +1479,6 @@ class ProjectPlanService:
         self.jobs = jobs
         self._remote_attempts = remote_attempts
         self._remote_openings = remote_openings
-        self._asked: set[str] = set()
         self._structures: OrderedDict[int, _SessionStructure] = OrderedDict()
         self._structures_lock = Lock()
         self._closing = Event()
@@ -1561,7 +1560,6 @@ class ProjectPlanService:
         The check reads each step's requests once the step has compiled, and sends each step's share to the event
         connections. Validity maintenance runs per step; automatic runs are admitted once every step is checked.
         """
-        self._asked.add(project_id)
         progress = self.folders.plan_progress(project_id, revision=revision)
         kept = self._session_structure(progress.session)
         with kept.lock:
@@ -1676,7 +1674,6 @@ class ProjectPlanService:
     ) -> ProjectPlanRead:
         """Read one saved revision and its request-scoped attempt evidence: of ``steps`` and the steps they read, or
         of every step. Waits for the compile of those steps only."""
-        self._asked.add(project_id)
         settled = self.folders.read_plan(project_id, revision=revision, source_runs=source_runs, steps=steps)
         remote = self._remote_attempts(settled) if self._remote_attempts is not None else ()
         openings = self._remote_openings(settled) if self._remote_openings is not None else None
@@ -1785,21 +1782,6 @@ class ProjectPlanService:
             include_window_map=True, evaluation_tasks=self.jobs.registries.python_tasks, steps={at},
             planned=part.window_map,
         )
-
-    def read_ahead(self, project_ids: Iterable[str], stopped: Event) -> None:
-        """Read each project's plan before a window asks, so that its requests find it read or join the read.
-
-        This writes nothing and answers no one: each request still reads what may change, which results are current
-        among it, and a project whose plan cannot be read is left for its window's own request to report. Once a window
-        has asked for a project's results, they are left to its request, which a second read would only slow.
-        """
-        for project_id in project_ids:
-            with suppress(Exception):
-                settled = self.folders.read_plan(project_id, revision=None, publish_models=False)
-                if not stopped.is_set() and project_id not in self._asked:
-                    read_settled_project_plan(settled, self.jobs)
-            if stopped.is_set():
-                return
 
     def response(self, view: ProjectPlanRead, *, include_window_map: bool) -> StudioSavedTrainRuns:
         evaluation_tasks = self.jobs.registries.python_tasks

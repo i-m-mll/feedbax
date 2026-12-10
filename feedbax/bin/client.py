@@ -32,19 +32,26 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
         output.error(code, detail, path=where, address=where)
         return 2
 
+    states: list[str] = []
+
     def notice(text: str) -> None:
         if not json:
             print(f"feedbax {name}: {text}", file=sys.stderr)
 
+    def relay(state: str) -> None:
+        states.append(state)
+        notice(f"Studio is {state} the project's backend.")
+
     def send() -> httpx.Response | int:
         """The backend's response, or the protocol the Service speaks when it is not this command's."""
+        states.clear()
         with service_at(addressed, on_busy=lambda: notice("Studio is busy; waiting.")) as service:
             protocol = service.health["protocol"]
             if protocol != SERVICE_PROTOCOL:
                 return protocol
             with open_window(
                 service.control, {"project_path": where}, client=f"feedbax {name}", timeout=_TICKET_SECONDS,
-                on_state=lambda state: notice(f"Studio is {state} the project's backend."),
+                on_state=relay,
             ) as window:
                 return window.client.post(
                     COMMAND_ROUTE, json={"argv": [name, *argv], "cwd": str(cwd), "environment": client_environment()},
@@ -65,7 +72,14 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
     except ServiceFailed as error:
         return refuse("service_failed", str(error))
     except TicketRefused as error:
-        return refuse(f"ticket_{error.fault}", f"Studio refused the project: {error.fault}.")
+        return refuse(f"ticket_{error.fault}", f"Studio refused the project: {error}.")
+    except TimeoutError as error:
+        if not states:
+            return refuse("studio_unreachable", f"Studio did not answer: {error}")
+        return refuse(
+            "ticket_waiting",
+            f"Studio was still {states[-1]} the project's backend after {_TICKET_SECONDS} s without a word.",
+        )
     except (SessionRefused, httpx.HTTPError, OSError) as error:
         return refuse("studio_unreachable", f"Studio did not answer: {error}")
     if isinstance(response, int):

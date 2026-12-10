@@ -38,13 +38,36 @@ class TicketFault(StrEnum):
     NOT_FOUND = "not_found"
     PROJECT_INVALID = "project_invalid"
     BACKEND_FAILED = "backend_failed"
+    BACKEND_EXITED = "backend_exited"
     STOPPING = "stopping"
 
 
 class TicketRefused(ValueError):
-    def __init__(self, fault: TicketFault) -> None:
+    """A refused ticket; a ``BACKEND_EXITED`` refusal gives the backend's exit ``status`` and the ``log`` it wrote to,
+    when that is a file."""
+
+    def __init__(self, fault: TicketFault, *, status: int | None = None, log: Path | None = None) -> None:
         self.fault = fault
+        self.status = status
+        self.log = log
         super().__init__(fault)
+
+    def state(self) -> dict:
+        """The ``refused`` line of a ticket stream."""
+        return {"state": "refused", "fault": self.fault} | (
+            {"status": self.status} if self.status is not None else {}
+        ) | ({"log": str(self.log)} if self.log is not None else {})
+
+    @classmethod
+    def from_state(cls, state: dict) -> TicketRefused:
+        log = state.get("log")
+        return cls(TicketFault(state["fault"]), status=state.get("status"), log=Path(log) if log is not None else None)
+
+    def __str__(self) -> str:
+        if self.fault is not TicketFault.BACKEND_EXITED:
+            return str(self.fault)
+        log = f"; its log is {self.log}" if self.log is not None else ""
+        return f"the project's backend exited with status {self.status}{log}"
 
 
 @dataclass(frozen=True)
@@ -62,14 +85,22 @@ class Endpoint:
 
 
 class _LocalConnection(http.client.HTTPConnection):
-    def __init__(self, path: Path, *, timeout: float) -> None:
+    """A connection to a local socket; ``connected`` hears its socket once it connects, so that another thread can
+    shut it down."""
+
+    def __init__(
+        self, path: Path, *, timeout: float | None, connected: Callable[[socket.socket], None] | None = None,
+    ) -> None:
         super().__init__("localhost", timeout=timeout)
         self.path = path
+        self._connected = connected
 
     def connect(self) -> None:
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(self.timeout)
         self.sock.connect(str(self.path))
+        if self._connected is not None:
+            self._connected(self.sock)
 
 
 def call(paths: AppPaths, action: str, *, body: dict | None = None, timeout: float = 5) -> dict:
@@ -101,9 +132,12 @@ def call_control(
         connection.close()
 
 
-def call_ticket(path: Path, body: dict, *, timeout: float) -> dict:
-    """The ready state of a ticket that holds no window: the native client's, and the service's inner hop."""
-    with _ticket(path, body, timeout=timeout) as state:
+def call_ticket(
+    path: Path, body: dict, *, timeout: float | None, connected: Callable[[socket.socket], None] | None = None,
+) -> dict:
+    """The ready state of a ticket that holds no window: the native client's, and the service's inner hop. With no
+    ``timeout`` it waits until the socket answers or is shut down; ``connected`` hears the socket to shut down."""
+    with _ticket(path, body, timeout=timeout, connected=connected) as state:
         return state
 
 
@@ -120,9 +154,10 @@ def held_ticket(
 
 @contextmanager
 def _ticket(
-    path: Path, body: dict, *, timeout: float, on_state: Callable[[str], None] | None = None,
+    path: Path, body: dict, *, timeout: float | None, on_state: Callable[[str], None] | None = None,
+    connected: Callable[[socket.socket], None] | None = None,
 ) -> Iterator[dict]:
-    connection = _LocalConnection(path, timeout=timeout)
+    connection = _LocalConnection(path, timeout=timeout, connected=connected)
     try:
         connection.request(
             "POST", f"{CONTROL_ROUTE}/ticket", body=json.dumps(body),
@@ -135,7 +170,7 @@ def _ticket(
                     yield state
                     return
                 if state["state"] == "refused":
-                    raise TicketRefused(TicketFault(state["fault"]))
+                    raise TicketRefused.from_state(state)
                 if on_state is not None:
                     on_state(state["state"])
         raise TicketRefused(TicketFault.BACKEND_FAILED)

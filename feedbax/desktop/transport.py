@@ -306,13 +306,13 @@ class DesktopTransport:
                     yield state
                 return
             except TicketRefused as error:
-                fault = error.fault
+                refusal = error
             except ProjectFolderNotFound:
-                fault = TicketFault.NOT_FOUND
+                refusal = TicketRefused(TicketFault.NOT_FOUND)
             except (OSError, ValueError) as error:
                 _LOG.info("Could not open Studio project: %s", error)
-                fault = TicketFault.PROJECT_INVALID
-            yield {"state": "refused", "fault": fault}
+                refusal = TicketRefused(TicketFault.PROJECT_INVALID)
+            yield refusal.state()
 
         @self.app.post(CONTROL_ROUTE + "/ticket")
         async def ticket(request: _TicketRequest) -> Response:

@@ -720,10 +720,9 @@ def test_the_plan_structure_answers_before_any_step_and_the_step_events_complete
     """Caught: the plan structure waits for the compile, or its reply and the steps sent after it do not add up to the
     whole plan structure."""
     from feedbax.contracts.jobs import StudioPlanStructure
-    from feedbax.web.services.project_plan import ProjectPlanService, plan_structure
+    from feedbax.web.services.project_plan import plan_structure
 
     folders, project = _branching_folder(tmp_path / "projects")
-    monkeypatch.setattr(ProjectPlanService, "read_ahead", lambda *_: None)
     with _held_steps(monkeypatch) as release, TestClient(create_app(
         projects_dir=tmp_path / "projects", automatic_run="off",
     )) as client:
@@ -765,10 +764,8 @@ def test_a_step_read_of_the_plan_structure_is_that_steps_event(tmp_path, monkeyp
     from tests.support.compile_projects import CHAIN
 
     from feedbax.contracts.jobs import StudioPlanStepCompiled
-    from feedbax.web.services.project_plan import ProjectPlanService
 
     _branching_folder(tmp_path / "projects")
-    monkeypatch.setattr(ProjectPlanService, "read_ahead", lambda *_: None)
     with TestClient(create_app(projects_dir=tmp_path / "projects", automatic_run="off")) as client:
         opened = client.get("/api/projects/branching").json()
         project, revision = opened["project_id"], opened["revision"]
@@ -902,11 +899,9 @@ def test_the_checked_reply_answers_before_any_step_and_the_step_checks_complete_
     from dataclasses import replace
     from threading import Event
 
-    from feedbax.web.services.project_plan import ProjectPlanService
     from tests.support.checked_runs import sent_event, with_step_checked
     from tests.support.host import admit, inline_job, job_row, token, wait_until
 
-    monkeypatch.setattr(ProjectPlanService, "read_ahead", lambda *_: None)
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     with _studio(tmp_path, SMALL) as (client, _, revision):
         # Beside the Trains, Evaluates fed by them and Analyses: a Train with no Objective, which cannot run, and a
@@ -999,7 +994,6 @@ def test_one_steps_runs_compile_and_read_that_step_and_what_it_reads_and_start_n
     from feedbax.result_accounts import ResultView
     from feedbax.web.services.project_plan import ProjectPlanService
 
-    monkeypatch.setattr(ProjectPlanService, "read_ahead", lambda *_: None)
     checks = []
     check = ProjectPlanService.check
     monkeypatch.setattr(ProjectPlanService, "check", lambda *args, **kwargs: checks.append(args) or check(*args, **kwargs))
@@ -1055,7 +1049,6 @@ def test_a_stopped_checkpoint_is_one_host_call_and_starts_no_check(tmp_path, mon
     """Caught: showing a stopped Train's checkpoint checks the whole project's statuses to read one number."""
     from feedbax.web.services.project_plan import ProjectPlanService
 
-    monkeypatch.setattr(ProjectPlanService, "read_ahead", lambda *_: None)
     checks = []
     check = ProjectPlanService.check
     monkeypatch.setattr(ProjectPlanService, "check", lambda *args, **kwargs: checks.append(args) or check(*args, **kwargs))
@@ -1318,7 +1311,6 @@ def test_a_run_compiles_and_checks_its_steps_and_what_they_read(run, route, tmp_
     from feedbax.jobs import JobService
     from feedbax.planner.compile_session import CompileSession
     from feedbax.result_accounts import ResultView
-    from feedbax.web.services.project_plan import ProjectPlanService
 
     selectors, closure = _RUNS[run]
     if route == "window" and not selectors:
@@ -1333,7 +1325,6 @@ def test_a_run_compiles_and_checks_its_steps_and_what_they_read(run, route, tmp_
         locked.update(row.key.step for row in current.plan.rows)
         raise Admitted
 
-    monkeypatch.setattr(ProjectPlanService, "read_ahead", lambda *_: None)
     monkeypatch.setattr(JobService, "_retry", lambda *_, **__: None)
     monkeypatch.setattr(JobService, "_admit_with_reuse", admit)
     session = CompileSession.__init__
@@ -1372,7 +1363,6 @@ def test_admitting_a_train_waits_for_the_steps_that_read_it_and_a_refused_train_
     from feedbax.bin.project_commands import run_project_command
     from feedbax.jobs import JobService
     from feedbax.planner.compile_session import CompileSession
-    from feedbax.web.services.project_plan import ProjectPlanService
 
     raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     fixed = managed_evaluation_step("train")
@@ -1396,7 +1386,6 @@ def test_admitting_a_train_waits_for_the_steps_that_read_it_and_a_refused_train_
         })
         raise Admitted
 
-    monkeypatch.setattr(ProjectPlanService, "read_ahead", lambda *_: None)
     monkeypatch.setattr(JobService, "_retry", lambda *_, **__: None)
     monkeypatch.setattr(JobService, "_admit_with_reuse", admit)
     session = CompileSession.__init__
@@ -1418,3 +1407,30 @@ def test_admitting_a_train_waits_for_the_steps_that_read_it_and_a_refused_train_
     assert list(catalogs.values()) == [[1]]
     composed, refused = run("fixed")
     assert "--start-long" in refused and composed.keys() == {"fixed", "train"}, composed
+
+
+def test_a_backend_starts_without_reading_its_recorded_folders_and_reads_only_the_one_asked(tmp_path, monkeypatch):
+    """Caught: a backend's start reads the folders its record lists, compiles, or calls the Host before a request
+    asks, or a request for one recorded project reads another."""
+    from feedbax import project_folder
+    from feedbax.project_folder import CompileSessions, ProjectFolderLocation
+    from tests.support.compile_projects import branching
+
+    recorded = []
+    for name in ("first", "second"):
+        _write_project(tmp_path / name, branching())
+        recorded.append(ProjectFolderLocation.selected(tmp_path / name))
+    locked, sessions = Counter(), Counter()
+    lock = project_folder._folder_lock
+    monkeypatch.setattr(
+        project_folder, "_folder_lock", lambda location, **kwargs: locked.update((location.path,)) or lock(location, **kwargs),
+    )
+    add = CompileSessions.add
+    monkeypatch.setattr(CompileSessions, "add", lambda self, session: sessions.update(("started",)) or add(self, session))
+    with TestClient(create_app(
+        projects_dir=tmp_path / "projects", automatic_run="off", recorded_folders=lambda: recorded,
+    )) as client:
+        assert not locked and not sessions and not (tmp_path / "host").exists()
+        reply = client.get(f"/api/projects/{recorded[0].project_id}")
+        assert reply.status_code == 200, reply.text
+    assert locked.keys() == {recorded[0].path}
