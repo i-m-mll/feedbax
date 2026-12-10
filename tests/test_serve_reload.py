@@ -155,6 +155,7 @@ def test_a_worker_told_to_stop_ends_work_that_never_ends(factory, stop):
     import sys
 
     from feedbax.host.platform import ProcessExit
+    from feedbax.web.start_phases import spawned_environment
     from tests.support.held_request import HELD_VARIABLE
 
     entered, held = os.pipe()
@@ -163,7 +164,7 @@ def test_a_worker_told_to_stop_ends_work_that_never_ends(factory, stop):
         listener.listen()
         worker = subprocess.Popen(
             [sys.executable, "-m", "feedbax.web.serve", "--worker", factory, str(listener.fileno())],
-            pass_fds=(listener.fileno(), held), env=os.environ | {HELD_VARIABLE: str(held)}, cwd=Path(__file__).parents[1],
+            pass_fds=(listener.fileno(), held), env=spawned_environment() | {HELD_VARIABLE: str(held)}, cwd=Path(__file__).parents[1],
         )
         os.close(held)
         try:

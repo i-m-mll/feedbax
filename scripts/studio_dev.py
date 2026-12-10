@@ -35,7 +35,7 @@ from feedbax.host.python import python_argv
 from feedbax.help import PENDING_FILE as HELP_PENDING_FILE, PENDING_VARIABLE as HELP_PENDING
 from feedbax.host.source import host_source
 from feedbax.project_environment import (
-    ENVIRONMENT_VARIABLE, EnvironmentFailure, StudioRuntime, environment_root, project_environment,
+    ENVIRONMENT_VARIABLE, EnvironmentFailure, StudioFeedbax, StudioRuntime, environment_root, project_environment,
 )
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web import launcher
@@ -117,7 +117,7 @@ def backend_runtime(folder: Path | None) -> Runtime | str:
     """The runtime of the backend that serves ``folder``, or why there is none."""
     if folder is None:
         return STUDIO_RUNTIME
-    environment = project_environment(folder, uv=shutil.which("uv"), feedbax=host_source())
+    environment = project_environment(folder, uv=shutil.which("uv"), feedbax=StudioFeedbax(host_source(), ROOT))
     if isinstance(environment, EnvironmentFailure):
         return str(environment)
     if isinstance(environment, StudioRuntime):
