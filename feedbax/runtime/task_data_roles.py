@@ -1,8 +1,7 @@
 """Task-data role classification vocabulary.
 
-A scenario owns both ``task_spec`` and ``task_binding_spec``; this module
-answers which task data can be wired into a graph and which data stays
-protocol-owned by the task/environment boundary.
+This module answers which task data can be wired into a graph and which data
+stays protocol-owned by the task/environment boundary.
 
 The classification is pure vocabulary over duck-typed records, so it lives with
 the graph runtime that consumes it.
@@ -26,39 +25,13 @@ PROTOCOL_TASK_DATA_ROLES = frozenset(
         "protocol_value",
     }
 )
-TASK_DATA_ROLES = GRAPH_BINDABLE_TASK_DATA_ROLES | PROTOCOL_TASK_DATA_ROLES
-
-PROTOCOL_TASK_DATA_KINDS = frozenset(
-    {
-        "target",
-        "initial_state",
-        "eval_control",
-        "trial_control",
-        "validation",
-        "protocol_value",
-    }
-)
-PROTOCOL_TASK_DATA_PATH_PREFIXES = (
-    "targets",
-    "inits",
-    "validation_trials",
-    "eval",
-    "trial_controls",
-    "task.validation_trials",
-)
 
 __all__ = [
-    "GRAPH_BINDABLE_TASK_DATA_ROLES",
-    "PROTOCOL_TASK_DATA_KINDS",
-    "PROTOCOL_TASK_DATA_PATH_PREFIXES",
-    "PROTOCOL_TASK_DATA_ROLES",
-    "TASK_DATA_ROLES",
     "is_bindable_task_data",
     "spec_field",
     "spec_metadata",
     "task_data_role",
     "task_data_surface",
-    "task_data_uses_protocol_path",
 ]
 
 
@@ -105,14 +78,4 @@ def is_bindable_task_data(data: Any) -> bool:
 
     return bool(spec_field(data, "bindable", False)) and (
         task_data_role(data) in GRAPH_BINDABLE_TASK_DATA_ROLES
-    )
-
-
-def task_data_uses_protocol_path(data: Any) -> bool:
-    """Return whether a Task Data path is reserved for protocol-only data."""
-
-    path = spec_field(data, "path", "")
-    return isinstance(path, str) and any(
-        path == prefix or path.startswith(f"{prefix}.")
-        for prefix in PROTOCOL_TASK_DATA_PATH_PREFIXES
     )

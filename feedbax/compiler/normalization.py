@@ -9,7 +9,6 @@ from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.acausal_interface import normalize_acausal_interfaces_for_graph
 from feedbax.contracts.graph import (
     ComponentSpec,
-    GraphProject,
     GraphSpec,
 )
 
@@ -85,15 +84,3 @@ def stamp_component_versions(graph: _Graph, component_registry: Any) -> _Graph:
     return graph.model_copy(update={"nodes": nodes, "subgraphs": subgraphs})
 
 
-def normalize_project_for_studio_authoring(
-    project: GraphProject,
-    *,
-    component_registry: Any | None = None,
-) -> GraphProject:
-    graph = normalize_graph_for_studio_authoring(
-        project.graph,
-        component_registry=component_registry,
-    )
-    if graph is project.graph:
-        return project
-    return project.model_copy(update={"graph": graph})

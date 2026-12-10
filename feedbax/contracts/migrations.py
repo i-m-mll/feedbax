@@ -79,8 +79,6 @@ from feedbax.contracts.figure_layout import (
 from feedbax.contracts.graph import (
     GRAPH_SPEC_SCHEMA_ID,
     GRAPH_SPEC_SCHEMA_VERSION,
-    STUDIO_BIOMECHANICS_SCHEMA_ID,
-    STUDIO_BIOMECHANICS_SCHEMA_VERSION,
     GraphSpec,
 )
 from feedbax.contracts.acausal import (
@@ -1322,12 +1320,6 @@ def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
     )
 
     for kind, schema_id, current_version, description in (
-        (
-            "StudioBiomechanicsSpec",
-            STUDIO_BIOMECHANICS_SCHEMA_ID,
-            STUDIO_BIOMECHANICS_SCHEMA_VERSION,
-            "Scenario-local biomechanics metadata boundary.",
-        ),
         (
             "StudioTaskBindingSpec",
             "feedbax.spec.studio.task_bindings",

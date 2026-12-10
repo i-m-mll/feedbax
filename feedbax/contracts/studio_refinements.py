@@ -340,25 +340,6 @@ CROSS_FIELD_REFINEMENTS: dict[str, tuple[CrossFieldRefinement, ...]] = {
             "value.value_form === 'distribution' && value.variation.scope === 'replicate' && value.variation.stochastic_policy != null && value.variation.stochastic_policy !== 'resample_per_replicate'",
         ),
     ),
-
-
-    "WorkspaceDocument": (
-        CrossFieldRefinement(
-            "workspace-document.semantic-root",
-            "WorkspaceDocument semantic_root must target /graph",
-            lambda value: value.semantic_root.authored_path != "/graph",
-            "value.semantic_root.authored_path !== '/graph'",
-        ),
-        CrossFieldRefinement(
-            "workspace-document.anchor-revision",
-            "WorkspaceDocument semantic anchors must target the semantic root revision",
-            lambda value: any(
-                anchor.semantic_document_sha256 != value.semantic_root.semantic_document_sha256
-                for anchor in value.semantic_anchors.values()
-            ),
-            "Object.values(value.semantic_anchors).some((anchor) => anchor.semantic_document_sha256 !== value.semantic_root.semantic_document_sha256)",
-        ),
-    ),
 }
 
 
@@ -658,7 +639,6 @@ REGISTERED_CONSTRAINT_VALIDATORS: dict[str, frozenset[str]] = {
     "StudioValueEnumerableSpec": frozenset({"validate_form_payload"}),
     "StudioValueVariationSpec": frozenset({"validate_scope_payload"}),
     "StudioValueSpec": frozenset({"validate_value_variation"}),
-    "WorkspaceDocument": frozenset({"validate_semantic_anchors"}),
     "DynamicPortPolicy": frozenset({"validate_port_namespace"}),
     "RepresentationStateAnchorSelectorBinding": frozenset({"validate_anchor_subpath_namespace"}),
     "RepresentationPlanarChainSpec": frozenset({"validate_frame_ids"}),

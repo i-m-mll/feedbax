@@ -15,7 +15,6 @@ from feedbax.contracts.studio_refinements import validate_cross_field_refinement
 from feedbax.contracts.acausal import ACAUSAL_GRAPH_SCHEMA_ID, AcausalGraphSpec
 from feedbax.contracts._causal_inputs import InputDriverConflict, input_driver_conflicts
 from feedbax.contracts.array_values import _parse_array_value_payload
-from feedbax.contracts.domain import DomainCompileReport
 from feedbax.contracts.value_schema import ValueSchema
 
 
@@ -27,8 +26,6 @@ STUDIO_VALUE_SPEC_SCHEMA_VERSION = "feedbax.spec.studio.value.v2"
 LEGACY_STUDIO_VALUE_SPEC_SCHEMA_V1 = "feedbax.spec.studio.value.v1"
 LEGACY_STUDIO_VALUE_SPEC_FRONTEND_SCHEMA_V1 = "feedbax.studio.value.v1"
 STUDIO_VALUE_SPEC_SCHEMA_ID = "feedbax.spec.studio.value"
-STUDIO_SEMANTIC_DOCUMENT_SCHEMA_ID = "feedbax.spec.studio.semantic_document"
-STUDIO_SEMANTIC_DOCUMENT_SCHEMA_VERSION = "feedbax.spec.studio.semantic_document.v1"
 
 
 def _is_value_spec_like_payload(value: Any) -> bool:
@@ -611,112 +608,19 @@ class GraphUIState(BaseModel):
     assembly_view: Optional[AssemblyViewUIState] = None
 
 
-class AnalysisPageSpec(BaseModel):
-    """Specification for a single analysis page within a project."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    id: str
-    name: str
-    graph_spec: Dict[str, Any] = Field(default_factory=dict)
-    eval_params: Dict[str, Any] = Field(default_factory=dict)
-    eval_run_id: Optional[str] = None
-    expanded_field_paths: List[str] = Field(default_factory=list)
 
 
-STUDIO_PERSISTENCE_DOCUMENT_SCHEMA_ID = "feedbax.spec.studio.persistence_document"
-STUDIO_PERSISTENCE_DOCUMENT_SCHEMA_VERSION = "feedbax.spec.studio.persistence_document.v1"
-STUDIO_GRAPH_PROJECT_SCHEMA_ID = "feedbax.spec.studio.graph_project"
-STUDIO_GRAPH_PROJECT_SCHEMA_VERSION_LEGACY = "feedbax.spec.studio.graph_project.unversioned"
-STUDIO_GRAPH_PROJECT_SCHEMA_VERSION = "feedbax.spec.studio.graph_project.v1"
-STUDIO_WORKSPACE_SCHEMA_ID = "feedbax.spec.studio.workspace"
-STUDIO_WORKSPACE_SCHEMA_VERSION_V1 = "feedbax.spec.studio.workspace.v1"
-STUDIO_WORKSPACE_SCHEMA_VERSION = "feedbax.spec.studio.workspace.v2"
-WORKSPACE_DOCUMENT_SCHEMA_ID = "feedbax.workspace_document"
-WORKSPACE_DOCUMENT_SCHEMA_VERSION = "1"
-ANALYSIS_CANVAS_LAYOUT_SCHEMA_ID = "feedbax.spec.studio.analysis_canvas_layout"
-ANALYSIS_CANVAS_LAYOUT_SCHEMA_VERSION = "feedbax.spec.studio.analysis_canvas_layout.v1"
-STUDIO_SCENARIO_SCHEMA_VERSION = "feedbax.spec.studio.scenario.v3"
-STUDIO_STAGE_SCHEMA_ID = "feedbax.spec.studio.stage"
-STUDIO_STAGE_SCHEMA_VERSION_V1 = "feedbax.spec.studio.stage.v1"
-STUDIO_STAGE_SCHEMA_VERSION = "feedbax.spec.studio.stage.v2"
-STUDIO_BIOMECHANICS_SCHEMA_ID = "feedbax.spec.studio.biomechanics"
-STUDIO_BIOMECHANICS_SCHEMA_VERSION = "feedbax.spec.studio.biomechanics.v1"
-
-StudioStageKind = Literal[
-    "train",
-    "eval",
-    "analysis",
-    "report",
-    "import",
-    "compare",
-    "export",
-    "protocol",
-]
-StudioStageStatus = Literal[
-    "draft",
-    "invalid",
-    "ready",
-    "running",
-    "completed",
-    "failed",
-    "cancelled",
-]
 
 
-class StudioValidationIssue(BaseModel):
-    """Validation issue attached to durable Studio workspace state."""
-
-    type: str
-    message: str
-    location: Optional[Dict[str, str]] = None
-    severity: Literal["error", "warning", "info"] = "error"
 
 
-class StudioValidationState(BaseModel):
-    """Last known validation state for a scenario, stage, or workspace."""
-
-    valid: Optional[bool] = None
-    checked_at: Optional[str] = None
-    errors: List[StudioValidationIssue] = Field(default_factory=list)
-    warnings: List[StudioValidationIssue] = Field(default_factory=list)
-    metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
-class StudioManifestRef(BaseModel):
-    """Reference to a manifest produced or consumed by a Studio stage."""
-
-    kind: str
-    id: str
-    role: Optional[str] = None
-    provider: str = "feedbax"
-    uri: Optional[str] = None
-    metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
-class StudioArtifactRef(BaseModel):
-    """Reference to a non-manifest artifact produced or consumed by Studio."""
-
-    kind: str
-    id: str
-    role: Optional[str] = None
-    provider: str = "feedbax"
-    uri: Optional[str] = None
-    media_type: Optional[str] = None
-    metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
-class StudioCollectionRef(BaseModel):
-    """Reference to a collection flowing between Studio pipeline stages."""
 
-    id: str
-    kind: str
-    label: Optional[str] = None
-    source_stage_id: Optional[str] = None
-    item_refs: List[StudioManifestRef] = Field(default_factory=list)
-    filters: Dict[str, Any] = Field(default_factory=dict)
-    facets: Dict[str, Any] = Field(default_factory=dict)
-    metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
 class StudioSelectorRef(BaseModel):
@@ -976,88 +880,11 @@ class StudioTaskBindingSpec(BaseModel):
         return data
 
 
-class StudioBiomechanicsSpec(BaseModel):
-    """Versioned boundary for scenario-local biomechanics metadata.
-
-    Physical topology, configuration, and pose remain owned by graph, task, and
-    provider representation contracts. This envelope must not become a persisted
-    resolved scene or a shadow mechanics model.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    schema_id: Literal[STUDIO_BIOMECHANICS_SCHEMA_ID] = STUDIO_BIOMECHANICS_SCHEMA_ID
-    schema_version: Literal[STUDIO_BIOMECHANICS_SCHEMA_VERSION] = STUDIO_BIOMECHANICS_SCHEMA_VERSION
-    metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
-class StudioScenarioSpec(BaseModel):
-    """Stage-owned structural scenario draft for model/task/objective state.
-
-    The first implementation intentionally wraps current graph/task/loss state
-    while reserving explicit slots for richer biomechanics, selector,
-    objective, analysis, and report authoring. Later product work should extend
-    these typed fields rather than replacing this workspace boundary.
-    """
-
-    model_config = ConfigDict(extra="forbid", validate_assignment=True)
-
-    id: str
-    schema_version: Literal[STUDIO_SCENARIO_SCHEMA_VERSION] = STUDIO_SCENARIO_SCHEMA_VERSION
-    label: str
-    stage_id: Optional[str] = None
-    parent_scenario_id: Optional[str] = None
-    training_spec: Optional[Dict[str, Any]] = None
-    task_spec: Optional[Dict[str, Any]] = None
-    task_binding_spec: Optional[StudioTaskBindingSpec] = None
-    objective_spec: Optional[Dict[str, Any]] = None
-    probe_specs: List[RetainedObservableSpec] = Field(default_factory=list)
-    temporal_spec: Optional[Dict[str, Any]] = None
-    biomechanics_spec: Optional[StudioBiomechanicsSpec] = None
-    analysis_spec: Optional[Dict[str, Any]] = None
-    report_spec: Optional[Dict[str, Any]] = None
-    validation: StudioValidationState = Field(default_factory=StudioValidationState)
-    metadata: Dict[str, Any] = Field(default_factory=dict)
-
-class StudioStageSpec(BaseModel):
-    """Pipeline stage over scenario drafts, collections, and manifests."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    id: str
-    schema_id: Literal[STUDIO_STAGE_SCHEMA_ID] = STUDIO_STAGE_SCHEMA_ID
-    schema_version: Literal[STUDIO_STAGE_SCHEMA_VERSION] = STUDIO_STAGE_SCHEMA_VERSION
-    kind: StudioStageKind
-    label: str
-    status: StudioStageStatus = "draft"
-    scenario_id: Optional[str] = None
-    input_collections: List[StudioCollectionRef] = Field(default_factory=list)
-    output_collections: List[StudioCollectionRef] = Field(default_factory=list)
-    manifest_refs: List[StudioManifestRef] = Field(default_factory=list)
-    artifact_refs: List[StudioArtifactRef] = Field(default_factory=list)
-    execution_spec: Optional[Dict[str, Any]] = None
-    selection_spec: Dict[str, Any] = Field(default_factory=dict)
-    validation: StudioValidationState = Field(default_factory=StudioValidationState)
-    metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
-class StudioWorkspaceSpec(BaseModel):
-    """Durable Studio workspace/pipeline model stored with a project."""
 
-    model_config = ConfigDict(extra="forbid")
-
-    id: str
-    schema_id: Literal[STUDIO_WORKSPACE_SCHEMA_ID] = STUDIO_WORKSPACE_SCHEMA_ID
-    schema_version: Literal[STUDIO_WORKSPACE_SCHEMA_VERSION] = STUDIO_WORKSPACE_SCHEMA_VERSION
-    label: str
-    active_stage_id: Optional[str] = None
-    stages: List[StudioStageSpec] = Field(default_factory=list)
-    scenarios: Dict[str, StudioScenarioSpec] = Field(default_factory=dict)
-    collections: List[StudioCollectionRef] = Field(default_factory=list)
-    manifest_refs: List[StudioManifestRef] = Field(default_factory=list)
-    artifact_refs: List[StudioArtifactRef] = Field(default_factory=list)
-    validation: StudioValidationState = Field(default_factory=StudioValidationState)
-    metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
 class SemanticAnchor(BaseModel):
@@ -1069,355 +896,30 @@ class SemanticAnchor(BaseModel):
     authored_path: str = Field(pattern=r"^/")
 
 
-class AnalysisCanvasPosition(BaseModel):
-    """Finite position for one visible node in Analysis Canvas coordinates."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    x: float = Field(ge=-10_000_000, le=10_000_000)
-    y: float = Field(ge=-10_000_000, le=10_000_000)
 
 
-class AnalysisCanvasViewport(BaseModel):
-    """Finite, bounded Analysis Canvas pan and zoom state."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    x: float = Field(default=0, ge=-10_000_000, le=10_000_000)
-    y: float = Field(default=0, ge=-10_000_000, le=10_000_000)
-    zoom: float = Field(default=1, ge=0.1, le=2.5)
 
 
-class AnalysisCanvasPageLayout(BaseModel):
-    """Presentation layout for one semantic analysis page."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    node_positions: Dict[str, AnalysisCanvasPosition] = Field(default_factory=dict)
-    viewport: AnalysisCanvasViewport = Field(default_factory=AnalysisCanvasViewport)
 
 
-class AnalysisCanvasStageLayout(BaseModel):
-    """Page layouts owned by one semantic analysis stage."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    pages: Dict[str, AnalysisCanvasPageLayout] = Field(default_factory=dict)
 
 
-class AnalysisCanvasLayoutDocument(BaseModel):
-    """Versioned presentation authority for Analysis Canvas geometry."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    schema_id: Literal[ANALYSIS_CANVAS_LAYOUT_SCHEMA_ID]
-    schema_version: Literal[ANALYSIS_CANVAS_LAYOUT_SCHEMA_VERSION]
-    stages: Dict[str, AnalysisCanvasStageLayout] = Field(default_factory=dict)
 
 
-def _analysis_canvas_semantic_node_ids(page: AnalysisPageSpec) -> set[str]:
-    graph_spec = page.graph_spec
-    node_ids = set(str(node_id) for node_id in (graph_spec.get("nodes") or {}))
-    data_source_id = graph_spec.get("dataSourceId", graph_spec.get("data_source_id"))
-    if isinstance(data_source_id, str):
-        node_ids.add(data_source_id)
-    for wire in graph_spec.get("wires") or []:
-        if not isinstance(wire, Mapping):
-            continue
-        transform = wire.get("transform")
-        if isinstance(transform, Mapping) and isinstance(transform.get("id"), str):
-            node_ids.add(transform["id"])
-    return node_ids
 
 
-def reconcile_analysis_canvas_layout(
-    layout: AnalysisCanvasLayoutDocument,
-    pages: List[AnalysisPageSpec],
-) -> AnalysisCanvasLayoutDocument:
-    """Prune layout entries that cannot name a current semantic analysis node."""
-    page_node_ids = {page.id: _analysis_canvas_semantic_node_ids(page) for page in pages}
-    stages: Dict[str, AnalysisCanvasStageLayout] = {}
-    for stage_id, stage_layout in layout.stages.items():
-        reconciled_pages: Dict[str, AnalysisCanvasPageLayout] = {}
-        for page_id, page_layout in stage_layout.pages.items():
-            valid_node_ids = page_node_ids.get(page_id)
-            if valid_node_ids is None:
-                continue
-            reconciled_pages[page_id] = page_layout.model_copy(
-                update={
-                    "node_positions": {
-                        node_id: position
-                        for node_id, position in page_layout.node_positions.items()
-                        if node_id in valid_node_ids
-                    }
-                }
-            )
-        if reconciled_pages:
-            stages[stage_id] = stage_layout.model_copy(update={"pages": reconciled_pages})
-    return layout.model_copy(update={"stages": stages})
 
 
-class WorkspaceDocument(BaseModel):
-    """Durable Studio presentation state for one exact semantic graph revision."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    schema_id: Literal[WORKSPACE_DOCUMENT_SCHEMA_ID] = WORKSPACE_DOCUMENT_SCHEMA_ID
-    schema_version: Literal[WORKSPACE_DOCUMENT_SCHEMA_VERSION] = WORKSPACE_DOCUMENT_SCHEMA_VERSION
-    semantic_root: SemanticAnchor
-    graph_ui_state: GraphUIState = Field(default_factory=GraphUIState)
-    workspace_ui_state: Dict[str, Any] = Field(default_factory=dict)
-    stage_ui_state: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
-    scenario_ui_state: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
-    analysis_pages: List[AnalysisPageSpec] = Field(default_factory=list)
-    active_analysis_page_id: Optional[str] = None
-    analysis_canvas_layout: AnalysisCanvasLayoutDocument = Field(
-        default_factory=lambda: AnalysisCanvasLayoutDocument(
-            schema_id=ANALYSIS_CANVAS_LAYOUT_SCHEMA_ID,
-            schema_version=ANALYSIS_CANVAS_LAYOUT_SCHEMA_VERSION,
-        )
-    )
-    semantic_anchors: Dict[str, SemanticAnchor] = Field(default_factory=dict)
-
-    @model_validator(mode="after")
-    def validate_semantic_anchors(self) -> "WorkspaceDocument":
-        validate_cross_field_refinements(type(self).__name__, self)
-        self.analysis_canvas_layout = reconcile_analysis_canvas_layout(
-            self.analysis_canvas_layout,
-            self.analysis_pages,
-        )
-        return self
 
 
-class StudioPersistenceDocument(BaseModel):
-    """One admitted Studio save transaction.
-
-    The envelope is intentionally independent of HTTP create/update semantics.
-    It binds the graph, semantic workspace, and presentation document to one
-    schema-version decision before any of those fields can reach storage.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    schema_id: Literal[STUDIO_PERSISTENCE_DOCUMENT_SCHEMA_ID]
-    schema_version: Literal[STUDIO_PERSISTENCE_DOCUMENT_SCHEMA_VERSION]
-    graph: Optional[GraphSpec] = None
-    workspace_document: Optional[WorkspaceDocument] = None
-    workspace: Optional[StudioWorkspaceSpec] = None
-    expected_save_revision: Optional[int] = Field(default=None, ge=0)
 
 
-def studio_semantic_document_bytes(
-    graph: GraphSpec,
-    workspace: StudioWorkspaceSpec | None,
-) -> bytes:
-    """Return canonical v2 bytes for every authored fact that changes Studio execution."""
-    from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-
-    return canonical_json_v2_bytes(
-        {
-            "schema_id": STUDIO_SEMANTIC_DOCUMENT_SCHEMA_ID,
-            "schema_version": STUDIO_SEMANTIC_DOCUMENT_SCHEMA_VERSION,
-            "graph": graph.model_dump(mode="json", exclude_none=True),
-            "workspace": None
-            if workspace is None
-            else workspace.model_dump(mode="json", exclude_none=True),
-        }
-    )
 
 
-def studio_semantic_document_sha256(
-    graph: GraphSpec,
-    workspace: StudioWorkspaceSpec | None,
-) -> str:
-    """Return the runnable Studio model identity, excluding presentation state."""
-    return hashlib.sha256(studio_semantic_document_bytes(graph, workspace)).hexdigest()
 
 
-class GraphProject(BaseModel):
-    """Semantic graph and separately versioned Studio presentation authority."""
-
-    schema_id: Literal[STUDIO_GRAPH_PROJECT_SCHEMA_ID] = STUDIO_GRAPH_PROJECT_SCHEMA_ID
-    schema_version: Literal[STUDIO_GRAPH_PROJECT_SCHEMA_VERSION] = (
-        STUDIO_GRAPH_PROJECT_SCHEMA_VERSION
-    )
-    metadata: GraphMetadata
-    graph: GraphSpec
-    workspace_document: WorkspaceDocument
-    demo_training_data: Optional[Any] = None
-    workspace: Optional[StudioWorkspaceSpec] = None
-    compile_reports: Optional[Dict[str, DomainCompileReport]] = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def drop_unparseable_compile_reports(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        raw_reports = data.get("compile_reports")
-        if not isinstance(raw_reports, dict):
-            return data
-        reports: dict[str, DomainCompileReport] = {}
-        for node_path, raw_report in raw_reports.items():
-            try:
-                reports[str(node_path)] = DomainCompileReport.model_validate(raw_report)
-            except ValueError:
-                continue
-        return {**data, "compile_reports": reports or None}
 
 
-def build_default_studio_workspace(
-    *,
-    label: str,
-    analysis_pages: Optional[List[AnalysisPageSpec]] = None,
-    active_analysis_page_id: Optional[str] = None,
-) -> StudioWorkspaceSpec:
-    """Build the initial durable Studio workspace for a legacy project.
-
-    This is a migration scaffold, not a narrowed MVP-only model. It creates the
-    canonical stage/scenario anchors that later eval, analysis, report, visual
-    objective, cloud execution, and Mandible-ingest work should extend.
-    """
-
-    workspace_id = f"studio-workspace:{uuid.uuid4().hex}"
-    train_stage_id = "stage:train"
-    eval_stage_id = "stage:eval"
-    analysis_stage_id = "stage:analysis"
-    report_stage_id = "stage:report"
-    train_scenario_id = "scenario:train"
-    eval_scenario_id = "scenario:eval"
-    analysis_scenario_id = "scenario:analysis"
-    report_scenario_id = "scenario:report"
-
-    analysis_spec: Optional[Dict[str, Any]] = None
-    if analysis_pages:
-        analysis_spec = {
-            "pages": [page.model_dump() for page in analysis_pages],
-            "active_page_id": active_analysis_page_id,
-        }
-
-    scenarios = {
-        train_scenario_id: StudioScenarioSpec(
-            id=train_scenario_id,
-            label="Training scenario",
-            stage_id=train_stage_id,
-            metadata={"source": "graph_project_migration"},
-        ),
-        eval_scenario_id: StudioScenarioSpec(
-            id=eval_scenario_id,
-            label="Evaluation scenario",
-            stage_id=eval_stage_id,
-            parent_scenario_id=train_scenario_id,
-            metadata={
-                "source": "graph_project_migration",
-                "inheritance": "training_default",
-            },
-        ),
-        analysis_scenario_id: StudioScenarioSpec(
-            id=analysis_scenario_id,
-            label="Analysis scenario",
-            stage_id=analysis_stage_id,
-            analysis_spec=analysis_spec,
-            metadata={"source": "graph_project_migration"},
-        ),
-        report_scenario_id: StudioScenarioSpec(
-            id=report_scenario_id,
-            label="Report scenario",
-            stage_id=report_stage_id,
-            metadata={"source": "graph_project_migration"},
-        ),
-    }
-
-    stages = [
-        StudioStageSpec(
-            id=train_stage_id,
-            kind="train",
-            label="Train",
-            scenario_id=train_scenario_id,
-            output_collections=[
-                StudioCollectionRef(
-                    id="collection:training-runs",
-                    kind="training_runs",
-                    label="Training runs",
-                    source_stage_id=train_stage_id,
-                )
-            ],
-        ),
-        StudioStageSpec(
-            id=eval_stage_id,
-            kind="eval",
-            label="Evaluate",
-            scenario_id=eval_scenario_id,
-            input_collections=[
-                StudioCollectionRef(
-                    id="collection:training-runs",
-                    kind="training_runs",
-                    label="Training runs",
-                    source_stage_id=train_stage_id,
-                )
-            ],
-            output_collections=[
-                StudioCollectionRef(
-                    id="collection:evaluation-runs",
-                    kind="evaluation_runs",
-                    label="Evaluation runs",
-                    source_stage_id=eval_stage_id,
-                )
-            ],
-        ),
-        StudioStageSpec(
-            id=analysis_stage_id,
-            kind="analysis",
-            label="Analyze",
-            scenario_id=analysis_scenario_id,
-            input_collections=[
-                StudioCollectionRef(
-                    id="collection:evaluation-runs",
-                    kind="evaluation_runs",
-                    label="Evaluation runs",
-                    source_stage_id=eval_stage_id,
-                )
-            ],
-            output_collections=[
-                StudioCollectionRef(
-                    id="collection:analysis-products",
-                    kind="analysis_products",
-                    label="Analysis products",
-                    source_stage_id=analysis_stage_id,
-                )
-            ],
-        ),
-        StudioStageSpec(
-            id=report_stage_id,
-            kind="report",
-            label="Report",
-            scenario_id=report_scenario_id,
-            input_collections=[
-                StudioCollectionRef(
-                    id="collection:analysis-products",
-                    kind="analysis_products",
-                    label="Analysis products",
-                    source_stage_id=analysis_stage_id,
-                )
-            ],
-            output_collections=[
-                StudioCollectionRef(
-                    id="collection:reports",
-                    kind="reports",
-                    label="Reports",
-                    source_stage_id=report_stage_id,
-                )
-            ],
-        ),
-    ]
-
-    return StudioWorkspaceSpec(
-        id=workspace_id,
-        label=label,
-        active_stage_id=train_stage_id,
-        stages=stages,
-        scenarios=scenarios,
-        metadata={"source": "graph_project_migration"},
-    )
 
 
 class ValidationError(BaseModel):
