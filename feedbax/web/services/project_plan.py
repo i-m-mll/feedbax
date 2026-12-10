@@ -162,6 +162,7 @@ from feedbax.host import HostError
 from feedbax.host.job_completion import read_stored_training_binding
 from feedbax.host.light_jobs import dataset_member
 from feedbax.contracts.train_guard import Guard
+from feedbax import phases
 from feedbax.jobs import (
     EVALUATION_SUBJECT_REQUIRED,
     admission_steps,
@@ -1376,6 +1377,7 @@ def admit_run_selection(
         if row.action == "submit" and not row.live_target
         and row.key in trains and row.key not in refused and row.key not in named and row.key not in confirmed
     )
+    phases.mark("selection", rows=len(keys))
     return jobs.admit_plan(
         folders, reviewed, run_keys=keys, token=token, actor=actor,
         again=again, expanded=PlanRunAdmission(targets, named, confirmed, refused, to_confirm), until=until,
@@ -1678,6 +1680,9 @@ class ProjectPlanService:
         """Read one saved revision and its request-scoped attempt evidence: of ``steps`` and the steps they read, or
         of every step. Waits for the compile of those steps only. ``status`` hears when the results check starts."""
         settled = self.folders.read_plan(project_id, revision=revision, source_runs=source_runs, steps=steps)
+        phases.mark("compile", steps=len(
+            settled.plan.steps if steps is None else {at for step in steps for at in settled.plan.closure(step)}
+        ))
         checked = None if steps is None else admission_steps(settled.plan, steps)
         runs = sum(
             isinstance(row, PlannedAnalyzeRun | PlannedRun)
@@ -2370,6 +2375,7 @@ def read_settled_project_plan(
     )
     if steps is None:
         view.finish_project_read()
+    phases.mark("results store", rows=len(runs) + len(light), requests=len(requests))
     return ProjectPlanRead(
         settled,
         jobs,

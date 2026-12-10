@@ -1799,13 +1799,17 @@ class ProjectFolder:
     ) -> Iterator[SettledProjectPlan]:
         """Hold the project folder's writer lock through comparison and Host admission; with ``edit``, the plan is
         the edited project's, of its steps; with ``steps``, the plan waits for those steps and the steps they read."""
+        from feedbax import phases
+
         with self._locked_folder(project_id) as folder:
+            phases.mark("writer lock")
             text = self._load(folder.path)
             plan = (
                 self._compile(folder.location, text, steps=steps) if edit is None
                 else self._compile_edited(folder.location, text, edit)
             )
             folder.check()
+            phases.mark("compile under lock")
             yield plan
 
     def edited_plan(self, project_id: str, edit: PlanEdit, *, revision: str | None = None) -> SettledProjectPlan:

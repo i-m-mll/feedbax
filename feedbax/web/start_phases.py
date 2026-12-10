@@ -5,10 +5,12 @@ from __future__ import annotations
 import os
 import time
 
+from feedbax.phases import Phases
+
 SPAWNED_VARIABLE = "FEEDBAX_STUDIO_SPAWNED"
 """The wall-clock time, in seconds since the epoch, when the worker's process was spawned."""
 
-_marks: list[tuple[str, float, float]] = []
+_start = Phases(wall=time.time, cpu=time.process_time)
 
 
 def spawned_environment() -> dict[str, str]:
@@ -18,15 +20,9 @@ def spawned_environment() -> dict[str, str]:
 
 def mark(part: str) -> None:
     """End ``part`` of this process's start now."""
-    _marks.append((part, time.time(), time.process_time()))
+    _start.mark(part)
 
 
 def summary() -> str:
     """Each part's wall and CPU seconds, the first from the spawn, and the whole start's."""
-    spawned = float(os.environ[SPAWNED_VARIABLE])
-    wall, cpu = spawned, 0.0
-    parts = []
-    for part, at, used in _marks:
-        parts.append(f"{part} {at - wall:.2f} s (CPU {used - cpu:.2f} s)")
-        wall, cpu = at, used
-    return f"Started in {wall - spawned:.2f} s (CPU {cpu:.2f} s): " + ", ".join(parts)
+    return _start.summary("Started", started=(float(os.environ[SPAWNED_VARIABLE]), 0.0))

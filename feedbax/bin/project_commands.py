@@ -94,9 +94,11 @@ class CommandBackend:
         none. A selector that does not parse names no step. ``status`` hears what the read waits for."""
         from feedbax.contracts.result_address import ResultAddress
         from feedbax.jobs import counted, listed
+        from feedbax.phases import mark
 
         project = self.open_project(project_dir)
         before = self.state.project_folders.read_plan(project, revision=None, steps=())
+        mark("open")
         variants = before.plan.variant_projects
         if not selectors:
             status(f"Compiling every step ({len({name for authored in variants.values() for name in authored.steps})})")
@@ -492,8 +494,13 @@ def run_project_command(
     args = _parse(name, argv[1:], stdout=stdout, stderr=stderr)
     if isinstance(args, int):
         return args
+    import shlex
+
+    from feedbax import phases
+
     output = CommandOutput(name, json=args.json, stdout=stdout, stderr=stderr)
-    return getattr(_module(command), command.execute)(args, output, CommandBackend(state, cwd, environment))
+    with phases.logged(f"Command {shlex.join(argv)}", last="answer"):
+        return getattr(_module(command), command.execute)(args, output, CommandBackend(state, cwd, environment))
 
 
 def _usage_error(
