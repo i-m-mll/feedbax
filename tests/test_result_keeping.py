@@ -118,7 +118,7 @@ def test_keep_result_on_a_held_output_keeps_the_same_result_and_its_readers_curr
         assert session.held(product)
         before, _ = session.shown(PRODUCER)
 
-        _, kept = _keeping(session).set_keep(session.project, "analyze", PRODUCER, True)
+        _, _, kept = _keeping(session).set_keep(session.project, "analyze", PRODUCER, True)
 
         assert kept == (producer["request"],)
         assert session.in_store(product) and session.held(product)
@@ -260,3 +260,44 @@ def test_stop_keeping_result_is_refused_on_an_output_a_train_reads_compiling_onl
     composed = set(counts["compose_step"].inputs)
     assert "campaign" in composed and "spare" not in composed, composed
     assert not keeping.keep_edit("budgets", revision, "calibration-low", element, True).files
+
+
+def test_stop_keeping_result_on_a_shared_document_is_refused_for_a_train_reading_another_step_of_it(
+    budget_bundle, tmp_path,
+):
+    """Caught: the check reading only the addressed step's readers, when the edit of the shared Analysis document
+    stops keeping the node in every step that uses it."""
+    raw = budget_project(arms=_ARMS)
+    raw["steps"]["calibration-spare"] = raw["steps"]["calibration-low"] | {"label": "Spare calibration"}
+    folders = ProjectFolderService(
+        tmp_path / "projects", operations=budget_bundle.operations, training_methods=budget_bundle.training_methods,
+    )
+    _save_project(folders, "budgets", Project.model_validate(raw))
+    keeping = ResultKeeping(folders, None, None)
+
+    with pytest.raises(ResultKeepingRefused) as refused:
+        keeping.keep_edit("budgets", folders.read("budgets").revision, "calibration-spare", "crossing", False)
+
+    assert (refused.value.code, refused.value.path, refused.value.reader) == (
+        "read_by_heavy_step", "/steps/calibration-spare/crossing", "campaign",
+    )
+    assert "calibration-high" in refused.value.detail.lower().replace(" ", "-"), refused.value.detail
+
+
+@pytest.mark.usefixtures("reader_fails")
+def test_keep_result_on_a_shared_document_puts_the_held_output_of_every_step_it_reaches_in_the_store(
+    inline_host, tmp_path, monkeypatch,
+):
+    """Caught: Keep Result marking the node kept in every step that uses its Analysis document but copying only the
+    addressed step's held output to the Store."""
+    with _session(tmp_path, inline_host, monkeypatch, twin=True) as session:
+        jobs = session.submit("first", steps=("baseline", "twin-baseline", "analyze", "twin"))
+        producers = [job for job in jobs.values() if job["data"]["label"].endswith(PRODUCER.capitalize())]
+        products = [session.produced(job) for job in producers]
+        assert len(products) == 2 and all(session.held(product) for product in products)
+
+        _, reached, kept = _keeping(session).set_keep(session.project, "analyze", PRODUCER, True)
+
+        assert reached == {"analyze", "twin"}
+        assert sorted(kept) == sorted(job["request"] for job in producers)
+        assert all(session.in_store(product) for product in products)

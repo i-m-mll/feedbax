@@ -115,4 +115,4 @@ def _relayed(lines: Iterator[str]) -> int | str:
         stream = streams[event["stream"]]
         stream.write(event["text"])
         stream.flush()
-    return "the project's backend ended the command without an exit code; Studio's log has its error."
+    return "the project's backend ended before the command did; Studio's log says why."

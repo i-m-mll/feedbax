@@ -1,8 +1,9 @@
 """The command route: a client's ``feedbax`` command line, run in this backend on the state it holds.
 
 The reply streams what the command writes as it writes it, one JSON object per line: ``{"stream": "stdout" |
-"stderr", "text": ...}`` for each line the command writes, then ``{"exit_code": n}``. A reply that ends without an
-exit code is a command that failed in the backend.
+"stderr", "text": ...}`` for each line the command writes, then ``{"exit_code": n}``. A command that raises writes
+what it raised to stderr and ends with exit code 1, its traceback in Studio's log; a reply that ends without an exit
+code is a backend that ended before the command did.
 
 The backend entries register it, since the commands sit above the web application.
 """
@@ -35,8 +36,8 @@ class CommandRequest(StrictModel):
     """The client's values of the variables a command reads (`CLIENT_VARIABLES`)."""
 
 
-type _Event = tuple[Literal["stdout", "stderr"], str] | int | None
-"""A line a command wrote to a stream, its exit code, or None when it raised."""
+type _Event = tuple[Literal["stdout", "stderr"], str] | int
+"""A line a command wrote to a stream, or its exit code."""
 
 
 class _LineStream(TextIOBase):
@@ -75,25 +76,28 @@ def register_command_route(app: "FastAPI") -> None:
         stdout, stderr = _LineStream("stdout", events), _LineStream("stderr", events)
 
         def run() -> None:
-            code = None
+            code = 1
             try:
                 code = run_project_command(
                     request.app.state, body.argv, cwd=body.cwd, environment=body.environment,
                     stdout=stdout, stderr=stderr,
                 )
-            except BaseException:
+            except BaseException as error:
                 _LOG.exception("The command %s failed.", body.argv[:1])
+                stderr.write(
+                    f"feedbax {body.argv[0] if body.argv else ''}: the command failed in the project's backend: "
+                    f"{type(error).__name__}: {error}. Studio's log has its traceback.\n"
+                )
             finally:
                 stdout.close()
                 stderr.close()
                 events.put(code)
 
         def lines() -> Iterator[str]:
-            while not isinstance(event := events.get(), int | None):
+            while not isinstance(event := events.get(), int):
                 stream, text = event
                 yield json.dumps({"stream": stream, "text": text}) + "\n"
-            if event is not None:
-                yield json.dumps({"exit_code": event}) + "\n"
+            yield json.dumps({"exit_code": event}) + "\n"
 
         Thread(target=run, name=f"command {body.argv[:1]}", daemon=True).start()
         return StreamingResponse(lines(), media_type="application/x-ndjson")

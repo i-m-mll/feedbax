@@ -600,14 +600,20 @@ export interface StudioResultKeepRequest {
 export interface StudioResultKeepEdit {
   files?: StudioProjectFilePatch[];
   created?: CreateNamedDocument[];
+  reached?: string[];
 }
 
 export interface StudioResultKeepHeldRequest {
-  step: string;
+  steps: string[];
   element?: string | null;
 }
 
 export interface StudioResultsKept {
+  kept: string[];
+}
+
+export interface StudioResultKeepSaved {
+  reached: string[];
   kept: string[];
 }
 
@@ -8993,6 +8999,7 @@ export const StudioResultKeepEditSchema: z.ZodType<StudioResultKeepEdit> = z.laz
     .object({
       "files": z.array(StudioProjectFilePatchSchema).optional(),
       "created": z.array(CreateNamedDocumentSchema).optional(),
+      "reached": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioResultKeepEdit>;
@@ -9000,7 +9007,7 @@ export const StudioResultKeepEditSchema: z.ZodType<StudioResultKeepEdit> = z.laz
 export const StudioResultKeepHeldRequestSchema: z.ZodType<StudioResultKeepHeldRequest> = z.lazy(() =>
   z
     .object({
-      "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+      "steps": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))),
       "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")).nullable().optional(),
     })
     .strict()
@@ -9013,6 +9020,15 @@ export const StudioResultsKeptSchema: z.ZodType<StudioResultsKept> = z.lazy(() =
     })
     .strict()
 ) as unknown as z.ZodType<StudioResultsKept>;
+
+export const StudioResultKeepSavedSchema: z.ZodType<StudioResultKeepSaved> = z.lazy(() =>
+  z
+    .object({
+      "reached": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))),
+      "kept": z.array(z.string().regex(new RegExp("^(train|synthesize|evaluate|analyze|render|report):[0-9a-f]{64}$"))),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioResultKeepSaved>;
 
 export const StudioResultRecomputeRequestSchema: z.ZodType<StudioResultRecomputeRequest> = z.lazy(() =>
   z
@@ -19546,6 +19562,7 @@ export const contractSchemas = {
   StudioResultKeepEdit: StudioResultKeepEditSchema,
   StudioResultKeepHeldRequest: StudioResultKeepHeldRequestSchema,
   StudioResultsKept: StudioResultsKeptSchema,
+  StudioResultKeepSaved: StudioResultKeepSavedSchema,
   StudioResultRecomputeRequest: StudioResultRecomputeRequestSchema,
   StudioResultRecomputed: StudioResultRecomputedSchema,
   StudioResultHoldRequest: StudioResultHoldRequestSchema,
@@ -19836,6 +19853,7 @@ export interface ContractTypeMap {
   StudioResultKeepEdit: StudioResultKeepEdit;
   StudioResultKeepHeldRequest: StudioResultKeepHeldRequest;
   StudioResultsKept: StudioResultsKept;
+  StudioResultKeepSaved: StudioResultKeepSaved;
   StudioResultRecomputeRequest: StudioResultRecomputeRequest;
   StudioResultRecomputed: StudioResultRecomputed;
   StudioResultHoldRequest: StudioResultHoldRequest;

@@ -346,7 +346,7 @@ def result_keep_edit(
     stored = _keeping_response(response, request, lambda keeping: keeping.keep_edit(
         project_id, body.revision, body.step, body.element, body.keep, body.chosen_steps,
     ))
-    return StudioResultKeepEdit(files=stored.files, created=list(stored.created))
+    return StudioResultKeepEdit(files=stored.files, created=list(stored.created), reached=sorted(stored.reached))
 
 
 @router.post("/projects/{project_id}/result-keeping/held")
@@ -354,7 +354,7 @@ def result_keep_held(
     project_id: ProjectName, body: StudioResultKeepHeldRequest, request: Request, response: Response,
 ) -> StudioResultsKept:
     """After Keep Result is saved: give the Store the outputs of the kept nodes that the Host still holds."""
-    kept = _keeping_response(response, request, lambda keeping: keeping.keep_held(project_id, body.step, body.element))
+    kept = _keeping_response(response, request, lambda keeping: keeping.keep_held(project_id, body.steps, body.element))
     return StudioResultsKept(kept=list(kept))
 
 

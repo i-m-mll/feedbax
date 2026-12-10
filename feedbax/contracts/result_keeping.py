@@ -33,19 +33,29 @@ class StudioResultKeepEdit(StrictModel):
 
     files: list[StudioProjectFilePatch] = Field(default_factory=list)
     created: list[CreateNamedDocument] = Field(default_factory=list)
+    reached: list[ProjectName] = Field(default_factory=list)
+    """The steps whose setting the edit changes: every step that reads an edited shared Analysis document."""
 
 
 class StudioResultKeepHeldRequest(StrictModel):
-    """Give the Store each output the Host holds of the kept requests of ``element`` of ``step``, or of the step's
-    operations when there is no element."""
+    """Give the Store each output the Host holds of the kept requests of ``element`` of ``steps``, or of the steps'
+    operations when there is no element: the addressed step and the steps its edit reached."""
 
-    step: ProjectName
+    steps: list[ProjectName]
     element: ProjectName | None = None
 
 
 class StudioResultsKept(StrictModel):
     """The requests whose outputs the Store now keeps, each with a kept receipt."""
 
+    kept: list[RequestId]
+
+
+class StudioResultKeepSaved(StrictModel):
+    """What Keep Result or Stop Keeping Result saved: the steps whose setting changed, which are every step that reads
+    a shared Analysis document, and the requests whose outputs the Store now keeps."""
+
+    reached: list[ProjectName]
     kept: list[RequestId]
 
 

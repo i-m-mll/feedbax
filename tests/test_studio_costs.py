@@ -45,6 +45,7 @@ from feedbax.planner.project_analyze import lower_analyze
 from feedbax.planner.project_plan import compile_project
 from feedbax.project_folder import _SAVED_PLAN_CACHE_SIZE, ProjectFolder
 from feedbax.web.app import create_app
+from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.hang import HANG_SECONDS
 from tests.support.checked_runs import whole_train_runs
 from tests.support.compile_projects import analyzed_model, kept_runs, repeated_report, shared_rows
@@ -2068,3 +2069,60 @@ def test_a_plan_reads_walk_of_each_steps_rows_does_not_grow_with_the_rest_of_the
         assert walked
         per_step[steps] = max(walked.values())
     assert per_step[SMALL] == per_step[LARGE], per_step
+
+
+def _lone_analysis(root: Path, steps: int, monkeypatch, *, keep: bool | None = None) -> ProjectFolderService:
+    """A folder service of the populated project of ``steps`` steps beside an Analyze step `lone-analysis` of
+    Evaluate 0, whose Analysis document no other step uses, with its keep setting ``keep``; nothing compiles in the
+    background."""
+    from feedbax.planner.compile_session import CompileSession
+    from tests.support.populated_project import populated_project
+
+    session = CompileSession.__init__
+    # A session compiles every step after the ones asked for; without that, the request's own demand is what compiles.
+    monkeypatch.setattr(CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}))
+    raw = populated_project(steps).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    raw["documents"]["lone-analysis"] = raw["documents"]["velocity-analysis"] | {"label": "Lone analysis"}
+    raw["steps"]["lone-analysis"] = raw["steps"]["velocity-analysis-0"] | {
+        "label": "Lone analysis", "base": {"document": "lone-analysis"}, **({} if keep is None else {"keep": keep}),
+    }
+    for name, data in dump_text_project(
+        Project.model_validate(raw), ProjectConfiguration(project="edited", store="results"),
+    ).items():
+        (root / "edited" / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / "edited" / name).write_bytes(data)
+    return ProjectFolderService(root)
+
+
+@pytest.mark.parametrize("steps", (SMALL, LARGE))
+def test_stop_keeping_result_compiles_only_the_heavy_readers_of_the_steps_it_reaches(tmp_path, monkeypatch, steps):
+    """Caught: an edit of whether a result is kept compiling every step of the project to learn which steps use the
+    edited document, or which steps read them; here it reaches one Analyze step that no Train or Evaluate reads."""
+    from feedbax.web.services.result_keeping import ResultKeeping
+
+    folders = _lone_analysis(tmp_path / "projects", steps, monkeypatch)
+    keeping = ResultKeeping(folders, None, None)
+    revision = folders.read("edited").revision
+
+    with _compiled(composed := Counter()):
+        edit = keeping.keep_edit("edited", revision, "lone-analysis", "summarize", False)
+
+    assert edit.files and edit.reached == {"lone-analysis"} and not composed, composed
+
+
+@pytest.mark.parametrize("steps", (SMALL, LARGE))
+@pytest.mark.parametrize("keep", (None, False))
+def test_the_list_of_results_marked_not_kept_compiles_only_the_marked_steps_and_what_they_read(
+    tmp_path, monkeypatch, steps, keep,
+):
+    """Caught: listing the results marked not kept compiling the whole project; with nothing marked it compiles
+    nothing."""
+    from feedbax.web.services.result_keeping import ResultKeeping
+
+    folders = _lone_analysis(tmp_path / "projects", steps, monkeypatch, keep=keep)
+    keeping = ResultKeeping(folders, None, None)
+
+    with _compiled(composed := Counter()):
+        _, found = keeping.marked_not_kept("edited")
+
+    assert found == [] and set(composed) == ({"lone-analysis", "evaluate-0"} if keep is False else set()), composed
