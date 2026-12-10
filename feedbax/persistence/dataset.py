@@ -35,7 +35,11 @@ def encode_dataset(dataset: Dataset) -> EncodedArrayContainer:
 
 def publish_dataset(store: ImmutableArtifactBlobProvider, dataset: Dataset) -> DatasetProductRef:
     """Encode a dataset locally and publish its exact bytes in immutable custody."""
-    encoded = encode_dataset(dataset)
+    return publish_encoded(store, encode_dataset(dataset))
+
+
+def publish_encoded(store: ImmutableArtifactBlobProvider, encoded: EncodedArrayContainer) -> DatasetProductRef:
+    """Publish an encoded dataset's exact bytes in immutable custody."""
     stored = store.store_object(
         encoded.data,
         validate=partial(_verify_dataset_file, descriptor_sha256=encoded.descriptor_sha256),

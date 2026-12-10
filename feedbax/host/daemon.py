@@ -27,7 +27,7 @@ from feedbax.host.executor import Executor, ProcessExecutor
 from feedbax.host.platform import FileChanges, ProcessExit, local_filesystem
 from feedbax.host.protocol import (
     HANG_SECONDS, LIGHT_ENTRYPOINT, LIVE_STATES, MAX_RPC_BYTES, VERSION, HostError, JsonObject,
-    SessionCloseClaim, SessionStatus,
+    TERMINAL_STATES, SessionCloseClaim, SessionStatus,
 )
 from feedbax.host.session import SessionFence
 from feedbax.host.source import host_source
@@ -117,7 +117,8 @@ class Host:
         self.worker_root = private_directory(root / "workers")
         self.cache = jax_cache.directory_for_host(root)
         self.executor = executor if executor is not None else ProcessExecutor(self.cache)
-        self.store = Store(root / "host.sqlite")
+        self.store = Store(root / "host.sqlite", scratch=lambda row: self._paths(row)["scratch"])
+        self._settle_custody()
         self.stream_id: str | None = None
         if self.session is not None:
             self.stream_id = self._session_stream_id(self.session.state.session_id)
@@ -187,6 +188,20 @@ class Host:
             "scratch": directory / "scratch",
             "stop_file": directory / "stop",
         }
+
+    def _delete_scratch(self, job_id: str) -> None:
+        for scratch in (self.deliveries / job_id).glob("*/scratch"):
+            shutil.rmtree(scratch)
+
+    def _settle_custody(self) -> None:
+        """At start, delete the scratch of every terminal job and make the held outputs equal to their records."""
+        terminal = {
+            row["id"] for row in self.store.db.execute(f"SELECT id FROM jobs WHERE state IN {TERMINAL}")
+        }
+        for directory in self.deliveries.iterdir():
+            if directory.name in terminal:
+                self._delete_scratch(directory.name)
+        self.store.held.reconcile()
 
     def _profile(self, launch: dict, slot: str, runtime_owner: str | None = None) -> tuple[str, dict]:
         interpreter = launch["argv"][0] if launch["warm_entrypoint"] else sys.executable
@@ -497,6 +512,7 @@ class Host:
         # A crash before the assignment transaction can leave only unclaimed files.
         # No worker has received this delivery, so those bytes can be overwritten.
         paths["scratch"].mkdir(parents=True, exist_ok=True)
+        paths["held"] = self.store.held.root
         write_json(paths["input"], launch["payload"])
         completion_bindings_sha256 = None
         if bindings or origins is not None or model_subject is not None:
@@ -790,6 +806,11 @@ class Host:
             self._observe(row, self._paths(row), recovering=recovering)
         self._answer_claims()
         live = {row["id"] for row in self.store.active()}
+        for row in active:
+            if row["id"] not in live and self.store.get(row["id"])["state"] in TERMINAL_STATES:
+                self._delete_scratch(row["id"])
+        if self.store.held.changed:
+            self.store.held.release()
         idle: dict[str, list[Worker]] = {}
         for worker in self.workers.values():
             if worker.job_id is not None and worker.job_id not in live:

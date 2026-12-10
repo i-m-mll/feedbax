@@ -23,7 +23,9 @@ from feedbax.contracts.artifact_custody import ContentRootRecord
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef
 from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, OmittedDatasetField, OperationReads
-from feedbax.contracts.effective_success import Bindings, BoundMember, Product, Products, success_content_ref
+from feedbax.contracts.effective_success import (
+    Bindings, BoundMember, NotKeptProduct, Product, Products, ReceiptProduct, success_content_ref,
+)
 from feedbax.contracts.figure_document import PLOTLY_MEDIA_TYPE, FigureBindingError, FigureDocument
 from feedbax.contracts.method_checkpoint import TRAIN_METRIC_HISTORY_MEDIA_TYPE
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
@@ -63,7 +65,7 @@ from feedbax.host.light_jobs import (
 )
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.content_retention import light_staging_id
-from feedbax.persistence.dataset import open_stored_dataset, publish_dataset
+from feedbax.persistence.dataset import encode_dataset, open_stored_dataset, publish_dataset, publish_encoded
 from feedbax.persistence.train_metric_dataset import open_metric_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evaluation_trial_records import read_trial_clock, read_trial_layout
@@ -99,9 +101,16 @@ def _decoded_dataset(root: Path, digest: str, size: int, descriptor_sha256: str)
     )
 
 
-def _open_input(store: ImmutableArtifactBlobProvider, member: BoundMember, stack: ExitStack) -> Dataset:
+def _open_input(
+    store: ImmutableArtifactBlobProvider, member: BoundMember, stack: ExitStack,
+    held: ImmutableArtifactBlobProvider | None = None,
+) -> Dataset:
     if member.content.media_type == TRAIN_METRIC_HISTORY_MEDIA_TYPE:
         return stack.enter_context(open_metric_dataset(store, member.content))
+    if not member.kept:
+        if held is None:
+            raise ValueError(f"Input {member.key!r} is not kept, and this delivery has no held outputs to read it from.")
+        store = held
     ref = dataset_member(member)
     # The Store binds and verifies the exact object before every cache lookup.
     if ref.content.size <= _MAX_CACHED_DATASET_BYTES:
@@ -116,15 +125,17 @@ def _dataset_inputs(
     stack: ExitStack,
     readers: Mapping[str, DatasetReader] = MappingProxyType({}),
     input_names: Mapping[str, DatasetInputNames] = MappingProxyType({}),
+    *,
+    held: ImmutableArtifactBlobProvider | None = None,
 ) -> dict[str, Dataset]:
     """Each role's dataset: its labelled members, and the labelled entries of those that are stacks, stacked by their
-    labels; or its one unlabelled member."""
+    labels; or its one unlabelled member. An input not kept is read from `held`."""
     datasets = {}
     for role, members in bindings.items():
         labelled = {member.key: member for member in labelled_members(request.inputs[role])}
         inputs = []
         for member in members:
-            inputs.append((labelled[member.key], _open_input(store, member, stack)))
+            inputs.append((labelled[member.key], _open_input(store, member, stack, held)))
         if len(inputs) == 1 and not inputs[0][0].coordinates:
             ((_, datasets[role]),) = inputs
         else:
@@ -196,14 +207,16 @@ def render_saved_figure(
     mean: TrialMeanSelection | None = None,
     task_names: Mapping[str, FigureTaskNames] = MappingProxyType({}),
     input_names: Mapping[str, DatasetInputNames] = MappingProxyType({}),
+    held: ImmutableArtifactBlobProvider | None = None,
 ) -> bytes:
-    """Draw directly from exact bound datasets, with no publication or job submission."""
+    """Draw directly from exact bound datasets, with no publication or job submission; an input not kept is read
+    from `held`."""
     spec = request.spec
     if not isinstance(spec, RenderRequestSpec) or not isinstance(spec.document, FigureDocument):
         raise ValueError("Expected a saved figure request.")
     with ExitStack() as stack:
         datasets = _dataset_inputs(
-            store, request, bindings, stack, dict.fromkeys(bindings, spec.document), input_names,
+            store, request, bindings, stack, dict.fromkeys(bindings, spec.document), input_names, held=held,
         )
         success = SuccessView(store)
         recorded = None
@@ -276,7 +289,12 @@ def _compute(
     role: str,
     operation: ResolvedDeclaration[RegisteredOperation] | None,
     input_names: Mapping[str, DatasetInputNames] = MappingProxyType({}),
-) -> Product:
+    *,
+    held: ImmutableArtifactBlobProvider | None = None,
+    output: ImmutableArtifactBlobProvider | None = None,
+) -> ReceiptProduct:
+    """Compute the request's product. An input not kept is read from `held`; with `output`, the product is not kept
+    and its bytes are written there, with only its descriptor object in the Store."""
     spec = request.spec
     if operation is not None:
         assert isinstance(spec, AnalysisRequestSpec)
@@ -291,7 +309,7 @@ def _compute(
         }
         dataset_bindings = {name: bindings[name] for name in readers}
         with ExitStack() as stack:
-            datasets = _dataset_inputs(store, request, dataset_bindings, stack, readers, input_names)
+            datasets = _dataset_inputs(store, request, dataset_bindings, stack, readers, input_names, held=held)
             series = next((
                 (name, bound) for name, (bound, *_) in bindings.items() if bound.checkpoint_series is not None
             ), None)
@@ -312,6 +330,8 @@ def _compute(
                     ))
                     for update, member in progress.track(members)
                 ])
+            if output is not None:
+                return _publish_not_kept(store, output, dataset, attempt, role)
             with store._exclusive_lock():
                 ref = publish_dataset(store, dataset)
                 content = ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE})
@@ -323,13 +343,13 @@ def _compute(
         if isinstance(spec.document, TableDocument):
             with ExitStack() as stack:
                 datasets = _dataset_inputs(
-                    store, request, bindings, stack, {spec.document.dataset: spec.document}, input_names,
+                    store, request, bindings, stack, {spec.document.dataset: spec.document}, input_names, held=held,
                 )
                 table = evaluate_table(spec.document, datasets[spec.document.dataset], names=spec.names)
             raw = canonical_json_v2_bytes(table.model_dump(mode="json"))
             media_type = TABLE_MEDIA_TYPE
         else:
-            raw = render_saved_figure(store, request, bindings, input_names=input_names)
+            raw = render_saved_figure(store, request, bindings, input_names=input_names, held=held)
             media_type = PLOTLY_MEDIA_TYPE
         with store._exclusive_lock():
             ref = store.store_object(raw)
@@ -352,6 +372,24 @@ def _compute(
             ),
         )
     raise ValueError("Expected a managed light request")
+
+
+def _publish_not_kept(
+    store: ImmutableArtifactBlobProvider, output: ImmutableArtifactBlobProvider, dataset: Dataset, attempt: str,
+    role: str,
+) -> NotKeptProduct:
+    """Write the dataset to `output` without the Store's lock, and only its descriptor object to the Store."""
+    encoded = encode_dataset(dataset)
+    ref = publish_encoded(output, encoded)
+    with store._exclusive_lock():
+        descriptor = store.store_object(encoded.descriptor)
+        store.register_root(ContentRootRecord(
+            root_id=light_staging_id(attempt), root_kind="run", targets=(light_staging_target(descriptor),),
+        ))
+    return NotKeptProduct(
+        name=role, content=ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
+        descriptor={"descriptor_sha256": ref.descriptor_sha256}, descriptor_object=descriptor, kept=False,
+    )
 
 
 def check_light_environment(
@@ -379,16 +417,23 @@ def _compute_products(
     store: ImmutableArtifactBlobProvider, request: DecodedRequest, bindings: Bindings,
     attempt: str, role: str, operation: LightDeclaration | None,
     input_names: Mapping[str, DatasetInputNames] = MappingProxyType({}),
+    *,
+    held: ImmutableArtifactBlobProvider | None = None,
+    output: ImmutableArtifactBlobProvider | None = None,
 ) -> Products:
     if not isinstance(spec := request.spec, SynthesisRequestSpec):
-        return {role: (_compute(store, request, bindings, attempt, role, operation, input_names),)}
+        return {role: (_compute(
+            store, request, bindings, attempt, role, operation, input_names, held=held, output=output,
+        ),)}
+    if output is not None:
+        raise ValueError("Only an Analyze output can be not kept.")
 
     from feedbax.host.synthesis import synthesize_model
 
     with ExitStack() as stack:
         prepared = synthesize_model(
             spec, registry=operation_application(), artifacts=store,
-            datasets=_dataset_inputs(store, request, bindings, stack, input_names=input_names),
+            datasets=_dataset_inputs(store, request, bindings, stack, input_names=input_names, held=held),
         )
     if isinstance(prepared, tuple):
         problem = prepared[0]
@@ -442,7 +487,11 @@ def main(_argv: list[str]) -> int:
             view, delivery.request, origins=exact.origins, checkpoint_bindings=exact.bindings, held=delivery.held,
         ) as (_, bindings, _):
             progress.phase("running")
-            products = _compute_products(store, request, bindings, attempt, role, operation, delivery.input_names)
+            products = _compute_products(
+                store, request, bindings, attempt, role, operation, delivery.input_names,
+                held=ImmutableArtifactBlobProvider(current.held) if current.held is not None else None,
+                output=None if delivery.keep else ImmutableArtifactBlobProvider(current.scratch),
+            )
     except OperationStopped:
         append(log, "result", {"outcome": "stopped"}, sync=True)
         return 0
