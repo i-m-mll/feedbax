@@ -994,19 +994,12 @@ class JobService(PlanJobReader):
             if light:
                 current_nodes = _planned_light_runs(current.plan, selected.values(), follow_upstream=expanded is None)
                 row_index = {row.key: row for row in current.plan.rows}
-                free = free_space(current.store_path) if free is None else free
-                too_large, free = self._light_disk(
-                    project, view, {key: node for key in light if (node := current_nodes.get(key)) is not None}, free,
-                )
                 for key, old in light.items():
                     name = plan_attempt_key(key)
                     order.append(name)
                     node = current_nodes.get(key)
                     if node is None:
                         items[name] = _rejected(name, "The reviewed request is no longer runnable.")
-                        continue
-                    if (refusal := too_large.get((_run_of(key).variant, _run_of(key).step))) is not None:
-                        items[name] = _rejected(name, f"cannot_run /keep: {refusal}")
                         continue
                     if old.request_id != node.request_id:
                         path = _changed_request_path(reviewed.plan, old.request_id, current.plan, node.request_id)
@@ -1124,63 +1117,6 @@ class JobService(PlanJobReader):
                 include_success and job["state"] == "succeeded" and _result_intact(view, job)
             ))
         )), None)
-
-    def _light_disk(
-        self, project: str, view: ResultView, nodes: Mapping[RunKey | ElementKey, PlannedRun | PlannedElement],
-        free: int,
-    ) -> tuple[dict[tuple[str, str], str], int]:
-        """Why each step whose light runs the volumes cannot take is refused, and the Store volume's bytes left free.
-
-        A run's size is the size in its run's last receipt; a run never made has none. A Host that is not running holds
-        nothing. A step's kept runs are counted
-        against the Store's volume. Its runs not kept are counted against the Host root's volume, with the bytes the
-        Host holds now: each may execute, so their sum bounds the peak of what the Host holds."""
-        store_id = view.store.read_store_id()
-        unmade = [plan_attempt_key(key) for key, node in nodes.items() if view.authored_ref(node.request_id) is None]
-        try:
-            snapshot = self.host.jobs_snapshot(
-                project=project, start_host=False, live_store_id=store_id, held_store=store_id,
-                attempt_addresses=(str(view.store.root), sorted(unmade)) if unmade else None,
-            )
-        except HostError as error:
-            if not host_absent(error):
-                raise
-            snapshot = JobsSnapshot(cursor=0, oldest_cursor=0, jobs=[])
-        held = snapshot.get("held", {"requests": {}, "bytes": 0, "failed_bytes": 0})
-        made_at: dict[str, dict[str, Any]] = {}
-        for job in snapshot["jobs"]:
-            if job["state"] == "succeeded":
-                for address in snapshot.get("attempt_addresses", {}).get(job["id"], ()):
-                    made_at[address] = job
-
-        def size(key: RunKey | ElementKey, node: PlannedRun | PlannedElement) -> int:
-            ref = view.authored_ref(node.request_id)
-            try:
-                account = (
-                    view.account(node.request_id, ref) if ref is not None
-                    else view.job_account(job) if (job := made_at.get(plan_attempt_key(key))) is not None else None
-                )
-            except (KeyError, OSError, ValueError):
-                return 0
-            if account is None or isinstance(account, str):
-                return 0
-            return sum(product.recorded.size for members in account.success.products.values() for product in members)
-
-        steps: dict[tuple[str, str], list[int]] = {}
-        for key, node in nodes.items():
-            kept = node.keep if isinstance(node, PlannedElement) else True
-            totals = steps.setdefault((_run_of(key).variant, _run_of(key).step), [0, 0])
-            totals[0 if kept else 1] += size(key, node)
-        scratch_free = free_space(self.host.root)
-        scratch = held["bytes"]
-        refused = {}
-        for step, (kept, not_kept) in steps.items():
-            if kept > free or scratch + not_kept > scratch_free:
-                refused[step] = _too_large_light(kept, free, scratch + not_kept, scratch_free, held["failed_bytes"])
-                continue
-            free -= kept
-            scratch += not_kept
-        return refused, free
 
     def _light_item(
         self, project: str, plan: ProjectPlan, view: ResultView,
@@ -1623,7 +1559,7 @@ class JobService(PlanJobReader):
             snapshot = self.host.jobs_snapshot(
                 project=record["project"], terminal_train=terminal_train,
                 checkpoint_admission=(str(current.store_path), requested),
-                live_store_id=store_id,
+                live_store_id=store_id, held_store=store_id,
             )
             phases.mark(f"admission {attempt + 1} snapshot", jobs=len(snapshot["jobs"]))
             terminal_receipts = snapshot.get("terminal_train_receipts", {})
@@ -1816,6 +1752,7 @@ class JobService(PlanJobReader):
                 demand |= demand_now
             if needs_confirmation:
                 raise RunsUnconfirmed(tuple(needs_confirmation), needs_confirmation)
+            chosen = _within_volumes(chosen, snapshot, history, view, current.store_path, self.host.root)
             phases.mark(f"admission {attempt + 1} reuse", items=len(chosen))
             try:
                 admission_record = record | {"runs": runs}
@@ -2643,6 +2580,68 @@ def _demanded(
         for item in candidates if item.job is not None and item.job.id in admitted
         for edge in item.job.edges if not edge.authenticated_completion and edge.job_id in not_kept
     }
+
+
+def _within_volumes(
+    chosen: list[AdmissionItem], snapshot: JobsSnapshot, history: Mapping[str, Sequence[dict[str, Any]]],
+    view: ResultView, store: Path, host_root: Path,
+) -> list[AdmissionItem]:
+    """``chosen`` with every light run of a step the volumes cannot take refused, and every run that waits on one.
+
+    A light run that may execute is counted at the size in its request's last receipt, from the admission's own Host
+    read; a request never made counts nothing. A step's kept runs are counted against the Store's volume. Its runs not
+    kept are counted against the Host root's volume, with the bytes the Host holds now: each may execute, so their sum
+    bounds the peak of what the Host holds. The worker checks each output's exact size before writing it."""
+    held = snapshot.get("held", {"requests": {}, "bytes": 0, "failed_bytes": 0})
+
+    def size(request: RequestId) -> int:
+        made = next((row for row in reversed(history.get(request, ())) if row["state"] == "succeeded"), None)
+        try:
+            account = (
+                view.job_account(made) if made is not None
+                else view.account(request, ref) if (ref := view.authored_ref(request)) is not None else None
+            )
+        except (KeyError, OSError, ValueError):
+            return 0
+        if account is None or isinstance(account, str):
+            return 0
+        return sum(product.recorded.size for members in account.success.products.values() for product in members)
+
+    steps: dict[tuple[str, str], list[int]] = {}
+    for item in chosen:
+        if (job := item.job) is not None and job.launch.warm_entrypoint == LIGHT_ENTRYPOINT:
+            totals = steps.setdefault((job.data["scenario_id"], job.data["stage_id"]), [0, 0])
+            totals[0 if job.launch.payload.get("keep", True) else 1] += size(job.request)
+    if not steps:
+        return chosen
+    free, scratch_free, scratch = free_space(store), free_space(host_root), held["bytes"]
+    refused = {}
+    for step, (kept, not_kept) in steps.items():
+        if kept > free or scratch + not_kept > scratch_free:
+            refused[step] = _too_large_light(kept, free, scratch + not_kept, scratch_free, held["failed_bytes"])
+            continue
+        free -= kept
+        scratch += not_kept
+    if not refused:
+        return chosen
+    gone = {
+        job.id: reason for item in chosen if (job := item.job) is not None
+        and job.launch.warm_entrypoint == LIGHT_ENTRYPOINT
+        and (reason := refused.get((job.data["scenario_id"], job.data["stage_id"]))) is not None
+    }
+    waiting = True
+    while waiting:
+        waiting = False
+        for item in chosen:
+            if (job := item.job) is not None and job.id not in gone and (reason := next((
+                gone[edge.job_id] for edge in job.edges if edge.job_id in gone
+            ), None)) is not None:
+                gone[job.id], waiting = reason, True
+    return [
+        _rejected(item.run_key, f"cannot_run /keep: {gone[item.job.id]}")
+        if item.job is not None and item.job.id in gone else item
+        for item in chosen
+    ]
 
 
 def _too_large_light(kept: int, free: int, scratch: int, scratch_free: int, failed: int) -> str:
