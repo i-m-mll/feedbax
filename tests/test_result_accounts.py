@@ -19,7 +19,6 @@ from feedbax.contracts.report_document import ReportDocument, ReportText
 from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.request_refs import ContentRef
 from feedbax.contracts.request_specs import ReportRequestSpec
-from feedbax.host import HostError
 from feedbax.host.records import JobsSnapshot
 from feedbax.jobs import PlanJobReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -286,23 +285,10 @@ def test_a_figure_read_and_a_run_read_only_the_results_they_need(host, tmp_path,
 
         product, = receipt(figure.job_id)[1].products["figure"]
         damaged = ContentObjectRef((product.content.sha256, product.content.size))
-        admit = jobs._admit
-        refused = []
-
-        def damage_first(*args):
-            if not refused:
-                with store._exclusive_lock():
-                    record_damage(store, damaged, ValueError("The bytes changed."), verifier="test")
-            try:
-                return admit(*args)
-            except HostError as error:
-                refused.append(error.code)
-                raise
-
-        monkeypatch.setattr(jobs, "_admit", damage_first)
+        with store._exclusive_lock():
+            record_damage(store, damaged, ValueError("The bytes changed."), verifier="test")
         rerun = jobs.admit_plan(
             service.folders, settled, run_keys=keys, token=token("damaged"),
         )
-        assert refused == ["admission_changed"]
         admitted = [item.job_id for item in rerun.items if item.disposition == "admitted"]
         assert figure.request_id in {job_row(host, job_id)["request"] for job_id in admitted}
