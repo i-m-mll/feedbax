@@ -69,6 +69,8 @@ Tests are grouped by what they exercise. An in-process test has no mark. A test 
 Use these words in Studio's text, in documents and plans, and with the owner. Studio's shown names and help are in `web/src/components/activity/vocabulary.json` and follow this section.
 
 - **Run.** What a step makes. A step has one run per combination of its sweeps and the Sets it uses across runs.
+- **Output.** One named thing a run makes: a Train's Model at a saved update and its metrics, each field of an Evaluate and its summary, an Analyze node's dataset. A run's receipt lists the outputs it made. A step's input names an output of another run.
+- **Kept, not kept.** Each output is kept in the Store or not, by the step's `keep`, which is no part of the request: changing it reruns nothing. A not-kept output is made when a run that reads it is submitted, and held until that run has finished. A Train is the exception: its request states the updates it saves.
 - **Sweep.** One field varied over a list, range or distribution of values, one run per value. Nothing else is a sweep.
 - **Set.** A document: a named list of entries. A step refers to a Set and does not copy it.
 - **Entry.** One named alternative in a Set: changes to a Model, to a Train step's method settings, or both, with any Task variables they read. In trials, entries change a Model only.
@@ -81,4 +83,4 @@ Use these words in Studio's text, in documents and plans, and with the owner. St
 - **Side run.** A run of one row of a step with changes stated when it was launched. It is listed beside the step's runs, is not a row, and no step receives it. Promote makes it a copy of the run; Dismiss removes it from the list.
 - **Axis.** The stored word for anything a step's runs vary along: a sweep, a Set used across runs, or copies of a run. Use it in code and stored documents, and rarely in shown text.
 
-Do not write "sweep" for a Set or for copies of a run, "run group", "a step's own Set", "the list", or "field" for a Set used in trials. Stored names and command ids (`sweep.axes`, `set_fields`, `toField`) keep their spelling.
+Do not write "sweep" for a Set or for copies of a run, "run group", "a step's own Set", "the list", or "field" for a Set used in trials. Do not write "member" or "product" for an output, or "retention" for `keep`. Stored names and command ids (`sweep.axes`, `set_fields`, `toField`, `products`, `role`, `ProductRef`) keep their spelling.
