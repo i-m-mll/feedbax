@@ -214,8 +214,10 @@ class DeferredAdmissions:
                 """SELECT jobs.* FROM jobs JOIN deferred_reuses d ON d.job=jobs.id
                    WHERE d.confirmed AND state='queued' AND delivery=0 AND stop_mode IS NULL ORDER BY seq DESC"""
             ).fetchall():
-                with self.db:
-                    self._settle_on_demand(row)
+                launch = json.loads(row["launch"])
+                store = ImmutableArtifactBlobProvider(Path(launch["payload"]["manifest_root"]))
+                with store._exclusive_lock(), self.db:
+                    self._settle_on_demand(row, SuccessView(store))
             if self._reservations() == before:
                 return
 
@@ -229,8 +231,9 @@ class DeferredAdmissions:
             (row["store_id"], row["request"], published.receipt.attempt),
         ).fetchone() is None
 
-    def _settle_on_demand(self, row: sqlite3.Row) -> None:
-        """Run the confirmed reservation `row` if a job that reads it will execute; reuse it once none will."""
+    def _settle_on_demand(self, row: sqlite3.Row, view: SuccessView) -> None:
+        """Run the confirmed reservation `row` if a job that reads it will execute, under its own policy, as a stale
+        prerequisite runs; reuse it once none will."""
         readers = self.db.execute(
             """SELECT reader.state, reader.stop_mode, EXISTS (SELECT 1 FROM deferred_reuses WHERE job=reader.id)
                FROM edges JOIN jobs reader ON reader.id=edges.job WHERE edges.parent=?""",
@@ -241,7 +244,18 @@ class DeferredAdmissions:
             or state == "queued" and stop_mode is None and not reserved
             for state, stop_mode, reserved in readers
         ):
-            self.execute(row)
+            pending = self._reservation(row["id"])
+            assert pending is not None
+            threshold = timedelta(seconds=pending["threshold_seconds"])
+            try:
+                receipt = view.read_receipt(ContentObjectRef.model_validate_json(pending["receipt"]))
+            except _UNAVAILABLE:
+                receipt = None
+            self._execute_or_block(
+                row, pending, "its result is not kept",
+                quick=lambda: receipt is not None and is_quick(receipt, threshold, view),
+                long=lambda: is_long(request_kind(row["request"]), receipt, threshold, view),
+            )
         elif not any(state == "queued" and stop_mode is None for state, stop_mode, _ in readers):
             pending = self._reservation(row["id"])
             assert pending is not None
