@@ -59,7 +59,7 @@ from feedbax.persistence.evaluation_subject import (
     terminal_train_subject_at,
     verify_evaluation_success_evidence,
 )
-from feedbax.persistence.store_damage import KnownDamage, require_sound
+from feedbax.persistence.store_damage import EVALUATION_DETAIL, KnownDamage, require_sound
 
 if TYPE_CHECKING:
     from feedbax.contracts.code_validity import ExecutionEvidenceRef, ReceiptEvidence
@@ -629,9 +629,10 @@ class SuccessView:
                 except ReceiptFormatError:
                     supersedes = None
                 except KnownDamage as error:
-                    if error.observation.expected != previous:
+                    if error.observation.expected != previous and error.observation.verifier != EVALUATION_DETAIL:
                         raise
-                    # The authenticated index still pins the exact superseded receipt.
+                    # The authenticated index still pins the exact superseded receipt, whose damage or unreadable
+                    # detail is why it is replaced.
                 else:
                     if prior.request.id != request.id:
                         raise ValueError("Superseded receipt belongs to a different authored request")

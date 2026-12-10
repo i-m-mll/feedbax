@@ -8,7 +8,7 @@ from hashlib import sha256
 import os
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.effective_success import INDEX_REF, decode_success_index
+from feedbax.contracts.effective_success import INDEX_REF, decode_success_index, read_success_object
 from feedbax.contracts.store_check import AttemptScope, CheckResult, StoreCheckFinding, StoreScope
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.persistence.array_container import ArrayContainerError, TensorDigestError, verify_container_chunks
@@ -20,7 +20,8 @@ from feedbax.persistence.reachability import store_roots
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.receipt_content import ClosureVisitors
 from feedbax.persistence.store_damage import (
-    ObjectVerificationError, clear_damage, damage_records, explicit_check, observe_failure, occurrence, record_damage,
+    EVALUATION_DETAIL, READ_FAILURES, ObjectVerificationError, clear_damage, damage_records, explicit_check,
+    observe_failure, occurrence, read_damage, record_damage,
 )
 
 
@@ -139,9 +140,34 @@ class _Check:
             }
             for ref in pending:
                 self.settle(ref, verdicts[ref.sha256].result())
-        for digest in observed:
-            if self.sound[digest]:
+        for digest, observation in observed.items():
+            if self.sound[digest] and observation.verifier != EVALUATION_DETAIL:
                 clear_damage(self.store, digest)
+
+    def details(self, receipts: Sequence[ContentObjectRef]) -> None:
+        """Read the detail of each sound Evaluate receipt again: record a failure, and clear the record of an earlier
+        one once the detail reads."""
+        from feedbax.result_accounts import read_evaluation_detail
+
+        for ref in receipts:
+            if not self.sound.get(ref.sha256):
+                continue
+            try:
+                success = read_success_object(ref, self.store.get_object)
+            except (OSError, ValueError):
+                continue  # The receipt's own read is reported by its byte check or its closure walk.
+            if (manifest := success.evaluation_manifest) is None or not self.sound.get(manifest.sha256, True):
+                continue
+            try:
+                read_evaluation_detail(self.store, success)
+            except READ_FAILURES:
+                continue
+            except (TypeError, KeyError, ValueError) as error:
+                record_damage(self.store, manifest, error, verifier=EVALUATION_DETAIL)
+                self.damaged(manifest, error)
+                continue
+            if (observation := read_damage(self.store, manifest.sha256)) and observation.verifier == EVALUATION_DETAIL:
+                clear_damage(self.store, manifest.sha256)
 
     def settle(self, ref: ContentObjectRef, verdict: _Verdict) -> None:
         self.sound[ref.sha256] = isinstance(verdict, _Sound)
@@ -266,10 +292,12 @@ def check_store(store: ImmutableArtifactBlobProvider, *, attempt: str | None = N
         if attempt is None:
             check.inventory()
             check.verify()
+            check.details(tuple(decode_success_index(store.read_ref(INDEX_REF)).attempts.values()))
             scope = StoreScope(kind="store", verified_objects=check.verified_objects(), verified_bytes=check.verified_bytes())
         else:
             receipt = check.receipt(attempt)
             check.verify()
+            check.details((receipt,))
             scope = AttemptScope(
                 kind="attempt", attempt=attempt, receipt=receipt,
                 verified_objects=check.verified_objects(), verified_bytes=check.verified_bytes(),

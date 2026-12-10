@@ -68,8 +68,8 @@ from feedbax.contracts.canonical_json import canonical_json_v1_bytes, canonical_
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.persistence._store_metadata import sync_directory, write_store_metadata
 from feedbax.persistence.store_damage import (
-    ObjectVerificationError, checking_explicitly, clear_damage, inspect_without_recording, observe_failure, occurrence, read_damage,
-    record_damage, require_sound,
+    EVALUATION_DETAIL, ObjectVerificationError, checking_explicitly, clear_damage, inspect_without_recording,
+    observe_failure, occurrence, read_damage, record_damage, require_sound,
 )
 
 if TYPE_CHECKING:
@@ -1162,7 +1162,7 @@ class ImmutableArtifactBlobProvider:
         record_damage(self, ref, error, verifier="publication")
 
     def _settle_install(self, ref: ContentObjectRef) -> None:
-        if read_damage(self, ref.sha256) is not None:
+        if (observation := read_damage(self, ref.sha256)) is not None and observation.verifier != EVALUATION_DETAIL:
             sync_directory(self.object_path(ref).parent)
             clear_damage(self, ref.sha256)
 
