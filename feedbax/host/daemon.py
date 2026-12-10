@@ -12,7 +12,10 @@ import shutil
 import socket
 import sqlite3
 import sys
+import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -44,9 +47,14 @@ RESERVE_BYTES = 2 * 1024 * 1024
 # Long enough to keep warm workers for a run started minutes after the last, short enough that an unused Host's
 # workers do not hold memory for hours.
 IDLE_EXIT_SECONDS = 600.0
-# Every request is answered on the Host's one event loop, so an operation that holds it this long delays every client.
 SLOW_OPERATION_SECONDS = 1.0
 _WAITING_OPERATIONS = {"events", "shutdown"}
+# Threads that answer reads, each with its own read-only connection.
+READERS = 4
+_READS = {
+    "jobs_snapshot", "jobs", "submissions", "record_get", "record_get_many", "checkpoint_producer",
+    "stopped_checkpoint", "checkpoint_for_export",
+}
 _SESSION_READS = {
     "ping", "events", "jobs_snapshot", "stopped_checkpoint", "checkpoint_producer", "jobs", "submissions",
     "record_get", "record_get_many", "checkpoint_for_export",
@@ -67,10 +75,17 @@ class Worker:
     retiring_since: float | None = None
     job_id: str | None = None
     data: bytes = b""
+    connected: bool = True
 
 
 def failure(code: str, message: str, *, outcome: str = "failed") -> dict:
     return {"outcome": outcome, "error": {"code": code, "message": message}}
+
+
+def _log_failure(future: Future) -> None:
+    """Log the failure of work that no request awaits."""
+    if not future.cancelled() and (error := future.exception()) is not None:
+        _log.error("Host writer work failed.", exc_info=error)
 
 
 def _runtime_inventory() -> HostRuntime:
@@ -83,7 +98,27 @@ def _runtime_inventory() -> HostRuntime:
         raise HostError("runtime_unavailable", str(error)) from error
 
 
+@dataclass(slots=True)
+class _Timing:
+    """Where one request's time went: waiting for its thread, and running on it."""
+
+    queued: float = 0.0
+    running: float = 0.0
+
+
+_timing: ContextVar[_Timing | None] = ContextVar("feedbax_host_timing", default=None)
+
+
 class Host:
+    """The Host's state and its threads.
+
+    The event loop's thread does transport only: it accepts connections, answers `ping` from memory, waits in
+    `events`, and passes work on. It holds no database connection and opens no file under a project Store. Reads run
+    on `READERS` threads, each in one read transaction of its own read-only connection. Writes and the scheduler's
+    tick run in arrival order on one writer thread, which owns the read-write connection and the Host's in-memory
+    state (workers, profiles, retirement).
+    """
+
     def __init__(
         self,
         root: Path,
@@ -117,16 +152,21 @@ class Host:
         self.worker_root = private_directory(root / "workers")
         self.cache = jax_cache.directory_for_host(root)
         self.executor = executor if executor is not None else ProcessExecutor(self.cache)
-        self.store = Store(root / "host.sqlite")
-        self.stream_id: str | None = None
-        if self.session is not None:
-            self.stream_id = self._session_stream_id(self.session.state.session_id)
-        elif self.store.db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_stream'"
-        ).fetchone() is not None:
-            self.store.db.close()
+        self.database = root / "host.sqlite"
+        self.writer = ThreadPoolExecutor(1, thread_name_prefix="feedbax-host-writer")
+        try:
+            self.store, self.stream_id = self.writer.submit(self._open_store).result()
+        except BaseException:
+            self.writer.shutdown()
             self.lock.close()
-            raise HostError("session_unavailable", "The venue's Host database has no controller fence.")
+            raise
+        self.readers = ThreadPoolExecutor(
+            READERS, thread_name_prefix="feedbax-host-reader", initializer=self._open_reader,
+        )
+        self.reader = threading.local()
+        # The write running on the writer thread, and when it started, for `ping`.
+        self.writing: tuple[str, float] | None = None
+        self.head = self.store.event_head
         self.reserve = root / "emergency.reserve"
         if not self.reserve.exists():
             with self.reserve.open("xb") as stream:
@@ -159,18 +199,79 @@ class Host:
         self.idle_exit_seconds = idle_exit_seconds
         self.last_used = time.monotonic()
 
-    def _session_stream_id(self, session_id: str) -> str:
+    def _open_store(self) -> tuple[Store, str | None]:
+        """Open the database on the writer thread, which alone uses this connection."""
+        store = Store(self.database)
+        try:
+            if self.session is not None:
+                return store, self._session_stream_id(store, self.session.state.session_id)
+            if store.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_stream'"
+            ).fetchone() is not None:
+                raise HostError("session_unavailable", "The venue's Host database has no controller fence.")
+        except BaseException:
+            store.db.close()
+            raise
+        return store, None
+
+    def _open_reader(self) -> None:
+        self.reader.store = Store.reader(self.database)
+
+    def _notify(self) -> None:
+        """Wake the scheduler, from any thread."""
+        self.loop.call_soon_threadsafe(self.wake.set)
+
+    async def _read(self, operation):
+        """Run `operation(store)` on a reader thread, in one read transaction."""
+        def run():
+            store = self.reader.store
+            with directory_operation(), store.reading():
+                return operation(store)
+
+        return await self._on(self.readers, run)
+
+    async def _write(self, name: str, operation, /, *args, **kwargs):
+        """Run `operation` on the writer thread after the writes before it, then announce any new events."""
+        def run():
+            self.writing = (name, time.monotonic())
+            try:
+                with directory_operation():
+                    result = operation(*args, **kwargs)
+                return result, self.store.head()
+            finally:
+                self.writing = None
+
+        result, head = await self._on(self.writer, run)
+        await self._advance(head)
+        return result
+
+    async def _on(self, executor: ThreadPoolExecutor, run):
+        submitted = time.monotonic()
+        started: list[float] = []
+
+        def timed():
+            started.append(time.monotonic())
+            return run()
+
+        try:
+            return await asyncio.wrap_future(executor.submit(timed))
+        finally:
+            if (timing := _timing.get()) is not None and started:
+                timing.queued += started[0] - submitted
+                timing.running += time.monotonic() - started[0]
+
+    def _session_stream_id(self, store: Store, session_id: str) -> str:
         """Bind cursor identity to the database that stores the event stream."""
-        with self.store.db:
-            self.store.db.execute(
+        with store.db:
+            store.db.execute(
                 """CREATE TABLE IF NOT EXISTS session_stream (
                     singleton INTEGER PRIMARY KEY CHECK (singleton=1), session_id TEXT NOT NULL, id TEXT NOT NULL
                 )"""
             )
-            self.store.db.execute(
+            store.db.execute(
                 "INSERT OR IGNORE INTO session_stream VALUES (1, ?, ?)", (session_id, secrets.token_hex(16)),
             )
-            row = self.store.db.execute("SELECT session_id, id FROM session_stream").fetchone()
+            row = store.db.execute("SELECT session_id, id FROM session_stream").fetchone()
             if row["session_id"] != session_id:
                 raise ValueError("Venue Host event stream belongs to a different session.")
             return row["id"]
@@ -216,14 +317,24 @@ class Host:
             raise
         worker = Worker(pid, token, ours, key, profile_dir, profile["runtime_owner"])
         self.workers[pid] = worker
-        self.loop.add_reader(ours.fileno(), self._worker_ready, worker)
+        self.loop.call_soon_threadsafe(self._listen, worker)
         return worker
+
+    def _listen(self, worker: Worker) -> None:
+        """On the loop: pass the worker's control reports to the writer thread until its control closes."""
+        if worker.connected:
+            self.loop.add_reader(worker.control.fileno(), self._worker_ready, worker)
 
     def _worker_ready(self, worker: Worker) -> None:
         try:
             data = worker.control.recv(4096)
         except OSError:
             data = b""
+        if not data:
+            self.loop.remove_reader(worker.control.fileno())
+        self.writer.submit(self._worker_report, worker, data).add_done_callback(_log_failure)
+
+    def _worker_report(self, worker: Worker, data: bytes) -> None:
         if not data:
             self._close_control(worker)
         else:
@@ -234,12 +345,18 @@ class Host:
                 # A ready report sent before the Host's last delivery reached the worker is stale.
                 if report["kind"] == "ready" and report["served"] == worker.served:
                     worker.ready, worker.project = True, report["project"]
-        self.wake.set()
+        self._notify()
 
     def _close_control(self, worker: Worker) -> None:
-        if worker.control.fileno() >= 0:
-            self.loop.remove_reader(worker.control.fileno())
-            worker.control.close()
+        """On the writer thread: stop using the worker's control; the loop closes it."""
+        if worker.connected:
+            worker.connected = False
+            self.loop.call_soon_threadsafe(self._release_control, worker.control)
+
+    def _release_control(self, control: socket.socket) -> None:
+        if control.fileno() >= 0:
+            self.loop.remove_reader(control.fileno())
+            control.close()
 
     def warm(self, launch: dict, runtime_owner: str | None = None) -> None:
         if runtime_owner is not None and (
@@ -252,9 +369,10 @@ class Host:
             key, profile = self._profile(launch, "compute", runtime_owner)
             self.profiles.pop(key, None)
             self.profiles[key] = profile
+        self._notify()
 
     def _maintain_pool(self) -> None:
-        pending = {worker.profile_key for worker in self.workers.values() if worker.control.fileno() >= 0}
+        pending = {worker.profile_key for worker in self.workers.values() if worker.connected}
         # Keep one imported worker per recently used environment. Drop unused profiles
         # before they can grow resident memory with the number of opened projects.
         while len(self.profiles) > 4:
@@ -278,16 +396,18 @@ class Host:
         owned = self.release_owner == release and self.interpreter == runtime
         if self.interpreter == runtime and self.release_owner is not None and not owned:
             raise HostError("runtime_owner", "The installed interpreter's Host has no matching release owner.")
-        return self._retire(runtime, mode, owned=owned)
+        result = self._retire(runtime, mode, owned=owned)
+        self._notify()
+        return result
 
     async def _shutdown(self, mode: str) -> dict:
         """End the whole Host's jobs and workers, then reply; the Host exits once the reply is delivered."""
         if mode not in SHUTDOWN_MODES:
             raise HostError("invalid_request", f"Unknown shutdown mode: {mode}")
         jobs = None
-        while (result := self._retire(None, mode, owned=True))["status"] == "settling":
+        while (result := await self._write("shutdown", self._retire, None, mode, owned=True))["status"] == "settling":
             jobs = jobs or result["jobs"]
-            self.wake.set()
+            self._notify()
             await asyncio.sleep(POLL_SECONDS)
         if result["status"] == "deferred":
             return result
@@ -375,7 +495,17 @@ class Host:
             return f"Host owner {self.owner} exited"
         return None
 
-    def _idle(self) -> bool:
+    def _working(self) -> bool:
+        """On the writer thread: whether the Host has a job, a worker serving one, or a retirement settling."""
+        return bool(
+            self.retiring_groups
+            or any(worker.job_id is not None for worker in self.workers.values())
+            or self.store.db.execute(
+                "SELECT 1 FROM jobs WHERE state IN (?, ?, ?, ?) LIMIT 1", LIVE_STATES,
+            ).fetchone() is not None
+        )
+
+    def _idle(self, working: bool) -> bool:
         """Whether this Host has outlived its use: it has had no work and no client for the idle grace period.
 
         Only an ownerless Host outside a venue ends this way. An owned Host ends with its owner, and a venue's
@@ -384,14 +514,7 @@ class Host:
         if self.owner is not None or self.session is not None:
             return False
         now = time.monotonic()
-        busy = (
-            self.connections or self.retiring_groups
-            or any(worker.job_id is not None for worker in self.workers.values())
-            or self.store.db.execute(
-                "SELECT 1 FROM jobs WHERE state IN (?, ?, ?, ?) LIMIT 1", LIVE_STATES,
-            ).fetchone() is not None
-        )
-        if busy:
+        if working or self.connections:
             self.last_used = now
             return False
         return now - self.last_used >= self.idle_exit_seconds
@@ -410,7 +533,7 @@ class Host:
         assert self.owner_exit is not None
         self.loop.remove_reader(self.owner_exit.fileno())
         self.owner_exited = True
-        self.wake.set()
+        self._notify()
 
     def _end_all_workers(self) -> None:
         groups = {worker.pid: worker.token for worker in self.workers.values()}
@@ -475,7 +598,7 @@ class Host:
         project = os.path.realpath(project) if project is not None else None
         candidates = [
             candidate for candidate in self.workers.values()
-            if candidate.profile_key == key and candidate.job_id is None and candidate.control.fileno() >= 0
+            if candidate.profile_key == key and candidate.job_id is None and candidate.connected
             and candidate.project in (None, project)
         ]
         # A worker that has served a delivery takes another only once it has reported ready since;
@@ -548,7 +671,7 @@ class Host:
         worker.job_id = row["id"]
         worker.ready = False
         worker.served += 1
-        self.wake.set()
+        self._notify()
         message = encode(
             {
                 "job_id": row["id"],
@@ -615,7 +738,7 @@ class Host:
                                 raise ValueError("Invalid terminal outcome.")
                             row = self.store.get(row["id"])
                             if not self._tail_output(row, paths, finished=True):
-                                self.wake.set()
+                                self._notify()
                                 return True
                         self.store.ingest(row, kind, data)
                         terminal = kind == "terminal"
@@ -634,7 +757,7 @@ class Host:
                 if terminal:
                     break
             else:
-                self.wake.set()
+                self._notify()
                 return True
         return False
 
@@ -743,7 +866,7 @@ class Host:
             if self._tail_output(current, paths, finished=True):
                 self.store.finished(current, outcome)
             else:
-                self.wake.set()
+                self._notify()
 
     def _observe(self, row: sqlite3.Row, paths: dict[str, Path], *, recovering: bool) -> None:
         with self.store.db:
@@ -797,7 +920,7 @@ class Host:
                 worker.job_id = None
                 if state != "succeeded" or worker.profile_key not in self.profiles:
                     self._close_control(worker)
-            if worker.job_id is None and worker.control.fileno() >= 0:
+            if worker.job_id is None and worker.connected:
                 idle.setdefault(worker.profile_key, []).append(worker)
         # Keep one idle worker per profile: one any project may use, then the one that has served most.
         for workers in idle.values():
@@ -859,6 +982,11 @@ class Host:
             write_json(self._paths(job)["directory"] / memory.GRANT_FILE, reply)
             self.store.answer_claim(row["job"], None if isinstance(answer, memory.Refused) else answer)
 
+    def _step(self, recovering: bool) -> bool:
+        """On the writer thread: one tick of the scheduler, and whether the Host is still working."""
+        self._tick(recovering=recovering)
+        return self._working()
+
     async def _schedule(self) -> None:
         recovering = True
         while not self.shutdown_acknowledged:
@@ -867,8 +995,7 @@ class Host:
                 _log.info("%s; exiting.", abandonment)
                 return
             try:
-                with directory_operation():
-                    self._tick(recovering=recovering)
+                working = await self._write("tick", self._step, recovering)
             except sqlite3.OperationalError as error:
                 if error.sqlite_errorcode != sqlite3.SQLITE_FULL or not self.reserve.exists():
                     raise
@@ -876,8 +1003,7 @@ class Host:
                 _log.warning("Released host emergency disk reserve after SQLite reported a full disk.")
                 continue
             recovering = False
-            await self._announce()
-            if self._idle():
+            if self._idle(working):
                 _log.info("No job or client for %g s; exiting.", self.idle_exit_seconds)
                 return
             try:
@@ -885,10 +1011,10 @@ class Host:
             except TimeoutError:
                 pass
 
-    async def _announce(self) -> None:
-        head = self.store.db.execute("SELECT coalesce(max(cursor), 0) FROM events").fetchone()[0]
-        if head != self.store.event_head:
-            self.store.event_head = head
+    async def _advance(self, head: int) -> None:
+        """Wake the event waits once the writer has committed events past those already announced."""
+        if head > self.head:
+            self.head = head
             async with self.changed:
                 self.changed.notify_all()
 
@@ -898,34 +1024,38 @@ class Host:
                 "invalid_request", "Invalid event cursor, limit, wait, or project filter."
             )
         deadline = self.loop.time() + wait
-        async with self.changed:
-            while True:
-                page = self.store.events(after, projects, limit)
-                if page["events"] or self.loop.time() >= deadline:
-                    return page
+        while True:
+            page = await self._read(lambda store: store.events(after, projects, limit))
+            if page["events"] or self.loop.time() >= deadline:
+                return page
+            seen = page["head"]
+            async with self.changed:
                 try:
-                    await asyncio.wait_for(self.changed.wait(), max(0, deadline - self.loop.time()))
+                    await asyncio.wait_for(
+                        self.changed.wait_for(lambda: self.head > seen), max(0, deadline - self.loop.time()),
+                    )
                 except TimeoutError:
-                    return self.store.events(after, projects, limit)
+                    return await self._read(lambda store: store.events(after, projects, limit))
 
-    def _collection_receipts(self, job_id: str | None = None) -> dict[str, str]:
+    @staticmethod
+    def _collection_receipts(store: Store, job_id: str | None = None) -> dict[str, str]:
         """Each terminal attempt's evidence: its success receipt, or else its Train entry."""
         query = f"""SELECT id, CASE WHEN state='succeeded' THEN json_extract(outcome, '$.store_success')
                           ELSE train_entry END AS evidence
                    FROM jobs WHERE state IN {TERMINAL} AND evidence IS NOT NULL"""
         rows = (
-            self.store.db.execute(query + " ORDER BY seq") if job_id is None
-            else self.store.db.execute(query + " AND id=?", (job_id,))
+            store.db.execute(query + " ORDER BY seq") if job_id is None
+            else store.db.execute(query + " AND id=?", (job_id,))
         )
         return {row["id"]: ContentObjectRef.model_validate(json.loads(row["evidence"])).sha256 for row in rows}
 
-    def _session_status(self, fence: SessionFence) -> SessionStatus:
+    def _session_status(self, store: Store, fence: SessionFence) -> SessionStatus:
         state = fence.state
         assert self.stream_id is not None
-        live = [row["id"] for row in self.store.db.execute(
+        live = [row["id"] for row in store.db.execute(
             "SELECT id FROM jobs WHERE state IN (?, ?, ?, ?) ORDER BY seq", LIVE_STATES,
         )]
-        idle = self.store.db.execute(
+        idle = store.db.execute(
             "SELECT time FROM events WHERE kind IN ('terminal', 'blocked', 'reused') ORDER BY cursor DESC LIMIT 1",
         ).fetchone() if not live else None
         return {
@@ -935,7 +1065,7 @@ class Host:
             "live_jobs": live,
             "idle_since_ms": round(idle["time"] * 1000) if idle is not None else None,
             "pending": {
-                job: digest for job, digest in self._collection_receipts().items()
+                job: digest for job, digest in self._collection_receipts(store).items()
                 if state.collections.get(job) != digest
             },
             "collections": state.collections.copy(),
@@ -944,7 +1074,7 @@ class Host:
     def _acknowledge_collection(self, fence: SessionFence, job_id: str, sha256: str) -> None:
         if not isinstance(job_id, str):
             raise HostError("invalid_request", "Collection acknowledgement requires a job ID.")
-        digest = self._collection_receipts(job_id).get(job_id)
+        digest = self._collection_receipts(self.store, job_id).get(job_id)
         if digest is None or digest != sha256:
             raise HostError("collection_conflict", "Collection evidence differs from the terminal Host receipt.")
         fence.acknowledge_collection(job_id, digest)
@@ -953,7 +1083,7 @@ class Host:
         if fence.expired:
             raise HostError("session_expired", "The venue session has expired.")
         if not fence.state.closing:
-            status = self._session_status(fence)
+            status = self._session_status(self.store, fence)
             if status["live_jobs"] or status["pending"]:
                 raise HostError("session_busy", "The venue still has live jobs or unacknowledged results.")
         return fence.claim_close()
@@ -972,84 +1102,74 @@ class Host:
                 raise HostError("session_uninitialized", "This Host does not own a venue session.")
         else:
             if op == "session_epoch":
-                return fence.epoch(**message)
+                return await self._write(op, fence.epoch, **message)
             if op == "adopt_session":
-                return fence.adopt(**message)
+                return await self._write(op, fence.adopt, **message)
             if op == "recover_session_close":
-                return fence.recover_close(**message)
+                return await self._write(op, fence.recover_close, **message)
             fence.authenticate(access)
             if op == "session_status":
-                return self._session_status(fence)
+                return await self._read(lambda store: self._session_status(store, fence))
             if op == "claim_session_close":
-                return self._claim_session_close(fence)
+                return await self._write(op, self._claim_session_close, fence)
             policy_read = (op == "policy" and all(message.get(slot) is None for slot in ("compute", "light"))) or (
                 op == "memory" and message.get("limit") is None and not message.get("default")
             )
             if op not in _SESSION_READS and not policy_read:
                 fence.require_open()
             if op == "acknowledge_collection":
-                return self._acknowledge_collection(fence, **message)
-        if op in ("admit", "admit_with_completion") and (
-            self.exiting or any(
-                item.get("job") is not None and self._runtime(item["job"]["data"]) in self.retiring
-                for item in message["items"]
-            )
-        ):
-            raise HostError("shutting_down", "The desktop runtime is stopping.")
+                return await self._write(op, self._acknowledge_collection, fence, **message)
+        if op in _READS:
+            return await self._read(lambda store: getattr(store, op)(**message))
         match op:
-            case "retire_runtime":
-                result = self._retire_runtime(**message)
-                self.wake.set()
-                return result
-            case "shutdown":
-                return await self._shutdown(**message)
             case "ping":
                 identity: JsonObject = {} if self.stream_id is None else {"stream_id": self.stream_id}
                 if message.get("include_runtime") is True:
                     runtime = await asyncio.to_thread(_runtime_inventory)
                     identity["runtime"] = runtime.model_dump(mode="json")
+                if (writing := self.writing) is not None:
+                    identity["writing"] = {"op": writing[0], "seconds": time.monotonic() - writing[1]}
                 return {"version": VERSION, "pid": os.getpid(), "source": dict(self.source), **identity}
             case "events":
                 return await self._events(**message)
-            case "jobs_snapshot":
-                return self.store.jobs_snapshot(**message)
-            case "checkpoint_producer":
-                return self.store.checkpoint_producer(**message)
-            case "stopped_checkpoint":
-                return self.store.stopped_checkpoint(**message)
-            case "checkpoint_for_export":
-                return self.store.checkpoint_for_export(**message)
+            case "shutdown":
+                return await self._shutdown(**message)
+            case "retire_runtime":
+                return await self._write(op, self._retire_runtime, **message)
             case "admit" | "admit_with_completion":
-                result = self.store.admit(
-                    **message, allow_completion=op == "admit_with_completion",
+                return await self._write(
+                    op, self._admit, message, allow_completion=op == "admit_with_completion",
                     session_id=fence.state.session_id if fence is not None else None,
                 )
-                self.wake.set()
-                await self._announce()
-                return result
             case "warm":
-                self.warm(**message)
-                self.wake.set()
-                return None
+                return await self._write(op, self.warm, **message)
             case (
-                "jobs"
-                | "submissions"
-                | "policy"
+                "policy"
                 | "memory"
                 | "stop"
                 | "mark_satisfied"
-                | "record_get"
-                | "record_get_many"
                 | "record_put"
                 | "mirror_collected_train"
                 | "mirror_collected_evaluate"
             ):
-                result = getattr(self.store, op)(**message)
-                self.wake.set()
-                await self._announce()
-                return result
+                return await self._write(op, self._store_write, op, message)
             case _:
                 raise HostError("invalid_request", f"Unknown host operation: {op}")
+
+    def _admit(self, message: dict, **context) -> dict:
+        if self.exiting or any(
+            item.get("job") is not None and self._runtime(item["job"]["data"]) in self.retiring
+            for item in message["items"]
+        ):
+            raise HostError("shutting_down", "The desktop runtime is stopping.")
+        result = self.store.admit(**message, **context)
+        self._notify()
+        return result
+
+    def _store_write(self, op: str, message: dict):
+        result = getattr(self.store, op)(**message)
+        self._notify()
+        return result
 
     def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         # Registered at the accept itself: a shutdown that begins before the handler first runs still finds it.
@@ -1061,13 +1181,13 @@ class Host:
         """The reply to one request line: its value, or the error that ended it, which the Host logs unless the request
         itself was at fault."""
         op = "request"
-        started = time.monotonic()
+        timing = _Timing()
+        _timing.set(timing)
         try:
             message = json.loads(raw)
             if isinstance(message, dict) and isinstance(message.get("op"), str):
                 op = message["op"]
-            with directory_operation():
-                return {"value": await self._call(message)}
+            return {"value": await self._call(message)}
         except HostError as error:
             return {"error": {"code": error.code, "message": str(error)}}
         except (KeyError, TypeError, ValueError) as error:
@@ -1086,9 +1206,8 @@ class Host:
             _log.exception("Host operation %s failed.", op)
             return {"error": {"code": "host_failed", "message": f"The Host failed during {op}; host.log has the cause."}}
         finally:
-            held = time.monotonic() - started
-            if held >= SLOW_OPERATION_SECONDS and op not in _WAITING_OPERATIONS:
-                _log.warning("Host operation %s held the Host for %.1f s.", op, held)
+            if timing.queued + timing.running >= SLOW_OPERATION_SECONDS and op not in _WAITING_OPERATIONS:
+                _log.warning("Host operation %s waited %.1f s for its thread and ran %.1f s.", op, timing.queued, timing.running)
 
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         exiting = False
@@ -1129,7 +1248,7 @@ class Host:
                 self.last_used = time.monotonic()
             if exiting:
                 self.shutdown_acknowledged = True
-                self.wake.set()
+                self._notify()
 
     async def run(self) -> None:
         jax_cache.evict_in_background(self.cache)
@@ -1150,23 +1269,34 @@ class Host:
                     for connection in tuple(self.connections):
                         connection.transport.abort()
         finally:
+            # The loop waits for the writer here: the Host is ending, and the writer owns what remains to end.
             try:
+                self.writer.submit(self._end_workers, self._abandonment() is not None).result()
                 self.file_changes.close()
                 for worker in self.workers.values():
-                    self._close_control(worker)
-                    if worker.job_id is None:
-                        # An idle or still-importing pool worker holds no job; it would otherwise
-                        # outlive this Host until its import finished.
-                        self.executor.signal(worker.pid, worker.token, escalate=True)
+                    self._release_control(worker.control)
                 if self.owner_exit is not None:
                     self.loop.remove_reader(self.owner_exit.fileno())
                     self.owner_exit.close()
-                if self._abandonment() is not None:
-                    # Nothing will recover the jobs of an abandoned Host.
-                    self._end_all_workers()
-                self.executor.hold_awake(False)
                 self.address.unlink(missing_ok=True)
             finally:
                 # A failed shutdown step must not leave the root held against the next Host.
-                self.store.db.close()
-                self.lock.close()
+                self.readers.shutdown(wait=False, cancel_futures=True)
+                try:
+                    self.writer.submit(self.store.db.close).result()
+                finally:
+                    self.writer.shutdown()
+                    self.lock.close()
+
+    def _end_workers(self, abandoned: bool) -> None:
+        """On the writer thread, as the Host ends: end the idle workers, and every worker if the Host is abandoned."""
+        for worker in self.workers.values():
+            worker.connected = False
+            if worker.job_id is None:
+                # An idle or still-importing pool worker holds no job; it would otherwise
+                # outlive this Host until its import finished.
+                self.executor.signal(worker.pid, worker.token, escalate=True)
+        if abandoned:
+            # Nothing will recover the jobs of an abandoned Host.
+            self._end_all_workers()
+        self.executor.hold_awake(False)
