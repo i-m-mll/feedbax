@@ -23,11 +23,14 @@ Never edit a receipt, a trace or a source list in the Store. A result leaves a S
 - Everything else is a client: a Studio window, every `feedbax` command, a script, an agent. A client asks the Service for the project's backend. A window makes its calls; a `feedbax` command sends its arguments to the backend's command route and prints what returns. It imports no project package, loads no registry, compiles no plan and runs no `uv`.
 - A client starts nothing that is already running. With no Service at the installed home it says Studio is not running; at any other home it starts that home's Service and ends it when it exits. A Host is not ended with the Service or the command that started it: admitted jobs run to their end.
 - A new command or entry adds a call to the backend, never a second way to load a project.
+- A process that is starting or busy is waited on by its state. A deadline bounds silence, never work.
 - A project that tracks the installed Studio locks the Feedbax project in the installed release. No project environment reads a checkout that merges move.
 
 ## Speed
 
 - A request's cost follows what it returns, not the size of the project or of its history. It compiles no step and reads no saved result, job or record that it does not return, and it does not repeat work whose inputs are unchanged, within a request or across requests.
+- A change names what it touches. An edit, a Host event or a Store write is turned into the steps and requests that read it, and nothing else is recomputed, rechecked or re-sent.
+- Whatever accumulates has an end. Every table, log, index, cache and record that grows with use says what removes an entry, and no everyday read or write handles it whole.
 - The page requests nothing for an item until that item is shown. A window shows what is ready; starting an environment or a backend is a state of the window, not a wait before it.
 - Nobody asks the owner for a speed budget. Start from the algorithm: what must be computed, from which inputs, and what can be shared, skipped or delivered in parts. Make each operation as fast as that allows, and stop when further gains are small.
 - A plan that changes a design says how the change affects speed, from reasoning about the algorithm and, where that is uncertain, from a prototype timed before the work is built.
