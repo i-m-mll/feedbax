@@ -28,6 +28,7 @@ from feedbax.project_folder import ProjectFolder
 from tests.support.host import token, wait_until
 from tests.support.inline_host import inline_host_at
 from tests.support.managed_train_fixture import managed_train_project
+from tests.support.object_memo import forget_read_objects
 from tests.support.store_damage import writable_store_object
 from tests.test_exact_operation_checkpoint import _PROBE
 
@@ -147,20 +148,13 @@ def _hashed(monkeypatch) -> Iterator[Counter[str]]:
         yield hashed
 
 
-def _fresh_process(monkeypatch) -> None:
-    monkeypatch.setattr(artifact_custody, "_verified", artifact_custody._VerifiedObjects(
-        entries=200_000, kept_bytes=64 * 1024 * 1024, kept_object=1024 * 1024,
-    ))
-    monkeypatch.setattr(artifact_custody, "_decoded", artifact_custody._Decoded(entries=8192))
-
-
 def test_a_snapshot_hashes_the_checkpoints_it_selects_and_a_repeated_one_hashes_nothing(collected, monkeypatch):
     """Caught: a status read hashes every checkpoint of a collected Train lineage (13 s on 9 Dec), or hashes the
     same objects again on every read."""
     host, local, reads, _ = collected
     first = {}
     for name, read in reads.items():
-        _fresh_process(monkeypatch)
+        forget_read_objects(monkeypatch)
         with _hashed(monkeypatch) as hashed:
             assert _snapshot(host, local, read)["checkpoint_differences"] == {}
         first[name] = sum(hashed.values())

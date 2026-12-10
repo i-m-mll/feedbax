@@ -253,7 +253,9 @@ class _VerifiedObjects:
     entered, since a write within that tick would leave the same stat ("racily clean" in git).
     """
 
-    def __init__(self, *, entries: int, kept_bytes: int, kept_object: int) -> None:
+    def __init__(
+        self, *, entries: int = 200_000, kept_bytes: int = 64 * 1024 * 1024, kept_object: int = 1024 * 1024,
+    ) -> None:
         self._entries_limit = entries
         self._kept_limit = kept_bytes
         self._kept_object = kept_object
@@ -294,13 +296,13 @@ class _VerifiedObjects:
                 self._kept -= len(dropped or b"")
 
 
-_verified = _VerifiedObjects(entries=200_000, kept_bytes=64 * 1024 * 1024, kept_object=1024 * 1024)
+_verified = _VerifiedObjects()
 
 
 class _Decoded:
     """Values decoded from objects, each kept while the objects it was decoded from are verified and unchanged."""
 
-    def __init__(self, *, entries: int) -> None:
+    def __init__(self, *, entries: int = 8192) -> None:
         self._limit = entries
         self._lock = threading.Lock()
         self._values: OrderedDict[Hashable, Any] = OrderedDict()
@@ -320,7 +322,7 @@ class _Decoded:
                 self._values.popitem(last=False)
 
 
-_decoded = _Decoded(entries=8192)
+_decoded = _Decoded()
 
 
 _directory_flags = partial(
