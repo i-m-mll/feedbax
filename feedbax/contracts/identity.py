@@ -15,7 +15,7 @@ from functools import wraps
 from hashlib import sha256
 from itertools import count
 from typing import Any, Concatenate, cast
-from weakref import finalize
+from weakref import ReferenceType, finalize, ref
 
 from pydantic import BaseModel, JsonValue, TypeAdapter
 from pydantic_core import PydanticSerializationError, to_json
@@ -27,8 +27,8 @@ type Identified = object
 """A compiler value: a model, a tuple, list or mapping of compiler values, or a scalar."""
 
 _HELD_LIMIT = 1 << 18
-"""Models and tuples held for lookup by identity, past which they are dropped. Dropping them changes no number: a value
-keyed again is walked again and finds its content's number."""
+"""Tuples held for lookup by identity, past which they are dropped. Dropping them changes no number: a value keyed again
+is walked again and finds its content's number."""
 _CONTENT_LIMIT = 1 << 20
 """Interned contents, past which all are dropped. Numbers are never reused, so content keyed again after a drop gets a
 new number: a later lookup misses, and none is wrong."""
@@ -37,8 +37,9 @@ _NUMBERS = count()
 _CONTENTS: dict[tuple, int] = {}
 _CONTENT_OF: dict[int, tuple] = {}
 _DIGESTS: dict[int, str] = {}
-_MODELS: dict[int, tuple[BaseModel, int]] = {}
-"""By ``id`` of a frozen model, the model, which keeps that ``id`` its own, and its number."""
+_MODELS: dict[int, tuple[ReferenceType[BaseModel], int]] = {}
+"""By ``id`` of a frozen model, a weak reference to it and its number. The entry ends with the model, before its ``id``
+can be reused."""
 _SEQUENCES: dict[tuple[int, ...], tuple[tuple, int]] = {}
 """By the ``id`` of each item of a tuple, a tuple of those items, which keeps those ``id`` theirs, and its number."""
 
@@ -55,8 +56,7 @@ def content_key(value: Identified) -> Hashable:
     its type and value.
     """
     # Only between walks, so that every number a kept content holds still has its own content.
-    if len(_MODELS) + len(_SEQUENCES) > _HELD_LIMIT:
-        _MODELS.clear()
+    if len(_SEQUENCES) > _HELD_LIMIT:
         _SEQUENCES.clear()
     if len(_CONTENTS) > _CONTENT_LIMIT:
         for kept in (_CONTENTS, _CONTENT_OF, _DIGESTS, _MODELS, _SEQUENCES):
@@ -98,10 +98,11 @@ def _key(value: object) -> Hashable:
     if isinstance(value, BaseModel):
         if not value.model_config.get("frozen", False):
             return _intern((cls, frozenset(value.model_fields_set), *map(_key, value.__dict__.values())))
-        if (kept := _MODELS.get(id(value))) is not None and kept[0] is value:
+        if (kept := _MODELS.get(id(value))) is not None and kept[0]() is value:
             return kept[1]
         key = _intern((cls, frozenset(value.model_fields_set), *map(_key, value.__dict__.values())))
-        _MODELS[id(value)] = value, key
+        owner = id(value)
+        _MODELS[owner] = ref(value, lambda _, owner=owner: _MODELS.pop(owner, None)), key
         return key
     if isinstance(value, list):
         return _intern((list, *map(_key, value)))
