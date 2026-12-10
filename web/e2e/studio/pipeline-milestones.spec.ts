@@ -1,5 +1,5 @@
 import { expect, jobTimeout, test } from './fixtures/studio';
-import { type APIRequestContext, type Page } from '@playwright/test';
+import { type Page } from '@playwright/test';
 import type {
   ModelFieldResponse, StudioActivityJob, StudioJobEventHistory, StudioJobSnapshot, StudioJobSubmission,
   StudioProjectDocument, StudioProjectSnapshot, StudioSavedTrainKey, StudioTrainMetricReduction,
@@ -10,12 +10,14 @@ import { runPythonProcess } from './fixtures/python';
 import { pythonSeeds } from './fixtures/seeds/registry';
 import { mappedStep, submittedFor, trainPlan } from './fixtures/stored';
 import { pick } from './fixtures/controls';
-import { chooseStepKind, palette, startProject } from './fixtures/studioKeyboard';
+import { palette, tab, windowInspector } from './fixtures/page';
+import { chooseStepKind, startProject } from './fixtures/studioKeyboard';
 import { metricPlot } from './fixtures/metricPlot';
+import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 
 const primary = (page: Page) => page.locator('[data-studio-focus-region="primary"]');
-const runs = (page: Page) => primary(page).getByRole('table', { name: 'Runs', exact: true });
-const runButton = (page: Page) => primary(page).getByRole('button', { name: 'Run', exact: true });
+const runs = (page: Page) => primary(page).getByRole('table', { name: studioName('runs'), exact: true });
+const runButton = (page: Page) => primary(page).getByRole('button', { name: studioName('run'), exact: true });
 
 function responseFor(page: Page, path: string) {
   return page.waitForResponse((response) =>
@@ -26,7 +28,7 @@ function responseFor(page: Page, path: string) {
 async function select(page: Page, step: string) {
   await mapStep(page, step).click();
   await primary(page).focus();
-  await page.getByRole('tab', { name: 'Runs', exact: true }).click();
+  await tab(page, 'runs').click();
 }
 
 async function admit(page: Page, projectPath: string) {
@@ -38,13 +40,6 @@ async function admit(page: Page, projectPath: string) {
   expect(items).toHaveLength(1);
   expect(items[0].disposition).toBe('admitted');
   return items[0];
-}
-
-async function savedPlan(request: APIRequestContext, projectPath: string) {
-  const definition = await request.get(projectPath);
-  expect(definition.ok(), await definition.text()).toBe(true);
-  const { revision } = await definition.json() as StudioProjectSnapshot;
-  return await trainPlan(request, projectPath, revision);
 }
 
 async function launchRows(page: Page, projectPath: string, keys: StudioSavedTrainKey[], settled: StudioSavedTrainKey[] = []) {
@@ -83,12 +78,12 @@ test('M1 starts an ordinary run, watches loss, and resumes the checkpoint from A
     await expect(plot.locator('path[data-attempt]').first()).toBeAttached({ timeout: jobTimeout });
 
     await page.getByRole('button', { name: /^Activity( \d+)?$/ }).click();
-    const activity = page.getByRole('region', { name: 'Activity', exact: true });
+    const activity = page.getByRole('region', { name: studioName('activity'), exact: true });
     const attempt = activity.getByRole('region', { name: configuration.project, exact: true }).getByRole('listitem');
     const stopping = responseFor(page, '/api/jobs/stop');
-    await attempt.getByRole('button', { name: 'Stop', exact: true }).click();
+    await attempt.getByRole('button', { name: studioName('stop'), exact: true }).click();
     expect((await stopping).status()).toBe(202);
-    const resume = attempt.getByRole('button', { name: 'Resume', exact: true });
+    const resume = attempt.getByRole('button', { name: studioName('resume'), exact: true });
     await expect(resume).toBeEnabled({ timeout: jobTimeout });
     const stopped = await request.get('/api/jobs', { params: { project: id } });
     expect(stopped.ok()).toBe(true);
@@ -116,7 +111,7 @@ test('M1 starts an ordinary run, watches loss, and resumes the checkpoint from A
     expect(replay.ok(), await replay.text()).toBe(true);
     const history = await replay.json() as StudioJobEventHistory;
     expect(history.events.some((event) => event.job_id === jobId && event.kind === 'progress')).toBe(true);
-    await expect(runs(page).getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
+    await expect(runs(page).getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible({ timeout: jobTimeout });
   },
 );
 
@@ -127,24 +122,24 @@ test('Activity names the CLI client of a saved Train request, and no client for 
   await page.goto('/?project=' + project);
   await select(page, 'train');
   const studioJob = await admit(page, projectPath);
-  await expect(runs(page).getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
+  await expect(runs(page).getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible({ timeout: jobTimeout });
   await page.getByRole('button', { name: /^Activity( \d+)?$/ }).click();
-  const activity = page.getByRole('region', { name: 'Activity', exact: true });
+  const activity = page.getByRole('region', { name: studioName('activity'), exact: true });
   const entries = activity.getByRole('region', { name: configuration.project, exact: true }).getByRole('listitem');
 
   // The fixture execs the CLI in place of its interpreter, so it cannot run in the shared fixture runner.
   await runPythonProcess({ module: 'web.e2e.studio.fixtures.canonical_train' },
     ['run-saved-cli', studio.home, configuration.project, label]);
-  const cli = entries.filter({ has: page.getByText('CLI', { exact: true }) });
+  const cli = entries.filter({ has: page.getByText(studioName('cli'), { exact: true }) });
   await expect(cli.getByText(label, { exact: true })).toBeVisible();
-  await expect(cli.getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
+  await expect(cli.getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible({ timeout: jobTimeout });
   // A run this Studio submitted names no client; one from the command line does.
-  const studioEntry = entries.filter({ hasNot: page.getByText('CLI', { exact: true }) });
+  const studioEntry = entries.filter({ hasNot: page.getByText(studioName('cli'), { exact: true }) });
   await expect(studioEntry).toHaveCount(1);
-  await expect(studioEntry.getByText('Client', { exact: true })).toHaveCount(0);
-  await expect(studioEntry.getByText('Label', { exact: true })).toHaveCount(0);
+  await expect(studioEntry.getByText(studioName('client'), { exact: true })).toHaveCount(0);
+  await expect(studioEntry.getByText(studioName('label'), { exact: true })).toHaveCount(0);
   await expect(cli.getByText(label, { exact: true })).toBeVisible();
-  await expect(studioEntry.getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
+  await expect(studioEntry.getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible({ timeout: jobTimeout });
 
   const response = await request.get('/api/jobs', { params: { project } });
   expect(response.ok(), await response.text()).toBe(true);
@@ -165,12 +160,12 @@ test('M1 runs only the selected row of a sweep authored in Studio', { tag: '@job
   await mapStep(page, 'train').click();
   const rate = page.getByRole('region', { name: 'Learning Rate field', exact: true });
   await authorLearningRateSweep(rate);
-  await page.getByRole('tab', { name: 'Runs', exact: true }).click();
+  await tab(page, 'runs').click();
   const picked = runs(page).getByRole('row').filter({ hasText: '0.002' }).getByRole('button');
   await picked.click();
   const submitted = await admit(page, projectPath);
-  await expect(runs(page).getByText('Done', { exact: true })).toHaveCount(1, { timeout: jobTimeout });
-  await expect(runs(page).getByText('Not run', { exact: true })).toHaveCount(2);
+  await expect(runs(page).getByText(studioRunStatus('succeeded'), { exact: true })).toHaveCount(1, { timeout: jobTimeout });
+  await expect(runs(page).getByText(studioRunStatus('not_run'), { exact: true })).toHaveCount(2);
   const response = await request.get('/api/jobs', { params: { project: snapshot.project_id } });
   expect(response.ok()).toBe(true);
   const { jobs, cursor } = await response.json() as StudioJobSnapshot;
@@ -203,27 +198,27 @@ for (const grouped of [false, true]) test(`M2 saves, runs, and freezes a ${group
   const files = await pythonSeeds(evaluation, grouped ? 'grouped-subset-files' : 'measured-subset-files');
   const { snapshot, projectPath } = await seedManagedProject(request, files);
   const path = '/?project=' + snapshot.project_id;
-  const readPlan = () => savedPlan(request, projectPath);
+  const readPlan = () => trainPlan(request, projectPath);
   await page.goto(path);
   await select(page, 'train');
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const inspector = windowInspector(page);
   const train = mapCard(page, 'train');
   const created = responseFor(page, projectPath + '/files');
   await train.getByRole('button', { name: 'New Step Train', exact: true }).click();
   await chooseStepKind(page, 'Evaluate');
   expect((await created).status()).toBe(201);
-  const rule = inspector.getByRole('combobox', { name: 'Runs', exact: true });
+  const rule = inspector.getByRole('combobox', { name: studioName('runs'), exact: true });
   const ruleRow = rule.locator('..');
   const written = `lowest 2 ${metricName}${grouped ? ' per replicate' : ''}`;
   const inputs = inspector;
-  const members = inputs.getByRole('list', { name: 'Members', exact: true }).getByRole('listitem');
+  const members = inputs.getByRole('list', { name: studioName('members'), exact: true }).getByRole('listitem');
   const groupLabels = ['First', 'Second'];
   const groupedLists = groupLabels.map((label) =>
     inputs.getByRole('list', { name: `Members ${label}`, exact: true }).getByRole('listitem'));
-  const freeze = page.getByRole('menuitem', { name: 'To Rows', exact: true });
+  const freeze = page.getByRole('menuitem', { name: studioName('toRows'), exact: true });
   const unfrozen = async () => {
     await rule.click({ button: 'right' });
-    await expect(page.getByRole('menuitem', { name: 'Pick Runs', exact: true })).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: studioName('pickRuns'), exact: true })).toBeVisible();
     await expect(freeze).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(page.getByRole('menu')).toHaveCount(0);
@@ -285,7 +280,7 @@ for (const grouped of [false, true]) test(`M2 saves, runs, and freezes a ${group
   const source = waiting.rows.filter(({ key }) => key.step === 'train');
   expect(source).toHaveLength(grouped ? 4 : 3);
   await launchRows(page, projectPath, source.map(({ key }) => key));
-  await expect(runs(page).getByText('Done', { exact: true })).toHaveCount(source.length, { timeout: jobTimeout });
+  await expect(runs(page).getByText(studioRunStatus('succeeded'), { exact: true })).toHaveCount(source.length, { timeout: jobTimeout });
   const finishedPlan = await readPlan();
   const finished = finishedPlan.rows.filter(({ key }) => key.step === 'train');
   const attempts = finished.map(({ result }) => result!.job_id);
@@ -309,7 +304,7 @@ for (const grouped of [false, true]) test(`M2 saves, runs, and freezes a ${group
     await firstGroup.nth(0).click();
     await firstGroup.nth(1).click({ modifiers: ['Shift'] });
     await launchRows(page, projectPath, ranked.slice(0, 2).map(({ key }) => key));
-    await expect(runs(page).getByText('Done', { exact: true })).toHaveCount(2, { timeout: jobTimeout });
+    await expect(runs(page).getByText(studioRunStatus('succeeded'), { exact: true })).toHaveCount(2, { timeout: jobTimeout });
     await select(page, 'evaluate');
     await expect(groupedLists[0]).toHaveText(expected.slice(0, 2).map(({ label }, index) => `Rank ${index + 1} · ${label}`));
     await expect(groupedLists[1]).toHaveText(['Rank 1', 'Rank 2']);
@@ -317,7 +312,7 @@ for (const grouped of [false, true]) test(`M2 saves, runs, and freezes a ${group
   }
   await launchRows(page, projectPath, (grouped ? ranked.slice(2) : ranked).map(({ key }) => key),
     grouped ? ranked.slice(0, 2).map(({ key }) => key) : []);
-  await expect(runs(page).getByText('Done', { exact: true })).toHaveCount(ranked.length, { timeout: jobTimeout });
+  await expect(runs(page).getByText(studioRunStatus('succeeded'), { exact: true })).toHaveCount(ranked.length, { timeout: jobTimeout });
   const completed = (await readPlan()).window_map!.evaluations!.filter(({ key }) => key.step === 'evaluate');
   for (const [index, producer] of expected.entries()) {
     expect(completed[index].bound_subject?.key).toBe(keys[index]);
@@ -368,12 +363,12 @@ test('M2 authors and widens a saved Evaluate subset without resubmitting complet
   const files = await pythonSeeds(evaluation, 'walkthrough-files');
   const { snapshot, projectPath } = await seedManagedProject(request, files);
   const mounted = '/?project=' + snapshot.project_id;
-  const map = page.getByRole('region', { name: 'Pipeline Map', exact: true });
+  const map = page.getByRole('region', { name: studioName('pipelineMap'), exact: true });
   const train = mapCard(map, 'train');
   const evaluated = mapCard(map, 'evaluate');
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  const steps = page.getByRole('complementary', { name: 'Map Drawer', exact: true });
-  const readPlan = () => savedPlan(request, projectPath);
+  const inspector = windowInspector(page);
+  const steps = page.getByRole('complementary', { name: studioName('mapDrawer'), exact: true });
+  const readPlan = () => trainPlan(request, projectPath);
 
   await page.goto(mounted);
   await select(page, 'train');
@@ -390,7 +385,7 @@ test('M2 authors and widens a saved Evaluate subset without resubmitting complet
   const conditionIds = conditions.map(({ id }) => id);
   expect(conditionIds).toHaveLength(2);
   await launchRows(page, projectPath, sourceRows.map(({ key }) => key));
-  await expect(runs(page).getByText('Done', { exact: true })).toHaveCount(3, { timeout: jobTimeout });
+  await expect(runs(page).getByText(studioRunStatus('succeeded'), { exact: true })).toHaveCount(3, { timeout: jobTimeout });
 
   await chooseSweepValue(train, 'Learning Rate', '0.001');
   await chooseSweepValue(train, 'Learning Rate', '0.002', true);
@@ -404,12 +399,12 @@ test('M2 authors and widens a saved Evaluate subset without resubmitting complet
     source_step_id: 'train',
     subset: { terms: { clauses: [{ 'learning-rate': rates.slice(0, 2).sort((left, right) => left.id.localeCompare(right.id)) }] } },
   });
-  const rule = inspector.getByRole('combobox', { name: 'Runs', exact: true });
+  const rule = inspector.getByRole('combobox', { name: studioName('runs'), exact: true });
   const ruleRow = rule.locator('..');
   await expect(rule).toHaveValue('');
   await expect(ruleRow).toContainText('2/3');
-  const trialSet = inspector.getByRole('region', { name: 'Trials', exact: true });
-  await expect(inspector.getByRole('combobox', { name: 'Subject', exact: true })).toBeFocused();
+  const trialSet = inspector.getByRole('region', { name: studioName('trials'), exact: true });
+  await expect(inspector.getByRole('combobox', { name: studioName('subject'), exact: true })).toBeFocused();
   await pick(trialSet.getByRole('combobox'), 'Selected Conditions');
   const edited = (path: string) => page.waitForResponse((response) => {
     const request = response.request();
@@ -426,7 +421,7 @@ test('M2 authors and widens a saved Evaluate subset without resubmitting complet
   const keys = (await readPlan()).window_map!.evaluations!.map(({ key }) => key);
   expect(keys).toHaveLength(2);
   await launchRows(page, projectPath, keys);
-  await expect(runs(page).getByText('Done', { exact: true })).toHaveCount(2, { timeout: jobTimeout });
+  await expect(runs(page).getByText(studioRunStatus('succeeded'), { exact: true })).toHaveCount(2, { timeout: jobTimeout });
   const before = (await readPlan()).window_map!.evaluations!;
   await expect(runButton(page)).toBeDisabled();
 
@@ -443,28 +438,28 @@ test('M2 authors and widens a saved Evaluate subset without resubmitting complet
 
   await select(page, 'evaluate');
   await rule.click({ button: 'right' });
-  await page.getByRole('menuitem', { name: 'Pick Runs', exact: true }).click();
+  await page.getByRole('menuitem', { name: studioName('pickRuns'), exact: true }).click();
   for (const rate of rates) await chooseSweepValue(train, 'Learning Rate', rate.label);
   const subsetEdit = edited('/inputs/subject/where');
   await rule.press('Enter');
   const savedSubset = await subsetEdit;
   expect(savedSubset.ok(), await savedSubset.text()).toBe(true);
   await expect(ruleRow).toContainText('3/3');
-  await expect(runs(page).getByText('Done', { exact: true })).toHaveCount(2);
+  await expect(runs(page).getByText(studioRunStatus('succeeded'), { exact: true })).toHaveCount(2);
   const widened = (await readPlan()).window_map!.evaluations!;
   expect(widened.slice(0, 2)).toEqual(before);
   expect(widened).toHaveLength(3);
   await launchRows(page, projectPath, [widened[2].key], before.map(({ key }) => key));
-  await expect(runs(page).getByText('Done', { exact: true })).toHaveCount(3, { timeout: jobTimeout });
+  await expect(runs(page).getByText(studioRunStatus('succeeded'), { exact: true })).toHaveCount(3, { timeout: jobTimeout });
 
   await page.reload();
   await select(page, 'evaluate');
   await expect(ruleRow).toContainText('3/3');
-  await expect(runs(page).getByText('Done', { exact: true })).toHaveCount(3);
+  await expect(runs(page).getByText(studioRunStatus('succeeded'), { exact: true })).toHaveCount(3);
   await runs(page).getByRole('row').filter({ hasText: '0.003' }).getByRole('button').click();
   await expect(inspector.getByRole('button', { name: /^Select Made From / })).toContainText('1 of 3');
   await expect(steps.getByRole('treeitem', { name: /^Train\b/ })).toHaveAccessibleDescription('1 of 3');
-  await page.getByRole('button', { name: 'Show Map', exact: true }).click();
+  await page.getByRole('button', { name: studioName('showMap'), exact: true }).click();
   await expect(train.locator('[data-map-focus="upstream"]')).toHaveCount(1);
   const final = await readPlan();
   const results = final.window_map!.evaluations!;
@@ -481,12 +476,12 @@ test('M2 authors and widens a saved Evaluate subset without resubmitting complet
     expect(row.result?.receipt.manifest_sha256).toMatch(/^[a-f0-9]{64}$/);
   }
 
-  await page.getByRole('button', { name: 'Show Both', exact: true }).click();
+  await page.getByRole('button', { name: studioName('showBoth'), exact: true }).click();
   await select(page, 'train');
   await fast.click();
   await slow.click({ modifiers: ['Shift'] });
   const second = responseFor(page, projectPath + '/files');
-  await palette(page, 'newStep', 'New Step');
+  await palette(page, 'newStep');
   await chooseStepKind(page, 'Evaluate');
   const secondCreated = await second;
   expect(secondCreated.status(), await secondCreated.text()).toBe(201);
@@ -494,11 +489,11 @@ test('M2 authors and widens a saved Evaluate subset without resubmitting complet
   expect((await mappedStep(request, projectPath, withSecond.revision, 'evaluate-2')).inputs.find(({ id }) => id === 'subject'))
     .toMatchObject({ subset: { terms: { clauses: [{ 'learning-rate': [rates[0], rates[2]].sort((left, right) => left.id.localeCompare(right.id)) }] } } });
   await expect(ruleRow).toContainText('Rows2/3');
-  await expect(trialSet.getByRole('combobox')).toHaveText('Every Condition');
+  await expect(trialSet.getByRole('combobox')).toHaveText(studioName('everyCondition'));
   await select(page, 'evaluate');
-  await expect(trialSet.getByRole('combobox')).toHaveText('Selected Conditions');
+  await expect(trialSet.getByRole('combobox')).toHaveText(studioName('selectedConditions'));
   await select(page, 'evaluate-2');
-  await expect(trialSet.getByRole('combobox')).toHaveText('Every Condition');
+  await expect(trialSet.getByRole('combobox')).toHaveText(studioName('everyCondition'));
   console.info('Mounted Evaluate subset receipts', JSON.stringify({ project: snapshot.project_id, revision: final.revision, results }));
 });
 
@@ -506,10 +501,10 @@ test('M2 pivots saved Evaluate Tasks and edits scoped Train Model fields', { tag
   await page.setViewportSize({ width: 1440, height: 900 });
   const files = await pythonSeeds('web.e2e.studio.fixtures.canonical_evaluate', 'task-pivot-files');
   const { snapshot, projectPath } = await seedManagedProject(request, files);
-  const read = () => savedPlan(request, projectPath);
+  const read = () => trainPlan(request, projectPath);
   await page.goto('/?project=' + snapshot.project_id);
   await select(page, 'evaluate');
-  await primary(page).getByRole('button', { name: 'Pivot', exact: true }).click();
+  await primary(page).getByRole('button', { name: studioName('pivot'), exact: true }).click();
   const initial = await read();
   const train = initial.rows.filter(({ key }) => key.step === 'train');
   const rows = initial.window_map!.rows.filter(({ key }) => key.step === 'evaluate');
@@ -524,12 +519,12 @@ test('M2 pivots saved Evaluate Tasks and edits scoped Train Model fields', { tag
   expect(evaluation.map(({ trials }) => trials)).toEqual([2, 3, 2, 3]);
   expect(evaluation.map(({ status, reason }) => [status, reason])).toEqual(Array(4).fill(['waiting', 'Waiting for Train.']));
 
-  const pivot = primary(page).getByRole('table', { name: 'Pivot', exact: true });
+  const pivot = primary(page).getByRole('table', { name: studioName('pivot'), exact: true });
   // The subject is told apart by the learning-rate its runs carry, and the one seed they share tells nothing apart.
   await expect(pivot.getByRole('columnheader')).toHaveText(['Learning Rate', 'Short Task', 'Long Task']);
-  await expect(primary(page).getByRole('combobox', { name: 'Columns', exact: true })).toHaveText('Task');
-  await pick(primary(page).getByRole('combobox', { name: 'Rows', exact: true }), 'Learning Rate');
-  await pick(primary(page).getByRole('combobox', { name: 'Columns', exact: true }), 'Task');
+  await expect(primary(page).getByRole('combobox', { name: studioName('columns'), exact: true })).toHaveText(studioName('task'));
+  await pick(primary(page).getByRole('combobox', { name: studioName('rows'), exact: true }), 'Learning Rate');
+  await pick(primary(page).getByRole('combobox', { name: studioName('columns'), exact: true }), 'Task');
   const cell = (model: string, task: string, status: string) => pivot.getByRole('button', {
     name: `Select ${model} · ${task} · ${status}`, exact: true,
   });
@@ -539,10 +534,10 @@ test('M2 pivots saved Evaluate Tasks and edits scoped Train Model fields', { tag
 
   await select(page, 'train');
   await launchRows(page, projectPath, train.map(({ key }) => key));
-  await expect(runs(page).getByText('Done', { exact: true })).toHaveCount(6, { timeout: jobTimeout });
+  await expect(runs(page).getByText(studioRunStatus('succeeded'), { exact: true })).toHaveCount(6, { timeout: jobTimeout });
   const trainDone = (await read()).rows;
   await select(page, 'evaluate');
-  await pick(primary(page).getByRole('combobox', { name: 'Columns', exact: true }), 'Task');
+  await pick(primary(page).getByRole('combobox', { name: studioName('columns'), exact: true }), 'Task');
   const sampled = cell('Fast', 'Long Task', 'Not run');
   const target = rows[3].key;
   await sampled.click();
@@ -550,7 +545,7 @@ test('M2 pivots saved Evaluate Tasks and edits scoped Train Model fields', { tag
   await launchRows(page, projectPath, [target]);
   await expect(cell('Fast', 'Long Task', 'Done')).toBeVisible({ timeout: jobTimeout });
   await expect(pivot.getByRole('button', { name: /Not run$/ })).toHaveCount(3);
-  const lineage = page.getByRole('complementary', { name: 'Inspector', exact: true }).getByRole('listitem')
+  const lineage = windowInspector(page).getByRole('listitem')
     .filter({ has: page.getByRole('button', { name: /^Select Made From / }) });
   const complete = await read();
   expect(complete.window_map!.evaluations!.map(({ status }) => status)).toEqual([
@@ -566,10 +561,10 @@ test('M2 pivots saved Evaluate Tasks and edits scoped Train Model fields', { tag
   });
 
   await select(page, 'train');
-  await page.getByRole('button', { name: 'Split Details', exact: true }).click();
-  const rail = page.getByRole('navigation', { name: 'Details', exact: true });
-  await rail.getByRole('tab', { name: 'Model', exact: true }).click();
-  const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
+  await page.getByRole('button', { name: studioName('splitDetails'), exact: true }).click();
+  const rail = page.getByRole('navigation', { name: studioName('details'), exact: true });
+  await rail.getByRole('tab', { name: studioName('model'), exact: true }).click();
+  const model = page.getByRole('tabpanel', { name: studioName('model'), exact: true });
   await model.getByRole('article', { name: 'Plant', exact: true }).locator('header').click();
   const mass = page.getByRole('textbox', { name: 'Mass', exact: true });
   // The value comes from the inspected document itself, so the field names no source.
@@ -578,8 +573,8 @@ test('M2 pivots saved Evaluate Tasks and edits scoped Train Model fields', { tag
   await model.focus();
   await expect(mass).toBeEditable();
   await enter(mass, '2');
-  await expect(runs(page).getByText('Out of date', { exact: true })).toHaveCount(2);
-  await expect(runs(page).getByText('Done', { exact: true })).toHaveCount(4);
+  await expect(runs(page).getByText(studioRunStatus('stale'), { exact: true })).toHaveCount(2);
+  await expect(runs(page).getByText(studioRunStatus('succeeded'), { exact: true })).toHaveCount(4);
   await expect(mass).toHaveAccessibleDescription('Learning Rate · Fast');
   const group = await read();
   const groupStale = group.rows.filter(({ status }) => status === 'stale');
@@ -593,13 +588,13 @@ test('M2 pivots saved Evaluate Tasks and edits scoped Train Model fields', { tag
   await model.focus();
   await expect(mass).toBeEditable();
   await enter(mass, '3');
-  await expect(runs(page).getByText('Out of date', { exact: true })).toHaveCount(4);
+  await expect(runs(page).getByText(studioRunStatus('stale'), { exact: true })).toHaveCount(4);
   // The source reads the runs the exception picks, as its row in Exceptions does, and reveals that row.
   await expect(mass).toHaveAccessibleDescription('Exception · Learning Rate Slow · 2 runs');
   await expect(page.locator('body')).not.toContainText(/trial-rows|values-/);
   await page.getByRole('button', { name: 'Exception · Learning Rate Slow · 2 runs', exact: true }).click();
-  const revealedException = page.getByRole('complementary', { name: 'Inspector', exact: true })
-    .getByRole('list', { name: 'Exceptions', exact: true }).getByRole('listitem');
+  const revealedException = windowInspector(page)
+    .getByRole('list', { name: studioName('exceptions'), exact: true }).getByRole('listitem');
   await expect(revealedException).toHaveText([/ · Learning Rate Slow · 2 runs$/]);
   await expect(revealedException).toHaveAttribute('aria-current', 'true');
   const scoped = await read();
@@ -634,13 +629,13 @@ test('M2 pivots saved Evaluate Tasks and edits scoped Train Model fields', { tag
   expect(await sourceFor(newRows[2].key)).toMatchObject([{ kind: 'sweep_value', axis: 'learning-rate', value: 'Fast' }]);
   const untouched = widened.rows.find(({ key }) => key.row === 'learning-rate=Medium--seed=one')!;
   expect(await sourceFor(newRows[0].key)).toEqual(await sourceFor(untouched.key));
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  const exception = inspector.getByRole('list', { name: 'Exceptions', exact: true })
+  const inspector = windowInspector(page);
+  const exception = inspector.getByRole('list', { name: studioName('exceptions'), exact: true })
     .getByRole('listitem').filter({ hasText: 'Mass' });
   await expect(exception).toContainText('Learning Rate Slow · Seed one, two · 2 runs');
-  await exception.getByRole('button', { name: 'Remove Exception', exact: true }).click();
-  await expect(runs(page).getByText('Out of date', { exact: true })).toHaveCount(2);
-  await expect(runs(page).getByText('Done', { exact: true })).toHaveCount(4);
+  await exception.getByRole('button', { name: studioName('removeException'), exact: true }).click();
+  await expect(runs(page).getByText(studioRunStatus('stale'), { exact: true })).toHaveCount(2);
+  await expect(runs(page).getByText(studioRunStatus('succeeded'), { exact: true })).toHaveCount(4);
   await expect(exception).toHaveCount(0);
   const restored = (await read()).rows.filter(({ key }) => key.row.startsWith('learning-rate=Slow')).slice(0, 2);
   expect(restored).toEqual(picked);

@@ -2,8 +2,8 @@ import type { Locator } from '@playwright/test';
 import { expect, test } from './fixtures/studio';
 import { fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
 import { showTrials } from './fixtures/controls';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { tab } from './fixtures/page';
 
 const centre = async (locator: Locator) => {
   const box = (await locator.boundingBox())!;
@@ -16,16 +16,15 @@ const centre = async (locator: Locator) => {
 test('one clock plays every picked trial, its scrubber on the shelf\'s axis, and the shelf is the Task view\'s', { tag: '@slow' }, async ({ page, request }) => {
   const { snapshot } = await seedManagedProject(request, await fixture('delayed-reaches-files'));
   const footer = page.locator('footer.studio-window-bottom');
-  const clock = footer.getByRole('group', { name: 'Clock', exact: true });
+  const clock = footer.getByRole('group', { name: studioName('clock'), exact: true });
   const picker = clock.getByRole('button', { name: /^Trial / });
-  const shelf = page.getByRole('region', { name: 'Shelf', exact: true });
-  const shelfSwitch = clock.getByRole('button', { name: 'Shelf', exact: true });
+  const shelf = page.getByRole('region', { name: studioName('shelf'), exact: true });
+  const shelfSwitch = clock.getByRole('button', { name: studioName('shelf'), exact: true });
   const readout = clock.getByText(/^\d+\.\d\d s \/ \d+\.\d\d s$/);
-  const tab = (name: string) => page.getByRole('tab', { name, exact: true });
 
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
-  await tab('Task').click();
+  await tab(page, 'task').click();
   await expect(shelf).toBeVisible();
   await expect(shelfSwitch).toHaveAttribute('aria-pressed', 'true');
 
@@ -33,11 +32,11 @@ test('one clock plays every picked trial, its scrubber on the shelf\'s axis, and
   await page.getByRole('radio', { name: 'sample 2 of 4' }).click();
   await expect(picker).toHaveText('sample 2 of 4');
   await expect(readout).toHaveText(/^0\.00 s \/ \d+\.\d\d s$/);
-  await clock.getByRole('button', { name: 'Play', exact: true }).click();
+  await clock.getByRole('button', { name: studioName('play'), exact: true }).click();
   await expect(readout).not.toHaveText(/^0\.00 s/);
-  await clock.getByRole('button', { name: 'Pause', exact: true }).click();
+  await clock.getByRole('button', { name: studioName('pause'), exact: true }).click();
   const [time, duration] = (await readout.textContent())!.match(/\d+\.\d\d/g)!.map(Number);
-  const axis = shelf.getByRole('group', { name: 'Epochs', exact: true }).locator('.touch-none');
+  const axis = shelf.getByRole('group', { name: studioName('epochs'), exact: true }).locator('.touch-none');
   const playhead = axis.locator('[data-shelf-playhead]');
   const span = (await axis.boundingBox())!;
   expect(((await centre(playhead)) - span.x) / span.width).toBeCloseTo(time / duration, 1);
@@ -61,9 +60,9 @@ test('one clock plays every picked trial, its scrubber on the shelf\'s axis, and
   await shelfSwitch.click();
   await expect(shelf).toBeHidden();
   expect((await clock.locator('[data-clock-track]').boundingBox())!.x).toBeCloseTo(track.x, 0);
-  await tab('Model').click();
+  await tab(page, 'model').click();
   await expect(shelf).toBeHidden();
-  await tab('Task').click();
+  await tab(page, 'task').click();
   await expect(shelf).toBeHidden();
 });
 
@@ -71,17 +70,17 @@ test('one clock plays every picked trial, its scrubber on the shelf\'s axis, and
 // is a Problem on its cell, and the trial the Task determines is still drawn.
 test('a link to a field the Model lacks does not stop a sample', async ({ page, request }) => {
   const { snapshot } = await seedManagedProject(request, await fixture('task-link-files', 'delayed-reaches', 'start', 'plant', 'reset', 'effector', 'elsewhere'));
-  const clock = page.locator('footer.studio-window-bottom').getByRole('group', { name: 'Clock', exact: true });
+  const clock = page.locator('footer.studio-window-bottom').getByRole('group', { name: studioName('clock'), exact: true });
   const picker = clock.getByRole('button', { name: /^Trial / });
-  const shelf = page.getByRole('region', { name: 'Shelf', exact: true });
+  const shelf = page.getByRole('region', { name: studioName('shelf'), exact: true });
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Task', exact: true }).click();
+  await tab(page, 'task').click();
   await picker.click();
   await page.getByRole('radio', { name: 'sample 1 of 4' }).click();
   await expect(picker).toHaveText('sample 1 of 4');
-  const variables = page.locator('[data-slot="primary"]').getByRole('table', { name: 'Variables', exact: true });
-  await expect(variables.getByRole('columnheader', { name: 'Drawn', exact: true })).toBeVisible();
+  const variables = page.locator('[data-slot="primary"]').getByRole('table', { name: studioName('variables'), exact: true });
+  await expect(variables.getByRole('columnheader', { name: studioName('drawn'), exact: true })).toBeVisible();
   await expect(shelf).not.toHaveAttribute('aria-disabled', 'true');
 });
 
@@ -89,7 +88,7 @@ test('a link to a field the Model lacks does not stop a sample', async ({ page, 
 // columns that follow its span.
 test('the scrubber\'s bounds do not depend on the trial picker\'s label', async ({ page, request }) => {
   const { snapshot } = await seedManagedProject(request, await fixture('delayed-reaches-files'));
-  const clock = page.locator('footer.studio-window-bottom').getByRole('group', { name: 'Clock', exact: true });
+  const clock = page.locator('footer.studio-window-bottom').getByRole('group', { name: studioName('clock'), exact: true });
   const picker = clock.getByRole('button', { name: /^Trial / });
   const track = clock.locator('[data-clock-track]');
   const pick = async (name: string) => {
@@ -101,7 +100,7 @@ test('the scrubber\'s bounds do not depend on the trial picker\'s label', async 
 
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Task', exact: true }).click();
+  await tab(page, 'task').click();
   const short = await pick('nominal');
   const long = await pick('sample 2 of 4');
   expect(long.x).toBeCloseTo(short.x, 1);
@@ -116,11 +115,11 @@ test.describe('at the narrowest window', () => {
   test('the bottom bar is one row holding every clock control', async ({ page, request }) => {
     const { snapshot } = await seedManagedProject(request, await fixture('delayed-reaches-files'));
     const footer = page.locator('footer.studio-window-bottom');
-    const clock = footer.getByRole('group', { name: 'Clock', exact: true });
+    const clock = footer.getByRole('group', { name: studioName('clock'), exact: true });
     await page.goto(`/?project=${snapshot.project_id}`);
     await mapStep(page, 'train').click();
-    await page.getByRole('tab', { name: 'Task', exact: true }).click();
-    await expect(page.getByRole('region', { name: 'Shelf', exact: true })).toBeVisible();
+    await tab(page, 'task').click();
+    await expect(page.getByRole('region', { name: studioName('shelf'), exact: true })).toBeVisible();
     const bar = (await footer.boundingBox())!;
     expect(bar.height).toBe(36);
     expect(await footer.evaluate((node) => node.scrollWidth - node.clientWidth)).toBe(0);

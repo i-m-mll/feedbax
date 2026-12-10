@@ -2,8 +2,8 @@ import { expect, test } from './fixtures/studio';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { captureStudioWindow, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { detailsDrawer, windowInspector } from './fixtures/page';
 
 test('Studio visual decisions use shell roles and keep the narrow window usable', async ({ page, studio }, info) => {
   const id = 'visual-decisions';
@@ -17,7 +17,7 @@ test('Studio visual decisions use shell roles and keep the narrow window usable'
   }))));
   await page.goto(`/?project=${id}`);
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-  await page.getByRole('button', { name: 'Show Map', exact: true }).click();
+  await page.getByRole('button', { name: studioName('showMap'), exact: true }).click();
   // A card is drawn once the map is placed; a key pressed before that reaches no card.
   await expect(mapStep(page, 'train')).toBeVisible();
   await mapStep(page, 'train').press('Enter');
@@ -49,9 +49,9 @@ test('Studio visual decisions use shell roles and keep the narrow window usable'
   await captureStudioWindow(page, info, 'visual-map-greyscale');
   await greyscale.evaluate((node) => (node as ChildNode).remove());
 
-  await page.getByRole('button', { name: 'Show Both', exact: true }).click();
-  await page.getByRole('button', { name: 'Split Details', exact: true }).click();
-  const scene = page.getByRole('tabpanel', { name: 'Scene', exact: true });
+  await page.getByRole('button', { name: studioName('showBoth'), exact: true }).click();
+  await page.getByRole('button', { name: studioName('splitDetails'), exact: true }).click();
+  const scene = page.getByRole('tabpanel', { name: studioName('scene'), exact: true });
   const upper = scene.getByRole('button', { name: 'Select upper', exact: true }).filter({ has: page.locator('polyline') });
   const body = upper.locator('polyline');
   await expect(body).toBeVisible();
@@ -67,13 +67,13 @@ test('Studio visual decisions use shell roles and keep the narrow window usable'
   await mapStep(page, 'evaluate').press('Enter');
   const primary = page.locator('[data-slot="primary"]').getByRole('tabpanel');
   const secondary = page.locator('[data-slot="secondary"]').getByRole('tabpanel');
-  await expect(secondary).toHaveAccessibleName('Runs');
+  await expect(secondary).toHaveAccessibleName(studioName('runs'));
   await secondary.focus();
-  await expect(page.getByRole('complementary', { name: 'Details Drawer', exact: true })).toBeHidden();
-  await page.getByRole('button', { name: 'Hide Inspector', exact: true }).click();
+  await expect(detailsDrawer(page)).toBeHidden();
+  await page.getByRole('button', { name: studioName('hideInspector'), exact: true }).click();
   await page.setViewportSize({ width: 620, height: 860 });
-  await expect(page.getByRole('complementary', { name: 'Details Drawer', exact: true })).toBeHidden();
-  await expect(page.getByRole('complementary', { name: 'Inspector', exact: true })).toBeHidden();
+  await expect(detailsDrawer(page)).toBeHidden();
+  await expect(windowInspector(page)).toBeHidden();
   await expect(page.locator('.studio-window-slot__strip')).toHaveCount(0);
   await expect(primary).toBeVisible();
   await expect(secondary).toBeVisible();

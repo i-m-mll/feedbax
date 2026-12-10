@@ -1,12 +1,12 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
-import type { StudioJobSubmission, StudioProjectSnapshot } from '../../src/generated/studioContracts';
+import type { StudioJobSubmission } from '../../src/generated/studioContracts';
 import { captureStudioWindow, fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
 import { mapLegibleZoom } from '../../src/components/pipeline/pipelineMapPlacement';
 import { pipelineMapCanvasSeeds } from './fixtures/seeds/pipelineMapCanvas';
 import { scanStudio } from './fixtures/studioAccessibility';
 import { submittedFor, trainPlan } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { readSaved } from './fixtures/page';
 
 test('navigates and resizes the saved pipeline canvas without changing zoom', { tag: '@jobs' }, async ({ page, request }, info) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await pipelineMapCanvasSeeds());
@@ -40,9 +40,9 @@ test('navigates and resizes the saved pipeline canvas without changing zoom', { 
   await page.keyboard.press('Shift+F6');
   await page.keyboard.press('F6');
   await expect(region).toBeFocused();
-  const toolbar = page.getByRole('toolbar', { name: 'Pipeline Map', exact: true });
+  const toolbar = page.getByRole('toolbar', { name: studioName('pipelineMap'), exact: true });
   await page.keyboard.press('Tab');
-  await expect(toolbar.getByRole('button', { name: 'Fit View', exact: true })).toBeFocused();
+  await expect(toolbar.getByRole('button', { name: studioName('fitView'), exact: true })).toBeFocused();
   await page.keyboard.press('Tab');
   await page.keyboard.press('Tab');
   await page.keyboard.press('Tab');
@@ -79,7 +79,7 @@ test('navigates and resizes the saved pipeline canvas without changing zoom', { 
   await expect(mark(excluded)).not.toHaveAttribute('aria-pressed', 'true');
   await expect(card('unrelated')).not.toHaveAttribute('data-map-dimmed', 'true');
 
-  const fitMap = () => toolbar.getByRole('button', { name: 'Fit View', exact: true }).click();
+  const fitMap = () => toolbar.getByRole('button', { name: studioName('fitView'), exact: true }).click();
   const paneControl = canvas.locator('.react-flow__pane');
   const motion = [];
   for (const reducedMotion of ['no-preference', 'reduce'] as const) {
@@ -120,7 +120,7 @@ test('navigates and resizes the saved pipeline canvas without changing zoom', { 
   await expect(mark(excluded)).toHaveAttribute('aria-pressed', 'true');
 
   const initial = await camera();
-  await toolbar.getByRole('button', { name: 'Zoom In', exact: true }).click();
+  await toolbar.getByRole('button', { name: studioName('zoomIn'), exact: true }).click();
   await expect.poll(async () => (await camera()).zoom).toBeGreaterThan(initial.zoom);
   const zoomed = await camera();
   const pane = await canvas.locator('.react-flow__pane').boundingBox();
@@ -135,7 +135,7 @@ test('navigates and resizes the saved pipeline canvas without changing zoom', { 
   await expect(mark(excluded)).toHaveAttribute('aria-pressed', 'true');
 
   await page.keyboard.press('Control+Meta+2');
-  const separator = page.getByRole('separator', { name: 'Panel Height' });
+  const separator = page.getByRole('separator', { name: studioName('panelHeight') });
   const originalHeight = await separator.getAttribute('aria-valuenow');
   await separator.press('ArrowDown');
   await expect(separator).not.toHaveAttribute('aria-valuenow', originalHeight!);
@@ -151,15 +151,13 @@ test('navigates and resizes the saved pipeline canvas without changing zoom', { 
   expect((await camera()).zoom).toBe(zoomed.zoom);
 
   await page.keyboard.press('Meta+K');
-  const palette = page.getByRole('dialog', { name: 'Command Palette' });
+  const palette = page.getByRole('dialog', { name: studioName('commandPalette') });
   await palette.getByRole('combobox').fill('Fit View');
-  await expect(palette.getByRole('option', { name: 'Fit View', exact: true })).toHaveAttribute('data-command-id', 'fitView');
+  await expect(palette.getByRole('option', { name: studioName('fitView'), exact: true })).toHaveAttribute('data-command-id', 'fitView');
   await page.keyboard.press('Enter');
   await expect.poll(async () => (await camera()).zoom).toBeLessThan(zoomed.zoom);
 
-  const reopened = await request.get(projectPath);
-  expect(reopened.ok(), await reopened.text()).toBe(true);
-  const persisted = await reopened.json() as StudioProjectSnapshot;
+  const persisted = await readSaved(request, projectPath);
   expect(persisted.revision).toBe(snapshot.revision);
   expect(persisted.presentation_revision).toBe(snapshot.presentation_revision);
 
@@ -182,7 +180,7 @@ test('navigates and resizes the saved pipeline canvas without changing zoom', { 
   await expect(idlePath).toHaveCSS('stroke', 'rgb(255, 255, 255)');
   expect(await donePath.getAttribute('d')).not.toBe(await idlePath.getAttribute('d'));
   await expect(child.getByRole('button', { name: / · Not run$/ })).toHaveCount(2);
-  await expect(page.getByRole('log', { name: 'Status' }).getByText(`Train · Train · ${included.label}: Done`, { exact: true })).toHaveCount(1);
+  await expect(page.getByRole('log', { name: studioName('status') }).getByText(`Train · Train · ${included.label}: Done`, { exact: true })).toHaveCount(1);
   const vision = await page.context().newCDPSession(page);
   try {
     await vision.send('Emulation.setEmulatedVisionDeficiency', { type: 'achromatopsia' });

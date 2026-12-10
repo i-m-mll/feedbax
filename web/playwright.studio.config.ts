@@ -32,6 +32,7 @@ export default defineConfig({
     ],
   use: {
     ...devices['Desktop Chrome'],
+    viewport: { width: 1440, height: 900 },
     // Worker-scoped options are set here only: specs that differ in one need their own workers,
     // and each worker starts its own Studio.
     headless: true,

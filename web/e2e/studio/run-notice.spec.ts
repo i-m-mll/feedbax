@@ -1,8 +1,7 @@
 import { expect, test } from './fixtures/studio';
 import type { StudioRunDetailsRead } from '../../src/generated/studioContracts';
 import { mapCard, runProjectFixture } from './fixtures/canonicalTrain';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 
 const module = 'web.e2e.studio.fixtures.noticed_train';
 
@@ -20,8 +19,8 @@ test("a shown Train run's result lists what differs in the install that made it"
   });
   await page.goto(`/?project=${encodeURIComponent(project)}`);
   await mapCard(page, 'train-0').locator('[data-result-run]').click();
-  const reasons = page.getByRole('list', { name: 'Reason', exact: true });
+  const reasons = page.getByRole('list', { name: studioName('reason'), exact: true });
   await expect(reasons).toContainText(`${distribution} 0.0.1 →`);
-  await expect(page.getByRole('img', { name: 'Out of date', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('img', { name: studioRunStatus('stale'), exact: true })).toHaveCount(0);
   expect(asked.has('evaluate-0')).toBe(false);
 });

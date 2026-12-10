@@ -1,31 +1,10 @@
-import { expect, test, jobTimeout } from './fixtures/studio';
-import type { Page } from '@playwright/test';
-import { type StudioJobSubmission, type StudioProjectSnapshot } from '../../src/generated/studioContracts';
+import { expect, test } from './fixtures/studio';
 import { enter, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
 import { labelledHistory, signalReaders } from './fixtures/seeds/memberNames';
 import { activityJob, documentPicker, problemGroup } from './fixtures/members';
-import { submittedFor, trainPlan } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
-
-async function runStep(page: Page, step: string, runsPath: string) {
-  await mapStep(page, step).click();
-  await page.getByRole('tab', { name: 'Runs', exact: true }).click();
-  const runs = page.getByRole('tabpanel', { name: 'Runs', exact: true });
-  await runs.getByRole('table', { name: 'Runs' }).getByRole('button').first().click();
-  const run = runs.getByRole('button', { name: 'Run', exact: true });
-  await expect(run).toBeEnabled();
-  const admission = page.waitForResponse((response) =>
-    response.request().method() === 'POST' && new URL(response.url()).pathname === runsPath);
-  await run.click();
-  const response = await admission;
-  expect(response.status(), await response.text()).toBe(202);
-  const [item] = submittedFor((await response.json() as StudioJobSubmission).items, step);
-  expect(item?.disposition).toBe('admitted');
-  expect(item?.job_id).toBeTruthy();
-  await expect(runs.getByRole('table', { name: 'Runs' }).getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
-  return item.job_id!;
-}
+import { trainPlan } from './fixtures/stored';
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { detailsDrawer, readSaved, runStep, tab, windowInspector } from './fixtures/page';
 
 test('a member reads the same in the map, Inspector, picker, Problems and Activity', { tag: '@jobs' }, async ({ page, request }) => {
   const files = await labelledHistory();
@@ -33,8 +12,7 @@ test('a member reads the same in the map, Inspector, picker, Problems and Activi
   if (model?.kind !== 'document' || task?.kind !== 'document' || train?.kind !== 'step') throw new Error('The seed is not the history project');
   const taskLabel = task.document.label;
   const { snapshot, projectPath, configuration } = await seedManagedProject(request, files);
-  const runsPath = `${projectPath}/train-runs`;
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true }).getByRole('heading', { level: 3 });
+  const inspector = windowInspector(page).getByRole('heading', { level: 3 });
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   const labels = { train: train.step.label, sibling: 'Reach sibling', broken_reach: 'Broken reach' };
@@ -48,17 +26,17 @@ test('a member reads the same in the map, Inspector, picker, Problems and Activi
   }
   await stepNames(labels);
   const jobs = new Map<string, string>();
-  for (const id of ['train', 'sibling']) jobs.set(id, await runStep(page, id, runsPath));
+  for (const id of ['train', 'sibling']) jobs.set(id, (await runStep(page, projectPath, id, { firstRow: true }))[0].job_id!);
 
   const header = page.locator('[data-slot="primary"]').getByRole('tabpanel').locator('.studio-window-slot__header');
-  const problems = page.getByRole('dialog', { name: 'Problems' });
-  const activity = page.getByRole('region', { name: 'Activity', exact: true })
+  const problems = page.getByRole('dialog', { name: studioName('problems') });
+  const activity = page.getByRole('region', { name: studioName('activity'), exact: true })
     .getByRole('region', { name: configuration.project, exact: true });
   async function otherNames(names: Record<string, string>, modelLabel: string) {
     await mapStep(page, 'train').click();
-    await page.getByRole('tab', { name: 'Model', exact: true }).click();
+    await tab(page, 'model').click();
     await expect(documentPicker(header, model.id)).toHaveText(modelLabel);
-    await page.getByRole('tab', { name: 'Task', exact: true }).click();
+    await tab(page, 'task').click();
     await expect(documentPicker(header, task.id)).toHaveText(taskLabel);
 
     await page.getByRole('button', { name: /^Problems \d+$/ }).click();
@@ -83,12 +61,12 @@ test('a member reads the same in the map, Inspector, picker, Problems and Activi
     await expect(cardLabel(id)).toHaveText(renamed[id]);
   }
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
+  await tab(page, 'model').click();
   await documentPicker(header, model.id).click();
-  await page.getByRole('menu', { name: 'Model Document' }).getByRole('menuitem', { name: 'Rename', exact: true }).click();
+  await page.getByRole('menu', { name: studioName('modelDocument') }).getByRole('menuitem', { name: studioName('rename'), exact: true }).click();
   const modelLabel = 'Point mass controller';
   await enter(header.getByRole('textbox'), modelLabel);
-  await page.getByRole('tab', { name: 'Runs', exact: true }).click();
+  await tab(page, 'runs').click();
   await stepNames(renamed);
   await otherNames(renamed, modelLabel);
 });
@@ -98,43 +76,41 @@ test('a member reads the same in the map, Inspector, picker, Problems and Activi
 test('renaming a Task signal updates its readers and keeps the Train request', { tag: '@jobs' }, async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await signalReaders());
   async function requestId() {
-    const saved = await request.get(projectPath);
-    expect(saved.ok(), await saved.text()).toBe(true);
-    const { revision } = await saved.json() as StudioProjectSnapshot;
+    const { revision } = await readSaved(request, projectPath);
     const { rows } = await trainPlan(request, projectPath, revision);
     return rows.find(({ key }) => key.step === 'train')?.request_id;
   }
   const before = await requestId();
   expect(before).toBeTruthy();
   await page.goto(`/?project=${snapshot.project_id}`);
-  await runStep(page, 'train', `${projectPath}/train-runs`);
-  await runStep(page, 'evaluate', `${projectPath}/train-runs`);
+  await runStep(page, projectPath, 'train', { firstRow: true });
+  await runStep(page, projectPath, 'evaluate', { firstRow: true });
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Task', exact: true }).click();
-  const grid = page.locator('[data-slot="primary"]').getByRole('tabpanel').getByRole('table', { name: 'Epochs', exact: true });
+  await tab(page, 'task').click();
+  const grid = page.locator('[data-slot="primary"]').getByRole('tabpanel').getByRole('table', { name: studioName('epochs'), exact: true });
   await enter(grid.getByRole('textbox', { name: 'Rename target position', exact: true }), 'aim');
   await expect(grid.getByRole('textbox', { name: 'Rename aim', exact: true })).toBeVisible();
-  const input = page.getByRole('complementary', { name: 'Details Drawer', exact: true })
-    .getByRole('tree', { name: 'Model Inputs', exact: true }).getByRole('treeitem').filter({ hasText: 'target_pos' });
+  const input = detailsDrawer(page)
+    .getByRole('tree', { name: studioName('modelInputs'), exact: true }).getByRole('treeitem').filter({ hasText: 'target_pos' });
   await expect(input).toContainText('aim');
   await expect(input.locator('[data-status-mark]')).toHaveCount(0);
 
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
-  const inputs = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: 'Model', exact: true })
+  await tab(page, 'model').click();
+  const inputs = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: studioName('model'), exact: true })
     .locator('[data-id="@inputs"] .studio-model-port [data-port-name]');
   await expect(inputs.filter({ hasText: /^aim$/ })).toHaveCount(1);
   await expect(inputs.filter({ hasText: /^target_pos$/ })).toHaveCount(0);
   expect(await requestId()).toBe(before);
 
-  await page.getByRole('tab', { name: 'Objective', exact: true }).click();
-  const terms = page.getByRole('table', { name: 'Objective Terms', exact: true });
+  await tab(page, 'objective').click();
+  const terms = page.getByRole('table', { name: studioName('objectiveTerms'), exact: true });
   const targetTerm = terms.getByRole('row').filter({ has: page.getByRole('textbox', { name: 'Rename Target size', exact: true }) });
-  await expect(targetTerm.getByRole('textbox', { name: 'Measure', exact: true })).toHaveValue('sqnorm(aim)');
+  await expect(targetTerm.getByRole('textbox', { name: studioName('measure'), exact: true })).toHaveValue('sqnorm(aim)');
 
   await mapStep(page, 'analyze').click();
-  await page.getByRole('tab', { name: 'Analysis', exact: true }).click();
+  await tab(page, 'analysis').click();
   await page.getByRole('group', { name: 'Select Align', exact: true }).click();
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const inspector = windowInspector(page);
   const target = inspector.getByRole('combobox', { name: 'Target', exact: true });
   await expect(target).toHaveText('aim');
   await target.click();

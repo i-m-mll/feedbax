@@ -5,6 +5,7 @@ import { afterEach, expect, it } from 'vitest';
 import { Button } from '@/components/ui/Button';
 import { bindStudioCommand, commandInContext, keyHandled } from './studioCommands';
 import { studioMenuPresentation } from './studioNativeMenu';
+import { studioName } from '@/components/activity/studioVocabulary';
 
 const seen: boolean[] = [];
 const listen = (event: KeyboardEvent) => seen.push(keyHandled(event));
@@ -19,7 +20,7 @@ it('leaves a window shortcut to the window when focus rests on a disabled contro
     <Button onKeyDown={(event) => event.preventDefault()}>Takes keys</Button>
   </>);
   window.addEventListener('keydown', listen);
-  fireEvent.keyDown(screen.getByRole('button', { name: 'Run' }), { key: 'z', metaKey: true });
+  fireEvent.keyDown(screen.getByRole('button', { name: studioName('run') }), { key: 'z', metaKey: true });
   fireEvent.keyDown(screen.getByRole('button', { name: 'Takes keys' }), { key: 'z', metaKey: true });
   expect(seen).toEqual([false, true]);
 });

@@ -4,8 +4,8 @@ import type { StudioProjectDocument, StudioProjectSnapshot } from '../../src/gen
 import { pick } from './fixtures/controls';
 import { appendManagedFiles, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { analysisCanvasLayoutAnalyze } from './fixtures/seeds/analysisCanvasLayout';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { detailsDrawer, tab, windowInspector } from './fixtures/page';
 
 type Box = { x: number; y: number; width: number; height: number };
 type Point = { x: number; y: number };
@@ -74,15 +74,15 @@ test('keeps every Analysis card clear of the others and every wire clear of the 
 
   await page.goto('/?project=' + encodeURIComponent(project));
   await mapStep(page, 'analyze').click();
-  await page.getByRole('tab', { name: 'Analysis', exact: true }).click();
-  const analysis = page.getByRole('tabpanel', { name: 'Analysis', exact: true });
-  const drawer = page.getByRole('complementary', { name: 'Details Drawer', exact: true });
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  await tab(page, 'analysis').click();
+  const analysis = page.getByRole('tabpanel', { name: studioName('analysis'), exact: true });
+  const drawer = detailsDrawer(page);
+  const inspector = windowInspector(page);
   const align = analysis.getByRole('group', { name: /^Select align$/i });
   await expect(analysis.locator('.react-flow__edge')).toHaveCount(2);
   await expectClearCanvas(analysis);
 
-  await drawer.getByRole('textbox', { name: 'Search Library' }).fill('Peak');
+  await drawer.getByRole('textbox', { name: studioName('searchLibrary') }).fill('Peak');
   const [pane, target] = await Promise.all([analysis.locator('.react-flow__pane').boundingBox(), align.boundingBox()]);
   await edit(() => drawer.getByRole('option', { name: 'Peak', exact: true }).dragTo(analysis.locator('.react-flow__pane'), {
     targetPosition: { x: target!.x - pane!.x + 10, y: target!.y - pane!.y + 5 },
@@ -92,7 +92,7 @@ test('keeps every Analysis card clear of the others and every wire clear of the 
   await expectClearCanvas(analysis);
 
   await peak.click();
-  if (!await inspector.isVisible()) await page.getByRole('button', { name: 'Show Inspector', exact: true }).click();
+  if (!await inspector.isVisible()) await page.getByRole('button', { name: studioName('showInspector'), exact: true }).click();
   await edit(() => pick(inspector.getByRole('combobox', { name: 'Dataset', exact: true }), 'Align · Aligned velocity'));
   await expect(analysis.locator('.react-flow__edge')).toHaveCount(3);
   await expectClearCanvas(analysis);

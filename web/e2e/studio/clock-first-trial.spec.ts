@@ -1,6 +1,8 @@
 import { expect, test } from './fixtures/studio';
 import type { Page } from '@playwright/test';
-import { palette, startProject } from './fixtures/studioKeyboard';
+import { palette } from './fixtures/page';
+import { startProject } from './fixtures/studioKeyboard';
+import { studioName } from '../../src/components/activity/studioVocabulary';
 
 test.use({ viewport: { width: 1400, height: 1200 } });
 
@@ -24,11 +26,11 @@ test('the clock’s first trial leaves the drawers’ and the Inspector’s heig
     await route.fallback();
   });
 
-  await expect(page.getByRole('button', { name: 'New Step', exact: true })).toBeEnabled();
-  await palette(page, 'newStep', 'New Step');
-  await expect(page.getByRole('menu').getByRole('menuitem', { name: 'Train', exact: true })).toBeFocused();
+  await expect(page.getByRole('button', { name: studioName('newStep'), exact: true })).toBeEnabled();
+  await palette(page, 'newStep');
+  await expect(page.getByRole('menu').getByRole('menuitem', { name: studioName('train'), exact: true })).toBeFocused();
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('tabpanel', { name: 'Model', exact: true })).toBeFocused();
+  await expect(page.getByRole('tabpanel', { name: studioName('model'), exact: true })).toBeFocused();
   await arrived;
   await expect(track).toHaveCount(0);
   const before = await heights(page);

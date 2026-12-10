@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { afterEach, expect, it, vi } from 'vitest';
 import type { DatasetDescriptor, StudioSavedLightResult } from '@/generated/studioContracts';
 import { OperationProducts } from './OperationProducts';
+import { studioName } from '@/components/activity/studioVocabulary';
 
 afterEach(() => {
   cleanup();
@@ -59,7 +60,7 @@ it('reads each value at its row-major place, with the labels of its dimensions a
   // Flat index 7 is condition 1, point 2 in a 3 × 5 field.
   expect(rows[8]).toEqual(['centre', '2', '7']);
   expect(rows).toHaveLength(16);
-  const variables = screen.getAllByRole('table', { name: 'Variables' })[0];
+  const variables = screen.getAllByRole('table', { name: studioName('variables') })[0];
   expect(within(variables).getByRole('row', { name: /Speed/ }).textContent).toContain('Condition 3 × Point 5');
 });
 
@@ -68,12 +69,12 @@ it('pages a variable longer than a page without skipping or repeating values', a
   show();
   const values = await screen.findByRole('table', { name: 'Values Gain' });
   const section = values.parentElement!.closest('.grid')!;
-  const next = within(section as HTMLElement).getByRole('button', { name: 'Next Page' });
+  const next = within(section as HTMLElement).getByRole('button', { name: studioName('nextPage') });
   fireEvent.click(next);
   await within(section as HTMLElement).findByText('129–256 of 300');
   fireEvent.click(next);
   await within(section as HTMLElement).findByText('257–300 of 300');
-  expect(within(section as HTMLElement).getByRole('button', { name: 'Next Page' }).hasAttribute('disabled')).toBe(true);
+  expect(within(section as HTMLElement).getByRole('button', { name: studioName('nextPage') }).hasAttribute('disabled')).toBe(true);
   const firstRow = within(values).getAllByRole('row')[1];
   expect(within(firstRow).getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['256', '256']);
 });

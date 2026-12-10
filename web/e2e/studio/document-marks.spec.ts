@@ -1,6 +1,6 @@
 import { expect, test } from './fixtures/studio';
 import type { APIRequestContext, Page } from '@playwright/test';
-import type { StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import type { StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { mapStep, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
 import { applyTo } from './fixtures/controls';
 import { documentChoice } from './fixtures/members';
@@ -10,19 +10,15 @@ import {
 } from './fixtures/seeds/documentMarks';
 import type { Seed } from './fixtures/seeds/registry';
 import { baseOf, differencesOf, documentKeys, documentLabelled, storedDocument, storedMembers, trainPlan } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { readSaved, tab, windowInspector } from './fixtures/page';
 
 const check = { id: 'check', subject: 'train' };
 
 /** A project of `files`, a seed of `fixtures/seeds/documentMarks.ts`. */
 async function project(request: APIRequestContext, files: readonly Seed[]) {
   const { snapshot, projectPath } = await seedManagedProject(request, files);
-  async function saved() {
-    const response = await request.get(projectPath);
-    expect(response.ok()).toBe(true);
-    return await response.json() as StudioProjectSnapshot;
-  }
+  const saved = () => readSaved(request, projectPath);
   /** The plan of the saved revision; a save between the two reads is read again. */
   async function runs(): Promise<StudioSavedTrainRuns> {
     return await trainPlan(request, projectPath, (await saved()).revision);
@@ -43,13 +39,13 @@ async function project(request: APIRequestContext, files: readonly Seed[]) {
 function modelView(page: Page) {
   const primary = page.locator('[data-slot="primary"]').getByRole('tabpanel');
   const picker = primary.locator('.studio-window-slot__header').getByRole('button', { name: /^Model Document / });
-  const menu = page.getByRole('menu', { name: 'Model Document', exact: true });
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const menu = page.getByRole('menu', { name: studioName('modelDocument'), exact: true });
+  const inspector = windowInspector(page);
   const mass = inspector.getByRole('textbox', { name: 'Mass', exact: true });
   const card = (kind: string, step: string) => mapCard(page, step);
   async function open(step: string) {
     await mapStep(page, step).click();
-    await page.getByRole('tab', { name: 'Model', exact: true }).click();
+    await tab(page, 'model').click();
     await primary.locator('.react-flow__node').filter({ hasText: 'Point mass' }).locator('header').click();
     await expect(mass).toBeEditable();
   }
@@ -79,8 +75,8 @@ test('a based document marks the value it changes, and Reset of its only one giv
   await expect(mass).toHaveAccessibleDescription('Changed from Point mass');
   expect((await requests()).train).not.toBe(initial.train);
 
-  await page.getByRole('complementary', { name: 'Inspector', exact: true }).getByRole('button', { name: 'Changed', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Reset', exact: true }).click();
+  await windowInspector(page).getByRole('button', { name: studioName('changed'), exact: true }).click();
+  await page.getByRole('menuitem', { name: studioName('reset'), exact: true }).click();
   await expect(mass).toHaveValue(base);
   await expect(mass).not.toHaveAccessibleDescription(/Changed/);
   await expect.poll(async () => differencesOf(await saved(), 'point-mass-2')).toEqual([]);
@@ -114,7 +110,7 @@ test('an edit in an Evaluate step\'s Model view makes a document for the evaluat
   await page.keyboard.press('Escape');
 
   await picker.click();
-  await menu.getByRole('menuitem', { name: 'Duplicate', exact: true }).click();
+  await menu.getByRole('menuitem', { name: studioName('duplicate'), exact: true }).click();
   const rename = page.locator('[data-slot="primary"]').getByRole('tabpanel').locator('.studio-window-slot__header').getByRole('textbox');
   await expect(rename).toBeFocused();
   const duplicate = 'Point mass 3';
@@ -136,16 +132,16 @@ test('Detach of an evaluation\'s based Model is stored, marks the Evaluate\'s Mo
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'check').click();
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
+  await tab(page, 'model').click();
   await expect(picker).toHaveAttribute('data-document', 'point-mass-2');
   await expect(header.getByRole('alert')).toHaveCount(0);
   await picker.click();
-  await menu.getByRole('menuitem', { name: 'Detach', exact: true }).click();
+  await menu.getByRole('menuitem', { name: studioName('detach'), exact: true }).click();
   await expect.poll(async () => baseOf(await saved(), 'point-mass-2')).toBeUndefined();
   await expect(header.getByRole('alert')).toHaveCount(1);
   await expect(primary.locator('.react-flow__node').filter({ hasText: 'Point mass' })).toBeVisible();
-  await page.getByRole('tab', { name: 'Task', exact: true }).click();
-  await expect(primary.getByRole('table', { name: 'Variables', exact: true }).getByRole('rowheader')).not.toHaveCount(0);
+  await tab(page, 'task').click();
+  await expect(primary.getByRole('table', { name: studioName('variables'), exact: true }).getByRole('rowheader')).not.toHaveCount(0);
   await expect(header.getByRole('alert')).toHaveCount(0);
 });
 
@@ -162,7 +158,7 @@ test('a second Evaluate step and a new Train step can each pick the evaluation\'
 
   for (const step of ['check-2', 'sibling']) {
     await mapStep(page, step).click();
-    await page.getByRole('tab', { name: 'Model', exact: true }).click();
+    await tab(page, 'model').click();
     await expect(picker).toHaveText(/^Point mass(\d+ of \d+)?$/);
     await picker.click();
     await documentChoice(menu, 'point-mass-2').click();
@@ -195,9 +191,9 @@ test('an Evaluate step pointed at a Model document unrelated to its subject\'s c
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'check').click();
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
+  await tab(page, 'model').click();
   await picker.click();
-  await menu.getByRole('menuitem', { name: 'New', exact: true }).click();
+  await menu.getByRole('menuitem', { name: studioName('new'), exact: true }).click();
   const rename = page.locator('[data-slot="primary"]').getByRole('tabpanel').locator('.studio-window-slot__header').getByRole('textbox');
   await expect(rename).toBeFocused();
   const created = await rename.inputValue();
@@ -208,39 +204,39 @@ test('an Evaluate step pointed at a Model document unrelated to its subject\'s c
     .map(({ place }) => place)).toEqual([expect.objectContaining({ document: key })]);
   expect((await runs()).window_map?.rows.find(({ key }) => key.step === 'check')?.status).toBe('cannot_run');
   await page.getByRole('button', { name: /^Problems \d+$/ }).click();
-  await expect(page.getByRole('listitem').filter({ hasText: 'Shares no document with Point mass.' })).toContainText('Check');
+  await expect(page.getByRole('listitem').filter({ hasText: 'Shares no document with Point mass.' })).toContainText(studioName('checkAccount'));
   // The view's refused read is on the document's picker, not a failed view.
   const header = page.locator('[data-slot="primary"]').getByRole('tabpanel').locator('.studio-window-slot__header');
   await expect(header.getByRole('alert')).toHaveText('Shares no document with Point mass.');
-  await expect(page.locator('[data-slot="primary"]').getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
+  await expect(page.locator('[data-slot="primary"]').getByRole('button', { name: studioName('retry'), exact: true })).toHaveCount(0);
 });
 
 test('a based Objective document marks the term value it changes, and Reset gives it the base\'s', { tag: '@slow' }, async ({ page, request }) => {
   const { snapshot, saved, requests } = await project(request, await documentMarksProject([]));
   const primary = page.locator('[data-slot="primary"]').getByRole('tabpanel');
   const picker = primary.locator('.studio-window-slot__header').getByRole('button', { name: /^Objective Document / });
-  const table = primary.getByRole('table', { name: 'Objective Terms', exact: true });
+  const table = primary.getByRole('table', { name: studioName('objectiveTerms'), exact: true });
   const name = table.getByRole('textbox', { name: /^Rename / });
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  const inspected = inspector.getByRole('textbox', { name: 'Name', exact: true });
+  const inspector = windowInspector(page);
+  const inspected = inspector.getByRole('textbox', { name: studioName('name'), exact: true });
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Objective', exact: true }).click();
+  await tab(page, 'objective').click();
   await expect(name).toBeEditable();
   await expect(name).not.toHaveAccessibleDescription(/Changed/);
   const initial = await requests();
   await mapStep(page, 'sibling').click({ modifiers: ['Shift'] });
   await name.fill('Effort');
   await name.press('Enter');
-  await page.getByRole('menu', { name: 'Apply To', exact: true }).getByRole('menuitem', { name: 'Only This Step', exact: true }).click();
+  await page.getByRole('menu', { name: studioName('applyTo'), exact: true }).getByRole('menuitem', { name: 'Only This Step', exact: true }).click();
   await expect(picker).toHaveText('Simple reaches 2');
   await name.click();
   await expect(inspected).toHaveValue('Effort');
   await expect(inspected).toHaveAccessibleDescription('Changed from Simple reaches');
-  await expect(inspector.getByRole('combobox', { name: 'Reduction', exact: true })).not.toHaveAccessibleDescription(/Changed/);
-  await inspector.getByRole('button', { name: 'Changed', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Reset', exact: true }).click();
+  await expect(inspector.getByRole('combobox', { name: studioName('reduction'), exact: true })).not.toHaveAccessibleDescription(/Changed/);
+  await inspector.getByRole('button', { name: studioName('changed'), exact: true }).click();
+  await page.getByRole('menuitem', { name: studioName('reset'), exact: true }).click();
   await expect(name).toHaveValue('');
   await expect(inspected).not.toHaveAccessibleDescription(/Changed/);
   await expect.poll(async () => differencesOf(await saved(), 'simple-reaches-objective-2')).toEqual([]);
@@ -249,21 +245,21 @@ test('a based Objective document marks the term value it changes, and Reset give
 
 test('an attachment a based Model document adds is marked as authored there, and not in a document based on it', async ({ page, request }) => {
   const { snapshot } = await project(request, await documentMarksAttachment());
-  const drawer = page.getByRole('complementary', { name: 'Details Drawer' });
+  const drawer = page.getByRole('complementary', { name: studioName('detailsDrawer') });
   const wire = drawer.getByRole('treeitem', { name: 'Recurrent controller.Output → Motor command.Input', exact: true });
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const inspector = windowInspector(page);
   const delay = (marked: boolean) => inspector.getByRole('treeitem', { name: marked ? /^Delay ◇/ : /^Delay\b/ });
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
+  await tab(page, 'model').click();
   await wire.click();
   await expect(delay(false)).toBeVisible();
   await expect(delay(true)).toHaveCount(0);
   const picker = page.locator('[data-slot="primary"]').getByRole('tabpanel').locator('.studio-window-slot__header')
     .getByRole('button', { name: /^Model Document / });
   await picker.click();
-  await page.getByRole('menu', { name: 'Model Document', exact: true })
+  await page.getByRole('menu', { name: studioName('modelDocument'), exact: true })
     .locator('[role="menuitemradio"][data-value="point-mass-2"]').click();
   await expect(picker).toHaveAttribute('data-document', 'point-mass-2');
   await wire.click();
@@ -283,12 +279,12 @@ test('a Train whose slots name only a Model takes another Model, and its missing
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
+  await tab(page, 'model').click();
   await picker.click();
-  await documentChoice(page.getByRole('menu', { name: 'Model Document', exact: true }), 'point-mass-2').click();
+  await documentChoice(page.getByRole('menu', { name: studioName('modelDocument'), exact: true }), 'point-mass-2').click();
   await expect(picker).toHaveAttribute('data-document', 'point-mass-2');
   await expect(header.getByRole('alert')).toHaveCount(0);
-  await page.getByRole('tab', { name: 'Objective', exact: true }).click();
+  await tab(page, 'objective').click();
   await expect(header.getByRole('button', { name: /^Objective Document / })).toBeVisible();
   await expect(header.getByRole('alert')).toHaveCount(1);
 });
@@ -297,13 +293,13 @@ test('a based Training document marks the value it changes inside its field, and
   const { snapshot, saved, requests } = await project(request, await documentMarksTraining(['train', 'sibling']));
   const primary = page.locator('[data-slot="primary"]').getByRole('tabpanel');
   const picker = primary.locator('.studio-window-slot__header').getByRole('button', { name: /^Training Document / });
-  const batches = primary.getByRole('textbox', { name: 'Batches', exact: true });
+  const batches = primary.getByRole('textbox', { name: studioName('batches'), exact: true });
   const field = (name: string) => primary.getByRole('region', { name: `${name} field`, exact: true });
   const height = async (name: string) => (await field(name).boundingBox())!.height;
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Training', exact: true }).click();
+  await tab(page, 'training').click();
   await expect(batches).toBeEditable();
   const initial = await requests();
   const base = await batches.inputValue();
@@ -315,14 +311,14 @@ test('a based Training document marks the value it changes inside its field, and
   await expect.poll(async () => (await saved()).revision).not.toBe(revision);
   await expect(batches).toHaveAccessibleDescription('Changed from Training');
   // The mark is inside the field's box: the changed field is as tall as an unchanged one and draws no line under it.
-  const mark = field('Batches').getByRole('button', { name: 'Changed', exact: true });
+  const mark = field('Batches').getByRole('button', { name: studioName('changed'), exact: true });
   const box = (await batches.locator('xpath=..').boundingBox())!;
   const marked = (await mark.boundingBox())!;
   expect(marked.y).toBeGreaterThanOrEqual(box.y);
   expect(marked.y + marked.height).toBeLessThanOrEqual(box.y + box.height);
   expect(await height('Batches')).toBe(await height('Batch Size'));
   await mark.click();
-  await page.getByRole('menuitem', { name: 'Reset', exact: true }).click();
+  await page.getByRole('menuitem', { name: studioName('reset'), exact: true }).click();
   await expect(batches).toHaveValue(base);
   await expect(batches).not.toHaveAccessibleDescription(/Changed/);
   await expect.poll(async () => differencesOf(await saved(), 'training-2')).toEqual([]);
@@ -336,26 +332,26 @@ test('a based Training document marks the class it changes, and Reset gives it t
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Training', exact: true }).click();
-  await expect(primary.getByRole('textbox', { name: 'Batches', exact: true })).not.toHaveAccessibleDescription(/Changed/);
-  await optimizer.getByRole('button', { name: 'Changed', exact: true }).first().click();
-  await page.getByRole('menuitem', { name: 'Reset', exact: true }).click();
+  await tab(page, 'training').click();
+  await expect(primary.getByRole('textbox', { name: studioName('batches'), exact: true })).not.toHaveAccessibleDescription(/Changed/);
+  await optimizer.getByRole('button', { name: studioName('changed'), exact: true }).first().click();
+  await page.getByRole('menuitem', { name: studioName('reset'), exact: true }).click();
   await expect.poll(async () => differencesOf(await saved(), 'training-2')).toEqual([]);
   await expect(optimizer.getByRole('combobox', { name: 'Optimizer', exact: true })).toHaveValue('Adam');
-  await expect(optimizer.getByRole('button', { name: 'Changed', exact: true })).toHaveCount(0);
+  await expect(optimizer.getByRole('button', { name: studioName('changed'), exact: true })).toHaveCount(0);
 });
 
 test('an Evaluate step\'s Task edit marks the value its document changes, and Reset gives it the base\'s', async ({ page, request }) => {
   const { snapshot, saved } = await project(request, await documentMarksEvaluateTask());
   const before = documentKeys(await saved());
-  const task = page.getByRole('tabpanel', { name: 'Task', exact: true });
-  const target = task.getByRole('table', { name: 'Variables', exact: true }).getByRole('row')
+  const task = page.getByRole('tabpanel', { name: studioName('task'), exact: true });
+  const target = task.getByRole('table', { name: studioName('variables'), exact: true }).getByRole('row')
     .filter({ has: page.getByRole('textbox', { name: 'Rename target', exact: true }) })
-    .getByRole('textbox', { name: 'Value', exact: true });
+    .getByRole('textbox', { name: studioName('value'), exact: true });
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'check').click();
-  await page.getByRole('tab', { name: 'Task', exact: true }).click();
+  await tab(page, 'task').click();
   await expect(target).toBeEditable();
   const base = await target.inputValue();
   await target.fill('[0.24 m, 0.05 m]');
@@ -363,8 +359,8 @@ test('an Evaluate step\'s Task edit marks the value its document changes, and Re
   await expect(target).toHaveAccessibleDescription('Changed by Check');
   const created = documentKeys(await saved()).filter((name) => !before.includes(name));
   expect(created).toHaveLength(1);
-  await task.getByRole('button', { name: 'Changed', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Reset', exact: true }).click();
+  await task.getByRole('button', { name: studioName('changed'), exact: true }).click();
+  await page.getByRole('menuitem', { name: studioName('reset'), exact: true }).click();
   await expect(target).toHaveValue(base);
   await expect(target).not.toHaveAccessibleDescription('Changed by Check');
   await expect.poll(async () => differencesOf(await saved(), created[0]!)).toEqual([]);

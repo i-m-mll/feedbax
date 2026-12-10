@@ -6,8 +6,8 @@ import {
   type StudioProjectWindowMapProblem, } from '../../src/generated/studioContracts';
 import { appendManagedFiles, fixture, mapStep, runProjectFixture, seedManagedProject, stepTrials } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { editsSaved, tab, windowInspector } from './fixtures/page';
 
 /** The Problems the Service reports, one per place and reason whatever the number of runs it holds for. */
 function serviceProblems(problems: readonly StudioProjectWindowMapProblem[]) {
@@ -15,7 +15,7 @@ function serviceProblems(problems: readonly StudioProjectWindowMapProblem[]) {
     ? [problem.package] : [problem.step, problem.variant, problem.place, problem.path, problem.detail]))).size;
 }
 
-const variables = (page: Page) => page.locator('[data-slot="primary"]').getByRole('table', { name: 'Variables', exact: true });
+const variables = (page: Page) => page.locator('[data-slot="primary"]').getByRole('table', { name: studioName('variables'), exact: true });
 const variableRow = (page: Page, name: string) => variables(page).getByRole('row')
   .filter({ has: page.getByRole('textbox', { name: `Rename ${name}`, exact: true }) });
 
@@ -30,7 +30,7 @@ type SetLabels = ReturnType<typeof setLabels>;
 
 /** What the Task view of the Evaluate that lists its own Set shows of it: its row in the Sets table and the family's variable. */
 async function listedSet(page: Page, { pulse, kick: kickLabel }: SetLabels) {
-  const sets = page.locator('[data-slot="primary"]').getByRole('table', { name: 'Sets', exact: true });
+  const sets = page.locator('[data-slot="primary"]').getByRole('table', { name: studioName('sets'), exact: true });
   await expect.soft(sets.locator('[data-opens-set="command-kicks"]'), 'The listed Set has its row in the Sets table').toHaveCount(1);
   const kick = variableRow(page, kickLabel);
   await expect.soft(kick, 'The family\'s variable is one row').toHaveCount(1);
@@ -67,7 +67,7 @@ async function holdCampaign(request: APIRequestContext) {
 test('every view of every step of a hold-campaign project renders, with only Service names', { tag: '@jobs' }, async ({ page, request, memberLabels }) => {
   const { snapshot, projectPath } = await holdCampaign(request);
   const expected = serviceProblems((await trainPlan(request, projectPath, snapshot.revision)).window_map!.problems);
-  const tabs = page.getByRole('navigation', { name: 'Details', exact: true }).locator('[role="tab"]:not([aria-disabled="true"])');
+  const tabs = page.getByRole('navigation', { name: studioName('details'), exact: true }).locator('[role="tab"]:not([aria-disabled="true"])');
   const failures = page.getByRole('alert');
   const problems = page.getByRole('button', { name: /^Problems \d+$/ });
 
@@ -101,10 +101,10 @@ test('every view of every step of a hold-campaign project renders, with only Ser
 test('a Set entry row is selected with no Inspector of its own, as with nothing selected', { tag: '@jobs' }, async ({ page, request }) => {
   const { snapshot } = await holdCampaign(request);
   const { pulse, kick } = setLabels(snapshot);
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const inspector = windowInspector(page);
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'loaded-check').click();
-  await page.getByRole('tab', { name: 'Task', exact: true }).click();
+  await tab(page, 'task').click();
   await variableRow(page, kick).getByRole('rowheader').click();
   await expect(inspector).toContainText(kick);
   const entry = variables(page).getByRole('row').filter({ has: page.getByRole('rowheader', { name: new RegExp(`^${pulse}`) }) });
@@ -120,15 +120,15 @@ test('a Loaded Model Evaluate chooses its trials', { tag: '@jobs' }, async ({ pa
   expect(offered.length, 'The Loaded Model Evaluate plans trials').toBeGreaterThan(1);
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'loaded-check').click();
-  await page.getByRole('tab', { name: 'Runs', exact: true }).click();
-  const trials = page.getByRole('region', { name: 'Trials', exact: true });
+  await tab(page, 'runs').click();
+  const trials = page.getByRole('region', { name: studioName('trials'), exact: true });
   await pick(trials.getByRole('combobox'), 'Selected Conditions');
   await expect(trials.getByRole('checkbox'), 'It offers the trials the Service plans').toHaveCount(offered.length);
   const saving = page.waitForResponse((response) => response.request().method() === 'PATCH'
     && new URL(response.url()).pathname === projectPath);
   await trials.getByRole('checkbox').nth(1).check();
   expect((await saving).ok()).toBe(true);
-  await expect(page.getByText('Edited', { exact: true })).toBeHidden();
+  await editsSaved(page);
   const opened = await request.get(`${projectPath}/open`);
   const step = storedStep((await opened.json() as StudioProjectDocument).snapshot, 'loaded-check')!;
   expect(step.base).toMatchObject({ inline: { params: { trial_set: { kind: 'conditions', ids: [offered[1].id] } } } });

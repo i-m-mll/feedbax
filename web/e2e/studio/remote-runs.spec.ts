@@ -7,6 +7,8 @@ import { fixture, mapStep, runName, shownRunLabel, runProjectFixture, seedManage
 import { pick, popupListbox } from './fixtures/controls';
 import { metricPlot } from './fixtures/metricPlot';
 import { trainPlan } from './fixtures/stored';
+import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
+import { runsTable } from './fixtures/page';
 
 test.use({ studioBackend: 'remote' });
 // Every test here needs a Studio of its own kind, which is why each is tagged @jobs; they share one worker.
@@ -24,20 +26,20 @@ test('Machine approval reviews the saved selection and collects the remote resul
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();
-  const machine = page.getByRole('combobox', { name: 'Machine' });
-  await expect(machine).toHaveText('This Mac');
+  const machine = page.getByRole('combobox', { name: studioName('machine') });
+  await expect(machine).toHaveText(studioName('thisMac'));
   await expect(machine.getByRole('img')).toHaveCount(0);
   await machine.click();
   await expect(popupListbox(page).getByRole('option')).toHaveText(['This Mac', 'Rehearsal Machine']);
   await page.keyboard.press('Escape');
   await pick(machine, 'Rehearsal Machine');
-  const run = page.getByRole('button', { name: 'Run', exact: true });
+  const run = page.getByRole('button', { name: studioName('run'), exact: true });
   await run.click();
-  const approval = page.getByRole('dialog', { name: 'Needs approval' });
-  await expect(approval.getByText('Cost ceiling', { exact: true })).toBeVisible();
+  const approval = page.getByRole('dialog', { name: studioRunStatus('awaiting_authorization') });
+  await expect(approval.getByText(studioName('costCeiling'), { exact: true })).toBeVisible();
   await expect(approval.getByText('$0.12', { exact: true })).toBeVisible();
-  await expect(approval.getByText('Expiry', { exact: true })).toBeVisible();
-  await expect(approval.getByText('Results lost', { exact: true })).toBeVisible();
+  await expect(approval.getByText(studioName('expiry'), { exact: true })).toBeVisible();
+  await expect(approval.getByText(studioName('undownloadedResultsDestroyed'), { exact: true })).toBeVisible();
   expect(await attempts()).toEqual([]);
   const activity = await request.get('/api/jobs');
   expect((await activity.json() as StudioJobSnapshot).jobs).toEqual([]);
@@ -47,7 +49,7 @@ test('Machine approval reviews the saved selection and collects the remote resul
     revision: snapshot.revision, run_keys: [key], target: 'rehearsal', token: 'unapproved',
   } });
   expect(direct.status()).toBe(409);
-  await approval.getByRole('button', { name: 'Cancel' }).click();
+  await approval.getByRole('button', { name: studioName('cancel') }).click();
   await expect(approval).toBeHidden();
   expect(await attempts()).toEqual([]);
   expect(await readdir(join(fixtureRoot, 'venues'))).toEqual([]);
@@ -59,24 +61,24 @@ test('Machine approval reviews the saved selection and collects the remote resul
   await run.click();
   await Promise.all([writeFile(downloadGate, ''), writeFile(queueGate, ''), writeFile(openingGate, ''), writeFile(meter, '12345')]);
   const accepted = page.waitForResponse((response) => new URL(response.url()).pathname === `${path}/approve`);
-  const runs = page.getByRole('table', { name: 'Runs', exact: true });
+  const runs = runsTable(page);
   let approvalReceipt: StudioMachineApprovalReceipt;
   try {
     try {
       try {
-        await approval.getByRole('button', { name: 'Approve' }).click();
+        await approval.getByRole('button', { name: studioName('approve') }).click();
         const response = await accepted;
         expect(response.status(), await response.text()).toBe(202);
         approvalReceipt = await response.json() as StudioMachineApprovalReceipt;
         expect(approvalReceipt).toEqual({ session_id: expect.any(String) });
         await expect(approval).toBeHidden();
-        await expect(runs.getByText('Queued', { exact: true })).toBeVisible();
-        await expect(machine.getByRole('img', { name: 'Queued', exact: true })).toBeVisible();
+        await expect(runs.getByText(studioRunStatus('queued'), { exact: true })).toBeVisible();
+        await expect(machine.getByRole('img', { name: studioRunStatus('queued'), exact: true })).toBeVisible();
         expect(await readdir(join(fixtureRoot, 'venues'))).toEqual([]);
       } finally {
         await unlink(queueGate);
       }
-      await expect(runs.getByRole('cell', { name: 'Starting', exact: true }))
+      await expect(runs.getByRole('cell', { name: studioRunStatus('starting'), exact: true }))
         .toHaveAccessibleDescription('Opening machine: starting the worker service');
       const opening = machine.getByRole('img', { name: 'Opening', exact: true });
       await expect(machine).toHaveText('Rehearsal Machine');
@@ -94,8 +96,8 @@ test('Machine approval reviews the saved selection and collects the remote resul
     } finally {
       await unlink(openingGate);
     }
-    await expect(runs.getByText('Downloading', { exact: true })).toBeVisible({ timeout: jobTimeout });
-    const meter = runs.getByRole('progressbar', { name: 'Downloading' });
+    await expect(runs.getByText(studioRunStatus('collecting'), { exact: true })).toBeVisible({ timeout: jobTimeout });
+    const meter = runs.getByRole('progressbar', { name: studioRunStatus('collecting') });
     await expect.poll(async () => Number(await meter.getAttribute('max'))).toBeGreaterThan(0);
     expect(Number(await meter.getAttribute('value'))).toBeLessThan(Number(await meter.getAttribute('max')));
     const live = await request.get('/api/jobs', { params: { project: snapshot.project_id } });
@@ -105,23 +107,23 @@ test('Machine approval reviews the saved selection and collects the remote resul
   } finally {
     await unlink(downloadGate);
   }
-  await expect(runs.getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
+  await expect(runs.getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible({ timeout: jobTimeout });
   const [attempt] = await attempts();
   expect(attempt).toMatchObject({ status: 'succeeded', successful_receipt: expect.any(Object) });
   await page.reload();
   await mapStep(page, 'train').click();
-  await expect(runs.getByText('Done', { exact: true })).toBeVisible();
+  await expect(runs.getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible();
   await page.getByRole('button', { name: /^Activity( \d+)?$/ }).click();
   const card = page.getByRole('region', { name: 'Rehearsal Machine', exact: true });
-  await expect(card.getByText('Closes at', { exact: true })).toBeVisible();
-  await expect(card.getByText('Billed cost', { exact: true })).toBeVisible();
+  await expect(card.getByText(studioName('closesAt'), { exact: true })).toBeVisible();
+  await expect(card.getByText(studioName('billedCost'), { exact: true })).toBeVisible();
   await expect(card.getByText('$0.012345', { exact: true })).toBeVisible();
-  await expect(card.getByText('Idle since', { exact: true })).toBeVisible();
-  await card.getByText('Opening history', { exact: true }).click();
+  await expect(card.getByText(studioName('idleSince'), { exact: true })).toBeVisible();
+  await card.getByText(studioName('openingHistory'), { exact: true }).click();
   await expect(card.getByRole('listitem')).toHaveText([
     /Waiting for a machine/, /Connecting to the machine/, /Starting the worker service/,
   ]);
-  const close = card.getByRole('button', { name: 'Close', exact: true });
+  const close = card.getByRole('button', { name: studioName('close'), exact: true });
   await expect(close).toBeEnabled();
   const closed = page.waitForResponse((response) => new URL(response.url()).pathname ===
     `/api/sessions/${approvalReceipt.session_id}/close`);
@@ -148,7 +150,7 @@ test('Machine approval reviews the saved selection and collects the remote resul
   await page.reload();
   await mapStep(page, 'train').click();
   await runs.getByRole('rowheader', { name: runName('Train') }).getByRole('button').click();
-  await page.getByRole('button', { name: 'Open Run', exact: true }).click();
+  await page.getByRole('button', { name: studioName('openRun'), exact: true }).click();
   await expect(metricPlot(page, 'train_loss').getByRole('img').locator(`path[data-attempt="${attempt.job_id}"]`).first())
     .toBeAttached();
 });
@@ -158,10 +160,10 @@ test('A set of six remote rows keeps its Jobs states and commands across reloads
     'ordinary-files', '20000', '0.001', '0.0011', '0.0012', '0.0013', '0.0014', '0.0015',
   ));
   const path = `${projectPath}/train-runs`;
-  const runs = page.getByRole('table', { name: 'Runs', exact: true });
+  const runs = runsTable(page);
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();
-  await expect(runs.getByText('Not run', { exact: true })).toHaveCount(6);
+  await expect(runs.getByText(studioRunStatus('not_run'), { exact: true })).toHaveCount(6);
   const rows = (await trainPlan(request, projectPath, snapshot.revision)).rows;
   expect(rows).toHaveLength(6);
   const jobs = async () => {
@@ -181,18 +183,18 @@ test('A set of six remote rows keeps its Jobs states and commands across reloads
   };
   const command = (name: string) => page.getByRole('button', { name, exact: true });
 
-  await pick(page.getByRole('combobox', { name: 'Machine' }), /^Rehearsal Machine/);
+  await pick(page.getByRole('combobox', { name: studioName('machine') }), /^Rehearsal Machine/);
   await command('Run').click();
-  const approval = page.getByRole('dialog', { name: 'Needs approval' });
+  const approval = page.getByRole('dialog', { name: studioRunStatus('awaiting_authorization') });
   await expect(approval.getByRole('listitem')).toHaveCount(6);
-  await expect(approval.getByText('Cost ceiling', { exact: true })).toBeVisible();
+  await expect(approval.getByText(studioName('costCeiling'), { exact: true })).toBeVisible();
   expect(await jobs()).toEqual([]);
   const accepted = page.waitForResponse((response) => new URL(response.url()).pathname === `${path}/approve`);
-  await approval.getByRole('button', { name: 'Approve' }).click();
+  await approval.getByRole('button', { name: studioName('approve') }).click();
   const response = await accepted;
   expect(response.status(), await response.text()).toBe(202);
   const { session_id: session } = await response.json() as StudioMachineApprovalReceipt;
-  const queued = runs.getByRole('cell', { name: 'Queued', exact: true });
+  const queued = runs.getByRole('cell', { name: studioRunStatus('queued'), exact: true });
   await expect(queued).toHaveCount(2, { timeout: jobTimeout });
   for (const cell of await queued.all()) await expect(cell).toHaveAccessibleDescription('Waiting for a training slot.');
   await expect.poll(async () => (await jobs()).filter(({ status }) => status === 'running').length,
@@ -200,8 +202,8 @@ test('A set of six remote rows keeps its Jobs states and commands across reloads
   expect((await jobs()).map(({ target }) => target)).toEqual(Array.from({ length: 6 }, () =>
     expect.objectContaining({ kind: 'session', session_id: session })));
   await reopen();
-  await expect(runs.getByText('Queued', { exact: true })).toHaveCount(2);
-  await expect(runs.getByText('Running', { exact: true })).toHaveCount(4);
+  await expect(runs.getByText(studioRunStatus('queued'), { exact: true })).toHaveCount(2);
+  await expect(runs.getByText(studioRunStatus('running'), { exact: true })).toHaveCount(4);
   let active = (await jobs()).filter(({ status }) => status === 'running');
   expect(active.every(({ target }) => target?.kind === 'session' && target.session_id === session)).toBe(true);
   const checkpoint = active[0];
@@ -212,10 +214,10 @@ test('A set of six remote rows keeps its Jobs states and commands across reloads
   const stop = page.waitForResponse((result) => new URL(result.url()).pathname === '/api/jobs/stop');
   await command('Stop').click();
   expect((await stop).status()).toBe(202);
-  await expect(row(checkpoint).getByText('Stopped', { exact: true })).toBeVisible({ timeout: jobTimeout });
+  await expect(row(checkpoint).getByText(studioRunStatus('stopped'), { exact: true })).toBeVisible({ timeout: jobTimeout });
   await reopen();
   await row(checkpoint).getByRole('button').click();
-  await expect(row(checkpoint).getByText('Stopped', { exact: true })).toBeVisible();
+  await expect(row(checkpoint).getByText(studioRunStatus('stopped'), { exact: true })).toBeVisible();
   expect(await job(checkpoint.job_id)).toMatchObject({ status: 'stopped', can_resume: true });
   const continuation = page.waitForResponse((result) =>
     new URL(result.url()).pathname === `/api/jobs/${checkpoint.job_id}/resume`);
@@ -233,10 +235,10 @@ test('A set of six remote rows keeps its Jobs states and commands across reloads
   expect(await job(force.job_id)).toMatchObject({ status: expect.stringMatching(/^(stopped|interrupted)$/) });
 
   await runProjectFixture('web.e2e.studio.fixtures.remote_run_process', studio.home, session, interrupt.job_id);
-  await expect(row(interrupt).getByText('Interrupted', { exact: true })).toBeVisible({ timeout: jobTimeout });
+  await expect(row(interrupt).getByText(studioRunStatus('interrupted'), { exact: true })).toBeVisible({ timeout: jobTimeout });
   await reopen();
   await row(interrupt).getByRole('button').click();
-  await expect(row(interrupt).getByText('Interrupted', { exact: true })).toBeVisible();
+  await expect(row(interrupt).getByText(studioRunStatus('interrupted'), { exact: true })).toBeVisible();
   await expect(command('Resume')).toBeEnabled();
   expect(await job(interrupt.job_id)).toMatchObject({ status: 'interrupted', can_resume: true });
 
@@ -259,23 +261,23 @@ test('Opening refusal survives reload on the exact approved row', { tag: '@slow'
   const refusal = join(studio.home, 'state', 'studio-e2e-remote', 'opening-refusal');
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
   const path = `${projectPath}/train-runs`;
-  const runs = page.getByRole('table', { name: 'Runs', exact: true });
+  const runs = runsTable(page);
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();
-  await pick(page.getByRole('combobox', { name: 'Machine' }), /^Rehearsal Machine/);
-  await page.getByRole('button', { name: 'Run', exact: true }).click();
-  const approval = page.getByRole('dialog', { name: 'Needs approval' });
+  await pick(page.getByRole('combobox', { name: studioName('machine') }), /^Rehearsal Machine/);
+  await page.getByRole('button', { name: studioName('run'), exact: true }).click();
+  const approval = page.getByRole('dialog', { name: studioRunStatus('awaiting_authorization') });
   await writeFile(refusal, '');
   try {
     const ack = page.waitForResponse((response) => new URL(response.url()).pathname === `${path}/approve`);
-    await approval.getByRole('button', { name: 'Approve' }).click();
+    await approval.getByRole('button', { name: studioName('approve') }).click();
     const accepted = await ack;
     expect(accepted.status(), await accepted.text()).toBe(202);
     await expect(approval).toBeHidden();
-    await expect(runs.getByText('Failed', { exact: true })).toBeVisible({ timeout: jobTimeout });
+    await expect(runs.getByText(studioRunStatus('failed'), { exact: true })).toBeVisible({ timeout: jobTimeout });
     await page.reload();
     await mapStep(page, 'train').click();
-    await expect(runs.getByText('Failed', { exact: true })).toBeVisible();
+    await expect(runs.getByText(studioRunStatus('failed'), { exact: true })).toBeVisible();
     await expect(runs.getByRole('cell', { name: /^Failed\b/ }))
       .toContainText('Starting the worker service · The worker service could not be started.');
     const projected = await trainPlan(request, projectPath, snapshot.revision);
@@ -293,8 +295,8 @@ test('The Machine picker follows provider failure and recovery without reload', 
   const { snapshot } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();
-  const machine = page.getByRole('combobox', { name: 'Machine' });
-  const run = page.getByRole('button', { name: 'Run', exact: true });
+  const machine = page.getByRole('combobox', { name: studioName('machine') });
+  const run = page.getByRole('button', { name: studioName('run'), exact: true });
   await pick(machine, 'Rehearsal Machine');
   await writeFile(outage, '');
   try {

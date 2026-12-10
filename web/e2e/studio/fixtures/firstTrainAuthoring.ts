@@ -4,11 +4,13 @@ import {
 } from '../../../src/generated/studioContracts';
 import { mapStep } from './canonicalTrain';
 import { pick } from './controls';
-import { activate, activateMenuItem, number, palette, post, readSaved, startProject } from './studioKeyboard';
+import { palette, post, readSaved } from './page';
+import { activate, activateMenuItem, number, startProject } from './studioKeyboard';
 import { keyLabelled } from './members';
 import { stateLinkKey, trialView } from './trialFields';
 import { modelField, trainSettings } from './serviceViews';
 import { documentKeys, documentPayload, payloadOf, stepKeys, storedDocument, trainField, trainPlan } from './stored';
+import { studioName } from '../../../src/components/activity/studioVocabulary';
 
 /** The Task document a first Train creates: simple reaches, named by its label. */
 const taskDocument = 'simple-reaches';
@@ -30,21 +32,21 @@ export async function authorFirstTrain(
     await number(page, target, String(value));
     await expect.poll(async () => String(await shown())).toBe(String(value));
   };
-  const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
-  const task = page.getByRole('tabpanel', { name: 'Task', exact: true });
-  const objective = page.getByRole('tabpanel', { name: 'Objective', exact: true });
-  const runs = page.getByRole('tabpanel', { name: 'Runs', exact: true });
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  const weight = objective.getByRole('textbox', { name: 'Weight', exact: true });
-  const nBatches = inspector.getByRole('textbox', { name: 'Batches', exact: true });
-  const batchSize = inspector.getByRole('textbox', { name: 'Batch Size', exact: true });
+  const model = page.getByRole('tabpanel', { name: studioName('model'), exact: true });
+  const task = page.getByRole('tabpanel', { name: studioName('task'), exact: true });
+  const objective = page.getByRole('tabpanel', { name: studioName('objective'), exact: true });
+  const runs = page.getByRole('tabpanel', { name: studioName('runs'), exact: true });
+  const inspector = page.getByRole('complementary', { name: studioName('windowInspector'), exact: true });
+  const weight = objective.getByRole('textbox', { name: studioName('weight'), exact: true });
+  const nBatches = inspector.getByRole('textbox', { name: studioName('batches'), exact: true });
+  const batchSize = inspector.getByRole('textbox', { name: studioName('batchSize'), exact: true });
   const terms = (saved: StudioProjectSnapshot) => storedDocument(saved, 'objective')
     ? Object.values(payloadOf(saved, 'objective', objectiveDocumentSchemaId).terms ?? {}) : [];
   const trainValue = (label: string) => () => trainField(request, projectPath, 'train', label);
 
-  await expect(page.getByRole('button', { name: 'New Step', exact: true })).toBeEnabled();
-  await palette(page, 'newStep', 'New Step');
-  await expect(page.getByRole('menu').getByRole('menuitem', { name: 'Train', exact: true })).toBeFocused();
+  await expect(page.getByRole('button', { name: studioName('newStep'), exact: true })).toBeEnabled();
+  await palette(page, 'newStep');
+  await expect(page.getByRole('menu').getByRole('menuitem', { name: studioName('train'), exact: true })).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(model).toBeFocused();
   await page.keyboard.press('Meta+3');
@@ -56,10 +58,10 @@ export async function authorFirstTrain(
   });
   async function add(name: string, category: string) {
     await expect(model).toBeFocused();
-    await expect(model.getByRole('button', { name: 'Lock', exact: true })).toBeEnabled();
+    await expect(model.getByRole('button', { name: studioName('lock'), exact: true })).toBeEnabled();
     await page.keyboard.press('Shift+A');
-    const add = page.getByRole('dialog', { name: 'Add Component', exact: true });
-    await expect(add.getByRole('textbox', { name: 'Components', exact: true })).toBeFocused();
+    const add = page.getByRole('dialog', { name: studioName('addComponent'), exact: true });
+    await expect(add.getByRole('textbox', { name: studioName('components'), exact: true })).toBeFocused();
     await page.keyboard.type(name);
     await activate(page, add.getByRole('region', { name: category, exact: true })
       .getByRole('button', { name: 'Add ' + name, exact: true }));
@@ -126,9 +128,9 @@ export async function authorFirstTrain(
   await connect(source, output.locator('[data-handleid="input:__new_port__"]'));
 
   await page.keyboard.press('Meta+4');
-  await activate(page, objective.getByRole('button', { name: 'Add Term', exact: true }));
-  await activateMenuItem(page, page.getByRole('menu', { name: 'Add Term', exact: true }).getByRole('menuitem', { name: 'Output', exact: true }));
-  await expect(objective.getByRole('textbox', { name: 'Measure', exact: true })).toHaveValue('sqnorm(Output)');
+  await activate(page, objective.getByRole('button', { name: studioName('addTerm'), exact: true }));
+  await activateMenuItem(page, page.getByRole('menu', { name: studioName('addTerm'), exact: true }).getByRole('menuitem', { name: studioName('output'), exact: true }));
+  await expect(objective.getByRole('textbox', { name: studioName('measure'), exact: true })).toHaveValue('sqnorm(Output)');
   await setNumber(weight, 2, async () => terms(await savedProject())[0]?.weight);
   await page.keyboard.press('Meta+1');
   await setNumber(nBatches, totalUpdates, trainValue('Batches'));
@@ -203,7 +205,7 @@ export async function authorFirstTrain(
   expect(await savedProject()).toMatchObject({ project_id: saved.project_id, revision: saved.revision, project: saved.project });
   expect((await plan(saved.revision)).rows).toEqual(before.rows);
   await page.keyboard.press('Meta+4');
-  await expect(objective.getByRole('textbox', { name: 'Measure', exact: true })).toHaveValue('sqnorm(Output)');
+  await expect(objective.getByRole('textbox', { name: studioName('measure'), exact: true })).toHaveValue('sqnorm(Output)');
   await expect(weight).toHaveValue('2');
   await page.keyboard.press('Meta+1');
   await expect(nBatches).toHaveValue(String(totalUpdates));

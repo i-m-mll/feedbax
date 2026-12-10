@@ -5,8 +5,8 @@ import { fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain'
 import { hostCommand } from './fixtures/host';
 import { hostReasons } from './fixtures/stepConditions';
 import { trainPlan } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
+import { runsPanel } from './fixtures/page';
 
 const GIB = 2 ** 30;
 
@@ -23,8 +23,8 @@ async function openSettings(page: Page, request: APIRequestContext) {
   const { snapshot, configuration } = await seedManagedProject(request, []);
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await expect(page.getByRole('heading', { level: 1, name: configuration.project })).toBeVisible();
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  return page.getByRole('region', { name: 'Settings', exact: true });
+  await page.getByRole('button', { name: studioName('settings'), exact: true }).click();
+  return page.getByRole('region', { name: studioName('settings'), exact: true });
 }
 
 /** Submits the Train runs at `indices` of a project whose runs are long, and gives their jobs. */
@@ -46,7 +46,7 @@ async function jobStatus(request: APIRequestContext, jobId: string) {
 // Catches: a setting that shows no machine total, or one that is not kept by the Host.
 test('Memory for Runs shows the machine\'s memory and keeps a changed value', async ({ page, request }) => {
   const settings = await openSettings(page, request);
-  const field = settings.getByRole('textbox', { name: 'Memory for Runs', exact: true });
+  const field = settings.getByRole('textbox', { name: studioName('memoryForRuns'), exact: true });
   const { total, default: half } = await setMemory(request, null);
   await expect(field).toHaveValue(String(Math.round(half / GIB * 10) / 10));
   await expect(settings.locator('[data-machine-memory]')).toContainText(String(Math.round(total / GIB * 10) / 10));
@@ -54,9 +54,9 @@ test('Memory for Runs shows the machine\'s memory and keeps a changed value', as
   await field.press('Enter');
   await expect.poll(async () => (await (await request.get('/api/run-memory')).json() as RunMemory).limit).toBe(3 * GIB);
   await page.reload();
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await expect(page.getByRole('region', { name: 'Settings', exact: true })
-    .getByRole('textbox', { name: 'Memory for Runs', exact: true })).toHaveValue('3');
+  await page.getByRole('button', { name: studioName('settings'), exact: true }).click();
+  await expect(page.getByRole('region', { name: studioName('settings'), exact: true })
+    .getByRole('textbox', { name: studioName('memoryForRuns'), exact: true })).toHaveValue('3');
 });
 
 // Catches: a run waiting for memory drawn as queued or running, or with no word of what it waits for.
@@ -75,10 +75,10 @@ print(max((event["data"]["need"] for event in host.events(0, limit=1024)["events
   const [second] = await submit(request, projectPath, snapshot.revision, [1]);
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await page.getByRole('button', { name: /^Activity( \d+)?$/ }).click();
-  const attempt = page.getByRole('region', { name: 'Activity', exact: true })
+  const attempt = page.getByRole('region', { name: studioName('activity'), exact: true })
     .getByRole('region', { name: configuration.project, exact: true }).locator(`[data-job="${second}"]`);
   await expect(attempt).toContainText('Waiting for memory', { timeout: jobTimeout });
-  await expect(attempt).toContainText('Starting');
+  await expect(attempt).toContainText(studioRunStatus('starting'));
   const stopped = await request.post('/api/jobs/stop', { data: { job_ids: [first, second], mode: 'force' } });
   expect(stopped.ok(), await stopped.text()).toBe(true);
 });
@@ -93,7 +93,7 @@ test('a run that cannot fit fails with its Problem, shown once on the run', { ta
   expect(reason).toContain('Memory for runs');
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').press('Enter');
-  const runs = page.getByRole('tabpanel', { name: 'Runs', exact: true });
-  await expect(runs.getByRole('row').filter({ hasText: 'Failed' })).toContainText(reason, { timeout: jobTimeout });
+  const runs = runsPanel(page);
+  await expect(runs.getByRole('row').filter({ hasText: studioRunStatus('failed') })).toContainText(reason, { timeout: jobTimeout });
   await expect(page.getByText(reason, { exact: true })).toHaveCount(1);
 });

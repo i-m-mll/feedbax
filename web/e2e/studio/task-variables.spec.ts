@@ -1,8 +1,8 @@
 import { expect, test } from './fixtures/studio';
 import { enter, fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
 import { trialField, trialView } from './fixtures/trialFields';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { tab } from './fixtures/page';
 
 // Catches a New that gives anything but a one-epoch task, a variable that is not written once named, a type or value
 // that does not stay on its row, a rename that breaks the names reading it, completion that misses the task's
@@ -13,17 +13,17 @@ test('the Variables table names, types and values a new task\'s variables, and s
   const { snapshot } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
   const primary = page.locator('[data-slot="primary"]');
   const header = primary.locator('.studio-window-slot__header');
-  const table = primary.getByRole('tabpanel').getByRole('table', { name: 'Variables', exact: true });
+  const table = primary.getByRole('tabpanel').getByRole('table', { name: studioName('variables'), exact: true });
   const row = (name: string) => table.getByRole('row').filter({ has: page.getByRole('textbox', { name: `Rename ${name}`, exact: true }) });
-  const value = (name: string) => row(name).getByRole('textbox', { name: 'Value', exact: true });
+  const value = (name: string) => row(name).getByRole('textbox', { name: studioName('value'), exact: true });
   const variables = table.getByRole('row').filter({ has: page.getByRole('textbox', { name: /^Rename / }) });
 
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Task', exact: true }).click();
+  await tab(page, 'task').click();
   await header.getByRole('button', { name: /^Task Document / }).click();
-  await page.getByRole('menu', { name: 'Task Document', exact: true }).getByRole('menuitem', { name: 'New', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Blank', exact: true }).click();
+  await page.getByRole('menu', { name: studioName('taskDocument'), exact: true }).getByRole('menuitem', { name: studioName('new'), exact: true }).click();
+  await page.getByRole('menuitem', { name: studioName('blank'), exact: true }).click();
   await page.keyboard.press('Escape');
   /** The new Task as the Service composes it for the Train's run, once the Train reads it. */
   const task = async () => {
@@ -34,14 +34,14 @@ test('the Variables table names, types and values a new task\'s variables, and s
   await expect(variables).toHaveCount(0);
 
   const add = async (name: string, type: string, text: string) => {
-    await table.getByRole('button', { name: 'Add Variable', exact: true }).click();
-    await enter(table.getByRole('textbox', { name: 'Add Variable', exact: true }), name);
+    await table.getByRole('button', { name: studioName('addVariable'), exact: true }).click();
+    await enter(table.getByRole('textbox', { name: studioName('addVariable'), exact: true }), name);
     await expect(row(name)).toBeVisible();
     if (type !== 'Number') {
       // The value is entered while the Type saves, and is stored after it.
-      await row(name).getByRole('combobox', { name: 'Type', exact: true }).click();
+      await row(name).getByRole('combobox', { name: studioName('type'), exact: true }).click();
       await page.getByRole('option', { name: type, exact: true }).click();
-      await expect(row(name).getByRole('combobox', { name: 'Type', exact: true })).toHaveText(type);
+      await expect(row(name).getByRole('combobox', { name: studioName('type'), exact: true })).toHaveText(type);
     }
     await enter(value(name), text);
     await expect(value(name)).toHaveValue(text);
@@ -50,13 +50,13 @@ test('the Variables table names, types and values a new task\'s variables, and s
   await add('direction', 'Number', '0.5');
   await add('reach', 'Distance', '0.15 m');
 
-  await table.getByRole('button', { name: 'Add Variable', exact: true }).click();
-  await enter(table.getByRole('textbox', { name: 'Add Variable', exact: true }), 'target');
-  await row('target').getByRole('combobox', { name: 'Type', exact: true }).click();
-  await page.getByRole('option', { name: 'Point', exact: true }).click();
+  await table.getByRole('button', { name: studioName('addVariable'), exact: true }).click();
+  await enter(table.getByRole('textbox', { name: studioName('addVariable'), exact: true }), 'target');
+  await row('target').getByRole('combobox', { name: studioName('type'), exact: true }).click();
+  await page.getByRole('option', { name: studioName('pointType'), exact: true }).click();
   await value('target').fill('start + polar(');
   await value('target').pressSequentially('re');
-  await expect(page.getByRole('listbox', { name: 'Completions' }).getByRole('option')).toContainText(['reach']);
+  await expect(page.getByRole('listbox', { name: studioName('completions') }).getByRole('option')).toContainText(['reach']);
   await page.keyboard.press('Tab');
   await page.keyboard.type(', 0.5 rad)');
   await page.keyboard.press('Enter');
@@ -83,7 +83,7 @@ test('the Variables table names, types and values a new task\'s variables, and s
   const reopen = async () => {
     await page.reload();
     await mapStep(page, 'train').click();
-    await page.getByRole('tab', { name: 'Task', exact: true }).click();
+    await tab(page, 'task').click();
   };
   await enter(value('target'), 'start + offset');
   await expect(term).toHaveText('offset');
@@ -140,7 +140,7 @@ test('the Variables table names, types and values a new task\'s variables, and s
   await expect(value('target')).toHaveValue('start + offset');
   expect(await shown()).toEqual(before);
   await expect(row('target').locator('[data-field-problem], [data-field-term]')).toHaveCount(0);
-  await expect(row('radius').getByRole('combobox', { name: 'Type', exact: true })).toHaveText('Distance');
+  await expect(row('radius').getByRole('combobox', { name: studioName('type'), exact: true })).toHaveText('Distance');
 });
 
 // Catches a Task view that cannot be scrolled from most of its area: a wheel over a table that has nothing more to
@@ -148,13 +148,13 @@ test('the Variables table names, types and values a new task\'s variables, and s
 test('a wheel over the Variables table scrolls the Task view', async ({ page, request }) => {
   await page.setViewportSize({ width: 1440, height: 600 });
   const { snapshot } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
-  const panel = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: 'Task', exact: true });
-  const table = panel.getByRole('table', { name: 'Variables', exact: true });
-  const shelf = page.getByRole('region', { name: 'Shelf', exact: true });
+  const panel = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: studioName('task'), exact: true });
+  const table = panel.getByRole('table', { name: studioName('variables'), exact: true });
+  const shelf = page.getByRole('region', { name: studioName('shelf'), exact: true });
 
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Task', exact: true }).click();
+  await tab(page, 'task').click();
   // The shelf takes its height from the view, and gains the Objective's term row once a trial is drawn.
   await expect(shelf.getByRole('group', { name: 'Term 1', exact: true })).toBeVisible();
   const view = await table.evaluateHandle((element) => {

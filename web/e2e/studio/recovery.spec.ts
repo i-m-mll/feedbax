@@ -1,17 +1,18 @@
 import { expect, jobTimeout } from './fixtures/studio';
 import { type Page } from '@playwright/test';
-import type { StudioJobSnapshot, StudioJobSubmission, StudioProjectSnapshot } from '../../src/generated/studioContracts';
+import type { StudioJobSnapshot, StudioJobSubmission } from '../../src/generated/studioContracts';
 import { fixture, mapStep, openResultsSlot, runName, seedManagedProject } from './fixtures/canonicalTrain';
 import { isolatedTest as test, test as sharedTest } from './fixtures/studio';
 import { hostPid, processExists } from './fixtures/studioRecovery';
 import { submittedFor, trainPlan } from './fixtures/stored';
 import { metricPlot } from './fixtures/metricPlot';
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { readSaved, runsPanel, runsTable, tab, windowInspector } from './fixtures/page';
 
 function lossCurve(page: Page) {
   return metricPlot(page, 'train_loss').getByRole('img').locator('polyline');
 }
 
-test.use({ viewport: { width: 1440, height: 900 } });
 sharedTest.use({ viewport: { width: 1440, height: 900 } });
 
 const unreachable = 'Service unreachable';
@@ -20,22 +21,22 @@ test('shows a lost service once in the bottom bar and reconnects by itself', { t
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'), studio.origin);
   await page.goto(studio.origin + '/?project=' + snapshot.project_id);
   await mapStep(page, 'train').click();
-  const runs = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: 'Runs', exact: true });
-  const table = runs.getByRole('table', { name: 'Runs', exact: true });
+  const runs = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: studioName('runs'), exact: true });
+  const table = runs.getByRole('table', { name: studioName('runs'), exact: true });
   await expect(table).toBeVisible();
-  await runs.getByRole('button', { name: 'Split Details', exact: true }).click();
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
-  const model = page.locator('[data-slot="secondary"]').getByRole('tabpanel', { name: 'Model', exact: true });
+  await runs.getByRole('button', { name: studioName('splitDetails'), exact: true }).click();
+  await tab(page, 'model').click();
+  const model = page.locator('[data-slot="secondary"]').getByRole('tabpanel', { name: studioName('model'), exact: true });
   const modelNode = model.locator('.react-flow__node').first();
   await expect(modelNode).toBeVisible();
   const footer = page.locator('[data-studio-focus-region="bottom"]');
-  const run = runs.getByRole('button', { name: 'Run', exact: true });
+  const run = runs.getByRole('button', { name: studioName('run'), exact: true });
   await expect(run).toBeEnabled();
 
   await studio.stopBackend();
   await expect(footer.getByRole('alert')).toHaveText(new RegExp(unreachable));
   await expect(page.getByText(unreachable)).toHaveCount(1);
-  await expect(footer.getByRole('button', { name: 'Retry', exact: true })).toBeEnabled();
+  await expect(footer.getByRole('button', { name: studioName('retry'), exact: true })).toBeEnabled();
   await expect(table).toBeVisible();
   await expect(modelNode).toBeVisible();
   await expect(mapStep(page, 'train')).toBeVisible();
@@ -127,13 +128,13 @@ sharedTest('an endpoint answering with an error fails its own region only', asyn
     route.fulfill({ status: 500, contentType: 'application/json', body: '{"detail":"projection failed"}' }));
   await page.goto(studio.origin + '/?project=' + snapshot.project_id);
   await mapStep(page, 'train').click();
-  const runs = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: 'Runs', exact: true });
-  await expect(runs.getByRole('table', { name: 'Runs', exact: true })).toBeVisible();
-  await runs.getByRole('button', { name: 'Split Details', exact: true }).click();
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
-  const model = page.locator('[data-slot="secondary"]').getByRole('tabpanel', { name: 'Model', exact: true });
+  const runs = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: studioName('runs'), exact: true });
+  await expect(runs.getByRole('table', { name: studioName('runs'), exact: true })).toBeVisible();
+  await runs.getByRole('button', { name: studioName('splitDetails'), exact: true }).click();
+  await tab(page, 'model').click();
+  const model = page.locator('[data-slot="secondary"]').getByRole('tabpanel', { name: studioName('model'), exact: true });
   await expect(model.getByRole('alert')).toHaveText('Model unavailable');
-  await expect(model.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
+  await expect(model.getByRole('button', { name: studioName('retry'), exact: true })).toBeVisible();
   await expect(page.locator('[data-studio-focus-region="bottom"]').getByRole('alert')).toHaveCount(0);
   await expect(runs.getByRole('alert')).toHaveCount(0);
   await expect(page.getByRole('alert')).toHaveCount(1);
@@ -159,10 +160,10 @@ sharedTest('a mounted Model render failure reports to the service and retries on
   }, message);
   await page.goto(studio.origin + '/?project=' + snapshot.project_id);
   await mapStep(page, 'train').click();
-  const runs = page.getByRole('tabpanel', { name: 'Runs', exact: true });
-  const table = runs.getByRole('table', { name: 'Runs', exact: true });
+  const runs = runsPanel(page);
+  const table = runs.getByRole('table', { name: studioName('runs'), exact: true });
   const row = table.getByRole('row').filter({ has: page.getByRole('button') });
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const inspector = windowInspector(page);
   await expect(table).toBeVisible();
   await row.getByRole('button').click();
   await expect(inspector.getByRole('heading')).toBeVisible();
@@ -171,10 +172,10 @@ sharedTest('a mounted Model render failure reports to the service and retries on
     && response.request().postDataJSON()?.message === message);
   void report.catch(() => {});
   // The split opens Scene, which shows this point-mass Model; the new slot then shows Model.
-  await runs.getByRole('button', { name: 'Split Details', exact: true }).click();
-  await expect(page.locator('[data-slot="secondary"]').getByRole('tabpanel', { name: 'Scene', exact: true })).toBeVisible();
-  await page.getByRole('tablist', { name: 'Details' }).getByRole('tab', { name: 'Model', exact: true }).click();
-  const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
+  await runs.getByRole('button', { name: studioName('splitDetails'), exact: true }).click();
+  await expect(page.locator('[data-slot="secondary"]').getByRole('tabpanel', { name: studioName('scene'), exact: true })).toBeVisible();
+  await tab(page, 'model').click();
+  const model = page.getByRole('tabpanel', { name: studioName('model'), exact: true });
   await expect(model.getByRole('alert')).toHaveText('Model failed to render');
   expect((await report).status()).toBe(204);
   const ref = await model.getByRole('alert').getAttribute('data-note-ref');
@@ -186,14 +187,14 @@ sharedTest('a mounted Model render failure reports to the service and retries on
   await expect(inspector.getByRole('heading')).toBeVisible();
   await expect(mapStep(page, 'train')).toBeVisible();
   await expect(table).toBeVisible();
-  const activity = page.getByRole('region', { name: 'Activity', exact: true });
+  const activity = page.getByRole('region', { name: studioName('activity'), exact: true });
   await page.getByRole('button', { name: /^Activity( \d+)?$/ }).click();
-  await expect(activity.getByRole('list', { name: 'Runs', exact: true })).toBeVisible();
-  await activity.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(activity.getByRole('list', { name: studioName('runs'), exact: true })).toBeVisible();
+  await activity.getByRole('button', { name: studioName('close'), exact: true }).click();
 
   const failedReports = () => studio.serviceLog().split(`"message":"${message}"`).length - 1;
   expect(failedReports()).toBe(1);
-  await model.getByRole('button', { name: 'Retry', exact: true }).press('Enter');
+  await model.getByRole('button', { name: studioName('retry'), exact: true }).press('Enter');
   await expect(model).toBeFocused();
   await expect(model.getByRole('alert')).toHaveCount(0);
   await expect(model.locator('.react-flow__node').first()).toBeVisible();
@@ -201,9 +202,7 @@ sharedTest('a mounted Model render failure reports to the service and retries on
   await expect(mapStep(page, 'train')).toBeVisible();
   await runs.focus();
   await expect(inspector.getByRole('heading')).toBeVisible();
-  const saved = await request.get(studio.origin + projectPath);
-  expect(saved.ok()).toBe(true);
-  const current = await saved.json() as StudioProjectSnapshot;
+  const current = await readSaved(request, studio.origin + projectPath);
   expect(current).toMatchObject({ revision: snapshot.revision, presentation_revision: snapshot.presentation_revision });
   expect(current.project).toEqual(snapshot.project);
   expect(failedReports()).toBe(1);
@@ -225,10 +224,10 @@ test('reopens the same live run and restores loss after backend and host restart
 
   await page.goto(studio.origin + mounted);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Runs', exact: true }).click();
+  await tab(page, 'runs').click();
   const submission = page.waitForResponse((response) =>
     new URL(response.url()).pathname === projectPath + '/train-runs' && response.request().method() === 'POST');
-  await page.getByRole('button', { name: 'Run', exact: true }).click();
+  await page.getByRole('button', { name: studioName('run'), exact: true }).click();
   const admission = await submission;
   expect(admission.status()).toBe(202);
   const items = submittedFor((await admission.json() as StudioJobSubmission).items, 'train');
@@ -237,7 +236,7 @@ test('reopens the same live run and restores loss after backend and host restart
   if (!jobId) throw new Error('Studio did not admit the reaching run');
   const job = async () => (await jobs()).find((row) => row.job_id === jobId);
 
-  await page.getByRole('table', { name: 'Runs', exact: true }).getByRole('button').first().click();
+  await runsTable(page).getByRole('button').first().click();
   await openResultsSlot(page);
   const liveLoss = lossCurve(page);
   await expect(liveLoss).toHaveAttribute('points', /\S+ \S+/, { timeout: jobTimeout });
@@ -261,13 +260,13 @@ test('reopens the same live run and restores loss after backend and host restart
   try {
     await reopened.goto(mounted);
     await mapStep(reopened, 'train').click();
-    await reopened.getByRole('tab', { name: 'Runs', exact: true }).click();
+    await reopened.getByRole('tab', { name: studioName('runs'), exact: true }).click();
     const plan = await trainPlan(request, projectPath, snapshot.revision);
     const row = plan.rows.find(({ request_id, attempts }) =>
       request_id === live.request_id && attempts.some((attempt) => attempt.job_id === jobId),
     );
     if (!row) throw new Error('The reopened Plan does not contain the admitted Train attempt');
-    await reopened.locator('[data-slot="primary"]').getByRole('table', { name: 'Runs', exact: true })
+    await reopened.locator('[data-slot="primary"]').getByRole('table', { name: studioName('runs'), exact: true })
       .getByRole('button', { name: runName('Train') }).click();
     await openResultsSlot(reopened);
     const restored = lossCurve(reopened);

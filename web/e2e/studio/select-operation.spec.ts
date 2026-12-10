@@ -6,8 +6,8 @@ import {
 import { enter, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { pick, popupListbox, reveal } from './fixtures/controls';
 import { payloadOf } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { tab, windowInspector } from './fixtures/page';
 
 // Catches a selection that keeps one value of several, a class switch that is refused or cannot be made because its
 // coordinate's values are known only at run, a coordinate left from another dimension without its Problem, and a
@@ -21,12 +21,12 @@ test('a Select is authored by values, range and typed run-time values along the 
     && new URL(response.url()).pathname === path + '/authoring/analyze');
   await page.goto('/?project=' + encodeURIComponent(project));
   await mapStep(page, 'analyze').click();
-  await page.getByRole('tab', { name: 'Analysis', exact: true }).click();
+  await tab(page, 'analysis').click();
   const choices = (await (await read).json() as StudioAnalyzeAuthoring).choices!.select;
-  await page.getByRole('tabpanel', { name: 'Analysis', exact: true })
+  await page.getByRole('tabpanel', { name: studioName('analysis'), exact: true })
     .getByRole('group', { name: 'Select Select', exact: true }).click();
-  await reveal(page, 'Inspector');
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  await reveal(page, 'inspector');
+  const inspector = windowInspector(page);
   const control = (name: string) => inspector.getByRole('combobox', { name, exact: true });
 
   const dimensions = choices.dimension;

@@ -1,5 +1,7 @@
 import { expect, test } from './fixtures/studio';
 import { fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { tab } from './fixtures/page';
 
 test.use({ viewport: { width: 1400, height: 900 } });
 
@@ -13,14 +15,14 @@ test('the Task tab shows whole rows in its Outline and the grid under the Variab
 
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Task', exact: true }).click();
+  await tab(page, 'task').click();
   await primary.locator('.studio-window-slot__header').getByRole('button', { name: /^Task Document / }).click();
-  await page.getByRole('menu', { name: 'Task Document', exact: true }).getByRole('menuitem', { name: 'New', exact: true }).click();
+  await page.getByRole('menu', { name: studioName('taskDocument'), exact: true }).getByRole('menuitem', { name: studioName('new'), exact: true }).click();
   await page.getByRole('menuitem', { name: 'Delayed reaches', exact: true }).click();
   await page.keyboard.press('Escape');
-  const variables = drawer.getByRole('tree', { name: 'Variables', exact: true });
+  const variables = drawer.getByRole('tree', { name: studioName('variables'), exact: true });
   await expect(variables.getByRole('treeitem')).toHaveCount(3);
-  await expect(primary.getByRole('table', { name: 'Epochs', exact: true })).toBeVisible();
+  await expect(primary.getByRole('table', { name: studioName('epochs'), exact: true })).toBeVisible();
 
   const bodies = () => drawer.locator('[data-section="drawer"][data-open] > [data-section-body]').evaluateAll((nodes) =>
     nodes.map((body) => {
@@ -41,6 +43,6 @@ test('the Task tab shows whole rows in its Outline and the grid under the Variab
   expect((await bodies()).some(({ faded }) => faded)).toBe(true);
 
   const view = await primary.locator('.studio-window-slot__body').boundingBox();
-  const grid = await primary.getByRole('table', { name: 'Epochs', exact: true }).boundingBox();
+  const grid = await primary.getByRole('table', { name: studioName('epochs'), exact: true }).boundingBox();
   expect(grid!.y).toBeLessThan(view!.y + view!.height);
 });

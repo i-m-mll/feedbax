@@ -1,12 +1,13 @@
 import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { Page } from '@playwright/test';
 import { expect, test } from './fixtures/studio';
 import { mapCard, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { reveal } from './fixtures/controls';
 import { hold } from './fixtures/heldRequest';
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { windowInspector } from './fixtures/page';
 
-test.use({ viewport: { width: 1440, height: 900 }, studioBackend: 'held' });
+test.use({ studioBackend: 'held' });
 
 const module = 'web.e2e.studio.fixtures.populated';
 
@@ -16,7 +17,6 @@ declare global {
     seenOnChannel?: { ready: boolean; steps: string[] };
   }
 }
-const inspectorOf = (page: Page) => page.getByRole('complementary', { name: 'Inspector', exact: true });
 
 // Catches: a step drawn only once every step has compiled; a compiled step's Inspector waiting for the others; other
 // steps losing what they showed, or Run acting before they compile; a compiled step's status waiting for the others; and
@@ -51,14 +51,14 @@ test('a step compiled first is drawn and inspected while the others keep what th
   page.on('request', (sent) => {
     if (sent.method() === 'POST' && new URL(sent.url()).pathname === `/api/projects/${project}/train-runs`) submitted.push(sent.url());
   });
-  const run = page.getByRole('button', { name: 'Run', exact: true }).first();
+  const run = page.getByRole('button', { name: studioName('run'), exact: true }).first();
   await expect(run).toBeEnabled();
   await run.click();
   await mapStep(page, 'train-0').click();
-  await reveal(page, 'Inspector');
-  const inspector = inspectorOf(page);
+  await reveal(page, 'inspector');
+  const inspector = windowInspector(page);
   await expect(inspector.locator('h3')).toHaveText('Train 0');
-  await expect(inspector.getByRole('textbox', { name: 'Batches', exact: true })).toBeEditable();
+  await expect(inspector.getByRole('textbox', { name: studioName('batches'), exact: true })).toBeEditable();
   await expect(inspector.locator('[aria-busy="true"]')).toHaveCount(0);
   const before = await boxes();
 

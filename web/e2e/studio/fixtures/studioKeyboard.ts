@@ -1,8 +1,7 @@
-import { expect, test, type APIRequestContext, type Locator, type Page, type Request } from '@playwright/test';
+import { expect, test, type Locator, type Page, type Request } from '@playwright/test';
 import { studioName } from '../../../src/components/activity/studioVocabulary';
-import type { ProjectWindowView } from '../../../src/features/projectWindow/projectWindowState';
 import type {
-  NamedFileCreation, StudioProjectCreateFiles, StudioProjectDocument, StudioProjectSnapshot,
+  NamedFileCreation, StudioProjectCreateFiles, StudioProjectDocument,
 } from '../../../src/generated/studioContracts';
 import { popupListbox } from './controls';
 
@@ -57,29 +56,6 @@ export async function chooseStepKind(page: Page, kind: string, keyboard = false)
   await item.click();
 }
 
-export async function palette(page: Page, id: string, label: string) {
-  await page.keyboard.press('Meta+K');
-  const dialog = page.getByRole('dialog', { name: 'Command Palette' });
-  await expect(dialog.getByRole('combobox')).toBeFocused();
-  await page.keyboard.type(label);
-  const item = dialog.getByRole('option').and(dialog.locator(`[data-command-id="${id}"]`));
-  await expect(item).toHaveAccessibleName(new RegExp(`^${label}(?: |$)`));
-  await expect(item).toHaveAttribute('data-command-id', id);
-  await expect(item).toBeEnabled();
-  const options = await dialog.getByRole('option').count();
-  for (let index = 0; index < options && await item.getAttribute('aria-selected') !== 'true'; index += 1) {
-    await page.keyboard.press('ArrowDown');
-  }
-  await expect(item).toHaveAttribute('aria-selected', 'true');
-  await page.keyboard.press('Enter');
-  await expect(dialog).toBeHidden();
-}
-
-export async function openView(page: Page, view: ProjectWindowView) {
-  await palette(page, view, studioName(view));
-  await expect(page.getByRole('tabpanel', { name: studioName(view), exact: true })).toBeVisible();
-}
-
 export async function typeValue(page: Page, target: Locator, value: string) {
   await expect(target).toBeEditable();
   await tabTo(page, target);
@@ -122,41 +98,13 @@ export async function submitOption(page: Page, select: Locator, label: string | 
 /** Chooses the option and waits for the field to show it, taking an Apply To choice when supplied. */
 export async function chooseOption(page: Page, select: Locator, label: string | RegExp, store?: string) {
   await submitOption(page, select, label);
-  if (store) await activateMenuItem(page, page.getByRole('menu', { name: 'Apply To', exact: true }).getByRole('menuitem', { name: store, exact: true }));
+  if (store) await activateMenuItem(page, page.getByRole('menu', { name: studioName('applyTo'), exact: true }).getByRole('menuitem', { name: store, exact: true }));
   await expect(select).toHaveText(label);
-}
-
-export function post(page: Page, path: string) {
-  return page.waitForResponse((response) => response.request().method() === 'POST' && new URL(response.url()).pathname === path);
 }
 
 /** The files a POST to a project's `/files` creates. */
 export function createdFiles(request: Request): NamedFileCreation[] {
   return (request.postDataJSON() as StudioProjectCreateFiles).files;
-}
-
-/** The requests by which Studio writes a project's edits and their Undo and Redo. */
-const projectWrites = [['PATCH', ''], ['POST', '/history/replay'], ['POST', '/model/edit'], ['POST', '/model/undo']] as const;
-
-/**
- * Runs `action` and waits for the project write it makes, so that a read of the project after it, at a revision and
- * then by that revision, sees the write and is not refused as stale.
- */
-export async function written(page: Page, projectPath: string, action: () => Promise<unknown>) {
-  const write = page.waitForResponse((response) => {
-    const method = response.request().method();
-    const { pathname } = new URL(response.url());
-    return projectWrites.some(([writeMethod, route]) => method === writeMethod && pathname === projectPath + route);
-  });
-  await action();
-  const response = await write;
-  expect(response.ok(), await response.text()).toBe(true);
-}
-
-export async function readSaved(request: APIRequestContext, projectPath: string) {
-  const response = await request.get(projectPath);
-  expect(response.ok(), await response.text()).toBe(true);
-  return await response.json() as StudioProjectSnapshot;
 }
 
 /** Selects a row of the Model drawer's Outline by keyboard: Tab into the row's group, then type the row's first word. */
@@ -173,13 +121,13 @@ export async function chooseOutlineRow(page: Page, row: Locator, name: string) {
  */
 export async function startProject(page: Page): Promise<StudioProjectDocument> {
   await page.goto('/');
-  await page.getByRole('dialog', { name: 'Studio', exact: true }).getByRole('button', { name: 'New Project', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'New Project', exact: true });
+  await page.getByRole('dialog', { name: studioName('studio'), exact: true }).getByRole('button', { name: studioName('newProject'), exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: studioName('newProject'), exact: true });
   const name = testProjectName();
-  await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
+  await dialog.getByRole('textbox', { name: studioName('name'), exact: true }).fill(name);
   const creation = page.waitForResponse((response) => response.request().method() === 'POST' &&
     new URL(response.url()).pathname === '/api/projects');
-  await dialog.getByRole('button', { name: 'New Project', exact: true }).click();
+  await dialog.getByRole('button', { name: studioName('newProject'), exact: true }).click();
   expect((await creation).status()).toBe(201);
   await page.waitForURL(/[?&]project=/);
   // The new project opens in a newly loaded page; its keys reach it once its window is drawn.

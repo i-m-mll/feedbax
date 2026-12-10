@@ -1,10 +1,9 @@
 import { expect, test } from './fixtures/studio';
 import type { Page } from '@playwright/test';
-import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { storedStep } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { readSaved } from './fixtures/page';
 
 const study = ['Study'];
 const bank = ['Study', 'Test bank'];
@@ -19,20 +18,16 @@ test('nested groups draw as frames in frames, collapse to one card, keep their s
   const projectId: string = JSON.parse(await runProjectFixture(
     'web.e2e.studio.fixtures.canonical_evaluate', 'seed-nested-groups', studio.home, 'nested-groups',
   ));
-  const saved = async () => {
-    const response = await request.get(`/api/projects/${projectId}`);
-    expect(response.ok(), await response.text()).toBe(true);
-    return await response.json() as StudioProjectSnapshot;
-  };
+  const saved = () => readSaved(request, `/api/projects/${projectId}`);
   const storedPaths = async () => {
     const snapshot = await saved();
     return Object.fromEntries(['train', 'baseline', 'conditions', 'finite'].map((step) => [step, storedStep(snapshot, step)?.group ?? []]));
   };
   async function command(name: string) {
-    await page.getByRole('button', { name: 'Command Palette', exact: true }).click();
-    await page.getByRole('dialog', { name: 'Command Palette' }).getByRole('option', { name, exact: true }).click();
+    await page.getByRole('button', { name: studioName('commandPalette'), exact: true }).click();
+    await page.getByRole('dialog', { name: studioName('commandPalette') }).getByRole('option', { name, exact: true }).click();
   }
-  const drawer = () => page.getByRole('navigation', { name: 'Steps', exact: true });
+  const drawer = () => page.getByRole('navigation', { name: studioName('steps'), exact: true });
   const toggle = (name: string) => drawer().getByRole('button', { name, exact: true });
 
   await page.goto(`/?project=${encodeURIComponent(projectId)}`);

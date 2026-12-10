@@ -188,5 +188,51 @@ for (const path of sources) {
   visit(source);
 }
 
+/** The ids of each text the vocabulary names or gives a run's status, as a test writes them. */
+const vocabularyIds = new Map<string, string[]>();
+for (const [id, text] of Object.entries(vocabulary.status.run)) vocabularyIds.set(text, [`studioRunStatus('${id}')`]);
+for (const [id, text] of Object.entries(vocabulary.name)) vocabularyIds.set(text, [...vocabularyIds.get(text) ?? [], `studioName('${id}')`]);
+const query = /^(?:get|getAll|query|queryAll|find|findAll)By/;
+const textQueries = new Set(['Text', 'Label', 'LabelText', 'Title', 'Placeholder', 'PlaceholderText']);
+const textAssertions = new Set(['toHaveText', 'toContainText', 'toHaveAccessibleName', 'toHaveTextContent']);
+const callee = (node: ts.CallExpression) => ts.isIdentifier(node.expression) ? node.expression.text
+  : ts.isPropertyAccessExpression(node.expression) ? node.expression.name.text : '';
+
+/** Whether the string literal `node` is what a locator or query finds by, or what an assertion reads as text. */
+function findsBy(node: ts.StringLiteral) {
+  let child: ts.Node = node;
+  let parent = node.parent;
+  while (ts.isParenthesizedExpression(parent) || ts.isConditionalExpression(parent) && parent.condition !== child) {
+    child = parent;
+    parent = parent.parent;
+  }
+  if (ts.isPropertyAssignment(parent) && ts.isObjectLiteralExpression(parent.parent) && ts.isCallExpression(parent.parent.parent)) {
+    const option = parent.name.getText();
+    const call = callee(parent.parent.parent);
+    return option === 'name' && query.test(call) && call.endsWith('ByRole')
+      || ['hasText', 'hasNotText'].includes(option) && ['filter', 'locator'].includes(call);
+  }
+  if (!ts.isCallExpression(parent) || parent.arguments[0] !== child) return false;
+  const call = callee(parent);
+  return textAssertions.has(call) || query.test(call) && textQueries.has(call.replace(query, ''));
+}
+
+// Tests find what Studio names by the vocabulary's ids, never by a copy of its text, so a reword changes no test.
+const tests = [
+  ...new Bun.Glob('e2e/**/*.ts').scanSync({ cwd: web, absolute: true }).filter((path) => !path.includes('/fixtures/seeds/')),
+  ...new Bun.Glob('src/**/*.test.{ts,tsx}').scanSync({ cwd: web, absolute: true }),
+];
+for (const path of tests) {
+  const source = ts.createSourceFile(path, await Bun.file(path).text(), ts.ScriptTarget.Latest, true);
+  const visit = (node: ts.Node) => {
+    if (ts.isStringLiteral(node) && vocabularyIds.has(node.text) && findsBy(node)) {
+      const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
+      errors.push(`${relative(web, path)}:${line + 1} '${node.text}' copies the vocabulary; write ${vocabularyIds.get(node.text)!.join(' or ')}`);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+}
+
 for (const error of errors) console.error(error);
 if (errors.length > 0) process.exitCode = 1;

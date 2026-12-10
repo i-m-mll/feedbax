@@ -6,8 +6,8 @@ import { pick } from './fixtures/controls';
 import { figureButton } from './fixtures/members';
 import { chooseStepKind } from './fixtures/studioKeyboard';
 import { payloadOf, storedStep, trainPlan } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { editsSaved, tab } from './fixtures/page';
 
 test('authors an ordered shared Report from a planned Analyze figure', { tag: '@slow' }, async ({ page, request, studio }, info) => {
   const home = studio.home;
@@ -15,8 +15,8 @@ test('authors an ordered shared Report from a planned Analyze figure', { tag: '@
   const project = JSON.parse(await runProjectFixture(module, 'seed', home, 'managed-report'));
   const path = '/api/projects/' + project;
   const mounted = '/?project=' + encodeURIComponent(project);
-  const figures = page.getByRole('tabpanel', { name: 'Figures', exact: true });
-  const document = page.getByRole('tabpanel', { name: 'Document', exact: true });
+  const figures = page.getByRole('tabpanel', { name: studioName('figures'), exact: true });
+  const document = page.getByRole('tabpanel', { name: studioName('document'), exact: true });
   const blocks = document.getByRole('listitem');
   const report = (saved: StudioProjectSnapshot) => payloadOf(saved, 'report', 'feedbax.report_document.v1');
   const inputs = (saved: StudioProjectSnapshot) => storedStep(saved, 'report')?.inputs;
@@ -41,34 +41,34 @@ test('authors an ordered shared Report from a planned Analyze figure', { tag: '@
     await action();
     const response = await patched;
     expect(response.ok(), await response.text()).toBe(true);
-    await expect(page.getByText('Edited', { exact: true })).toBeHidden();
+    await editsSaved(page);
     return await response.json() as StudioProjectSnapshot;
   }
   async function palette(name: string) {
     await page.keyboard.press('Meta+K');
-    const dialog = page.getByRole('dialog', { name: 'Command Palette', exact: true });
+    const dialog = page.getByRole('dialog', { name: studioName('commandPalette'), exact: true });
     await dialog.getByRole('combobox').fill(name);
     await dialog.getByRole('option', { name, exact: true }).press('Enter');
   }
   async function addFigure(name: string) {
-    await document.getByRole('button', { name: 'Add Figure', exact: true }).click();
-    const dialog = page.getByRole('dialog', { name: 'Add Figure', exact: true });
+    await document.getByRole('button', { name: studioName('addFigure'), exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: studioName('addFigure'), exact: true });
     // The picker names a figure by its step and its own name, as the snapshot names them.
     const [names] = Object.values((await snapshot()).variant_names);
-    await pick(dialog.getByRole('combobox', { name: 'Figures' }), `${names.steps.analyze} · ${names.elements.analyze[name]}`);
-    return edit(() => dialog.getByRole('button', { name: 'Add Figure', exact: true }).click());
+    await pick(dialog.getByRole('combobox', { name: studioName('figures') }), `${names.steps.analyze} · ${names.elements.analyze[name]}`);
+    return edit(() => dialog.getByRole('button', { name: studioName('addFigure'), exact: true }).click());
   }
 
   await page.goto(mounted);
-  const variants = page.getByRole('combobox', { name: 'Variant', exact: true });
+  const variants = page.getByRole('combobox', { name: studioName('variant'), exact: true });
   await expect(variants).toHaveText('Baseline');
   await mapStep(page, 'analyze').click();
-  await page.getByRole('tab', { name: 'Figures', exact: true }).click();
+  await tab(page, 'figures').click();
   await expect(figures.getByText('Reach-aligned velocity', { exact: true })).toBeVisible();
   await figureButton(figures, 'profile').click();
   await palette('New Step');
   await chooseStepKind(page, 'Report', true);
-  await expect(document.getByRole('textbox', { name: 'Report Title' })).toHaveValue('Velocity profile');
+  await expect(document.getByRole('textbox', { name: studioName('reportTitle') })).toHaveValue('Velocity profile');
   const created = await snapshot();
   expect(read(created)).toEqual([profile]);
   const map = await windowMap(created.revision);
@@ -88,18 +88,18 @@ test('authors an ordered shared Report from a planned Analyze figure', { tag: '@
 
   await pick(variants, 'Comparison');
   await mapStep(page, 'report').click();
-  await page.getByRole('tab', { name: 'Document', exact: true }).click();
-  await expect(document.getByRole('textbox', { name: 'Report Title' })).toHaveValue('Velocity profile');
-  await expect(document.getByRole('textbox', { name: 'Report Title' })).toBeDisabled();
+  await tab(page, 'document').click();
+  await expect(document.getByRole('textbox', { name: studioName('reportTitle') })).toHaveValue('Velocity profile');
+  await expect(document.getByRole('textbox', { name: studioName('reportTitle') })).toBeDisabled();
   await pick(variants, 'Baseline');
   await mapStep(page, 'report').click();
-  await page.getByRole('tab', { name: 'Document', exact: true }).click();
+  await tab(page, 'document').click();
 
-  await expect(document.getByRole('button', { name: 'Add Text', exact: true })).toBeEnabled();
+  await expect(document.getByRole('button', { name: studioName('addText'), exact: true })).toBeEnabled();
   await palette('Add Text');
-  const addText = page.getByRole('dialog', { name: 'Add Text', exact: true });
-  await addText.getByRole('textbox', { name: 'Text' }).fill('**Velocity** by condition.');
-  await edit(() => addText.getByRole('button', { name: 'Add Text', exact: true }).click());
+  const addText = page.getByRole('dialog', { name: studioName('addText'), exact: true });
+  await addText.getByRole('textbox', { name: studioName('text') }).fill('**Velocity** by condition.');
+  await edit(() => addText.getByRole('button', { name: studioName('addText'), exact: true }).click());
   const ordered = await edit(() => blocks.nth(1).getByRole('button', { name: 'Move Earlier 2' }).click());
   expect(read(ordered)).toEqual([{ markdown: '**Velocity** by condition.' }, profile]);
 
@@ -112,8 +112,8 @@ test('authors an ordered shared Report from a planned Analyze figure', { tag: '@
   expect(inputs(removed)).toEqual(inputs(ordered));
   expect(report(removed).blocks).toEqual(report(repeated).blocks);
 
-  await document.getByRole('textbox', { name: 'Report Title' }).focus();
-  await page.getByRole('tab', { name: 'Document', exact: true }).focus();
+  await document.getByRole('textbox', { name: studioName('reportTitle') }).focus();
+  await tab(page, 'document').focus();
   const undone = await edit(() => page.keyboard.press('Meta+Z'));
   expect(report(undone)).toEqual(report(additional));
   expect(inputs(undone)).toEqual(inputs(additional));
@@ -121,7 +121,7 @@ test('authors an ordered shared Report from a planned Analyze figure', { tag: '@
   expect(report(redone)).toEqual(report(removed));
   expect(inputs(redone)).toEqual(inputs(removed));
 
-  const permissive = await edit(() => pick(document.getByRole('combobox', { name: 'Completeness' }), 'Allow Omissions'));
+  const permissive = await edit(() => pick(document.getByRole('combobox', { name: studioName('completeness') }), 'Allow Omissions'));
   const changed = await requests(permissive.revision);
   expect(changed.report.base).toMatch(/^report:/);
   expect(changed.report.base).not.toBe(original.report.base);
@@ -142,8 +142,8 @@ test('authors an ordered shared Report from a planned Analyze figure', { tag: '@
 
   await page.reload();
   await mapStep(page, 'report').click();
-  await page.getByRole('tab', { name: 'Document', exact: true }).click();
-  await expect(document.getByRole('combobox', { name: 'Completeness' })).toHaveText('Allow Omissions');
+  await tab(page, 'document').click();
+  await expect(document.getByRole('combobox', { name: studioName('completeness') })).toHaveText(studioName('allowOmissions'));
   await expect(blocks).toHaveCount(3);
   const reopened = await snapshot();
   expect(reopened.revision).toBe(permissive.revision);
@@ -160,9 +160,9 @@ test('authors an ordered shared Report from a planned Analyze figure', { tag: '@
 test('draws a Report block once per run of its source, by its Runs field', { tag: '@slow' }, async ({ page, request, studio }) => {
   const project = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.managed_report', 'seed_repeat', studio.home, 'repeat'));
   const path = '/api/projects/' + project;
-  const document = page.getByRole('tabpanel', { name: 'Document', exact: true });
-  const runs = document.getByRole('combobox', { name: 'Runs', exact: true });
-  const layout = document.getByRole('combobox', { name: 'Layout', exact: true });
+  const document = page.getByRole('tabpanel', { name: studioName('document'), exact: true });
+  const runs = document.getByRole('combobox', { name: studioName('runs'), exact: true });
+  const layout = document.getByRole('combobox', { name: studioName('repeatLayout'), exact: true });
   const stored = (saved: StudioProjectSnapshot) => ({
     block: payloadOf(saved, 'report', 'feedbax.report_document.v1').blocks[0],
     input: storedStep(saved, 'report')?.inputs?.['figure-profile'],
@@ -173,13 +173,13 @@ test('draws a Report block once per run of its source, by its Runs field', { tag
     await action();
     const response = await patched;
     expect(response.ok(), await response.text()).toBe(true);
-    await expect(page.getByText('Edited', { exact: true })).toBeHidden();
+    await editsSaved(page);
     return await response.json() as StudioProjectSnapshot;
   }
 
   await page.goto('/?project=' + encodeURIComponent(project));
   await mapStep(page, 'report').click();
-  await page.getByRole('tab', { name: 'Document', exact: true }).click();
+  await tab(page, 'document').click();
   await expect(runs).toHaveText(/ · One$/);
   await expect(layout).toBeHidden();
 
@@ -195,7 +195,7 @@ test('draws a Report block once per run of its source, by its Runs field', { tag
 
   await document.getByRole('listitem').first().focus();
   await page.keyboard.press('Meta+K');
-  const palette = page.getByRole('dialog', { name: 'Command Palette', exact: true });
+  const palette = page.getByRole('dialog', { name: studioName('commandPalette'), exact: true });
   await palette.getByRole('combobox').fill('Edit Runs');
   await palette.getByRole('option', { name: /^Edit Runs/ }).press('Enter');
   await expect(runs).toBeFocused();

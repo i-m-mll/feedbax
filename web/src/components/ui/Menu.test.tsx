@@ -4,6 +4,7 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import { useRef } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from './Menu';
+import { studioName } from '@/components/activity/studioVocabulary';
 
 function Fields({ open }: { open: boolean }) {
   const text = useRef<HTMLInputElement>(null);
@@ -38,20 +39,20 @@ async function close(rerender: (ui: React.ReactElement) => void, during: () => v
   await act(async () => {});
   act(during);
   await finish();
-  await waitFor(() => expect(screen.queryByRole('menu', { name: 'Kinds' })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('menu', { name: studioName('kinds') })).toBeNull());
 }
 
 it('leaves focus where the person moved it while the menu was closing', async () => {
   const { rerender } = render(<Fields open />);
   await act(async () => {});
-  await close(rerender, () => screen.getByRole('textbox', { name: 'Type' }).focus());
-  expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Type' }));
+  await close(rerender, () => screen.getByRole('textbox', { name: studioName('type') }).focus());
+  expect(document.activeElement).toBe(screen.getByRole('textbox', { name: studioName('type') }));
 });
 
 it('returns focus to its final target when focus stayed in the menu', async () => {
   const { rerender } = render(<Fields open />);
   await act(async () => {});
-  act(() => { screen.getByRole('menuitem', { name: 'Sweep' }).focus(); });
+  act(() => { screen.getByRole('menuitem', { name: studioName('sweep') }).focus(); });
   await close(rerender, () => {});
   expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Rate' }));
 });

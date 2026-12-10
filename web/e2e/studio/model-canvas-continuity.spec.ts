@@ -1,11 +1,11 @@
 import { expect, test } from './fixtures/studio';
 import type { Locator, Page } from '@playwright/test';
 import { enter, fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
-import { palette, startProject } from './fixtures/studioKeyboard';
+import { detailsDrawer, palette, tab, windowInspector } from './fixtures/page';
+import { startProject } from './fixtures/studioKeyboard';
 import { hold } from './fixtures/heldRequest';
 import { modelField } from './fixtures/serviceViews';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
 
 type Box = { x: number; y: number; width: number; height: number };
 type FrameWindow = Window & { cardFrames?: Box[]; stopCardFrames?: () => void };
@@ -14,7 +14,7 @@ async function openModel(page: Page, projectId: string) {
   await page.goto(`/?project=${projectId}`);
   await mapStep(page, 'train').click();
   await page.keyboard.press('Meta+2');
-  return page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: 'Model', exact: true });
+  return page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: studioName('model'), exact: true });
 }
 
 /** Waits until the Model projection has drawn @inputs' Task-signal rows, which lengthen that card when they land. */
@@ -69,7 +69,7 @@ test('a dragged Model card keeps its place and shape from release until its move
   expect(frames.length).toBeGreaterThan(1);
   for (const box of frames) expect(near(box)).toEqual(near(dropped));
   await page.keyboard.press('Meta+K');
-  const palette = page.getByRole('dialog', { name: 'Command Palette' });
+  const palette = page.getByRole('dialog', { name: studioName('commandPalette') });
   await page.keyboard.type('Undo');
   await expect(palette.locator('[data-command-id="undo"]')).toHaveAccessibleName(/^Undo Move Card\b/);
 });
@@ -95,8 +95,8 @@ test('a Model card added from the Library moves and redraws no other card', asyn
   const model = await openModel(page, snapshot.project_id);
   await expect(model.locator('.react-flow__node[data-id="cell"]')).toHaveClass(/\bdraggable\b/);
   await projected(model);
-  const drawer = page.getByRole('complementary', { name: 'Details Drawer', exact: true });
-  await drawer.getByRole('textbox', { name: 'Search Library', exact: true }).fill('GRU');
+  const drawer = detailsDrawer(page);
+  await drawer.getByRole('textbox', { name: studioName('searchLibrary'), exact: true }).fill('GRU');
   const before = await model.locator('.react-flow__node').evaluateAll((nodes) => nodes.map((node) => (node as HTMLElement).dataset.id!));
   await page.evaluate(() => {
     const state = window as CardFrames;
@@ -162,17 +162,17 @@ test('a Model card added from the Library moves and redraws no other card', asyn
  */
 test('Model cards added from the Library overlap no other card and stay put across a reload', async ({ page }) => {
   await startProject(page);
-  await palette(page, 'newStep', 'New Step');
-  await expect(page.getByRole('menu').getByRole('menuitem', { name: 'Train', exact: true })).toBeFocused();
+  await palette(page, 'newStep');
+  await expect(page.getByRole('menu').getByRole('menuitem', { name: studioName('train'), exact: true })).toBeFocused();
   await page.keyboard.press('Enter');
-  const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
+  const model = page.getByRole('tabpanel', { name: studioName('model'), exact: true });
   await expect(model).toBeFocused();
-  const drawer = page.getByRole('complementary', { name: 'Details Drawer', exact: true });
+  const drawer = detailsDrawer(page);
   const cards = model.locator('.react-flow__node.draggable');
   await expect(cards).toHaveCount(2);
-  await drawer.getByRole('textbox', { name: 'Search Library', exact: true }).fill('Linear');
+  await drawer.getByRole('textbox', { name: studioName('searchLibrary'), exact: true }).fill('Linear');
   for (const count of [3, 4]) {
-    await drawer.getByRole('listbox', { name: 'Runtime', exact: true }).getByRole('option', { name: 'Linear', exact: true }).dblclick();
+    await drawer.getByRole('listbox', { name: 'Runtime', exact: true }).getByRole('option', { name: studioName('linear'), exact: true }).dblclick();
     await expect(cards).toHaveCount(count);
   }
   const boxes = await cards.evaluateAll((nodes) => nodes.map((node) => {
@@ -190,7 +190,7 @@ test('Model cards added from the Library overlap no other card and stay put acro
   const shown = await flow();
   await page.reload();
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
+  await tab(page, 'model').click();
   await expect(cards).toHaveCount(4);
   expect(await flow()).toEqual(shown);
 });
@@ -226,7 +226,7 @@ test('a moved Model card is stored under its compact address and is drawn there 
 
   await page.reload();
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
+  await tab(page, 'model').click();
   await projected(model);
   expect(await card.evaluate((node) => (node as HTMLElement).style.transform)).toBe(moved);
 });
@@ -240,14 +240,14 @@ test('a Model card renamed while a later projection loads keeps the name field f
     (body as { revision?: string }).revision !== snapshot.revision);
   const card = model.locator('.react-flow__node[data-id="cell"]');
   await card.locator('header').click();
-  const hidden = page.getByRole('complementary', { name: 'Inspector', exact: true })
+  const hidden = windowInspector(page)
     .getByRole('textbox', { name: 'Hidden size', exact: true });
   await expect(hidden).toBeEditable();
   await enter(hidden, (await hidden.inputValue()) === '17' ? '19' : '17');
   await projection.sent;
   await card.locator('header').click();
   await page.keyboard.press('F2');
-  const name = card.getByRole('textbox', { name: 'Name', exact: true });
+  const name = card.getByRole('textbox', { name: studioName('name'), exact: true });
   await expect(name).toBeFocused();
   await page.keyboard.type('Renamed');
   const before = await card.evaluate((element) => element.innerHTML);
@@ -266,7 +266,7 @@ test('a Model field edited while a card move saves stays editable and saves afte
   const model = await openModel(page, snapshot.project_id);
   const card = model.locator('.react-flow__node[data-id="cell"]');
   await card.locator('header').click();
-  const hidden = page.getByRole('complementary', { name: 'Inspector', exact: true })
+  const hidden = windowInspector(page)
     .getByRole('textbox', { name: 'Hidden size', exact: true });
   await expect(hidden).toBeEditable();
   const original = await hidden.inputValue();

@@ -3,8 +3,6 @@ import { studioFormat, studioName } from '../../src/components/activity/studioVo
 import type { StudioJobSubmission } from '../../src/generated/studioContracts';
 import { mapCard, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 
-test.use({ viewport: { width: 1440, height: 900 } });
-
 // Catches: no Run on a step whose inputs have not run, a Train started without the question, a Cancel that still
 // submits, a chain that needs a second click, and a Run that stays enabled once everything is Done.
 test('Run on an Analyze with nothing run asks once about its Train, then brings the chain to Done', { tag: '@jobs' },
@@ -27,7 +25,7 @@ test('Run on an Analyze with nothing run asks once about its Train, then brings 
     const trains = confirmation.locator('li[data-run-id]');
     await expect(trains).toHaveCount(1);
     await expect(trains).toHaveAttribute('data-run-id', /"train"/);
-    await expect(trains).toContainText('Train');
+    await expect(trains).toContainText(studioName('train'));
     await expect(trains).toContainText(studioFormat('notRunBefore'));
     await confirmation.getByRole('button', { name: studioName('cancel'), exact: true }).click();
     await expect(confirmation).toBeHidden();

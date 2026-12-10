@@ -5,10 +5,9 @@ import { expectVisibleFocus } from './fixtures/studioAccessibility';
 import { driveAttachments, timedDrive, unwiredTask } from './fixtures/seeds/modelKeyboardConnection';
 import { payloadOf, thaw } from './fixtures/seeds/registry';
 import { payloadOf as storedPayload } from './fixtures/stored';
-import { palette } from './fixtures/studioKeyboard';
+import { palette, tab } from './fixtures/page';
 import { keyLabelled } from './fixtures/members';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
 
 const modelId = 'point-mass';
 
@@ -18,7 +17,7 @@ test('connects the saved Model task signal from the keyboard', async ({ page, re
   if (!firstWire) throw new Error('Expected the saved task wire in the managed fixture');
   const signal = firstWire.source.port;
   const { snapshot, projectPath } = await seedManagedProject(request, await unwiredTask());
-  const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: 'Model', exact: true });
+  const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: studioName('model'), exact: true });
   const source = model.locator(`[data-handleid="output:@task:${signal}"]`);
   const input = model.locator('[data-id="cell"] [data-handleid="input:input"]');
   const post = (operation: 'connections' | 'edit') => page.waitForResponse((response) =>
@@ -92,7 +91,7 @@ test('a wire drawn to an occupied input of another type replaces its wire, keepi
     command: { operation: { op: 'route_wire', address: wire, waypoints: [waypoint] } },
   } });
   expect(routed.ok(), await routed.text()).toBe(true);
-  const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: 'Model', exact: true });
+  const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: studioName('model'), exact: true });
   const source = model.locator('[data-id="@inputs"] [data-handleid="output:target_pos"]');
   const force = model.locator('[data-id="@outputs"] [data-handleid="input:command"]');
   const edge = model.locator('.react-flow__edge[data-id="command"]');
@@ -152,14 +151,14 @@ test('a wire drawn to an occupied input of another type replaces its wire, keepi
   // The mismatch is stored: after a reload the wire carries its Problem.
   await page.reload();
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
-  await expect(model.locator('.studio-model-attachments').getByRole('img', { name: 'Problem', exact: true }))
+  await tab(page, 'model').click();
+  await expect(model.locator('.studio-model-attachments').getByRole('img', { name: studioName('problem'), exact: true }))
     .toHaveAccessibleDescription(/expected unit s, received m/);
   // Problems lists each Problem the canvas marks.
   const marked = await model.locator('[role="img"][aria-label="Problem"][aria-description]')
     .evaluateAll((marks) => marks.map((mark) => mark.getAttribute('aria-description')!));
   expect(marked.length).toBeGreaterThan(0);
-  await palette(page, 'problems', 'Problems');
-  const listed = page.getByRole('dialog', { name: 'Problems', exact: true }).getByRole('button');
+  await palette(page, 'problems');
+  const listed = page.getByRole('dialog', { name: studioName('problems'), exact: true }).getByRole('button');
   for (const reason of new Set(marked)) await expect(listed.filter({ hasText: reason }).first()).toBeVisible();
 });

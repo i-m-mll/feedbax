@@ -1,28 +1,25 @@
-import { expect, test, jobTimeout } from './fixtures/studio';
+import { expect, test } from './fixtures/studio';
 import type { Locator, Page, Request, Response } from '@playwright/test';
-import type {
-  StudioJobSubmission, StudioProjectSnapshot, StudioSavedEvaluationReplayRequest, TrialMean,
-} from '../../src/generated/studioContracts';
+import type { StudioProjectSnapshot, StudioSavedEvaluationReplayRequest, TrialMean } from '../../src/generated/studioContracts';
 import type { TrialReplay } from '../../src/api/jobs';
 import { replayOf } from './fixtures/replay';
 import { fixture, mapStep, runProjectFixture, seedManagedProject, stepTrials } from './fixtures/canonicalTrain';
 import { sceneTrialBatch } from './fixtures/seeds/sceneTrial';
 import { alignMean, pick, showTrials, trialPicker, trialPopup } from './fixtures/controls';
-import { submittedFor, taskMemberLabels } from './fixtures/stored';
+import { taskMemberLabels } from './fixtures/stored';
 import { elementKey } from '../../src/features/projectWindow/elementSelection';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { detailsDrawer, readSaved, runStep, runsTable, tab, windowInspector } from './fixtures/page';
 
 const footer = (page: Page) => page.locator('[data-studio-focus-region="bottom"]');
-const scene = (page: Page) => page.getByRole('tabpanel', { name: 'Scene', exact: true });
+const scene = (page: Page) => page.getByRole('tabpanel', { name: studioName('scene'), exact: true });
 const element = (page: Page, name: string) => scene(page).getByRole('button', { name: `Select ${name}`, exact: true });
-const tab = (page: Page, name: string) => page.getByRole('tablist', { name: 'Details' }).getByRole('tab', { name, exact: true });
 
 async function openScene(page: Page, projectId: string, step: string) {
   await page.goto(`/?project=${projectId}`);
   await mapStep(page, step).click();
-  await tab(page, 'Scene').click();
-  await expect(scene(page).getByRole('group', { name: 'Scene', exact: true })).toBeVisible();
+  await tab(page, 'scene').click();
+  await expect(scene(page).getByRole('group', { name: studioName('scene'), exact: true })).toBeVisible();
 }
 
 /** Where the shown trial's mark is drawn, in the canvas's coordinates. */
@@ -47,7 +44,7 @@ test('with nothing run, the Scene draws the nominal trial\'s start and goal and 
   await expect(target.locator('[data-scene-possible]')).toHaveCount(8);
   const plant = element(page, 'Point mass');
   await expect.poll(() => shown(plant)).toEqual(await shown(start));
-  await page.getByRole('complementary', { name: 'Details Drawer', exact: true }).getByRole('tree', { name: 'Outline', exact: true })
+  await detailsDrawer(page).getByRole('tree', { name: studioName('outline'), exact: true })
     .getByRole('treeitem', { name: 'target Marker', exact: true }).click();
   await expect(target).toHaveAttribute('aria-pressed', 'true');
 });
@@ -56,22 +53,22 @@ test('with nothing run, the Scene draws the nominal trial\'s start and goal and 
 test('selecting and deselecting leave the drawing where it is', async ({ page, request }) => {
   const { snapshot } = await seedManagedProject(request, await sceneTrialBatch(2));
   await openScene(page, snapshot.project_id, 'train');
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const inspector = windowInspector(page);
   const box = () => element(page, 'target').locator('[data-scene-shown]').boundingBox();
   await expect(element(page, 'target').locator('[data-scene-shown]')).toHaveCount(1);
   await expect(inspector).toHaveCount(0);
   const before = await box();
-  const slot = (await scene(page).getByRole('group', { name: 'Scene', exact: true }).boundingBox())!;
+  const slot = (await scene(page).getByRole('group', { name: studioName('scene'), exact: true }).boundingBox())!;
 
   await element(page, 'start').locator('[data-scene-shown]').click();
   await expect(inspector).toBeVisible();
-  await expect.poll(async () => (await scene(page).getByRole('group', { name: 'Scene', exact: true }).boundingBox())!.width)
+  await expect.poll(async () => (await scene(page).getByRole('group', { name: studioName('scene'), exact: true }).boundingBox())!.width)
     .toBeLessThan(slot.width);
   expect(await box()).toEqual(before);
 
   await page.mouse.click(slot.x + 4, slot.y + 4);
   await expect(inspector).toHaveCount(0);
-  await expect.poll(async () => (await scene(page).getByRole('group', { name: 'Scene', exact: true }).boundingBox())!.width)
+  await expect.poll(async () => (await scene(page).getByRole('group', { name: studioName('scene'), exact: true }).boundingBox())!.width)
     .toBe(slot.width);
   expect(await box()).toEqual(before);
 });
@@ -103,7 +100,7 @@ test('the rail\'s Axes toggle hides the Scene\'s axes, and the window remembers 
   const { snapshot } = await seedManagedProject(request, await sceneTrialBatch(2));
   await openScene(page, snapshot.project_id, 'train');
   const axes = scene(page).locator('[data-scene-axis]');
-  const control = scene(page).getByRole('toolbar').getByRole('button', { name: 'Axes', exact: true });
+  const control = scene(page).getByRole('toolbar').getByRole('button', { name: studioName('axes'), exact: true });
   await expect(axes).toHaveCount(2);
   await expect(control).toHaveAttribute('aria-pressed', 'true');
   await control.click();
@@ -122,7 +119,7 @@ test('a Point signal appears in the Scene once the playhead passes its start', a
   const target = element(page, 'target position');
   await expect(element(page, 'start').locator('[data-scene-shown]')).toHaveCount(1);
   await expect(target).toHaveCount(0);
-  await footer(page).getByRole('slider', { name: 'Playback Position' }).press('End');
+  await footer(page).getByRole('slider', { name: studioName('playbackPosition') }).press('End');
   await expect(target.locator('[data-scene-shown]')).toHaveCount(1);
 });
 
@@ -132,27 +129,12 @@ test('a Point signal appears in the Scene once the playhead passes its start', a
  */
 async function doneEvaluationScene(page: Page, home: string, seed: string, scenario: string, after: readonly string[] = []) {
   const projectId = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.canonical_evaluate', seed, home, scenario));
-  const runs = `/api/projects/${projectId}/train-runs`;
-  const plans = page.getByRole('table', { name: 'Runs', exact: true });
-  const run = async (step: string) => {
-    await mapStep(page, step).click();
-    await tab(page, 'Runs').click();
-    const accepted = page.waitForResponse((response) => response.request().method() === 'POST' && new URL(response.url()).pathname === runs);
-    await page.getByRole('button', { name: 'Run', exact: true }).click();
-    const response = await accepted;
-    expect(response.status(), await response.text()).toBe(202);
-    const submitted = submittedFor((await response.json() as StudioJobSubmission).items, step);
-    expect(submitted.length).toBeGreaterThan(0);
-    expect(submitted.every(({ disposition }) => disposition === 'admitted'), JSON.stringify(submitted)).toBe(true);
-    await expect(plans.getByText('Done', { exact: true }).first()).toBeVisible({ timeout: jobTimeout });
-  };
+  const projectPath = `/api/projects/${projectId}`;
   await page.goto(`/?project=${encodeURIComponent(projectId)}`);
-  await run('train');
-  await run('baseline');
-  for (const step of after) await run(step);
+  for (const step of ['train', 'baseline', ...after]) await runStep(page, projectPath, step);
   if (after.length) await mapStep(page, 'baseline').click();
-  await plans.getByRole('button', { name: /^\d+ Baseline$/ }).click();
-  await tab(page, 'Scene').click();
+  await runsTable(page).getByRole('button', { name: /^\d+ Baseline$/ }).click();
+  await tab(page, 'scene').click();
   return projectId;
 }
 
@@ -171,7 +153,7 @@ test('with a Done evaluation the mechanism at the last step is at its path\'s en
   await expect(trialPicker(page)).toHaveText(/^trial 1 of \d+$/);
   const track = scene(page).locator('[data-scene-track]');
   await expect(track).toHaveCount(1);
-  await footer(page).getByRole('slider', { name: 'Playback Position' }).press('End');
+  await footer(page).getByRole('slider', { name: studioName('playbackPosition') }).press('End');
   const end = await track.evaluate((line: SVGPolylineElement) => {
     const last = line.points.getItem(line.points.numberOfItems - 1);
     return [last.x, last.y];
@@ -186,7 +168,7 @@ test('with a Done evaluation the mechanism at the last step is at its path\'s en
   await mapStep(page, 'conditions').click();
   await expect(trialPicker(page)).toHaveText(/^trial 1 of \d+$/);
   await trialPicker(page).click();
-  await expect(trialPopup(page).getByRole('group', { name: 'Trials', exact: true }).getByRole('button', { name: 'All', exact: true })).toBeEnabled();
+  await expect(trialPopup(page).getByRole('group', { name: studioName('trials'), exact: true }).getByRole('button', { name: studioName('allTrials'), exact: true })).toBeEnabled();
   await page.keyboard.press('Escape');
 });
 
@@ -200,7 +182,7 @@ test('an Evaluate of a two-replicate Train plays in the Scene, and picking repli
     }
   });
   const projectId = await doneEvaluationScene(page, studio.home, 'seed-two-replicates', 'scene-replicates');
-  const { revision } = await (await request.get(`/api/projects/${projectId}`)).json() as StudioProjectSnapshot;
+  const { revision } = await readSaved(request, `/api/projects/${projectId}`);
   const [recorded] = (await stepTrials(request, `/api/projects/${projectId}`, revision, { variant: 'default', step: 'baseline' })).recorded;
   expect(recorded.length).toBeGreaterThan(0);
   expect(recorded.every(({ name }) => name)).toBe(true);
@@ -208,16 +190,16 @@ test('an Evaluate of a two-replicate Train plays in the Scene, and picking repli
   const entries = await trialPopup(page).getByRole('radio').allInnerTexts();
   await page.keyboard.press('Escape');
   expect(recorded.filter(({ name }) => !entries.some((text) => text.includes(name!))), 'The picker names every recorded trial').toEqual([]);
-  const replicate = footer(page).getByRole('combobox', { name: 'Replicate', exact: true });
+  const replicate = footer(page).getByRole('combobox', { name: studioName('replicate'), exact: true });
   await expect(replicate).toHaveText('replicate 1 of 2');
   const track = scene(page).locator('[data-scene-track]');
   await expect(track).toHaveCount(1);
-  await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: studioName('retry'), exact: true })).toHaveCount(0);
   const points = () => track.getAttribute('points');
   const first = await points();
   await pick(replicate, 'replicate 2 of 2');
   await expect.poll(points).not.toBe(first);
-  await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: studioName('retry'), exact: true })).toHaveCount(0);
   expect(replays.length).toBeGreaterThan(1);
   expect(replays.every(({ ok }) => ok)).toBe(true);
   expect(new Set(replays.map(({ replicate }) => replicate))).toEqual(new Set([0, 1]));
@@ -228,15 +210,15 @@ test('an Evaluate of a two-replicate Train plays in the Scene, and picking repli
 test('All on a Done evaluation draws every trial\'s path, the picked one heavier, and Trails end them at the playhead', { tag: '@jobs' }, async ({ page, studio }) => {
   await doneEvaluationScene(page, studio.home, 'seed-eight-trials', 'scene-trials');
   await expect(trialPicker(page)).toHaveText('trial 1 of 8');
-  await footer(page).getByRole('button', { name: 'Shelf', exact: true }).click();
-  const shelf = page.getByRole('region', { name: 'Shelf', exact: true });
+  await footer(page).getByRole('button', { name: studioName('shelf'), exact: true }).click();
+  const shelf = page.getByRole('region', { name: studioName('shelf'), exact: true });
   await showTrials(page, 'All');
   await expect(trialPicker(page)).toHaveText('8 trials');
   const tracks = scene(page).locator('[data-scene-track]');
   await expect(tracks).toHaveCount(8);
   const widths = await tracks.evaluateAll((lines) => lines.map((line) => Number(line.getAttribute('stroke-width'))));
   expect(widths.filter((width) => width === Math.max(...widths))).toHaveLength(1);
-  await shelf.getByRole('button', { name: 'Trails', exact: true }).click();
+  await shelf.getByRole('button', { name: studioName('trails'), exact: true }).click();
   await expect.poll(() => tracks.evaluateAll((lines) => (lines as SVGPolylineElement[]).map((line) => line.points.numberOfItems)))
     .toEqual(Array(8).fill(1));
 });
@@ -277,9 +259,9 @@ test('Mean by condition aligned to an epoch draws one mean path with its spread 
   const projectId = await doneEvaluationScene(page, studio.home, 'seed-mean-conditions', 'scene-mean');
   const epochLabels = await taskLabels(page, projectId, 'epochs');
   const variableLabels = await taskLabels(page, projectId, 'variables');
-  const clock = footer(page).getByRole('group', { name: 'Clock', exact: true });
-  await footer(page).getByRole('button', { name: 'Shelf', exact: true }).click();
-  const shelf = page.getByRole('region', { name: 'Shelf', exact: true });
+  const clock = footer(page).getByRole('group', { name: studioName('clock'), exact: true });
+  await footer(page).getByRole('button', { name: studioName('shelf'), exact: true }).click();
+  const shelf = page.getByRole('region', { name: studioName('shelf'), exact: true });
   const rows = shelf.locator('[data-shelf-rows] > [role="group"]');
   await expect(rows).not.toHaveCount(0);
   const oneTrialRows = await rows.evaluateAll((groups) => groups.map((group) => group.getAttribute('aria-label')));
@@ -305,8 +287,8 @@ test('Mean by condition aligned to an epoch draws one mean path with its spread 
   await expect(scene(page).locator('[data-scene-rest] > *')).not.toHaveCount(0);
   const start = Math.min(...mean.conditions.flatMap(({ trials }) => Object.values(trials).map(({ span }) => span.start)));
   expect(start).toBeLessThan(0);
-  await expect(footer(page).getByRole('slider', { name: 'Playback Position' })).toHaveAttribute('min', String(start));
-  const epochs = shelf.getByRole('group', { name: 'Epochs', exact: true });
+  await expect(footer(page).getByRole('slider', { name: studioName('playbackPosition') })).toHaveAttribute('min', String(start));
+  const epochs = shelf.getByRole('group', { name: studioName('epochs'), exact: true });
   await expect(epochs.getByRole('button', { name: epochLabels.get(epoch.id)!, exact: true })).toHaveAttribute('data-start', '0');
   await expect.poll(() => rows.evaluateAll((groups) => groups.map((group) => group.getAttribute('aria-label')))).toEqual(oneTrialRows);
   for (const name of oneTrialRows.slice(1)) await expect(shelf.getByRole('group', { name: name!, exact: true }).locator('[data-share]')).not.toHaveCount(0);
@@ -329,7 +311,7 @@ test('Mean by condition aligned to an epoch draws one mean path with its spread 
     const show = shownBy(response.request());
     return show.kind === 'mean' && show.by?.length === 0;
   });
-  const byMenu = trialPopup(page).getByRole('group', { name: 'By', exact: true });
+  const byMenu = trialPopup(page).getByRole('group', { name: studioName('meanBy'), exact: true });
   await trialPicker(page).click();
   for (const { id } of options.by) await byMenu.getByRole('checkbox', { name: variableLabels.get(id)!, exact: true }).click();
   const pooledMean = meanOf(await replayOf(await pooled));
@@ -340,7 +322,7 @@ test('Mean by condition aligned to an epoch draws one mean path with its spread 
   await expect(byMenu).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(byMenu).toBeHidden();
-  await expect(footer(page).getByRole('combobox', { name: 'Align', exact: true })).toHaveCount(0);
+  await expect(footer(page).getByRole('combobox', { name: studioName('meanAlign'), exact: true })).toHaveCount(0);
   await page.setViewportSize({ width: 900, height: 800 });
   await expect.poll(() => clock.evaluate((group) => [...group.querySelectorAll('*')]
     .filter((node) => node.getBoundingClientRect().right > group.closest('footer')!.getBoundingClientRect().right + 0.5).length)).toBe(0);
@@ -359,8 +341,8 @@ test('Mean by condition aligned to an epoch draws one mean path with its spread 
 test('under Mean a figure draws the Service\'s Mean rendering for the clock\'s By and Align', { tag: '@jobs' }, async ({ page, studio }) => {
   const projectId = await doneEvaluationScene(page, studio.home, 'seed-mean-figure', 'figure-mean', ['analyze']);
   const epochLabels = await taskLabels(page, projectId, 'epochs');
-  await footer(page).getByRole('button', { name: 'Shelf', exact: true }).click();
-  const shelf = page.getByRole('region', { name: 'Shelf', exact: true });
+  await footer(page).getByRole('button', { name: studioName('shelf'), exact: true }).click();
+  const shelf = page.getByRole('region', { name: studioName('shelf'), exact: true });
   const rows = shelf.locator('[data-shelf-rows] > [role="group"]');
   await expect(rows).not.toHaveCount(0);
   const oneTrialRows = await rows.evaluateAll((groups) => groups.map((group) => group.getAttribute('aria-label')));
@@ -374,8 +356,8 @@ test('under Mean a figure draws the Service\'s Mean rendering for the clock\'s B
 
   const meanFigure = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith('/figures/mean'));
   await mapStep(page, 'analyze').click();
-  await tab(page, 'Figures').click();
-  const figures = page.getByRole('tabpanel', { name: 'Figures', exact: true });
+  await tab(page, 'figures').click();
+  const figures = page.getByRole('tabpanel', { name: studioName('figures'), exact: true });
   await figures.getByRole('button', { name: 'By trial', exact: true }).click();
   const response = await meanFigure;
   expect(response.status(), await response.text()).toBe(200);
@@ -385,7 +367,7 @@ test('under Mean a figure draws the Service\'s Mean rendering for the clock\'s B
 
   // Pooled, the trials whose epochs start at different times share one condition, whose mean covers only their
   // common time; the clock still spans every trial the figure draws.
-  const byMenu = trialPopup(page).getByRole('group', { name: 'By', exact: true });
+  const byMenu = trialPopup(page).getByRole('group', { name: studioName('meanBy'), exact: true });
   await trialPicker(page).click();
   await expect(byMenu.getByRole('checkbox').first()).toBeVisible();
   let pooled: Awaited<typeof meanFigure> | undefined;
@@ -399,7 +381,7 @@ test('under Mean a figure draws the Service\'s Mean rendering for the clock\'s B
   await page.keyboard.press('Escape');
   await expect(byMenu).toBeHidden();
   const times = (await pooled!.json() as { data: { x: number[] }[] }).data.flatMap(({ x }) => x);
-  const slider = footer(page).getByRole('slider', { name: 'Playback Position' });
+  const slider = footer(page).getByRole('slider', { name: studioName('playbackPosition') });
   await expect.poll(async () => Number(await slider.getAttribute('min'))).toBeCloseTo(Math.min(...times), 6);
   expect(Number(await slider.getAttribute('max'))).toBeCloseTo(Math.max(...times), 6);
 

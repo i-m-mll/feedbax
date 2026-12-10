@@ -1,19 +1,19 @@
 import { expect, test } from './fixtures/studio';
 import { mapCard, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { windowInspector } from './fixtures/page';
 
 test('a step outside its group frame is named by its path, and its card inside the frame by its label', async ({ page, studio }) => {
   const projectId: string = JSON.parse(await runProjectFixture(
     'web.e2e.studio.fixtures.canonical_evaluate', 'seed-step-names', studio.home, 'step-names',
   ));
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const inspector = windowInspector(page);
 
   await page.goto(`/?project=${encodeURIComponent(projectId)}`);
-  await expect(mapCard(page, 'slow_train').locator('[data-step-name]')).toHaveText('Train');
+  await expect(mapCard(page, 'slow_train').locator('[data-step-name]')).toHaveText(studioName('train'));
 
   await mapStep(page, 'baseline').click();
-  const subject = inspector.getByRole('combobox', { name: 'Subject', exact: true }).first();
+  const subject = inspector.getByRole('combobox', { name: studioName('subject'), exact: true }).first();
   await expect(subject).toHaveText('Slow / Train');
   await subject.click();
   await expect(page.getByRole('option', { name: 'Fast / Train', exact: true })).toBeVisible();

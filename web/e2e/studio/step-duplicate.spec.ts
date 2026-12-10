@@ -1,42 +1,35 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
-import type { Page } from '@playwright/test';
-import type { StudioJobSubmission, StudioProjectSnapshot } from '../../src/generated/studioContracts';
+import type { StudioJobSubmission } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { documentKeys, stepKeys, storedStep, trainPlan } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
-
-const runs = (page: Page) => page.getByRole('table', { name: 'Runs', exact: true });
+import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
+import { readSaved, runsTable, tab } from './fixtures/page';
 
 test('a duplicated Train step reads its source\'s results until it differs, and one Undo removes it', { tag: '@jobs' }, async ({ page, request, studio }) => {
   const projectId: string = JSON.parse(await runProjectFixture(
     'web.e2e.studio.fixtures.canonical_evaluate', 'seed-step-rename', studio.home, 'step-duplicate',
   ));
   const projectPath = `/api/projects/${projectId}`;
-  async function saved() {
-    const response = await request.get(projectPath);
-    expect(response.ok(), await response.text()).toBe(true);
-    return await response.json() as StudioProjectSnapshot;
-  }
+  const saved = () => readSaved(request, projectPath);
   async function rows() {
     const { revision } = await saved();
     return Object.fromEntries((await trainPlan(request, projectPath, revision)).rows.map((row) => [row.key.step, row]));
   }
   async function command(name: string) {
-    await page.getByRole('button', { name: 'Command Palette', exact: true }).click();
-    await page.getByRole('dialog', { name: 'Command Palette' }).getByRole('option', { name: new RegExp(`^${name}\\b`) }).click();
+    await page.getByRole('button', { name: studioName('commandPalette'), exact: true }).click();
+    await page.getByRole('dialog', { name: studioName('commandPalette') }).getByRole('option', { name: new RegExp(`^${name}\\b`) }).click();
   }
 
   await page.goto(`/?project=${encodeURIComponent(projectId)}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tablist', { name: 'Details' }).getByRole('tab', { name: 'Runs', exact: true }).click();
+  await tab(page, 'runs').click();
   const submitted = page.waitForResponse((response) =>
     response.request().method() === 'POST' && new URL(response.url()).pathname === `${projectPath}/train-runs`);
-  await page.getByRole('button', { name: 'Run', exact: true }).click();
+  await page.getByRole('button', { name: studioName('run'), exact: true }).click();
   const accepted = await submitted;
   expect(accepted.status(), await accepted.text()).toBe(202);
   expect((await accepted.json() as StudioJobSubmission).items.map(({ disposition }) => disposition)).toEqual(['admitted']);
-  await expect(runs(page).getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
+  await expect(runsTable(page).getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible({ timeout: jobTimeout });
   const before = await saved();
 
   await command('Duplicate Step fitting / Train');
@@ -49,7 +42,7 @@ test('a duplicated Train step reads its source\'s results until it differs, and 
   expect(read['train-2'].status).toBe('succeeded');
   expect(read['train-2'].result).toEqual(read.train.result);
   await expect(mapStep(page, 'train-2')).toHaveAttribute('aria-pressed', 'true');
-  await expect(runs(page).getByText('Done', { exact: true })).toBeVisible();
+  await expect(runsTable(page).getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible();
 
   await command('Undo');
   await expect.poll(async () => stepKeys(await saved()).sort()).toEqual(['baseline', 'train']);

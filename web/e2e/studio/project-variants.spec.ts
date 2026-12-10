@@ -4,8 +4,7 @@ import { enter, fixture, mapStep } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
 import { modelField } from './fixtures/serviceViews';
 import { storedMembers, trainPlan } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 
 test('a Model value edit changes only its authored variant and keeps exact shared Train results', { tag: '@jobs' }, async ({ page, request, studio }, info) => {
   const id = await fixture('seed-variants', studio.home, 'model-variants') as string;
@@ -26,11 +25,11 @@ test('a Model value edit changes only its authored variant and keeps exact share
 
   const before = await snapshot();
   const url = `/?project=${encodeURIComponent(id)}`;
-  const variants = page.getByRole('combobox', { name: 'Variant', exact: true });
-  const runs = page.getByRole('table', { name: 'Runs' });
-  const inspector = page.getByRole('complementary', { name: 'Inspector' });
+  const variants = page.getByRole('combobox', { name: studioName('variant'), exact: true });
+  const runs = page.getByRole('table', { name: studioName('runs') });
+  const inspector = page.getByRole('complementary', { name: studioName('windowInspector') });
   const mass = inspector.getByRole('textbox', { name: 'Mass', exact: true });
-  const plant = page.getByRole('tabpanel', { name: 'Model', exact: true }).getByRole('article', { name: 'Point mass', exact: true });
+  const plant = page.getByRole('tabpanel', { name: studioName('model'), exact: true }).getByRole('article', { name: 'Point mass', exact: true });
   // After a reload both restored slots can show the Model; either one selects the same element.
   const selectPlant = () => plant.first().locator('header').click();
   await page.goto(url);
@@ -38,11 +37,11 @@ test('a Model value edit changes only its authored variant and keeps exact share
   await mapStep(page, 'train').click();
   const admission = page.waitForResponse((response) => response.request().method() === 'POST'
     && new URL(response.url()).pathname === trainPath);
-  await page.getByRole('button', { name: 'Run', exact: true }).click();
+  await page.getByRole('button', { name: studioName('run'), exact: true }).click();
   const accepted = await admission;
   expect(accepted.status(), await accepted.text()).toBe(202);
   expect(accepted.request().postDataJSON().run_keys).toEqual([{ variant: 'base', step: 'train', row: 'default' }]);
-  await expect(runs.getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
+  await expect(runs.getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible({ timeout: jobTimeout });
   const initial = await rows(before.revision);
   expect(initial.base.result?.receipt.manifest_sha256).toMatch(/^[a-f0-9]{64}$/);
   for (const variant of ['compare', 'control']) {
@@ -51,14 +50,14 @@ test('a Model value edit changes only its authored variant and keeps exact share
   }
 
   await pick(variants, 'Comparison');
-  await expect(runs.getByText('Done', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(runs.getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: studioName('back'), exact: true }).click();
   await expect(variants).toHaveText('Baseline');
-  await page.getByRole('button', { name: 'Forward', exact: true }).click();
+  await page.getByRole('button', { name: studioName('forward'), exact: true }).click();
   await expect(variants).toHaveText('Comparison');
 
-  await page.getByRole('button', { name: 'Split Details', exact: true }).click();
-  await page.getByRole('navigation', { name: 'Details', exact: true }).getByRole('tab', { name: 'Model', exact: true }).click();
+  await page.getByRole('button', { name: studioName('splitDetails'), exact: true }).click();
+  await page.getByRole('navigation', { name: studioName('details'), exact: true }).getByRole('tab', { name: studioName('model'), exact: true }).click();
   await selectPlant();
   await expect(mass).toHaveValue(/^1(?:\.0)?$/);
   await expect(mass).toBeEditable();
@@ -87,8 +86,8 @@ test('a Model value edit changes only its authored variant and keeps exact share
   expect(changed.compare.result).toBeNull();
 
   async function command(name: 'Undo' | 'Redo') {
-    await page.getByRole('button', { name: 'Command Palette', exact: true }).click();
-    await page.getByRole('dialog', { name: 'Command Palette' }).getByRole('option', { name: new RegExp(`^${name}\\b`) }).click();
+    await page.getByRole('button', { name: studioName('commandPalette'), exact: true }).click();
+    await page.getByRole('dialog', { name: studioName('commandPalette') }).getByRole('option', { name: new RegExp(`^${name}\\b`) }).click();
   }
   await expect(mass).toHaveValue(/^2(?:\.0)?$/);
   await command('Undo');
@@ -103,7 +102,7 @@ test('a Model value edit changes only its authored variant and keeps exact share
   await expect(variants).toHaveText('Baseline');
   await pick(variants, 'Comparison');
   await mapStep(page, 'train').click();
-  await page.getByRole('navigation', { name: 'Details', exact: true }).getByRole('tab', { name: 'Model', exact: true }).click();
+  await page.getByRole('navigation', { name: studioName('details'), exact: true }).getByRole('tab', { name: studioName('model'), exact: true }).click();
   await selectPlant();
   await expect(mass).toHaveValue(/^2(?:\.0)?$/);
   expect((await snapshot()).revision).toBe(edited.revision);
