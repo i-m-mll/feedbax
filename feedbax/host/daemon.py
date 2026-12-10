@@ -237,6 +237,9 @@ class Host:
             try:
                 with directory_operation():
                     result = operation(*args, **kwargs)
+                # Some writes (offsets, logs) leave their transaction open; readers see only what is committed.
+                if self.store.db.in_transaction:
+                    self.store.db.commit()
                 return result, self.store.head()
             finally:
                 self.writing = None

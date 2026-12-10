@@ -67,6 +67,11 @@ def held_job(release: Path) -> Job:
     return Job("held", "project", "request", Launch((sys.executable, "-c", held_until_released(release))))
 
 
+def _identity(ping: dict) -> dict:
+    """A ping's reply without the write it names, which changes from one ping to the next."""
+    return {key: value for key, value in ping.items() if key != "writing"}
+
+
 @pytest.mark.real_process(
     "Stdio attachments start one real Host process for a venue, share it, and start a successor on the same"
     " stream after it exits."
@@ -83,7 +88,7 @@ def test_real_attachments_share_one_host_and_start_its_successor(tmp_path):
     pid = started["pid"]
     try:
         assert type(pid) is int and pid != os.getpid()
-        assert attached(root, access).ping() == started
+        assert _identity(attached(root, access).ping()) == _identity(started)
         stop_daemon(first, pid)
         reopened = attached(root, access).ping()
         pid = reopened["pid"]
@@ -91,11 +96,6 @@ def test_real_attachments_share_one_host_and_start_its_successor(tmp_path):
     finally:
         if first.address.exists():
             stop_daemon(first, pid)
-
-
-def _identity(ping: dict) -> dict:
-    """A ping's reply without the write it names, which changes from one ping to the next."""
-    return {key: value for key, value in ping.items() if key != "writing"}
 
 
 def test_adoption_fences_the_old_controller_and_its_close_survives_a_restart(tmp_path):
