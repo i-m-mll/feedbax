@@ -50,11 +50,9 @@ def publish_dataset(store: ImmutableArtifactBlobProvider, dataset: Dataset) -> D
 
 
 def publish_encoded(store: ImmutableArtifactBlobProvider, encoded: EncodedArrayContainer) -> DatasetProductRef:
-    """Publish an encoded dataset's exact bytes in immutable custody."""
-    stored = store.store_object(
-        encoded.data,
-        validate=partial(_verify_dataset_file, descriptor_sha256=encoded.descriptor_sha256),
-    )
+    """Publish an encoded dataset's exact bytes in immutable custody. The bytes are this process's own encoding, so
+    they are hashed once for the object and not read back."""
+    stored = store.store_object(encoded.chunks)
     return DatasetProductRef(
         content=ContentRef(sha256=stored.sha256, size=stored.size_bytes),
         descriptor_sha256=encoded.descriptor_sha256,

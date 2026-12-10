@@ -179,3 +179,47 @@ def test_check_uses_the_anchored_tensor_digest_even_when_object_bytes_match(tmp_
     assert store.object_path(ref.object_ref).read_bytes() == malformed
     with pytest.raises(ArtifactBlobIntegrityError, match="Damaged"):
         store.get_object(ref.object_ref)
+
+
+def test_publishing_hashes_a_products_bytes_once_per_digest_whatever_its_size_or_the_store(tmp_path, monkeypatch):
+    """A product's bytes are hashed once for their tensor's digest and once for the object's, and never read back;
+    retaining the published object in the same process hashes nothing. Neither grows with the rest of the Store."""
+    import hashlib
+
+    from feedbax.contracts.artifact_custody import ContentRetentionTarget, ContentRootRecord
+    from feedbax.persistence import array_container
+
+    hashed = [0]
+    real = hashlib.sha256
+
+    class Counted:
+        def __init__(self, data=b""):
+            self._digest = real()
+            self.update(data)
+
+        def update(self, data):
+            hashed[0] += memoryview(data).nbytes
+            self._digest.update(data)
+
+        def hexdigest(self):
+            return self._digest.hexdigest()
+
+    monkeypatch.setattr(hashlib, "sha256", Counted)
+    monkeypatch.setattr(array_container, "sha256", Counted)
+
+    def passes(size_mb: int, others: int) -> tuple[float, float]:
+        store = ImmutableArtifactBlobProvider(tmp_path / f"cas-{size_mb}-{others}")
+        for index in range(others):
+            publish_dataset(store, Dataset.from_arrays({"x": Variable(np.full(8, float(index)), ("trial",))}))
+        values = np.arange(size_mb * 2**20 // 8, dtype=np.float64).reshape(-1, 8)
+        dataset = Dataset.from_arrays({"x": Variable(values, ("trial", "sample"))})
+        hashed[0] = 0
+        ref = publish_dataset(store, dataset)
+        published, hashed[0] = hashed[0] / values.nbytes, 0
+        store.register_root(ContentRootRecord(
+            root_id="product", root_kind="run",
+            targets=(ContentRetentionTarget(ref_kind="object", object=ref.object_ref),),
+        ))
+        return round(published, 2), hashed[0] / values.nbytes
+
+    assert {passes(size_mb, others) for size_mb in (1, 8) for others in (0, 40)} == {(2.0, 0.0)}

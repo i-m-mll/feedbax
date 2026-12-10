@@ -61,6 +61,21 @@ Path(sys.argv[1]).write_bytes(value.data)
     assert decoded.descriptor.tensors["clock"].dtype == "uint32"
 
 
+def test_a_container_is_the_bytes_safetensors_writes() -> None:
+    """The container is written without safetensors' serializer; its bytes stay the ones safetensors writes, so a
+    product keeps its identity and any safetensors reader opens it."""
+    from feedbax.persistence.array_container import SUPPORTED_DTYPES
+
+    tensors = {f"{dtype}.{n}": np.arange(n * 3, dtype=dtype).reshape(n, 3) for n, dtype in enumerate(sorted(SUPPORTED_DTYPES))}
+    tensors |= {"é": np.array(2.5, dtype=">f8"), "A": np.asfortranarray(np.ones((2, 3), dtype=np.float32))}
+    encoded = encode_array_container(tensors, metadata={"text": 'quote " slash \\ newline \n control \x01 é'})
+    expected = save(
+        {name: np.asarray(value, dtype=value.dtype.newbyteorder("<"), order="C") for name, value in tensors.items()},
+        metadata={"feedbax": encoded.descriptor.decode("utf-8")},
+    )
+    assert encoded.data == expected
+
+
 def test_read_only_the_selected_tensor_and_distinguish_unverified_slices(tmp_path: Path) -> None:
     samples = np.arange(12, dtype=np.float32).reshape(3, 4)
     clock = np.array(1, dtype=np.int32)

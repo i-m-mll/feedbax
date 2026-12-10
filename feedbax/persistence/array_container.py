@@ -7,7 +7,8 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
-from functools import partial
+from functools import cache, cached_property, partial
+import json
 import math
 from pathlib import Path
 from types import MappingProxyType
@@ -73,13 +74,19 @@ class ArrayContainerDescriptor:
 
 @dataclass(frozen=True)
 class EncodedArrayContainer:
-    data: bytes
+    chunks: tuple[memoryview, ...]
+    """The container's bytes in order: the safetensors length and header, then each tensor's bytes. The tensor
+    chunks are views of the encoded arrays, which stay unchanged while the container is in use."""
     descriptor: bytes
-    """The canonical descriptor embedded in ``data``: metadata and each tensor's shape, dtype and digest."""
+    """The canonical descriptor embedded in the header: metadata and each tensor's shape, dtype and digest."""
 
     @property
     def descriptor_sha256(self) -> str:
         return sha256(self.descriptor).hexdigest()
+
+    @cached_property
+    def data(self) -> bytes:
+        return b"".join(self.chunks)
 
 
 @dataclass(frozen=True)
@@ -129,10 +136,35 @@ def encode_array_container(
         descriptor = canonical_json_v2_bytes(
             {"schema": _SCHEMA, "metadata": metadata, "tensors": descriptions}
         )
-        data = save(arrays, metadata={_DESCRIPTOR_KEY: descriptor.decode("utf-8")})
-    except (SafetensorError, ValueError) as exc:
+    except ValueError as exc:
         raise ArrayContainerError(f"cannot encode array container: {exc}") from exc
-    return EncodedArrayContainer(data=data, descriptor=descriptor)
+    ordered = sorted(arrays.items(), key=lambda item: (_dtype_rank()[item[1].dtype.name], item[0]))
+    header: dict[str, object] = {"__metadata__": {_DESCRIPTOR_KEY: descriptor.decode("utf-8")}}
+    position = 0
+    for name, array in ordered:
+        header[name] = {
+            "dtype": _DTYPE_CODES[array.dtype.name], "shape": list(array.shape),
+            "data_offsets": [position, position + array.nbytes],
+        }
+        position += array.nbytes
+    raw = json.dumps(header, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    raw += b" " * (-len(raw) % 8)
+    return EncodedArrayContainer(
+        chunks=(
+            memoryview(len(raw).to_bytes(8, "little") + raw),
+            *(memoryview(array.reshape(-1).view(np.uint8)) for _, array in ordered),
+        ),
+        descriptor=descriptor,
+    )
+
+
+@cache
+def _dtype_rank() -> dict[str, int]:
+    """Safetensors orders tensors by dtype, then by name; its order of dtypes is read from the library itself."""
+    probe = save({name: np.zeros(0, dtype=name) for name in _DTYPE_CODES})
+    header = strict_json_loads(probe[8:8 + int.from_bytes(probe[:8], "little")])
+    assert isinstance(header, dict)
+    return {name: position for position, name in enumerate(header)}
 
 
 def _parse_json(raw: bytes | str, description: str) -> object:
