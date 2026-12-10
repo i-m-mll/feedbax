@@ -99,6 +99,8 @@ from feedbax.persistence.store_damage import inspect_without_recording
 from feedbax.result_accounts import ResultView, is_collected_train, project_best_subject
 from feedbax.application.bundle import ApplicationRegistryBundle
 from feedbax.validity.admission import LONG_RECEIPT_DURATION, QUICK_RECEIPT_DURATION, validity_reason
+from feedbax.validity.kept import KeptValidity
+from feedbax.host_evidence import KeptHostEvidence
 from feedbax.persistence.canonical_evaluate import ROLLOUT_JAX_BACKEND, ROLLOUT_JAX_ENABLE_X64
 from feedbax.persistence.canonical_train import (
     BoundStudioTrainingJobInput,
@@ -380,12 +382,14 @@ class PlanJobReader:
         self._evaluation_components = components
         self._validity_registries = registries
         self._result_locks: dict[Path, Lock] = {}
+        self._kept_validity = KeptValidity()
+        self._host_evidence = KeptHostEvidence()
 
     def _validity_observer(self, root: Path) -> ProjectValidity:
         from feedbax.validity.project_admission import RequestValidity
 
         assert self._validity_registries is not None
-        return RequestValidity(root, self._validity_registries)
+        return RequestValidity(root, self._validity_registries, self._kept_validity)
 
     def evaluation_parameters(
         self, plan: ProjectPlan, run: PlannedRun,
@@ -421,15 +425,11 @@ class PlanJobReader:
         reading = self._result_locks.setdefault(view.store.root, Lock())
         manifest_root = str(store)
         store_id = view.store.read_store_id()
-        include_producers = any(request.startswith("evaluate:") for request in requests)
         host_answered = True
         try:
-            snapshot = self.host.jobs_snapshot(
-                project=project, start_host=False, include_launch=include_producers, requests=sorted(requests),
-                checkpoint_progress_root=manifest_root if include_producers else None,
-                checkpoint_admission=(manifest_root, sorted(requests)),
-                attempt_addresses=(manifest_root, sorted(addresses)) if addresses else None,
-                live_store_id=store_id,
+            snapshot = self._host_evidence.read(
+                self.host, project=project, root=manifest_root, store_id=store_id, requests=requests,
+                addresses=addresses,
             )
         except HostError as error:
             if not host_absent(error):
@@ -1549,29 +1549,36 @@ class JobService(PlanJobReader):
         """Admit ``candidates``, reusing every current result except those of the requests ``again``, and building the
         jobs of only the rows that start. A run in ``unconfirmed`` that is long and not current refuses the whole
         admission."""
-        native_requests = sorted({
+        native_requests = {
             candidate.last_checkpoint for candidate in candidates
             if isinstance(candidate, _Candidate) and candidate.last_checkpoint is not None and candidate.terminal is None
-        })
-        terminal_train = (record["command"]["store"], native_requests) if native_requests else None
+        }
 
-        requested = sorted({candidate.request for candidate in candidates if isinstance(candidate, _Candidate)})
+        requested = {candidate.request for candidate in candidates if isinstance(candidate, _Candidate)}
+        own = {candidate.id for candidate in candidates if isinstance(candidate, _Candidate)}
+        anchors = {
+            edge.job_id for candidate in candidates if isinstance(candidate, _Candidate) for edge in candidate.edges
+        } - own
         native_producers: dict[RequestId, str | None] = {}
         for attempt in range(3):
             reads = self.open_store(current.store_path, current.project_root)
             view, observer = reads.view, reads.validity
             assert observer is not None
             store_id = view.store.read_store_id()
-            snapshot = self.host.jobs_snapshot(
-                project=record["project"], terminal_train=terminal_train,
-                checkpoint_admission=(str(current.store_path), requested),
-                live_store_id=store_id,
+            snapshot = self._host_evidence.read(
+                self.host, project=record["project"], root=record["command"]["store"], store_id=store_id,
+                requests=requested, terminal=native_requests,
             )
-            phases.mark(f"admission {attempt + 1} snapshot", jobs=len(snapshot["jobs"]))
+            rows = cast(list[dict[str, Any]], snapshot["jobs"])
+            if missing := sorted(anchors - {row["id"] for row in rows}):
+                rows = [*rows, *self.host.jobs_snapshot(
+                    project=record["project"], job_ids=missing, live_store_id=store_id,
+                )["jobs"]]
+            phases.mark(f"admission {attempt + 1} evidence", jobs=len(rows))
             terminal_receipts = snapshot.get("terminal_train_receipts", {})
             history: dict[str, list[dict[str, Any]]] = {}
             attempts: dict[str, dict[str, Any]] = {}
-            for row in cast(list[dict[str, Any]], snapshot["jobs"]):
+            for row in rows:
                 if _is_studio_job(row) and (
                     row["data"].get("manifest_root") == record["command"]["store"]
                     or (store_id is not None and row.get("store_id") == store_id and row["state"] in _LIVE_STATES)
@@ -1758,6 +1765,15 @@ class JobService(PlanJobReader):
             try:
                 return self.host.admit(token, placed, record=record | {"target": placement})
             finally:
+                if (store := (record.get("command") or {}).get("store")) is not None:
+                    launched: dict[str, set[str]] = {}
+                    for item in placed:
+                        if item.job is not None and item.run_key is not None:
+                            launched.setdefault(item.run_key, set()).add(item.job.id)
+                    self._host_evidence.admitted(record["project"], store, launched, {
+                        address: run["reused_job_id"] for address, run in record.get("runs", {}).items()
+                        if run.get("reused_job_id") is not None
+                    })
                 phases.mark("admission host", items=len(placed))
 
     def warm(self) -> None:
