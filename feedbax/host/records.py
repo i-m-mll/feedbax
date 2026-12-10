@@ -61,7 +61,6 @@ class JobsSnapshot(TypedDict):
     cursor: int
     oldest_cursor: int
     jobs: list[JsonObject]
-    records: NotRequired[dict[str, JsonObject]]
     attempt_addresses: NotRequired[dict[str, list[str]]]
     terminal_train_receipts: NotRequired[dict[str, ContentObjectRef]]
     checkpoint_differences: NotRequired[dict[str, JsonObject]]

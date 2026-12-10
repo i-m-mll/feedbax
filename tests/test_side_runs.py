@@ -121,7 +121,6 @@ def test_a_side_run_changes_nothing_in_the_project_and_promotes_to_a_copy_with_i
         project=settled.project_id, store=settled.store_path, requests=set(rows.values()),
         addresses={plan_attempt_key(key) for key in (_SLOW, _FAST)},
     )
-    assert attempts.plan_ref is None
     assert not any(attempts.by_address.values()) and not any(attempts.by_request.values())
     (listed,) = side_runs.listing(project, "train")
     assert (listed.status.value, listed.job_id, listed.note) == ("succeeded", item.job_id, "smaller batches")

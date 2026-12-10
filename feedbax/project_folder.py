@@ -545,10 +545,12 @@ class PlanEdit:
 
 
 class SavedProjectPlans(Protocol):
-    def read_plan(self, project_id: str, *, revision: str | None) -> SettledProjectPlan: ...
+    def read_plan(
+        self, project_id: str, *, revision: str | None, steps: Collection[StepAt] | None = None,
+    ) -> SettledProjectPlan: ...
 
     def admission_plan(
-        self, project_id: str, edit: PlanEdit | None = None,
+        self, project_id: str, edit: PlanEdit | None = None, *, steps: Collection[StepAt] | None = None,
     ) -> AbstractContextManager[SettledProjectPlan]: ...
 
 
@@ -1792,12 +1794,17 @@ class ProjectFolder:
         return RevisionPlan(self, project_id, revision)
 
     @contextmanager
-    def admission_plan(self, project_id: str, edit: PlanEdit | None = None) -> Iterator[SettledProjectPlan]:
+    def admission_plan(
+        self, project_id: str, edit: PlanEdit | None = None, *, steps: Collection[StepAt] | None = None,
+    ) -> Iterator[SettledProjectPlan]:
         """Hold the project folder's writer lock through comparison and Host admission; with ``edit``, the plan is
-        the edited project's."""
+        the edited project's, of its steps; with ``steps``, the plan waits for those steps and the steps they read."""
         with self._locked_folder(project_id) as folder:
             text = self._load(folder.path)
-            plan = self._compile(folder.location, text) if edit is None else self._compile_edited(folder.location, text, edit)
+            plan = (
+                self._compile(folder.location, text, steps=steps) if edit is None
+                else self._compile_edited(folder.location, text, edit)
+            )
             folder.check()
             yield plan
 

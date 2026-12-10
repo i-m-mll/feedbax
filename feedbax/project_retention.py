@@ -22,11 +22,9 @@ from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import ProductRef
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
-from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.host import HostClient, HostError
 from feedbax.persistence.completion import completion_checkpoint, completion_file
-from feedbax.host.plan_history import plan_ref_key
 from feedbax.host.protocol import LIVE_STATES
 from feedbax.host.records import JobsSnapshot
 from feedbax.jobs import _verified_training_receipt
@@ -173,29 +171,6 @@ def _receipt_objects(root: Path, completion: Mapping) -> tuple[ContentObjectRef,
     return (*files, *history.references)
 
 
-def _train_plan_root(
-    store: ImmutableArtifactBlobProvider,
-    record: Mapping,
-    jobs: Mapping[str, dict],
-    gaps: list[str],
-) -> RootObservation:
-    ref = ContentObjectRef.model_validate(record["plan"])
-    plan = strict_json_loads(store.get_object(ref))
-    rows = record["rows"]
-    if plan["requests"] != {key: row["request_id"] for key, row in rows.items()}:
-        raise ValueError("saved Plan request map differs from the Host record")
-    for row in rows.values():
-        for previous in (row["last"], row["prior"]):
-            if previous is not None:
-                job = jobs.get(previous["job_id"])
-                if job is None or (job["request"], job["state"]) != (
-                    previous["request_id"],
-                    "succeeded",
-                ):
-                    gaps.append(f"saved Train result {previous['job_id']} is unavailable")
-    return _observed("host:admitted-train-plan", ref)
-
-
 def _job_roots(
     root: Path,
     job: dict,
@@ -320,12 +295,11 @@ class ProjectObservations:
     checkpoints: tuple[CheckpointSize, ...]
 
 
-def _snapshot(host: HostClient, project: str, key: str, store_id: str | None) -> JobsSnapshot:
+def _snapshot(host: HostClient, project: str, store_id: str | None) -> JobsSnapshot:
     return host.jobs_snapshot(
         project=project,
         start_host=False,
         include_launch=True,
-        record_keys=(key,),
         **({"live_store_id": store_id} if store_id is not None else {}),
     )
 
@@ -336,7 +310,6 @@ def project_observations(
     """Read the project's authored roots and its Host's job roots, skipping the jobs of ``retired`` attempts."""
     store = ImmutableArtifactBlobProvider(text.store_path)
     project = text.root.name
-    key = plan_ref_key(project, str(store.root))
     errors: list[str] = []
     gaps: list[str] = []
     roots = _authored_roots(text, errors, gaps)
@@ -344,9 +317,9 @@ def project_observations(
     checkpoint_files = {}
     snapshot = None
     try:
-        snapshot = _snapshot(host, project, key, store.read_store_id())
+        snapshot = _snapshot(host, project, store.read_store_id())
     except HostError as error:
-        errors.append(f"Host job and admitted Plan roots unavailable: {error}")
+        errors.append(f"Host job roots unavailable: {error}")
     else:
         jobs = {
             job["id"]: job
@@ -359,14 +332,6 @@ def project_observations(
                 "manifest_root"
             ) == str(store.root):
                 gaps.append(f"job:{job['id']}: Store scope lacks a supported Host authority")
-        record = snapshot.get("records", {}).get(key)
-        if record is not None:
-            try:
-                roots.append(_train_plan_root(store, record, jobs, gaps))
-            except (ValueError, TypeError, KeyError, OSError) as error:
-                errors.append(f"admitted Train Plan roots unavailable: {error}")
-        elif any(job["request"].startswith("train:") for job in jobs.values()):
-            gaps.append("admitted Train Plan root is unavailable")
         successes = set()
         view = ResultView(store.root)
         for job in reversed(jobs.values()):
@@ -419,7 +384,6 @@ def inspect_project_retention(text: TextProject, host: HostClient) -> ProjectRet
     )
     store = ImmutableArtifactBlobProvider(text.store_path)
     project = text.root.name
-    key = plan_ref_key(project, str(store.root))
     observed = project_observations(text, host, retired=retired_attempts(store))
     objects = measure_store(
         store,
@@ -430,7 +394,7 @@ def inspect_project_retention(text: TextProject, host: HostClient) -> ProjectRet
     )
     if objects.eligible is not None and objects.eligible.objects:
         try:
-            stable = observed.snapshot == _snapshot(host, project, key, store.read_store_id())
+            stable = observed.snapshot == _snapshot(host, project, store.read_store_id())
         except HostError:
             stable = False
         if not stable:

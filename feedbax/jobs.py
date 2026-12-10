@@ -70,7 +70,7 @@ from feedbax.contracts.manifest import (
 )
 from feedbax.project_environment import WorkerRuntime
 from feedbax.planner.project_plan import (
-    ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedRow, PlannedRun, ProjectPlan, RunKey,
+    ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedRow, PlannedRun, ProjectPlan, RunKey, authored_sources,
     planned_input_groups,
 )
 from feedbax.contracts.request_identity import decode_request, encode_request
@@ -88,7 +88,7 @@ from feedbax.contracts.rollout import RolloutParameters
 from feedbax.contracts.validation_placement import ValidationPlacement
 from feedbax.host import Admission, AdmissionItem, Edge, HostClient, HostError, Job, Launch
 from feedbax.host.live_evaluate import DELEGATION_EVENT
-from feedbax.host.plan_history import AuthoredTrainPlanRef, plan_ref_key, plan_run_key
+from feedbax.host.plan_history import plan_run_key
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, ReusePolicy, can_resume_attempt
 from feedbax.host.records import DeferredReuse, JobsSnapshot, TerminalReuse
 from feedbax.orchestration.session import SessionError
@@ -118,6 +118,7 @@ if TYPE_CHECKING:
     from feedbax.training.validation_placement import ValidationQualification
     from feedbax.component_registry import ComponentRegistry
     from feedbax.persistence.canonical_evaluate import EvaluationResult
+    from feedbax.planner.compile_session import StepAt
     from feedbax.project_folder import PlanEdit, ProjectFolder, SavedProjectPlans, SettledProjectPlan
 
 
@@ -313,7 +314,6 @@ class PlanJobAttempts:
     by_request: Mapping[RequestId, tuple[PlanJobAttempt, ...]]
     host_answered: bool
     """Whether a Host answered; without one, only results the Store holds are known."""
-    plan_ref: AuthoredTrainPlanRef | None = None
     checkpoint_producers: frozenset[RequestId] = frozenset()
     checkpoint_catalogs: Mapping[RequestId, tuple[int, ...]] = field(default_factory=dict)
     finished_checkpoints: Mapping[RequestId, tuple[int, ...]] = field(default_factory=dict)
@@ -325,7 +325,7 @@ class PlanJobAttempts:
         """This evidence of some requests with ``later``'s of others: where both name one, ``later``'s."""
         return PlanJobAttempts(
             later.cursor, MappingProxyType({**self.by_request, **later.by_request}),
-            self.host_answered and later.host_answered, later.plan_ref,
+            self.host_answered and later.host_answered,
             self.checkpoint_producers | later.checkpoint_producers,
             MappingProxyType({**self.checkpoint_catalogs, **later.checkpoint_catalogs}),
             MappingProxyType({**self.finished_checkpoints, **later.finished_checkpoints}),
@@ -419,12 +419,11 @@ class PlanJobReader:
         reading = self._result_locks.setdefault(view.store.root, Lock())
         manifest_root = str(store)
         store_id = view.store.read_store_id()
-        key = plan_ref_key(project, manifest_root)
         include_producers = any(request.startswith("evaluate:") for request in requests)
         host_answered = True
         try:
             snapshot = self.host.jobs_snapshot(
-                project=project, start_host=False, record_keys=(key,), include_launch=include_producers,
+                project=project, start_host=False, include_launch=include_producers,
                 checkpoint_progress_root=manifest_root if include_producers else None,
                 checkpoint_admission=(manifest_root, sorted(requests)),
                 attempt_addresses=(manifest_root, sorted(addresses)) if addresses else None,
@@ -435,14 +434,7 @@ class PlanJobReader:
                 raise
             host_answered = False
             snapshot = JobsSnapshot(cursor=0, oldest_cursor=0, jobs=[])
-        plan_ref = cast(AuthoredTrainPlanRef | None, snapshot.get("records", {}).get(key))
         wanted = set(requests)
-        if plan_ref is not None and any(request.startswith("train:") for request in requests):
-            for address, row in plan_ref["rows"].items():
-                if addresses and address not in addresses:
-                    continue
-                wanted.add(row["request_id"])
-                wanted.update(result["request_id"] for result in (row["last"], row["prior"]) if result)
         attempts: dict[RequestId, list[PlanJobAttempt]] = {}
         addressed_attempts: dict[str, list[PlanJobAttempt]] = {}
         by_id = {
@@ -452,6 +444,10 @@ class PlanJobReader:
         }
         catalogs = {request: tuple(catalog) for request, catalog in snapshot.get("checkpoint_catalogs", {}).items()}
         admitted_addresses = snapshot.get("attempt_addresses", {})
+        wanted |= {
+            job["request"] for job in by_id.values()
+            if admitted_addresses.get(job["id"]) or job["data"].get("run_key") in addresses
+        }
         for job in by_id.values():
             if job["state"] == "reused":
                 continue
@@ -558,7 +554,6 @@ class PlanJobReader:
             snapshot["cursor"],
             MappingProxyType({request: tuple(rows) for request, rows in attempts.items()}),
             host_answered,
-            plan_ref,
             frozenset(catalogs),
             MappingProxyType(catalogs),
             finished_checkpoints=MappingProxyType({
@@ -693,12 +688,17 @@ class JobService(PlanJobReader):
         expanded: PlanRunAdmission | None = None,
         until: int | None = None,
         side_run: SideRunAdmission | None = None,
+        steps: Collection[StepAt] | None = None,
     ) -> StudioJobSubmission:
         """Admit selected rows from a server-issued saved Plan; each Train attempt stops at update ``until``. A row
         with a current result is reused, except the rows ``again``, which execute.
 
+        With ``steps``, ``reviewed`` is compiled for those steps and the steps they read, which hold every selected row.
+        A Train that may launch also waits for the steps that read it and what those read, whose fixed updates its
+        checkpoint catalogue holds; the plan under the lock is compiled for the same steps.
+
         With ``side_run``, ``reviewed`` is the plan of its edit, compiled again under the lock, and its row is admitted
-        at its own address, beside the rows: it advances no row's history.
+        at its own address, beside the rows.
         """
         selected = {
             side_run.address if side_run is not None and key == side_run.row
@@ -709,6 +709,9 @@ class JobService(PlanJobReader):
             raise JobConflict("Plan admission requires selected runs and a submission token.")
         project = reviewed.project_id
         before = {run.key: run for run in reviewed.plan.runs}
+        kinds = {before[key].kind for key in selected.values() if key in before}
+        evaluate = "evaluate" in kinds
+        train = "train" in kinds
         refused = expanded.refused if expanded is not None else {}
         targets = expanded.targets if expanded is not None else run_keys
         directly_selected = _selected_requests(reviewed.plan, set(targets) - refused.keys())
@@ -716,9 +719,6 @@ class JobService(PlanJobReader):
         light = _planned_light_runs(reviewed.plan, selected.values(), follow_upstream=expanded is None)
         light = {key: node for key, node in light.items() if _run_of(key) not in refused}
         light_rows = {key.run for key in light if isinstance(key, ElementKey)}
-        kinds = {before[key].kind for key in selected.values() if key in before}
-        evaluate = "evaluate" in kinds
-        train = "train" in kinds
         command = _saved_plan_command(
             "canonical_train" if train or not evaluate else "canonical_evaluate",
             reviewed.revision, reviewed.semantic_root, str(reviewed.store_path), {
@@ -748,6 +748,17 @@ class JobService(PlanJobReader):
             return previous
         if expanded is not None and expanded.to_confirm:
             raise RunsUnconfirmed(expanded.to_confirm)
+        launched = {
+            (key.variant, key.step) for key in selected.values()
+            if key in before and before[key].kind == "train" and key not in refused
+            and (expanded is None or key in expanded.named or key in expanded.confirmed)
+        }
+        if steps is not None and side_run is None and launched:
+            waited = admission_steps(reviewed.plan, steps, launched)
+            if waited != frozenset(steps):
+                reviewed = folders.read_plan(project, revision=reviewed.revision, steps=waited)
+                before = {run.key: run for run in reviewed.plan.runs}
+            steps = waited
 
         items = {plan_attempt_key(key): _rejected(plan_attempt_key(key), reason) for key, reason in refused.items()}
         runs = {}
@@ -758,7 +769,7 @@ class JobService(PlanJobReader):
         known_anchors: dict[RequestId, str | None] = {}
         reviewed_catalogs = _planned_checkpoint_catalogs(reviewed.plan) if train else {}
         with (
-            folders.admission_plan(project) if side_run is None else folders.admission_plan(project, side_run.edit)
+            folders.admission_plan(project, steps=steps) if side_run is None else folders.admission_plan(project, side_run.edit)
         ) as current:
             if current.store_path != reviewed.store_path:
                 raise JobConflict("The saved project's store changed since the reviewed Plan.")
@@ -1036,25 +1047,6 @@ class JobService(PlanJobReader):
                 "actor": actor.model_dump(mode="json"),
                 "target": placement.model_dump(mode="json"),
             }
-            if side_run is None and train and any(
-                item.job and item.job.request.startswith("train:") for item in items.values()
-            ):
-                requests = {
-                    plan_run_key(key.variant, key.step, key.row): run.request_id
-                    for key, run in after.items()
-                    if run.kind == "train"
-                }
-                plan = store.store_rooted_object(
-                    canonical_json_v2_bytes({
-                        "revision": current.revision,
-                        "semantic_root": current.semantic_root,
-                        "requests": requests,
-                    }),
-                    namespace="studio-train-plan",
-                )
-                record["authored_train_plan"] = {
-                    "object": plan.model_dump(mode="json"), "requests": requests,
-                }
             candidates = []
             for name in order:
                 item = _with_project_root(items[name], current.project_root)
@@ -2646,6 +2638,18 @@ def _project_event(
 
 def _seen_key(job_id: str) -> str:
     return f"activity/seen/{job_id}"
+
+
+def admission_steps(
+    plan: ProjectPlan, asked: Collection[StepAt], trains: Collection[StepAt] = (),
+) -> frozenset[StepAt]:
+    """The steps an admission of ``asked`` waits for: they and the steps they read, and for each Train step of
+    ``trains``, the steps of every variant that read it directly and the steps those read."""
+    readers = [
+        (variant, name) for variant, project in plan.variant_projects.items() for name in project.steps
+        if trains and not set(trains).isdisjoint(authored_sources(plan.variant_projects, variant, name))
+    ]
+    return frozenset(at for step in (*asked, *readers) for at in plan.closure(step))
 
 
 def _planned_checkpoint_catalogs(plan: ProjectPlan) -> dict[RequestId, set[int]]:
