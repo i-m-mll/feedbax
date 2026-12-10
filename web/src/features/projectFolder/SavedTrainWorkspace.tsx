@@ -74,6 +74,7 @@ import { useStudioJobActions, useStudioJobs } from '@/hooks/useStudioJobs';
 import { authoredPointer, declarationAddress, ownDefinition, modelDocumentId, presentationAddress, trialDocumentId } from './authoredEdits';
 import { withBaseDescendants } from './baseDescendants';
 import { documentPayload, stepDocument } from './documentPayload';
+import { keepCommand, KeepRow, stepKeeps, storeKeep } from './resultKeeping';
 import type { SceneMarking, SceneRelate } from '@/components/scene/SceneRegion';
 import { reasonOf } from '@/components/values/fieldModel';
 import { useManagedProjectDetails, useRecordedTerms, useStoredModel, type NamedDocumentScope } from './managedProjectDetails';
@@ -1061,6 +1062,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     sections: drawerSections, steps: plan.steps, failures: stepFailures(step?.kind === 'analyze' ? step.id : undefined),
     selectStep: (source) => selection.select(selectStep(state, source)),
     mean: trialClock.mean,
+    onSubmitted: (submission) => {
+      applySubmission(submission);
+      void refetchPlan();
+    },
   });
   const pinnedAnalyzeInputs = (slot: ProjectWindowSlot) => ({
     editor, key: held[slot].step?.kind === 'analyze' ? held[slot].namedRun : undefined, heldRun, projection: shown, wholeStep: false,
@@ -2196,6 +2201,26 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       enabled: applies && !saved.project.sweep,
     });
   };
+  /**
+   * Keep Result or Stop Keeping Result on Analyze step `target`, for its operations that set nothing; Stop Keeping Result
+   * does not apply while a Train or Evaluate step reads one of them.
+   */
+  function stepKeepCommand(target: PlanStepView) {
+    const authoredStep = saved.project.steps?.[target.id];
+    if (authoredStep?.kind !== 'analyze') return undefined;
+    const document = stepDocument(authoredStep.base);
+    const analysis = document ? AnalysisDocumentSchema.safeParse(documentPayload(saved.project.documents, saved.composed, document)) : undefined;
+    const operations = analysis?.success ? analysis.data.operations ?? {} : {};
+    const readers = [...new Set((shown?.window_map?.analysis_elements ?? [])
+      .filter(({ key, name }) => key.step === target.id && operations[name]?.keep == null)
+      .flatMap(({ required_by }) => required_by ?? []))].sort();
+    return keepCommand({
+      keeps: stepKeeps(saved.project.steps, target.id), readers, applies, subject: stepName(target), instance: target.id, stepLabel,
+      perform: (keep) => void perform(() => storeKeep(editor, {
+        step: target.id, keep, stepLabel, name: studioAccessibleName(keep ? 'keepResult' : 'stopKeepingResult', stepName(target)),
+      }), refuseStep(target.id)),
+    });
+  }
   /** The commands on a step: its context menu, and the palette's for the selected step. */
   const stepCommands: StepMenu = (target, rename = {
     start: () => setRenamingStep({ stepId: target.id, surface: mapSurface }), surface: mapSurface,
@@ -2209,7 +2234,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       setWindowState((window) => showProjectWindowView({ ...window, inspectorOpen: true }, 'runs', focusSlot));
       setFieldFocus({ key: crypto.randomUUID(), step: target.id, target: 'baseRuns' });
     }, { subject: stepName(target), instance: target.id, enabled: applies && !saved.project.sweep })] : [],
-    ...[baseOptionalCommand(target.id, stepName(target))].filter((command) => command !== undefined),
+    ...[baseOptionalCommand(target.id, stepName(target)), stepKeepCommand(target)].filter((command) => command !== undefined),
     ...mergeCommand(target),
     ...stepGroupCommands(groupEditing, groupedWith(target)),
     ...mapIsolation.commands(target),
@@ -2754,11 +2779,12 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                     onShowStep={(stepId) => selection.select(selectStep(state, stepId))} /> : undefined}
                 selectionKey={JSON.stringify([variant, selection.pipeline.selection])} planned={planHolds(shown, step.id)}
                 awaiting={!plans.complete && !plans.error && !plans.resultsError}
-                fields={(stepUnplanned || catalogUnread || authoring || inputEditor || baseRuns || trialsEditor || objectiveEditor || authored?.kind === 'synthesize') &&
+                fields={(stepUnplanned || catalogUnread || authoring || inputEditor || baseRuns || trialsEditor || objectiveEditor || authored?.kind === 'synthesize' || authored?.kind === 'analyze') &&
                   <FocusedFields request={slot === focusSlot && fieldFocus?.step === step.id ? fieldFocus : undefined}
                     onFocused={() => setFieldFocus(undefined)}>
                     {authored?.kind === 'train' && ownFields}
                     {authored?.kind === 'train' && guards.section}
+                    {authored?.kind === 'analyze' && <KeepRow command={stepKeepCommand(step)!} keeps={stepKeeps(saved.project.steps, step.id)} />}
                     {catalogUnread && <StudioRegion state={{ kind: 'loading' }} />}
                     {authored?.kind === 'synthesize' && <SynthesisForm key={step.id} step={authored} refusal={refusedAt('method')}
                       mark={stepFieldProblems(step.id).flatMap(({ target, problem }) =>

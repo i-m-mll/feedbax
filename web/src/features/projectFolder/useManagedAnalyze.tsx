@@ -29,8 +29,9 @@ import { bindStudioCommand } from '@/features/projectWindow/studioCommands';
 import {
   AnalysisDocumentSchema, type AnalysisDocument, type InputBinding, type JsonPrimitive, type JsonValue, type OperationElement,
   type ParamSchema, type PresentationPosition, type StudioAnalyzeChange, type StudioAnalyzeDeclare, type StudioProjectSnapshot, type StudioProjectWindowMapProblem,
-  type StudioDirectSettingChoices, type StudioSavedTrainKey, type SubsetTerms, type TrialMeanSelection,
+  type StudioDirectSettingChoices, type StudioJobSubmission, type StudioSavedTrainKey, type SubsetTerms, type TrialMeanSelection,
 } from '@/generated/studioContracts';
+import { keepCommand, KeepRow, recompute, resultSize, stepKeeps, storeKeep } from './resultKeeping';
 import { authoredPointer } from './authoredEdits';
 import { ManagedDocumentCanvas, type CanvasNode, type PortEnd, type Verdict } from './ManagedDocumentCanvas';
 import {
@@ -117,7 +118,10 @@ const summaryTemplate = 'feedbax.VelocitySummary';
 
 export function useManagedAnalyze({
   editor, key, keyPending = false, heldRun, projection, wholeStep, rows, axes, chosen, focusedView, reveal, savePositions, selection, sections, steps, failures, selectStep, mean,
+  onSubmitted,
 }: {
+  /** Takes the submission Recompute Result admitted. */
+  onSubmitted?(submission: StudioJobSubmission): void;
   /** The selected runs of the step, by row, when they are not the whole step; an input is then bound for them. */
   rows?: readonly string[];
   /** The sweep values the selected runs are exactly the runs of. */
@@ -470,11 +474,36 @@ export function useManagedAnalyze({
       }, canName);
     }, { subject: key && labelOf(draft.steps, key.step), enabled: nameApplies && !!key && !refused && elements.length > 0 && elements.length < elementKeys.length });
   }
+  /** Whether the Store keeps operation `name`'s output: its own setting, else the step's. */
+  const keeps = (name: string) => operations[name]?.keep ?? (!!key && stepKeeps(draft.steps, key.step));
+  const stepLabel = (id: string) => labelOf(draft.steps, id);
+  /** Keep Result or Stop Keeping Result on operation `name`, written in the shown document for the chosen steps. */
+  const keepElement = (name: string) => keepCommand({
+    keeps: keeps(name), readers: planned.get(name)?.required_by ?? [], applies: nameApplies, subject: shown(name), instance: name,
+    stepLabel, perform: (keep) => {
+      if (!key) return;
+      void perform(() => storeKeep(editor, {
+        step: key.step, element: name, keep, chosen, stepLabel,
+        name: studioAccessibleName(keep ? 'keepResult' : 'stopKeepingResult', shown(name)),
+      }), nameApplies);
+    },
+  });
+  /** Recompute Result on operation `name`, when its `result`, by default the one shown for it, was not kept. */
+  const recomputeElement = (name: string, result = planOf(name, name === selected ? chosenMember : undefined)?.result) => {
+    const element = planned.get(name);
+    if (!element || !result?.not_kept) return undefined;
+    return bindStudioCommand('recomputeResult', () => {
+      void perform(async () => {
+        for (const submission of await recompute(editor, element.key, [result.request_id])) onSubmitted?.(submission);
+      }, bindApplies);
+    }, { subject: shown(name), instance: JSON.stringify([name, result.request_id]), enabled: bindApplies });
+  };
   /** The commands on an operation or figure: its context menu, and the palette's for the selected one. */
   const elementCommands = (name: string) => [
     bindStudioCommand('renameElement', () => setNaming({ scope, element: name }),
       { subject: shown(name), instance: name, enabled: nameApplies }),
     splitCommand(chosenElements.includes(name) ? chosenElements : [name]),
+    ...name in operations ? [keepElement(name), recomputeElement(name)].filter((command) => command !== undefined) : [],
   ];
   const problemOf = (name: string) => diagnostics.find((item) => placeElement(item.place) === name)?.detail;
   /** The rows of an operation's or figure's card: the roles it reads, then the products it gives. */
@@ -571,8 +600,6 @@ export function useManagedAnalyze({
   const roleRefusal = (element: string, role: string) =>
     landed && Array.isArray(landed.at) && landed.at[0] === element && landed.at[1] === role ? landed.reason
       : element === selected ? fieldProblem(authoredPointer(['inputs', role])) : undefined;
-  const selectedCommands = selected && (operation || figure || table) ? elementCommands(selected)
-    : chosenElements.length ? [splitCommand(chosenElements)] : [];
   /** A field the inspector draws, or a part of a parameter, which the parameter's field draws on that part. */
   const drawn = (field: string) => drawnFields.has(field) ||
     (definition?.param_schema ?? []).some(({ name }) => field.startsWith(authoredPointer(['params', name]) + '/'));
@@ -589,6 +616,8 @@ export function useManagedAnalyze({
       : element?.requests[0];
   };
   const selectedPlan = selected ? planOf(selected, chosenMember) : undefined;
+  const selectedCommands = selected && (operation || figure || table) ? elementCommands(selected)
+    : chosenElements.length ? [splitCommand(chosenElements)] : [];
   /** The view the Figures view draws: the selected one, else the first, so a window reopened there draws it. */
   const shownFigure = figure || table ? selected : Object.keys(views)[0];
   const shownPlan = shownFigure && planOf(shownFigure, shownFigure === selected ? chosenMember : undefined);
@@ -597,7 +626,8 @@ export function useManagedAnalyze({
   /** Each operation's request the Results read: the chosen one of the selected mapped operation, else its first with products. */
   const operationResults = Object.keys(operations).flatMap((name) => {
     const history = planOf(name, name === selected ? chosenMember : undefined) ?? planned.get(name)?.requests.find(holdsProducts);
-    return history && holdsProducts(history) ? [{ name, label: shown(name), history }] : [];
+    return history && holdsProducts(history)
+      ? [{ name, label: shown(name), history, keeps: keeps(name), recompute: history.result ? recomputeElement(name, history.result) : undefined }] : [];
   });
   /**
    * The choices the Service offers the selected operation's setting: those under the value of the setting they depend
@@ -769,6 +799,8 @@ export function useManagedAnalyze({
       {shownStatus.status === 'failed' && shownStatus.reason
         && <span className="block text-shell-muted">{shownStatus.reason}</span>}
     </p>}
+    {operation && selected && <KeepRow command={keepElement(selected)} keeps={keeps(selected)}
+      size={selectedPlan?.result ? resultSize(selectedPlan.result) : undefined} />}
     {mapped && selected && <ElementRequests requests={selectedElement.requests} selected={chosenMember}
       onSelect={(member) => setChosenRequest(member === undefined ? undefined : { scope, element: selected, member })} />}
     {operation && definition && key && <div className="grid gap-1">
@@ -883,10 +915,11 @@ export function useManagedAnalyze({
         : shownFigure && shownPlan && <SavedFigureResult key={JSON.stringify([scope, shownFigure])}
           history={shownPlan} name={shown(shownFigure)} project={saved.project_id} revision={saved.revision} mean={mean} />}
     </>, drawer, inspector: libraryInspector || (viewElement ? inspector : undefined) },
-    results: operationResults.length > 0 ? { body: <OperationProducts operations={operationResults} />, drawer,
+    results: operationResults.length > 0 ? { body: <OperationProducts project={saved.project_id} operations={operationResults} />, drawer,
       inspector: libraryInspector || (operation ? inspector : undefined) } : undefined,
     commands: document && focusedView === 'analysis' ? [addCommand, removeCommand, ...selectedCommands, ...followCommands, ...viewport]
-      : document && focusedView === 'figures' ? [addCommand, addTableCommand, removeCommand, ...selectedCommands] : [],
+      : document && focusedView === 'figures' ? [addCommand, addTableCommand, removeCommand, ...selectedCommands]
+      : document && focusedView === 'results' ? selectedCommands : [],
     overlay: opened && <Dialog ariaLabel={studioName('addOperation')}
       manageFocus panelClassName="grid w-[min(26rem,90vw)] gap-3" onClose={() => setDialog(undefined)}>
       {landed?.at === 'dialog' && <p role="alert">{landed.reason}</p>}

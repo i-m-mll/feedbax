@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { requestJson } from '@/api/request';
 import { RegionSkeleton, StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
@@ -12,12 +12,18 @@ import {
 } from '@/generated/studioContracts';
 import { LightResultChoice } from './SavedLightProducts';
 import { StudioName } from '@/help/StudioName';
+import { commandAttributes, type StudioCommand } from '@/features/projectWindow/studioCommands';
+import { useResultHold } from './resultKeeping';
 
 /** An Analyze operation whose current or previous result the Results read. */
 export interface OperationResult {
   readonly name: string;
   readonly label: string;
   readonly history: StudioSavedLightHistory;
+  /** Whether the Store keeps its output; one it does not is held while the Results show its values. */
+  readonly keeps: boolean;
+  /** Recompute Result, when its current result was not kept. */
+  readonly recompute?: StudioCommand;
 }
 
 export const productPageSize = 128;
@@ -125,8 +131,11 @@ function FieldTable({ name, fields, descriptor, selected, onSelect }: {
   </Table>;
 }
 
-/** One product's dataset: its variables and coordinates with their dimensions and units, and a page of one variable. */
-function ProductData({ role, url }: { role: string; url: string }) {
+/**
+ * One product's dataset: its variables and coordinates with their dimensions and units, and a page of one variable, or
+ * `released` in place of the page when its values were not kept.
+ */
+function ProductData({ role, url, released }: { role: string; url: string; released?: ReactNode }) {
   const descriptor = useQuery({
     queryKey: ['operation-dataset', url],
     queryFn: async ({ signal }) => parseContract('DatasetDescriptor', await requestJson(url, { signal })),
@@ -144,18 +153,34 @@ function ProductData({ role, url }: { role: string; url: string }) {
       {data && <>
         <FieldTable name="variables" fields={data.variables} descriptor={data} selected={field} onSelect={setChosen} />
         {Object.keys(labels).length > 0 && <FieldTable name="labels" fields={labels} descriptor={data} />}
-        {field && <FieldValues key={field} url={url} descriptor={data} field={field} />}
+        {released ?? (field && <FieldValues key={field} url={url} descriptor={data} field={field} />)}
       </>}
     </StudioRegion>
   </Section>;
 }
 
-/** The Results of an Analyze step: each operation's products, read as data. */
-export function OperationProducts({ operations }: { operations: readonly OperationResult[] }) {
-  return <div className="grid gap-3">{operations.map(({ name, label, history }) =>
+/** Where the values of an output that was not kept would be: Not kept, and Recompute Result. */
+function Released({ recompute }: { recompute?: StudioCommand }) {
+  return <div className="flex items-center gap-2">
+    <span data-result-size className="text-shell-muted"><StudioName id="notKept" /></span>
+    {recompute && <Button {...commandAttributes(recompute)} disabled={!recompute.enabled} onClick={recompute.run}>
+      {recompute.title}
+    </Button>}
+  </div>;
+}
+
+/**
+ * The Results of an Analyze step: each operation's products, read as data. The window holds each shown output its Store
+ * does not keep while it shows it.
+ */
+export function OperationProducts({ project, operations }: { project: string; operations: readonly OperationResult[] }) {
+  useResultHold(project, operations.flatMap(({ keeps, history: { result } }) =>
+    !keeps && result && !result.not_kept ? [result.request_id] : []));
+  return <div className="grid gap-3">{operations.map(({ name, label, history, recompute }) =>
     <Section key={name} level="group" name={label} bodyClassName="grid gap-2">
       <LightResultChoice history={history} holds={hasProducts} className="grid gap-2">
-        {(result) => Object.entries(result.products).map(([role, url]) => <ProductData key={url} role={role} url={url} />)}
+        {(result) => Object.entries(result.products).map(([role, url]) => <ProductData key={url} role={role} url={url}
+          released={result.not_kept ? <Released recompute={result === history.result ? recompute : undefined} /> : undefined} />)}
       </LightResultChoice>
     </Section>)}
   </div>;
