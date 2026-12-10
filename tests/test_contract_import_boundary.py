@@ -64,7 +64,6 @@ def test_core_training_contract_imports_do_not_load_web_package() -> None:
 
         for module_name in [
             "feedbax.contracts",
-            "feedbax.contracts.artifact_schema",
             "feedbax.contracts.graph",
             "feedbax.contracts.manifest",
             "feedbax.contracts.migrations",
