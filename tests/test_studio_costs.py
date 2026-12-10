@@ -1316,13 +1316,13 @@ def test_a_run_compiles_and_checks_its_steps_and_what_they_read(run, route, tmp_
         with _compiled(composed), _opened(store, monkeypatch) as opened, pytest.raises(Admitted):
             if route == "command":
                 run_project_command(
-                    client.app.state, ["run", ".", *selectors, "--start-trains"], cwd=tmp_path / NAME, environment={},
+                    client.app.state, ["run", ".", *selectors, "--start-long"], cwd=tmp_path / NAME, environment={},
                     stdout=io.StringIO(), stderr=io.StringIO(),
                 )
             else:
                 rows = [_row(step) for step in selectors]
                 client.post(f"/api/projects/{project}/train-runs", json={
-                    "revision": revision, "run_keys": rows, "start_trains": rows, "token": "run", "target": "local",
+                    "revision": revision, "run_keys": rows, "confirmed": rows, "token": "run", "target": "local",
                 })
         settled = client.app.state.project_folders.read_plan(project, revision=revision)
     every = {row.key.step for row in settled.plan.rows}
@@ -1387,4 +1387,4 @@ def test_admitting_a_train_waits_for_the_steps_that_read_it_and_a_refused_train_
     assert composed.keys() == locked == {"train", "fixed", "last"}, (composed, locked)
     assert list(catalogs.values()) == [[1]]
     composed, refused = run("fixed")
-    assert "--start-trains" in refused and composed.keys() == {"fixed", "train"}, composed
+    assert "--start-long" in refused and composed.keys() == {"fixed", "train"}, composed

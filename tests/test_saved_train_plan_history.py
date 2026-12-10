@@ -74,7 +74,7 @@ def test_a_result_reused_from_another_row_is_previous_at_this_row(inline_host, t
         second = RunKey("second", "fit", "default")
         settled = service.read("reach", revision=None).settled
         (item,) = service.jobs.admit_plan(
-            service.folders, settled, run_keys=(second,), token=token("second"), reuse_completed=True,
+            service.folders, settled, run_keys=(second,), token=token("second"),
         ).items
         assert item.disposition == "reused", item
         _write(root, 1)

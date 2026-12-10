@@ -1979,7 +1979,7 @@ class Store:
         return succeeded, tuple(sorted(held))
 
     def jobs_snapshot(
-        self, *, record_keys: list[str] | None = None, checkpoint_progress_root: str | None = None,
+        self, *, checkpoint_progress_root: str | None = None,
         checkpoint_objective_root: str | None = None, terminal_train: tuple[str, list[str]] | None = None,
         checkpoint_admission: tuple[str, list[str]] | None = None,
         attempt_addresses: tuple[str, list[str]] | None = None,
@@ -1997,8 +1997,6 @@ class Store:
                     and job["data"].get("placement_detail") is not None
                 ):
                     self._checkpoint_progress(job, include_objective=checkpoint_objective_root is not None)
-        if record_keys:
-            snapshot["records"] = self.record_get_many(record_keys)
         if terminal_train is not None:
             root, requests = terminal_train
             requested = frozenset(requests)
