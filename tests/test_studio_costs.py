@@ -1103,42 +1103,54 @@ def test_a_publication_checks_again_the_step_that_holds_it_and_the_steps_that_re
         assert ("default", "report-0") in checked and len(checked) < len(plan.steps)
 
 
-def test_automatic_runs_are_admitted_when_a_whole_check_ends_while_reports_keep_arriving(tmp_path, monkeypatch):
-    """Caught: while a running job reports faster than a whole check reads, the check never admits automatic runs,
-    because a report has always queued another step when it ends."""
-    from threading import Event
+@pytest.mark.parametrize("reports", [1, 16])
+def test_a_whole_check_sends_every_step_and_admits_while_reports_arrive_faster_than_it_reads(
+    tmp_path, monkeypatch, reports,
+):
+    """Caught: while a running job reports faster than a whole check reads, as on a project whose whole check is
+    slower than a Train's report interval, some step's status is never sent or automatic runs are never admitted,
+    until the job stops reporting."""
+    from itertools import count
 
+    from feedbax.contracts.jobs import StudioPlanStepChecked
     from feedbax.web.services import project_plan
     from tests.support.host import wait_until
 
+    limit = 64
+    """The reads after which the job stops reporting if the whole check has not ended."""
     with _studio(tmp_path, SMALL) as (client, _, revision):
         project = client.get(_URL).json()["project_id"]
         service = client.app.state.project_plan
         settled = client.app.state.project_folders.read_plan(project, revision=revision)
         request = next(run.request_id for run in settled.plan.runs if run.key.step == "train-0")
         whole_train_runs(client, project, revision)
-        gates: list[Event] = []
-        admitted: list[object] = []
+        cursors = count(1)
+        sent: list[tuple[int, tuple[str, str]]] = []
+        admitted: list[int] = []
+        reads: list[bool] = []
+        """For each read, whether reports arrived during it."""
         read = project_plan.read_settled_project_plan
 
-        def held(*args, **kwargs):
-            gate = Event()
-            gates.append(gate)
-            assert gate.wait(HANG_SECONDS)
-            return read(*args, **kwargs)
+        with client.app.state.project_folders.step_events.subscribed([project]) as events:
 
-        monkeypatch.setattr(project_plan, "read_settled_project_plan", held)
-        monkeypatch.setattr(service.jobs, "admit_automatic", lambda *args: admitted.append(args))
-        try:
-            client.get(f"{_URL}/train-runs", params={"revision": revision})
-            wait_until(lambda: gates)
-            service.recheck(project, {request: 7}, readers=False)
-            gates[0].set()
-            wait_until(lambda: admitted)
-            assert len(gates) <= 2
-        finally:
-            for gate in gates:
-                gate.set()
+            def reported(*args, **kwargs):
+                sent.extend(
+                    (event.check, (event.step.variant, event.step.step_id)) for event in events()
+                    if isinstance(event, StudioPlanStepChecked)
+                )
+                ended = admitted and {at for _, at in sent} == set(settled.plan.steps)
+                reads.append(not ended and len(reads) < limit)
+                if reads[-1]:
+                    for _ in range(reports):
+                        service.recheck(project, {request: next(cursors)}, readers=False)
+                return read(*args, **kwargs)
+
+            monkeypatch.setattr(project_plan, "read_settled_project_plan", reported)
+            monkeypatch.setattr(service.jobs, "admit_automatic", lambda *args: admitted.append(len(reads)))
+            reply = client.get(f"{_URL}/train-runs", params={"revision": revision}).json()
+            wait_until(lambda: reads and not reads[-1] and not service._shown[project].check.draining)
+    assert all(reads[:-1]) and len(reads) <= limit
+    assert {at for check, at in sent if check >= reply["started_check"]} == set(settled.plan.steps)
     assert len(admitted) == 1
 
 
