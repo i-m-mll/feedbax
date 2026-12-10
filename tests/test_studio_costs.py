@@ -517,6 +517,88 @@ def test_asking_for_one_step_compiles_the_steps_it_reads_and_then_each_step_once
     assert dict(counts["_Compiler.compile_step"].inputs) == dict.fromkeys((step for _, step in whole.steps), 1)
 
 
+def test_a_request_being_answered_holds_the_background_compile_and_its_end_resumes_it(tmp_path, monkeypatch):
+    """Caught: a step that nothing waits for starts while a request is being answered, so every request is slowed for
+    its length; or the background compile does not continue when the request ends; or the app does not count a
+    request until its response starts."""
+    from queue import Queue
+
+    from feedbax.planner.compile_session import HELD, CompileSession, answering, _requests
+    from tests.support.compile_projects import CHAIN
+
+    folders, project = _branching_folder(tmp_path)
+    revision = folders.read(project).revision
+    decided: Queue = Queue()
+    next_step = CompileSession._next
+    monkeypatch.setattr(CompileSession, "_next", lambda self: decided.put(found := next_step(self)) or found)
+    with counting(_STEP_COMPILES) as counts:
+        with answering():
+            folders.read_plan(project, revision=revision, steps={("default", CHAIN[-1])})
+            while (found := decided.get(timeout=HANG_SECONDS)) in {("default", step) for step in CHAIN}:
+                pass
+            assert found is HELD
+            assert set(counts["_Compiler.compile_step"].inputs) == set(CHAIN)
+        whole = folders.read_plan(project, revision=revision).plan
+    assert dict(counts["_Compiler.compile_step"].inputs) == dict.fromkeys((step for _, step in whole.steps), 1)
+
+    app = create_app(projects_dir=tmp_path / "projects", automatic_run="off")
+    app.get("/answering")(lambda: _requests.count)
+    with TestClient(app) as client:
+        assert client.get("/answering").json() == 1
+    assert _requests.count == 0
+
+
+def test_a_model_field_read_compiles_its_step_and_an_edit_that_asks_for_users_compiles_the_variants(tmp_path, monkeypatch):
+    """Caught: an edit that chooses between a document and a document based on it reads its users from a plan that
+    lacks some of the variant's steps, or a Model field read waits for steps other than its own."""
+    from feedbax.contracts.model_address import ModelAddress
+    from feedbax.planner.compile_session import CompileSession
+
+    raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    fit = raw["steps"]["fit"] = raw["steps"].pop("train")
+    raw["steps"]["other"] = deepcopy(fit)
+    raw["sweep"] = {"rows": {"base": {}, "compare": {"from": "base", "patches": {
+        "steps.fit.base.inline.training_config.n_batches": {"value": 3},
+    }}}}
+    root = tmp_path / "projects" / NAME
+    for name, data in dump_text_project(
+        Project.model_validate(raw), ProjectConfiguration(project=NAME, store="results"),
+    ).items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(data)
+    session = CompileSession.__init__
+    monkeypatch.setattr(CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}))
+    # The saved revision's compile session, not the previews an edit compiles of its candidates.
+    by_step = Derivation("feedbax.planner.compile_session:CompileSession._step", key=lambda arguments: arguments["at"])
+    monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / "home"))
+    with TestClient(create_app(projects_dir=root.parent, automatic_run="off")) as client:
+        revision = client.get(_URL).json()["revision"]
+        row = client.app.state.project_folders.read_plan(NAME, revision=revision, steps={("compare", "fit")}).plan
+        row = next(planned.key.row for planned in row.rows if (planned.key.variant, planned.key.step) == ("compare", "fit"))
+        owner = {"composites": [], "element": {"kind": "component", "id": "plant"}}
+        field = ModelAddress.model_validate(owner | {"element": {
+            "kind": "field", "parent": owner["element"], "path": ["fields", "mass"],
+        }})
+        body = {
+            "revision": revision, "run": {"variant": "compare", "step": "fit", "row": row},
+            "document": fit["base"]["inline"]["trial_documents"]["model"]["document"], "owner": owner,
+        }
+        with counting(by_step) as read:
+            assert client.post(f"{_URL}/model/fields", json=body).status_code == 200
+        with counting(by_step) as edited:
+            narrowed = client.post(f"{_URL}/model/fields", json=body | {
+                "address": field.model_dump(mode="json"), "edit": {"kind": "text", "text": "3"}, "chosen_steps": ["fit"],
+            })
+            assert narrowed.status_code == 200, narrowed.text
+    assert dict(read["CompileSession._step"].inputs) == {}
+    # The edit's store choice then reads the whole plan (`choose_prepared_edit`); each step still compiles once.
+    assert dict(edited["CompileSession._step"].inputs) == dict.fromkeys(
+        (("compare", "other"), ("base", "fit"), ("base", "other")), 1,
+    )
+    choices = {item["kind"]: item for item in narrowed.json()["store_choices"]}
+    assert choices["selected_readers"]["steps"] == ["fit"]
+
+
 def test_a_new_revision_compiles_only_the_step_it_changed(tmp_path):
     """Caught: an edit to one step compiles the project's other steps again."""
     from tests.support.compile_projects import branching

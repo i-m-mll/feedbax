@@ -1728,6 +1728,16 @@ class ProjectFolder:
         text = self._read_authored_snapshot(location, revision=revision, declaration=declaration)
         return self._compile(location, text, source_runs, publish_models=publish_models, steps=steps)
 
+    def read_variant_plan(
+        self, project_id: str, *, revision: str | None, variant: str, source_runs: Iterable[RunKey] | None = (),
+    ) -> SettledProjectPlan:
+        """The plan once every step of ``variant`` is compiled, for a reader of what all of them read, such as a
+        document's users."""
+        order = self.plan_progress(project_id, revision=revision).order
+        return self.read_plan(
+            project_id, revision=revision, source_runs=source_runs, steps={at for at in order if at[0] == variant},
+        )
+
     def plan_progress(self, project_id: str, *, revision: str | None) -> PlanProgress:
         """At once: the revision's plan before any step, and its steps in compile order. Starts its compile."""
         location = self._folder(project_id)

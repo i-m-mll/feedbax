@@ -752,13 +752,14 @@ def model_fields(
         write = OverridePatch(op="replace", path=path, value=stored)
         chosen_steps = {body.run.step, *body.chosen_steps}
         alternatives = []
-        if chosen_steps < plan.document_users(variant, owner_name):
+        users_plan = folders.read_variant_plan(project_id, revision=body.revision, variant=variant).plan
+        if chosen_steps < users_plan.document_users(variant, owner_name):
             try:
                 changed = resolve_effective_model(model, components, (difference,), functions=functions)
             except ValueError as error:
                 raise ProjectFolderInvalid(diagnostic_detail(error)) from error
             edits = model_content_edits(document.payload, authored_model_payload(changed, components))
-            narrowed = evaluation_document_write(project, plan, owner_name, edits, chosen_steps, "model", variant)
+            narrowed = evaluation_document_write(project, users_plan, owner_name, edits, chosen_steps, "model", variant)
             alternatives.append(("selected_readers", "Selected Readers", variant, narrowed))
         return _field_store(
             folders, project_id, project, plan, body,
