@@ -28,7 +28,7 @@ from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.artifact_custody import ContentTreeRef
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor
 from feedbax.contracts.effective_success import (
-    Success, read_effective_request, success_content_ref,
+    NotKeptProduct, Success, read_effective_request, success_content_ref,
 )
 from feedbax.contracts.expression_values import Expression
 from feedbax.contracts.execution_target import LOCAL_TARGET_ID, SessionTarget, TargetId
@@ -235,6 +235,8 @@ class LightHistory:
     result: StudioSavedLightResult | None
     previous: StudioSavedLightResult | None
     changed: StudioDefinitionChange | None = None
+    problem: StudioProjectWindowMapProblem | None = None
+    """A Problem on the node's result that does not keep it from running: ``not_reproducible``."""
 
 
 @dataclass(frozen=True)
@@ -542,6 +544,10 @@ class ProjectPlanRead:
             problems=[
                 *planned.problems,
                 *(problem for problem in self.evaluation_problems if includes(problem.variant, problem.step)),
+                *(
+                    problem for history in self.light.values()
+                    if (problem := history.problem) is not None and includes(problem.variant, problem.step)
+                ),
                 *(StudioProjectWindowMapProblem(
                     code="undeclared_metric", path="method", detail=attempts[-1].metric_problem,
                     variant=row.key.variant, step=row.key.step, row=row.key.row,
@@ -2492,7 +2498,61 @@ def _light_history(
         attempts, success=current, changed=changed is not None,
         refused=isinstance(node, PlannedRun) and node.admission_problem is not None,
     )
-    return LightHistory(status, reason, _light_result(settled, current), _light_result(settled, prior), changed)
+    released = current is not None and _released(current, jobs)
+    result = _light_result(settled, current, released=released)
+    if released and isinstance(node, PlannedElement) and node.keep and status in {JobStatus.SUCCEEDED, JobStatus.STALE}:
+        status, reason, result = JobStatus.NOT_RUN, None, None
+    return LightHistory(
+        status, reason, result, _light_result(settled, prior), changed,
+        _not_reproducible(node, current, successes[-2] if len(successes) > 1 else None),
+    )
+
+
+def _released(attempt: PlanJobAttempt, jobs: PlanJobAttempts) -> bool:
+    """Whether a result's output was not kept and the Host no longer holds it."""
+    assert attempt.light_success is not None
+    return attempt.request_id not in jobs.held and any(
+        isinstance(product, NotKeptProduct)
+        for members in attempt.light_success.products.values() for product in members
+    )
+
+
+def _not_reproducible(
+    node: PlannedRun | PlannedElement, current: PlanJobAttempt | None, superseded: PlanJobAttempt | None,
+) -> StudioProjectWindowMapProblem | None:
+    """The Problem on an Analyze node whose current result supersedes one that ran the same code in the same environment
+    on the same target and recorded another output, where either output is not kept."""
+    if current is None or superseded is None or not isinstance(node, PlannedElement):
+        return None
+    now, before = current.light_success, superseded.light_success
+    assert now is not None and before is not None and superseded.successful_receipt is not None
+    if (
+        now.supersedes is None or now.supersedes.sha256 != superseded.successful_receipt.manifest_sha256
+        or now.target != before.target or current.evidence is None or superseded.evidence is None
+        or current.evidence.code != superseded.evidence.code
+    ):
+        return None
+    differing = next((
+        name for name, members in now.products.items()
+        if (earlier := before.products.get(name)) is not None and len(earlier) == len(members)
+        and any(
+            (isinstance(a, NotKeptProduct) or isinstance(b, NotKeptProduct)) and a.recorded.sha256 != b.recorded.sha256
+            for a, b in zip(members, earlier, strict=True)
+        )
+    ), None)
+    if differing is None:
+        return None
+    run = node.key.run
+    return StudioProjectWindowMapProblem(
+        code="not_reproducible", path=f"payload.operations.{node.key.name}",
+        detail=f"Running {node.label or node.key.name} again with the same code and environment made a different "
+        f"{differing}.",
+        variant=run.variant, step=run.step, row=run.row,
+        place=definition_place(
+            ("payload", "operations", node.key.name), lambda _slot: None,
+            element=node.key.name, element_name=node.label,
+        ),
+    )
 
 
 def _operation_values(
@@ -2530,7 +2590,9 @@ def _light_products(success: Success) -> dict[str, str | None]:
     return {role: entry for role, entry in entries.items() if role in success.products}
 
 
-def _light_result(settled: SettledProjectPlan, attempt: PlanJobAttempt | None) -> StudioSavedLightResult | None:
+def _light_result(
+    settled: SettledProjectPlan, attempt: PlanJobAttempt | None, *, released: bool = False,
+) -> StudioSavedLightResult | None:
     if attempt is None or attempt.light_success is None or attempt.successful_receipt is None:
         return None
     success = attempt.light_success
@@ -2544,6 +2606,8 @@ def _light_result(settled: SettledProjectPlan, attempt: PlanJobAttempt | None) -
     return StudioSavedLightResult(
         job_id=attempt.job_id, request_id=success.request.id, revision=attempt.revision, receipt=attempt.successful_receipt,
         products=products, validity=attempt.validity, provenance=attempt.provenance,
+        size_bytes=sum(product.recorded.size for members in success.products.values() for product in members),
+        not_kept=released,
     )
 
 

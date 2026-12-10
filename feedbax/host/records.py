@@ -57,6 +57,16 @@ class Admission(TypedDict):
     items: list[AdmissionResult]
 
 
+class HeldState(TypedDict):
+    """What a Host holds of the outputs Stores do not keep (`feedbax.host.held_outputs.held_state`)."""
+
+    requests: dict[str, int]
+    """The size of each output held for one Store, by producer request."""
+    bytes: int
+    failed_bytes: int
+    """The bytes of held objects that no live job reads: held for runs that ended without success."""
+
+
 class JobsSnapshot(TypedDict):
     cursor: int
     oldest_cursor: int
@@ -70,3 +80,4 @@ class JobsSnapshot(TypedDict):
     """The checkpoint coordinates each finished Train producer published, by request."""
     retained_checkpoints: NotRequired[dict[str, list[int]]]
     """Published coordinates of Train lineages that closed without success, by request."""
+    held: NotRequired[HeldState]

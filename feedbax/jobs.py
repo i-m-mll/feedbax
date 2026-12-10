@@ -94,6 +94,7 @@ from feedbax.host.records import DeferredReuse, JobsSnapshot, TerminalReuse
 from feedbax.orchestration.session import SessionError
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.evidence import EvidenceSegment
 from feedbax.persistence.store_damage import inspect_without_recording
 from feedbax.result_accounts import ResultView, is_collected_train, project_best_subject
 from feedbax.application.bundle import ApplicationRegistryBundle
@@ -304,6 +305,8 @@ class PlanJobAttempt:
     target: AttemptTarget = LOCAL_TARGET
     guard: GuardViolation | None = None
     """The guard a failed Train attempt did not meet."""
+    evidence: EvidenceSegment | None = None
+    """A light success's execution evidence, which says what code it ran."""
 
 
 @dataclass(frozen=True)
@@ -320,9 +323,12 @@ class PlanJobAttempts:
     """The checkpoint coordinates each Train producer published on its way to success, once no attempt of it is live."""
     retained_checkpoints: Mapping[RequestId, tuple[int, ...]] = field(default_factory=dict)
     by_address: Mapping[str, tuple[PlanJobAttempt, ...]] = field(default_factory=dict)
+    held: Mapping[RequestId, int] = field(default_factory=dict)
+    """The size of each output the Host holds for the Store, by producer request."""
 
     def joined(self, later: PlanJobAttempts) -> PlanJobAttempts:
-        """This evidence of some requests with ``later``'s of others: where both name one, ``later``'s."""
+        """This evidence of some requests with ``later``'s of others: where both name one, ``later``'s. What the Host
+        holds is ``later``'s, the newer read."""
         return PlanJobAttempts(
             later.cursor, MappingProxyType({**self.by_request, **later.by_request}),
             self.host_answered and later.host_answered,
@@ -331,6 +337,7 @@ class PlanJobAttempts:
             MappingProxyType({**self.finished_checkpoints, **later.finished_checkpoints}),
             MappingProxyType({**self.retained_checkpoints, **later.retained_checkpoints}),
             MappingProxyType({**self.by_address, **later.by_address}),
+            later.held if later.host_answered else self.held,
         )
 
 
@@ -427,7 +434,7 @@ class PlanJobReader:
                 checkpoint_progress_root=manifest_root if include_producers else None,
                 checkpoint_admission=(manifest_root, sorted(requests)),
                 attempt_addresses=(manifest_root, sorted(addresses)) if addresses else None,
-                live_store_id=store_id,
+                live_store_id=store_id, held_store=store_id,
             )
         except HostError as error:
             if not host_absent(error):
@@ -525,6 +532,7 @@ class PlanJobReader:
                 replicates=account.replicates if account is not None else None,
                 target=attempt_target(job["data"].get("target")),
                 guard=_guard_violation(job),
+                evidence=account.evidence if light and account is not None else None,
             )
             attempts.setdefault(request_id, []).append(attempt)
             for address in known:
@@ -565,6 +573,7 @@ class PlanJobReader:
                 for request, coordinates in snapshot.get("retained_checkpoints", {}).items()
             }),
             by_address=MappingProxyType({address: tuple(rows) for address, rows in addressed_attempts.items()}),
+            held=MappingProxyType(snapshot["held"]["requests"] if "held" in snapshot else {}),
         )
 
 
@@ -851,7 +860,7 @@ class JobService(PlanJobReader):
                         items[name] = _rejected(name, f"cannot_run {error}")
                         continue
                     if run.kept_size is not None:
-                        free = store_free_space(current.store_path) if free is None else free
+                        free = free_space(current.store_path) if free is None else free
                         if run.kept_size.total > free:
                             items[name] = _rejected(name, f"cannot_run /params/retention: {_too_large(run.kept_size.total, free)}")
                             continue
@@ -973,12 +982,19 @@ class JobService(PlanJobReader):
             if light:
                 current_nodes = _planned_light_runs(current.plan, selected.values(), follow_upstream=expanded is None)
                 row_index = {row.key: row for row in current.plan.rows}
+                free = free_space(current.store_path) if free is None else free
+                too_large, free = self._light_disk(
+                    project, view, {key: node for key in light if (node := current_nodes.get(key)) is not None}, free,
+                )
                 for key, old in light.items():
                     name = plan_attempt_key(key)
                     order.append(name)
                     node = current_nodes.get(key)
                     if node is None:
                         items[name] = _rejected(name, "The reviewed request is no longer runnable.")
+                        continue
+                    if (refusal := too_large.get((_run_of(key).variant, _run_of(key).step))) is not None:
+                        items[name] = _rejected(name, f"cannot_run /keep: {refusal}")
                         continue
                     if old.request_id != node.request_id:
                         path = _changed_request_path(reviewed.plan, old.request_id, current.plan, node.request_id)
@@ -1095,6 +1111,63 @@ class JobService(PlanJobReader):
                 include_success and job["state"] == "succeeded" and _result_intact(view, job)
             ))
         )), None)
+
+    def _light_disk(
+        self, project: str, view: ResultView, nodes: Mapping[RunKey | ElementKey, PlannedRun | PlannedElement],
+        free: int,
+    ) -> tuple[dict[tuple[str, str], str], int]:
+        """Why each step whose light runs the volumes cannot take is refused, and the Store volume's bytes left free.
+
+        A run's size is the size in its run's last receipt; a run never made has none. A Host that is not running holds
+        nothing. A step's kept runs are counted
+        against the Store's volume. Its runs not kept are counted against the Host root's volume, with the bytes the
+        Host holds now: each may execute, so their sum bounds the peak of what the Host holds."""
+        store_id = view.store.read_store_id()
+        unmade = [plan_attempt_key(key) for key, node in nodes.items() if view.authored_ref(node.request_id) is None]
+        try:
+            snapshot = self.host.jobs_snapshot(
+                project=project, start_host=False, live_store_id=store_id, held_store=store_id,
+                attempt_addresses=(str(view.store.root), sorted(unmade)) if unmade else None,
+            )
+        except HostError as error:
+            if not host_absent(error):
+                raise
+            snapshot = JobsSnapshot(cursor=0, oldest_cursor=0, jobs=[])
+        held = snapshot.get("held", {"requests": {}, "bytes": 0, "failed_bytes": 0})
+        made_at: dict[str, dict[str, Any]] = {}
+        for job in snapshot["jobs"]:
+            if job["state"] == "succeeded":
+                for address in snapshot.get("attempt_addresses", {}).get(job["id"], ()):
+                    made_at[address] = job
+
+        def size(key: RunKey | ElementKey, node: PlannedRun | PlannedElement) -> int:
+            ref = view.authored_ref(node.request_id)
+            try:
+                account = (
+                    view.account(node.request_id, ref) if ref is not None
+                    else view.job_account(job) if (job := made_at.get(plan_attempt_key(key))) is not None else None
+                )
+            except (KeyError, OSError, ValueError):
+                return 0
+            if account is None or isinstance(account, str):
+                return 0
+            return sum(product.recorded.size for members in account.success.products.values() for product in members)
+
+        steps: dict[tuple[str, str], list[int]] = {}
+        for key, node in nodes.items():
+            kept = node.keep if isinstance(node, PlannedElement) else True
+            totals = steps.setdefault((_run_of(key).variant, _run_of(key).step), [0, 0])
+            totals[0 if kept else 1] += size(key, node)
+        scratch_free = free_space(self.host.root)
+        scratch = held["bytes"]
+        refused = {}
+        for step, (kept, not_kept) in steps.items():
+            if kept > free or scratch + not_kept > scratch_free:
+                refused[step] = _too_large_light(kept, free, scratch + not_kept, scratch_free, held["failed_bytes"])
+                continue
+            free -= kept
+            scratch += not_kept
+        return refused, free
 
     def _light_item(
         self, project: str, plan: ProjectPlan, view: ResultView,
@@ -2518,9 +2591,8 @@ def _changed_request_path(before: ProjectPlan, old: str, after: ProjectPlan, new
     return first_request_change(earlier, current).path
 
 
-def store_free_space(store: Path) -> int:
-    """The bytes free on the volume that holds ``store``, or would hold it once it is made."""
-    path = store
+def free_space(path: Path) -> int:
+    """The bytes free on the volume that holds ``path``, or would hold it once it is made."""
     while not path.exists():
         path = path.parent
     return shutil.disk_usage(path).free
@@ -2552,6 +2624,14 @@ def _demanded(
         for item in candidates if item.job is not None and item.job.id in admitted
         for edge in item.job.edges if not edge.authenticated_completion and edge.job_id in not_kept
     }
+
+
+def _too_large_light(kept: int, free: int, scratch: int, scratch_free: int, failed: int) -> str:
+    return (
+        f"The runs would keep {_byte_text(kept)}, and the Store's volume has {_byte_text(free)} free. "
+        f"The Host would hold {_byte_text(scratch)}, and its volume has {_byte_text(scratch_free)} free; "
+        f"{_byte_text(failed)} of it is held for runs that failed."
+    )
 
 
 def _rejected(run_key: str, reason: str) -> AdmissionItem:
@@ -2919,6 +2999,7 @@ def _retained_plan_attempt(
         model_origin=evaluation.model_origin if evaluation is not None else None,
         replicates=account.replicates,
         target=success.target,
+        evidence=account.evidence if _is_light_request(request) else None,
     )
 
 

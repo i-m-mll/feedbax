@@ -36,7 +36,7 @@ from feedbax.persistence.completion import (
     train_source_slots, verify_completion_files,
 )
 from feedbax.host.deferred_reuse import DEFERRED_REUSE_SCHEMA, DeferredAdmissions, upgrade_deferred_reuses
-from feedbax.host.held_outputs import DISMISSED_PREFIX, HeldOutputs
+from feedbax.host.held_outputs import DISMISSED_PREFIX, HeldOutputs, held_state
 from feedbax.persistence.artifact_custody import content_object_relative_path
 from feedbax.host import memory
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostError, can_resume_attempt
@@ -2026,9 +2026,12 @@ class Store:
         checkpoint_objective_root: str | None = None, terminal_train: tuple[str, list[str]] | None = None,
         checkpoint_admission: tuple[str, list[str]] | None = None,
         attempt_addresses: tuple[str, list[str]] | None = None,
+        held_store: str | None = None,
         **filters,
     ) -> dict:
         snapshot = {"cursor": self.event_head, "oldest_cursor": 0, "jobs": self.jobs(**filters)}
+        if held_store is not None:
+            snapshot["held"] = held_state(self.db, held_store)
         if checkpoint_objective_root is not None and not filters.get("job_id"):
             raise HostError("invalid_request", "A checkpoint objective read needs one Evaluate attempt.")
         root = checkpoint_objective_root or checkpoint_progress_root

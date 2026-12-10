@@ -653,6 +653,10 @@ class PlannedRun(PlannedRow):
         return self.problems[0] if self.problems else None
 
 
+_HEAVY_READERS = frozenset({"train", "evaluate"})
+"""The row kinds whose workers read their inputs from the Store only, so not from an output the Store does not keep."""
+
+
 def common_train_metrics(rows: Iterable[PlannedRow]) -> frozenset[str]:
     names = [row.metric_names for row in rows if isinstance(row, PlannedRun) and row.kind == "train"]
     return frozenset.intersection(*names) if names else frozenset()
@@ -5676,11 +5680,32 @@ class _Compiler:
             definition = _producer_model_definition(definition, model, components=self.components)
         return definition
 
+    def not_kept_inputs(
+        self, inputs: Mapping[str, PlannedInput], repeated: Mapping[str, tuple[PlannedInput, ...]],
+    ) -> tuple[RunProblem, ...]:
+        """A Problem on each input role that reads an Analyze output not kept, which only a light job can read."""
+        problems = {}
+        for role, bindings in {**{role: (binding,) for role, binding in inputs.items()}, **repeated}.items():
+            for binding in bindings:
+                if (element := binding.element) is None or role in problems:
+                    continue
+                producer = self.rows[element.run]
+                if isinstance(producer, PlannedAnalyzeRun) and not producer.elements[element].keep:
+                    label = producer.elements[element].label or element.name
+                    problems[role] = RunProblem(
+                        f"/inputs/{role}",
+                        f"{self.steps[element.run.variant, element.run.step].name} does not keep {label}. "
+                        "Keep it to read it here.",
+                    )
+        return tuple(problems.values())
+
     def record_run(
         self, key: RunKey, lowered: _LoweredRow, inputs: Mapping[str, PlannedInput],
         omissions: Mapping[str, str], repeated: Mapping[str, tuple[PlannedInput, ...]] = MappingProxyType({}),
     ) -> PlannedRun | None:
         row = self.rows[key]
+        if row.kind in _HEAVY_READERS and (refused := self.not_kept_inputs(inputs, repeated)):
+            lowered = replace(lowered, problems=(*lowered.problems, *refused))
         followed = lowered.followed_documents
         evaluated = None
         if row.kind == "evaluate" and (subject := inputs.get("subject")) is not None and subject.producer is not None:

@@ -219,6 +219,8 @@ class ResultAccount:
     replicates: int | None
     provenance: AttemptProvenance | None
     checkpoint_source: StudioTrainCheckpointSource | None
+    evidence: EvidenceSegment | None = None
+    """The execution's own evidence, when the receipt records it."""
 
     @property
     def receipt(self) -> JobReceipt:
@@ -368,6 +370,7 @@ class ResultView(SuccessView):
         return ResultAccount(
             ref, success, evaluation, replicates, segment.provenance if segment is not None else None,
             evaluation.checkpoint_source if evaluation is not None else self._collected_checkpoint(success),
+            segment,
         )
 
     def job_account(self, job: dict[str, Any]) -> ResultAccount | str:

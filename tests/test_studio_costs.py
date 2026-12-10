@@ -883,6 +883,67 @@ def test_keep_adds_no_derivation_and_no_encode_and_changes_no_request(first_comp
     assert kept_by_setting == {(True, None): {True}, (False, None): {False}, (False, True): {True}, (True, False): {False}}
 
 
+def test_refusing_a_train_that_reads_an_output_not_kept_adds_no_derivation(budget_bundle, first_compile):
+    """Caught: the check that a Train reads no output not kept composing, lowering or encoding anything, or failing
+    to refuse it."""
+    from tests.test_train_dataset_inputs import budget_project, compile_budget
+
+    work = (*_COMPILE_WORK, *_SHARED_DOCUMENT_WORK, encode)
+    compile_budget(budget_bundle, budget_project())  # Builds the application's registries, which a compile does not repeat.
+    counts, refused = {}, {}
+    for keep in (True, False):
+        raw = budget_project()
+        raw["steps"]["calibration-low"]["keep"] = keep
+        first_compile()
+        with counting(*work) as counted:
+            plan = compile_budget(budget_bundle, raw)
+        counts[keep] = {name: count.calls for name, count in counted.derivations.items()}
+        refused[keep] = sum(bool(run.problems) for run in plan.rows if run.key.step == "campaign")
+    assert counts[True] == counts[False]
+    assert refused == {True: 0, False: 2}
+
+
+def test_a_plan_read_of_results_not_kept_calls_the_host_and_opens_objects_as_one_of_kept_results(
+    inline_host, tmp_path, monkeypatch, first_compile,
+):
+    """Caught: showing whether an output is held, or whether a run made a different output than the run it
+    superseded, asking the Host again or opening the output's descriptor or bytes, or a receipt the read reads no other
+    way."""
+    from feedbax.host.client import HostClient
+    from tests.test_held_outputs import PRODUCER, _session
+
+    calls: Counter[str] = Counter()
+    call = HostClient._call
+
+    def counted(self, op, **request):
+        calls[op] += 1
+        return call(self, op, **request)
+
+    monkeypatch.setattr(HostClient, "_call", counted)
+    costs, not_kept = {}, None
+    for kept in (True, False):
+        with _session(
+            tmp_path / str(kept), inline_host, monkeypatch, "kept" if kept else "held", producer_kept=kept,
+        ) as session:
+            jobs = session.submit("first")
+            again = session.again("again")
+            assert {job["state"] for job in (*jobs.values(), *again.values())} == {"succeeded"}
+            if not kept:
+                not_kept = session.produced(session.element(again, PRODUCER))
+            store = session.store.root
+            folders = tmp_path / str(kept)
+        first_compile()
+        calls.clear()
+        with TestClient(create_app(projects_dir=folders, automatic_run="off")) as client:
+            revision = client.get(f"/api/projects/{session.project}").json()["revision"]
+            calls.clear()
+            with _opened(store, monkeypatch) as opened:
+                whole_train_runs(client, session.project, revision)
+        costs[kept] = (dict(calls), opened.total())
+    assert not_kept is not None and not_kept.descriptor_object.sha256 not in opened
+    assert costs[True] == costs[False] and costs[True][0] == {"jobs_snapshot": 1}, costs
+
+
 def test_producers_with_equal_models_decode_to_one_model(first_compile):
     """Caught: each decoded Train request holding its own copy of a Model that other requests also hold, so every reader
     keys and lowers it again."""

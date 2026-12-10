@@ -358,6 +358,11 @@ class StudioSavedLightResult(StrictModel):
     origin: ModelOrigin | None = Field(default=None, exclude_if=lambda value: value is None)
     validity: ReceiptValidity | None = Field(default=None, exclude_if=lambda value: value is None)
     provenance: AttemptProvenance | None = Field(default=None, exclude_if=lambda value: value is None)
+    size_bytes: int = Field(ge=0)
+    """The bytes of the result's products, as its receipt records them."""
+    not_kept: bool = Field(default=False, exclude_if=lambda value: not value)
+    """The Store did not keep the result's output and the Host no longer holds it: Studio shows ``Not kept`` where the
+    size is."""
 
 
 class StudioSavedLightHistory(StrictModel):

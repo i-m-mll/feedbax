@@ -6650,6 +6650,8 @@ export type StudioSavedLightResult = {
   "origin"?: ModelOrigin | null;
   "validity"?: ReceiptValidity | null;
   "provenance"?: AttemptProvenance | null;
+  "size_bytes": number;
+  "not_kept"?: boolean;
 };
 
 export type StudioSetChange = {
@@ -18153,6 +18155,8 @@ export const StudioSavedLightResultSchema: z.ZodType<StudioSavedLightResult> = z
     "origin": z.union([ModelOriginSchema, z.null()]).optional(),
     "validity": z.union([ReceiptValiditySchema, z.null()]).optional(),
     "provenance": z.union([AttemptProvenanceSchema, z.null()]).optional(),
+    "size_bytes": z.number().int().safe().min(0),
+    "not_kept": z.boolean().optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioSavedLightResult>;
 
