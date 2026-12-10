@@ -13,6 +13,7 @@ import unicodedata
 from pydantic import JsonValue
 
 from feedbax.application.stored_regions import compose_document, project_holders
+from feedbax.contracts.document_kinds import document_kinds, role_schemas
 from feedbax.contracts.project import (
     Document, Project, Step, diff, member_name,
 )
@@ -22,12 +23,6 @@ from feedbax.contracts.result_address import (
     ANALYSIS_SCHEMA, ELEMENT_FAMILIES, ElementHolders, payload_elements,
 )
 from feedbax.contracts.studio_project import MemberFamily, StudioMemberName
-from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
-from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
-from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
-from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
-from feedbax.contracts.task_document import PYTHON_TASK_SCHEMA_ID, STORED_TASK_DOCUMENT_SCHEMA_ID
-from feedbax.contracts.training_document import TRAINING_DOCUMENT_SCHEMA_ID
 
 type _Json = Any
 type _Rename = Callable[[str], str]
@@ -52,18 +47,6 @@ def figure_role_names(roles: Iterable[str]) -> dict[str, str]:
         taken.add(name)
     return names
 
-_DOCUMENT_NAMES = {
-    STORED_MODEL_DOCUMENT_SCHEMA_ID: ("model", "Model"),
-    LOADED_MODEL_SCHEMA_ID: ("loaded-model", "Loaded Model"),
-    STORED_TASK_DOCUMENT_SCHEMA_ID: ("task", "Task"),
-    PYTHON_TASK_SCHEMA_ID: ("task", "Task"),
-    STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID: ("objective", "Objective"),
-    TRAINING_DOCUMENT_SCHEMA_ID: ("training", "Training"),
-    ANALYSIS_SCHEMA: ("analysis", "Analysis"),
-    "feedbax.report_document.v1": ("report", "Report"),
-    SET_DOCUMENT_SCHEMA_ID: ("set", "Set"),
-}
-
 
 def allocate_member_name(
     base: str, labels: set[str], taken: Callable[[str], bool], fallback: str,
@@ -86,11 +69,10 @@ def new_document_name(
     documents: Mapping[str, Document], schema: str, base: str | None = None, *, copy: bool = False,
 ) -> StudioMemberName:
     """Allocate within the picker family, with a key available across all documents."""
-    fallback, default = _DOCUMENT_NAMES.get(schema, ("document", "Document"))
-    task_schemas = {STORED_TASK_DOCUMENT_SCHEMA_ID, PYTHON_TASK_SCHEMA_ID}
-    family = task_schemas if schema in task_schemas else {schema}
+    kind = document_kinds()[schema]
+    family = role_schemas(kind.role)
     labels = {document.label for document in documents.values() if document.schema_id in family}
-    return allocate_member_name(base or default, labels, documents.__contains__, fallback, copy=copy)
+    return allocate_member_name(base or kind.label, labels, documents.__contains__, kind.key_stem, copy=copy)
 
 
 def numbered_document_label(documents: Mapping[str, Document], schema: str, base: str) -> str:

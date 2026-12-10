@@ -17,20 +17,16 @@ from pydantic.fields import FieldInfo
 from feedbax.application.stored_regions import StoredRegionRegistries, compose_document
 from feedbax.compiler.model_templates import with_model_placement_reason
 from feedbax.contracts.base import validation_failures
+from feedbax.contracts.document_kinds import DocumentKind, document_kinds
 from feedbax.contracts.rollout import RolloutSettings
 from feedbax.contracts.train_settings import (
     authored_train_settings_model, is_train_sequence_schema, setting_schema_node, settings_error_path,
     validate_train_settings,
 )
-from feedbax.contracts.migrations import default_spec_registry
-from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
-from feedbax.contracts.task_document import BLANK_STORED_TASK, STORED_TASK_DOCUMENT_SCHEMA_ID, VALUE_TYPES, StoredTaskDocument
+from feedbax.contracts.task_document import BLANK_STORED_TASK, STORED_TASK_DOCUMENT_SCHEMA_ID, VALUE_TYPES
 from feedbax.studio.library import installed_library_sources
-from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID, StoredObjectiveDocument
-from feedbax.contracts.training_document import TRAINING_DOCUMENT_KEYS, TRAINING_DOCUMENT_SCHEMA_ID, TrainingDocument
-from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA, AnalysisDocument
+from feedbax.contracts.training_document import TRAINING_DOCUMENT_KEYS, TRAINING_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.expression_values import Level, LiteralValue, Problem, ProblemCode, Site, ValueBase, ValueType
-from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, StoredFigureSource
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.matrix_core import apply_override_patches
 from feedbax.contracts.project import (
@@ -38,14 +34,13 @@ from feedbax.contracts.project import (
     json_pointer_parts,
 )
 from feedbax.contracts.project_sweep import SweepCoordinate
-from feedbax.contracts.project_inputs import StepReference, SubsetTerms
+from feedbax.contracts.project_inputs import StepReference
 from feedbax.planner.project_plan import PlannedRun, ProjectPlan, RunKey, analyze_input_roles, step_input_roles
 from feedbax.contracts.project_resolution import (
     BaseReaders, ProjectDiagnostic, ResolvedStep, StepTemplate, compose_step, document_write_target,
 )
 from feedbax.contracts.project_sources import ValueSource, pointer
 from feedbax.contracts.project_storage import document_difference_basis
-from feedbax.contracts.report_document import ReportDocument
 from feedbax.contracts.request_identity import REQUEST_KINDS, decode_request
 from feedbax.contracts.request_specs import DocumentTrainingConfig, DocumentTrainingRequestSpec, TrainContinuation
 from feedbax.contracts.request_refs import LastMember, ProductRef, UpdateRule
@@ -91,12 +86,6 @@ from feedbax.training.optimizers import OPTIMIZERS, SCHEDULES
 
 
 _TRAIN = REQUEST_KINDS["train"].spec_type
-_TRAIN_DOCUMENT_MODELS = {
-    "model": (STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument),
-    "task": (STORED_TASK_DOCUMENT_SCHEMA_ID, StoredTaskDocument),
-    "objective": (STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID, StoredObjectiveDocument),
-    "training": (TRAINING_DOCUMENT_SCHEMA_ID, TrainingDocument),
-}
 _STEP_DOCUMENT_FAMILY = {"analyze": "analysis", "report": "report"}
 _GRAPH_BATCH_SIZE = 1
 type _Path = tuple[str, ...]
@@ -106,10 +95,6 @@ _CHECKPOINT_POLICY = ("checkpoint_initialization",)
 _OPTAX_ORIGIN = StudioAuthoringOrigin(package="optax", distribution="optax", version=optax.__version__)
 _MISSING = object()
 _CHECKPOINT_CHOICES = {"initialize_from": "Initialize model only", "continue_from": "Carry training state"}
-
-
-def _document_schema(model: type[BaseModel]) -> str:
-    return default_spec_registry.resolve(model.__name__).identity
 
 
 def _origins[T](entries: Iterable[ResolvedDeclaration[T]]) -> dict[str, StudioAuthoringOrigin]:
@@ -123,10 +108,8 @@ def _origins[T](entries: Iterable[ResolvedDeclaration[T]]) -> dict[str, StudioAu
     }
 
 
-def _family(
-    model: type[BaseModel], schema_id: str | None = None,
-) -> StudioAuthoredDocumentFamily:
-    return StudioAuthoredDocumentFamily(schema_id=schema_id, payload_schema=model.model_json_schema())
+def _family(kind: DocumentKind) -> StudioAuthoredDocumentFamily:
+    return StudioAuthoredDocumentFamily(schema_id=kind.schema_id, payload_schema=kind.stored.model_json_schema())
 
 
 def _declarations[T](
@@ -202,22 +185,7 @@ def authoring_surface(state: BootstrapState) -> AuthoringCatalog:
     bundle = state.bundle
     training, synthesis = _method_registries(bundle)
     project_grammar = Project.model_json_schema(by_alias=True)
-    train_documents = {
-        name: (schema, model.model_json_schema())
-        for name, (schema, model) in _TRAIN_DOCUMENT_MODELS.items()
-    }
-    documents = {
-        name: StudioAuthoredDocumentFamily(schema_id=schema_id, payload_schema=payload)
-        for name, (schema_id, payload) in train_documents.items()
-    } | {
-        "analysis": _family(AnalysisDocument, ANALYSIS_SCHEMA),
-        "figure": StudioAuthoredDocumentFamily(
-            schema_id=STORED_FIGURE_DOCUMENT_SCHEMA_ID,
-            payload_schema=TypeAdapter(StoredFigureSource | ExternalBase).json_schema(),
-        ),
-        "report": _family(ReportDocument, ReportDocument.model_fields["schema_version"].default),
-        "subset": _family(SubsetTerms, "subset"),
-    }
+    documents = {kind.name: _family(kind) for kind in document_kinds().values()}
     editor = _studio_catalog(bundle, training, synthesis)
     return AuthoringCatalog(
         project_grammar=project_grammar,

@@ -11,7 +11,7 @@ import { TextArea, TextField } from '@/components/ui/TextField';
 import { bindStudioCommand, commandAttributes, type StudioCommand, type StudioCommandId } from '@/features/projectWindow/studioCommands';
 import { outputName, type PlanView } from '@/features/pipeline/planView';
 import {
-  ProjectValueEditSchema, ReportDocumentSchema, StepReferenceSchema, type ReportDocument, type StudioProjectFilePatch,
+  ProjectValueEditSchema, ReportDocumentSchema, StepReferenceSchema, reportDocumentSchemaId, type ReportDocument, type StudioProjectFilePatch,
   type StepReference, type StudioSavedTrainKey,
 } from '@/generated/studioContracts';
 import {
@@ -88,7 +88,7 @@ export function stepReport({ draft, saved }: Pick<ProjectEditSnapshot, 'draft' |
   const base = step?.kind === 'report' ? step.base : undefined;
   const document = stepDocument(base);
   const authored = document ? draft.documents?.[document] : undefined;
-  const parsed = authored?.schema === 'feedbax.report_document.v1'
+  const parsed = authored?.schema === reportDocumentSchemaId
     ? ReportDocumentSchema.safeParse(documentPayload(draft.documents, saved.composed, document!)) : undefined;
   const values = document ? saved.report_values[document] : undefined;
   if (parsed?.success && !values) throw new Error(`The Report ${document} has no values`);

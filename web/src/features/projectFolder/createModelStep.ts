@@ -1,6 +1,6 @@
 import { studioName } from '@/components/activity/studioVocabulary';
 import {
-  firstTrainTask, type JsonValue, type NamedFileCreation,
+  firstTrainTask, pythonTaskDocumentSchemaId, type JsonValue, type NamedFileCreation,
   type StudioProjectSnapshot,
 } from '@/generated/studioContracts';
 import { ProjectEditConflictError, type ProjectEditController } from './projectEditController';
@@ -8,7 +8,6 @@ import { blankDocuments, namedDocument, type UnnamedDocument } from './useProjec
 import { trainingDocumentKeys } from './trainingDocument';
 
 const { model, task, objective, training } = blankDocuments;
-const pythonTaskSchema = 'feedbax.spec.python_task';
 
 /** Feedbax's simple reaches without its links, which name the fields of the shipped Model that a new step does not read. */
 const seededTask: UnnamedDocument = (() => {
@@ -33,8 +32,8 @@ function documentBinder(editor: ProjectEditController, saved: StudioProjectSnaps
 /** The Model, Task and Objective a new model-producing step reads, with the field that holds its Task. */
 async function trialDocuments(saved: StudioProjectSnapshot, bind: ReturnType<typeof documentBinder>) {
   const graph = await bind(model);
-  const taskDocument = await bind(seededTask, [task.schema, pythonTaskSchema]);
-  const taskField = saved.project.documents?.[taskDocument]?.schema === pythonTaskSchema ? 'python_task' : 'task';
+  const taskDocument = await bind(seededTask, [task.schema, pythonTaskDocumentSchemaId]);
+  const taskField = saved.project.documents?.[taskDocument]?.schema === pythonTaskDocumentSchemaId ? 'python_task' : 'task';
   return { model: graph, task: taskDocument, taskField, objective: await bind(objective) } as const;
 }
 

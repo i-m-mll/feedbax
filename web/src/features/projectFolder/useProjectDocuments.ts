@@ -9,7 +9,8 @@ import {
 import type { DocumentPickerModel, PickerTemplate } from '@/features/projectWindow/DocumentPicker';
 import {
   LoadedModelDocumentSchema, blankStoredModel, blankStoredObjective, blankStoredTask, loadedModelDocumentSchemaId,
-  analysisDocumentSchemaId, modelDocumentSchemaId, objectiveDocumentSchemaId, taskDocumentSchemaId,
+  analysisDocumentSchemaId, modelDocumentSchemaId, objectiveDocumentSchemaId, pythonTaskDocumentSchemaId,
+  reportDocumentSchemaId, taskDocumentSchemaId, trainingDocumentSchemaId,
 } from '@/generated/studioContracts';
 import type {
   Document, RootDocument, StudioProjectFilePatch, StudioSavedTrainKey, StudioTrialAuthoringRequest,
@@ -24,14 +25,13 @@ export type DocumentRole = 'model' | 'loaded_model' | 'task' | 'objective' | 'tr
 type AuthoredRole = Exclude<DocumentRole, 'loaded_model'>;
 
 const supervisedTrainMethod = 'feedbax.supervised_gradient';
-const pythonTask = 'feedbax.spec.python_task';
 
 export const blankDocuments = {
   model: { schema: modelDocumentSchemaId, payload: blankStoredModel },
   task: { schema: taskDocumentSchemaId, payload: blankStoredTask },
   objective: { schema: objectiveDocumentSchemaId, payload: blankStoredObjective },
   training: {
-    schema: 'feedbax.spec.training_document',
+    schema: trainingDocumentSchemaId,
     payload: {
       method: supervisedTrainMethod,
       settings: {},
@@ -45,7 +45,7 @@ export const blankDocuments = {
     },
   },
   report: {
-    schema: 'feedbax.report_document.v1',
+    schema: reportDocumentSchemaId,
     payload: { title: 'Report', blocks: [] },
   },
 } satisfies Record<AuthoredRole, UnnamedDocument>;
@@ -53,7 +53,7 @@ export const blankDocuments = {
 const schemas: Record<DocumentRole, readonly string[]> = {
   model: [blankDocuments.model.schema],
   loaded_model: [loadedModelDocumentSchemaId],
-  task: [blankDocuments.task.schema, pythonTask],
+  task: [blankDocuments.task.schema, pythonTaskDocumentSchemaId],
   objective: [blankDocuments.objective.schema],
   training: [blankDocuments.training.schema],
   analysis: [blankDocuments.analysis.schema],
@@ -153,7 +153,7 @@ export function documentTreeOf(project: { documents?: Readonly<Record<string, Do
   const visit = (name: string, depth: number) => {
     const { schema } = all[name];
     tree.push({
-      key: name, name: named(name), depth, python: schema === pythonTask || undefined,
+      key: name, name: named(name), depth, python: schema === pythonTaskDocumentSchemaId || undefined,
       loaded: schema === loadedModelDocumentSchemaId || undefined,
     });
     for (const child of names) if (parent(child) === name) visit(child, depth + 1);
@@ -173,7 +173,7 @@ export function useProjectDocuments({ editor, documents: shown, stepId, run, sco
     }] as const),
     ...catalogEntries(catalog, 'python_tasks').map(({ key, label }) => [`python:${key}`, {
       template: { key: `python:${key}`, name: label, python: true },
-      document: { schema: pythonTask, label, payload: { type: key, params: {} } },
+      document: { schema: pythonTaskDocumentSchemaId, label, payload: { type: key, params: {} } },
     }] as const),
   ]);
   /** The document a step did not take in a role, and why: it lacks a parameter the step sweeps. */
