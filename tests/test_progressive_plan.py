@@ -111,8 +111,8 @@ def _continued_train(folder: Path) -> None:
 
 
 def test_what_the_author_wrote_is_answered_while_the_plan_compiles(tmp_path, monkeypatch, gate):
-    """Caught: the project, the catalog or a Train's fields wait for the plan; or an edit waits for the early read to
-    end."""
+    """Caught: the project, the catalog or a Train's fields wait for the plan; or an edit waits for the compile a
+    window's plan request started."""
     folder = tmp_path / "authored"
     _continued_train(folder)
     _hold(monkeypatch, gate, project_folder, "open_compiler")
@@ -124,9 +124,10 @@ def test_what_the_author_wrote_is_answered_while_the_plan_compiles(tmp_path, mon
         return _answered(workers.submit(send, *args, **kwargs).result(HANG_SECONDS / 2))
 
     with TestClient(_open_in_place(tmp_path, folder)) as client:
-        assert gate.reached.wait(HANG_SECONDS)
         url = _project_url(client)
         revision = ask(client.get, url)["revision"]
+        planned = workers.submit(client.get, f"{url}/train-runs", params={"revision": revision})
+        assert gate.reached.wait(HANG_SECONDS)
         assert ask(client.get, "/api/projects/authoring/catalog")["registries"]
         for step in ("train", "continued"):
             read = ask(client.post, f"{url}/authoring/train/{step}", json={"revision": revision})
@@ -139,6 +140,7 @@ def test_what_the_author_wrote_is_answered_while_the_plan_compiles(tmp_path, mon
         assert edited["project"]["steps"]["train"]["label"] == "Renamed"
         assert not gate.opened.is_set()
         gate.opened.set()
+        _answered(planned.result(HANG_SECONDS))
 
 
 def test_closing_the_application_ends_its_compile_and_check_threads(tmp_path, monkeypatch):
