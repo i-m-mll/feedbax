@@ -34,9 +34,10 @@ from tests.test_project_report_plan import _report_project
 PRODUCER, READER, LAST = "align", "summarize", "spread"
 
 
-def _definition(producer_kept: bool, *, chain: bool = False) -> dict:
+def _definition(producer_kept: bool, *, chain: bool = False, later: bool = False) -> dict:
     """An Evaluate whose states an Analyze aligns (the producer) and then summarizes (its reader). With ``chain``, the
-    summary is not kept either, and a third node reads it."""
+    summary is not kept either, and a third node reads it; with ``later``, the summary is not kept and a node of
+    another step, ``later``, reads it."""
     definition = _report_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     shipped = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
     task = shipped["documents"]["simple-reaches-task"]
@@ -59,7 +60,25 @@ def _definition(producer_kept: bool, *, chain: bool = False) -> dict:
             "params": {"variable": "mean", "over": ["state_time"], "ddof": 1},
             "inputs": {"dataset": {"element": READER, "product": "summary"}},
         }
+    if later:
+        analysis = definition["documents"]["velocity-analysis"]
+        analysis["payload"]["operations"][READER]["keep"] = False
+        definition["documents"]["spread-analysis"] = {
+            "label": "Spread analysis", "schema": analysis["schema"],
+            "payload": {
+                "operations": {LAST: {
+                    "label": "Spread", "operation": "feedbax.summarize",
+                    "params": {"variable": "mean", "over": ["state_time"], "ddof": 1},
+                    "inputs": {"dataset": {"input": "summary"}},
+                }},
+                "inputs": {"summary": {"kind": "dataset"}},
+            },
+        }
     definition["steps"] = {
+        **({"later": {
+            "kind": "analyze", "label": "Later", "base": {"document": "spread-analysis"},
+            "inputs": {"summary": {"step": "analyze", "element": READER, "product": "summary"}},
+        }} if later else {}),
         "analyze": definition["steps"]["analyze"],
         "baseline": {
             "label": "Baseline",
@@ -100,14 +119,16 @@ class Session:
     project: str
     store: ImmutableArtifactBlobProvider
 
-    def submit(self, name: str, *, again_baseline: bool = False) -> dict[str, dict]:
-        """Run the Evaluate and the Analyze, the Evaluate again if ``again_baseline``, and return each settled job by
-        its request. A run reused when it was admitted has no job."""
+    def submit(
+        self, name: str, *, again_baseline: bool = False, steps: tuple[str, ...] = ("baseline", "analyze"),
+    ) -> dict[str, dict]:
+        """Run ``steps``, the Evaluate again if ``again_baseline``, and return each settled job by its request. A run
+        reused when it was admitted has no job."""
         response = self.client.get(f"/api/projects/{self.project}")
         assert response.status_code == 200, response.text
         revision = response.json()["revision"]
         assert not whole_train_runs(self.client, self.project, revision)["window_map"]["problems"]
-        keys = [RunKey("default", step, "default") for step in ("baseline", "analyze")]
+        keys = [RunKey("default", step, "default") for step in steps]
         state = self.client.app.state
         submission = admit_run_selection(
             state.project_plan.read(self.project, revision=revision, steps={(key.variant, key.step) for key in keys}),
@@ -182,14 +203,14 @@ class Session:
 @contextmanager
 def _session(
     tmp_path: Path, host: HostClient, monkeypatch, project: str = "held", *, producer_kept: bool = False,
-    chain: bool = False,
+    chain: bool = False, later: bool = False,
 ):
     """A Studio over a new project whose producer is not kept, unless ``producer_kept``."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     _save_project(
-        ProjectFolderService(tmp_path), project, Project.model_validate(_definition(producer_kept, chain=chain)),
+        ProjectFolderService(tmp_path), project, Project.model_validate(_definition(producer_kept, chain=chain, later=later)),
     )
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         yield Session(host, client, project, ImmutableArtifactBlobProvider(tmp_path / project / "results"))
@@ -381,33 +402,41 @@ def test_released_outputs_in_a_chain_are_made_again_in_order(inline_host, tmp_pa
         assert [session.produced(job).recorded for job in (align, summary)] == [product.recorded for product in released]
 
 
-def test_an_automatic_reader_of_a_long_released_output_starts_nothing(inline_host, tmp_path, monkeypatch):
-    """The reader is made out of date and the released producer long by stubbing the two judgements; the automatic
-    run then blocks the producer, its reader ends blocked on it, and nothing runs."""
+def _automatic_run(session: Session, monkeypatch, reader: str, step: str) -> dict[str, dict]:
+    """Admit ``step`` as an automatic run, with the run of ``reader`` out of date and every run long to the Host, by
+    stubbing those two judgements; return each settled job by its request."""
     from feedbax.host import deferred_reuse
     from feedbax.jobs import JobService
 
-    with _session(tmp_path, inline_host, monkeypatch) as session:
-        first = session.submit("first")
-        reader_request = session.element(first, READER)["request"]
+    reusable = JobService._reusable
+
+    def stale_reader(self, candidate, *args, **kwargs):
+        return "its input changed" if candidate.request == reader else reusable(self, candidate, *args, **kwargs)
+
+    monkeypatch.setattr(JobService, "_reusable", stale_reader)
+    monkeypatch.setattr(deferred_reuse, "is_quick", lambda *args: False)
+    state = session.client.app.state
+    revision = session.client.get(f"/api/projects/{session.project}").json()["revision"]
+    admission = state.job_service.admit_plan(
+        state.project_folders, state.project_plan.read(session.project, revision=revision, steps={("default", step)}).settled,
+        run_keys=[RunKey("default", step, "default")], token=token(f"automatic-{step}"), automatic=True,
+    )
+    return session.settle(admission.model_dump(mode="json"))
+
+
+@pytest.mark.parametrize("later", [False, True], ids=["same step", "another step"])
+def test_an_automatic_reader_of_a_long_released_output_starts_nothing(inline_host, tmp_path, monkeypatch, later):
+    """The released producer is blocked, its reader ends blocked on it, and nothing runs, whether the producer is a
+    node of the reader's step or of another step admitted as its prerequisite."""
+    producer_name, reader_name, step = (READER, LAST, "later") if later else (PRODUCER, READER, "analyze")
+    with _session(tmp_path, inline_host, monkeypatch, later=later) as session:
+        first = session.submit("first", steps=("baseline", "analyze", "later") if later else ("baseline", "analyze"))
+        assert not session.held(session.produced(session.element(first, producer_name)))
         made = session.succeeded()
-        reusable = JobService._reusable
 
-        def stale_reader(self, candidate, *args, **kwargs):
-            return "its input changed" if candidate.request == reader_request else reusable(self, candidate, *args, **kwargs)
+        jobs = _automatic_run(session, monkeypatch, session.element(first, reader_name)["request"], step)
 
-        monkeypatch.setattr(JobService, "_reusable", stale_reader)
-        monkeypatch.setattr(deferred_reuse, "is_quick", lambda *args: False)
-        state = session.client.app.state
-        revision = session.client.get(f"/api/projects/{session.project}").json()["revision"]
-        key = RunKey("default", "analyze", "default")
-        admission = state.job_service.admit_plan(
-            state.project_folders, state.project_plan.read(session.project, revision=revision, steps={("default", "analyze")}).settled,
-            run_keys=[key], token=token("automatic"), automatic=True,
-        )
-        jobs = session.settle(admission.model_dump(mode="json"))
-
-        producer, reader = session.element(jobs, PRODUCER), session.element(jobs, READER)
+        producer, reader = session.element(jobs, producer_name), session.element(jobs, reader_name)
         assert producer["outcome"]["error"]["code"] == "explicit_run_required"
         assert (reader["state"], reader["outcome"]["error"]["code"]) == ("blocked", "dependency_ended")
         assert session.succeeded() == made
