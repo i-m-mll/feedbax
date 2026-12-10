@@ -76,7 +76,7 @@ from feedbax.planner.project_plan import (
 from feedbax.contracts.request_identity import decode_request, encode_request
 from feedbax.contracts.receipt_validity import InputDifference, ReceiptValidity
 from feedbax.contracts.effective_success import (
-    EvaluationSubjectValue, ExcludedProduct, HeldTrainSubject, MetricExclusion, TerminalTrainSubject,
+    EvaluationSubjectValue, ExcludedProduct, HeldTrainSubject, MetricExclusion, NotKeptProduct, TerminalTrainSubject,
 )
 from feedbax.contracts.request_refs import (
     BatchMember, BatchSetMember, BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, RequestId, UpdateSeriesMember,
@@ -1514,6 +1514,7 @@ class JobService(PlanJobReader):
         """Admit ``candidates``, reusing every current result except those of the requests ``again``. A run in
         ``unconfirmed`` that is long and not current refuses the whole admission."""
         from feedbax.persistence.canonical_evaluate import EvaluationRequestBinding
+        from feedbax.persistence.effective_success import PublishedSuccess
 
         terminal_inputs = {}
         for item in candidates:
@@ -1548,174 +1549,184 @@ class JobService(PlanJobReader):
                 ):
                     history.setdefault(row["request"], []).append(row)
                     attempts[row["id"]] = row
-            chosen = []
-            needs_confirmation: dict[RunKey, str] = {}
-            reused = {}
-            checkpoint_roots = {}
-            runs = {key: dict(run) for key, run in record["runs"].items()}
-            for item in candidates:
-                if item.job is None:
-                    chosen.append(item)
-                    continue
-                job = item.job
-                reused_parents = {
-                    result.receipt.attempt: result
-                    for edge in job.edges if not edge.authenticated_completion
-                    if (result := reused.get(edge.job_id)) is not None
-                }
-                if job.launch.warm_entrypoint == LIGHT_ENTRYPOINT:
-                    pinned = {
-                        result.receipt.request.id: result.ref.model_dump(mode="json")
-                        for result in reused_parents.values()
-                    }
-                    if pinned:
-                        payload = job.launch.payload
-                        job = replace(
-                            job, launch=replace(job.launch, payload=payload | {
-                                "retained": payload.get("retained", {}) | pinned,
-                            }),
-                            edges=tuple(edge for edge in job.edges
-                                        if edge.authenticated_completion or edge.job_id not in reused),
-                        )
-                elif job.request.startswith("train:") and reused_parents:
-                    pinned = BoundStudioTrainingJobInput.model_validate(job.launch.payload).canonical_request.dataset_receipts
-                    job = replace(
-                        _with_train_binding(job, dataset_receipts=pinned | {
-                            result.receipt.request.id: result.ref for result in reused_parents.values()
-                        }),
-                        edges=tuple(edge for edge in job.edges if edge.authenticated_completion or edge.job_id not in reused),
-                    )
-                if (wanted := pins.deferred.get(job.id)) is not None and (held_edge := next((
-                    edge for edge in job.edges
-                    if edge.authenticated_completion and edge.job_id in reused
-                    and reused[edge.job_id].receipt.request.id == wanted.request
-                ), None)) is not None:
-                    if wanted.request not in native_producers:
-                        native_producers[wanted.request] = self._checkpoint_producer(
-                            record["project"], current.store_path, wanted.request,
-                        )
-                    if native_producers[wanted.request] is None:
-                        try:
-                            pin = pins.pin(wanted).model_dump(mode="json")
-                        except ValueError as error:
-                            chosen.append(_rejected(item.run_key, f"cannot_run {error}"))
-                            continue
-                        payload = job.launch.payload
-                        payload = payload | (
-                            {"canonical_request": payload["canonical_request"] | {"held": pin}}
-                            if job.request.startswith("evaluate:") else {"held": pin}
-                        )
-                        job = replace(
-                            job, launch=replace(job.launch, payload=payload),
-                            edges=tuple(edge for edge in job.edges if edge is not held_edge),
-                        )
-                if job.request.startswith("train:") and (start_edge := next((
-                    edge for edge in job.edges
-                    if edge.authenticated_completion and edge.job_id in reused and edge.job_id not in checkpoint_roots
-                ), None)) is not None:
-                    from feedbax.persistence.train_start import store_train_start
-
-                    checkpoint = BoundStudioTrainingJobInput.model_validate(job.launch.payload).canonical_request.checkpoint
-                    start = store_train_start(view.store, checkpoint) if checkpoint is not None else None
-                    if start is not None:
-                        job = replace(
-                            _with_train_binding(job, start=start),
-                            edges=tuple(edge for edge in job.edges if edge is not start_edge),
-                        )
-                foreign = any(
-                    not edge.authenticated_completion and edge.job_id in reused
-                    and reused[edge.job_id].receipt.attempt not in attempts
-                    for edge in job.edges
-                )
-                job = replace(job, edges=tuple(
-                    replace(edge, job_id=checkpoint_roots.get(edge.job_id, edge.job_id)
-                            if edge.authenticated_completion
-                            else reused[edge.job_id].receipt.attempt if edge.job_id in reused else edge.job_id)
-                    for edge in job.edges
-                ))
-                selected = job.request in directly_selected
-                eligible = job.request not in again
-                terminal = terminal_inputs.get(job.id)
-                receipt = None
-                anchor = None
-                if terminal is not None:
-                    producer_request, pin = terminal
-                    if pin is not None:
-                        receipt = pin.receipt
-                    else:
-                        (edge,) = job.edges
-                        if (producer := reused.get(edge.job_id)) is not None:
-                            from feedbax.persistence.evaluation_subject import terminal_train_subject_at
-
-                            pin = terminal_train_subject_at(view.store, producer.ref, producer_request)
-                            payload = job.launch.payload
-                            canonical = payload["canonical_request"] | {"terminal": pin.model_dump(mode="json")}
-                            job = replace(
-                                job, edges=(), launch=replace(job.launch, payload=payload | {"canonical_request": canonical}),
-                            )
-                            receipt = producer.ref
-                        else:
-                            anchor = edge.job_id
-                            receipt = terminal_receipts.get(anchor)
-                if any(edge.authenticated_completion and edge.job_id in reused for edge in job.edges):
-                    chosen.append(_rejected(
-                        item.run_key, "cannot_run /inputs: this run cannot read checkpoints of the reused Train.",
-                    ))
-                    continue
-                unstated = unconfirmed is not None and item.run_key in unconfirmed
-                reusable = None
-                stale = "it is selected to run again"
-                if eligible:
-                    policy = (
-                        "unconfirmed" if unstated
-                        else "prerequisite" if not selected and unconfirmed is None
-                        else "automatic" if automatic else "selected"
-                    )
-                    reusable = self._reusable(
-                        job, history.get(job.request, ()), view=view, observer=observer,
-                        attempts=attempts, snapshot=snapshot, policy=policy,
-                        reused_parents=reused_parents, terminal_receipt=receipt,
-                        requires_terminal_receipt=terminal is not None,
-                    )
-                    if isinstance(reusable, str):
-                        stale, reusable = reusable, None
-                if automatic and selected and reusable is None:
-                    from feedbax.validity.project_admission import is_quick
-
-                    latest = view.authored_ref(job.request)
-                    if latest is None or not is_quick(view.read_receipt(latest), self._quick_duration, view):
-                        chosen.append(_rejected(item.run_key, "This request requires explicit Run."))
+            # A reused producer whose output the Store does not keep, read by a run that is not reused, is reserved
+            # instead: the Host runs it only if a reader will execute. Its readers then keep their edges to it.
+            demand: set[str] = set()
+            while True:
+                chosen = []
+                needs_confirmation: dict[RunKey, str] = {}
+                reused = {}
+                checkpoint_roots = {}
+                runs = {key: dict(run) for key, run in record["runs"].items()}
+                for item in candidates:
+                    if item.job is None:
+                        chosen.append(item)
                         continue
-                if reusable is not None and not isinstance(reusable, DeferredReuse):
-                    reused[job.id] = reusable
-                    retained = reusable.receipt.attempt
-                    if job.request.startswith("train:") and retained in attempts:
-                        # The Host authenticates checkpoint selections through the original Train attempt, and only
-                        # of a chain it ran itself; a collected chain is read through the reused Store receipt.
-                        chain = [attempts[retained]]
-                        while chain[-1]["continues"] is not None:
-                            chain.append(attempts[chain[-1]["continues"]])
-                        if not any(is_collected_train(attempt) for attempt in chain):
-                            checkpoint_roots[job.id] = chain[-1]["id"]
-                    chosen.append(AdmissionItem(
-                        run_key=item.run_key, disposition="reused", checked_through=snapshot["cursor"],
-                        terminal_reuse=TerminalReuse(receipt, anchor) if receipt is not None else None,
+                    job = item.job
+                    reused_parents = {
+                        result.receipt.attempt: result
+                        for edge in job.edges if not edge.authenticated_completion
+                        if (result := reused.get(edge.job_id)) is not None
+                    }
+                    if job.launch.warm_entrypoint == LIGHT_ENTRYPOINT:
+                        pinned = {
+                            result.receipt.request.id: result.ref.model_dump(mode="json")
+                            for result in reused_parents.values()
+                        }
+                        if pinned:
+                            payload = job.launch.payload
+                            job = replace(
+                                job, launch=replace(job.launch, payload=payload | {
+                                    "retained": payload.get("retained", {}) | pinned,
+                                }),
+                                edges=tuple(edge for edge in job.edges
+                                            if edge.authenticated_completion or edge.job_id not in reused),
+                            )
+                    elif job.request.startswith("train:") and reused_parents:
+                        pinned = BoundStudioTrainingJobInput.model_validate(job.launch.payload).canonical_request.dataset_receipts
+                        job = replace(
+                            _with_train_binding(job, dataset_receipts=pinned | {
+                                result.receipt.request.id: result.ref for result in reused_parents.values()
+                            }),
+                            edges=tuple(edge for edge in job.edges if edge.authenticated_completion or edge.job_id not in reused),
+                        )
+                    if (wanted := pins.deferred.get(job.id)) is not None and (held_edge := next((
+                        edge for edge in job.edges
+                        if edge.authenticated_completion and edge.job_id in reused
+                        and reused[edge.job_id].receipt.request.id == wanted.request
+                    ), None)) is not None:
+                        if wanted.request not in native_producers:
+                            native_producers[wanted.request] = self._checkpoint_producer(
+                                record["project"], current.store_path, wanted.request,
+                            )
+                        if native_producers[wanted.request] is None:
+                            try:
+                                pin = pins.pin(wanted).model_dump(mode="json")
+                            except ValueError as error:
+                                chosen.append(_rejected(item.run_key, f"cannot_run {error}"))
+                                continue
+                            payload = job.launch.payload
+                            payload = payload | (
+                                {"canonical_request": payload["canonical_request"] | {"held": pin}}
+                                if job.request.startswith("evaluate:") else {"held": pin}
+                            )
+                            job = replace(
+                                job, launch=replace(job.launch, payload=payload),
+                                edges=tuple(edge for edge in job.edges if edge is not held_edge),
+                            )
+                    if job.request.startswith("train:") and (start_edge := next((
+                        edge for edge in job.edges
+                        if edge.authenticated_completion and edge.job_id in reused and edge.job_id not in checkpoint_roots
+                    ), None)) is not None:
+                        from feedbax.persistence.train_start import store_train_start
+
+                        checkpoint = BoundStudioTrainingJobInput.model_validate(job.launch.payload).canonical_request.checkpoint
+                        start = store_train_start(view.store, checkpoint) if checkpoint is not None else None
+                        if start is not None:
+                            job = replace(
+                                _with_train_binding(job, start=start),
+                                edges=tuple(edge for edge in job.edges if edge is not start_edge),
+                            )
+                    foreign = any(
+                        not edge.authenticated_completion and edge.job_id in reused
+                        and reused[edge.job_id].receipt.attempt not in attempts
+                        for edge in job.edges
+                    )
+                    job = replace(job, edges=tuple(
+                        replace(edge, job_id=checkpoint_roots.get(edge.job_id, edge.job_id)
+                                if edge.authenticated_completion
+                                else reused[edge.job_id].receipt.attempt if edge.job_id in reused else edge.job_id)
+                        for edge in job.edges
                     ))
-                    runs[item.run_key]["reused_job_id"] = retained
-                    runs[item.run_key]["reused_receipt"] = reusable.ref.model_dump(mode="json")
-                elif foreign:
-                    chosen.append(_rejected(
-                        item.run_key, "cannot_run /inputs: its input was made by an earlier Host; run that step again.",
-                    ))
-                else:
-                    if unstated and reusable is None and not any(
-                        row["state"] in _LIVE_STATES for row in history.get(job.request, ())
-                    ) and self._long(job.request, view):
-                        needs_confirmation[unconfirmed[item.run_key]] = stale
-                    chosen.append(replace(
-                        item, job=job, checked_through=snapshot["cursor"] if eligible else None,
-                        deferred_reuse=reusable,
-                    ))
+                    selected = job.request in directly_selected
+                    eligible = job.request not in again
+                    terminal = terminal_inputs.get(job.id)
+                    receipt = None
+                    anchor = None
+                    if terminal is not None:
+                        producer_request, pin = terminal
+                        if pin is not None:
+                            receipt = pin.receipt
+                        else:
+                            (edge,) = job.edges
+                            if (producer := reused.get(edge.job_id)) is not None:
+                                from feedbax.persistence.evaluation_subject import terminal_train_subject_at
+
+                                pin = terminal_train_subject_at(view.store, producer.ref, producer_request)
+                                payload = job.launch.payload
+                                canonical = payload["canonical_request"] | {"terminal": pin.model_dump(mode="json")}
+                                job = replace(
+                                    job, edges=(), launch=replace(job.launch, payload=payload | {"canonical_request": canonical}),
+                                )
+                                receipt = producer.ref
+                            else:
+                                anchor = edge.job_id
+                                receipt = terminal_receipts.get(anchor)
+                    if any(edge.authenticated_completion and edge.job_id in reused for edge in job.edges):
+                        chosen.append(_rejected(
+                            item.run_key, "cannot_run /inputs: this run cannot read checkpoints of the reused Train.",
+                        ))
+                        continue
+                    unstated = unconfirmed is not None and item.run_key in unconfirmed
+                    reusable = None
+                    stale = "it is selected to run again"
+                    if eligible:
+                        policy = (
+                            "unconfirmed" if unstated
+                            else "prerequisite" if not selected and unconfirmed is None
+                            else "automatic" if automatic else "selected"
+                        )
+                        reusable = self._reusable(
+                            job, history.get(job.request, ()), view=view, observer=observer,
+                            attempts=attempts, snapshot=snapshot, policy=policy,
+                            reused_parents=reused_parents, terminal_receipt=receipt,
+                            requires_terminal_receipt=terminal is not None,
+                        )
+                        if job.id in demand and isinstance(reusable, PublishedSuccess):
+                            reusable = self._on_demand(reusable, attempts, policy)
+                        if isinstance(reusable, str):
+                            stale, reusable = reusable, None
+                    if automatic and selected and reusable is None:
+                        from feedbax.validity.project_admission import is_quick
+
+                        latest = view.authored_ref(job.request)
+                        if latest is None or not is_quick(view.read_receipt(latest), self._quick_duration, view):
+                            chosen.append(_rejected(item.run_key, "This request requires explicit Run."))
+                            continue
+                    if reusable is not None and not isinstance(reusable, DeferredReuse):
+                        reused[job.id] = reusable
+                        retained = reusable.receipt.attempt
+                        if job.request.startswith("train:") and retained in attempts:
+                            # The Host authenticates checkpoint selections through the original Train attempt, and only
+                            # of a chain it ran itself; a collected chain is read through the reused Store receipt.
+                            chain = [attempts[retained]]
+                            while chain[-1]["continues"] is not None:
+                                chain.append(attempts[chain[-1]["continues"]])
+                            if not any(is_collected_train(attempt) for attempt in chain):
+                                checkpoint_roots[job.id] = chain[-1]["id"]
+                        chosen.append(AdmissionItem(
+                            run_key=item.run_key, disposition="reused", checked_through=snapshot["cursor"],
+                            terminal_reuse=TerminalReuse(receipt, anchor) if receipt is not None else None,
+                        ))
+                        runs[item.run_key]["reused_job_id"] = retained
+                        runs[item.run_key]["reused_receipt"] = reusable.ref.model_dump(mode="json")
+                    elif foreign:
+                        chosen.append(_rejected(
+                            item.run_key, "cannot_run /inputs: its input was made by an earlier Host; run that step again.",
+                        ))
+                    else:
+                        if unstated and reusable is None and not any(
+                            row["state"] in _LIVE_STATES for row in history.get(job.request, ())
+                        ) and self._long(job.request, view):
+                            needs_confirmation[unconfirmed[item.run_key]] = stale
+                        chosen.append(replace(
+                            item, job=job, checked_through=snapshot["cursor"] if eligible else None,
+                            deferred_reuse=reusable,
+                        ))
+                demand_now = _demanded(candidates, chosen, reused)
+                if demand_now <= demand:
+                    break
+                demand |= demand_now
             if needs_confirmation:
                 raise RunsUnconfirmed(tuple(needs_confirmation), needs_confirmation)
             try:
@@ -1727,6 +1738,19 @@ class JobService(PlanJobReader):
                 if exc.code != "admission_changed" or attempt == 2:
                     raise
         raise AssertionError("Admission retry exhausted without an outcome")
+
+    def _reservation(self, attempt: str, ref: ContentObjectRef, policy: ReusePolicy) -> DeferredReuse:
+        threshold = self._long_duration if policy == "unconfirmed" else self._quick_duration
+        return DeferredReuse(attempt, ref, policy, threshold.total_seconds())
+
+    def _on_demand(
+        self, result: PublishedSuccess, attempts: Mapping[str, dict[str, Any]], policy: ReusePolicy,
+    ) -> DeferredReuse | str:
+        """A reservation of ``result``, whose output is not kept, that the Host settles once it knows whether a reader
+        will execute; a result this Host did not make cannot be reserved, and runs."""
+        if result.receipt.attempt not in attempts:
+            return "its result is not kept"
+        return self._reservation(result.receipt.attempt, result.ref, policy)
 
     def _long(self, request: RequestId, view: ResultView) -> bool:
         """Whether ``request`` is long by its kind or by its last success, which is read only for a run not a Train."""
@@ -2293,8 +2317,7 @@ class JobService(PlanJobReader):
         if pending:
             if job is None:
                 return "its result was made by another Host"
-            threshold = self._long_duration if policy == "unconfirmed" else self._quick_duration
-            return DeferredReuse(retained.attempt, ref, policy, threshold.total_seconds())
+            return self._reservation(retained.attempt, ref, policy)
         if requires_terminal_receipt and terminal_receipt is None:
             return "its trained subject is not settled"
         if terminal_receipt is not None:
@@ -2512,6 +2535,23 @@ def _byte_text(count: int) -> str:
 
 def _too_large(expected: int, free: int) -> str:
     return f"The run would keep {_byte_text(expected)}, and the Store's volume has {_byte_text(free)} free."
+
+
+def _demanded(
+    candidates: Sequence[AdmissionItem], chosen: Sequence[AdmissionItem], reused: Mapping[str, PublishedSuccess],
+) -> set[str]:
+    """The reused producers, by candidate job, whose output is not kept and which a run admitted to execute or to
+    settle later reads."""
+    not_kept = {
+        job_id for job_id, result in reused.items()
+        if any(isinstance(product, NotKeptProduct) for items in result.receipt.products.values() for product in items)
+    }
+    admitted = {item.job.id for item in chosen if item.job is not None}
+    return {
+        edge.job_id
+        for item in candidates if item.job is not None and item.job.id in admitted
+        for edge in item.job.edges if not edge.authenticated_completion and edge.job_id in not_kept
+    }
 
 
 def _rejected(run_key: str, reason: str) -> AdmissionItem:

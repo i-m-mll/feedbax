@@ -18,22 +18,25 @@ from feedbax.examples import load_shipped_projects
 from feedbax.host import HostClient, light_worker
 from feedbax.host.held_outputs import HeldOutputs
 from feedbax.host.store import Store
+from feedbax.planner.project_plan import RunKey
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
+from feedbax.web.services.project_plan import admit_run_selection
 from tests.support.checked_runs import whole_train_runs
 from tests.support.host import admit, job_row, run_job, token, wait_until
 from tests.support.inline_host import deliveries_held, inline_host_at, serving_at
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_project_report_plan import _report_project
 
-PRODUCER, READER = "align", "summarize"
+PRODUCER, READER, LAST = "align", "summarize", "spread"
 
 
-def _definition(producer_kept: bool) -> dict:
-    """An Evaluate whose states an Analyze aligns (the producer) and then summarizes (its reader)."""
+def _definition(producer_kept: bool, *, chain: bool = False) -> dict:
+    """An Evaluate whose states an Analyze aligns (the producer) and then summarizes (its reader). With ``chain``, the
+    summary is not kept either, and a third node reads it."""
     definition = _report_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     shipped = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
     task = shipped["documents"]["simple-reaches-task"]
@@ -48,6 +51,14 @@ def _definition(producer_kept: bool) -> dict:
     del definition["documents"]["velocity-analysis"]["payload"]["views"]
     if not producer_kept:
         definition["documents"]["velocity-analysis"]["payload"]["operations"][PRODUCER]["keep"] = False
+    if chain:
+        operations = definition["documents"]["velocity-analysis"]["payload"]["operations"]
+        operations[READER]["keep"] = False
+        operations[LAST] = {
+            "label": "Spread", "operation": "feedbax.summarize",
+            "params": {"variable": "mean", "over": ["state_time"], "ddof": 1},
+            "inputs": {"dataset": {"element": READER, "product": "summary"}},
+        }
     definition["steps"] = {
         "analyze": definition["steps"]["analyze"],
         "baseline": {
@@ -89,23 +100,40 @@ class Session:
     project: str
     store: ImmutableArtifactBlobProvider
 
-    def submit(self, name: str) -> dict[str, dict]:
-        """Run the Evaluate and the Analyze, and return each settled job by its request."""
+    def submit(self, name: str, *, again_baseline: bool = False) -> dict[str, dict]:
+        """Run the Evaluate and the Analyze, the Evaluate again if ``again_baseline``, and return each settled job by
+        its request. A run reused when it was admitted has no job."""
         response = self.client.get(f"/api/projects/{self.project}")
         assert response.status_code == 200, response.text
         revision = response.json()["revision"]
         assert not whole_train_runs(self.client, self.project, revision)["window_map"]["problems"]
-        response = self.client.post(f"/api/projects/{self.project}/train-runs", json={
-            "revision": revision, "token": token(f"{self.project}-{name}"),
-            "run_keys": [{"variant": "default", "step": step, "row": "default"} for step in ("baseline", "analyze")],
+        keys = [RunKey("default", step, "default") for step in ("baseline", "analyze")]
+        state = self.client.app.state
+        submission = admit_run_selection(
+            state.project_plan.read(self.project, revision=revision, steps={(key.variant, key.step) for key in keys}),
+            keys, state.project_folders, state.job_service, token=token(f"{self.project}-{name}"), named=keys,
+            again=keys[:1] if again_baseline else (),
+        )
+        return self.settle(submission.model_dump(mode="json"))
+
+    def edit(self, path: str, value: object) -> None:
+        """Change the analysis document at ``path``."""
+        revision = self.client.get(f"/api/projects/{self.project}").json()["revision"]
+        response = self.client.patch(f"/api/projects/{self.project}", json={
+            "revision": revision, "address": {"kind": "document", "id": "velocity-analysis"},
+            "patches": [{"op": "replace", "path": path, "value": value}],
         })
-        assert response.status_code == 202, response.text
-        return self.settle(response.json())
+        assert response.status_code == 200, response.text
+
+    def succeeded(self) -> set[str]:
+        return {job["id"] for job in self.host.jobs() if job["state"] == "succeeded"}
 
     def settle(self, submission: dict) -> dict[str, dict]:
         host = self.host
         jobs = {}
         for item in submission["items"]:
+            if item["job_id"] is None:
+                continue
             job = wait_until(lambda: (
                 observed if (observed := job_row(host, item["job_id"])) and observed["outcome"] is not None else None
             ))
@@ -132,12 +160,17 @@ class Session:
 
 
 @contextmanager
-def _session(tmp_path: Path, host: HostClient, monkeypatch, project: str = "held", *, producer_kept: bool = False):
+def _session(
+    tmp_path: Path, host: HostClient, monkeypatch, project: str = "held", *, producer_kept: bool = False,
+    chain: bool = False,
+):
     """A Studio over a new project whose producer is not kept, unless ``producer_kept``."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    _save_project(ProjectFolderService(tmp_path), project, Project.model_validate(_definition(producer_kept)))
+    _save_project(
+        ProjectFolderService(tmp_path), project, Project.model_validate(_definition(producer_kept, chain=chain)),
+    )
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         yield Session(host, client, project, ImmutableArtifactBlobProvider(tmp_path / project / "results"))
 
@@ -229,6 +262,60 @@ def test_an_output_not_kept_is_hashed_only_as_often_as_writing_it(inline_host, t
     assert hashed[product.recorded.sha256] == writing
 
 
+def _reads(reader: dict, producer: dict) -> bool:
+    return producer["id"] in {edge["job_id"] for edge in reader["edges"]}
+
+
+def test_a_new_reader_of_a_released_output_runs_its_producer_first(inline_host, tmp_path, monkeypatch):
+    with _session(tmp_path, inline_host, monkeypatch) as session:
+        first = session.element(session.submit("first"), PRODUCER)
+        product = session.produced(first)
+        assert not session.held(product)
+
+        session.edit(f"/payload/operations/{READER}/params/ddof", 0)
+        jobs = session.submit("second")
+
+        producer, reader = session.element(jobs, PRODUCER), session.element(jobs, READER)
+        assert (producer["state"], reader["state"]) == ("succeeded", "succeeded") and producer["id"] != first["id"]
+        assert _reads(reader, producer)
+        assert session.produced(producer).recorded == product.recorded
+        assert not session.held(product) and not session.in_store(product)
+
+
+def test_a_released_output_is_not_remade_while_its_readers_are_current(inline_host, tmp_path, monkeypatch):
+    """With every reader current nothing runs; when the Evaluate it reads runs again to the same states, the reader
+    is reused against the released output, which is not made again."""
+    with _session(tmp_path, inline_host, monkeypatch) as session:
+        first = session.submit("first")
+        producer = session.element(first, PRODUCER)
+        made = session.succeeded()
+
+        session.submit("current")
+        assert session.succeeded() == made
+
+        jobs = session.submit("upstream", again_baseline=True)
+        (baseline,) = (job for job in jobs.values() if job["request"].startswith("evaluate:"))
+        assert baseline["state"] == "succeeded"
+        assert (session.element(jobs, PRODUCER)["state"], session.element(jobs, READER)["state"]) == ("reused", "reused")
+        assert session.element(jobs, PRODUCER)["outcome"]["retained_attempt"] == producer["id"]
+        assert session.succeeded() == made | {baseline["id"]}
+
+
+def test_released_outputs_in_a_chain_are_made_again_in_order(inline_host, tmp_path, monkeypatch):
+    with _session(tmp_path, inline_host, monkeypatch, chain=True) as session:
+        first = session.submit("first")
+        released = [session.produced(session.element(first, name)) for name in (PRODUCER, READER)]
+        assert not any(session.held(product) for product in released)
+
+        session.edit(f"/payload/operations/{LAST}/params/ddof", 0)
+        jobs = session.submit("second")
+
+        align, summary, spread = (session.element(jobs, name) for name in (PRODUCER, READER, LAST))
+        assert {job["state"] for job in (align, summary, spread)} == {"succeeded"}
+        assert _reads(summary, align) and _reads(spread, summary)
+        assert [session.produced(job).recorded for job in (align, summary)] == [product.recorded for product in released]
+
+
 def _held_store(tmp_path: Path) -> tuple[Store, HeldOutputs]:
     store = Store(tmp_path / "host.sqlite")
     return store, store.held
@@ -302,3 +389,27 @@ def test_a_killed_worker_leaves_no_scratch(private_host):
     assert ended["outcome"]["signal"] == signal.SIGKILL
     delivery = private_host.root / "deliveries" / job.id / str(ended["delivery"])
     assert delivery.is_dir() and not (delivery / "scratch").exists()
+
+
+def test_a_reader_of_a_held_output_starts_before_a_producer_of_one(tmp_path):
+    store, held = _held_store(tmp_path)
+
+    def job(job_id: str, request: str, state: str = "queued", payload: dict | None = None) -> None:
+        store.db.execute(
+            "INSERT INTO jobs(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
+            (job_id, "p", "store", request, json.dumps({"payload": payload or {}}), "light", "{}", state),
+        )
+
+    source = tmp_path / "object"
+    source.write_bytes(b"held")
+    with store.db:
+        job("held", "analyze:held", "succeeded")
+        held.install("store", "analyze:held", "held", source, "ab" * 32, len(b"held"))
+        job("adds", "analyze:adds", payload={"keep": False})
+        job("other", "analyze:other")
+        job("reads", "analyze:reads")
+        store.db.execute("INSERT INTO edges(job, parent, publication, satisfied) VALUES ('reads', 'held', '', 1)")
+    store.policy(light=3)
+    assert [row["id"] for row in store.ready()] == ["reads", "other", "adds"]
+    store.policy(light=1)
+    assert [row["id"] for row in store.ready()] == ["reads"]
