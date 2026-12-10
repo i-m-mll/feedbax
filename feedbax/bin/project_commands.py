@@ -34,7 +34,8 @@ class ProjectCommand:
     summary: str
     configure: str = "configure_parser"
     execute: str = "run"
-    delegated: bool = False
+    intermixed: bool = False
+    """Selectors and options may alternate on the command line."""
     backend: bool = False
     """The command runs in the project's backend: this module configures its parser, so that a client parses its
     arguments without importing ``module``, and ``execute`` takes the backend's state."""
@@ -49,11 +50,11 @@ PROJECT_COMMANDS = {
     ),
     "run": ProjectCommand(
         "run", "Submit saved project rows for local admission and print their dispositions.",
-        configure="configure_run_parser", execute="run_saved_project", delegated=True, backend=True,
+        configure="configure_run_parser", execute="run_saved_project", intermixed=True, backend=True,
     ),
     "resume": ProjectCommand(
         "resume", "Resume the latest attempt of saved Train rows and print the attempts it starts.",
-        configure="configure_resume_parser", execute="resume_saved_project", delegated=True, backend=True,
+        configure="configure_resume_parser", execute="resume_saved_project", intermixed=True, backend=True,
     ),
     "side-run": ProjectCommand(
         "side_run", "List, promote or dismiss the side runs of a project.",
@@ -451,13 +452,12 @@ def _module(command: ProjectCommand):
 
 def register_engine_commands(subparsers) -> None:
     for name, command in PROJECT_COMMANDS.items():
-        if not command.delegated:
-            parser = subparsers.add_parser(
-                name, prog=f"feedbax {name}", help=command.summary,
-                allow_abbrev=False, epilog=EXIT_CODES,
-                formatter_class=argparse.RawDescriptionHelpFormatter,
-            )
-            _configure(parser, command)
+        parser = subparsers.add_parser(
+            name, prog=f"feedbax {name}", help=command.summary,
+            allow_abbrev=False, epilog=EXIT_CODES,
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+        )
+        _configure(parser, command)
 
 
 def _parse(
@@ -471,7 +471,7 @@ def _parse(
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     _configure(parser, command)
-    parse = parser.parse_known_intermixed_args if command.delegated else parser.parse_known_args
+    parse = parser.parse_known_intermixed_args if command.intermixed else parser.parse_known_args
     try:
         args, extras = parse(argv)
     except (argparse.ArgumentError, UsageError) as error:

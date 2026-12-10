@@ -79,7 +79,7 @@ PYTHON_ARCHIVE = f"cpython-{PYTHON_VERSION}+20250311-{TARGET}-install_only.tar.g
 PYTHON_URL = f"https://github.com/astral-sh/python-build-standalone/releases/download/20250311/{PYTHON_ARCHIVE}"
 PYTHON_SHA256 = "652e90aeaef68e9c726f883a4c160bbbff205403de68ab2c56fced267c9a652d"
 TAURI = ("bun", "run", "tauri")
-EXTRAS = ("web", "analysis", "training", "mjx")
+EXTRAS = ("web", "mjx")
 MJX_WHEELS = frozenset({"jax", "jaxlib", "mujoco-core", "mujoco-mjx"})
 LOCKED_BUILD_INPUTS = (
     "desktop/src-tauri", "desktop/shell", "desktop/bun.lock", "desktop/package.json",

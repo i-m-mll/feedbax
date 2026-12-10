@@ -170,7 +170,6 @@ function SavedPlot({ source, name }: { source: FigureSource; name: string }) {
     if (!drawn || !restyle) return;
     void import('plotly.js-dist-min').then((Plotly) => Plotly.restyle(drawn.node, restyle.update, restyle.traces));
     // The restyle is keyed by its value, which a new clock object with the same pick leaves unchanged.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [drawn, restyled]);
   const time = clock?.time ?? 0;
   const place = useCallback(() => {

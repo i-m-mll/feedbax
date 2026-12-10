@@ -1,13 +1,4 @@
-.PHONY: nb2py py2nb examples2md test test-release check lint lint-fatal typecheck format test-record compile-profile
-
-nb2py:
-	$(MAKE) -C dev nb2py
-
-py2nb:
-	$(MAKE) -C dev py2nb
-
-examples2md:
-	@jupytext --to ../examples/markdown//md examples/*.ipynb
+.PHONY: test test-release check lint lint-fatal typecheck format test-record compile-profile
 
 BASE ?= $(shell git merge-base HEAD develop)
 
