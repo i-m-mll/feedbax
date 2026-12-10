@@ -527,9 +527,10 @@ def run_project_command(
     import shlex
 
     from feedbax import phases
+    from feedbax.planner.compile_session import answering
 
     output = CommandOutput(name, json=args.json, stdout=stdout, stderr=stderr)
-    with phases.logged(f"Command {shlex.join(argv)}", last="answer"):
+    with answering(), phases.logged(f"Command {shlex.join(argv)}", last="answer"):
         return getattr(_module(command), command.execute)(args, output, CommandBackend(state, cwd, environment))
 
 

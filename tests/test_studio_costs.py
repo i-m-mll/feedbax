@@ -1941,6 +1941,48 @@ def test_a_backend_starts_without_reading_its_recorded_folders_and_reads_only_th
     assert locked.keys() == {recorded[0].path}
 
 
+def test_a_command_holds_the_background_compile_until_it_has_answered(tmp_path, monkeypatch):
+    """Caught: a command answers in a response that starts streaming at once, so the project's session compiles the
+    steps nothing asked for beside the command for its whole length, and takes the interpreter from it."""
+    from feedbax import phases
+    from feedbax.jobs import JobService
+    from feedbax.planner import compile_session
+    from feedbax.planner.project_plan import _Compiler
+    from tests.support.commands import backend, command
+    from tests.support.compile_projects import branching
+    from tests.support.host import wait_until
+
+    class Admitted(Exception):
+        pass
+
+    def admit(*_, **__):
+        raise Admitted
+
+    _write_project(tmp_path / "branching", branching())
+    asked = {"velocity", "evaluate", "train"}
+    mark = phases.Phases.mark
+    during: set[str] = set()
+
+    with backend(tmp_path / "projects") as state, counting(
+        Derivation(_Compiler.compile_step, key=lambda arguments: arguments["name"]),
+    ) as counts:
+        compiled = counts["_Compiler.compile_step"].inputs
+
+        def marked(self, part, **marks):
+            if part == "open":  # The session is prepared; its next background step either waits or compiles.
+                wait_until(lambda: compile_session._requests.held or compiled.keys() - asked)
+            if part == "answer":
+                during.update(compiled)
+            mark(self, part, **marks)
+
+        monkeypatch.setattr(phases.Phases, "mark", marked)
+        monkeypatch.setattr(JobService, "_retry", lambda *_, **__: None)
+        monkeypatch.setattr(JobService, "_admit_with_reuse", admit)
+        with pytest.raises(Admitted):
+            command(state, "run", ".", "velocity", "--start-long", cwd=tmp_path / "branching")
+    assert during and during <= asked, during
+
+
 def _admitted(tmp_path: Path, steps: int, monkeypatch, host, *, again: bool) -> tuple[int, Counter[str], Counter[str], int]:
     """`feedbax run` of every step but the Trains of the populated project of ``steps`` steps, or `--again` of one
     Evaluate step when ``again``: the rows admitted, the Host calls and Store writes it made, and the launches it built."""
