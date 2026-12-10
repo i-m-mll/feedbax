@@ -55,7 +55,7 @@ export type AskKeptResults = (kept: StudioKeptResults) => Promise<KeptResultsCho
  * kept results, `ask` chooses first: Remove Kept Results releases them once the mark is saved, all or none, and a
  * refusal leaves the mark saved and the results kept.
  */
-export async function storeKeep(editor: ProjectEditController, { step, element, keep, chosen, name, stepLabel, ask }: {
+export async function storeKeep(editor: ProjectEditController, { step, element, keep, chosen, name, stepLabel, ask, released }: {
   step: string;
   element?: string;
   keep: boolean;
@@ -64,6 +64,8 @@ export async function storeKeep(editor: ProjectEditController, { step, element, 
   name: string;
   stepLabel(step: string): string;
   ask: AskKeptResults;
+  /** Called once kept results are removed: the shown results changed with no new revision. */
+  released(): void;
 }) {
   const { project_id: project, revision } = editor.getSnapshot().saved;
   const edit = await resultKeepEdit(project, {
@@ -83,15 +85,21 @@ export async function storeKeep(editor: ProjectEditController, { step, element, 
   if (keep) await keepHeldResults(project, { steps, element: element ?? null });
   if (choice === 'remove' && edit.kept) {
     await removeKeptResults(project, { command: 'stopKeepingResult', steps, element: element ?? null, plan: edit.kept.plan });
+    released();
   }
 }
 
 /** Remove Kept Result: releases from the Store the kept outputs of `element`, or of the step's nodes marked not kept. */
-export async function removeKept(editor: ProjectEditController, { step, element }: { step: string; element?: string }) {
+export async function removeKept(editor: ProjectEditController, { step, element, released }: {
+  step: string;
+  element?: string;
+  released(): void;
+}) {
   await editor.flush();
   await removeKeptResults(editor.getSnapshot().saved.project_id, {
     command: 'removeKeptResult', steps: [step], element: element ?? null,
   });
+  released();
 }
 
 /** Whether the shown plan has a kept result of `step`'s nodes marked not kept, `element`'s alone when given. */

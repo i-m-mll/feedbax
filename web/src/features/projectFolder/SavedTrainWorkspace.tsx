@@ -1077,13 +1077,13 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       applySubmission(submission);
       void refetchPlan();
     },
-    askKeptResults: keptResults.ask,
+    askKeptResults: keptResults.ask, onReleased: () => void refetchPlan(),
   });
   const pinnedAnalyzeInputs = (slot: ProjectWindowSlot) => ({
     editor, key: held[slot].step?.kind === 'analyze' ? held[slot].namedRun : undefined, heldRun, projection: shown, wholeStep: false,
     savePositions: saveElementPositions, selection: elements, sections: drawerSections, steps: plan.steps,
     failures: stepFailures(undefined), selectStep: (source: string) => selection.select(selectStep(state, source)),
-    askKeptResults: keptResults.ask,
+    askKeptResults: keptResults.ask, onReleased: () => void refetchPlan(),
   });
   const pinnedAnalyze = {
     primary: useManagedAnalyze(pinnedAnalyzeInputs('primary')),
@@ -2223,7 +2223,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     return keepCommand({
       keeps: stepKeeps(addressedStep({ step: target.id, variant: null })), applies, subject: stepName(target), instance: target.id,
       perform: (keep) => void perform(() => storeKeep(editor, {
-        step: target.id, keep, stepLabel, ask: keptResults.ask,
+        step: target.id, keep, stepLabel, ask: keptResults.ask, released: () => void refetchPlan(),
         name: studioAccessibleName(keep ? 'keepResult' : 'stopKeepingResult', stepName(target)),
       }), refuseStep(target.id)),
     });
@@ -2238,7 +2238,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     const known = elements?.some(({ key }) => key.step === target.id);
     return removeKeptCommand({
       applies: applies && (!known || keepsMarkedResults(elements, target.id)), subject: stepName(target), instance: target.id,
-      perform: () => void perform(() => removeKept(editor, { step: target.id }), refuseStep(target.id)),
+      perform: () => void perform(() => removeKept(editor, { step: target.id, released: () => void refetchPlan() }), refuseStep(target.id)),
     });
   }
   /** The commands on a step: its context menu, and the palette's for the selected step. */

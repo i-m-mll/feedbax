@@ -123,10 +123,12 @@ const summaryTemplate = 'feedbax.VelocitySummary';
 
 export function useManagedAnalyze({
   editor, key, keyPending = false, heldRun, projection, wholeStep, rows, axes, chosen, focusedView, reveal, savePositions, selection, sections, steps, failures, selectStep, mean,
-  onSubmitted, askKeptResults,
+  onSubmitted, askKeptResults, onReleased,
 }: {
   /** Asks Stop Keeping Result what to do with the kept results of the nodes it marks. */
   askKeptResults: AskKeptResults;
+  /** Called once kept results are removed from the Store. */
+  onReleased(): void;
   /** Takes the submission Recompute Result admitted. */
   onSubmitted?(submission: StudioJobSubmission): void;
   /** The selected runs of the step, by row, when they are not the whole step; an input is then bound for them. */
@@ -490,7 +492,7 @@ export function useManagedAnalyze({
     keeps: keeps(name), applies: nameApplies, subject: shown(name), instance: name, perform: (keep) => {
       if (!key) return;
       void perform(() => storeKeep(editor, {
-        step: key.step, element: name, keep, chosen, stepLabel, ask: askKeptResults,
+        step: key.step, element: name, keep, chosen, stepLabel, ask: askKeptResults, released: onReleased,
         name: studioAccessibleName(keep ? 'keepResult' : 'stopKeepingResult', shown(name)),
       }), nameApplies, [name, keptPlace]);
     },
@@ -499,7 +501,7 @@ export function useManagedAnalyze({
   const removeKeptElement = (name: string) => keeps(name) ? undefined : removeKeptCommand({
     applies: nameApplies && !!key && keepsMarkedResults(projection?.window_map?.analysis_elements, key.step, name),
     subject: shown(name), instance: name,
-    perform: () => { if (key) void perform(() => removeKept(editor, { step: key.step, element: name }), nameApplies, [name, keptPlace]); },
+    perform: () => { if (key) void perform(() => removeKept(editor, { step: key.step, element: name, released: onReleased }), nameApplies, [name, keptPlace]); },
   });
   /** Recompute Result on operation `name`, when its `result`, by default the one shown for it, was not kept. */
   const recomputeElement = (name: string, result = planOf(name, name === selected ? chosenMember : undefined)?.result) => {

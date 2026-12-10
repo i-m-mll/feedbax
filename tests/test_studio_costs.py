@@ -2308,7 +2308,20 @@ def _kept_history(folders: ProjectFolderService, attempts: int) -> dict[str, lis
     from feedbax.contracts.request_identity import encode_request
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.effective_success import SuccessView, store_request
-    from scripts.proofs.effective_binding_witness import document_product, report_request
+    import numpy as np
+
+    from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
+    from feedbax.contracts.effective_success import Product
+    from feedbax.dataset import Dataset, Variable
+    from feedbax.persistence.dataset import publish_dataset
+    from scripts.proofs.effective_binding_witness import report_request
+
+    def kept(value: float) -> Product:
+        ref = publish_dataset(store, Dataset.from_arrays({"value": Variable(np.full((2,), value), ("trial",))}))
+        return Product(
+            name="output", content=ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
+            descriptor={"descriptor_sha256": ref.descriptor_sha256},
+        )
 
     at = {(DEFAULT_SWEEP_ROW, "lone-analysis")}
     settled = folders.read_plan("edited", revision=None, steps=at)
@@ -2320,7 +2333,7 @@ def _kept_history(folders: ProjectFolderService, attempts: int) -> dict[str, lis
         stand_in = store_request(store, encode_request(report_request(node.request_id), {}))
         receipts[node.request_id] = [
             SuccessView(store).publish(stand_in, attempt=f"{node.key.name}-{attempt}", products={
-                "output": (document_product(store, "output", f'{{"kind":"output","attempt":{attempt}}}'.encode()),),
+                "output": (kept(attempt + 1000.0 * len(receipts)),),
             }).ref.sha256
             for attempt in range(attempts)
         ]

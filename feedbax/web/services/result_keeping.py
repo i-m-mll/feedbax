@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Literal
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.effective_success import NotKeptProduct, Product, Success
+from feedbax.contracts.effective_success import NotKeptProduct, Product, Success, releasable
 from feedbax.contracts.jobs import StudioJobSubmission, StudioSubmissionActor
 from feedbax.contracts.project import (
     DocumentReference, Project, RemoveProjectValue, SetProjectValue, StepBase, member_name, step_keep,
@@ -404,7 +404,7 @@ class ResultKeeping:
                 continue
             size = sum(
                 product.content.size for members in view.read_receipt(ref).products.values()
-                for product in members if isinstance(product, Product)
+                for product in members if releasable(product)
             )
             if size and (row := settled.plan.row(node.key.run)) is not None:
                 found[node.request_id] = MarkedNotKept(
