@@ -134,8 +134,11 @@ class BackendSupervisor[Backend: _ManagedBackend]:
             return tuple(self._active.values())
 
     def watch(
-        self, process: BackendProcess, name: str, *, before_exit: Callable[[], None] | None = None,
+        self, process: BackendProcess, name: str, *,
+        before_exit: Callable[[int | Exception], None] | None = None,
     ) -> None:
+        """When ``process`` exits on its own, give ``before_exit`` its exit code, or the error waiting for it raised,
+        then the owner's ``exited``."""
         def run() -> None:
             result: int | Exception | None
             try:
@@ -145,7 +148,7 @@ class BackendSupervisor[Backend: _ManagedBackend]:
             if result is not None:
                 try:
                     if before_exit is not None:
-                        before_exit()
+                        before_exit(result)
                 except Exception as error:
                     result = error
                 self._exited(result)

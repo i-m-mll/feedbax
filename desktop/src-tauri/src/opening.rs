@@ -65,6 +65,7 @@ pub enum Fault {
     NotFound,
     ProjectInvalid,
     BackendFailed,
+    BackendExited,
     Stopping,
     /// The stream ended before its last state. The Service never sends this one.
     #[serde(skip)]
@@ -82,6 +83,7 @@ impl fmt::Display for Fault {
             Self::NotFound => "The project folder was moved or deleted",
             Self::ProjectInvalid => "Studio cannot read this project folder",
             Self::BackendFailed => "The project could not start",
+            Self::BackendExited => "The project’s backend stopped",
             Self::Stopping => "The Studio service is stopping",
             Self::Disconnected => "The Studio service stopped responding",
         })

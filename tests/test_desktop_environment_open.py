@@ -9,7 +9,7 @@ import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, Thread
 from urllib.error import URLError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
@@ -106,7 +106,7 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
         assert body["generation"] == record.generation
         return {"declaration": str(match.path / (match.path.name + ".feedbax"))}
 
-    def respond(path, body, *, timeout):
+    def respond(path, body, *, timeout, connected):
         record = record_of(path)
         declaration = Path(body["project_file"])
         assert declaration.parent in {folder.path for folder in record.folders}
@@ -165,6 +165,67 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
         supervisor.close()
 
 
+def test_a_ticket_waits_for_a_starting_backend_until_it_exits_and_then_names_its_status(tmp_path, studio_root, monkeypatch):
+    """Caught: a ticket gives up on a backend that is still starting, or says only that it failed when it exited."""
+    paths = AppPaths.resolve(instance_root=studio_root)
+    paths.control.mkdir(parents=True, mode=0o700)
+    release = ServiceRuntime(Path(sys.executable), tmp_path / "uv", None, tmp_path, None)
+    folder = tmp_path / "repository" / "slow"
+    folder.mkdir(parents=True)
+    (folder.parent / "pyproject.toml").touch()
+    (folder / "slow.feedbax").write_text('{"schema_version":"feedbax.project.v1","store":"results"}')
+    exits, asked = Event(), Event()
+
+    class Process:
+        """A backend whose startup has not finished: its control socket listens and nothing answers."""
+
+        def __init__(self, _spawn, _root):
+            pass
+
+        def wait(self):
+            assert exits.wait(HANG_SECONDS)
+            return 3
+
+        def close(self):
+            pass
+
+    def calling(*args, **kwargs):
+        asked.set()
+        return call_ticket(*args, **kwargs)
+
+    monkeypatch.setattr(backends, "project_environment", lambda project, **_: UvProject(
+        environment_root(project), Path(sys.executable), tmp_path / "feedbax", {"package": "", "sha256": "current"},
+    ))
+    monkeypatch.setattr(backends, "require_matching_host", lambda host: None)
+    monkeypatch.setattr(backends, "BackendProcess", Process)
+    monkeypatch.setattr(backends, "call_ticket", calling)
+    supervisor = Backends(paths, release, lambda _: None)
+    outcome = []
+
+    def ticket():
+        try:
+            outcome.append(supervisor.ticket(
+                ProjectFolderLocation.selected(folder), "slow.feedbax", preparing=lambda: None, starting=lambda: None,
+            ))
+        except Exception as error:
+            outcome.append(error)
+
+    waiting = Thread(target=ticket)
+    try:
+        waiting.start()
+        assert asked.wait(HANG_SECONDS)
+        assert not outcome
+        exits.set()
+        waiting.join(HANG_SECONDS)
+        (refused,) = outcome
+        assert isinstance(refused, backends.TicketRefused)
+        assert (refused.fault, refused.status) == (backends.TicketFault.BACKEND_EXITED, 3)
+    finally:
+        exits.set()
+        waiting.join(HANG_SECONDS)
+        supervisor.close()
+
+
 @contextmanager
 def _ticket_socket(path: Path, transport: DesktopTransport):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
@@ -200,7 +261,7 @@ def test_opening_streams_before_backend_ready_and_syncs_only_after_an_edit(tmp_p
 
     source = host_source()
 
-    def respond(_control, _body, *, timeout):
+    def respond(_control, _body, *, timeout, connected):
         assert backend_ready.wait(HANG_SECONDS)
         return {"state": "ready", "ticket": "issued", "source": source}
 
