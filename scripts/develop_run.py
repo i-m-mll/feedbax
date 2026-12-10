@@ -331,13 +331,14 @@ Cause = Merge | Unexplained | Flaky
 
 @dataclass
 class Finding:
-    """One cause, its tests, its issue, and whom the develop run told: the message sent to the merge's request
-    (until it is delivered) and the session it started, at most one."""
+    """One cause, its tests, its issue, and whom the develop run told: the message sent to the merge's request,
+    whether it was delivered, and the session it started, at most one."""
 
     cause: Cause
     issue: str
     tests: list[Failure]
     message: str | None = None
+    delivered: bool = False
     session: str | None = None
 
     def to_json(self) -> dict:
@@ -347,6 +348,7 @@ class Finding:
             "issue": self.issue,
             "tests": [asdict(test) for test in sorted(self.tests)],
             "message": self.message,
+            "delivered": self.delivered,
             "session": self.session,
         }
 
@@ -355,7 +357,7 @@ class Finding:
         fields = dict(data["cause"])
         cause = {"merge": Merge, "unexplained": Unexplained, "flaky": Flaky}[fields.pop("kind")](**fields)
         tests = [Failure(test["group"], test["nodeid"]) for test in data["tests"]]
-        return cls(cause, data["issue"], tests, data["message"], data["session"])
+        return cls(cause, data["issue"], tests, data["message"], data["delivered"], data["session"])
 
 
 @dataclass
@@ -434,6 +436,7 @@ def develop_run(
     python = checkout.at(head_sha)
     fingerprint = build_fingerprint(checkout.path, suite_profile="core", runner_args=xdist_args())
     failures: set[Failure] = set()
+    finished: set[Group]
     if has_green_memo(memo_dir, fingerprint):
         record.outcome = "skipped"
         finished = set(GROUPS)
@@ -444,7 +447,7 @@ def develop_run(
             failures |= {Failure(group, nodeid) for nodeid in failed}
             if returncode not in PYTEST_FINISHED and not failed:
                 failures.add(_ended(group))
-        finished = {group for group, code in record.group_exit_codes.items() if code in PYTEST_FINISHED}
+        finished = {group for group in GROUPS if record.group_exit_codes[group] in PYTEST_FINISHED}
         if failures:
             record.outcome = "red"
         elif fingerprint.memo_allowed:
@@ -478,17 +481,24 @@ def _leave_passing(
 
 
 def _follow_up(findings: Findings, failures: set[Failure], head: str, ledger: Ledger, record: RunRecord) -> None:
-    """Note a flaky test's later occurrence, and start a session for a finding whose message is still undelivered
-    or whose flaky test failed again."""
+    """Note a flaky test's later occurrence, and start a session for a finding whose message is still undelivered,
+    whose flaky test failed again, or that nobody answers for and whose session did not start when it was filed."""
     for finding in findings.open:
-        if isinstance(finding.cause, Flaky):
-            if set(finding.tests) & failures:
-                ledger.comment(finding.issue, f"The develop run on {head} failed this test again in the whole run.")
-                _start_session(finding, ledger, record)
-        elif finding.message is not None and finding.session is None:
-            if ledger.reach(finding.message) == "delivered":
-                finding.message = None
-            else:
+        match finding.cause:
+            case Flaky():
+                if set(finding.tests) & failures:
+                    ledger.comment(finding.issue, f"The develop run on {head} failed this test again in the whole run.")
+                    _start_session(finding, ledger, record)
+            case _ if finding.session is not None or finding.delivered:
+                pass
+            case Merge(request=str() as request) as cause:
+                if finding.message is None:
+                    _tell(finding, cause, request, ledger, record)
+                elif ledger.reach(finding.message) == "delivered":
+                    finding.delivered = True
+                else:
+                    _start_session(finding, ledger, record)
+            case _:
                 _start_session(finding, ledger, record)
         findings.save()
 
@@ -607,23 +617,31 @@ def _blame(commit: Commit, tests: set[Failure], head: Commit, findings: Findings
         "urgent",
         origin.issues if origin else (),
     )
-    request = origin.request if origin else None
-    finding = Finding(Merge(commit.sha, commit.subject, request), issue, sorted(tests))
+    cause = Merge(commit.sha, commit.subject, origin.request if origin else None)
+    finding = Finding(cause, issue, sorted(tests))
     _file(findings, finding, record)
-    if request is None:
+    if cause.request is None:
         ledger.comment(issue, "Mandible has no merge request for this commit.")
         _start_session(finding, ledger, record)
     else:
-        told = ledger.tell(
-            request,
-            f"The develop run found that merge {commit.short} (\"{commit.subject}\") breaks tests on develop: "
-            f"issue {issue}. Repair or revert it before other work, and record on the issue what you could not do.",
-        )
-        ledger.comment(issue, f"The develop run told `{told.recipient}`, which answers for [request:{request}]; reach: {told.reach}.")
-        finding.message = None if told.reach == "delivered" else told.message
-        if told.reach in UNREACHED:
-            _start_session(finding, ledger, record)
+        _tell(finding, cause, cause.request, ledger, record)
     findings.save()
+
+
+def _tell(finding: Finding, cause: Merge, request: str, ledger: Ledger, record: RunRecord) -> None:
+    """Send the finding to the session that answers for its merge's request, and start a session when the message
+    reached none."""
+    told = ledger.tell(
+        request,
+        f"The develop run found that merge {cause.commit[:9]} (\"{cause.subject}\") breaks tests on develop: "
+        f"issue {finding.issue}. Repair or revert it before other work, and record on the issue what you could not do.",
+    )
+    finding.message, finding.delivered = told.message, told.reach == "delivered"
+    ledger.comment(
+        finding.issue, f"The develop run told `{told.recipient}`, which answers for [request:{request}]; reach: {told.reach}."
+    )
+    if told.reach in UNREACHED:
+        _start_session(finding, ledger, record)
 
 
 def serve(
