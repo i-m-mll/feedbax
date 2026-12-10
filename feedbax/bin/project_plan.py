@@ -383,10 +383,10 @@ def run_status(args: argparse.Namespace, output: CommandOutput, backend: Command
     from feedbax.web.services.project_plan import TrainRowHistory
 
     jobs = backend.state.job_service
+    variants = _variants(args.variant)
     try:
-        view = backend.read_project(args.project_dir)
+        view = backend.read_project(args.project_dir, args.addresses, variants=variants, status=output.status)
         plan = view.settled.plan
-        variants = _variants(args.variant)
         _validate_variants(view.settled.project_root, variants, set(plan.variants))
         targets = _targets(output, plan, args.addresses, variants)
         if isinstance(targets, int):
