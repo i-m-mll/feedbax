@@ -9,18 +9,19 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, cast
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.execution_target import HostRuntime
-from feedbax.host.io import OWNER_ENV, encode, private_directory, receive, socket_path
+from feedbax.host.io import OWNER_ENV, decode_line, encode, private_directory, socket_path
 from feedbax.host.protocol import (
     HANG_SECONDS,
     MAX_RPC_BYTES,
     ROOT_HELD_EXIT,
     VERSION,
+    WRITES,
     Edge,
     EventPage,
     ShutdownMode,
@@ -69,23 +70,78 @@ def launch_host(
     return process
 
 
+class Unanswered(HostError):
+    """A request that may have reached the Host, whose answer did not arrive: a write in it may have committed."""
+
+    def __init__(self, message: str):
+        super().__init__("disconnected", message)
+
+
+class HostSilent(Unanswered):
+    """A write whose answer did not arrive from a Host that then stopped answering `ping`."""
+
+
+_OUTCOME_UNKNOWN = (
+    "The Host stopped answering during the admission, so whether it started the runs is unknown. "
+    "Running the command again is safe."
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Wait:
+    """How a call waits for its answer: in windows of `window` seconds, each after the first only if `longer()`."""
+
+    window: float
+    longer: Callable[[], bool]
+
+
+def _impatient(timeout: float) -> Wait:
+    return Wait(timeout, lambda: False)
+
+
+class _WhileWriting:
+    """Whether a write's wait goes on: while the Host answers `ping` and reports a write, or for `timeout` seconds.
+
+    `timeout` bounds how long the Host may be silent, not how long a write may take: each window and each `ping` is
+    half of it, so a Host that stops answering ends the wait within `timeout` seconds, raising `HostSilent`.
+    """
+
+    def __init__(self, ping: Callable[[float], JsonObject], timeout: float):
+        self.window = timeout / 2
+        self._ping = ping
+        self._deadline = time.monotonic() + timeout
+
+    def __call__(self) -> bool:
+        try:
+            reply = self._ping(self.window)
+        except HostError as error:
+            raise HostSilent("The Host stopped answering.") from error
+        return "writing" in reply or time.monotonic() < self._deadline
+
+
 class StdioAttachment:
     """Open an authenticated transport to the venue's stdio attachment command."""
 
     def __init__(self, command: Callable[[bool], Sequence[str]]):
         self.command = command
 
-    def __call__(self, message: bytes, *, timeout: float, start_host: bool) -> JsonObject:
-        try:
-            result = subprocess.run(
-                self.command(start_host), input=message, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, timeout=timeout, check=False,
-            )
-        except subprocess.TimeoutExpired as error:
-            raise TimeoutError("Host attachment timed out.") from error
-        if result.returncode:
-            raise EOFError(f"Host attachment exited with status {result.returncode}.")
-        frame = result.stdout
+    def __call__(self, message: bytes, *, wait: Wait, start_host: bool) -> JsonObject:
+        process = subprocess.Popen(
+            self.command(start_host), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )
+        sent: bytes | None = message
+        while True:
+            try:
+                frame, _ = process.communicate(sent, timeout=wait.window)
+                break
+            except subprocess.TimeoutExpired as error:
+                sent = None
+                if not wait.longer():
+                    process.kill()
+                    process.communicate()
+                    raise TimeoutError("Host attachment timed out.") from error
+        if process.returncode:
+            raise EOFError(f"Host attachment exited with status {process.returncode}.")
         if len(frame) > MAX_RPC_BYTES or not frame.endswith(b"\n") or frame.count(b"\n") != 1:
             raise EOFError("Host attachment did not return one complete frame within the size limit.")
         try:
@@ -100,6 +156,23 @@ class StdioAttachment:
         ):
             raise EOFError("Host attachment returned an invalid error reply.")
         return cast(JsonObject, reply)
+
+
+def _receive(sock: socket.socket, wait: Wait) -> JsonObject:
+    """The one-line answer on `sock`, whose timeout is `wait.window`."""
+    received = bytearray()
+    while b"\n" not in received and len(received) <= MAX_RPC_BYTES:
+        try:
+            chunk = sock.recv(1 << 16)
+        except TimeoutError:
+            if wait.longer():
+                continue
+            raise
+        if not chunk:
+            break
+        received += chunk
+    line, newline, _ = bytes(received).partition(b"\n")
+    return decode_line(line + newline, MAX_RPC_BYTES)
 
 
 def _running(pid: int) -> bool:
@@ -229,14 +302,22 @@ class HostClient:
                 return True
         return False
 
-    def _exchange(self, message: bytes, *, timeout: float, start_host: bool) -> JsonObject:
+    def _exchange(self, message: bytes, *, timeout: float, wait: Wait, start_host: bool) -> JsonObject:
         with self._start_lock:
             if self._closed:
                 raise HostError("closed", "This Host client is closed.")
+        """The answer to `message`. A failure once the message may have reached the Host raises `Unanswered`; one
+        before raises the transport's own error."""
         if self._attachment is not None:
             with self._start_lock:
                 start_host = start_host and self._start_allowed
-            return self._attachment(message, timeout=timeout, start_host=start_host)
+            try:
+                reply = self._attachment(message, wait=wait, start_host=start_host)
+            except (OSError, EOFError) as error:
+                raise Unanswered(str(error)) from error
+            if cast(dict[str, str], reply.get("error", {})).get("code") == "unanswered":
+                raise Unanswered(cast(dict[str, str], reply["error"])["message"])
+            return reply
         connect = self._connect_or_start if start_host else self._connect
         with connect(timeout) as sock:
             with self._start_lock:
@@ -245,21 +326,27 @@ class HostClient:
                 self._open.add(sock)
             try:
                 sock.sendall(message)
-                return receive(sock, MAX_RPC_BYTES)
+                sock.settimeout(wait.window)
+                return _receive(sock, wait)
+            except (OSError, EOFError) as error:
+                raise Unanswered(str(error)) from error
             finally:
                 with self._start_lock:
                     self._open.discard(sock)
 
     def _call(
-        self, op: str, *, timeout: float = HANG_SECONDS, start_host: bool = True, **request: Json
+        self, op: str, *, timeout: float | None = None, start_host: bool = True, **request: Json
     ) -> Json:
+        """Send `op` and return its answer, waiting `timeout` seconds (by default `HANG_SECONDS`), or for a write
+        as long as the Host is writing."""
         if self._session is not None:
             request["session"] = asdict(self._session)
         message = encode({"version": VERSION, "op": op, **request})
         if len(message) > MAX_RPC_BYTES:
             raise HostError("message_too_large", "Host message exceeds size limit.")
+        timeout = HANG_SECONDS if timeout is None else timeout
         try:
-            reply = self._exchange(message, timeout=timeout, start_host=start_host)
+            reply = self._exchange(message, timeout=timeout, wait=self.wait(op, timeout), start_host=start_host)
         except (OSError, EOFError) as error:
             raise HostError("disconnected", str(error)) from error
         if "error" in reply:
@@ -267,8 +354,15 @@ class HostClient:
             raise HostError(error["code"], error["message"])
         return reply["value"]
 
-    def ping(self, *, timeout: float = HANG_SECONDS) -> JsonObject:
-        return cast(JsonObject, self._call("ping", timeout=timeout))
+    def wait(self, op: str, timeout: float) -> Wait:
+        """How a call of `op` waits: a write as long as this client's Host is writing, anything else `timeout`."""
+        if op not in WRITES:
+            return _impatient(timeout)
+        longer = _WhileWriting(lambda window: self.ping(timeout=window, start_host=False), timeout)
+        return Wait(longer.window, longer)
+
+    def ping(self, *, timeout: float | None = None, start_host: bool = True) -> JsonObject:
+        return cast(JsonObject, self._call("ping", timeout=timeout, start_host=start_host))
 
     def runtime_inventory(self) -> HostRuntime | None:
         reply = self._call_existing("ping", include_runtime=True)
@@ -324,15 +418,36 @@ class HostClient:
             item.terminal_reuse is not None or (item.job is not None and authenticated(item.job))
             for item in items
         )
-        return cast(
-            Admission,
-            self._call(
-                "admit_with_completion" if requires_authentication else "admit",
-                token=token,
-                items=[item.to_payload() for item in items],
-                record=record,
-            ),
-        )
+        try:
+            return cast(
+                Admission,
+                self._call(
+                    "admit_with_completion" if requires_authentication else "admit",
+                    token=token,
+                    items=[item.to_payload() for item in items],
+                    record=record,
+                ),
+            )
+        except HostSilent as error:
+            raise HostError("outcome_unknown", _OUTCOME_UNKNOWN) from error
+        except Unanswered as error:
+            return self._admitted(token, error)
+
+    def _admitted(self, token: str, lost: Unanswered) -> Admission:
+        """The admission of `token`, whose answer was `lost`: the Host's submission row once it has one, or `lost`
+        once the Host is not writing and has none."""
+        try:
+            while True:
+                writing = "writing" in self.ping(start_host=False)
+                if rows := self.submissions(token=token):
+                    return rows[0]
+                if not writing:
+                    raise lost
+                time.sleep(0.05)
+        except HostError as error:
+            if error is lost or error.code == "closed":
+                raise
+            raise HostError("outcome_unknown", _OUTCOME_UNKNOWN) from lost
 
     def jobs(
         self,

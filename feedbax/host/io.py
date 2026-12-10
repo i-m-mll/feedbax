@@ -108,6 +108,11 @@ def read_worker_result(path: Path, *, truncate_incomplete: bool = False) -> dict
 def receive(sock: socket.socket, limit: int) -> JsonObject:
     with sock.makefile("rb") as stream:
         line = stream.readline(limit + 1)
+    return decode_line(line, limit)
+
+
+def decode_line(line: bytes, limit: int) -> JsonObject:
+    """The message one received line carries, which ends at its newline and is at most `limit` bytes long."""
     if len(line) > limit:
         raise ValueError("host message exceeds size limit")
     if not line.endswith(b"\n"):
