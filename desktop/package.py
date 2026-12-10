@@ -43,6 +43,7 @@ from seal import (
     BACKGROUND_NAME,
     BACKGROUND_PROGRAM,
     COMPONENTS,
+    FEEDBAX_PROJECT,
     FIXTURE_PREFIX,
     LAUNCHER,
     MANIFEST,
@@ -51,9 +52,9 @@ from seal import (
     RELEASE_SCHEMA,
     RUNTIME_BUNDLE,
     RUNTIME_IDENTIFIER,
+    RUNPOD_ENVIRONMENT,
     RUNTIME_PYTHON,
     STAGED_BUNDLE,
-    allow_owner_write,
     background_identifier,
     clone,
     components_records,
@@ -663,13 +664,13 @@ def build_uv(build: Build) -> None:
 
 
 def build_venue(build: Build) -> None:
-    """Stage the venue's source and its environment."""
-    (build.contents / "Resources" / "runpod").mkdir(parents=True, exist_ok=True)
+    """Stage the release's Feedbax project and the RunPod environment that ships it."""
     run(
         build_python(build), "-I", "-B", "-c",
         "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); "
         "runpy.run_module('feedbax.desktop.venue_release', run_name='__main__', alter_sys=True)",
-        build.contents / PACKAGES, ROOT, build.contents / "Resources" / "runpod", build.target.revision,
+        build.contents / PACKAGES, ROOT, build.contents / FEEDBAX_PROJECT, build.contents / RUNPOD_ENVIRONMENT,
+        build.target.revision,
         build.toolchain.studio_uv,
     )
 
@@ -866,16 +867,13 @@ def package(
                 "launch_agent": f"Library/LaunchAgents/{background_identifier(identity.bundle_id)}.plist",
                 "background_activity": BACKGROUND_PROGRAM,
                 "installer": "Resources/installer",
-                "runpod_environment": "Resources/runpod/environment.json",
-                "runpod_source": "Resources/runpod/source",
+                "runpod_environment": RUNPOD_ENVIRONMENT,
+                "feedbax_project": FEEDBAX_PROJECT,
                 "uv": "Resources/uv",
             },
         }
         if identity.fixture_name is not None:
             manifest["fixture_root"] = str(fixture_root(identity.fixture_name))
-            # A fixture is removed with its folder, including the read-only venue snapshot.
-            for directory, _, _ in os.walk(app, followlinks=False):
-                allow_owner_write(Path(directory))
         with stages("seal"):
             records = components_records(base.manifest) if kept else {}
             seal(app, manifest, identity.signing_identity, build.target.keys, {name: records[name] for name in kept})

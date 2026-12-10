@@ -526,7 +526,7 @@ fn render_phase(window: &WebviewWindow) -> tauri::Result<()> {
         let windows = window.state::<Mutex<Windows>>();
         let state = windows.lock().unwrap();
         match state.pages.get(window.label()) {
-            Some(page) if !page.frame.is_served() => page.phase,
+            Some(page) if !page.frame.is_served() => page.phase.clone(),
             _ => return Ok(()),
         }
     };
@@ -550,7 +550,7 @@ fn show_phase(app: &AppHandle, label: &str, phase: Phase) -> tauri::Result<bool>
         let windows = app.state::<Mutex<Windows>>();
         let mut state = windows.lock().unwrap();
         state.pages.get_mut(label).is_none_or(|page| {
-            page.phase = phase;
+            page.phase = phase.clone();
             page.frame.is_served()
         })
     };
@@ -925,7 +925,7 @@ fn show_step(
         Step::Create(opening, phase) => {
             let label = project_label(&opening.project.id);
             if app.get_webview_window(&label).is_none() {
-                create_project(app, &opening, phase, None, storage_id)?;
+                create_project(app, &opening, phase.clone(), None, storage_id)?;
             }
             come_forward(app, &entry, &label)?;
             show_phase(app, &label, phase)

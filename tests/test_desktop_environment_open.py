@@ -46,7 +46,8 @@ def studio_root():
 
 
 def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refused_lock(tmp_path, studio_root, monkeypatch):
-    """Caught: windows plan in the app's environment, or opening one environment replaces another."""
+    """Caught: windows plan in the app's environment, opening one environment replaces another, or a project whose
+    environment imports another Feedbax is not told which Feedbax project to lock."""
     paths = AppPaths.resolve(instance_root=studio_root)
     paths.control.mkdir(parents=True, mode=0o700)
     studio = tmp_path / "frontend"
@@ -64,12 +65,16 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
 
     first, second = folder("one", "first"), folder("one", "second")
     other, stale = folder("two", "other"), folder("stale", "stale")
+    unlocked = folder("unlocked", "unlocked")
     reason = "fixture dependency is missing from the lock"
+    studio_feedbax = tmp_path / "Studio.app" / "Contents" / "Resources" / "feedbax-project"
 
     def resolve(project, **_):
         root = environment_root(project)
         if root == stale.parent:
             return EnvironmentFailure(EnvironmentFault.LOCK_STALE, root, reason)
+        if root == unlocked.parent:
+            return EnvironmentFailure(EnvironmentFault.FEEDBAX_DIFFERS, root, reason, studio_feedbax)
         return UvProject(root, Path(sys.executable), tmp_path / "feedbax", {"package": "", "sha256": "current"})
 
     started, restarted, loaded = [], [], {}
@@ -155,6 +160,9 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
             refused = open_folder(stale)
             assert refused.status_code == 200
             assert terminal(refused) == {"state": "refused", "fault": "lock_stale"}
+            assert terminal(open_folder(unlocked)) == {
+                "state": "refused", "fault": "feedbax_differs", "feedbax": str(studio_feedbax),
+            }
             assert started == [first.parent, other.parent]
             represented = client.post("/_desktop/represented-project", json={
                 "project_id": expected["first"].project_id, "folder_inode": expected["first"].inode,
