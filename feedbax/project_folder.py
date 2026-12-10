@@ -518,6 +518,10 @@ class SettledProjectPlan:
     readers: BaseReaders
     project_root: Path
     regroup_refused: frozenset[str]
+    computed: Mapping[StepAt, int] = MappingProxyType({})
+    """For each step the read covered, the work entries its compile computed rather than took from earlier work: kept
+    work of the project or of this process. A read that computes nothing in a step reports 0 for it. A preview edit
+    reports the saved revision's."""
 
     @classmethod
     def from_text(
@@ -785,8 +789,11 @@ def compile_saved_project(
             functions=functions, python_tasks=python_tasks, figure_templates=figure_templates,
             training_methods=training_methods, synthesis_methods=synthesis_methods, readers=settle.readers,
         ))
-    plan = session.plan(steps)
-    return settle(plan if wanted is None else plan.with_definitions(wanted))
+    compiled = session.plan(steps)
+    plan = compiled.plan
+    covered = plan.steps if steps is None else {at for step in steps for at in plan.closure(step)}
+    computed = {at: compiled.computed[at] for at in covered if at in compiled.computed}
+    return settle(plan if wanted is None else plan.with_definitions(wanted), computed)
 
 
 def saved_plan_progress(
@@ -826,13 +833,13 @@ class _Settle:
         self.semantic_root = project_semantic_root(text.project)
         self.regroup_refused = regroup_refused(text.project)
 
-    def __call__(self, plan: ProjectPlan) -> SettledProjectPlan:
+    def __call__(self, plan: ProjectPlan, computed: Mapping[StepAt, int] = MappingProxyType({})) -> SettledProjectPlan:
         text = self.text
         if self.packages is not None:
             plan = package_problems(plan, self.packages, text.root)
         return SettledProjectPlan(
             self.project_id, text.revision, self.semantic_root, text.configuration, self.store, plan, self.readers,
-            text.root, self.regroup_refused,
+            text.root, self.regroup_refused, computed,
         )
 
     def steps(self, compiled: CompiledSteps) -> tuple[SettledProjectPlan, CompiledSteps]:
@@ -841,7 +848,7 @@ class _Settle:
             diagnostics = {
                 at: package_diagnostics(found, self.packages, self.text.root) for at, found in diagnostics.items()
             }
-        return self(compiled.plan), replace(compiled, diagnostics=diagnostics)
+        return self(compiled.plan, compiled.computed), replace(compiled, diagnostics=diagnostics)
 
 
 def _saved_session(
