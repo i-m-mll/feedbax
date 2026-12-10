@@ -11,6 +11,7 @@ from copy import deepcopy
 from functools import wraps
 import io
 import os
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -1383,8 +1384,12 @@ def test_admitting_a_train_waits_for_the_steps_that_read_it_and_a_refused_train_
                 assert code == 2
         return composed, stderr.getvalue()
 
-    composed, _ = run("train")
+    composed, said = run("train")
     assert composed.keys() == locked == {"train", "fixed", "last"}, (composed, locked)
+    # The waits, in order, with their counts: the asked step, its one run's check, its two readers, its admission.
+    waits = [(line.split()[2], re.findall(r"\d+", line)) for line in said.splitlines()]
+    assert waits == [("Compiling", []), ("Checking", ["1"]), ("Compiling", ["2"]), ("Admitting", ["1"])], said
+    assert run("train", "--json")[1] == ""
     assert list(catalogs.values()) == [[1]]
     composed, refused = run("fixed")
     assert "--start-long" in refused and composed.keys() == {"fixed", "train"}, composed

@@ -689,9 +689,11 @@ class JobService(PlanJobReader):
         until: int | None = None,
         side_run: SideRunAdmission | None = None,
         steps: Collection[StepAt] | None = None,
+        status: Callable[[str], None] = lambda text: None,
     ) -> StudioJobSubmission:
         """Admit selected rows from a server-issued saved Plan; each Train attempt stops at update ``until``. A row
-        with a current result is reused, except the rows ``again``, which execute.
+        with a current result is reused, except the rows ``again``, which execute. ``status`` hears what the admission
+        waits for, as it starts waiting.
 
         With ``steps``, ``reviewed`` is compiled for those steps and the steps they read, which hold every selected row.
         A Train that may launch also waits for the steps that read it and what those read, whose fixed updates its
@@ -756,6 +758,10 @@ class JobService(PlanJobReader):
         if steps is not None and side_run is None and launched:
             waited = admission_steps(reviewed.plan, steps, launched)
             if waited != frozenset(steps):
+                added = {name for _, name in waited} - {name for _, name in steps}
+                if added:
+                    trains = listed(sorted({name for _, name in launched}))
+                    status(f"Compiling the {counted(len(added), 'step')} that read{'s' * (len(added) == 1)} {trains}")
                 reviewed = folders.read_plan(project, revision=reviewed.revision, steps=waited)
                 before = {run.key: run for run in reviewed.plan.runs}
             steps = waited
@@ -768,6 +774,7 @@ class JobService(PlanJobReader):
         names_by_key = {key: name for name, key in selected.items()}
         known_anchors: dict[RequestId, str | None] = {}
         reviewed_catalogs = _planned_checkpoint_catalogs(reviewed.plan) if train else {}
+        status(f"Admitting {counted(len(set(selected.values()) - refused.keys()), 'run')}")
         with (
             folders.admission_plan(project, steps=steps) if side_run is None else folders.admission_plan(project, side_run.edit)
         ) as current:
@@ -2638,6 +2645,16 @@ def _project_event(
 
 def _seen_key(job_id: str) -> str:
     return f"activity/seen/{job_id}"
+
+
+def counted(count: int, noun: str) -> str:
+    """``count`` of ``noun``, as a status says it."""
+    return f"{count} {noun}{'s' * (count != 1)}"
+
+
+def listed(names: Sequence[str]) -> str:
+    """``names`` in a sentence: ``a``, ``a and b``, ``a, b and c``."""
+    return " and ".join((", ".join(names[:-1]), names[-1])) if len(names) > 1 else "".join(names)
 
 
 def admission_steps(

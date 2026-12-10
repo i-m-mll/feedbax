@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+import json
 from pathlib import Path
 import sys
 
@@ -42,21 +43,25 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
         states.append(state)
         notice(f"Studio is {state} the project's backend.")
 
-    def send() -> httpx.Response | int:
-        """The backend's response, or the protocol the Service speaks when it is not this command's."""
+    def send() -> int | str | _Protocol:
+        """The command's exit code once it has printed what the command wrote, or why the backend did not give one,
+        or the protocol the Service speaks when it is not this command's."""
         states.clear()
         with service_at(addressed, on_busy=lambda: notice("Studio is busy; waiting.")) as service:
             protocol = service.health["protocol"]
             if protocol != SERVICE_PROTOCOL:
-                return protocol
+                return _Protocol(protocol)
             with open_window(
                 service.control, {"project_path": where}, client=f"feedbax {name}", timeout=_TICKET_SECONDS,
                 on_state=relay,
-            ) as window:
-                return window.client.post(
-                    COMMAND_ROUTE, json={"argv": [name, *argv], "cwd": str(cwd), "environment": client_environment()},
-                    timeout=httpx.Timeout(60, read=None),
-                )
+            ) as window, window.client.stream(
+                "POST", COMMAND_ROUTE,
+                json={"argv": [name, *argv], "cwd": str(cwd), "environment": client_environment()},
+                timeout=httpx.Timeout(60, read=None),
+            ) as response:
+                if response.status_code != 200:
+                    return f"the project's backend answered HTTP {response.status_code}: {response.read().decode()}"
+                return _relayed(response.iter_lines())
 
     try:
         try:
@@ -82,13 +87,32 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
         )
     except (SessionRefused, httpx.HTTPError, OSError) as error:
         return refuse("studio_unreachable", f"Studio did not answer: {error}")
-    if isinstance(response, int):
+    if isinstance(response, _Protocol):
         return refuse(
             "protocol_differs", f"the Studio Service speaks protocol {response}; this command speaks {SERVICE_PROTOCOL}.",
         )
-    if response.status_code != 200:
-        return refuse("command_failed", f"the project's backend answered HTTP {response.status_code}: {response.text}")
-    result = response.json()
-    sys.stdout.write(result["stdout"])
-    sys.stderr.write(result["stderr"])
-    return result["exit_code"]
+    if isinstance(response, str):
+        return refuse("command_failed", response)
+    return response
+
+
+class _Protocol(int):
+    """The protocol a Service speaks that is not this command's."""
+
+
+def _relayed(lines: Iterator[str]) -> int | str:
+    """Print each line the command route streams as it arrives; the command's exit code, or why there is none."""
+    streams = {"stdout": sys.stdout, "stderr": sys.stderr}
+    for line in lines:
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            return f"the project's backend answered in a form this command does not read: {line[:200]}"
+        if "exit_code" in event:
+            return event["exit_code"]
+        stream = streams[event["stream"]]
+        stream.write(event["text"])
+        stream.flush()
+    return "the project's backend ended the command without an exit code; Studio's log has its error."

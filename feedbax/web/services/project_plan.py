@@ -165,6 +165,7 @@ from feedbax.contracts.train_guard import Guard
 from feedbax.jobs import (
     EVALUATION_SUBJECT_REQUIRED,
     admission_steps,
+    counted,
     AutomaticRuns,
     StepGuards,
     JobConflict,
@@ -1345,11 +1346,12 @@ def admit_run_selection(
     token: str, named: Collection[RunKey], confirmed: Collection[RunKey] = (), again: Collection[RunKey] = (),
     actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"), until: int | None = None,
     side_run: tuple[SettledProjectPlan, SideRunAdmission] | None = None,
+    status: Callable[[str], None] = lambda text: None,
 ) -> StudioJobSubmission:
     """Admit ``targets`` and the rows they wait for, making each current: a current result is reused, except for the
     rows ``again``, and a long run starts only if the user ``named`` or ``confirmed`` it. With ``side_run``, the one
     target is the row a side run was launched from, and the side run's row in its edited plan is admitted in its
-    place."""
+    place. ``status`` hears what the admission waits for."""
     named = set(named)
     again = set(again)
     selected = run_selection(read, targets)
@@ -1377,7 +1379,7 @@ def admit_run_selection(
     return jobs.admit_plan(
         folders, reviewed, run_keys=keys, token=token, actor=actor,
         again=again, expanded=PlanRunAdmission(targets, named, confirmed, refused, to_confirm), until=until,
-        side_run=side_run[1] if side_run is not None else None, steps=read.steps,
+        side_run=side_run[1] if side_run is not None else None, steps=read.steps, status=status,
     )
 
 
@@ -1673,17 +1675,24 @@ class ProjectPlanService:
     def read(
         self, project_id: str, *, revision: str | None, steps: Collection[StepAt] | None = None,
         source_runs: Iterable[RunKey] = (), maintain_validity: bool = False,
+        status: Callable[[str], None] = lambda text: None,
     ) -> ProjectPlanRead:
         """Read one saved revision and its request-scoped attempt evidence: of ``steps`` and the steps they read, or
-        of every step. Waits for the compile of those steps only."""
+        of every step. Waits for the compile of those steps only. ``status`` hears when the results check starts."""
         self._asked.add(project_id)
         settled = self.folders.read_plan(project_id, revision=revision, source_runs=source_runs, steps=steps)
+        checked = None if steps is None else admission_steps(settled.plan, steps)
+        runs = sum(
+            isinstance(row, PlannedAnalyzeRun | PlannedRun)
+            and (checked is None or (row.key.variant, row.key.step) in checked)
+            for row in settled.plan.rows
+        )
+        status(f"Checking {counted(runs, 'run')}")
         remote = self._remote_attempts(settled) if self._remote_attempts is not None else ()
         openings = self._remote_openings(settled) if self._remote_openings is not None else None
         reads = self.jobs.open_store(settled.store_path, settled.project_root)
         view = read_settled_project_plan(
-            settled, self.jobs, remote_attempts=remote, openings=openings, reads=reads,
-            steps=None if steps is None else admission_steps(settled.plan, steps),
+            settled, self.jobs, remote_attempts=remote, openings=openings, reads=reads, steps=checked,
         )
         if maintain_validity:
             self.jobs.admit_automatic(self.folders, settled, self.jobs.choose_automatic_runs(settled, view.jobs, reads))
