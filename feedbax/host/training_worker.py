@@ -643,9 +643,9 @@ def _run(
             parent_root = train_attempt_path(manifest_root, resume.pointer.run_id)
             if resume.checkpoint_root != parent_root or parent_root == checkpoint_root:
                 raise ValueError("Resume source lies outside the original attempt's custody.")
-            parent = StoredTrainBinding.model_validate_json(
-                store.get_object(read_named_train_job(store, resume.pointer.run_id).binding),
-            ).launch(store)
+            if (held := read_named_train_job(store, resume.pointer.run_id)) is None:
+                raise ValueError("Resume source has no collected checkpoint.")
+            parent = StoredTrainBinding.model_validate_json(store.get_object(held.binding)).launch(store)
             parent_request = parent.canonical_request
             if launch.canonical_request.model_copy(update={"start": parent_request.start}) != parent_request:
                 raise ValueError("Resume inputs differ from the original attempt's binding.")

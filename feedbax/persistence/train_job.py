@@ -218,21 +218,15 @@ def read_train_job(
     store: ImmutableArtifactBlobProvider, attempt: str, *, expected: ContentObjectRef | None = None,
 ) -> TrainJobEntry:
     """Read a committed job entry and authenticate the custody needed for Resume: its origin and every checkpoint."""
-    return _read_train_job(store, attempt, expected, _verify_entry, history=True)
+    if (entry := _read_train_job(store, attempt, expected, _verify_entry, history=True)) is None:
+        raise FileNotFoundError(f"No collected checkpoint for Train attempt {attempt!r}")
+    return entry
 
 
-def read_train_job_entry(store: ImmutableArtifactBlobProvider, attempt: str) -> TrainJobEntry:
-    """Read a committed job entry and authenticate it and its origin, but not its checkpoints.
-
-    A reader verifies the checkpoints it uses, so the cost follows what it returns, not the lineage: the entry's
-    metric history is not read either.
-    """
-    return _read_train_job(store, attempt, None, _verify_origin, history=False)
-
-
-def read_named_train_job(store: ImmutableArtifactBlobProvider, attempt: str) -> TrainJobEntry:
+def read_named_train_job(store: ImmutableArtifactBlobProvider, attempt: str) -> TrainJobEntry | None:
     """Read the entry the Store names for ``attempt``, authenticating neither its origin nor its checkpoints: a reader
-    verifies the checkpoints it returns."""
+    verifies the checkpoints it returns. None when the Store collected no checkpoint of ``attempt``, as for an
+    attempt lost or interrupted before its first."""
     return _read_train_job(store, attempt, None, lambda store, entry: None, history=False)
 
 
@@ -247,7 +241,7 @@ def held_train_attempt(store: ImmutableArtifactBlobProvider, request: str) -> st
 def _read_train_job(
     store: ImmutableArtifactBlobProvider, attempt: str, expected: ContentObjectRef | None,
     verify: Callable[[ImmutableArtifactBlobProvider, TrainJobEntry], None], *, history: bool,
-) -> TrainJobEntry:
+) -> TrainJobEntry | None:
     def section() -> TrainJobEntry | None:
         raw = store.read_ref(_job_ref(attempt))
         if raw is None:
@@ -256,9 +250,7 @@ def _read_train_job(
         verify(store, entry)
         return entry
 
-    if (entry := store.read_section(section)) is None:
-        raise FileNotFoundError(f"No collected checkpoint for Train attempt {attempt!r}")
-    return entry
+    return store.read_section(section)
 
 
 def _held_ref(request: str) -> str:
@@ -290,11 +282,7 @@ def train_lineage(store: ImmutableArtifactBlobProvider, request: str, attempt: s
     from feedbax.persistence.canonical_train import StoredTrainBinding
 
     lineage = []
-    while attempt is not None:
-        try:
-            entry = read_named_train_job(store, attempt)
-        except FileNotFoundError:
-            break
+    while attempt is not None and (entry := read_named_train_job(store, attempt)) is not None:
         if entry.request.id != request:
             raise ValueError("A Train attempt's entry names a different request")
         binding = StoredTrainBinding.model_validate_json(store.get_object(entry.binding))

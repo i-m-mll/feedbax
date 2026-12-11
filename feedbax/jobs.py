@@ -2271,10 +2271,8 @@ class JobService(PlanJobReader):
             attempt = ContinuableAttempt(row, row["request"], checkpoint, (checkpoint or {}).get("completed_updates", 0))
         else:
             held = ImmutableArtifactBlobProvider(store)
-            try:
-                entry = read_named_train_job(held, job_id)
-            except FileNotFoundError as error:
-                raise job_missing(job_id) from error
+            if (entry := read_named_train_job(held, job_id)) is None:
+                raise job_missing(job_id)
             if SuccessView(held).attempt_ref(job_id) is not None:
                 raise JobConflict("This run has no checkpoint to resume.")
             attempt = ContinuableAttempt(None, entry.request.id, None, entry.recovery.pointer.completed_updates)
@@ -2294,7 +2292,9 @@ class JobService(PlanJobReader):
         from feedbax.persistence.canonical_train import StoredTrainBinding
         from feedbax.persistence.train_job import read_named_train_job
 
-        stored = StoredTrainBinding.model_validate_json(store.get_object(read_named_train_job(store, job_id).binding))
+        entry = read_named_train_job(store, job_id)
+        assert entry is not None, "a Resume is admitted only from an attempt whose entry the Store holds"
+        stored = StoredTrainBinding.model_validate_json(store.get_object(entry.binding))
         portable = collected or stored.collected_resume is not None
         return BoundStudioTrainingJobInput(
             project_id=project, request_id=stored.request_id, manifest_root=store.root,
@@ -3497,16 +3497,24 @@ def saved_request_status(
 
 def held_activity(attempt: Mapping[str, Any], store: Path) -> StudioActivityJob:
     """An attempt collected from a machine into ``store``: how it ended and why, as its custody record says, and how
-    far it got, as its entry in ``store`` says, which is where a Resume starts."""
+    far it got, as its entry in ``store`` says, which is where a Resume starts. An attempt whose entry ``store`` does
+    not hold, lost or interrupted before its first checkpoint was collected, got nowhere a Resume can start from; one
+    whose entry is unreadable is corrupt."""
     from feedbax.persistence.train_job import read_named_train_job
 
     job = dict(attempt)
     if job["request"].startswith("train:") and job["state"] != "succeeded":
-        completed = read_named_train_job(
-            ImmutableArtifactBlobProvider(store), job["id"],
-        ).recovery.pointer.completed_updates
+        try:
+            entry = read_named_train_job(ImmutableArtifactBlobProvider(store), job["id"])
+        except (OSError, ValueError):
+            activity = _project_activity(job, receipt_intact=True, seen=True, earlier_definition=False, actor=None)
+            return activity.model_copy(update={
+                "status": JobStatus.CORRUPT, "reason": "The run's collected checkpoint is unreadable.",
+                "can_resume": False, "allowed_actions": [],
+            })
+        completed = entry.recovery.pointer.completed_updates if entry is not None else 0
         total = max(int((job.get("progress") or {}).get("total") or 0), completed)
-        job["checkpoint"] = {"completed_updates": completed}
+        job["checkpoint"] = {"completed_updates": completed} if entry is not None else None
         job["progress"] = {"fraction": completed / total if total else 0, "completed": completed, "total": total}
     return _project_activity(job, receipt_intact=True, seen=True, earlier_definition=False, actor=None)
 
