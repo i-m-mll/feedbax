@@ -941,11 +941,6 @@ class ProducerHasNoResult(Refusal, code="producer_has_no_result", text="The step
     through the place."""
 
 
-class OutputNotKept(Refusal, code="output_not_kept", text="{outputs} is not kept. Keep it, or run its step again."):
-    producer: Key
-    outputs: tuple[Name, ...]
-
-
 class UpdateNotSaved(
     Refusal, code="update_not_saved", text="Update {updates} was not saved; the nearest saved update is {nearest}.",
 ):
@@ -1096,6 +1091,12 @@ class BackendUnavailable(Refusal, code="backend_unavailable", text="The project 
 
 class WindowMustReconnect(
     Refusal, code="window_must_reconnect", text="The project window needs to reconnect.", kind="conflict",
+):
+    pass
+
+
+class DesktopUnauthorised(
+    Refusal, code="desktop_unauthorised", text="The desktop service did not accept this window's authorization.",
 ):
     pass
 

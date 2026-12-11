@@ -271,12 +271,6 @@ class CompileSession:
             self._changed.notify_all()
         return state
 
-    def cancel(self) -> None:
-        """Stop compiling in the background. Requests are still answered."""
-        with self._changed:
-            self._background = False
-            self._changed.notify_all()
-
     def close(self) -> None:
         """Stop compiling once the step in progress is done, answer each waiting request with `SessionClosed`, and wait
         for the session's thread to end."""

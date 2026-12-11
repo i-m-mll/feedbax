@@ -1122,11 +1122,6 @@ class PlanPart:
         })
 
     @cached_property
-    def names_declarations(self) -> bool:
-        """Whether a Problem of the step names a declaration it misses."""
-        return any(problem.missing_key is not None for problem in self.diagnostics)
-
-    @cached_property
     def held(self) -> frozenset[RequestId]:
         """The requests of the step's runs and light requests."""
         return frozenset(node.request_id for node in (*self.runs, *self.light_requests.values()))
@@ -1329,14 +1324,6 @@ class ProjectPlan:
     def step_readers(self, at: tuple[str, str]) -> Iterator[tuple[str, str]]:
         """The compiled steps that read step ``at``."""
         return _step_readers(self.edges, self.parts, at)
-
-    def authored_readers(self, variant: str, kind: AuthoredKind, name: str) -> Iterator[tuple[str, str]]:
-        """The compiled steps of ``variant`` whose compile read the document or step file ``name``."""
-        return _authored_readers(self.edges, self.parts, variant, kind, name)
-
-    def file_readers(self, file: FileRead) -> Iterator[tuple[str, str]]:
-        """The compiled steps whose compile read ``file``."""
-        return _file_readers(self.edges, self.parts, file)
 
     def row_problems(self, key: RunKey) -> tuple[ProjectDiagnostic, ...]:
         """The Problems of row ``key``."""

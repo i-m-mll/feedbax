@@ -103,7 +103,8 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
         initial_cursor = control.get(ACTIVITY).json()["cursor"]
         assert control.post("/_desktop/ticket", json={"activity": True, "project_id": "reach"}).status_code == 422
         exchange(browser, {"project_id": "reach"})
-        assert browser.get(ACTIVITY, headers=origin).status_code == 403
+        denied = browser.get(ACTIVITY, headers=origin)
+        assert denied.status_code == 403 and [item["code"] for item in denied.json()["refusals"]] == ["desktop_unauthorised"]
         assert browser.post(f"{ACTIVITY}/stop", headers=origin, json={"mode": "force"}).status_code == 403
 
         hold = tmp_path / "release"

@@ -91,6 +91,11 @@ def saves_updates(kind: RequestKind) -> bool:
     return any(output.items == "by_update" for output in OUTPUTS[kind].outputs)
 
 
+def light_kinds() -> frozenset[RequestKind]:
+    """The kinds whose workers can read an output the Store does not keep: those that run in the Host's light worker."""
+    return frozenset(kind for kind, outputs in OUTPUTS.items() if outputs.reads_not_kept)
+
+
 def store_only_readers() -> frozenset[RequestKind]:
     """The kinds whose workers read their inputs from the Store only, so never an output the Store does not keep."""
-    return frozenset(kind for kind, outputs in OUTPUTS.items() if not outputs.reads_not_kept)
+    return frozenset(OUTPUTS) - light_kinds()

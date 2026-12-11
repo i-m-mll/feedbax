@@ -3,15 +3,14 @@
 A ``Refused`` is answered with the status of its kind and ``{"refusals": [...]}``. An exception of a family not yet
 converted is answered as its family's refusal (``feedbax.web.families``). Any other exception is a defect: the
 traceback goes to the log under a ref, and the reply is 500 with ``{"defect": ref}``. A request that fails its
-contract is the caller's defect, since the page checks every body before sending it. An ``HTTPException`` is answered
-by the framework as before.
+contract is the caller's defect, since the page checks every body before sending it.
 """
 
 from __future__ import annotations
 
 import logging
 import secrets
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -31,10 +30,13 @@ def kind_of(refusals: Sequence[Refusal]) -> RefusalKind:
     return next(kind for kind in _PRECEDENCE if any(refusal.kind == kind for refusal in refusals))
 
 
-def refused_response(refused: Refused) -> JSONResponse:
+def refused_response(
+    refused: Refused, *, status: int | None = None, headers: Mapping[str, str] | None = None,
+) -> JSONResponse:
+    """``refused`` as its body, with the status of its kind unless the caller states one."""
     return JSONResponse(
         {"refusals": [refusal.model_dump(mode="json") for refusal in refused.refusals]},
-        status_code=STATUS[kind_of(refused.refusals)], headers=_NO_STORE,
+        status_code=STATUS[kind_of(refused.refusals)] if status is None else status, headers=_NO_STORE | (headers or {}),
     )
 
 

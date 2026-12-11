@@ -187,7 +187,7 @@ def test_recompute_result_makes_only_the_released_output_and_holds_it_until_the_
         field = next(iter(descriptor.json()["variables"]))
         released = session.client.get(f"{base}/{role}/values", params={"field": field})
         (not_kept,) = released.json()["refusals"]
-        assert released.status_code == 422 and not_kept["code"] == "result_not_kept"
+        assert released.status_code == 422 and not_kept["code"] == "output_not_kept"
         assert not_kept["descriptor"]["variables"].keys() == descriptor.json()["variables"].keys()
 
         response = session.client.post(f"/api/projects/{session.project}/result-keeping/recompute", json={

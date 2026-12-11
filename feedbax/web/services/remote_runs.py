@@ -1087,7 +1087,7 @@ class StudioRemoteRuns:
                 str(job["id"]) for job in observed[2]["jobs"] if isinstance(data := job["data"], dict) and "run_key" in data
             }
             return StudioJobEventHistory(
-                cursor=cursor, oldest_cursor=0,
+                cursor=cursor,
                 events=JobService.venue_events(tuple(event for event in events if event["job_id"] in owned_jobs), stream),
             )
         raise job_missing(str(stream.session_id))
