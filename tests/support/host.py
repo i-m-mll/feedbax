@@ -69,9 +69,12 @@ def resume(jobs, plan, job_id: str, token: str, *, guards=no_guards, remote=None
     from feedbax.persistence.train_job import read_named_train_job
 
     rows = [row for row in jobs.host.jobs(job_id=job_id) if row["project"] == plan.project_id]
-    request = rows[0]["request"] if rows else read_named_train_job(
-        ImmutableArtifactBlobProvider(plan.store_path), job_id,
-    ).request.id
+    if rows:
+        request = rows[0]["request"]
+    else:
+        held = read_named_train_job(ImmutableArtifactBlobProvider(plan.store_path), job_id)
+        assert held is not None, f"neither the Host nor the Store holds {job_id}"
+        request = held.request.id
     (key,) = [run.key for run in plan.plan.runs if run.request_id == request]
     run = resumed_run(plan, key)
     step = tuple(guards(run.project, key.step))
