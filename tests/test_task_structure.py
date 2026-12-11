@@ -451,9 +451,18 @@ def test_a_validation_trial_made_a_family_by_hand_draws_as_stored_and_lists_its_
         response = _RULES.post("/validation-members", headers={"Origin": _STUDIO}, content=StudioValidationMembersRequest(
             key="Hold", trial=trial,
         ).model_dump_json(by_alias=True))
+        ranged = _RULES.post("/validation-members", headers={"Origin": _STUDIO}, json={
+            "key": "Hold", "trial": trial.model_dump(mode="json"), "range": {"first": 3, "count": 2},
+        })
     assert response.status_code == 200, response.text
     listed = StudioValidationMembers.model_validate(response.json()).root
     assert listed.kind == "listed"
+    assert ranged.status_code == 200, ranged.text
+    window = StudioValidationMembers.model_validate(ranged.json()).root
+    assert window.kind == "listed" and window.count == 8
+    assert [(member.ordinal, member.label) for member in window.members] == [
+        (member.ordinal, member.label) for member in listed.members[3:5]
+    ] and [member.ordinal for member in window.members] == [3, 4]
     labels = [member.label for member in listed.members]
     assert len(set(labels)) == 8 and all(label.startswith("Hold") for label in labels)
     assert any("−" in label for label in labels) and any("x" in label for label in labels)

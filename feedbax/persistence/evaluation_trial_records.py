@@ -20,7 +20,7 @@ from feedbax.contracts.trial_clock import TrialClockChoice, TrialMeanOptions
 from feedbax.contracts.trial_record import TaskTimelineCue, TrialRecord, TrialStateTrack, TrialTerm
 from feedbax.execution.trial_clock import TrialClockRecord
 from feedbax.execution.trial_places import BoundTermPlaces, TrialPlacePlan, finite_points, project_term_places
-from feedbax.execution.trial_record import SetChoice, intervention_windows, trial_set_entries, trial_weight_values
+from feedbax.execution.trial_record import SetChoices, intervention_windows, trial_set_entries, trial_weight_values
 
 if TYPE_CHECKING:
     from feedbax.contracts.dataset import DatasetDescriptor
@@ -195,7 +195,7 @@ def read_trial_clock(
 
 def read_trial_record(
     dataset: Dataset, trial_id: str, selection: tuple[int, ...], layout: RecordedTrialLayout,
-    set_choices: Sequence[SetChoice] | None = None,
+    set_choices: Sequence[SetChoices] | None = None,
 ) -> TrialRecord:
     """Read exactly the selected member, without touching unrelated retained states, and name the Set entries it got
     from ``set_choices``."""

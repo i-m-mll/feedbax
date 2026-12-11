@@ -72,7 +72,7 @@ from feedbax.persistence.content_retention import EVALUATE_ATTEMPT_PREFIX
 from feedbax.persistence.project_subject import imported_model_provenance, read_imported_model
 
 if TYPE_CHECKING:
-    from feedbax.execution.trial_record import SetChoice
+    from feedbax.execution.trial_record import SetChoices
     from feedbax.compiler.linear_state_geometry import LinearStatePoint
     from feedbax.component_registry import ComponentRegistry
     from feedbax.contracts.effective_success import BoundMember
@@ -706,7 +706,7 @@ class EvaluationResult:
 
     def replay(
         self, show: ReplaySelection, *, checkpoint: int | None = None, replicate: int | None = None,
-        components: ComponentRegistry | None = None, set_choices: Sequence[SetChoice] | None = None,
+        components: ComponentRegistry | None = None, set_choices: Sequence[SetChoices] | None = None,
     ) -> StudioTrialReplayResponse:
         """Read trial records for one retained replicate and checkpoint, each naming the Set entries it got."""
         from feedbax.dataset_replicates import select_replicate

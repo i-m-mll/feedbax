@@ -4637,6 +4637,10 @@ export type StudioMemberCommandResult = {
   "problems"?: Array<StudioProjectWindowMapProblem>;
 };
 
+export type StudioMemberKey = {
+  "key": string;
+};
+
 export type StudioMemberName = {
   "id": string;
   "label": string;
@@ -4645,6 +4649,11 @@ export type StudioMemberName = {
 export type StudioMemberNameRequest = {
   "revision": Sha256;
   "member": StudioNewDocumentName | StudioNewStepName | StudioNewElementName;
+};
+
+export type StudioMemberRange = {
+  "first"?: number;
+  "count"?: number | null;
 };
 
 export type StudioMethodPlace = {
@@ -5679,10 +5688,30 @@ export type StudioSetMemberValue = {
   "value": AuthoredExpressionValue;
 };
 
+export type StudioSetMembers = {
+  "count": number;
+  "members": Array<StudioSetPlacedMember>;
+};
+
+export type StudioSetMembersRequest = {
+  "revision": string;
+  "set": string;
+  "entry": string;
+  "members"?: StudioMemberRange | StudioMemberKey;
+};
+
 export type StudioSetPlace = {
   "part": "set";
   "set": string;
   "entry"?: string | null;
+};
+
+export type StudioSetPlacedMember = {
+  "key": string;
+  "label": string;
+  "indices": Record<string, string>;
+  "variables": Array<StudioSetMemberValue>;
+  "ordinal": number;
 };
 
 export type StudioSetUse = {
@@ -6309,6 +6338,7 @@ export type StudioUnreadableProject = {
 };
 
 export type StudioValidationMember = {
+  "ordinal": number;
   "label": string;
   "variables": Record<string, AuthoredExpressionValue>;
   "epoch_steps": Record<string, AuthoredExpressionValue>;
@@ -6318,6 +6348,7 @@ export type StudioValidationMembers = StudioValidationMembersListed | StudioVali
 
 export type StudioValidationMembersListed = {
   "kind": "listed";
+  "count": number;
   "members": Array<StudioValidationMember>;
 };
 
@@ -6329,6 +6360,7 @@ export type StudioValidationMembersRefused = {
 export type StudioValidationMembersRequest = {
   "key": string;
   "trial": StoredValidationTrial;
+  "range"?: StudioMemberRange;
 };
 
 export type StudioValueChoices = {
@@ -13955,6 +13987,12 @@ export const StudioMemberCommandResultSchema: z.ZodType<StudioMemberCommandResul
   }).strict()
 );
 
+export const StudioMemberKeySchema: z.ZodType<StudioMemberKey> = z.lazy(() =>
+  z.object({
+    "key": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+  }).strict()
+);
+
 export const StudioMemberNameSchema: z.ZodType<StudioMemberName> = z.lazy(() =>
   z.object({
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -13966,6 +14004,13 @@ export const StudioMemberNameRequestSchema: z.ZodType<StudioMemberNameRequest> =
   z.object({
     "revision": Sha256Schema,
     "member": z.union([StudioNewDocumentNameSchema, StudioNewStepNameSchema, StudioNewElementNameSchema]),
+  }).strict()
+);
+
+export const StudioMemberRangeSchema: z.ZodType<StudioMemberRange> = z.lazy(() =>
+  z.object({
+    "first": z.number().int().safe().min(0).optional(),
+    "count": z.union([z.number().int().safe().min(0), z.null()]).optional(),
   }).strict()
 );
 
@@ -15265,11 +15310,37 @@ export const StudioSetMemberValueSchema: z.ZodType<StudioSetMemberValue> = z.laz
   }).strict()
 );
 
+export const StudioSetMembersSchema: z.ZodType<StudioSetMembers> = z.lazy(() =>
+  z.object({
+    "count": z.number().int().safe(),
+    "members": z.array(StudioSetPlacedMemberSchema),
+  }).strict()
+);
+
+export const StudioSetMembersRequestSchema: z.ZodType<StudioSetMembersRequest> = z.lazy(() =>
+  z.object({
+    "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "entry": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "members": z.union([StudioMemberRangeSchema, StudioMemberKeySchema]).optional(),
+  }).strict()
+);
+
 export const StudioSetPlaceSchema: z.ZodType<StudioSetPlace> = z.lazy(() =>
   z.object({
     "part": z.literal("set"),
     "set": z.string(),
     "entry": z.union([z.string(), z.null()]).optional(),
+  }).strict()
+);
+
+export const StudioSetPlacedMemberSchema: z.ZodType<StudioSetPlacedMember> = z.lazy(() =>
+  z.object({
+    "key": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "label": z.string(),
+    "indices": z.record(IndexNameSchema, z.string()),
+    "variables": z.array(StudioSetMemberValueSchema),
+    "ordinal": z.number().int().safe(),
   }).strict()
 );
 
@@ -16064,6 +16135,7 @@ export const StudioUnreadableProjectSchema: z.ZodType<StudioUnreadableProject> =
 
 export const StudioValidationMemberSchema: z.ZodType<StudioValidationMember> = z.lazy(() =>
   z.object({
+    "ordinal": z.number().int().safe(),
     "label": z.string(),
     "variables": z.record(z.string(), AuthoredExpressionValueSchema),
     "epoch_steps": z.record(z.string(), AuthoredExpressionValueSchema),
@@ -16077,6 +16149,7 @@ export const StudioValidationMembersSchema: z.ZodType<StudioValidationMembers> =
 export const StudioValidationMembersListedSchema: z.ZodType<StudioValidationMembersListed> = z.lazy(() =>
   z.object({
     "kind": z.literal("listed"),
+    "count": z.number().int().safe(),
     "members": z.array(StudioValidationMemberSchema),
   }).strict()
 );
@@ -16092,6 +16165,7 @@ export const StudioValidationMembersRequestSchema: z.ZodType<StudioValidationMem
   z.object({
     "key": z.string(),
     "trial": StoredValidationTrialSchema,
+    "range": StudioMemberRangeSchema.optional(),
   }).strict()
 );
 
@@ -17962,8 +18036,10 @@ export interface ContractTypeMap {
   StudioMemberChoices: StudioMemberChoices;
   StudioMemberCommand: StudioMemberCommand;
   StudioMemberCommandResult: StudioMemberCommandResult;
+  StudioMemberKey: StudioMemberKey;
   StudioMemberName: StudioMemberName;
   StudioMemberNameRequest: StudioMemberNameRequest;
+  StudioMemberRange: StudioMemberRange;
   StudioMethodPlace: StudioMethodPlace;
   StudioModelPlace: StudioModelPlace;
   StudioNameChoices: StudioNameChoices;
@@ -18096,7 +18172,10 @@ export interface ContractTypeMap {
   StudioSetIndexValue: StudioSetIndexValue;
   StudioSetMember: StudioSetMember;
   StudioSetMemberValue: StudioSetMemberValue;
+  StudioSetMembers: StudioSetMembers;
+  StudioSetMembersRequest: StudioSetMembersRequest;
   StudioSetPlace: StudioSetPlace;
+  StudioSetPlacedMember: StudioSetPlacedMember;
   StudioSetUse: StudioSetUse;
   StudioSetVariable: StudioSetVariable;
   StudioSetVariableOrigin: StudioSetVariableOrigin;
@@ -19076,8 +19155,10 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioMemberChoices: StudioMemberChoicesSchema,
   StudioMemberCommand: StudioMemberCommandSchema,
   StudioMemberCommandResult: StudioMemberCommandResultSchema,
+  StudioMemberKey: StudioMemberKeySchema,
   StudioMemberName: StudioMemberNameSchema,
   StudioMemberNameRequest: StudioMemberNameRequestSchema,
+  StudioMemberRange: StudioMemberRangeSchema,
   StudioMethodPlace: StudioMethodPlaceSchema,
   StudioModelPlace: StudioModelPlaceSchema,
   StudioNameChoices: StudioNameChoicesSchema,
@@ -19210,7 +19291,10 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioSetIndexValue: StudioSetIndexValueSchema,
   StudioSetMember: StudioSetMemberSchema,
   StudioSetMemberValue: StudioSetMemberValueSchema,
+  StudioSetMembers: StudioSetMembersSchema,
+  StudioSetMembersRequest: StudioSetMembersRequestSchema,
   StudioSetPlace: StudioSetPlaceSchema,
+  StudioSetPlacedMember: StudioSetPlacedMemberSchema,
   StudioSetUse: StudioSetUseSchema,
   StudioSetVariable: StudioSetVariableSchema,
   StudioSetVariableOrigin: StudioSetVariableOriginSchema,

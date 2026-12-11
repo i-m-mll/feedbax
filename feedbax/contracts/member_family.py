@@ -1,6 +1,6 @@
 """Shared expansion of authored Objective, Set, and validation-trial families."""
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import islice, product
 from math import prod
@@ -239,44 +239,131 @@ def family_member_count(key: str, member: StoredFamilyMember) -> int:
     return _family_rules(key, member)[1]
 
 
-def family_selections(
-    key: str, member: StoredFamilyMember, *, first: bool = False, unique_labels: bool = False,
-) -> Iterator[FamilySelection]:
-    """Enumerate a family's addressing and presentation without substituting member bodies."""
-    rules, _ = _family_rules(key, member)
-    named = isinstance(member, StoredNamedFamilyMember)
-    if not rules:
-        yield FamilySelection(key, key, {}, {}, {}, member.label if named else None)
-        return
-
+def _index_choices(
+    key: str, rules: Mapping[str, tuple[int, Iterator[_IndexValue]]], *, first: bool = False,
+) -> dict[str, tuple[_IndexValue, ...]]:
     choices = {}
     for name, (_, values) in rules.items():
         try:
             choices[name] = tuple(islice(values, 1) if first else values)
         except ValueError as error:
             raise FamilyProblem(key, ("over", name), str(error)) from error
-    selections = zip(*choices.values(), strict=True) if member.combination == "zip" else product(*choices.values())
-    template = member.member_label if isinstance(member, StoredNamedFamilyMember) else None
-    labels = set()
-    for selection in selections:
-        keys = tuple(value.key for value in selection)
-        coordinates = dict(zip(choices, keys, strict=True))
-        indices = {name: selected.value for name, selected in zip(choices, selection, strict=True)}
-        coordinate_names = {name: selected.label for name, selected in zip(choices, selection, strict=True)}
-        label = None
-        if isinstance(member, StoredNamedFamilyMember):
-            try:
-                label = (
-                    " ".join((member.label, *coordinate_names.values()))
-                    if template is None else _member_name(template, coordinate_names)
-                )
-                if unique_labels and label in labels:
+    return choices
+
+
+def _selection(
+    key: str, member: StoredFamilyMember, names: Sequence[str], picked: Sequence[_IndexValue], labels: set[str] | None,
+) -> FamilySelection:
+    """The member that takes ``picked`` of each index, naming it, and refusing a name already in ``labels``."""
+    keys = tuple(value.key for value in picked)
+    coordinates = dict(zip(names, keys, strict=True))
+    indices = {name: value.value for name, value in zip(names, picked, strict=True)}
+    coordinate_names = {name: value.label for name, value in zip(names, picked, strict=True)}
+    label = None
+    if isinstance(member, StoredNamedFamilyMember):
+        template = member.member_label
+        try:
+            label = (
+                " ".join((member.label, *coordinate_names.values()))
+                if template is None else _member_name(template, coordinate_names)
+            )
+            if labels is not None:
+                if label in labels:
                     raise ValueError(f"Several family members have the label {label!r}.")
                 labels.add(label)
-            except ValueError as error:
-                field_name = "label" if template is None else "member_label"
-                raise FamilyProblem(key, (field_name,), str(error), coordinate_names) from error
-        yield FamilySelection("-".join((key, *keys)), key, coordinates, indices, coordinate_names, label)
+        except ValueError as error:
+            field_name = "label" if template is None else "member_label"
+            raise FamilyProblem(key, (field_name,), str(error), coordinate_names) from error
+    return FamilySelection("-".join((key, *keys)), key, coordinates, indices, coordinate_names, label)
+
+
+def _plain_selection(key: str, member: StoredFamilyMember) -> FamilySelection:
+    return FamilySelection(key, key, {}, {}, {}, member.label if isinstance(member, StoredNamedFamilyMember) else None)
+
+
+def family_selections(
+    key: str, member: StoredFamilyMember, *, first: bool = False, unique_labels: bool = False,
+) -> Iterator[FamilySelection]:
+    """Enumerate a family's addressing and presentation without substituting member bodies."""
+    rules, _ = _family_rules(key, member)
+    if not rules:
+        yield _plain_selection(key, member)
+        return
+
+    choices = _index_choices(key, rules, first=first)
+    selections = zip(*choices.values(), strict=True) if member.combination == "zip" else product(*choices.values())
+    labels = set() if unique_labels else None
+    for picked in selections:
+        yield _selection(key, member, tuple(choices), picked, labels)
+
+
+class FamilyPositions:
+    """A family's members by position: member ``ordinal`` is the ``ordinal``-th of :func:`expand_family`, and a member
+    key names one position. Building it reads each index's values and no member body; binding a member reads no other.
+    """
+
+    def __init__(self, key: str, member: StoredFamilyMember) -> None:
+        rules, self.count = _family_rules(key, member)
+        self.key = key
+        self.member = member
+        self._choices = _index_choices(key, rules)
+        self._positions: dict[str, dict[str, int]] = {}
+
+    def selection(self, ordinal: int) -> FamilySelection:
+        if not 0 <= ordinal < self.count:
+            raise IndexError(f"Family {self.key!r} has no member {ordinal}; it has {self.count}.")
+        if not self._choices:
+            return _plain_selection(self.key, self.member)
+        names = tuple(self._choices)
+        if self.member.combination == "zip":
+            picked = [self._choices[name][ordinal] for name in names]
+        else:
+            picked = []
+            for name in reversed(names):
+                ordinal, position = divmod(ordinal, len(self._choices[name]))
+                picked.append(self._choices[name][position])
+            picked.reverse()
+        return _selection(self.key, self.member, names, picked, None)
+
+    def member_key(self, ordinal: int) -> str:
+        return self.selection(ordinal).key
+
+    def at(self, ordinal: int) -> ExpandedFamilyMember:
+        return _expand_selection(self.member, self.selection(ordinal))
+
+    def ordinal(self, member_key: str) -> int | None:
+        """The position of the member named ``member_key``, or none where the family has no such member. A member's
+        key is the family's, then the key of each index's value, joined by dashes; an index value's key has none."""
+        if not self._choices:
+            return 0 if member_key == self.key else None
+        prefix = f"{self.key}-"
+        if not member_key.startswith(prefix):
+            return None
+        names = tuple(self._choices)
+        keys = member_key[len(prefix):].split("-")
+        if len(keys) != len(names):
+            return None
+        positions = []
+        for name, index_key in zip(names, keys, strict=True):
+            if (position := self._index_positions(name).get(index_key)) is None:
+                return None
+            positions.append(position)
+        if self.member.combination == "zip":
+            return positions[0] if len(set(positions)) == 1 else None
+        ordinal = 0
+        for name, position in zip(names, positions, strict=True):
+            ordinal = ordinal * len(self._choices[name]) + position
+        return ordinal
+
+    def _index_positions(self, name: str) -> dict[str, int]:
+        if name not in self._positions:
+            self._positions[name] = {value.key: position for position, value in enumerate(self._choices[name])}
+        return self._positions[name]
+
+
+def member_at[Member: StoredFamilyMember](key: str, member: Member, ordinal: int) -> ExpandedFamilyMember[Member]:
+    """The ``ordinal``-th member of the family, bound as :func:`expand_family` binds it, and no other."""
+    return FamilyPositions(key, member).at(ordinal)
 
 
 def member_selections(
