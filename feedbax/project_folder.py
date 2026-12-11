@@ -90,7 +90,7 @@ from feedbax.contracts.jobs import StudioCursor
 from feedbax.planner.compile_session import Advanced, CompiledSteps, CompileSession, CompileState, SessionClosed, StepAt
 from feedbax.planner.kept_compile import KeptCompiles, KeptProject
 from feedbax.planner.project_plan import (
-    CompileShared, ProjectChanges, ProjectPlan, RunKey, _Compiler, _PlanWork, advance,
+    AuthoredRead, CompileShared, ProjectChanges, ProjectPlan, RunKey, _Compiler, _PlanWork, advance,
     compile_project, compiler_authority, open_compiler, project_variants,
 )
 from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic, ResolutionCode, compose_document
@@ -816,7 +816,8 @@ def _changes(
         return now != value
 
     prepared = any(
-        differs(read, value) for read, value in compiler.prepared_reads.items() if isinstance(read, tuple)
+        differs(read, value) for read, value in compiler.prepared_reads.items()
+        if isinstance(read, tuple) and not isinstance(read, AuthoredRead)
     )
     store = frozenset(
         at for at in asked if any(
