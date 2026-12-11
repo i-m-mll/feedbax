@@ -15,7 +15,7 @@ from feedbax.contracts.computation_validity import EvaluatePrefix
 from feedbax.contracts.jobs import StudioSavedEvaluationRead
 from feedbax.contracts.live_evaluate import LiveEvaluationObservation, ScoredEvaluationPoint
 from feedbax.contracts.project import Project
-from feedbax.jobs import JobConflict, JobNotFound, JobService
+from feedbax.jobs import JobConflict, JobNotFound, JobService, stream_events
 from feedbax.persistence.array_container import ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
@@ -189,17 +189,15 @@ _Events.append = append
         event["cursor"] for event in host.events(stream_start(host), projects=(plan.project_id,))["events"]
         if event["job_id"] == evaluation and event["kind"] == "evaluation_point"
     )
-    activity = jobs.events(
-        after=Cursor(host.ping()["stream_id"], last_point_cursor - 1), projects=(plan.project_id,), wait=0, machine=True,
-    )
+    page = jobs.activity_page(after=Cursor(host.ping()["stream_id"], last_point_cursor - 1), wait=0)
     assert any(
         event.cursor == last_point_cursor and event.job_id == evaluation
         and event.kind == "activity" and event.activity is not None and not event.data
-        for event in activity.events
+        for event in stream_events(page.entries, projects=(plan.project_id,), machine=True)
     )
     assert job_row(host, evaluation)["data"]["placement"] == "live"
     assert job_row(host, ordinary)["data"]["placement_detail"]["reason"] == "driver_occupied"
-    assert {item.job_id: item.placement for item in jobs.jobs(project=plan.project_id).jobs}[evaluation] == "live"
+    assert {item.job_id: item.placement for item in jobs.activity_snapshot(project=plan.project_id).rows}[evaluation] == "live"
     running = job_row(host, producer)
     assert running["request"] == rows["train"].request_id
     os.killpg(running["worker_pid"], signal.SIGKILL)

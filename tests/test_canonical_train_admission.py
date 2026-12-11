@@ -77,9 +77,10 @@ def test_completed_short_train_metrics_plot_exact_updates(inline_host, tmp_path,
             assert attempt["disposition"] == "admitted", attempt
             job_id = attempt["job_id"]
             endpoint = f"/api/jobs/{job_id}/training-metrics"
-            assert client.get(endpoint, params={"project": project}).status_code == 422
+            # A request that fails its contract is the caller's defect.
+            assert set(client.get(endpoint, params={"project": project}).json()) == {"defect"}
             for intervals in (0, 1025):
-                assert client.get(endpoint, params={"project": project, "intervals": intervals}).status_code == 422
+                assert set(client.get(endpoint, params={"project": project, "intervals": intervals}).json()) == {"defect"}
             assert client.get(endpoint, params={"project": project, "intervals": 256}).status_code == 404
         finally:
             release.touch()
@@ -500,7 +501,7 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(inline_host
     assert jobs.admit_plan(folders, reviewed, run_keys=(child, prefix), token=token("chain")) == submitted
     prefix_resume = jobs.resume(prefix_id, token=token("resume-prefix"), guards=no_guards)
     assert prefix_resume.actor == StudioSubmissionActor(client="studio")
-    attempts = {job.job_id: job for job in jobs.jobs(project=project).jobs}
+    attempts = {job.job_id: job for job in jobs.activity_snapshot(project=project).rows}
     assert attempts[prefix_id].actor == actor
     succeeded = wait_until(lambda: job_row(inline_host, prefix_resume.job_id, "succeeded"))
     producer = succeeded["outcome"]["completion"]
