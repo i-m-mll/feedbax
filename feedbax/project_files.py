@@ -1,0 +1,150 @@
+"""The files a project's compile reads through its file readers: where each is, and what each holds now.
+
+A recorded read names a file the way a receipt does, by scope and path under the project's source roots, or by its
+absolute path under none; the file feed names it by its absolute path. The process keeps one digest per file a compile
+read, from the first time it is asked until the process's file feed names the file: a digest asked for again in
+between is answered without reading the file, and one asked for after reads the file's stamp from the feed, which
+watches it from then on, and hashes it once per change. A file the project's readers may not read (outside their
+authority, or in the Store) is observed as such, as the readers refuse it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from contextlib import ExitStack
+from functools import cache
+import os
+from pathlib import Path
+import stat
+from threading import Lock
+
+from feedbax.contracts.code_validity import SourcePath
+from feedbax.contracts.project_resolution import FileFailure, FileObservation, FileRead
+from feedbax.feeds import Answer, Changed
+from feedbax.file_feed import FileFeed, process_files
+from feedbax.validity.occurrence import stamped_sha256
+from feedbax.validity.source import source_catalog
+
+
+class FileDigests:
+    """Each file's digest, kept from the time it is first asked for until the file feed names the file."""
+
+    def __init__(self, files: FileFeed) -> None:
+        self._files = files
+        self._lock = Lock()
+        self._digests: dict[str, FileObservation] = {}
+        self._changed: dict[str, int] = {}
+        """By name, the position at which the feed last named it."""
+        self._position = 0
+        self._everything = 0
+        """The position at which the feed last said to read everything again."""
+
+    @property
+    def position(self) -> int:
+        """Where the feed's news stands: every change after it is named by `changed_since`."""
+        with self._lock:
+            return self._position
+
+    def told(self, answer: Answer) -> None:
+        """Take the feed's ``answer``: drop the digests of the files it names, or all of them."""
+        with self._lock:
+            self._position += 1
+            if isinstance(answer, Changed):
+                for name in answer.names:
+                    self._changed[name] = self._position
+                    self._digests.pop(name, None)
+            else:
+                self._everything = self._position
+                self._digests.clear()
+
+    def changed_since(self, position: int, names: Iterable[str]) -> bool:
+        """Whether the feed has named any of ``names``, or said to read everything again, after ``position``."""
+        with self._lock:
+            return self._everything > position or any(self._changed.get(name, 0) > position for name in names)
+
+    def watch(self, name: str) -> None:
+        """Have the file feed watch the file at absolute path ``name`` from now on."""
+        self._files.read((name,))
+
+    def observe(self, name: str) -> FileObservation:
+        """The SHA-256 of the file at absolute path ``name``, or why it cannot be read."""
+        with self._lock:
+            if name in self._digests:
+                return self._digests[name]
+            before = self._position
+        self._files.read((name,))
+        observed = _observe(name)
+        with self._lock:
+            if self._everything <= before and self._changed.get(name, 0) <= before:
+                self._digests[name] = observed
+        return observed
+
+
+@cache
+def process_digests() -> FileDigests:
+    """The process's file digests, which follow its file feed."""
+    files, follower = process_files()
+    digests = FileDigests(files)
+    _subscriptions.enter_context(follower.subscribed(digests.told))
+    return digests
+
+
+_subscriptions = ExitStack()
+"""The subscriptions held for the process's life."""
+
+
+def _observe(name: str) -> FileObservation:
+    path = Path(name)
+    try:
+        info = path.stat()
+        return stamped_sha256(path, info) if stat.S_ISREG(info.st_mode) else FileFailure.UNREADABLE
+    except (FileNotFoundError, NotADirectoryError):
+        return FileFailure.ABSENT
+    except OSError:
+        return FileFailure.UNREADABLE
+
+
+class ProjectFiles:
+    """The files the readers of the project at ``root`` name, located under the project's source roots, and read
+    under the authority its file readers apply: within ``authority`` when there is one, and outside its ``store``."""
+
+    def __init__(
+        self, root: Path, store: Path, *, authority: Path | None = None, digests: FileDigests | None = None,
+    ) -> None:
+        self.root = root
+        self.store = store
+        self.authority = authority
+        self._catalog = source_catalog(root)
+        self._digests = digests if digests is not None else process_digests()
+
+    @property
+    def position(self) -> int:
+        return self._digests.position
+
+    def locate(self, name: str) -> FileRead:
+        """The file ``name`` names, which the file feed watches from now on: a reader reads it after this returns."""
+        named = Path(os.path.abspath(self.root / name))
+        file = self._catalog.locate(named) or named
+        if (feed_name := self.name(file)) is not None:
+            self._digests.watch(feed_name)
+        return file
+
+    def name(self, file: FileRead) -> str | None:
+        """The file feed's name for ``file``; None for a scope this project has no root for."""
+        if isinstance(file, SourcePath):
+            root = self._catalog.roots.get(file.scope)
+            return str(root / file.path) if root is not None else None
+        return str(file)
+
+    def observe(self, file: FileRead) -> FileObservation:
+        name = self.name(file)
+        if name is None:
+            return FileFailure.ABSENT
+        target = Path(os.path.realpath(name))
+        if self.authority is not None and not target.is_relative_to(self.authority) or target.is_relative_to(self.store):
+            return FileFailure.OUTSIDE
+        return self._digests.observe(name)
+
+    def changed_since(self, position: int, files: Iterable[FileRead]) -> bool:
+        """Whether the file feed has named any of ``files`` after ``position``."""
+        return self._digests.changed_since(position, (name for file in files if (name := self.name(file)) is not None))

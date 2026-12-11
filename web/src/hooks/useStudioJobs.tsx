@@ -11,23 +11,44 @@ import {
 import { skipToken, useQueries, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import {
   acknowledgeStudioJob,
-  fetchStudioJobHistory,
+  fetchStudioJobFrame,
+  fetchStudioJobLog,
   fetchStudioJobs,
+  fetchStudioRunEvents,
   fetchTrainMetricHistory,
+  fetchVenueHistory,
   resumeStudioJob,
   stopStudioJobs,
   warmStudioWorkers,
 } from '@/api/jobs';
-import type { StudioActivityJob, StudioJobEvent, StudioJobSnapshot, StudioTrainMetricHistory } from '@/generated/studioContracts';
+import { ApiRequestError } from '@/api/request';
+import type {
+  StudioActivityJob, StudioCursor, StudioJobEvent, StudioJobLog, StudioJobSnapshot, StudioRunFrame, StudioTrainMetricHistory,
+} from '@/generated/studioContracts';
 import { studioFormat, studioName, studioRunStatus, studioStep } from '@/components/activity/studioVocabulary';
+import { isAfter } from '@/feeds/cursor';
 import type { StudioJobCommand, StudioJobMessage, StudioJobPort } from '@/jobs/studioJobConnection';
 import { openJobPort } from '@/jobs/studioJobStream';
 import { serviceDidNotRespond, serviceResponded, streamChanged } from '@/api/connection';
 
 const jobsKey = ['studio-jobs'] as const;
-const historyKey = (projectId: string | null) => ['studio-job-history', projectId] as const;
+const runKey = (jobId: string) => ['studio-run-events', jobId] as const;
+const framesKey = ['studio-job-frame'] as const;
+const frameKey = (jobId: string) => [...framesKey, jobId] as const;
 const eventSource = (venue: StudioJobEvent['venue']) => venue
   ? JSON.stringify([venue.session_id, venue.stream_id]) : 'local';
+/** An event's identity within its run: its source and its place in that source's Host stream. */
+const eventId = (event: StudioJobEvent) => `${eventSource(event.venue)} ${event.cursor}`;
+
+/** `held` with the events of `more` it does not already hold, in the order they came. */
+function withEvents(held: StudioJobEvent[], more: readonly StudioJobEvent[]): StudioJobEvent[] {
+  const ids = new Set(held.map(eventId));
+  const added = more.filter((event) => !ids.has(eventId(event)));
+  return added.length ? [...held, ...added] : held;
+}
+
+/** The stream's events for each run whose read is in flight, merged into the read when it returns. */
+const arriving = new Map<string, StudioJobEvent[]>();
 
 const StudioJobsContext = createContext<{
   projectId: string | null;
@@ -45,12 +66,6 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
   const cache = useQueryClient();
   const parentRefresh = useContext(StudioJobsContext)?.refresh;
   const ownsSnapshot = parentRefresh === undefined;
-  // The window owns replay. Closing its last inspector must not cancel it.
-  useQuery<StudioJobEvent[]>({
-    queryKey: historyKey(projectId),
-    queryFn: skipToken,
-    notifyOnChangeProps: [],
-  });
   const [announcements, setAnnouncements] = useState<{ id: number; text: string }[]>([]);
   const announcementId = useRef(0);
   const retry = useRef<(() => void) | null>(null);
@@ -59,17 +74,15 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
   useEffect(() => {
     let port: StudioJobPort | null = null;
     let generation = 0;
-    let historyBoundary: AbortController | undefined;
-    let buffered: StudioJobEvent[] | null = null;
-    let historyReady = false;
+    let readBoundary: AbortController | undefined;
+    let buffered: { event: StudioJobEvent; frame: StudioCursor | null }[] | null = null;
+    /** The last frame this window applied, or its read's cursor: frames at or before it are already held. */
+    let through: StudioCursor | null = null;
     let snapshotReady = false;
     let machineUpdatePending = false;
     let streamLost = false;
-    let historyCursors = new Map<string, number>();
-    let announcedThrough = 0;
     const statuses = new Map<string, StudioActivityJob['status']>();
     let initialSnapshot = true;
-    const history = historyKey(projectId);
 
     function announce(jobs: readonly StudioActivityJob[], silent = false) {
       if (!ownsSnapshot) return;
@@ -90,44 +103,38 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
       if (updates.length) setAnnouncements((items) => [...items, ...updates].slice(-20));
     }
 
-    function apply(event: StudioJobEvent) {
+    function apply(event: StudioJobEvent, frame: StudioCursor | null) {
+      if (frame) {
+        if (!through || !isAfter(frame, through)) return;
+        through = frame;
+      }
       const { activity, unreadable } = event;
+      if (event.kind === 'frame') void cache.invalidateQueries({ queryKey: frameKey(event.job_id), exact: true });
       if ((activity || unreadable) && ownsSnapshot && !event.venue) {
         cache.setQueryData<StudioJobSnapshot>(jobsKey, (snapshot) => {
-          if (!snapshot || event.cursor <= snapshot.cursor) return snapshot;
+          if (!snapshot) return snapshot;
           const others = snapshot.jobs.filter((job) => job.job_id !== event.job_id);
           // Jobs are listed in the order of their latest change, as the held snapshot lists them.
           const jobs = activity ? [...others, activity] : others;
           const unread = snapshot.unreadable.filter((record) => record.job_id !== event.job_id);
-          return { ...snapshot, cursor: event.cursor, jobs, unreadable: unreadable ? [...unread, unreadable] : unread };
+          return { ...snapshot, jobs, unreadable: unreadable ? [...unread, unreadable] : unread };
         });
-        if (activity && snapshotReady && event.cursor > announcedThrough) {
-          announcedThrough = event.cursor;
-          announce([activity]);
-        }
+        if (activity && snapshotReady) announce([activity]);
       }
-      if (projectId === event.project_id && historyReady) {
-        const source = eventSource(event.venue);
-        if ((historyCursors.get(source) ?? 0) >= event.cursor) return;
-        historyCursors.set(source, event.cursor);
-        cache.setQueryData<StudioJobEvent[]>(history, (events = []) => [...events, event]);
-      }
+      const pending = arriving.get(event.job_id);
+      if (pending) pending.push(event);
+      else cache.setQueryData<StudioJobEvent[]>(runKey(event.job_id), (events) => events && withEvents(events, [event]));
     }
 
-    async function hydrate(rebuildHistory = false) {
+    async function hydrate() {
       const current = ++generation;
-      historyBoundary?.abort();
+      readBoundary?.abort();
       const boundary = new AbortController();
-      historyBoundary = boundary;
+      readBoundary = boundary;
       buffered = [];
-      historyReady = false;
       snapshotReady = false;
-      await Promise.all([
-        ownsSnapshot && cache.cancelQueries({ queryKey: jobsKey, exact: true }),
-        cache.cancelQueries({ queryKey: history, exact: true }),
-      ]);
+      if (ownsSnapshot) await cache.cancelQueries({ queryKey: jobsKey, exact: true });
       if (current !== generation) return;
-      let through = 0;
       try {
         const snapshot = ownsSnapshot ? await cache.fetchQuery({
           queryKey: jobsKey,
@@ -136,42 +143,12 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
         }) : await fetchStudioJobs(boundary.signal);
         if (current !== generation) return;
         through = snapshot.cursor;
-        announcedThrough = through;
+        port?.postMessage({ type: 'read', cursor: snapshot.cursor } satisfies StudioJobCommand);
+        // A frame notice may have been missed while the stream was away.
+        void cache.invalidateQueries({ queryKey: framesKey });
         announce(snapshot.jobs, initialSnapshot);
         initialSnapshot = false;
         snapshotReady = true;
-        if (projectId !== null) {
-          const venues = snapshot.venue_cursors ?? [];
-          const retained = rebuildHistory ? undefined : cache.getQueryData<StudioJobEvent[]>(history);
-          const before = (source: string, oldest: number, through: number) => {
-            const cursor = retained && historyCursors.get(source);
-            return cursor !== undefined && cursor >= oldest && cursor <= through ? cursor : oldest;
-          };
-          const localStart = before('local', snapshot.oldest_cursor, snapshot.cursor);
-          const venueStarts = new Map(venues.map((venue) => [eventSource(venue), before(eventSource(venue), 0, venue.cursor)]));
-          const retainedEvents = (retained ?? []).filter((event) => event.venue
-            ? event.cursor <= (venueStarts.get(eventSource(event.venue)) ?? 0)
-            : event.cursor > snapshot.oldest_cursor && event.cursor <= localStart);
-          await cache.fetchQuery({
-            queryKey: history,
-            queryFn: async () => [
-              ...retainedEvents,
-              ...(await Promise.all([
-                fetchStudioJobHistory(projectId, localStart, snapshot.cursor, boundary.signal),
-                ...venues.map((venue) =>
-                  fetchStudioJobHistory(projectId, venueStarts.get(eventSource(venue)) ?? 0, venue.cursor, boundary.signal, venue)),
-              ])).flat(),
-            ],
-            staleTime: 0,
-          });
-          if (current !== generation) return;
-          historyCursors = new Map([
-            ['local', snapshot.cursor],
-            ...venues.map((venue) => [eventSource(venue), venue.cursor] as const),
-          ]);
-        }
-        if (current !== generation) return;
-        historyReady = true;
       } catch {
         // The failed query carries the error and remains available for retry.
         if (current === generation && ownsSnapshot) snapshotReady = !initialSnapshot;
@@ -179,9 +156,7 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
         if (current === generation) {
           const arrived = buffered ?? [];
           buffered = null;
-          for (const event of arrived) {
-            if (event.venue || event.cursor > through) apply(event);
-          }
+          for (const { event, frame } of arrived) apply(event, frame);
           if (machineUpdatePending) {
             machineUpdatePending = false;
             void hydrate();
@@ -204,8 +179,11 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
           case 'attached':
             void hydrate();
             break;
-          case 'reset':
-            void hydrate(true);
+          case 'read-again':
+            through = null;
+            // What the shown runs hold may predate what the backend can say changed; they are read again.
+            void cache.invalidateQueries({ queryKey: ['studio-run-events'] });
+            void hydrate();
             break;
           case 'state':
             streamChanged(data.state === 'connected');
@@ -223,8 +201,8 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
             if (data.state === 'connected' && !snapshotReady && buffered === null) void hydrate();
             break;
           case 'event':
-            if (buffered) buffered.push(data.event);
-            else apply(data.event);
+            if (buffered) buffered.push({ event: data.event, frame: data.frame });
+            else apply(data.event, data.frame);
             break;
           case 'machines-changed':
             if (ownsSnapshot) {
@@ -242,9 +220,8 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
 
     function close() {
       generation += 1;
-      historyBoundary?.abort();
+      readBoundary?.abort();
       if (ownsSnapshot) void cache.cancelQueries({ queryKey: jobsKey, exact: true });
-      void cache.cancelQueries({ queryKey: history, exact: true });
       if (port) {
         port.onmessage = null;
         port.postMessage({ type: 'release' } satisfies StudioJobCommand);
@@ -318,8 +295,128 @@ export function useStudioUnreadableJobs() {
     .filter((record) => projectId === null || record.project_id === projectId), [projectId, snapshot.data]);
 }
 
-export function useStudioJobHistory(projectId: string | null) {
-  return useQuery<StudioJobEvent[]>({ queryKey: historyKey(projectId), queryFn: skipToken });
+function runEvents(results: UseQueryResult<StudioJobEvent[]>[]) {
+  return {
+    events: results.flatMap(({ data }) => data ?? []),
+    isPending: results.some(({ isPending }) => isPending),
+    error: results.find(({ isError }) => isError)?.error ?? null,
+    retry: () => { for (const result of results) if (result.isError) void result.refetch(); },
+  };
+}
+
+/**
+ * The events of the runs `jobIds`, each read when it is first shown and then followed on the stream. A run on a
+ * machine is also read from that machine's Host stream.
+ */
+export function useStudioRunEvents(projectId: string, jobIds: readonly string[]) {
+  const snapshot = useStudioJobs().data;
+  const venueOf = (jobId: string) => {
+    const target = snapshot?.jobs.find((job) => job.job_id === jobId)?.target;
+    return target?.kind === 'session'
+      ? snapshot?.venue_cursors?.find((venue) => venue.session_id === target.session_id)
+      : undefined;
+  };
+  return useQueries({
+    queries: jobIds.map((jobId) => ({
+      queryKey: runKey(jobId),
+      queryFn: async ({ signal }: { signal: AbortSignal }) => {
+        const venue = venueOf(jobId);
+        arriving.set(jobId, arriving.get(jobId) ?? []);
+        try {
+          const [local, remote] = await Promise.all([
+            fetchStudioRunEvents(jobId, signal).then(({ events }) => events, (error: unknown) => {
+              // A run that only a machine holds is not in this Mac's Host.
+              if (venue && error instanceof ApiRequestError && error.status === 404) return [];
+              throw error;
+            }),
+            venue
+              ? fetchVenueHistory(projectId, 0, venue.cursor, venue, signal)
+                .then((events) => events.filter((event) => event.job_id === jobId))
+              : [],
+          ]);
+          return withEvents([...local, ...remote], arriving.get(jobId) ?? []);
+        } finally {
+          arriving.delete(jobId);
+        }
+      },
+      staleTime: Infinity,
+    })),
+    combine: runEvents,
+  });
+}
+
+/** The latest frame of a Train attempt's lineage, read again on the attempt's `frame` notice. */
+export function useStudioJobFrame(jobId: string) {
+  return useQuery<StudioRunFrame>({
+    queryKey: frameKey(jobId),
+    queryFn: ({ signal }) => fetchStudioJobFrame(jobId, signal),
+    staleTime: Infinity,
+  });
+}
+
+/** How long one read of a live job's log waits for the job to print. */
+const LOG_FOLLOW_SECONDS = 20;
+/** The bytes one read of earlier lines of a log asks for. */
+const LOG_PAGE = 65536;
+
+/**
+ * A job's log as far as it has been read: its last lines when first shown, then what the job prints while `live`, and
+ * earlier lines on `earlier()`. A job shown in its place is a new use of the hook, so give its user a `key`.
+ */
+export function useStudioJobLog(jobId: string, live: boolean) {
+  const [log, setLog] = useState<StudioJobLog | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [attempt, setAttempt] = useState(0);
+  const read = useRef<StudioJobLog | null>(null);
+  const reading = useRef(false);
+  const shown = useCallback((next: StudioJobLog) => {
+    read.current = next;
+    setLog(next);
+  }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const part = async (range: Parameters<typeof fetchStudioJobLog>[1]) => {
+      const result = await fetchStudioJobLog(jobId, range, signal);
+      signal.throwIfAborted();
+      return result;
+    };
+    void (async () => {
+      if (read.current === null) {
+        shown(await part({}));
+        if (!live) return;
+      }
+      do {
+        const { end } = read.current!;
+        const after = await part({ start: end, wait: live ? LOG_FOLLOW_SECONDS : 0 });
+        const current = read.current!;
+        if (after.start === current.end && after.end > current.end) {
+          shown({ ...current, text: current.text + after.text, end: after.end });
+        }
+      } while (live);
+    })().catch((thrown: unknown) => { if (!signal.aborted) setError(thrown); });
+    return () => controller.abort();
+  }, [jobId, live, attempt, shown]);
+  const earlier = useCallback(async () => {
+    const first = read.current;
+    if (first === null || first.start === 0 || reading.current) return;
+    reading.current = true;
+    const start = Math.max(0, first.start - LOG_PAGE);
+    try {
+      const before = await fetchStudioJobLog(jobId, { start, limit: first.start - start });
+      const current = read.current!;
+      if (before.end === current.start) shown({ ...current, text: before.text + current.text, start: before.start });
+    } catch (thrown) {
+      setError(thrown);
+    } finally {
+      reading.current = false;
+    }
+  }, [jobId, shown]);
+  const retry = useCallback(() => {
+    setError(null);
+    setAttempt((count) => count + 1);
+  }, []);
+  return { log, error, earlier, retry };
 }
 
 /** The intervals a completed Train's retained metric history is read in: the resolution its chart draws. */

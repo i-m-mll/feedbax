@@ -147,7 +147,7 @@ def test_the_library_does_not_offer_input_and_an_author_cannot_place_one(tmp_pat
             "op": "add_component", "graph": _ROOT, "position": {"x": 0, "y": 0},
             "component": {"kind": "leaf", "label": "Target", "type": "feedbax.Input"},
         })
-        assert refused.json()["result"]["status"] == "refused"
+        assert refused.status_code == 422 and refused.json()["refusals"][0]["code"] == "model_edit_refused", refused.text
 
 
 def test_placed_copies_share_the_templates_wire_ids_and_a_set_reaches_one_copy_by_them(tmp_path):

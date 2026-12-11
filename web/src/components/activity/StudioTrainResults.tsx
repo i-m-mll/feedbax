@@ -7,10 +7,10 @@ import type {
   StudioSavedTrainResult, StudioSavedTrainRow, StudioTrainMetricHistory,
 } from '@/generated/studioContracts';
 import type { EvaluationRow } from '@/features/projectFolder/shownPlan';
-import { useStudioJobActions, useStudioJobHistory, useTrainMetricHistories } from '@/hooks/useStudioJobs';
+import { useStudioJobActions, useStudioRunEvents, useTrainMetricHistories } from '@/hooks/useStudioJobs';
 import { heldOutTracks, type ObjectiveStage } from './heldOutObjective';
 import { RegionSkeleton, StudioRegion, StudioRegionBoundary, studioRegionIssue } from './StudioRegion';
-import { MetricPlots, studioRunHistory, type MetricResultName, type MetricSeries, type MetricStage } from './StudioTrainMetrics';
+import { MetricPlots, attemptChain, studioRunHistory, type MetricResultName, type MetricSeries, type MetricStage } from './StudioTrainMetrics';
 import { studioName, studioReason } from './studioVocabulary';
 
 type Stage = {
@@ -19,7 +19,6 @@ type Stage = {
   through: number | null;
 };
 
-const emptyEvents: readonly StudioJobEvent[] = [];
 
 function historicalRequest(row: StudioSavedTrainRow): Stage['row'] | undefined {
   return row.previous && row.previous.request_id !== row.request_id && row.previous_attempts?.length
@@ -118,13 +117,15 @@ function TrainMetrics({ project, revision, evaluations, mapRows, rows, row, sele
   /** The name of the step with key `step`. */
   stepName: (step: string) => string;
 }) {
-  const history = useStudioJobHistory(project);
-  const events = history.data ?? emptyEvents;
   const actions = useStudioJobActions();
   const queryClient = useQueryClient();
   const lineages = useMemo(() => selection.kind === 'attempt'
     ? [checkpointLineage(rows, row, selection.attempt)]
     : selection.results.map((result) => resultLineage(result, row, rows)), [rows, row, selection]);
+  const shownAttempts = useMemo(() => [...new Set(lineages.flatMap((lineage) => lineage?.flatMap((stage) =>
+    attemptChain(stage.attempt, stage.row.attempts)) ?? []))], [lineages]);
+  const history = useStudioRunEvents(project, shownAttempts);
+  const events = history.events;
   const completed = [...new Set(lineages.flatMap((lineage) => lineage?.flatMap(({ attempt }) =>
     attempt.successful_receipt ? [attempt.job_id] : []) ?? []))];
   const metricHistories = useTrainMetricHistories(project, completed);
@@ -190,8 +191,8 @@ function TrainMetrics({ project, revision, evaluations, mapRows, rows, row, sele
   });
   const objectiveError = objectives.find((query) => query.isError)?.error;
   const retry = () => { actions.refresh(); };
-  const state = history.isError
-    ? { kind: 'failed' as const, issue: studioRegionIssue('results', history.error), retry }
+  const state = history.error
+    ? { kind: 'failed' as const, issue: studioRegionIssue('results', history.error), retry: history.retry }
     : history.isPending
       ? { kind: 'loading' as const }
       : stages === null

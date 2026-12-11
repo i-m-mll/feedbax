@@ -22,7 +22,7 @@ from pathlib import Path
 import psutil
 import pytest
 
-from feedbax.feeds import Cursor
+from feedbax.contracts.jobs import StudioActivityJob
 from feedbax.host import AdmissionItem, Edge, HostClient, HostError, Job, Launch
 from tests.support import minimal_worker
 from tests.support.application_registry import application_registries, new_application_registry_bundle
@@ -71,9 +71,12 @@ print("live", flush=True)
     wait_until(lambda: executions.exists() and job_row(local_host, main.id, "running"))
     before = local_host.jobs_snapshot()
     assert before["jobs"][0]["state"] == "running"
+    events = local_host.root / "deliveries" / main.id / str(before["jobs"][0]["delivery"]) / "events.jsonl"
+    assert events.exists()
     restart(local_host)
     release.touch()
     finished = wait_until(lambda: job_row(local_host, main.id, "succeeded"))
+    wait_until(lambda: not events.exists())
     assert finished["worker_pid"] == before["jobs"][0]["worker_pid"]
     assert finished["delivery"] == 1
     assert executions.read_text().splitlines() == ["started"]
@@ -83,7 +86,7 @@ print("live", flush=True)
     assert len(local_host.jobs()) == 1
     tail = local_host.events(before["cursor"], projects=["project"])
     assert sum(event["kind"] == "terminal" for event in tail["events"]) == 1
-    assert any(event["data"].get("line") == "completed" for event in tail["events"])
+    assert local_host.job_log(main.id)["text"].splitlines()[-2:] == ["live", "completed"]
     other = local_host.events(before["cursor"], projects=["other"])
     assert other["events"] == []
     assert other["cursor"] == tail["head"]
@@ -118,6 +121,10 @@ with open(os.environ["FEEDBAX_HOST_EVENT_LOG"], "a") as stream:
     release.touch()
     wait_until(lambda: job_row(local_host, dependent.id, "succeeded"))
     wait_until(lambda: job_row(local_host, blocked.id, "blocked"))
+    wait_until(lambda: job_row(local_host, parent.id, "succeeded"))
+    notices = {event["kind"]: event["data"] for event in local_host.job_events(parent.id)["events"]}
+    assert notices["publication"] == {"key": "checkpoint:7"}
+    assert notices["terminal"] == {"outcome": "succeeded"}
 
 
 def test_a_key_published_again_fails_the_job_only_when_its_data_differs(local_host):
@@ -223,22 +230,23 @@ with Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]).open("a") as log:
         wait_until(lambda: job_row(local_host, job_id, "stopped"))
 
     def eligible():
-        return {row.job_id for row in service.jobs().jobs if "resume" in row.allowed_actions}
+        return {
+            row.job_id for row in service.activity_snapshot().rows
+            if isinstance(row, StudioActivityJob) and "resume" in row.allowed_actions
+        }
 
     stop(job.id)
     assert eligible() == {job.id}
-    cursor = service.jobs().cursor
+    cursor = service.activity_snapshot().cursor
     successor = service.resume(job.id, "resume", guards=no_guards)
     assert successor.continues == job.id
     assert service.resume(job.id, "resume", guards=no_guards).job_id == successor.job_id
     assert eligible() == set()
-    events = service.events(
-        after=Cursor(local_host.ping()["stream_id"], cursor), projects=(), wait=0, machine=True,
-    )
+    page = service.activity_page(after=cursor, wait=0)
     assert any(
-        event.job_id == job.id and event.activity is not None
-        and not event.activity.can_resume and "resume" not in event.activity.allowed_actions
-        for event in events.events
+        entry.event["job_id"] == job.id and isinstance(entry.activity, StudioActivityJob)
+        and not entry.activity.can_resume and "resume" not in entry.activity.allowed_actions
+        for entry in page.entries
     )
 
     stop(successor.job_id)
@@ -716,6 +724,7 @@ def test_real_studio_worker_resume_binds_completion_after_daemon_restart(
     from feedbax.web.api import jobs, projects
     from feedbax.web.services.project_folder import ProjectFolderService
     from feedbax.web.services.project_plan import ProjectPlanService
+    from feedbax.web.services.backend_journal import backend_journal
     from feedbax.web.services.job_activity import JobActivity
     from feedbax.contracts.project import Project
     from tests.support.document_train_pair import authored_documents, document_project
@@ -758,7 +767,8 @@ TrainingLoop.run_block = pause_first_update
     app.include_router(jobs.router)
     app.include_router(projects.router)
     app.state.job_service = service
-    app.state.job_activity = JobActivity(service)
+    app.state.journal = backend_journal()
+    app.state.job_activity = JobActivity(service, app.state.journal)
 
     def close_studio():
         # As the application lifespan does: the follower's long poll ends with the client.
@@ -767,7 +777,9 @@ TrainingLoop.run_block = pause_first_update
 
     request.addfinalizer(close_studio)
     app.state.remote_runs = None
-    app.state.project_folders = ProjectFolderService(tmp_path / "projects", application_registries())
+    app.state.project_folders = ProjectFolderService(
+        tmp_path / "projects", application_registries(), journal=app.state.journal,
+    )
     app.state.project_plan = ProjectPlanService(app.state.project_folders, service)
     client = TestClient(app)
     raw = document_project(authored_documents())
@@ -978,21 +990,9 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
     assert [
         (candidate, stage) for job, _, candidate, stage in _rejections(host) if job == visible_consumer.id
     ] == [(mismatched.id, "continuation")]
-    history = client.get(
-        "/api/events/history",
-        params={"project": project, "after": cursor["position"], "through": raw["head"]["position"]},
-    )
-    assert history.status_code == 200, history.text
-    assert history.json()["cursor"] == raw["head"]["position"]
-    public = history.json()["events"]
-    assert any(event["job_id"] == visible_consumer.id for event in public)
-    assert {event["job_id"] for event in public} == {continued, visible_consumer.id}
-    (published,) = [
-        event["data"]
-        for event in public
-        if event["job_id"] == continued and event["kind"] == "terminal"
-    ]
-    assert published["receipt"] == completion["receipt"]
+    public = {job: client.get(f"/api/jobs/{job}/events") for job in (continued, visible_consumer.id, consumer.id)}
+    assert public[consumer.id].status_code == 404, public[consumer.id].text
+    assert public[visible_consumer.id].json()["events"]
     listed = client.get("/api/jobs", params={"project": project})
     assert listed.status_code == 200, listed.text
     (shown,) = [job for job in listed.json()["jobs"] if job["job_id"] == continued]
@@ -1001,15 +1001,15 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
     assert not any(
         event["kind"] == "dependency_bound"
         or {"completion", "completion_error"} & event["data"].keys()
-        for event in public
+        for job in (continued, visible_consumer.id) for event in public[job].json()["events"]
     ), "Detailed history exposed host-only completion evidence."
 
     async def observe_folder():
         from httpx import ASGITransport, AsyncClient
 
         notices = []
-        replay = []
         changed = asyncio.Event()
+        opened = client.get("/api/jobs", params={"project": project}).json()["cursor"]
 
         async def receive():
             await changed.wait()
@@ -1041,9 +1041,7 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
                         )
                         assert edit.status_code == 201, edit.text
                         assert edit.json()["snapshot"]["revision"] != revision
-                elif body.startswith("id: "):
-                    replay.append(body)
-                if len(notices) == 2 and any("\nevent: replay_complete\n" in frame for frame in replay):
+                if len(notices) == 2:
                     changed.set()
 
             scope = {
@@ -1052,25 +1050,17 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
                 "method": "GET",
                 "path": "/api/events",
                 "query_string": f"machine=true&project={project}&folder={folder}".encode(),
-                "headers": [(b"last-event-id", str(cursor["position"]).encode())],
+                "headers": [(b"last-event-id", f"{opened['instance']}:{opened['position']}".encode())],
                 "http_version": "1.1",
                 "scheme": "http",
                 "server": ("testserver", 80),
             }
             await asyncio.wait_for(app(scope, receive, send), timeout=HANG_SECONDS)
-        return notices, replay
+        return notices
 
-    notices, replay = asyncio.run(observe_folder())
+    notices = asyncio.run(observe_folder())
     current = client.get(f"/api/projects/{folder}").json()
     assert notices == [revision, current["revision"]]
-    assert any(f"id: {raw['head']['position']}\nevent: replay_complete\n" in frame for frame in replay)
-    assert not any(
-        '"kind":"dependency_bound"' in frame
-        or '"completion":' in frame
-        or '"completion_error":' in frame
-        for frame in replay
-    )
-    assert any('"kind":"terminal"' in frame and continued in frame for frame in replay)
 
 
 def test_resumed_consumer_inherits_its_pinned_completion(local_host, tmp_path, completion_worker):

@@ -74,8 +74,8 @@ def test_window_keeps_conditions_and_batches_of_a_train_row_that_cannot_run(tmp_
     assert trains["rate=low"].origin == trains["rate=high"].origin == 0
     (blocked,) = [problem for problem in window.problems if problem.code == ResolutionCode.BLOCKED_INPUT]
     assert blocked.blocked_by is not None and blocked.blocked_by.row == "rate=low"
-    assert {(edge.from_key.row, edge.to_key.row) for edge in window.edges if edge.to_key.row == blocked.row} == {
-        ("rate=low", blocked.row),
+    assert {(edge.from_key.row, edge.to_key.row) for edge in window.edges if edge.to_key.row == blocked.at.row} == {
+        ("rate=low", blocked.at.row),
     }
 
 
@@ -163,7 +163,7 @@ def test_an_update_a_finished_train_did_not_save_is_a_problem_on_the_checkpoint_
         window = read.window_map(evaluation_tasks=application_registries().python_tasks)
         missing = [
             problem for problem in window.problems
-            if problem.step == "baseline" and problem.path == "/inputs/subject/checkpoint"
+            if problem.at.step == "baseline" and problem.at.path == "/inputs/subject/checkpoint"
         ]
         assert bool(missing) == expected, window.problems
         (row,) = window.evaluations
@@ -238,10 +238,10 @@ def test_a_first_train_whose_task_does_not_pair_with_its_model_is_planned_and_ca
     view = window_service.ProjectPlanRead.without_history(snapshot)
     assert [row.status for row in view.status_rows()] == ["cannot_run"]
     (problem,) = view.window_map().problems
-    assert (problem.code, problem.path, problem.document_path) == (
-        "cannot_run", train.admission_problem.path, pointer(("links", reset_address)),
+    assert (problem.code, problem.at.path, problem.at.document_pointer) == (
+        "expression_unknown_name", train.admission_problem.path, pointer(("links", reset_address)),
     )
-    assert problem.place is not None and (problem.place.part, problem.place.document) == ("task", "task")
+    assert problem.at.part is not None and (problem.at.part.part, problem.at.part.document) == ("task", "task")
 
 
 def test_an_initial_evaluate_whose_python_task_is_not_installed_keeps_its_row_and_one_problem(tmp_path):
@@ -258,6 +258,6 @@ def test_an_initial_evaluate_whose_python_task_is_not_installed_keeps_its_row_an
     assert [problem.path for problem in evaluate.problems] == ["/inputs/task/type"]
     view = window_service.ProjectPlanRead.without_history(snapshot)
     assert next(row for row in view.status_rows() if row.key == evaluate.key).status == "cannot_run"
-    (problem,) = [problem for problem in view.window_map().problems if problem.step == "baseline"]
-    assert problem.code == "cannot_run"
-    assert problem.place is not None and (problem.place.part, problem.place.document) == ("task", "missing-task")
+    (problem,) = [problem for problem in view.window_map().problems if problem.at.step == "baseline"]
+    assert problem.code == "expression_unknown_name"
+    assert problem.at.part is not None and (problem.at.part.part, problem.at.part.document) == ("task", "missing-task")

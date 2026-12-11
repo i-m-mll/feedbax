@@ -49,14 +49,16 @@ def sync_directory(path: Path) -> None:
         os.close(fd)
 
 
-def write_json(path: Path, value: JsonObject, *, exclusive: bool = False) -> bool:
-    """Publish complete JSON bytes at once. An exclusive write arbitrates accept/revoke."""
+def write_json(path: Path, value: JsonObject, *, exclusive: bool = False, sync: bool = True) -> bool:
+    """Publish complete JSON bytes at once. An exclusive write arbitrates accept/revoke. A write that is not `sync`
+    is complete when read but may be lost with the machine."""
     temp = path.parent / f".{path.name}.{secrets.token_hex(8)}"
     try:
         with temp.open("xb") as stream:
             stream.write(encode(value))
-            stream.flush()
-            os.fsync(stream.fileno())
+            if sync:
+                stream.flush()
+                os.fsync(stream.fileno())
         if exclusive:
             try:
                 os.link(temp, path)
@@ -64,7 +66,8 @@ def write_json(path: Path, value: JsonObject, *, exclusive: bool = False) -> boo
                 return False
         else:
             os.replace(temp, path)
-        sync_directory(path.parent)
+        if sync:
+            sync_directory(path.parent)
         return True
     finally:
         temp.unlink(missing_ok=True)

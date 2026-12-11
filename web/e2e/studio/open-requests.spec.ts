@@ -66,3 +66,11 @@ test('opening a project sends the same requests whatever its size', async ({ pag
   const [small, large] = opened;
   expect(large).toEqual(small);
 });
+
+// Catches a window that reads the project's job event history as it opens, whose cost grows with every run made.
+test('opening a project reads no job event history, whatever its history', async ({ page }) => {
+  for (const steps of sizes) {
+    const opened = await openingRequests(page, projects.get(steps)!);
+    expect(opened.filter((request) => /\/events(\/|$)|\/api\/jobs\/[^/]+\/events/.test(request))).toEqual([]);
+  }
+});

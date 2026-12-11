@@ -21,6 +21,7 @@ export function shownError(error: unknown, fallback = 'Request failed'): string 
   return noteError(error, (ref) => {
     if (error instanceof ApiRequestError && error.kind === 'request') return studioReason('studioDefect', ref);
     if (error instanceof ApiRequestError && error.kind === 'response') return studioReason('unreadableAnswer', ref);
+    if (error instanceof ApiRequestError && error.defect !== undefined) return studioReason('studioDefect', error.defect);
     return error instanceof Error && error.message ? error.message : fallback;
   });
 }

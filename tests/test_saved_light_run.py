@@ -53,6 +53,7 @@ from tests.support.project_report_plan import report_project
 from web.e2e.studio.fixtures.report_task_names import report_task_names_project
 from tests.support.saved_light_run import TRIALS, saved_light_definition
 from tests.support.application_registry import application_registries, new_application_registry_bundle
+from tests.support.refusals import placed
 
 
 def test_saved_figure_and_regenerated_report_take_current_task_names(inline_host, tmp_path, monkeypatch):
@@ -437,7 +438,7 @@ def test_an_invalid_upstream_refuses_only_its_own_branch(inline_host, tmp_path, 
 
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         window = whole_train_runs(client, "reaching", snapshot.revision)["window_map"]
-        problems = {problem["step"]: problem["detail"] for problem in window["problems"]}
+        problems = {placed(problem, "step"): problem["detail"] for problem in window["problems"]}
         assert "undefined_weight" in problems["broken-train"]
         assert {row["key"]["step"]: row["on_run"] for row in window["rows"] if row["key"]["step"].startswith("broken")} == {
             "broken-train": "cannot", "broken-evaluate": "cannot",
@@ -871,11 +872,9 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         cold = window(rev)
         assert {row["on_run"] for row in cold["rows"]} == {"submit"}
         body = {"revision": rev, "token": token("run-report"), "run_keys": [key("report")]}
-        refused = expect(client.post(runs, json=body), 409)
-        assert refused.json()["detail"] == {"code": "runs_unconfirmed", "run_keys": [key("train")]}
-        problem = cli_json("analyze", code=2)
-        assert problem["code"] == "runs_unconfirmed"
-        assert "train" in problem["detail"] and "--start-long" in problem["detail"]
+        refused = expect(client.post(runs, json=body), 422)
+        assert refused.json() == {"refusals": [{"code": "runs_unconfirmed", "at": {"path": "/runs"}, "runs": [key("train")]}]}
+        assert cli_json("analyze", code=2) == refused.json()["refusals"][0]
         assert not inline_host.jobs(project=project_id)
         assert not (projects / project / "results").exists()
 

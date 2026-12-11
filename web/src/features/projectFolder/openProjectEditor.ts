@@ -2,7 +2,7 @@ import {
   commandProjectMember, createProjectFiles, nameProjectMember, createProjectFolder, editModel, openProjectFolder, patchProjectFolder, readProjectFiles, readProjectFolder, renameProjectFolder, replayProjectHistory,
   undoModel, writeProjectPresentation,
 } from '@/api/projectFolders';
-import type { PresentationDocument, StudioProjectDocument } from '@/generated/studioContracts';
+import type { PresentationDocument, StudioProjectOpened } from '@/generated/studioContracts';
 import { watchProjectFolder } from '@/jobs/watchProjectFolder';
 import { ProjectEditController } from './projectEditController';
 
@@ -11,10 +11,11 @@ export async function openProjectEditor(projectId: string, signal?: AbortSignal)
 }
 
 export async function newProjectEditor(name: string, signal?: AbortSignal) {
-  return bindProjectEditor(await createProjectFolder({ name }, signal), signal);
+  const created = await createProjectFolder({ name }, signal);
+  return openProjectEditor(created.snapshot.project_id, signal);
 }
 
-export function bindProjectEditor(initial: StudioProjectDocument, signal?: AbortSignal) {
+export function bindProjectEditor(initial: StudioProjectOpened, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const { project_id: projectId } = initial.snapshot;
   const editor = new ProjectEditController(initial, {
@@ -23,7 +24,8 @@ export function bindProjectEditor(initial: StudioProjectDocument, signal?: Abort
   });
   let unwatch: () => void;
   try {
-    unwatch = watchProjectFolder(projectId, {
+    unwatch = watchProjectFolder(projectId, initial.cursor, {
+      readAgain: async () => (await readProjectFolder(projectId)).cursor,
       revision: (notice) => editor.observe(notice),
       connected: () => editor.connected(),
       planChanged: () => editor.planChanged(),

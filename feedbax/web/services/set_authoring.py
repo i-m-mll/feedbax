@@ -11,7 +11,7 @@ from typing import Any
 from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.expression_storage import lower_expression
-from feedbax.contracts.jobs import StudioProjectWindowMapProblem
+from feedbax.contracts.project_resolution import diagnostic_refusal
 from feedbax.contracts.project import Project, RootDocument, RunBase, StepBase, member_name, step_set_fields
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCode
@@ -27,19 +27,18 @@ from feedbax.contracts.set_document import (
 from feedbax.contracts.studio_project import (
     AuthoredFileAddress, CreateNamedDocument, RemoveProjectValue, StudioProjectFilePatch,
 )
+from feedbax.contracts.step_kinds import STEP_KINDS
 from feedbax.contracts.studio_scope import StudioSetEntryRef
 from feedbax.contracts.studio_sets import (
     AddSetEntry, ApplySet, DuplicateRun, InlineSet, NewSet, RemoveAxisValue, RemoveSetEntry, RenameSetVariable,
     SaveSet, SetEntryTask, SetFieldWeight, SetToField, SetToSweep, SetFieldSampling, RemoveSetField,
-    StudioAxisValue, StudioSetEdit, StudioSetEditRequest,
-    StudioSetsOffered, StudioSetsOfferedRequest,
+    StudioAxisValue, StudioMemberKey, StudioSetEdit, StudioSetEditRequest, StudioSetMemberValue, StudioSetMembers,
+    StudioSetMembersRequest, StudioSetPlacedMember, StudioSetsOffered, StudioSetsOfferedRequest,
 )
 from feedbax.contracts.model_edit import ListedRuns
-from feedbax.contracts.member_family import FamilyProblem, expand_members, family_member_count
-from feedbax.contracts.stored_members import scoped_set_member_id
+from feedbax.contracts.member_family import ExpandedFamilyMember, FamilyPositions, FamilyProblem, family_member_count
 from feedbax.contracts.studio_trials import StudioSetEntryParts, StudioSetField, StudioSetFieldEntry
-from feedbax.contracts.trial_record import TrialSetEntry
-from feedbax.execution.trial_record import SetChoice
+from feedbax.execution.trial_record import SetChoices
 from feedbax.project_members import generated_name, new_document_name
 from feedbax.web.services.authored_scope import choose_authored_store, choose_prepared_edit, selected_edit_runs
 from feedbax.web.services.axis_values import axis_values, gather_axes
@@ -106,28 +105,54 @@ def trial_set_fields(
     return fields
 
 
-def trial_set_choices(project: Project, uses: Mapping[str, TrialSetField]) -> list[SetChoice]:
-    """Each entry and member a trial can get of each Set in ``uses``, a run's uses in trials, as the trial lowering
-    draws it: one choice of the axis numbered from 1 in expanded order, or for co-occurring entries one switch each."""
+def trial_set_choices(project: Project, uses: Mapping[str, TrialSetField]) -> list[SetChoices]:
+    """Each Set in ``uses``, a run's uses in trials, as the choices a trial can get of it; one member is bound when a
+    trial's choice is read."""
     choices = []
     for axis, field in uses.items():
         try:
-            expanded = list(expand_members(read_set(project.documents.get, field.axis.set).entries, unique_labels=True))
+            entries = read_set(project.documents.get, field.axis.set).entries
+            choices.append(SetChoices(axis, field.axis.set, isinstance(field.sampling, CooccurringSetTrials), entries))
         except (FamilyProblem, ValueError):
             continue
-        cooccurring = isinstance(field.sampling, CooccurringSetTrials)
-        choices.extend(
-            SetChoice(
-                variable=scoped_set_member_id(axis, item.key) if cooccurring else axis,
-                value=True if cooccurring else index, key=item.key,
-                entry=TrialSetEntry(
-                    axis=axis, set=field.axis.set, entry=item.source_key,
-                    member=item.key if item.coordinates else None, label=item.value.label,
-                ),
-            )
-            for index, item in enumerate(expanded, 1)
-        )
     return choices
+
+
+def set_members(folders, project_id: str, body: StudioSetMembersRequest) -> StudioSetMembers:
+    """The members of one family entry of a Set that lie in a range, or the one with a key, each bound alone."""
+    project = folders.read(project_id, revision=body.revision).project
+    try:
+        entries = read_set(project.documents.get, body.set).entries
+    except ValueError as error:
+        raise ProjectFolderInvalid(str(error)) from error
+    entry = entries.get(body.entry)
+    if entry is None or entry.over is None:
+        raise ProjectFolderInvalid(f"{body.entry} is not a family of the Set {body.set}.")
+    try:
+        positions = FamilyPositions(body.entry, entry)
+        if isinstance(body.members, StudioMemberKey):
+            ordinal = positions.ordinal(body.members.key)
+            if ordinal is None:
+                raise ProjectFolderInvalid(f"{body.members.key} is not a member of the family {body.entry}.")
+            ordinals = range(ordinal, ordinal + 1)
+        else:
+            first = min(body.members.first, positions.count)
+            stop = positions.count if body.members.count is None else min(positions.count, first + body.members.count)
+            ordinals = range(first, stop)
+        members = [_placed_member(ordinal, positions.at(ordinal)) for ordinal in ordinals]
+    except FamilyProblem as error:
+        raise ProjectFolderInvalid(str(error)) from error
+    return StudioSetMembers(count=positions.count, members=members)
+
+
+def _placed_member(ordinal: int, member: ExpandedFamilyMember[SetEntry]) -> StudioSetPlacedMember:
+    return StudioSetPlacedMember(
+        ordinal=ordinal, key=member.key, label=member.value.label, indices=dict(member.coordinate_names),
+        variables=[
+            StudioSetMemberValue(label=variable.label, value=variable.model_dump(mode="json")["value"])
+            for variable in member.value.task_variables.values()
+        ],
+    )
 
 
 def sets_offered_to(folders, project_id: str, body: StudioSetsOfferedRequest) -> StudioSetsOffered:
@@ -208,7 +233,7 @@ def set_edit(folders, project_id: str, body: StudioSetEditRequest) -> StudioSetE
                 diagnoses.append(_sweep_problem(error, step=step))
     return StudioSetEdit(
         revision=body.revision, files=result.files, created=list(result.created), selected=selected, entry=added,
-        problems=[StudioProjectWindowMapProblem.from_diagnostic(problem, declaration="") for problem in diagnoses],
+        problems=[diagnostic_refusal(problem, declaration="") for problem in diagnoses],
     )
 
 
@@ -622,7 +647,7 @@ def _apply_set(project: Project, command: ApplySet, components, trial: _TrialUse
     document = project.documents.get(command.set)
     if (
         document is None or document.schema_id != SET_DOCUMENT_SCHEMA_ID
-        or project.steps[command.step].kind not in ("train", "evaluate", "synthesize")
+        or not STEP_KINDS[project.steps[command.step].kind].sets_across_runs
     ):
         name, step = member_name(project.documents, command.set), member_name(project.steps, command.step)
         raise ProjectFolderInvalid(f"{step} cannot use the Set {name}.")
@@ -635,7 +660,7 @@ def _use_set(project: Project, step: str, name: str, use: str, components, trial
         axes = (raw.get("sweep") or {}).get("axes", {})
         axis = generated_name(name, axes.__contains__)
         return StoredEdit([_with_axes(address, raw, axes | {axis: {"set": name}})])
-    if project.steps[step].kind not in {"train", "evaluate"}:
+    if not STEP_KINDS[project.steps[step].kind].sets_in_trials:
         raise ProjectFolderInvalid("Only a Train or Evaluate step uses a Set in its trials.")
     _refuse_between_runs(project, step, name, components)
     fields = trial.uses
@@ -696,7 +721,7 @@ def _move_set(project: Project, command: SetToField | SetToSweep, components) ->
     axes = dict((raw.get("sweep") or {}).get("axes", {}))
     if isinstance(command, SetToField):
         axis = _authored_axis(project, command.step, command.axis)
-        if step.kind not in {"train", "evaluate"} or not isinstance(axis, SetAxis):
+        if not STEP_KINDS[step.kind].sets_in_trials or not isinstance(axis, SetAxis):
             raise ProjectFolderInvalid("Only a Train or Evaluate step uses a Set in its trials.")
         if command.axis in field_sets:
             raise ProjectFolderInvalid("This step already uses the Set in its trials.")
@@ -737,7 +762,7 @@ def _move_set(project: Project, command: SetToField | SetToSweep, components) ->
 def _used_set_field(project: Project, step: str, axis: str, trial: _TrialUses) -> TrialSetField:
     """The use ``axis`` of a Set in the selected runs' trials."""
     field = trial.uses.get(axis)
-    if project.steps[step].kind not in {"train", "evaluate"} or field is None:
+    if not STEP_KINDS[project.steps[step].kind].sets_in_trials or field is None:
         raise ProjectFolderInvalid(f"{member_name(project.steps, step)} does not use this Set in its trials.")
     return field
 

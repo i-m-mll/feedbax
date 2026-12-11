@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from feedbax.host import HostError
 from feedbax.host.records import AdmissionItem
 from feedbax.contracts.jobs import StudioActivityJob
-from feedbax.feeds import Cursor, ReadAgain
+from feedbax.feeds import Changed, Cursor, Journal, ReadAgain
 from feedbax.host.store import Store
 from feedbax.jobs import ActivityEntry, ActivityPage, ActivitySnapshot, host_cursor, wire_cursor
 from feedbax.web.app import create_app
@@ -81,17 +81,20 @@ class _ReplacedJobs:
 
 def test_the_follower_reads_again_when_the_host_database_is_replaced(tmp_path):
     """Caught: after the Host's database is replaced by one with as many events, Studio's held jobs stay those of the
-    old one, and a window following the old one is never told to read again."""
+    old one, and a window following from a read of the old one is never told to read again."""
     jobs = _ReplacedJobs(tmp_path / "host.sqlite", "a")
-    activity = JobActivity(jobs)  # type: ignore[arg-type]
+    journal = Journal("backend", 64)
+    activity = JobActivity(jobs, journal)  # type: ignore[arg-type]
     shown = lambda: [job.job_id for job in activity.snapshot().jobs]
     try:
         assert shown() == ["a"]
-        followed = activity.cursor()
+        read = activity.snapshot().cursor
         jobs.replace("b")
         assert wait_until(lambda: shown() == ["b"])
-        answer = activity.events(after=followed, projects=("p",), wait=0, machine=False)
-        assert isinstance(answer, ReadAgain)
+        followed = Cursor(read.instance, read.position)
+        assert isinstance(journal.changes(followed, 0), ReadAgain)
+        again = activity.snapshot().cursor
+        assert isinstance(journal.changes(Cursor(again.instance, again.position), 0), Changed)
     finally:
         activity.close()
 
@@ -179,11 +182,11 @@ def test_activity_times_follow_the_host_job_lifecycle(local_host, tmp_path, monk
         )
         assert live["submitted_at_ms"] == terminal["submitted_at_ms"] == started
         assert terminal["ended_at_ms"] == ended >= started > 0
-        activity = studio.app.state.job_activity
-        _, page = activity.events(
-            after=Cursor(activity.cursor().instance, cursor), projects=(job.project,), wait=0, machine=False,
+        answer = studio.app.state.journal.appends(Cursor(cursor["instance"], cursor["position"]), 0)
+        activity = next(
+            append.values[name].entry.activity for append in answer.appends for name in append.names
+            if append.values[name].entry.event["kind"] == "terminal"
         )
-        activity = next(event.activity for event in page.events if event.kind == "terminal")
         assert (activity.submitted_at_ms, activity.ended_at_ms) == (started, ended)
 
 
@@ -212,18 +215,8 @@ def test_an_unreadable_record_is_listed_only_for_its_own_project(local_host, tmp
         assert [job["job_id"] for job in read("b")["jobs"]] == ["first"]
         assert [entry["job_id"] for entry in studio.get("/api/jobs").json()["unreadable"]] == ["invalid"]
 
-        activity = studio.app.state.job_activity
-        cursor = Cursor(activity.cursor().instance, read("b")["cursor"])
         _admit(client, "second", _studio_job("second", "b", sleep))
-
-        def second_listed():
-            nonlocal cursor
-            _, page = activity.events(after=cursor, projects=("b",), wait=0.2, machine=True)
-            cursor = Cursor(cursor.instance, page.cursor)
-            return "second" in {event.job_id for event in page.events}
-
-        assert wait_until(second_listed)
-        assert {job["job_id"] for job in read("b")["jobs"]} == {"first", "second"}
+        assert wait_until(lambda: {job["job_id"] for job in read("b")["jobs"]} == {"first", "second"})
 
 
 def test_the_follower_recovers_from_one_unexpected_error(local_host, tmp_path, monkeypatch):
@@ -270,7 +263,8 @@ def test_reads_recover_as_soon_as_a_quiet_host_answers_again(local_host, tmp_pat
 
         page = service.activity_page
         wait_until(lambda: service.host.jobs(job_id=job.id)[0]["state"] == "running")
-        assert wait_until(lambda: page(after=None, wait=0).cursor.position == studio.get("/api/jobs").json()["cursor"])
+        assert studio.get("/api/jobs").status_code == 200
+        studio.app.state.job_activity.advance()
         down = Event()
         down.set()
 
@@ -309,3 +303,28 @@ def test_shutdown_ends_the_follower_before_the_host_can_be_restarted(private_hos
     assert not follower.is_alive()
     os.kill(private_host.ping()["pid"], signal.SIGTERM)
     wait_until(lambda: not private_host.address.exists())
+
+
+def test_a_runs_events_are_its_own_in_order_over_every_page(local_host, tmp_path, monkeypatch):
+    """Caught: a run's read loses the events after its first page, repeats one, or includes another job's; or it
+    reads a job that is not Studio's; or its cursor is not the backend's, so the page cannot follow from it."""
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
+    monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "intents.jsonl"))
+    with TestClient(create_app(projects_dir=tmp_path / "projects")) as studio:
+        client = studio.app.state.job_service.host
+        shown, other = _studio_job("shown", "p", "pass"), _studio_job("other", "p", "pass")
+        hidden = run_job("hidden", "pass", project="p")
+        _admit(client, "read", shown, other, hidden)
+        wait_until(lambda: all(client.jobs(job_id=job.id)[0]["outcome"] for job in (shown, other, hidden)))
+        expected = [
+            event["cursor"] for event in client.events(stream_start(client), projects=("p",))["events"]
+            if event["job_id"] == shown.id and event["kind"] != "continued"
+        ]
+        assert len(expected) > 2
+        read = client.job_events
+        monkeypatch.setattr(client, "job_events", lambda job, *, after=0: read(job, after=after, limit=1))
+        reply = studio.get(f"/api/jobs/{shown.id}/events")
+        assert reply.status_code == 200, reply.text
+        assert [event["cursor"] for event in reply.json()["events"]] == expected
+        assert reply.json()["cursor"]["instance"] == studio.app.state.journal.instance
+        assert studio.get(f"/api/jobs/{hidden.id}/events").status_code == 404

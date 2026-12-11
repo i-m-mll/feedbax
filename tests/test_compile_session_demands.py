@@ -15,8 +15,6 @@ class _Group:
 
 
 class _Work:
-    external_reads: dict = {}
-
     def __init__(self, groups: dict[StepAt, _Group]) -> None:
         self.groups = groups
 

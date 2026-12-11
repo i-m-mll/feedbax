@@ -1,3 +1,4 @@
+import { stepKinds } from '@/generated/studioContracts';
 import type { PlanStepView, PlanView } from '@/features/pipeline/planView';
 import type { ShownPlan } from './shownPlan';
 import { noViews, type ProjectWindowView, type SlotPin, type ViewOffer } from '@/features/projectWindow/projectWindowState';
@@ -47,7 +48,7 @@ export function usePinnedSubject({ editor, plan, shown, variant, pin, selectedSt
   const rest = useSceneGeometry(saved.project_id, step && stored ? { document_id: stored.id, revision: saved.revision } : null, atRest)?.at(0);
   const authored = step && saved.project.steps?.[step.id];
   const scoredBy = authored?.kind === 'evaluate' ? evaluateSubject(authored) : undefined;
-  const trialStep = step?.kind === 'train' || step?.kind === 'synthesize' || step?.kind === 'evaluate';
+  const trialStep = !!step && stepKinds[step.kind].trial_documents;
   const trial = useTrialAuthoring(editor, saved.project_id, saved.revision, namedRun, clocked && trialStep && namedRow?.resolved !== false,
     undefined, () => undefined, async () => false, async () => undefined);
   const offered = step ? viewOffer({

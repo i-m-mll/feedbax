@@ -27,6 +27,7 @@ from feedbax.contracts.base import StrictModel
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.project_io import PROJECT_DECLARATION_SUFFIX, locate_text_project
 from feedbax.desktop.control import CONTROL_ROUTE, Endpoint, TicketFault, TicketRefused
+from feedbax.process_state import Use
 from feedbax.project_folder import ProjectFolderInvalid, ProjectFolderLocation
 from feedbax.web.services.project_folder import ProjectFolderNotFound
 
@@ -39,6 +40,7 @@ _SLOW_SECONDS = 1.0
 """How long a request may take to answer before its timing is logged."""
 _CONNECT = CONTROL_ROUTE + "/connect"
 _EXCHANGE = CONTROL_ROUTE + "/exchange"
+_END_UNUSED = CONTROL_ROUTE + "/end-unused"
 _BOOTSTRAP = """<!doctype html>
 <meta charset="utf-8"><title>Feedbax Studio</title>
 <p id="status">Connecting to Feedbax Studio…</p>
@@ -90,6 +92,8 @@ class _TicketRequest(StrictModel):
 class _ScriptedWindow:
     client: ScriptedClient
     project: str | None = None
+    environment: Path | None = None
+    """The root of the environment whose backend serves the window, once its ticket is routed to one."""
 
 
 @dataclass(eq=False)
@@ -110,6 +114,10 @@ class ScriptedWindows:
             {"client": window.client.name, "pid": window.client.pid, "project": window.project}
             for window in self._open
         ]
+
+    def holds(self, environment: Path) -> bool:
+        """Whether a window open now is served by the backend of ``environment``."""
+        return any(window.environment == environment for window in tuple(self._open))
 
     async def vacated(self) -> None:
         """Return once no window is open."""
@@ -134,12 +142,12 @@ class _HeldTicket(Response):
     client goes away, and uvicorn's ``send`` to a closed connection returns without error.
     """
 
-    def __init__(self, windows: ScriptedWindows, client: ScriptedClient, states: AsyncGenerator[dict]) -> None:
+    def __init__(self, windows: ScriptedWindows, window: _ScriptedWindow, states: AsyncGenerator[dict]) -> None:
         self.status_code = 200
         self.background = None
         self.raw_headers = [(b"content-type", b"application/x-ndjson")]
         self.windows = windows
-        self.window = _ScriptedWindow(client)
+        self.window = window
         self.states = states
 
     async def __call__(self, scope, receive, send) -> None:
@@ -201,22 +209,49 @@ class _Ticket:
 
 
 class DesktopTransport:
-    def __init__(self, app, endpoint: Endpoint, *, session: str | None = None) -> None:
+    """``use`` counts each request in flight as a hold and each ticket issued as a use; once the transport has ended
+    as unused it refuses every request."""
+
+    def __init__(self, app, endpoint: Endpoint, *, session: str | None = None, use: Use | None = None) -> None:
         self.app = app
         self.endpoint = endpoint
         self.host = f"127.0.0.1:{endpoint.port}"
         self.session = session if session is not None else secrets.token_urlsafe(32)
         self.cookie = f"feedbax_studio_{endpoint.port}"
         self.tickets: dict[str, _Ticket] = {}
+        self.use = use if use is not None else Use()
+        self.ended = False
 
     def issue_ticket(self, destination: str | _SpecialWindow) -> str:
         now = time.monotonic()
+        self.use.used()
         self.tickets = {token: ticket for token, ticket in self.tickets.items() if ticket.expires > now}
         if len(self.tickets) >= 32:
             del self.tickets[next(iter(self.tickets))]
         token = secrets.token_urlsafe(32)
         self.tickets[token] = _Ticket(now + 20, destination)
         return token
+
+    def register_end_unused(self, working: Callable[[], bool]) -> None:
+        """Serve ``end-unused`` on the control socket: end as unused, and refuse every later request, when no request is
+        in flight, no issued ticket is unexpired, the idle period has run out and ``working`` (asked only then, on a
+        thread) says no job needs this backend; otherwise answer the seconds to wait before asking again."""
+
+        def idle_in() -> float:
+            now = time.monotonic()
+            unexchanged = max((ticket.expires - now for ticket in self.tickets.values()), default=0.0)
+            return max(self.use.idle_in(), unexchanged)
+
+        @self.app.post(_END_UNUSED, include_in_schema=False)
+        async def end_unused() -> dict:
+            if (wait := idle_in()) > 0:
+                return {"ended": False, "idle_in": wait}
+            if await run_in_threadpool(working):
+                return {"ended": False, "idle_in": self.use.period}
+            if (wait := idle_in()) > 0:
+                return {"ended": False, "idle_in": wait}
+            self.ended = True
+            return {"ended": True}
 
     def register_ticket_route(
         self, is_stopping: Callable[[], bool],
@@ -243,7 +278,7 @@ class DesktopTransport:
         def ready(destination: str | _SpecialWindow) -> Callable[[], dict]:
             return lambda: {"state": "ready", **endpoint, "ticket": self.issue_ticket(destination)}
 
-        async def open_project(request: _TicketRequest) -> AsyncIterator[dict]:
+        async def open_project(request: _TicketRequest, window: _ScriptedWindow | None) -> AsyncIterator[dict]:
             if is_stopping():
                 raise TicketRefused(TicketFault.STOPPING)
             if request.activity:
@@ -284,6 +319,11 @@ class DesktopTransport:
             yield {"state": "opening", **identified}
             if backends is not None:
                 loop = asyncio.get_running_loop()
+
+                def record_environment(environment: Path) -> None:
+                    if window is not None:
+                        window.environment = environment
+
                 states: asyncio.Queue[str | dict | Exception | None] = asyncio.Queue()
 
                 async def open_backend() -> None:
@@ -292,6 +332,7 @@ class DesktopTransport:
                             backends.ticket, location, path.name,
                             preparing=lambda: loop.call_soon_threadsafe(states.put_nowait, "preparing"),
                             starting=lambda: loop.call_soon_threadsafe(states.put_nowait, "starting"),
+                            routed=record_environment,
                         )
                     except Exception as error:
                         states.put_nowait(error)
@@ -316,9 +357,9 @@ class DesktopTransport:
                 await run_in_threadpool(rebind_arrangement, project_id, location)
             yield await admit(lambda: ready(project_id)() | identified | {"declaration": str(path)})
 
-        async def states(request: _TicketRequest) -> AsyncGenerator[dict]:
+        async def states(request: _TicketRequest, window: _ScriptedWindow | None = None) -> AsyncGenerator[dict]:
             try:
-                async for state in open_project(request):
+                async for state in open_project(request, window):
                     yield state
                 return
             except TicketRefused as error:
@@ -344,7 +385,8 @@ class DesktopTransport:
                 raise HTTPException(422, "Select one folder, declaration, project, or Activity.")
 
             if request.client is not None and windows is not None:
-                return _HeldTicket(windows, request.client, states(request))
+                window = _ScriptedWindow(request.client)
+                return _HeldTicket(windows, window, states(request, window))
 
             async def lines() -> AsyncIterator[bytes]:
                 async for state in states(request):
@@ -371,10 +413,21 @@ class DesktopTransport:
 
     async def __call__(self, scope, receive, send) -> None:
         """Route the request; log one that took over a second to answer: its time to the start of the answer and to
-        its last content, and how many of the threads that run handlers were busy when it arrived."""
-        if scope["type"] != "http":
+        its last content, and how many of the threads that run handlers were busy when it arrived. Each request but
+        ``end-unused`` holds ``use`` while it lasts."""
+        if scope["type"] == "lifespan" or scope["path"] == _END_UNUSED:
             await self._route(scope, receive, send)
             return
+        if self.ended:
+            await self._refuse_ended(scope, receive, send)
+            return
+        with self.use.held():
+            if scope["type"] != "http":
+                await self._route(scope, receive, send)
+                return
+            await self._timed(scope, receive, send)
+
+    async def _timed(self, scope, receive, send) -> None:
         threads = anyio.to_thread.current_default_thread_limiter()
         busy = threads.borrowed_tokens
         arrived = perf_counter()
@@ -479,6 +532,14 @@ class DesktopTransport:
     def _authenticated(self, connection: HTTPConnection) -> bool:
         cookie = connection.cookies.get(self.cookie, "")
         return cookie.isascii() and hmac.compare_digest(cookie, self.session)
+
+    @staticmethod
+    async def _refuse_ended(scope, receive, send) -> None:
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1013})
+        else:
+            await JSONResponse({"detail": "This backend has ended; reconnect."}, status_code=503,
+                               headers=_BROWSER_HEADERS)(scope, receive, send)
 
     @staticmethod
     async def _deny(scope, receive, send) -> None:

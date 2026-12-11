@@ -72,7 +72,7 @@ def test_cli_reads_and_plans_a_portable_loaded_model(tmp_path, monkeypatch, caps
     def jobs_snapshot(self, *, project, start_host, checkpoint_progress_root, **options):
         assert project == expected.project_id and not start_host
         assert checkpoint_progress_root == str(expected.store_path)
-        return {"jobs": [], "cursor": 0}
+        return {"jobs": [], "cursor": {"instance": "one", "position": 0}}
 
     monkeypatch.setattr(HostClient, "jobs_snapshot", jobs_snapshot)
     with backend(tmp_path) as state:
@@ -155,7 +155,7 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(inline_host, tm
     monkeypatch.setattr(HostClient, "jobs_snapshot", snapshot_rpc)
     # The stand-in changes its jobs without events, so it names every request touched each time.
     monkeypatch.setattr(HostClient, "touched_requests", lambda self, *, project, after, **_: {
-        "cursor": after + 1, "requests": sorted({job["request"] for job in snapshot["jobs"]}),
+        "cursor": after | {"position": after["position"] + 1}, "requests": sorted({job["request"] for job in snapshot["jobs"]}),
     })
     service = ProjectPlanService(folders, JobService(HostClient(interpreter=None), registries))
     studio = ExitStack()
@@ -251,7 +251,7 @@ def test_status_displays_failed_element_with_valid_siblings(tmp_path, monkeypatc
     monkeypatch.setattr(
         HostClient,
         "jobs_snapshot",
-        lambda *args, **kwargs: {"jobs": [], "cursor": 0},
+        lambda *args, **kwargs: {"jobs": [], "cursor": {"instance": "one", "position": 0}},
     )
     with backend(tmp_path) as state:
         code, out, err = command(state, "status", root)
@@ -264,7 +264,7 @@ def test_status_displays_failed_element_with_valid_siblings(tmp_path, monkeypatc
     assert state == "cannot_run" and "feedbax.unknown" in reason
     assert table["report"][1] == "waiting"
     assert "steps/analyze.json" in err
-    assert "documents/bad-figure.json:payload.layers.bounds.style.band_alpha" in err
+    assert "analysis/bad/Saved comparison//figure/layers/bounds/style/band_alpha:payload.layers.bounds.style.band_alpha" in err
     assert _files(root) == files
 
     registries = new_application_registry_bundle()
@@ -278,7 +278,7 @@ def test_status_displays_failed_element_with_valid_siblings(tmp_path, monkeypatc
     (step,) = (step for step in mounted.steps if step.step_id == "analyze")
     assert step.status_counts == {"cannot_run": 1}
     assert any(
-        (problem.place, problem.document_path)
+        (problem.at.part, problem.at.document_pointer)
         == (StudioAnalysisPlace(
             part="analysis", element="bad", name="Saved comparison",
             field="/figure/layers/bounds/style/band_alpha",

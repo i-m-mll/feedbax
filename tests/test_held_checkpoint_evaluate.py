@@ -159,7 +159,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_collected_train(private_host, tmp
                     counting.setattr(ImmutableArtifactBlobProvider, name, count)
                 database.db.set_trace_callback(reads.append)
                 try:
-                    assert CurrentCheckpoints(database, view, local.project_id).held(train_request)
+                    assert CurrentCheckpoints(database, view, local.project_id).publications(train_request).attempts
                 finally:
                     database.db.set_trace_callback(None)
             return len(reads)
@@ -199,6 +199,7 @@ def test_analyze_reads_a_held_checkpoint_of_a_collected_train(probe, tmp_path):
     probe.document("read-model", "read_weight")
     probe.analyze("held", "read-model", {"at": 2})
     probe.analyze("unheld", "read-model", {"at": 4})
+    probe.analyze("series", "read-model", [{"at": 2}, {"at": 4}])
     reviewed = probe.save()
     by_step = {row.key.step: row for row in reviewed.plan.rows}
     source = ImmutableArtifactBlobProvider(reviewed.store_path)
@@ -263,6 +264,17 @@ def test_analyze_reads_a_held_checkpoint_of_a_collected_train(probe, tmp_path):
         resumed = probe.jobs.resume(train.job_id, token("local-resume"), guards=no_guards)
         terminal(probe.host, resumed.job_id, "succeeded")
         assert held_state() == "current"
+
+        # 8f821c4: update 4, which only the continuation here published, is read through the collected attempt it
+        # resumed, alone and in a series with update 2.
+        for step, weights in (("unheld", [5.0]), ("series", [3.0, 5.0])):
+            item = launch(probe.jobs, local, step, f"local-{step}-after-resume")
+            assert item.disposition == "admitted", item.reason
+            row = terminal(probe.host, item.job_id, "succeeded")
+            receipt = SuccessView(store).read_success(ContentObjectRef.model_validate(row["outcome"]["store_success"])).receipt
+            (product,) = receipt.products["weight"]
+            with open_stored_dataset(store, dataset_member(product)) as data:
+                assert np.asarray(data.data("weight")).ravel().tolist() == pytest.approx(weights)
 
 
 ISSUER_KEY = b"fixture issuing key for held checkpoint reads"

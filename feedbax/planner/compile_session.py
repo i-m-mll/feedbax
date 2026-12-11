@@ -127,7 +127,6 @@ class _State:
     running: bool = False
     closed: bool = False
     failure: BaseException | None = None
-    observed: dict[str, dict[object, object]] | None = None
     work: _PlanWork | None = None
 
 
@@ -214,11 +213,10 @@ class CompileSession:
         if thread is not None:
             thread.join()
 
-    def observed(self) -> dict[str, dict[object, object]] | None:
-        """Every external read the published steps made, as `observing_plan_inputs` records them; none before the
-        documents are read."""
+    def published(self) -> ProjectPlan | None:
+        """The plan published last, whose parts state what they read; none before the documents are read."""
         with self._changed:
-            return self._state.observed
+            return self._state.latest if self._state.latest is not None else self._state.prepared
 
     def work(self) -> _PlanWork | None:
         """The compiler's work as of the last step published, for a later session to start from; none before the
@@ -305,7 +303,6 @@ class CompileSession:
             work = compiler.work.copy()
         with self._changed:
             self._state.prepared = prepared
-            self._state.observed = work.external_reads
             self._state.work = work
             self._settle(prepared)
 
@@ -330,7 +327,6 @@ class CompileSession:
         with self._changed:
             self._state.latest = plan
             self._state.published.update(dict.fromkeys(steps))
-            self._state.observed = work.external_reads
             self._state.work = work
             self._settle(plan)
 

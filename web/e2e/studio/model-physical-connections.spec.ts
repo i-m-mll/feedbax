@@ -4,7 +4,7 @@ import { modelDocumentSchemaId, type StoredPhysicalInterior, type ModelEditRespo
 import { mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { detailsDrawer, palette, tab } from './fixtures/page';
 import { payloadOf, trainPlan } from './fixtures/stored';
-import { studioName } from '../../src/components/activity/studioVocabulary';
+import { studioName, studioProblemDetail } from '../../src/components/activity/studioVocabulary';
 
 function card(model: Locator, id: string) {
   return model.locator(`.react-flow__node[data-id="${id}"]`);
@@ -216,11 +216,11 @@ for (const { scope, element, composites, target } of [
     const { window_map: map } = await trainPlan(request, projectPath, new URL((await planRead).url()).searchParams.get('revision')!);
     expect(map?.rows.find((row) => row.key.step === 'train')?.status).toBe('cannot_run');
     const address = { composites, element };
-    const problem = map?.problems.find((candidate) => candidate.step === 'train');
-    expect(problem?.place).toMatchObject({ part: 'model', member: address });
-    expect(problem?.detail).toBeTruthy();
-    if (!problem?.detail) throw new Error('Expected an addressed Plan problem');
-    const reason = problem.detail;
+    const problem = map?.problems.find((candidate) => candidate.at?.step === 'train');
+    expect(problem?.at?.part).toMatchObject({ part: 'model', member: address });
+    if (!problem) throw new Error('Expected an addressed Plan problem');
+    const reason = studioProblemDetail(problem);
+    expect(reason).toBeTruthy();
     await palette(page, 'problems');
     await page.getByRole('dialog', { name: studioName('problems') }).getByRole('button').filter({ hasText: reason }).click();
     await expect(target(modelPanel(page))).toHaveCount(1);

@@ -7,7 +7,8 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, AwareDatetime, Field, FiniteFloat, JsonValue, model_validator
 
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.jobs import StudioProjectWindowMapProblem
+from feedbax.contracts.jobs import StudioCursor
+from feedbax.contracts.refusal import AnyRefusal, Refusal
 from feedbax.contracts.project import Document, Project, Sha256, Step, StepKind
 from feedbax.contracts.project import OrderProjectValue as OrderProjectValue
 from feedbax.contracts.project import ProjectValueEdit as ProjectValueEdit
@@ -128,7 +129,7 @@ class StudioProjectSnapshot(StudioProjectRevision):
     """The composed payload of each based document whose base chain composes."""
     report_values: dict[ProjectName, StudioReportValues]
     """Effective completeness of each readable Report at this revision."""
-    problems: list[StudioProjectWindowMapProblem] = Field(default_factory=list)
+    problems: list[AnyRefusal] = Field(default_factory=list)
 
 
 class StudioProjectFilePatch(StrictModel):
@@ -185,9 +186,12 @@ class StudioAuthoredFiles(StrictModel):
     files: list[StudioAuthoredFile] = Field(min_length=1)
 
 
-class StudioAuthoredFileRevisionsUnavailable(StrictModel):
-    code: Literal["file_revision_unavailable"]
-    addresses: list[ReplayFileAddress | ReplayDeclarationAddress] = Field(min_length=1)
+class FileRevisionUnavailable(
+    Refusal, code="file_revision_unavailable", text="A revision of a project file is no longer held.",
+):
+    """The Service no longer holds one or more requested authored file revisions."""
+
+    addresses: tuple[ReplayFileAddress | ReplayDeclarationAddress, ...]
 
 
 class StudioReplayFile(StrictModel):
@@ -215,6 +219,12 @@ class StudioPresentationWrite(StrictModel):
 class StudioProjectDocument(StrictModel):
     configuration: ProjectConfiguration
     snapshot: StudioProjectSnapshot
+
+
+class StudioProjectOpened(StudioProjectDocument):
+    """A window's read of its project, with the backend's cursor taken before the read: its stream opens there."""
+
+    cursor: StudioCursor
 
 
 class StudioProjectListEntry(StrictModel):
@@ -344,7 +354,7 @@ class StudioMemberCommand(StrictModel):
 class StudioMemberCommandResult(StrictModel):
     member: ProjectName
     snapshot: StudioProjectSnapshot
-    problems: list[StudioProjectWindowMapProblem] = Field(default_factory=list)
+    problems: list[AnyRefusal] = Field(default_factory=list)
 
 
 class StudioTrainStep(Step):

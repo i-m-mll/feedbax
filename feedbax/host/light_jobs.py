@@ -23,8 +23,8 @@ from feedbax.contracts.dataset_readers import DatasetInputNames
 from feedbax.contracts.effective_success import (
     Bindings,
     BoundMember,
+    EvaluationClosure,
     ExcludedProduct,
-    HeldTrainSubject,
     LightOrigins,
     NotKeptProduct,
     Products,
@@ -49,6 +49,7 @@ from feedbax.contracts.request_specs import (
     ReportRequestSpec,
     SynthesisRequestSpec,
 )
+from feedbax.contracts.outputs import reads_as_dataset
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.synthesis import SynthesisMethodExecution
 from feedbax.contracts.studio_figure import FigureNames
@@ -98,8 +99,11 @@ class LightDelivery(StrictModel):
     """The admitted operation or synthesis method; a Figure or Report delivery has none."""
     input_names: dict[str, DatasetInputNames] = Field(default_factory=dict, exclude_if=lambda value: not value)
     """Current printed names by dataset role, for reader diagnostics."""
-    held: HeldTrainSubject | None = Field(default=None, exclude_if=lambda value: value is None)
-    """The exact checkpoint input, pinned from a Train's progress held in the Store."""
+    checkpoints: tuple[BoundMember, ...] = Field(default=(), exclude_if=lambda value: not value)
+    """The exact checkpoint input's saved updates in requested order, bound by admission through the outputs resolver;
+    empty when the input waits on an edge, or the request has none."""
+    closure: EvaluationClosure | None = Field(default=None, exclude_if=lambda value: value is None)
+    """For a series with updates its Train did not save, the evidence that its lineage will not publish them."""
     keep: bool = Field(default=True, exclude_if=lambda keep: keep)
     """False when the Analyze output is not kept: the worker writes it to its scratch and the Host holds it."""
 
@@ -152,12 +156,7 @@ def _typed_operation_input(port, members) -> bool:
 
 def _dataset_product(reference) -> bool:
     """Saved Evaluate states, a Train's metrics, or an operation's dataset."""
-    return isinstance(reference, ProductRef) and (
-        reference.request_id.startswith("analyze:")
-        or reference.request_id.startswith("evaluate:") and reference.role == "states"
-        or reference.request_id.startswith("train:") and reference.role == "metrics"
-        or reference.request_id.startswith("synthesize:") and reference.role != "model"
-    )
+    return isinstance(reference, ProductRef) and reads_as_dataset(reference.request_id, reference.role)
 
 
 def validate_light_request(
@@ -548,7 +547,7 @@ def publish_light_success(
             raise ValueError("The products' custody differs from the delivery's keep setting.")
         with bind_managed_inputs(
             view, delivery.request, origins=exact_origins, checkpoint_bindings=checkpoint_bindings,
-            held=delivery.held,
+            checkpoints=delivery.checkpoints, closure=delivery.closure,
         ) as (_, bindings, excluded):
             if view.attempt_ref(job_id) is None:
                 (root,) = read_active_roots(store, (root_id,))

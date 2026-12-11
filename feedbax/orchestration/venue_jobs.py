@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 
 from pydantic import TypeAdapter, ValidationError
 
+from feedbax.project_files import ProjectFiles
 from feedbax._atomic import sync_parent_directories, write_bytes_atomic
 from feedbax._secure_fs import directory_open_flags, rename_no_replace
 from feedbax.contracts.execution_target import SessionTarget
@@ -158,10 +159,12 @@ class _DelegatedProjectPlans:
             text = read_text_project_snapshot(folder.path)
         if text.revision != self.request.revision or project_semantic_root(text.project) != self.request.semantic_root:
             raise SessionError("Authored snapshot differs from the saved delegation.")
-        read_pin = TextProjectExternalInputs(text, authority=self.location.path.parent).read
+        authority = self.location.path.parent
+        read_pin = TextProjectExternalInputs(text, authority=authority).read
+        files = ProjectFiles(text.root, text.store_path, authority=authority)
         return compile_saved_project(
             text, self.bundle, project_id=self.request.project, store=self.store,
-            readers=BaseReaders(figure_external=read_pin), memo=self.memo, steps=steps,
+            readers=BaseReaders(figure_external=read_pin, files=files), memo=self.memo, steps=steps,
         )
 
     def read_plan(

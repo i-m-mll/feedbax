@@ -108,9 +108,19 @@ export function retainedObservations({ start_exclusive, ends, metrics }: StudioT
 }
 
 /**
- * The metrics, log and last frame of an attempt and the attempts it continues. An attempt with a `retained` history
+ * The metrics and log of an attempt and the attempts it continues. An attempt with a `retained` history
  * plots that history, one point per interval, in place of its progress events; one mapped to `null` plots nothing.
  */
+/** The ids of `job` and of the attempts it continues, as far as `jobs` holds them. */
+export function attemptChain(job: Attempt, jobs: readonly Attempt[]) {
+  const byId = new Map(jobs.map((attempt) => [attempt.job_id, attempt]));
+  const chain = [job.job_id];
+  for (let previous = job.continues; previous && !chain.includes(previous); previous = byId.get(previous)?.continues ?? null) {
+    chain.push(previous);
+  }
+  return chain;
+}
+
 export function studioRunHistory(
   job: Attempt,
   jobs: readonly Attempt[],
@@ -143,8 +153,6 @@ export function studioRunHistory(
   }
 
   const histories = new Map<string, Omit<MetricHistory, 'points'> & { points: Map<number, MetricObservation> }>();
-  const log: string[] = [];
-  let trajectory: StudioJobEvent | undefined;
   const depth = (id: string) => lineageDepth.get(id) ?? Infinity;
   const record = (end: number, jobId: string, start: number | undefined, readings: Reading[]) => {
     for (const { path, label, vector, elements } of readings) {
@@ -168,10 +176,6 @@ export function studioRunHistory(
       if (interval.success && interval.data.end_inclusive === completed) {
         record(completed, event.job_id, interval.data.start_exclusive, intervalReadings(interval.data.series));
       }
-    } else if (event.kind === 'log' && typeof event.data.line === 'string') {
-      log.push(event.data.line);
-    } else if (event.kind === 'frame' && (!trajectory || depth(event.job_id) <= depth(trajectory.job_id))) {
-      trajectory = event;
     }
   }
   for (const [jobId, history] of retained) {
@@ -189,8 +193,6 @@ export function studioRunHistory(
     stageStart: root.continues ? undefined : startByAttempt.get(root.job_id),
     attemptStarts,
     attemptCutoffs,
-    log: log.join('\n'),
-    trajectory,
   };
 }
 

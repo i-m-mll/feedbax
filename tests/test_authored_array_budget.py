@@ -57,8 +57,7 @@ def test_model_edit_accepts_256_scalars_and_refuses_289_at_the_matrix_field(stud
             "revision": snapshot["revision"], "presentation_revision": snapshot["presentation_revision"],
             "document": "model", "command": {"operation": {"op": "set_field", "address": address, "value": value}},
         })
-        assert response.status_code == 200, response.text
-        return response.json()["result"]
+        return response.json()["result"] if response.status_code == 200 else response.json()
 
     opened = client.get(_URL)
     assert opened.status_code == 200, opened.text
@@ -68,9 +67,9 @@ def test_model_edit_accepts_256_scalars_and_refuses_289_at_the_matrix_field(stud
     assert json.loads(saved)["payload"]["interior"]["components"]["plant"]["fields"]["A"] == _matrix(16, 0.5)
 
     refused = edit(accepted["snapshot"], _matrix(17))
-    assert refused["status"] == "refused"
-    assert refused["problem"]["address"] == address
-    _budget_problem(refused["problem"]["detail"], "documents/model.json", "/payload/interior/components/plant/fields/A")
+    (refusal,) = refused["refusals"]
+    assert (refusal["code"], refusal["at"]["part"]["member"]) == ("model_edit_refused", address)
+    _budget_problem(refusal["detail"], "documents/model.json", "/payload/interior/components/plant/fields/A")
     assert model.read_bytes() == saved
 
 

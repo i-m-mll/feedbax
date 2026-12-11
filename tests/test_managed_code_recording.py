@@ -401,7 +401,7 @@ def test_reusable_worker_retires_after_edit_to_source_loaded_by_failed_delivery(
             "environment_root": str(project),
             "store_root": str(tmp_path / "store"), "startup_log": str(startup_log),
             "paths": {name: str(directory / name) for name in (
-                "event_log", "stdout", "stderr", "input", "stop_file", "scratch",
+                "event_log", "log", "frame", "input", "stop_file", "scratch",
             )},
         }
 

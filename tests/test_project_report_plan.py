@@ -89,8 +89,8 @@ def test_an_empty_report_keeps_its_row_and_reports_the_old_figure_input(tmp_path
     (row,) = [row for row in window.rows if row.key.step == "report"]
     assert row.status.value == "cannot_run"
     assert {
-        problem.path for problem in window.problems
-        if (problem.variant, problem.step, problem.row) == (row.key.variant, row.key.step, row.key.row)
+        problem.at.path for problem in window.problems
+        if (problem.at.variant, problem.at.step, problem.at.row) == (row.key.variant, row.key.step, row.key.row)
     } == {"payload.blocks", "inputs.velocity_summary"}
 
 

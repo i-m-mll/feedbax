@@ -48,9 +48,12 @@ function document(project = 'reaches', data = snapshot()) {
   return { configuration: { project, store: 'results' }, snapshot: data };
 }
 
+/** The open read's reply: the document and the backend's cursor before the read. */
+const opened = (project = 'reaches', data = snapshot()) => ({ ...document(project, data), cursor: { instance: 'backend', position: 3 } });
+
 describe('Studio project folder HTTP contracts', () => {
   it('keeps authored aliases, omissions and JSON keys through a validated read', async () => {
-    const response = document();
+    const response = opened();
     const fetch = vi.fn().mockResolvedValue(Response.json(response));
     vi.stubGlobal('fetch', fetch);
     const signal = new AbortController().signal;
@@ -67,7 +70,7 @@ describe('Studio project folder HTTP contracts', () => {
 
   it('accepts an alias on open and refuses a mismatched bound project', async () => {
     const renamed = document('renamed');
-    const distinct = document('renamed', { ...snapshot(), project_id: 'other' });
+    const distinct = opened('renamed', { ...snapshot(), project_id: 'other' });
     const fetch = vi.fn()
       .mockResolvedValueOnce(Response.json(document(), { status: 201 }))
       .mockResolvedValueOnce(Response.json(renamed))
@@ -100,7 +103,7 @@ describe('Studio project folder HTTP contracts', () => {
   it('answers a read of revisions the Service no longer holds with their addresses, not a project conflict', async () => {
     const address = { kind: 'document' as const, id: 'model' };
     const unavailable = { code: 'file_revision_unavailable', addresses: [address] };
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ detail: unavailable }, { status: 409 })));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ refusals: [unavailable] }, { status: 422 })));
     await expect(readProjectFiles('reaches', { files: [{ address, revision }] })).resolves.toEqual(unavailable);
   });
 

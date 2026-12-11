@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock, Thread
 
 from fastapi import HTTPException
 
@@ -30,6 +30,7 @@ from feedbax.desktop.release import AppPaths, ServiceRuntime
 from feedbax.host import HostClient, HostError, require_matching_host
 from feedbax.host.python import python_argv
 from feedbax.host.source import host_source
+from feedbax.process_state import IDLE_SECONDS
 from feedbax.project_environment import (
     ENVIRONMENT_VARIABLE, EnvironmentFailure, EnvironmentFault, StudioFeedbax, StudioRuntime, UvProject,
     environment_root, project_environment,
@@ -56,6 +57,8 @@ class BackendRecord(StrictModel):
     folders: tuple[OpenedFolder, ...]
     remote_runs: Path | None = None
     """The app's control socket, where its one owner of remote runs answers; None when the app has no machines."""
+    idle_seconds: float = IDLE_SECONDS
+    """How long nothing must use the backend before it may end."""
 
     @classmethod
     def read(cls, path: Path) -> BackendRecord:
@@ -76,6 +79,7 @@ class _Backend:
     closed: TicketRefused | None = None
     calls: set[socket.socket] = field(default_factory=set)
     """The ticket calls waiting on the backend, which closing it shuts down."""
+    ended: Event = field(default_factory=Event)
 
     def ticket(self, location: ProjectFolderLocation, declaration: str) -> dict:
         """The backend's ready state, waited for as long as the backend runs: its startup imports the project's
@@ -131,6 +135,7 @@ class _Backend:
                 return
             self.closed = refusal if refusal is not None else TicketRefused(TicketFault.STOPPING)
             calls = tuple(self.calls)
+        self.ended.set()
         for call in calls:
             with suppress(OSError):
                 call.shutdown(socket.SHUT_RDWR)
@@ -184,12 +189,18 @@ def _call(control: Path, action: str, body: dict, *, timeout: float) -> dict:
 
 
 class Backends:
-    """One backend per uv project and one Host for the Studio home. A backend that exits ends alone, and the next
-    ticket for its environment starts another."""
+    """One backend per uv project and one Host for the Studio home. A backend that exits, or that no window, command
+    or job has used for ``idle_seconds``, ends alone, and the next ticket for its environment starts another.
+    ``holds_window`` says whether a scripted window is open on an environment's backend."""
 
-    def __init__(self, paths: AppPaths, runtime: ServiceRuntime, *, remote_runs: Path | None = None) -> None:
+    def __init__(
+        self, paths: AppPaths, runtime: ServiceRuntime, *, remote_runs: Path | None = None,
+        idle_seconds: float = IDLE_SECONDS, holds_window: Callable[[Path], bool] = lambda root: False,
+    ) -> None:
         self._paths = paths
         self._remote_runs = remote_runs
+        self._idle_seconds = idle_seconds
+        self._holds_window = holds_window
         self._uv = str(runtime.uv)
         self._frontend = runtime.frontend
         self._runtime = runtime
@@ -208,8 +219,10 @@ class Backends:
 
     def ticket(
         self, location: ProjectFolderLocation, declaration: str, *,
-        preparing: Callable[[], None], starting: Callable[[], None],
+        preparing: Callable[[], None], starting: Callable[[], None], routed: Callable[[Path], None] = lambda root: None,
     ) -> dict | None:
+        """The ready state of a ticket from the backend of the project's environment; ``routed`` hears that
+        environment's root before the backend is asked, while no backend of it can end."""
         root = environment_root(location.path)
         if root is None:
             return None
@@ -220,7 +233,8 @@ class Backends:
         try:
             with timed("the environment check"):
                 environment = project_environment(
-                    location.path, uv=self._uv, feedbax=self._feedbax, preparing=preparing,
+                    location.path, uv=self._uv, feedbax=self._feedbax, store=self._paths.cache / "bytecode",
+                    preparing=preparing,
                 )
             if isinstance(environment, EnvironmentFailure):
                 _LOG.info("%s", environment)
@@ -231,6 +245,7 @@ class Backends:
                 raise TicketRefused(fault, feedbax=environment.feedbax)
             if isinstance(environment, StudioRuntime):
                 return None
+            routed(root)
             with ThreadPoolExecutor(max_workers=1, thread_name_prefix="studio-host") as checks:
                 matching = checks.submit(timed.call, "the Host check", require_matching_host, HostClient(
                     self._paths.host, interpreter=self._runtime.host_interpreter(environment.interpreter),
@@ -282,6 +297,7 @@ class Backends:
                 port=endpoint.port, generation=endpoint.generation, session=secrets.token_urlsafe(32),
                 frontend=self._frontend, preferences=self._paths.settings / "studio.json",
                 last_seen=self._paths.last_seen, folders=(), remote_runs=self._remote_runs,
+                idle_seconds=self._idle_seconds,
             )
             record.write(record_path)
 
@@ -308,7 +324,39 @@ class Backends:
                     if isinstance(result, int) else TicketRefused(TicketFault.BACKEND_FAILED)
                 ),
             )
+            Thread(
+                target=self._end_when_unused, args=(root, backend), name=f"studio-backend-{endpoint.port}-use",
+                daemon=True,
+            ).start()
             return backend
+
+    def _end_when_unused(self, root: Path, backend: _Backend) -> None:
+        """Ask ``backend`` whether it is unused each time it could be, and close it when it has ended. The question is
+        asked under the environment's gate, so that no ticket is being issued while it is decided, and not while a
+        scripted window is open on the backend."""
+        wait = self._idle_seconds
+        while not backend.ended.wait(wait):
+            wait = self._idle_seconds
+            gate = self._supervisor.gate(root)
+            if not gate.acquire(blocking=False):
+                continue
+            try:
+                if self._holds_window(root):
+                    continue
+                try:
+                    answer = call_control(backend.control, "end-unused", body={}, timeout=None)
+                except (OSError, http.client.HTTPException, ValueError, _ControlRefused) as error:
+                    _LOG.warning("Could not ask the backend of %s whether it is used: %s", root, error)
+                    continue
+                if not answer["ended"]:
+                    wait = answer["idle_in"]
+                    continue
+                if self._supervisor.discard(root, backend):
+                    _LOG.info("Ending the backend of %s, which nothing has used for %g s.", root, self._idle_seconds)
+                    backend.close()
+                return
+            finally:
+                gate.release()
 
     def represented(self, generation: str, body: dict) -> dict:
         for backend in self._supervisor.active():

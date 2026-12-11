@@ -6,7 +6,8 @@ from pydantic import Field
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.expression_values import UnresolvedValue
-from feedbax.contracts.jobs import StudioProjectWindowMapProblem, StudioSavedTrainKey
+from feedbax.contracts.refusal import AnyRefusal
+from feedbax.contracts.jobs import StudioSavedTrainKey
 from feedbax.contracts.model_edit import AxisValueRuns, ListedRuns, StepRuns
 from feedbax.contracts.project_inputs import BatchCheckpoint
 from feedbax.contracts.request_refs import Sha256, UpdateRule
@@ -34,5 +35,5 @@ class StudioCheckpointRuleRequest(StrictModel):
 class StudioCheckpointRuleEdit(StrictModel):
     revision: Sha256
     files: list[StudioProjectFilePatch]
-    problems: list[StudioProjectWindowMapProblem] = Field(default_factory=list)
+    problems: list[AnyRefusal] = Field(default_factory=list)
     store_choices: list[StudioStoreChoice] | None = None

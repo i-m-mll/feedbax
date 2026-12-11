@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { StudioRegion, StudioRegionBoundary, studioRegionIssue, type StudioRegionState } from '@/components/activity/StudioRegion';
 import { readStudioAnalyze } from '@/api/studioAnalyze';
 import type { HeldRun } from './namedRun';
-import { studioAccessibleName, studioFormat, studioName, studioRunStatus } from '@/components/activity/studioVocabulary';
+import { studioAccessibleName, studioFormat, studioName, studioProblemDetail, studioRunStatus } from '@/components/activity/studioVocabulary';
 import { CanvasStrip } from '@/components/canvas/CanvasStrip';
 import { canvasViewportCommands, type CanvasViewport } from '@/components/canvas/StudioCanvas';
 import { Button } from '@/components/ui/Button';
@@ -28,7 +28,7 @@ import { LibraryList, type LibraryItem } from '@/features/projectWindow/LibraryL
 import { bindStudioCommand } from '@/features/projectWindow/studioCommands';
 import {
   AnalysisDocumentSchema, type AnalysisDocument, type InputBinding, type JsonValue, type OperationElement,
-  type PresentationPosition, type StudioAnalyzeChange, type StudioAnalyzeDeclare, type StudioProjectSnapshot, type StudioProjectWindowMapProblem,
+  type PresentationPosition, type StudioAnalyzeChange, type StudioAnalyzeDeclare, type StudioProjectSnapshot, type Refusal,
   type StudioDirectSettingChoices, type StudioJobSubmission, type StudioSavedTrainKey, type SubsetTerms, type TrialMeanSelection,
 } from '@/generated/studioContracts';
 import {
@@ -286,15 +286,15 @@ export function useManagedAnalyze({
   const cardProblems = (() => {
     const planned = projection?.window_map?.problems ?? [];
     const seen = new Set(planned.map((problem) => JSON.stringify(problem)));
-    const current = (problem: StudioProjectWindowMapProblem) => {
-      const name = placeElement(problem.place);
+    const current = (problem: Refusal) => {
+      const name = placeElement(problem.at?.part);
       const view = name ? analysis?.views?.[name] : undefined;
       return !view || isTable(view) || JSON.stringify(view) === JSON.stringify(catalogAnalysis?.views?.[name!]);
     };
     return [...planned, ...(catalog?.problems ?? []).filter((problem) => current(problem) && !seen.has(JSON.stringify(problem)))];
   })();
-  const diagnostics = cardProblems.filter((problem) => id &&
-    problem.variant === key?.variant && problem.step === key?.step && problem.row === key?.row);
+  const diagnostics = cardProblems.filter(({ at = {} }) => id &&
+    at.variant === key?.variant && at.step === key?.step && at.row === key?.row);
   const planned = new Map(projection?.window_map?.analysis_elements?.filter(({ key }) => savedRunId(key) === id)
     .map((item) => [item.name, item]));
   const catalogState: StudioRegionState = authoring.error
@@ -523,7 +523,10 @@ export function useManagedAnalyze({
   /** A refusal of Stop Keeping Result's or Remove Kept Result's release, stated on the node. */
   const keptRefusal = (name: string) => refusal?.scope === scope && refusal.at !== 'dialog' && refusal.at[0] === name &&
     refusal.at[1] === keptPlace ? refusal.reason : undefined;
-  const problemOf = (name: string) => diagnostics.find((item) => placeElement(item.place) === name)?.detail ?? keptRefusal(name);
+  const problemOf = (name: string) => {
+    const problem = diagnostics.find((item) => placeElement(item.at?.part) === name);
+    return problem ? studioProblemDetail(problem) : keptRefusal(name);
+  };
   /** The rows of an operation's or figure's card: the roles it reads, then the products it gives. */
   function elementPorts(name: string): CanvasNode['ports'] {
     const reader = operations[name];
@@ -607,14 +610,17 @@ export function useManagedAnalyze({
   }
   const tableFields: RoleFields = table ? fieldsOf(table) : {};
   const landed = refusal?.scope === scope ? refusal : undefined;
-  const elementProblems = diagnostics.filter((item) => selected && placeElement(item.place) === selected);
+  const elementProblems = diagnostics.filter((item) => selected && placeElement(item.at?.part) === selected);
   /** The fields the inspector draws for the selected element, by the pointer a Problem names one with. */
   const drawnFields = new Set([
     ...roles.map(({ name }) => authoredPointer(['inputs', name])),
     ...table ? tablePlaces(table.table, tableFields).map((path) => authoredPointer(['table', ...path])) : [],
     ...(definition?.param_schema ?? []).map(({ name }) => authoredPointer(['params', name])),
   ]);
-  const fieldProblem = (field: string) => elementProblems.find((item) => placedField(item) === field)?.detail;
+  const fieldProblem = (field: string) => {
+    const problem = elementProblems.find((item) => placedField(item.at?.part) === field);
+    return problem && studioProblemDetail(problem);
+  };
   const roleRefusal = (element: string, role: string) =>
     landed && Array.isArray(landed.at) && landed.at[0] === element && landed.at[1] === role ? landed.reason
       : element === selected ? fieldProblem(authoredPointer(['inputs', role])) : undefined;
@@ -622,7 +628,7 @@ export function useManagedAnalyze({
   const drawn = (field: string) => drawnFields.has(field) ||
     (definition?.param_schema ?? []).some(({ name }) => field.startsWith(authoredPointer(['params', name]) + '/'));
   /** The selected element's Problems that are not drawn on one of its fields. */
-  const selectedProblems = elementProblems.filter((item) => !drawn(placedField(item) ?? ''));
+  const selectedProblems = elementProblems.filter((item) => !drawn(placedField(item.at?.part) ?? ''));
   const selectedElement = selected ? planned.get(selected) : undefined;
   const mapped = selectedElement && selectedElement.requests.length > 1;
   const chosenMember = chosenRequest?.scope === scope && chosenRequest.element === selected ? chosenRequest.member : undefined;
@@ -812,7 +818,7 @@ export function useManagedAnalyze({
       })}
       refusal={(role) => roleRefusal(selected, role)} onWire={canEdit ? (role, source) => wire(selected, role, source) : undefined}
       onDeclare={canEdit ? (role, binding) => declare(selected, role, binding) : undefined} />}
-    {selectedProblems.map((problem) => <ProblemRow key={problem.path + problem.detail} problem={problem} />)}
+    {selectedProblems.map((problem) => <ProblemRow key={JSON.stringify(problem)} problem={problem} />)}
     {shownStatus && <p role="status">{shownStatus.status ? studioRunStatus(shownStatus.status) : <UnreadStatusWord />}
       {shownStatus.status === 'failed' && shownStatus.reason
         && <span className="block text-shell-muted">{shownStatus.reason}</span>}

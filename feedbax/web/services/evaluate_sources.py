@@ -9,7 +9,7 @@ from feedbax.contracts.base import diagnostic_detail
 from feedbax.compiler.model_attachment import lower_model_difference_values, resolve_effective_model
 from feedbax.compiler.model_document import ModelCompilationProblem
 from feedbax.compiler.model_edit import model_ungroup_eligibility
-from feedbax.contracts.jobs import StudioProjectWindowMapProblem
+from feedbax.contracts.project_resolution import diagnostic_refusal
 from feedbax.contracts.model_attachment import MODEL_ATTACHMENTS, MODEL_DIFFERENCE_BATCHES, AttachmentDifference
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.stored_model import (
@@ -180,7 +180,7 @@ def read_evaluate_model(
         field_sources=field_sources,
         changed_from=shared,
         problems=[
-            StudioProjectWindowMapProblem.from_diagnostic(problem, declaration=project_declaration_name(project_id))
+            diagnostic_refusal(problem, declaration=project_declaration_name(project_id))
             for problem in problems
         ],
     ), changes, shared, resolved)

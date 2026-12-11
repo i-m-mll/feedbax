@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 
-from .project_commands import CommandBackend, CommandOutput, project_failures
+from .project_commands import CommandBackend, CommandOutput, file_unavailable
 
 
 def _changes(patches) -> str:
@@ -17,7 +17,6 @@ def _changes(patches) -> str:
 
 def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
     from feedbax.contracts.side_run import StudioSideRuns
-    from feedbax.web.services.side_runs import SideRunRefused
 
     side_runs = backend.state.side_runs
     try:
@@ -43,9 +42,5 @@ def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend
             return 0
         side_runs.dismiss(project, args.id)
         return 0
-    except SideRunRefused as error:
-        output.error(error.code, error.detail, path=error.path, address=error.path)
-        return 2
-    except project_failures() as error:
-        output.failure(error, path=args.project_dir)
-        return 2
+    except OSError as error:
+        raise file_unavailable(error, args.project_dir) from error

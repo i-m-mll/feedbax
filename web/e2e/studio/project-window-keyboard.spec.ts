@@ -89,7 +89,7 @@ test('an empty saved project starts its first Train by pointer', async ({ page, 
   expect(run).toMatchObject({ key: { step: 'train', row: 'default' }, status: 'cannot_run', attempts: [] });
   expect(plan.window_map?.rows.map(({ key }) => key)).toEqual([run.key]);
   expect(plan.window_map?.problems).toMatchObject([
-    { code: 'cannot_run', path: '/trial_documents/model/interior/components', place: { document: 'model' } },
+    { code: 'model_has_no_components', at: { path: '/trial_documents/model/interior/components', part: { document: 'model' } } },
   ]);
   const refused = await request.post(`${projectPath}/train-runs`, {
     data: { revision: saved.revision, run_keys: [run.key], token: crypto.randomUUID() },
@@ -114,7 +114,7 @@ test('an empty saved project starts its first Train by pointer', async ({ page, 
   const reopened = await readPlan(persisted.revision);
   expect(reopened.rows).toMatchObject([{ key: run.key, status: 'cannot_run', attempts: [] }]);
   expect(reopened.window_map?.problems).toMatchObject([
-    { code: 'cannot_run', path: '/trial_documents/model/interior/components', place: { document: 'model' } },
+    { code: 'model_has_no_components', at: { path: '/trial_documents/model/interior/components', part: { document: 'model' } } },
   ]);
 });
 

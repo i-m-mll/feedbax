@@ -90,11 +90,9 @@ class ProjectValidity:
         """What a notice reads of the registry and the environment."""
         return tuple(sorted(self._registry.items())), tuple(sorted(self._environment.items()))
 
-    @cached_property
+    @property
     def _kept(self) -> KeptValidity:
-        """The backend's kept values, brought up to date with this observation's files once."""
         assert self.kept is not None
-        self.kept.begin(self)
         return self.kept
 
     @cached_property
@@ -114,11 +112,12 @@ class ProjectValidity:
     def inspect(
         self, view: SuccessView, published: PublishedSuccess, *,
         origins: Mapping[str, ContentObjectRef | ExcludedProduct] | None = None,
-        checkpoint_differences: Sequence[InputDifference] = (),
+        checkpoint_differences: Sequence[InputDifference] = (), exact: bool = False,
     ) -> ReceiptValidity:
         """Whether ``published`` is current, and the evidence when it is not: its inputs against ``origins`` (by
         default, the authored results) and the files outside Feedbax its traces read. Compares digests only; what
-        made it differently is its `notice`."""
+        made it differently is its `notice`. An ``exact`` answer stats the files a kept answer read, for a decision
+        to reuse the result or a command's status; otherwise a kept answer stands until the file feed names one of its files."""
 
         def decide(catalog: SourceCatalog) -> ReceiptValidity:
             inputs = (*checkpoint_differences, *current_input_differences(view, published.receipt, origins=origins))
@@ -139,7 +138,10 @@ class ProjectValidity:
                 "decision", view.store.root, self.root, published.ref.root,
                 tuple(sorted(origins.items())) if origins is not None else None, tuple(checkpoint_differences),
             )
-            return self._kept.keep(view, key, decide, sources=self._sources, root=self.root)
+            return self._kept.keep(
+                view, key, decide, sources=self._sources, root=self.root, request=published.receipt.request.id,
+                exact=exact,
+            )
 
     def _files(
         self, view: SuccessView, published: PublishedSuccess, catalog: SourceCatalog,
@@ -152,7 +154,9 @@ class ProjectValidity:
         if not self._keeps(view):
             return observe(catalog)
         key = "files", view.store.root, self.root, published.ref.root
-        return self._kept.keep(view, key, observe, sources=catalog, root=self.root)
+        return self._kept.keep(
+            view, key, observe, sources=catalog, root=self.root, request=published.receipt.request.id,
+        )
 
     def notice(self, view: SuccessView, published: PublishedSuccess) -> VersionNotice | None:
         """What differs between the code, registry and environment that made ``published`` and the present ones, or
@@ -171,7 +175,8 @@ class ProjectValidity:
                 return observe(self._sources)
             key = "notice", view.store.root, self.root, published.ref.root
             return self._kept.keep(
-                view, key, observe, sources=self._sources, root=self.root, environment=self.kept_environment,
+                view, key, observe, sources=self._sources, root=self.root, request=published.receipt.request.id,
+                environment=self.kept_environment,
             )
 
 

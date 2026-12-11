@@ -15,7 +15,7 @@ import { StepKindMark } from "./StepKindMark";
 import { commandAttributes, type StudioCommand, type StudioCommandId } from "@/features/projectWindow/studioCommands";
 import { sharedSeen, type PlanRunView, type PlanView } from "@/features/pipeline/planView";
 import { MentionRow } from "@/features/projectWindow/StudioProblems";
-import type { StudioProjectWindowMapProblem } from "@/generated/studioContracts";
+import type { Refusal } from "@/generated/studioContracts";
 import {
   selectionButton,
   indexPlanLineage,
@@ -207,7 +207,7 @@ export interface RunMention {
   readonly name: string;
   readonly place: StudioPlace | null;
   readonly detail: string;
-  readonly problem?: StudioProjectWindowMapProblem;
+  readonly problem?: Refusal;
 }
 
 /**
@@ -265,7 +265,7 @@ export function StudioStepInspector({
   for (const run of chosen ? selected : []) {
     counts.set(run.state, (counts.get(run.state) ?? 0) + 1);
     const named: RunMention[] = [
-      ...(run.problems ?? []).map((problem) => ({ name: studioProblemName(problem), place: problem.place, detail: studioProblemDetail(problem), problem })),
+      ...(run.problems ?? []).map((problem) => ({ name: studioProblemName(problem), place: problem.at?.part ?? null, detail: studioProblemDetail(problem), problem })),
       ...run.change ? [{ name: studioPlaceName(run.change.place), place: run.change.place, detail: studioChangeDetail(run.change) }] : [],
     ];
     for (const mention of named) mentions.set(studioMentionReason(mention.name, mention.detail), { run, mention });
@@ -338,7 +338,7 @@ export function StudioStepInspector({
 
 /** Whether a place is the step itself, which the inspector's title line already names. */
 function namedByStep({ place, problem }: RunMention) {
-  return !problem?.document_path && (place === null || place.part === "step" && !place.field);
+  return !problem?.at?.document_pointer && (place === null || place.part === "step" && !place.field);
 }
 
 const lowRunCommands = new Set<StudioCommandId>(["openRun", "pivot", "runAgain", "runUntil", "resumeUntil", "runWithChanges"]);

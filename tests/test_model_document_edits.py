@@ -19,6 +19,7 @@ from feedbax.web.services.project_plan import row_problems
 from tests.support.application_registry import application_regions, application_registries, installed_component_registry
 from tests.support.evaluate_documents import MASS, TASK, _based, _data, _model, with_mass, with_push
 from tests.support.model_document_edits import PLANT, _Project, URL
+from tests.support.refusals import placed
 
 _MASS_TEXT = model_field_path(ModelAddress.model_validate(MASS))
 _START_EDIT = {"op": "replace", "path": "/variables/start/value", "value": "[U(-0.5, 0.5), U(-0.3, 0.45)]"}
@@ -579,10 +580,10 @@ def test_invalid_swept_field_edits_the_active_member_and_marks_its_axis(tmp_path
         assert reopened.documents["model"].payload == original
         after = project.plan()
         (problem,) = row_problems(after)
-        assert problem.path == "sweep.axes.hidden-size.values.value-1"
-        assert problem.address == "steps/fee.json" and problem.row == active.row
-        assert problem.authored_path.startswith("/sweep/axes/hidden-size/values/value-1/")
-        assert problem.place.member == address
+        assert problem.at.path == "sweep.axes.hidden-size.values.value-1"
+        assert problem.at.file == "steps/fee.json" and problem.at.row == active.row
+        assert problem.at.pointer.startswith("/sweep/axes/hidden-size/values/value-1/")
+        assert problem.at.part.member == address
         assert {run.key: run.request_id for run in before.runs if run.key.step == "fee" and run.key != active} == {
             run.key: run.request_id for run in after.runs if run.key.step == "fee" and run.key != active
         }
@@ -596,7 +597,7 @@ def test_removing_a_swept_model_field_keeps_other_fields_readable(tmp_path):
         before = project.snapshot()["revision"]
         result = project.edit({"op": "delete", "selection": [PLANT]})
         assert result["snapshot"]["revision"] != before
-        assert result["sweep_problems"][0]["authored_path"] == "/sweep/axes/mass/path"
+        assert placed(result["sweep_problems"][0], "pointer") == "/sweep/axes/mass/path"
         assert "plant" not in project.composed("model")["interior"]["components"]
         assert project.project().steps["fee"].sweep.axes["mass"].path == _MASS_TEXT
         assert any(problem.authored_path and problem.authored_path.startswith("/sweep/axes/mass")
@@ -717,10 +718,9 @@ def test_library_previews_the_same_reason_as_an_unplaceable_template_edit(tmp_pa
             "op": "add_component", "graph": graph, "position": {"x": 20, "y": 30},
             "component": {"kind": "definition", "definition": "feedbax.SimpleFeedbackLoop"},
         })
-        assert refused.status_code == 200, refused.text
-        result = refused.json()["result"]
-        assert result["status"] == "refused"
-        assert result["problem"] == {"address": graph, "detail": reason}
+        assert refused.status_code == 422, refused.text
+        (refusal,) = refused.json()["refusals"]
+        assert (refusal["code"], refusal["at"]["part"]["member"], refusal["detail"]) == ("model_edit_refused", graph, reason)
         assert project.snapshot()["revision"] == before["revision"]
 
 
@@ -845,8 +845,8 @@ def test_equations_edits_store_and_run_like_a_direct_document(
             refused = project.model_edit({
                 "op": "add_component", "graph": inner, "position": position, "component": leaf(type_),
             })
-            assert refused.status_code == 200, refused.text
-            assert refused.json()["result"]["status"] == "refused"
+            assert refused.status_code == 422, refused.text
+            assert refused.json()["refusals"][0]["code"] == "model_edit_refused"
             assert project.snapshot()["revision"] == revision
         project.edit({"op": "add_port", "graph": inner, "direction": "physical", "port": free})
         for key, component in leaves.items():
@@ -868,11 +868,11 @@ def test_equations_edits_store_and_run_like_a_direct_document(
         duplicate = project.model_edit({
             "op": "connect_physical", "graph": inner, "connection": connection(end("body"), flange),
         })
-        assert duplicate.status_code == 200, duplicate.text
-        assert duplicate.json()["result"]["status"] == "refused"
+        assert duplicate.status_code == 422, duplicate.text
+        assert duplicate.json()["refusals"][0]["code"] == "model_edit_refused"
         bad = project.model_edit(insertion | {"b_port": "missing"})
-        assert bad.status_code == 200, bad.text
-        assert bad.json()["result"]["status"] == "refused"
+        assert bad.status_code == 422, bad.text
+        assert bad.json()["refusals"][0]["code"] == "model_edit_refused"
         assert project.snapshot()["revision"] == before["revision"]
         assert project.snapshot()["presentation_revision"] == before["presentation_revision"]
         added = project.edit(insertion)

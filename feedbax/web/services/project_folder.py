@@ -14,6 +14,9 @@ from secrets import token_bytes
 from threading import Lock
 from typing import TYPE_CHECKING
 
+from feedbax.project_files import ProjectFiles
+from feedbax.feeds import Journal
+from feedbax.web.services.backend_journal import backend_journal
 from feedbax.web.services.plan_step_events import PlanStepEvents
 from feedbax.contracts.base import StrictModel, diagnostic_detail, sha256_bytes
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
@@ -28,16 +31,15 @@ from feedbax.project_environment import PackageAvailability
 from feedbax.examples import ShippedExample
 from feedbax.project_folder import (
     ProjectFileExists as ProjectFileExists,
-    ProjectFileRevisionUnavailable as ProjectFileRevisionUnavailable,
     ProjectFolder,
     ProjectFolderLocation,
     ProjectFolderInvalid as ProjectFolderInvalid,
     ProjectFolderNotFound as ProjectFolderNotFound,
-    ProjectRevisionConflict as ProjectRevisionConflict,
     SettledProjectPlan as SettledProjectPlan,
     check_revision,
     model_edit_source,
     preview_authored_files as preview_authored_files,
+    revision_changed,
 )
 
 if TYPE_CHECKING:
@@ -69,13 +71,14 @@ class ProjectFolderService(ProjectFolder):
         packages: PackageAvailability | None = None,
         recorded_folders: Callable[[], Iterable[ProjectFolderLocation]] = tuple,
         compile_cache: Path | None = None,
+        journal: Journal | None = None,
     ) -> None:
         super().__init__(
             root, registries, load_examples=load_examples, packages=packages, compile_cache=compile_cache,
         )
         self._model_undo_key = token_bytes(32)
         self.trial_views = TrialViews()
-        self.step_events = PlanStepEvents()
+        self.step_events = PlanStepEvents(journal if journal is not None else backend_journal())
         """Each compiled step's share of its plan structure, for the event connections."""
         self._task_choice_problems: OrderedDict[tuple[object, ...], tuple[Problem, ...]] = OrderedDict()
         self._task_choice_lock = Lock()
@@ -156,7 +159,10 @@ class ProjectFolderService(ProjectFolder):
         read_pin = TextProjectExternalInputs(
             text, authority=location.path, authority_inode=location.inode,
         ).read
-        return BaseReaders(external=read_pin, figure_external=read_pin, stored_regions=self.regions)
+        return BaseReaders(
+            external=read_pin, figure_external=read_pin, stored_regions=self.regions,
+            files=ProjectFiles(text.root, text.store_path, authority=location.path),
+        )
 
     def review_model_connections(
         self, project_id: str, body: ModelConnectionReviewRequest,
@@ -232,7 +238,7 @@ class ProjectFolderService(ProjectFolder):
         self, project_id: str, body: ModelEditRequest,
     ) -> ModelEditResponse:
         from feedbax.contracts.model_edit import (
-            ModelEditApplied, ModelEditAsked, ModelEditProblem, ModelEditRefused, ModelEditResponse,
+            ModelEditApplied, ModelEditAsked, ModelEditResponse,
         )
 
         from feedbax.web.services.model_scope import model_edit_store
@@ -258,8 +264,6 @@ class ProjectFolderService(ProjectFolder):
         )
         if isinstance(result, ModelEditAsked):
             return ModelEditResponse(result=result)
-        if isinstance(result, ModelEditProblem):
-            return ModelEditResponse(result=ModelEditRefused(status="refused", problem=result))
         change = result.change
         token = self._model_inverse(
             change.before_snapshot, body.document, change.before, change.after, result.changed,
@@ -291,7 +295,7 @@ class ProjectFolderService(ProjectFolder):
         check_revision("presentation", body.presentation_revision, snapshot.presentation_revision)
         current = model_edit_source(snapshot, edit.document, self.regions)
         if self._model_edit_digest(current) != edit.before:
-            raise ProjectRevisionConflict("project", snapshot.revision)
+            raise revision_changed("project", snapshot.revision)
         payload = apply_differences(current[0], edit.payload, keyed_collection=model_keyed_collection)
         layout = deepcopy(current[1])
         apply_delta(layout, edit.layout)

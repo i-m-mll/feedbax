@@ -216,7 +216,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
     try:
         report, diagnostics = checked(["--attempt", attempt], 1)
         assert report.findings[0].address == train_success.receipt.request.object.object_id
-        assert diagnostics[0]["path"] == str(producer_request)
+        assert report.findings[0].path == str(producer_request) and diagnostics == []
         assert any(finding.code == "check_incomplete" for finding in report.findings)
     finally:
         parked_request.rename(producer_request)
@@ -261,7 +261,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
             train_path.write_bytes(damaged_train)
             report, diagnostics = checked(["--attempt", train["id"]], 1)
             assert [entry.address for entry in report.findings] == [train_slot.object_id]
-            assert [entry["path"] for entry in diagnostics] == [str(train_path)]
+            assert [entry.path for entry in report.findings] == [str(train_path)] and diagnostics == []
             assert train_path.read_bytes() == damaged_train
             assert SuccessView(store).attempt_refs() == before
             requests = {runs["train"].request_id, runs["evaluate"].request_id}
@@ -328,7 +328,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
         for selection in (["--store"], ["--attempt", attempt], ["--attempt", prior["id"]], []):
             report, diagnostics = checked(selection, 1)
             assert [entry.address for entry in report.findings] == [states_binding.object_ref.object_id]
-            assert [entry["path"] for entry in diagnostics] == [str(path)]
+            assert [entry.path for entry in report.findings] == [str(path)] and diagnostics == []
         assert path.read_bytes() == altered and SuccessView(store).attempt_refs() == before
         from feedbax.jobs import JobConflict
         from feedbax.persistence.store_damage import read_damage

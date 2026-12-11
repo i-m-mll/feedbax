@@ -198,6 +198,10 @@ class RemoteRunsOwner(Protocol):
         self, stream: StudioVenueStream, *, after: int, through: int, projects: Sequence[str],
     ) -> StudioJobEventHistory: ...
 
+    def venue_frame(self, job_id: str) -> JsonObject | None:
+        """A machine's job's latest frame as last observed; None for a job no machine ran or one with no frame."""
+        ...
+
     def advance_openings(self) -> None: ...
 
     def observe(self, local_jobs: JobService) -> None: ...
@@ -1085,6 +1089,12 @@ class StudioRemoteRuns:
             )
         raise JobNotFound(str(stream.session_id))
 
+    def venue_frame(self, job_id: str) -> JsonObject | None:
+        for history in self._history.values():
+            if (frame := history.frame(job_id)) is not None:
+                return frame
+        return None
+
     def _project_jobs(self, observation: _VenueObservation) -> tuple[StudioActivityJob, ...]:
         session = observation.record.launch.request.id
         return tuple(
@@ -1270,6 +1280,9 @@ class ProjectRemoteRuns:
     ) -> StudioJobEventHistory:
         return self.owner.venue_history(stream, after=after, through=through, projects=projects)
 
+    def venue_frame(self, job_id: str) -> JsonObject | None:
+        return self.owner.venue_frame(job_id)
+
     def quote(self, view: ProjectPlanRead, body: StudioSavedMachineQuoteRequest, local: JobService) -> StudioMachineQuote:
         """Quote the selected rows on a machine, or with ``body.continues`` the Resume of one Train row's attempt."""
         if body.target == LOCAL_TARGET_ID:
@@ -1291,7 +1304,7 @@ class ProjectRemoteRuns:
         selected = [run for key in keys if isinstance(run := reviewed.plan.row(key), PlannedRun)]
         if len(selected) != len(keys):
             raise JobConflict("This machine cannot run the selection.")
-        if any(run.kind not in {"train", "evaluate"} for run in selected):
+        if any(run.kind not in SESSION_RUN_KINDS for run in selected):
             raise JobConflict("This machine cannot run the selection.")
         values = [{axis: item.value for axis, item in run.coordinates.items()} for run in selected]
         varied = {

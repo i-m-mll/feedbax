@@ -98,7 +98,7 @@ test('binds lists of selections to an Evaluate subject and an Analyze dataset ro
   const analyzed = await edit(() => pick(states.getByRole('combobox', { name: 'States', exact: true }).last(), 'Conditions b'));
   expect(sources(analyzed, 'analyze', 'states')).toEqual(['conditions', 'conditions_b']);
   await expect(states.getByRole('listitem')).toHaveCount(2);
-  expect((await plan()).problems.filter(({ step }) => step === 'analyze')).toEqual([]);
+  expect((await plan()).problems.filter(({ at }) => at?.step === 'analyze')).toEqual([]);
 
   await runStep(page, path, 'conditions', { done: 6 });
   await runStep(page, path, 'conditions_b', { done: 6 });

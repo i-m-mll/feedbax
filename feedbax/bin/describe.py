@@ -51,19 +51,19 @@ def run(args: argparse.Namespace, output: CommandOutput) -> int:
     from feedbax.plugins.bootstrap import BootstrapError
     from feedbax.studio.authoring import authoring_surface
 
+    from feedbax.contracts.refusal import PackagesUnloadable, Place, Refused, UnknownSelector
+
     try:
         state = load_application()
     except BootstrapError as error:
-        output.failure(error, path="installed packages")
-        return 2
+        raise Refused(PackagesUnloadable(detail=str(error))) from error
     catalog = authoring_surface(state)
     result = catalog
     if args.selector is not None:
         try:
             field, name = _select(catalog, args.selector)
         except ValueError as error:
-            output.error("unknown_selector", str(error), address=args.selector, path=args.selector)
-            return 2
+            raise Refused(UnknownSelector(detail=str(error), at=Place(path=args.selector))) from error
         entry = getattr(catalog, field)[name]
         if output.json:
             result = catalog.model_copy(update={

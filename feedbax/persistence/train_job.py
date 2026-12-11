@@ -230,6 +230,20 @@ def read_train_job_entry(store: ImmutableArtifactBlobProvider, attempt: str) -> 
     return _read_train_job(store, attempt, None, _verify_origin, history=False)
 
 
+def read_named_train_job(store: ImmutableArtifactBlobProvider, attempt: str) -> TrainJobEntry:
+    """Read the entry the Store names for ``attempt``, authenticating neither its origin nor its checkpoints: a reader
+    verifies the checkpoints it returns."""
+    return _read_train_job(store, attempt, None, lambda store, entry: None, history=False)
+
+
+def held_train_attempt(store: ImmutableArtifactBlobProvider, request: str) -> str | None:
+    """The attempt whose entry the Store holds as ``request``'s progress, if any."""
+    raw = store.read_ref(_held_ref(request))
+    if raw is None:
+        return None
+    return TrainJobEntry.model_validate_json(store.get_object(_entry_ref(read_store_closure_ref(raw), None))).attempt
+
+
 def _read_train_job(
     store: ImmutableArtifactBlobProvider, attempt: str, expected: ContentObjectRef | None,
     verify: Callable[[ImmutableArtifactBlobProvider, TrainJobEntry], None], *, history: bool,

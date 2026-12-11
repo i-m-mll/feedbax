@@ -23,7 +23,8 @@ from feedbax.contracts.project import (
     DocumentReference, Project, RemoveProjectValue, SetProjectValue, StepBase, member_name, step_keep,
 )
 from feedbax.contracts.project_sources import pointer
-from feedbax.contracts.result_keeping import ResultKeepingRefusalCode, StudioKeptResults
+from feedbax.contracts.refusal import NotAnOperation, Place, ReadByHeavyStep, Refusal, Refused, ReleaseRefused, UnknownResult
+from feedbax.contracts.result_keeping import StudioKeptResults
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch, StudioProjectPatchBatch
 from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document
 from feedbax.contracts.stored_regions import StoredRegionResolver
@@ -94,15 +95,9 @@ def kept_results(kept: KeptResults) -> StudioKeptResults | None:
     return StudioKeptResults(plan=kept.plan, count=len(kept.results), size_bytes=kept.size)
 
 
-class ResultKeepingRefused(Exception):
-    """A keep setting cannot be changed, for a reason stated on ``path``."""
-
-    def __init__(self, code: ResultKeepingRefusalCode, path: str, detail: str, *, reader: str | None = None) -> None:
-        super().__init__(detail)
-        self.code: ResultKeepingRefusalCode = code
-        self.path = path
-        self.detail = detail
-        self.reader = reader
+def _refused(record: type[Refusal], path: str, detail: str) -> Refused:
+    """A keep setting that cannot be changed, for a reason stated on ``path``."""
+    return Refused(record(detail=detail, at=Place(path=path)))
 
 
 @dataclass(frozen=True)
@@ -188,18 +183,18 @@ class ResultKeeping:
     def _target(self, project: Project, step: str, element: str | None) -> str | None:
         """Check that ``step`` is an Analyze step and ``element`` one of its operations; the step's document."""
         if project.steps.get(step) is None or project.steps[step].kind != "analyze":
-            raise ResultKeepingRefused("unknown_result", f"/steps/{step}", f"{step} is not an Analyze step.")
+            raise _refused(UnknownResult, f"/steps/{step}", f"{step} is not an Analyze step.")
         document = analysis_document(project, step)
         if element is None:
             return document
         if document is None:
-            raise ResultKeepingRefused(
-                "unknown_result", f"/steps/{step}", f"{member_name(project.steps, step)} has no Analysis document.",
+            raise _refused(
+                UnknownResult, f"/steps/{step}", f"{member_name(project.steps, step)} has no Analysis document.",
             )
         operation = _operations(project, self.folders.regions, document).get(element)
         if not isinstance(operation, dict):
-            raise ResultKeepingRefused(
-                "not_an_operation", f"/steps/{step}/{element}",
+            raise _refused(
+                NotAnOperation, f"/steps/{step}/{element}",
                 f"{element} is not an operation of {member_name(project.steps, step)}; a figure or table is always "
                 "kept.",
             )
@@ -233,11 +228,12 @@ class ResultKeeping:
         document = analysis_document(project, source)
         operation = _operations(project, self.folders.regions, document).get(name) if document is not None else None
         label = operation.get("label", name) if isinstance(operation, dict) else name
-        raise ResultKeepingRefused(
-            "read_by_heavy_step", f"/steps/{node.step}" + ("" if node.element is None else f"/{node.element}"),
-            f"{member_name(project.steps, reader)} reads {label} from {member_name(project.steps, source)}, so it is "
-            "kept.", reader=reader,
-        )
+        raise Refused(ReadByHeavyStep(
+            reader=Place(step=reader),
+            detail=f"{member_name(project.steps, reader)} reads {label} from {member_name(project.steps, source)}, so it "
+            "is kept.",
+            at=Place(path=f"/steps/{node.step}" + ("" if node.element is None else f"/{node.element}")),
+        ))
 
     def keep_edit(
         self, project_id: str, revision: str, step: str, element: str | None, keep: bool,
@@ -364,7 +360,7 @@ class ResultKeeping:
             lambda node: not node.keep and (element is None or node.key.name == element),
         )
         if plan is not None and kept.plan != plan:
-            raise ResultKeepingRefused("release_refused", path, "Its kept results changed since Stop Keeping Result.")
+            raise _refused(ReleaseRefused, path, "Its kept results changed since Stop Keeping Result.")
         if not kept.results:
             return kept, None
         store = ImmutableArtifactBlobProvider(text.store_path)
@@ -398,11 +394,11 @@ class ResultKeeping:
                     raise
                 record = apply_retirement(again, again.plan.id, source=source, command=recorded)
         except RetirementRefused as refused:
-            raise ResultKeepingRefused(
-                "release_refused", path, " ".join(f"{refusal.detail}." for refusal in refused.refusals),
+            raise _refused(
+                ReleaseRefused, path, " ".join(f"{refusal.detail}." for refusal in refused.refusals),
             ) from None
         except PlanChanged:
-            raise ResultKeepingRefused("release_refused", path, "The Store changed while it was planned.") from None
+            raise _refused(ReleaseRefused, path, "The Store changed while it was planned.") from None
         return kept, record
 
     def _kept_results(

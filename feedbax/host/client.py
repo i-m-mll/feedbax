@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from feedbax.contracts.execution_target import HostRuntime
+from feedbax.host import logs
 from feedbax.host.io import OWNER_ENV, decode_line, encode, private_directory, socket_path
 from feedbax.host.protocol import (
     HANG_SECONDS,
@@ -24,6 +25,7 @@ from feedbax.host.protocol import (
     Edge,
     EventPage,
     HostCursor,
+    JobEventPage,
     ReadAgainPage,
     ShutdownMode,
     Job,
@@ -414,7 +416,7 @@ class HostClient:
             if any(edge.authenticated_completion for edge in job.edges):
                 return True
             request = job.launch.payload.get("canonical_request")
-            return job.launch.payload.get("held") is not None or (
+            return bool(job.launch.payload.get("checkpoints")) or (
                 isinstance(request, dict) and (request.get("terminal") is not None or request.get("held") is not None)
             )
 
@@ -550,9 +552,28 @@ class HostClient:
             manifest_root=manifest_root, request=request,
         ))
 
+    def output_facts(self, *, project: str, manifest_root: str, requests: Sequence[str]) -> JsonObject:
+        """What the Host says of each of ``requests`` (`feedbax.persistence.outputs.HostFacts`, as JSON): its live job
+        and the updates it will save, and its newest attempt."""
+        return cast(JsonObject, self._call(
+            "output_facts", project=project, manifest_root=manifest_root, requests=list(requests),
+        ))
+
     def stopped_checkpoint(self, job_id: str, *, project: str, manifest_root: str) -> int | None:
         return cast(int | None, self._call(
             "stopped_checkpoint", start_host=False, job_id=job_id, project=project, manifest_root=manifest_root,
+        ))
+
+    def job_frame(self, job_id: str) -> JsonObject | None:
+        """The latest frame of a Train attempt or of the nearest attempt it continues: `job_id` (the attempt that made
+        it), `completed_updates` and `trajectory`. None when none has one."""
+        return cast(JsonObject | None, self._call("job_frame", job_id=job_id))
+
+    def job_log(self, job_id: str, *, start: int | None = None, limit: int = logs.LIMIT, wait: float = 0) -> logs.LogPart:
+        """At most `limit` bytes of a job's log over its deliveries, as `{text, start, end}` byte offsets: with no
+        `start` its last lines, else from `start`, waiting up to `wait` seconds for it to grow past `start`."""
+        return cast(logs.LogPart, self._call(
+            "job_log", job_id=job_id, start=start, limit=limit, wait=wait, timeout=wait + HANG_SECONDS,
         ))
 
     def checkpoint_for_export(self, *, job_id: str, project: str, manifest_root: str, update: int) -> JsonObject | None:
@@ -641,6 +662,10 @@ class HostClient:
                 timeout=wait + HANG_SECONDS,
             ),
         )
+
+    def job_events(self, job: str, *, after: int = 0, limit: int = 4096) -> JobEventPage:
+        """One job's events after position ``after``, in order; ``more`` says whether later ones remain."""
+        return cast(JobEventPage, self._call("job_events", job=job, after=after, limit=limit))
 
     def stop(self, job_ids: Sequence[str], mode: StopMode) -> list[JsonObject]:
         return cast(list[JsonObject], self._call("stop", job_ids=list(job_ids), mode=mode))

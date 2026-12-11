@@ -31,6 +31,7 @@ from tests.support.host import job_row, token, wait_until
 from tests.support.saved_project import save_project
 from tests.support.linearize import _port
 from tests.support.managed_dynamics_operations import dynamics_project
+from tests.support.refusals import placed
 
 
 class _ProbeParameters(BaseModel):
@@ -131,9 +132,9 @@ def test_loaded_analyze_reads_and_tracks_only_the_objective_its_operation_reques
             return {(item["key"]["step"], item["name"]): item["requests"][0] for item in view["analysis_elements"]}
 
         missing = window()
-        (problem,) = [problem for problem in missing["problems"] if problem["step"] == "loaded"]
-        assert problem["path"] == "inputs.objective"
-        assert problem["place"] == {"part": "input", "role": "objective"}
+        (problem,) = [problem for problem in missing["problems"] if placed(problem, "step") == "loaded"]
+        assert placed(problem, "path") == "inputs.objective"
+        assert placed(problem, "part") == {"part": "input", "role": "objective"}
         assert ("loaded", "scored") not in operations(missing)
         assert ("loaded", "direct") in operations(missing)
         assert "objective" in next(step["editors"] for step in missing["steps"] if step["step_id"] == "loaded")

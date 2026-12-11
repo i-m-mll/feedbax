@@ -5,6 +5,7 @@ from __future__ import annotations
 from base64 import b64decode, b64encode
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from itertools import chain
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -37,7 +38,8 @@ from feedbax.contracts.authored_arrays import AuthoredArrayBudgetError, check_au
 from feedbax.contracts.base import StrictModel, diagnostic_detail, sha256_bytes
 from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, is_figure_document_pin
 from feedbax.contracts.matrix_core import apply_value_patch_in_place
-from feedbax.contracts.jobs import StudioProjectWindowMapProblem
+from feedbax.contracts.project_resolution import diagnostic_refusal
+from feedbax.contracts.refusal import InvalidSweep, ModelEditRefusal, Place, Refusal, Refused, RevisionChanged
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.contracts.artifact_custody import ArtifactBlobCustodyError
 from feedbax.contracts.model_address import ModelAddress
@@ -82,11 +84,12 @@ from feedbax.planner.compile_session import CompiledSteps, CompileSession, Sessi
 from feedbax.planner.kept_compile import KeptCompiles, KeptProject
 from feedbax.planner.project_plan import (
     ProjectPlan, ProjectPlanMemo, RunKey, _Compiler, _PlanWork, compile_project, compiler_authority,
-    open_compiler, project_variants, same_plan_inputs,
+    open_compiler, project_variants,
 )
 from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic, ResolutionCode, compose_document
 from feedbax.plugins.declarations import declaration_package
 from feedbax.project_environment import CompileCode, PackageAvailability
+from feedbax.project_files import ProjectFiles
 from feedbax.contracts.project_sweep import GeneratedAxis, NamedAxis, Sweep, model_field_path, model_field_target
 from feedbax.contracts.report_document import REPORT_DOCUMENT_SCHEMA_ID, ReportDocument
 from feedbax.contracts.result_address import ANALYSIS_SCHEMA, analysis_elements, payload_elements
@@ -112,6 +115,7 @@ from feedbax.contracts.studio_project import (
     MemberFamily,
     NamedFileCreation,
     PresentationDocument,
+    FileRevisionUnavailable,
     ReplayDeclarationAddress,
     ReplayFileAddress,
     StudioProjectFilePatch,
@@ -197,7 +201,7 @@ def _validate_model_presentation(presentation: PresentationDocument, project: Pr
 def _model_sweep_changes(
     project: Project, document: str, before, after, moves: dict[str, ModelAddress],
     *, before_payload: dict[str, JsonValue], after_payload: dict[str, JsonValue], functions, read_plan,
-) -> tuple[list[StudioProjectFilePatch], list[StudioProjectWindowMapProblem]]:
+) -> tuple[list[StudioProjectFilePatch], list[Refusal]]:
     """Track moved fields and report removed targets on their authored sweep patches."""
     from feedbax.contracts.project import base_chain
     from feedbax.contracts.set_document import readable_step_model
@@ -248,11 +252,10 @@ def _model_sweep_changes(
 
     def mark_missing(address: ModelAddress, at: tuple[str, ...], step: str | None) -> None:
         path = pointer(at)
-        problems.append(StudioProjectWindowMapProblem(
-            code="invalid_sweep", path=path, detail=f"The Model field {address.label()} no longer exists.",
-            step=step, variant=None, row=None, place=None, authored_path=path,
-            address=f"steps/{step}.json" if step else None, document_path=pointer(address.stored_path()),
-        ))
+        problems.append(InvalidSweep(detail=f"The Model field {address.label()} no longer exists.", at=Place(
+            step=step, path=path, document_pointer=pointer(address.stored_path()),
+            file=f"steps/{step}.json" if step else None, pointer=path,
+        )))
 
     def patches_at(item: dict, path: tuple[str, ...], step: str | None) -> list[SetProjectValue]:
         patches = item.get("patches", {})
@@ -262,11 +265,9 @@ def _model_sweep_changes(
             moved = target(key, at, step)
             if moved != key and moved in patches:
                 authored = pointer(at)
-                problems.append(StudioProjectWindowMapProblem(
-                    code="invalid_sweep", path=authored, detail="The moved field already has an authored sweep patch.",
-                    step=step, variant=None, row=None, place=None, authored_path=authored,
-                    address=f"steps/{step}.json" if step else None,
-                ))
+                problems.append(InvalidSweep(detail="The moved field already has an authored sweep patch.", at=Place(
+                    step=step, path=authored, file=f"steps/{step}.json" if step else None, pointer=authored,
+                )))
                 moved = key
             changed[moved] = value
         if changed == patches:
@@ -333,21 +334,17 @@ class ProjectFileExists(FileExistsError):
     """The requested authored name already has a file in its family."""
 
 
-class ProjectRevisionConflict(RuntimeError):
-    """The addressed resource changed before the edit could be published."""
+def model_edit_refused(document: str, problem: ModelEditProblem) -> Refused:
+    """The Model edit's ``problem`` as the refusal raised for it, placed on its element of ``document``."""
+    from feedbax.contracts.studio_place import StudioModelPlace
 
-    def __init__(self, resource: _Resource, current: str) -> None:
-        self.resource = resource
-        self.current = current
-        super().__init__(f"{resource.capitalize()} changed before this edit.")
+    at = Place(part=StudioModelPlace(part="model", document=document, member=problem.address))
+    return Refused(ModelEditRefusal(detail=problem.detail, at=at))
 
 
-class ProjectFileRevisionUnavailable(RuntimeError):
-    """The Service no longer holds one or more requested authored file revisions."""
-
-    def __init__(self, addresses: list[ReplayFileAddress | ReplayDeclarationAddress]) -> None:
-        self.addresses = addresses
-        super().__init__("An authored file revision is unavailable.")
+def revision_changed(resource: _Resource, current: str) -> Refused:
+    """The addressed resource changed before the edit could be published; ``current`` is its revision now."""
+    return Refused(RevisionChanged(current=current, resource=resource))
 
 
 def _apply_file_edits(entry: dict, file: StudioProjectFilePatch, *, model_operation: bool = False) -> None:
@@ -616,6 +613,36 @@ class _SavedSession:
     session: CompileSession
     authority: tuple[object, ...]
     ticket: int
+    files: ProjectFiles
+    position: int
+    """Where the file feed's news stood when the session started."""
+
+    def unchanged(self, readers: BaseReaders, steps: Collection[StepAt] | None) -> bool:
+        """Whether no file the session's compile read has changed since it started, and each Store read of
+        ``steps`` and the steps they read, or of every step without ``steps``, reads the same now."""
+        plan = self.session.published()
+        if plan is None:
+            return True
+        prepared = plan.edges.prepared
+        parts = plan.parts.values() if steps is None else (
+            plan.parts[at] for at in {at for step in steps if step in plan.parts for at in plan.closure(step)}
+            if at in plan.parts
+        )
+        files = (file for part in plan.parts.values() for file in part.reads.files)
+        if self.files.changed_since(self.position, chain((read for read in prepared if not isinstance(read, tuple)), files)):
+            return False
+        store = {read: value for read, value in prepared.items() if isinstance(read, tuple)}
+        for part in parts:
+            store.update(part.reads.store)
+        inputs = readers.inputs()
+        for (kind, key), value in store.items():
+            try:
+                now: object = inputs[kind](key)
+            except (OSError, ValueError) as error:
+                now = type(error), str(error)
+            if now != value:
+                return False
+        return True
 
 
 type SettledStepsListener = Callable[[SettledProjectPlan, CompiledSteps], None]
@@ -679,16 +706,16 @@ class SavedPlanMemo(ProjectPlanMemo):
         return None
 
     def session(
-        self, stamp: tuple[object, ...], readers: BaseReaders,
+        self, stamp: tuple[object, ...], readers: BaseReaders, files: ProjectFiles,
         start: Callable[[Callable[[], _PlanWork | None]], CompileSession], authority: tuple[object, ...],
+        steps: Collection[StepAt] | None = None,
     ) -> CompileSession:
-        """The session for ``stamp`` while every input it read reads the same, else a new one, which starts from the
-        work of the session before it or of the latest preview."""
+        """The session for ``stamp`` while no file it read has changed and the Store reads of ``steps`` read the same,
+        else a new one, which starts from the work of the session before it or of the latest preview and computes
+        only the entries whose reads changed."""
         with self.lock:
             saved = self.sessions.get(stamp)
-            if saved is not None and not saved.session.failed and (
-                (observed := saved.session.observed()) is None or same_plan_inputs(readers, observed)
-            ):
+            if saved is not None and not saved.session.failed and saved.unchanged(readers, steps):
                 self.sessions.move_to_end(stamp)
                 return saved.session
             for other in self.sessions.values():
@@ -701,10 +728,11 @@ class SavedPlanMemo(ProjectPlanMemo):
             def previous() -> _PlanWork | None:
                 return (predecessor.session.work() if predecessor is not None else None) or work
 
+            position = files.position
             session = start(previous)
             self.started.add(session)
             self.sessions.pop(stamp, None)
-            self.sessions[stamp] = _SavedSession(session, authority, ticket)
+            self.sessions[stamp] = _SavedSession(session, authority, ticket, files, position)
             if len(self.sessions) > _SAVED_PLAN_CACHE_SIZE:
                 self.sessions.popitem(last=False)
             return session
@@ -784,7 +812,7 @@ def compile_saved_project(
     """
     settle, session = _saved_session(
         text, registries, project_id=project_id, store=store, readers=readers, memo=memo, packages=packages,
-        publish_models=publish_models,
+        publish_models=publish_models, steps=steps,
     )
     wanted = None if source_runs is None else frozenset(source_runs)
     if session is None:
@@ -854,11 +882,16 @@ class _Settle:
 def _saved_session(
     text: TextProject, registries: ApplicationRegistryBundle, *, project_id: str, store: Path, readers: BaseReaders,
     memo: SavedPlanMemo | None = None, packages: PackageAvailability | None = None, publish_models: bool = True,
+    steps: Collection[StepAt] | None = None,
 ) -> tuple[_Settle, CompileSession | None]:
-    """How to bind a plan to the revision, and the revision's compile session unless its readers read per run."""
+    """How to bind a plan to the revision, and the revision's compile session unless its readers read per run; the
+    session's Store reads of ``steps``, or of every step, are verified."""
+    files = readers.files or ProjectFiles(text.root, text.store_path, authority=text.root)
+    assert isinstance(files, ProjectFiles), "A saved project's compile follows its files through the file feed."
     readers = replace(
         readers, terminal_train=terminal_train_reader(store),
         imported_model=portable_model_reader(text.root, store, registries.components, publish=publish_models),
+        files=files,
     )
     settle = _Settle(text, project_id, store, readers, packages)
     if readers.run is not None:
@@ -883,16 +916,13 @@ def _saved_session(
                 kept.bind(text.root, registries)
                 if work is None:
                     work = kept.read()
-            compiler = open_compiler(text.project, readers, registries, work)
-            if kept is not None and compiler.previous is not work:
-                kept.restart()
-            return compiler
+            return open_compiler(text.project, readers, registries, work)
 
         return CompileSession(
             open, listener=told if listener is not None else None, keep=kept.keep if kept is not None else None,
         )
 
-    return settle, memo.session(stamp, readers, start, authority)
+    return settle, memo.session(stamp, readers, files, start, authority, steps)
 
 
 def _may_read_figure_pin(project: Project, regions: StoredRegionResolver) -> bool:
@@ -1292,7 +1322,7 @@ def _delete_project_folder(location: ProjectFolderLocation, parent: int) -> None
 
 def check_revision(resource: _Resource, expected: str, current: str) -> None:
     if expected != current:
-        raise ProjectRevisionConflict(resource, current)
+        raise revision_changed(resource, current)
 
 
 def resave_project_declaration(project: TextProject) -> TextProject:
@@ -1387,7 +1417,7 @@ class AppliedModelEdit:
     change: ModelEditChange | None
     created: tuple[str, ...] = ()
     problems: tuple[ModelGraphProblem, ...] = ()
-    sweep_problems: tuple[StudioProjectWindowMapProblem, ...] = ()
+    sweep_problems: tuple[Refusal, ...] = ()
 
 
 class ProjectFolder:
@@ -1565,7 +1595,7 @@ class ProjectFolder:
             if isinstance(document, BasedDocument):
                 entry = compose_document(documents.get, name, regions=self.regions)
                 if isinstance(entry, ProjectDiagnostic):
-                    problems.append(StudioProjectWindowMapProblem.from_diagnostic(
+                    problems.append(diagnostic_refusal(
                         replace(entry, authored_file=f"documents/{entry.document or name}.json"),
                         declaration=text.declaration,
                     ))
@@ -1712,7 +1742,7 @@ class ProjectFolder:
                     else:
                         found.append((file, data))
         if missing:
-            raise ProjectFileRevisionUnavailable(missing)
+            raise Refused(FileRevisionUnavailable(addresses=tuple(missing)))
         return StudioAuthoredFiles(files=[
             StudioAuthoredFile(address=file.address, revision=file.revision, data=b64encode(data).decode("ascii"))
             for file, data in found
@@ -1777,10 +1807,12 @@ class ProjectFolder:
         )
 
     def _base_readers(self, location: ProjectFolderLocation, text: TextProject) -> BaseReaders:
+        files = ProjectFiles(text.root, text.store_path, authority=self.root)
         if not _may_read_figure_pin(text.project, self.regions):
-            return BaseReaders(stored_regions=self.regions)
+            return BaseReaders(stored_regions=self.regions, files=files)
         return BaseReaders(
             figure_external=TextProjectExternalInputs(text, authority=self.root).read, stored_regions=self.regions,
+            files=files,
         )
 
     def revision_plan(self, project_id: str, revision: str) -> RevisionPlan:
@@ -2009,7 +2041,7 @@ class ProjectFolder:
                         raise ProjectFolderInvalid(f"{relative} is addressed twice")
                     seen.add(relative)
                     if text.file_revisions.get(relative) != file.before:
-                        raise ProjectRevisionConflict("project", text.revision)
+                        raise revision_changed("project", text.revision)
                     if file.after is None:
                         if declaration:
                             raise ProjectFolderInvalid("The project declaration is required")
@@ -2231,7 +2263,7 @@ class ProjectFolder:
             _publish_patch(folder, pending, guard)
             saved = self._load(root)
             problems = [
-                StudioProjectWindowMapProblem.from_diagnostic(item, declaration=saved.declaration)
+                diagnostic_refusal(item, declaration=saved.declaration)
                 for item in self._compile(folder.location, saved).plan.diagnostics
             ] if command.kind != "rename" else []
             return StudioMemberCommandResult(
@@ -2241,7 +2273,7 @@ class ProjectFolder:
     def apply_model_command(
         self, project_id: str, body: ModelEditRequest, store: ModelStore,
         source: dict[str, JsonValue] | None = None,
-    ) -> AppliedModelEdit | ModelEditProblem | ModelEditAsked:
+    ) -> AppliedModelEdit | ModelEditAsked:
         """Apply a named Model operation to the shown document's composed content, or to ``source``, the selected runs'
         copy of it, and commit what ``store`` makes of it with the layout, in one write.
 
@@ -2265,7 +2297,7 @@ class ProjectFolder:
                     source=f"documents/{body.document}.json",
                 )
             except AuthoredArrayBudgetError as error:
-                return ModelEditProblem(address=operation.address, detail=str(error))
+                raise model_edit_refused(body.document, ModelEditProblem(address=operation.address, detail=str(error))) from error
         shown = payload, layout = model_edit_source(snapshot, body.document, self.regions)
         if source is not None:
             payload = source
@@ -2313,13 +2345,13 @@ class ProjectFolder:
             ), command.signal),
         )
         if isinstance(result, ModelEditProblem):
-            return result
+            raise model_edit_refused(body.document, result)
         problems = result.problems
         if result.state.document != state.document:
             found = (*problems, *inspect_model_signals(result.state.document, components).problems)
             problems = tuple({(item.address.to_text(), item.reason): item for item in found}.values())
         if body.store_choice is not None and result.state.document == state.document and not body.files:
-            raise ProjectRevisionConflict("project", body.revision)
+            raise revision_changed("project", body.revision)
         if any(file.address.kind != "step" for file in body.files):
             raise ProjectFolderInvalid("A Model edit writes step files alongside its command.")
         change = None

@@ -1,7 +1,7 @@
 import type { StudioPlace } from '@/components/activity/studioVocabulary';
 import { addressKey } from './model/modelGraph';
 import { initializesAnchor, startAnchor } from './StudioTrialAuthoring';
-import type { JsonValue, StudioProjectFilePatch, StudioProjectWindowMapProblem } from '@/generated/studioContracts';
+import type { JsonValue, StudioProjectFilePatch, Refusal } from '@/generated/studioContracts';
 import {
   authoredMember, authoredPointer, authoredPointerParts, removeAuthoredMember, type AuthoredProject,
 } from './authoredEdits';
@@ -25,13 +25,13 @@ function canRemoveWithoutReindexing(value: JsonValue | undefined, key: string) {
 }
 
 export function removeGraphVariation(
-  project: AuthoredProject, problem: StudioProjectWindowMapProblem,
+  project: AuthoredProject, problem: Refusal,
 ): StudioProjectFilePatch | undefined {
-  if (problem.code !== authoredGraphVariation || !problem.step ||
-      problem.address !== `steps/${problem.step}.json` || !problem.authored_path ||
-      project.steps?.[problem.step]?.kind !== 'evaluate') return;
-  const address = { kind: 'step', id: problem.step } as const;
-  const path = authoredPointerParts(problem.authored_path);
+  const { step, file, pointer } = problem.at ?? {};
+  if (problem.code !== authoredGraphVariation || !step || file !== `steps/${step}.json` || !pointer ||
+      project.steps?.[step]?.kind !== 'evaluate') return;
+  const address = { kind: 'step', id: step } as const;
+  const path = authoredPointerParts(pointer);
   const writerDepth = scopedVariationWriter(path);
   const member = (parts: readonly string[]) => authoredMember(project, address, parts);
   const recordPath = path.slice(0, -1);
@@ -100,7 +100,7 @@ export interface Reveal {
   readonly view: RevealView;
   readonly reason: string;
   /** The problem that named the place, when one did. */
-  readonly problem?: StudioProjectWindowMapProblem;
+  readonly problem?: Refusal;
 }
 
 /** The Model member a place names, with the document that holds it. */
@@ -114,6 +114,6 @@ export function placeElement(place: StudioPlace | null | undefined) {
 }
 
 /** The field of its analysis element a Problem is about, as a pointer within the element. */
-export function placedField(problem: { place?: StudioPlace | null }) {
-  return problem.place?.part === 'analysis' ? problem.place.field ?? undefined : undefined;
+export function placedField(place: StudioPlace | null | undefined) {
+  return place?.part === 'analysis' ? place.field ?? undefined : undefined;
 }

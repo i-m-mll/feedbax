@@ -22,6 +22,7 @@ from tests.support.host import admit, job_row, run_job, token, wait_until
 from tests.support.inline_host import deliveries_held, inline_host_at, serving_at
 from tests.support.saved_project import save_project
 from tests.support.held_outputs import LAST, PRODUCER, READER, Session, _definition, _session
+from tests.support.refusals import placed
 
 pytest_plugins = ["tests.support.held_outputs"]
 
@@ -73,7 +74,7 @@ def test_a_not_kept_output_that_changes_with_equal_code_is_a_problem_until_a_run
     monkeypatch.setattr(light_worker, "run_operation", run_operation)
 
     def problems(session: Session) -> list[tuple[str, str | None]]:
-        return [(problem["code"], problem["step"]) for problem in session.shown(PRODUCER)[1]]
+        return [(problem["code"], placed(problem, "step")) for problem in session.shown(PRODUCER)[1]]
 
     with _session(tmp_path, inline_host, monkeypatch) as session:
         assert {job["state"] for job in session.submit("first").values()} == {"succeeded"}

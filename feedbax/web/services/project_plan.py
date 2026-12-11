@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from functools import cache, cached_property
 from itertools import chain, count
@@ -12,6 +12,7 @@ import logging
 from math import isfinite, prod
 import json
 from mimetypes import guess_type
+from pathlib import Path
 from threading import Event, Lock, Thread, current_thread
 from types import MappingProxyType
 from typing import Any, NotRequired, TypedDict
@@ -27,7 +28,7 @@ from feedbax.analysis.report_document import PLOTLY_SCRIPT_NAME, REPORT_HTML_NAM
 from feedbax.execution.trial_resolution import evaluation_conditions
 from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.artifact_custody import ContentTreeRef
-from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor
+from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor, ResultNotKept
 from feedbax.contracts.effective_success import (
     NotKeptProduct, ReceiptProduct, Success, read_effective_request, success_content_ref,
 )
@@ -87,7 +88,6 @@ from feedbax.contracts.jobs import (
     StudioFigureRole, StudioProjectWindowMapFigure, StudioProjectWindowMapVariant,
     StudioProjectWindowMapInput,
     StudioDefinitionChange,
-    StudioProjectWindowMapProblem,
     StudioProjectWindowMapRow,
     StudioProjectWindowMapStep,
     StudioStepEditor,
@@ -139,7 +139,8 @@ from feedbax.planner.compile_session import CompiledSteps, StepAt
 from feedbax.planner.figure_names import dataset_view_names
 from feedbax.planner.plan_requests import run_key
 from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts, trial_labels
-from feedbax.contracts.project_resolution import ProjectDiagnostic
+from feedbax.contracts.project_resolution import ProjectDiagnostic, diagnostic_refusal
+from feedbax.contracts.refusal import CannotRunRequest, NotReproducible, Place, Refusal, Refused, UndeclaredMetric
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.result_address import parse_labels
 from feedbax.contracts.project_sweep import (
@@ -250,15 +251,6 @@ class PlanStatusRow:
         yield from self.requests
 
 
-class ResultNotKept(Exception):
-    """A values read found an output the Store did not keep and the Host no longer holds; ``descriptor`` is its
-    shape."""
-
-    def __init__(self, descriptor: DatasetDescriptor) -> None:
-        super().__init__("The Store did not keep this output.")
-        self.descriptor = descriptor
-
-
 @dataclass(frozen=True)
 class LightHistory:
     status: JobStatus
@@ -266,7 +258,7 @@ class LightHistory:
     result: StudioSavedLightResult | None
     previous: StudioSavedLightResult | None
     changed: StudioDefinitionChange | None = None
-    problem: StudioProjectWindowMapProblem | None = None
+    problem: Refusal | None = None
     """A Problem on the node's result that does not keep it from running: ``not_reproducible``."""
 
 
@@ -284,7 +276,7 @@ class ProjectPlanRead:
     attempts_by_run: Mapping[RunKey, tuple[PlanJobAttempt, ...]]
     history: Mapping[RunKey, TrainRowHistory]
     evaluations: EvaluationRows
-    evaluation_problems: tuple[StudioProjectWindowMapProblem, ...]
+    evaluation_problems: tuple[Refusal, ...]
     light: Mapping[RunKey | ElementKey, LightHistory]
     openings: Mapping[RunKey, ApprovedRowStatus] = field(default_factory=dict)
     steps: frozenset[StepAt] | None = None
@@ -576,16 +568,15 @@ class ProjectPlanRead:
             ],
             problems=[
                 *planned.problems,
-                *(problem for problem in self.evaluation_problems if includes(problem.variant, problem.step)),
+                *(problem for problem in self.evaluation_problems if includes(problem.at.variant, problem.at.step)),
                 *(
                     problem for history in self.light.values()
-                    if (problem := history.problem) is not None and includes(problem.variant, problem.step)
+                    if (problem := history.problem) is not None and includes(problem.at.variant, problem.at.step)
                 ),
-                *(StudioProjectWindowMapProblem(
-                    code="undeclared_metric", path="method", detail=attempts[-1].metric_problem,
-                    variant=row.key.variant, step=row.key.step, row=row.key.row,
-                    place=definition_place(("method",), row.document_ids.get),
-                ) for row in plan.rows_of(steps) if includes(row.key.variant, row.key.step)
+                *(UndeclaredMetric(detail=attempts[-1].metric_problem, at=Place(
+                    variant=row.key.variant, step=row.key.step, row=row.key.row, path="method",
+                    part=definition_place(("method",), row.document_ids.get),
+                )) for row in plan.rows_of(steps) if includes(row.key.variant, row.key.step)
                     if (attempts := self.attempts_by_run.get(row.key)) and attempts[-1].metric_problem is not None),
             ],
             evaluations=[
@@ -1038,7 +1029,7 @@ def plan_map(
         )
 
     problems = [
-        *(StudioProjectWindowMapProblem.from_diagnostic(
+        *(diagnostic_refusal(
             problem, declaration=project_declaration_name(settled.configuration.project),
         ) for problem in (plan.diagnostics if diagnostics is None else diagnostics) if includes(problem.variant)),
         *row_problems(plan, variants, steps),
@@ -1177,7 +1168,7 @@ def _task_conditions(
 
 def row_problems(
     plan: ProjectPlan, variants: tuple[str, ...] | None = None, steps: Collection[tuple[str, str]] | None = None,
-) -> Iterator[StudioProjectWindowMapProblem]:
+) -> Iterator[Refusal]:
     """Each Problem that keeps a row of ``plan`` from running, once, at its own path."""
     for row in plan.rows_of(steps):
         if variants is not None and row.key.variant not in variants:
@@ -1198,14 +1189,13 @@ def row_problems(
                 variation=lambda _name, target=problem.variation_target: target,
             )
             source = problem.sweep_source
-            yield StudioProjectWindowMapProblem(
-                code="cannot_run", detail=problem.detail,
-                path=".".join(path_parts(source.path)[:5]) if source is not None else problem.path,
+            yield problem.refusal.model_copy(update={"at": Place(
                 variant=row.key.variant, step=row.key.step, row=row.key.row,
-                place=place, document_path=document_path(parts, place),
-                address=f"steps/{source.step if source is not None else row.key.step}.json",
-                authored_path=source.path if source is not None else None,
-            )
+                path=".".join(path_parts(source.path)[:5]) if source is not None else problem.path,
+                part=place, document_pointer=document_path(parts, place),
+                file=f"steps/{source.step if source is not None else row.key.step}.json",
+                pointer=source.path if source is not None else None,
+            )})
 
 
 def _by_element(elements: Iterable[PlannedElement]) -> dict[tuple[RunKey, str], list[PlannedElement]]:
@@ -1349,8 +1339,9 @@ def run_selection(read: ProjectPlanRead, targets: Collection[RunKey]) -> tuple[R
     statuses = {row.key: row for row in read.status_rows() if isinstance(row.key, RunKey)}
     evaluation_problems: dict[RunKey, str] = {}
     for problem in read.evaluation_problems:
-        if problem.variant is not None and problem.step is not None and problem.row is not None:
-            evaluation_problems.setdefault(RunKey(problem.variant, problem.step, problem.row), problem.detail)
+        at = problem.at
+        if at.variant is not None and at.step is not None and at.row is not None:
+            evaluation_problems.setdefault(RunKey(at.variant, at.step, at.row), problem.text())
     seen = set()
     rows = []
     selected = set(targets)
@@ -1567,6 +1558,19 @@ class ProjectPlanService:
         self._shown: dict[str, _SessionStructure] = {}
         """By project, the session whose statuses were asked for last: the saved revision's, as a window shows it."""
         folders.on_steps_compiled(self._steps_compiled)
+        self._files_followed = ExitStack()
+        self._files_followed.enter_context(jobs.kept_validity.subscribed(self._files_changed))
+
+    def _files_changed(self, dropped: Mapping[Path, frozenset[RequestId]]) -> None:
+        """Check again the shown steps whose results' kept statuses a changed file dropped, and the steps that read
+        those."""
+        with self._structures_lock:
+            shown = [
+                (project, kept.settled.project_root) for project, kept in self._shown.items() if kept.settled is not None
+            ]
+        for project, root in shown:
+            if requests := dropped.get(root):
+                self.recheck(project, dict.fromkeys(requests), readers=True)
 
     def stop(self) -> None:
         """Start no check or batch from now on. A batch that fails from now on, as one whose Host client has closed
@@ -1577,6 +1581,7 @@ class ProjectPlanService:
         """Stop every check between batches, and wait for its thread to end. Close the Host client between `stop` and
         this, so that a batch waiting on the Host ends."""
         self._closing.set()
+        self._files_followed.close()
         with self._checks_lock:
             threads = tuple(self._checks)
         for thread in threads:
@@ -1813,11 +1818,12 @@ class ProjectPlanService:
 
     def read(
         self, project_id: str, *, revision: str | None, steps: Collection[StepAt] | None = None,
-        source_runs: Iterable[RunKey] = (), maintain_validity: bool = False,
+        source_runs: Iterable[RunKey] = (), maintain_validity: bool = False, exact: bool = False,
         status: Callable[[str], None] = lambda text: None,
     ) -> ProjectPlanRead:
         """Read one saved revision and its request-scoped attempt evidence: of ``steps`` and the steps they read, or
-        of every step. Waits for the compile of those steps only. ``status`` hears when the results check starts."""
+        of every step. Waits for the compile of those steps only. ``status`` hears when the results check starts. An
+        ``exact`` read stats the files of the results it shows, for a command; a window's follows the file feed."""
         settled = self.folders.read_plan(project_id, revision=revision, source_runs=source_runs, steps=steps)
         phases.mark(
             "compile",
@@ -1833,7 +1839,7 @@ class ProjectPlanService:
         status(f"Checking {counted(runs, 'run')}")
         remote = self._remote_attempts(settled) if self._remote_attempts is not None else ()
         openings = self._remote_openings(settled) if self._remote_openings is not None else None
-        reads = self.jobs.open_store(settled.store_path, settled.project_root, settled.plan)
+        reads = self.jobs.open_store(settled.store_path, settled.project_root, settled.plan, exact=exact)
         view = read_settled_project_plan(
             settled, self.jobs, remote_attempts=remote, openings=openings, reads=reads, steps=checked,
         )
@@ -2133,7 +2139,7 @@ class ProjectPlanService:
         self, project: str, revision: str, job_id: str, role: str,
     ) -> Iterator[tuple[Dataset, DatasetDescriptor]]:
         """The product's values, from the Store, or from the Host's custody when the Store did not keep it; an output
-        the Host no longer holds for this Store is `ResultNotKept`."""
+        the Host no longer holds for this Store is refused as `result_not_kept`."""
         saved, product = self._operation_product(project, revision, job_id, role)
         store = saved.store
         if isinstance(product, NotKeptProduct):
@@ -2144,7 +2150,7 @@ class ProjectPlanService:
                 project=settled.project_id, store=settled.store_path, requests={request},
             ).held
             if request not in held:
-                raise ResultNotKept(self.operation_dataset(project, revision, job_id, role))
+                raise Refused(ResultNotKept(descriptor=self.operation_dataset(project, revision, job_id, role)))
             store = ImmutableArtifactBlobProvider(self.jobs.host.root / HELD_DIRECTORY)
         try:
             with open_stored_dataset(store, dataset_member(product)) as dataset:
@@ -2152,7 +2158,7 @@ class ProjectPlanService:
         except FileNotFoundError as error:
             if not isinstance(product, NotKeptProduct):
                 raise JobConflict("The saved operation product could not be authenticated.") from error
-            raise ResultNotKept(self.operation_dataset(project, revision, job_id, role)) from error
+            raise Refused(ResultNotKept(descriptor=self.operation_dataset(project, revision, job_id, role))) from error
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise JobConflict("The saved operation product could not be authenticated.") from error
 
@@ -2581,7 +2587,7 @@ def read_settled_project_plan(
             history[key] = replace(history[key], status=opening.status, reason=opening.reason)
     evaluations = dict(checked.evaluations.standings) if checked is not None else {}
     evaluation_problems = [
-        problem for problem in checked.evaluation_problems if (problem.variant, problem.step) not in steps
+        problem for problem in checked.evaluation_problems if (problem.at.variant, problem.at.step) not in steps
     ] if checked is not None and steps is not None else []
     for run in runs:
         if run.kind == "evaluate":
@@ -2755,7 +2761,7 @@ def _superseded(view: ResultView, current: PlanJobAttempt | None) -> PlanJobAtte
 
 def _not_reproducible(
     node: PlannedRun | PlannedElement, current: PlanJobAttempt | None, superseded: PlanJobAttempt | None,
-) -> StudioProjectWindowMapProblem | None:
+) -> Refusal | None:
     """The Problem on an Analyze node whose current result supersedes one that ran the same code in the same environment
     on the same target and recorded another output, where either output is not kept."""
     if current is None or superseded is None or not isinstance(node, PlannedElement):
@@ -2779,16 +2785,13 @@ def _not_reproducible(
     if differing is None:
         return None
     run = node.key.run
-    return StudioProjectWindowMapProblem(
-        code="not_reproducible", path=f"payload.operations.{node.key.name}",
-        detail=f"Running {node.label or node.key.name} again with the same code and environment made a different "
-        f"{differing}.",
-        variant=run.variant, step=run.step, row=run.row,
-        place=definition_place(
+    return NotReproducible(operation=node.label or node.key.name, output=differing, at=Place(
+        variant=run.variant, step=run.step, row=run.row, path=f"payload.operations.{node.key.name}",
+        part=definition_place(
             ("payload", "operations", node.key.name), lambda _slot: None,
             element=node.key.name, element_name=node.label,
         ),
-    )
+    ))
 
 
 def _operation_values(
@@ -2892,7 +2895,7 @@ class _Refused(Exception):
 def _evaluation_standing(
     settled: SettledProjectPlan, run: PlannedRun, jobs: PlanJobAttempts,
     history: Mapping[RunKey, TrainRowHistory], view: ResultView,
-) -> tuple[EvaluationStanding, StudioProjectWindowMapProblem | None]:
+) -> tuple[EvaluationStanding, Refusal | None]:
     """The run's row, and the Problem its saved inputs give it. The Model it reads is the plan's: the compile states
     why its request cannot run as the row's Problem, and admission decodes the request it admits."""
     row = _planned_evaluation(run)
@@ -2955,16 +2958,15 @@ def _evaluation_standing(
         can_run = False
     except CannotRun as error:
         can_run = False
-        problem = StudioProjectWindowMapProblem(
-            code="cannot_run", path=error.path, detail=error.reason,
-            variant=key.variant, step=key.step, row=key.row,
-            place=definition_place(
+        problem = CannotRunRequest(detail=error.reason, at=Place(
+            variant=key.variant, step=key.step, row=key.row, path=error.path,
+            part=definition_place(
                 path_parts(error.path), run.document_ids.get,
                 variation=settled.plan.once(
                     ("evaluation_variation", run.key), lambda: variation_targets(_evaluation_params(settled, run)),
                 ),
             ),
-        )
+        ))
     attempts = jobs.by_request.get(run.request_id, ())
     success, previous = _evaluation_successes(run, jobs)
     retained = bool(attempts and attempts[-1].collected_evaluate) or (

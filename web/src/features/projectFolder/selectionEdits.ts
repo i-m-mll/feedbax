@@ -1,11 +1,12 @@
 import {
   type InputBinding, type InputRole, type JsonValue, type ProjectValueEdit, type StepReference,
-  type SelectedAxisValue, type SelectedAxisValueProblem, type Step, type StudioProjectWindowMapProblem,
+  type SelectedAxisValue, type SelectionValueMissing, type Step, type Refusal,
   type StudioSavedTrainKey, type SubsetTerms, type TextSpan,
 } from '@/generated/studioContracts';
 import { authoredPointer } from './authoredEdits';
 import { stepSelections } from './authoredInputs';
 import { savedRunId, storedClauses } from './projectWindowPlan';
+import { studioProblemDetail } from '@/components/activity/studioVocabulary';
 
 export type SelectionChange =
   | { kind: 'add'; reference: StepReference }
@@ -56,25 +57,27 @@ export interface RuleProblem {
   readonly reason: string;
   readonly span?: TextSpan;
   /** The selected axis value the rule names that no longer exists, and the axis's values that do. */
-  readonly value?: SelectedAxisValueProblem;
+  readonly value?: SelectionValueMissing;
 }
 
-const ruleProblem = (problem: StudioProjectWindowMapProblem): RuleProblem =>
-  ({ reason: problem.detail, ...problem.span && { span: problem.span }, ...problem.selection_value && { value: problem.selection_value } });
+const ruleProblem = (problem: Refusal): RuleProblem => ({
+  reason: studioProblemDetail(problem), ...problem.at?.span && { span: problem.at.span },
+  ...problem.code === 'selection_value_missing' && { value: problem },
+});
 
 /**
  * `terms` with the missing value of `value`'s clause and axis replaced by `chosen`, or dropped where that clause already
  * wants `chosen`.
  */
-export function replacedAxisValue(terms: SubsetTerms, value: SelectedAxisValueProblem, chosen: SelectedAxisValue): SubsetTerms {
+export function replacedAxisValue(terms: SubsetTerms, value: SelectionValueMissing, chosen: SelectedAxisValue): SubsetTerms {
   const clauses = terms.clauses ?? [];
-  const clause = clauses[value.clause_index];
-  if (!clause?.[value.axis]) throw new Error(`Selection has no clause ${value.clause_index} naming ${value.axis}.`);
+  const clause = clauses[value.clause];
+  if (!clause?.[value.axis]) throw new Error(`Selection has no clause ${value.clause} naming ${value.axis}.`);
   const values = clause[value.axis];
   const kept = values.flatMap((selected) => selected.id !== value.missing.id ? [selected]
     : values.some(({ id }) => id === chosen.id) ? [] : [chosen]);
   return { ...terms, clauses: storedClauses(clauses.map((each, index) =>
-    index === value.clause_index ? { ...each, [value.axis]: kept } : each)) };
+    index === value.clause ? { ...each, [value.axis]: kept } : each)) };
 }
 
 /** A selection's problems, each on the field its path names. */
@@ -97,20 +100,20 @@ const dotted = (path: string) => path.startsWith('/') ? path.slice(1).split('/')
  * or `inputs.<role>` when the role holds one reference rather than a list.
  */
 export function selectionProblems(
-  problems: readonly StudioProjectWindowMapProblem[], step: string, variant: string | null, role: string, index: number,
+  problems: readonly Refusal[], step: string, variant: string | null, role: string, index: number,
   listed: boolean,
 ): SelectionProblems {
   const own = listed ? `inputs.${role}.${index}` : `inputs.${role}`;
   const placed: { picker?: string; rule?: RuleProblem; checkpoint?: string; blockedBy: StudioSavedTrainKey[] } = { blockedBy: [] };
   for (const problem of problems) {
-    if (problem.step !== step || (problem.variant !== null && problem.variant !== variant)) continue;
-    const path = dotted(problem.path);
+    if (problem.at?.step !== step || (problem.at.variant != null && problem.at.variant !== variant)) continue;
+    const path = dotted(problem.at.path ?? '');
     const rest = path === own || path.startsWith(own + '.') ? path.slice(own.length)
       : listed && (path === `inputs.${role}.checkpoint` || path.startsWith(`inputs.${role}.checkpoint.`)) ? path.slice(`inputs.${role}`.length)
         : listed && index === 0 && path === `inputs.${role}` ? '' : undefined;
     if (rest === undefined) continue;
     if (problem.code === 'blocked_input') {
-      if (problem.blocked_by && !placed.blockedBy.some((key) => savedRunId(key) === savedRunId(problem.blocked_by!))) {
+      if (!placed.blockedBy.some((key) => savedRunId(key) === savedRunId(problem.blocked_by))) {
         placed.blockedBy.push(problem.blocked_by);
       }
       continue;
@@ -119,27 +122,27 @@ export function selectionProblems(
       placed.rule ??= ruleProblem(problem);
       continue;
     }
-    placed[rest === '.checkpoint' || rest.startsWith('.checkpoint.') ? 'checkpoint' : 'picker'] ??= problem.detail;
+    placed[rest === '.checkpoint' || rest.startsWith('.checkpoint.') ? 'checkpoint' : 'picker'] ??= studioProblemDetail(problem);
   }
   return placed;
 }
 
 /** The problem the plan reports on the rule by which `step` keeps runs of its base. */
 export function baseRuleProblem(
-  problems: readonly StudioProjectWindowMapProblem[], step: string, variant: string | null,
+  problems: readonly Refusal[], step: string, variant: string | null,
 ): RuleProblem | undefined {
-  const problem = problems.find((problem) => problem.step === step && (problem.variant === null || problem.variant === variant)
-    && (dotted(problem.path) === 'base.where' || dotted(problem.path).startsWith('base.where.')));
+  const problem = problems.find(({ at = {} }) => at.step === step && (at.variant == null || at.variant === variant)
+    && (dotted(at.path ?? '') === 'base.where' || dotted(at.path ?? '').startsWith('base.where.')));
   return problem && ruleProblem(problem);
 }
 
 /** The problem the plan reports on the rule of `step`'s sweep exception `id`. */
 export function exceptionRuleProblem(
-  problems: readonly StudioProjectWindowMapProblem[], step: string, variant: string | null, id: string,
+  problems: readonly Refusal[], step: string, variant: string | null, id: string,
 ): RuleProblem | undefined {
   const own = `sweep.exceptions.${id}.where`;
-  const problem = problems.find((problem) => problem.step === step && (problem.variant === null || problem.variant === variant)
-    && (dotted(problem.path) === own || dotted(problem.path).startsWith(own + '.')));
+  const problem = problems.find(({ at = {} }) => at.step === step && (at.variant == null || at.variant === variant)
+    && (dotted(at.path ?? '') === own || dotted(at.path ?? '').startsWith(own + '.')));
   return problem && ruleProblem(problem);
 }
 

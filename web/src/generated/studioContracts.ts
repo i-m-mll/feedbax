@@ -136,6 +136,30 @@ export type AdditiveGraphChannelTargetSpec = {
   "source_port"?: string | null;
 };
 
+export type AddressNamesNothing = {
+  "code": "address_names_nothing";
+  "at"?: Place;
+  "address": string;
+};
+
+export type AdmissionRejected = {
+  "code": "admission_rejected";
+  "at"?: Place;
+  "run": string;
+  "detail": string;
+};
+
+export type AgainWithoutRuns = {
+  "code": "again_without_runs";
+  "at"?: Place;
+};
+
+export type AmbiguousRun = {
+  "code": "ambiguous_run";
+  "at"?: Place;
+  "detail": string;
+};
+
 export type AnalysisDocument = {
   "inputs"?: AnalysisInputs;
   "operations"?: Record<string, OperationElement>;
@@ -201,6 +225,12 @@ export type AuthoredFileAddress = {
   "id": string;
 };
 
+export type AuthoredGraphVariation = {
+  "code": "authored_graph_variation";
+  "at"?: Place;
+  "detail": string;
+};
+
 export type AuthoredValue = FollowedValue | JsonValue;
 
 export type AuthoringRegistry_StudioAuthoringDeclaration_ = {
@@ -240,6 +270,25 @@ export type AxisValueRuns = {
   "kind": "axis_value";
   "axis": string;
   "value": "" | string;
+};
+
+export type BadExternalContent = {
+  "code": "bad_external_content";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type BadPointer = {
+  "code": "bad_pointer";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type BadReference = {
+  "code": "bad_reference";
+  "at"?: Place;
+  "detail": string;
+  "missing_subject"?: string | null;
 };
 
 export type BandEncodings = {
@@ -294,6 +343,13 @@ export type BestCheckpoint = {
   "best_by": string;
 };
 
+export type BlockedInput = {
+  "code": "blocked_input";
+  "at"?: Place;
+  "detail": string;
+  "blocked_by": ModelProductKey;
+};
+
 export type BoundRank = {
   "key": string;
   "variant": string;
@@ -312,6 +368,19 @@ export type CallValue = {
   "function": string;
   "args"?: Array<Expression>;
   "kwargs"?: Record<string, Expression>;
+};
+
+export type CannotResume = {
+  "code": "cannot_resume";
+  "at"?: Place;
+  "run": ModelProductKey;
+  "detail": string;
+};
+
+export type CannotRunRequest = {
+  "code": "cannot_run";
+  "at"?: Place;
+  "detail": string;
 };
 
 export type CanvasPositionSpec = {
@@ -353,6 +422,24 @@ export type CheckpointCadence = {
   "through": number;
 };
 
+export type CheckpointMethodNeeded = {
+  "code": "checkpoint_method_needed";
+  "at"?: Place;
+  "method": string;
+};
+
+export type CheckpointMisfit = {
+  "code": "checkpoint_misfit";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type CheckpointReplicatesDiffer = {
+  "code": "checkpoint_replicates_differ";
+  "at"?: Place;
+  "replicates": number;
+};
+
 export type CheckpointRule = ValidCheckpointRule | UnresolvedValue;
 
 export type CheckpointRuleAxis = {
@@ -361,6 +448,11 @@ export type CheckpointRuleAxis = {
   "optional"?: boolean;
   "path"?: InputCheckpointPath;
   "checkpoint_rule": UpdateRule;
+};
+
+export type CheckpointStateMismatch = {
+  "code": "checkpoint_state_mismatch";
+  "at"?: Place;
 };
 
 export type CloseWhenIdle = {
@@ -382,6 +474,12 @@ export type ColorEncoding = {
 };
 
 export type Combination = "cross" | "zip" | ManualCombination | GroupCombination;
+
+export type CommandFailed = {
+  "code": "command_failed";
+  "at"?: Place;
+  "detail": string;
+};
 
 export type ComponentDefinition = {
   "schema_id"?: "feedbax.spec.component_definition";
@@ -718,6 +816,12 @@ export type DocumentBase = {
   "unresolved"?: true | null;
 };
 
+export type DocumentCycle = {
+  "code": "document_cycle";
+  "at"?: Place;
+  "detail": string;
+};
+
 export type DocumentDifference = SetDocumentValue | RemoveDocumentValue | OrderDocumentMembers;
 
 export type DocumentEdit = SetProjectValue | RemoveProjectValue | OrderProjectValue | EnsureDocumentCollection;
@@ -739,30 +843,6 @@ export type DocumentReference = {
 };
 
 export type DocumentSubject = InitialModelReference_DocumentReference_ | LoadedModelReference;
-
-export type DomainCompileReport = {
-  "schema_id"?: "feedbax.spec.domain_compile_report";
-  "schema_version"?: "feedbax.spec.domain_compile_report.v1";
-  "status": "ok" | "ok_with_warnings" | "error";
-  "interior_content_hash": string;
-  "diagnostics"?: Array<DomainDiagnostic>;
-  "derived_interface"?: Record<string, JsonValue> | null;
-  "summary"?: Record<string, number>;
-};
-
-export type DomainDiagnostic = {
-  "schema_id"?: "feedbax.diagnostic.domain";
-  "schema_version"?: "feedbax.diagnostic.domain.v1";
-  "severity"?: "error" | "warning" | "info";
-  "code": string;
-  "message": string;
-  "node_ids"?: Array<string>;
-  "ports"?: Array<[string, string]>;
-  "variables"?: Array<string>;
-  "counts"?: Record<string, number> | null;
-  "location"?: Record<string, JsonValue> | null;
-  "details"?: Record<string, JsonValue>;
-};
 
 export type DrawCadence = "run" | "trial";
 
@@ -881,7 +961,7 @@ export type EvaluateModelState = {
   "source"?: StudioEvaluateValueSource | null;
   "field_sources"?: Record<string, StudioEvaluateValueSource>;
   "changed_from"?: string | null;
-  "problems"?: Array<StudioProjectWindowMapProblem>;
+  "problems"?: Array<Refusal>;
   "ungroup"?: Array<ModelUngroupEligibility>;
 };
 
@@ -892,10 +972,106 @@ export type ExecutionTargets = {
 
 export type Expression = LiteralValue | NameValue | CallValue | DrawValue | SequenceValue | UnresolvedValue;
 
+export type ExpressionArity = {
+  "code": "expression_arity";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type ExpressionCycle = {
+  "code": "expression_cycle";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type ExpressionDuplicateName = {
+  "code": "expression_duplicate_name";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type ExpressionLengthBudget = {
+  "code": "expression_length_budget";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type ExpressionLevelTooFine = {
+  "code": "expression_level_too_fine";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type ExpressionListCount = {
+  "code": "expression_list_count";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type ExpressionMissingLimit = {
+  "code": "expression_missing_limit";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type ExpressionOutOfScope = {
+  "code": "expression_out_of_scope";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type ExpressionParse = {
+  "code": "expression_parse";
+  "at"?: Place;
+  "detail": string;
+};
+
 export type ExpressionPartSite = {
   "path": Array<string | number>;
   "functions": Array<string>;
   "names": Array<string>;
+};
+
+export type ExpressionPluginMissing = {
+  "code": "expression_plugin_missing";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type ExpressionStructure = {
+  "code": "expression_structure";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type ExpressionTypeMismatch = {
+  "code": "expression_type_mismatch";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type ExpressionUnboundedLength = {
+  "code": "expression_unbounded_length";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type ExpressionUnitMismatch = {
+  "code": "expression_unit_mismatch";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type ExpressionUnknownFunction = {
+  "code": "expression_unknown_function";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type ExpressionUnknownName = {
+  "code": "expression_unknown_name";
+  "at"?: Place;
+  "detail": string;
 };
 
 export type ExternalBase = {
@@ -1031,6 +1207,12 @@ export type FileDifference = {
   "status"?: "changed" | "indeterminate";
 };
 
+export type FileRevisionUnavailable = {
+  "code": "file_revision_unavailable";
+  "at"?: Place;
+  "addresses": Array<ReplayFileAddress | ReplayDeclarationAddress>;
+};
+
 export type FollowedReference = {
   "of": string;
   "input"?: string | null;
@@ -1161,9 +1343,23 @@ export type HoldAttachment = {
   "id": string;
 };
 
+export type HostRefused = {
+  "code": "host_refused";
+  "at"?: Place;
+  "host_code": string;
+  "detail": string;
+};
+
 export type HostRuntime = {
   "backend": string;
   "devices": Array<string>;
+};
+
+export type HostUnavailable = {
+  "code": "host_unavailable";
+  "at"?: Place;
+  "host_code": string;
+  "detail": string;
 };
 
 export type ImportedModelProvenance = {
@@ -1228,6 +1424,13 @@ export type InputDifference = {
   "detail"?: string | null;
 };
 
+export type InputNotKept = {
+  "code": "input_not_kept";
+  "at"?: Place;
+  "step": string;
+  "output": string;
+};
+
 export type InputProducer = {
   "kind": StepKind;
   "product": string;
@@ -1238,7 +1441,7 @@ export type InputRole = {
   "required": boolean;
   "gathers": boolean;
   "producers": Array<InputProducer>;
-  "documents": Array<"model" | "task" | "objective" | "loaded_model">;
+  "documents": Array<RoleDocument>;
   "checkpoint_sets": boolean;
 };
 
@@ -1278,9 +1481,51 @@ export type InterventionAttachment = {
 
 export type InterventionOperation = "add" | "scale" | "clamp";
 
+export type InvalidArguments = {
+  "code": "invalid_arguments";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type InvalidDelta = {
+  "code": "invalid_delta";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type InvalidDocument = {
+  "code": "invalid_document";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type InvalidPayload = {
+  "code": "invalid_payload";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type InvalidProjectInput = {
+  "code": "invalid_project_input";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type InvalidSweep = {
+  "code": "invalid_sweep";
+  "at"?: Place;
+  "detail": string;
+};
+
 export type JaxOperation = {
   "backend": "cpu" | "gpu";
   "floating_point_bits": 32 | 64;
+};
+
+export type JobConflicted = {
+  "code": "job_conflict";
+  "at"?: Place;
+  "detail": string;
 };
 
 export type JobError = {
@@ -1316,6 +1561,11 @@ export type JobStatus = "not_run" | "not_chosen" | "cannot_run" | "stale" | "que
 export type JointDampingMode = {
   "coefficients": Record<string, number>;
   "damping": number;
+};
+
+export type KeepOfRow = {
+  "code": "keep_of_row";
+  "at"?: Place;
 };
 
 export type KeepOpen = {
@@ -1467,6 +1717,33 @@ export type MergeCards = {
   "others": Array<string>;
 };
 
+export type MissingAuthority = {
+  "code": "missing_authority";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type MissingDocument = {
+  "code": "missing_document";
+  "at"?: Place;
+  "detail": string;
+  "missing_subject"?: string | null;
+};
+
+export type MissingPackage = {
+  "code": "missing_package";
+  "at"?: Place;
+  "detail": string;
+  "package": string;
+};
+
+export type MissingStep = {
+  "code": "missing_step";
+  "at"?: Place;
+  "detail": string;
+  "missing_subject"?: string | null;
+};
+
 export type ModelAddedElement = {
   "change": "added";
   "address": ModelAddress;
@@ -1550,7 +1827,7 @@ export type ModelEditApplied = {
   "undo_token"?: ModelUndoToken | null;
   "created"?: Array<string>;
   "problems"?: Array<ModelGraphProblem>;
-  "sweep_problems"?: Array<StudioProjectWindowMapProblem>;
+  "sweep_problems"?: Array<Refusal>;
 };
 
 export type ModelEditAsked = {
@@ -1563,14 +1840,10 @@ export type ModelEditCommand = {
   "operation": AddComponent | PlaceCards | CollapseGraph | RouteWire | DeleteElements | ConnectSignal | ConnectTaskSignal | ConnectPhysical | AddPort | RemovePort | RenameElement | MovePort | SetField | SetModelAttachment | MoveWireAttachment | InsertComponentOnWire | InsertComponentOnPhysicalConnection | BringSignalIn | CopyComponents | CutComponents | DuplicateComponents | PasteComponents | GroupComponents | UngroupComposite | ResetDifference;
 };
 
-export type ModelEditProblem = {
-  "address": ModelAddress;
+export type ModelEditRefusal = {
+  "code": "model_edit_refused";
+  "at"?: Place;
   "detail": string;
-};
-
-export type ModelEditRefused = {
-  "status": "refused";
-  "problem": ModelEditProblem;
 };
 
 export type ModelEditRequest = {
@@ -1589,7 +1862,7 @@ export type ModelEditRequest = {
 };
 
 export type ModelEditResponse = {
-  "result": ModelEditApplied | ModelEditRefused | ModelEditAsked;
+  "result": ModelEditApplied | ModelEditAsked;
 };
 
 export type ModelFieldRequest = {
@@ -1658,6 +1931,11 @@ export type ModelGraphProblem = {
   "reason": string;
 };
 
+export type ModelHasNoComponents = {
+  "code": "model_has_no_components";
+  "at"?: Place;
+};
+
 export type ModelLibraryConnection = {
   "component": string;
   "target_port": string;
@@ -1669,6 +1947,12 @@ export type ModelLiteralChoice = {
 };
 
 export type ModelOrigin = InitialModelOrigin | LoadedModelOrigin | TrainedModelOrigin | SynthesizedModelOrigin;
+
+export type ModelOwnerUnsupported = {
+  "code": "model_owner_unsupported";
+  "at"?: Place;
+  "detail": string;
+};
 
 export type ModelPhysicalConnection = {
   "a": ComponentPortEnd | PhysicalBoundaryEnd;
@@ -1813,6 +2097,12 @@ export type ModelWorld = {
   "gravity": [number, number, number];
 };
 
+export type ModelsDiffer = {
+  "code": "models_differ";
+  "at"?: Place;
+  "detail": string;
+};
+
 export type MoveMember = {
   "op": "move";
   "member": Member;
@@ -1891,6 +2181,24 @@ export type NoAccountTarget = {
   "driver": string;
 };
 
+export type NoAnalyzeOperation = {
+  "code": "no_analyze_operation";
+  "at"?: Place;
+};
+
+export type NoAttemptToResume = {
+  "code": "no_attempt_to_resume";
+  "at"?: Place;
+  "run": ModelProductKey;
+};
+
+export type NoSuchOutput = {
+  "code": "no_such_output";
+  "at"?: Place;
+  "producer": string;
+  "output": string;
+};
+
 export type NodePath = Array<string | number>;
 
 export type NodeUIState = {
@@ -1904,6 +2212,30 @@ export type NodeUIState = {
 
 export type NonfiniteValue = "nan" | "inf" | "-inf";
 
+export type NotATrainRun = {
+  "code": "not_a_train_run";
+  "at"?: Place;
+  "run": ModelProductKey;
+};
+
+export type NotAnOperation = {
+  "code": "not_an_operation";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type NotReproducible = {
+  "code": "not_reproducible";
+  "at"?: Place;
+  "operation": string;
+  "output": string;
+};
+
+export type NoteWithoutSet = {
+  "code": "note_without_set";
+  "at"?: Place;
+};
+
 export type ObjectiveDocument = {
   "id": string;
   "terms"?: Array<ObjectiveTerm>;
@@ -1912,6 +2244,11 @@ export type ObjectiveDocument = {
 export type ObjectiveDocumentReference_DocumentReference_ = {
   "kind": "objective";
   "source": DocumentReference;
+};
+
+export type ObjectiveHasNoEnabledTerms = {
+  "code": "objective_has_no_enabled_terms";
+  "at"?: Place;
 };
 
 export type ObjectiveTerm = {
@@ -1997,6 +2334,20 @@ export type OutputBoundaryEnd = {
   "port": string;
 };
 
+export type OutputNotKept = {
+  "code": "output_not_kept";
+  "at"?: Place;
+  "producer": string;
+  "outputs": Array<string>;
+};
+
+export type OutputUnreadable = {
+  "code": "output_unreadable";
+  "at"?: Place;
+  "producer": string;
+  "output": string;
+};
+
 export type OutputsElement = {
   "kind": "outputs";
 };
@@ -2005,6 +2356,19 @@ export type OverridePatch = {
   "path": string;
   "value"?: JsonValue;
   "op"?: "add" | "replace" | "remove";
+};
+
+export type PackageUnavailable = {
+  "code": "package_unavailable";
+  "at"?: Place;
+  "detail": string;
+  "package": string;
+};
+
+export type PackagesUnloadable = {
+  "code": "packages_unloadable";
+  "at"?: Place;
+  "detail": string;
 };
 
 export type PanelAxis = {
@@ -2052,39 +2416,6 @@ export type Payload = Record<string, JsonValue>;
 
 export type PayloadPath = string;
 
-export type PenzaiBuilderInfo = {
-  "schema_id"?: "feedbax.spec.studio.api_transport";
-  "schema_version"?: "feedbax.spec.studio.api_transport.v3";
-  "name": string;
-  "description": string;
-  "default_params"?: Record<string, JsonValue>;
-  "input_shape"?: Array<string> | null;
-  "output_shape"?: Array<string> | null;
-  "metadata"?: Record<string, JsonValue>;
-};
-
-export type PenzaiBuilderListPayload = {
-  "schema_id"?: "feedbax.spec.studio.api_transport";
-  "schema_version"?: "feedbax.spec.studio.api_transport.v3";
-  "builders": Array<PenzaiBuilderInfo>;
-};
-
-export type PenzaiBuilderListResponse = {
-  "schema_id"?: "feedbax.spec.studio.api_transport";
-  "schema_version"?: "feedbax.spec.studio.api_transport.v3";
-  "data": PenzaiBuilderListPayload;
-};
-
-export type PenzaiNodeRequest = {
-  "schema_id"?: "feedbax.spec.studio.api_transport";
-  "schema_version"?: "feedbax.spec.studio.api_transport.v3";
-  "node_path"?: Array<string>;
-  "builder_name": string;
-  "params"?: Record<string, JsonValue>;
-  "input_port"?: string;
-  "output_port"?: string;
-};
-
 export type PhysicalBoundaryEnd = {
   "owner": "boundary";
   "port": string;
@@ -2113,7 +2444,9 @@ export type Place = {
   "variant"?: string | null;
   "step"?: string | null;
   "row"?: string | null;
+  "path"?: string | null;
   "part"?: StudioModelPlace | StudioTaskPlace | StudioObjectivePlace | StudioTrainingPlace | StudioMethodPlace | StudioAnalysisPlace | StudioInputPlace | StudioSetPlace | StudioStepPlace | null;
+  "document_pointer"?: string | null;
   "file"?: string | null;
   "pointer"?: string | null;
   "span"?: TextSpan | null;
@@ -2234,6 +2567,18 @@ export type Problem = {
 
 export type ProblemCode = "parse" | "unknown_name" | "duplicate_name" | "unknown_function" | "plugin_missing" | "arity" | "type_mismatch" | "unit_mismatch" | "level_too_fine" | "out_of_scope" | "cycle" | "unbounded_length" | "length_budget" | "missing_limit" | "list_count" | "structure";
 
+export type ProducerChanged = {
+  "code": "producer_changed";
+  "at"?: Place;
+  "producer": string;
+};
+
+export type ProducerHasNoResult = {
+  "code": "producer_has_no_result";
+  "at"?: Place;
+  "producer": string;
+};
+
 export type Project = {
   "documents"?: Record<string, Document>;
   "steps"?: Record<string, Step>;
@@ -2246,7 +2591,25 @@ export type ProjectConfiguration = {
   "settings"?: Payload;
 };
 
+export type ProjectFileUnavailable = {
+  "code": "project_file_unavailable";
+  "at"?: Place;
+};
+
+export type ProjectInvalid = {
+  "code": "project_invalid";
+  "at"?: Place;
+  "detail": string;
+};
+
 export type ProjectModelArchive = string;
+
+export type ProjectTicketRefused = {
+  "code": "ticket_refused";
+  "at"?: Place;
+  "fault": string;
+  "detail": string;
+};
 
 export type ProjectValueEdit = SetProjectValue | RemoveProjectValue | OrderProjectValue;
 
@@ -2265,6 +2628,13 @@ export type ProjectWindowSection = string;
 export type ProjectWindowSlot = "primary" | "secondary";
 
 export type ProjectWindowView = "runs" | "model" | "task" | "objective" | "set" | "training" | "scene" | "results" | "analysis" | "figures" | "document";
+
+export type ProtocolDiffers = {
+  "code": "protocol_differs";
+  "at"?: Place;
+  "service": number;
+  "client": number;
+};
 
 export type PythonTaskSelection = {
   "type": string;
@@ -2286,6 +2656,13 @@ export type RangeValues = {
   "scale"?: "linear" | "log";
 };
 
+export type ReadByHeavyStep = {
+  "code": "read_by_heavy_step";
+  "at"?: Place;
+  "reader": Place;
+  "detail": string;
+};
+
 export type ReadyTarget = {
   "state": "ready";
 };
@@ -2299,6 +2676,8 @@ export type ReceiptValidity = {
 export type Reduction = "mean" | "sum" | "last" | "max";
 
 export type Reference = StepReference | RunReference | OmittedReference | DocumentInputReference | FollowedReference;
+
+export type Refusal = ValueMissing | ValueWrongType | ValueNotAbove | ValueBelowMinimum | ValueNotBelow | ValueAboveMaximum | ValueNotOneOf | TextTooLong | TextTooShort | TooManyItems | TooFewItems | ValueNotExpected | ValueNotValid | MissingStep | StepCycle | MissingDocument | DocumentCycle | BadPointer | BadReference | MissingAuthority | BadExternalContent | InvalidPayload | AuthoredGraphVariation | InvalidDelta | InvalidSweep | UnknownRow | UnboundRequired | UnknownSchema | InvalidDocument | UnsupportedPlan | ModelsDiffer | BlockedInput | MissingPackage | PackageUnavailable | ExpressionParse | ExpressionUnknownName | ExpressionDuplicateName | ExpressionUnknownFunction | ExpressionPluginMissing | ExpressionArity | ExpressionTypeMismatch | ExpressionUnitMismatch | ExpressionLevelTooFine | ExpressionOutOfScope | ExpressionCycle | ExpressionUnboundedLength | ExpressionLengthBudget | ExpressionMissingLimit | ExpressionListCount | ExpressionStructure | CannotRunRequest | CheckpointMisfit | SetFieldInvalid | ModelOwnerUnsupported | UndeclaredMetric | CheckpointReplicatesDiffer | CheckpointMethodNeeded | CheckpointStateMismatch | ModelHasNoComponents | ObjectiveHasNoEnabledTerms | SetNeedsTask | InputNotKept | NotReproducible | ResultsUnread | StatusUnavailable | ProjectInvalid | InvalidProjectInput | JobConflicted | RuleRefused | HostUnavailable | HostRefused | ProjectFileUnavailable | RevisionChanged | RunsUnconfirmed | TrialViewUnavailable | ModelEditRefusal | UnknownRun | AmbiguousRun | SideRunKind | SideRunPath | SideRunIsARow | StepChanged | SideRunLive | UnknownSideRun | UnknownResult | NotAnOperation | ReadByHeavyStep | ReleaseRefused | UnknownCommand | InvalidArguments | AdmissionRejected | NoteWithoutSet | AgainWithoutRuns | UnknownAddress | AddressNamesNothing | KeepOfRow | NoAnalyzeOperation | NotATrainRun | NoAttemptToResume | CannotResume | RetirementRefused | RetirementOfKept | UnknownSelector | PackagesUnloadable | StoreCheckRefused | StoreRefused | StudioNotRunning | ServiceFailed | ProjectTicketRefused | StudioUnreachable | TicketWaiting | ProtocolDiffers | CommandFailed | ProducerHasNoResult | OutputNotKept | UpdateNotSaved | NoSuchOutput | ProducerChanged | OutputUnreadable | ResultNotKept | SelectionValueMissing | FileRevisionUnavailable;
 
 export type RegisteredComponent = {
   "kind": "definition";
@@ -2320,6 +2699,12 @@ export type RegistryDifference = {
   "kind"?: "registry";
   "before": RegistryBinding;
   "after": RegistryBinding | null;
+};
+
+export type ReleaseRefused = {
+  "code": "release_refused";
+  "at"?: Place;
+  "detail": string;
 };
 
 export type RemoveAxisValue = {
@@ -2650,7 +3035,16 @@ export type Rest = {
   "kind"?: "rest";
 };
 
-export type ResultKeepingRefusalCode = "unknown_result" | "not_an_operation" | "read_by_heavy_step" | "release_refused";
+export type ResultNotKept = {
+  "code": "result_not_kept";
+  "at"?: Place;
+  "descriptor": DatasetDescriptor;
+};
+
+export type ResultsUnread = {
+  "code": "results_unread";
+  "at"?: Place;
+};
 
 export type RetainedObservableSpec = {
   "id"?: string;
@@ -2680,6 +3074,27 @@ export type RetentionPolicySpec = {
   "reason"?: string | null;
   "metadata"?: Record<string, JsonValue>;
 };
+
+export type RetirementOfKept = {
+  "code": "retirement_of_kept";
+  "at"?: Place;
+  "address": string;
+};
+
+export type RetirementRefused = {
+  "code": "retirement_refused";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type RevisionChanged = {
+  "code": "revision_changed";
+  "at"?: Place;
+  "current": string;
+  "resource": "project" | "presentation";
+};
+
+export type RoleDocument = "model" | "task" | "objective" | "loaded_model";
 
 export type RootDocument = {
   "schema": string;
@@ -2712,6 +3127,12 @@ export type Row = {
 export type RuleEncodings = {
   "axis": "x" | "y";
   "at": Name | VariableBinding | number;
+};
+
+export type RuleRefused = {
+  "code": "rule_refused";
+  "at"?: Place;
+  "detail": string;
 };
 
 export type RunAction = "submit" | "live" | "settled" | "cannot";
@@ -2813,6 +3234,12 @@ export type RunPodNoAccount = {
 
 export type RunReference = {
   "run": string;
+};
+
+export type RunsUnconfirmed = {
+  "code": "runs_unconfirmed";
+  "at"?: Place;
+  "runs": Array<ModelProductKey>;
 };
 
 export type SampleValues = {
@@ -2974,9 +3401,12 @@ export type SelectedAxisValue = {
   "label": string;
 };
 
-export type SelectedAxisValueProblem = {
-  "clause_index": number;
+export type SelectionValueMissing = {
+  "code": "selection_value_missing";
+  "at"?: Place;
   "axis": string;
+  "label": string;
+  "clause": number;
   "missing": SelectedAxisValue;
   "remaining": Array<SelectedAxisValue>;
 };
@@ -2989,6 +3419,12 @@ export type SequenceValue = {
   "first": Expression;
   "last": Expression;
   "count"?: Expression | null;
+};
+
+export type ServiceFailed = {
+  "code": "service_failed";
+  "at"?: Place;
+  "detail": string;
 };
 
 export type SessionTarget = {
@@ -3098,6 +3534,12 @@ export type SetField = {
   "value": JsonValue;
 };
 
+export type SetFieldInvalid = {
+  "code": "set_field_invalid";
+  "at"?: Place;
+  "detail": string;
+};
+
 export type SetFieldSampling = {
   "kind": "set_field_sampling";
   "step": string;
@@ -3144,6 +3586,11 @@ export type SetMemberCoordinates = {
 export type SetModelAttachment = {
   "op": "set_attachment";
   "difference": AddModelAttachment | ChangeModelAttachment | RemoveModelAttachment;
+};
+
+export type SetNeedsTask = {
+  "code": "set_needs_task";
+  "at"?: Place;
 };
 
 export type SetProjectValue = {
@@ -3228,6 +3675,30 @@ export type SetVariableOrigin = {
 };
 
 export type Sha256 = string;
+
+export type SideRunIsARow = {
+  "code": "side_run_is_a_row";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type SideRunKind = {
+  "code": "side_run_kind";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type SideRunLive = {
+  "code": "side_run_live";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type SideRunPath = {
+  "code": "side_run_path";
+  "at"?: Place;
+  "detail": string;
+};
 
 export type SideRunRecord = {
   "schema_version": "feedbax.side_run.v1";
@@ -3360,6 +3831,11 @@ export type StackCoordinateKind = "member" | "axis" | "axis_value" | "step_ident
 
 export type StateReset = "trial" | "epoch";
 
+export type StatusUnavailable = {
+  "code": "check_failed";
+  "at"?: Place;
+};
+
 export type Step = {
   "kind": StepKind;
   "label": string;
@@ -3381,6 +3857,18 @@ export type StepBase = {
   "where"?: BaseRuns | null;
   "optional"?: boolean;
   "unresolved"?: true | null;
+};
+
+export type StepChanged = {
+  "code": "step_changed";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type StepCycle = {
+  "code": "step_cycle";
+  "at"?: Place;
+  "detail": string;
 };
 
 export type StepInput = {
@@ -3416,7 +3904,19 @@ export type StepRuns = {
 
 export type StopMode = "checkpoint" | "force";
 
+export type StoreCheckRefused = {
+  "code": "store_check_refused";
+  "at"?: Place;
+  "detail": string;
+};
+
 export type StoreKind = "all_readers" | "selected_readers" | "sweep_value" | "set_entry" | "row_exception" | "variant" | "other_runs" | "whole_step";
+
+export type StoreRefused = {
+  "code": "store_refused";
+  "at"?: Place;
+  "detail": string;
+};
 
 export type StoreTransferProgress = {
   "verified_bytes": number;
@@ -3845,7 +4345,7 @@ export type StudioAnalyzeAuthoring = {
   "changed"?: Array<Pointer>;
   "files"?: Array<StudioProjectFilePatch>;
   "created"?: Array<CreateNamedDocument>;
-  "problems"?: Array<StudioProjectWindowMapProblem>;
+  "problems"?: Array<Refusal>;
 };
 
 export type StudioAnalyzeChange = StudioAnalyzeWire | StudioAnalyzeDeclare | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset | StudioAnalyzeAddFigureLayer;
@@ -3937,11 +4437,6 @@ export type StudioAuthoredFileRevision = {
   "revision": Sha256;
 };
 
-export type StudioAuthoredFileRevisionsUnavailable = {
-  "code": "file_revision_unavailable";
-  "addresses": Array<ReplayFileAddress | ReplayDeclarationAddress>;
-};
-
 export type StudioAuthoredFiles = {
   "files": Array<StudioAuthoredFile>;
 };
@@ -3951,7 +4446,6 @@ export type StudioAuthoredFilesRead = {
 };
 
 export type StudioAuthoringCatalog = {
-  "step_inputs": Record<string, Record<string, InputRole>>;
   "analyze_inputs": Record<string, InputRole>;
   "tasks": StudioTaskCatalog;
   "registries": StudioAuthoringRegistries;
@@ -4053,7 +4547,7 @@ export type StudioBoundBestSubject = {
 export type StudioCheckpointRuleEdit = {
   "revision": string;
   "files": Array<StudioProjectFilePatch>;
-  "problems"?: Array<StudioProjectWindowMapProblem>;
+  "problems"?: Array<Refusal>;
   "store_choices"?: Array<StudioStoreChoice> | null;
 };
 
@@ -4118,6 +4612,11 @@ export type StudioCoordinateChoice = {
   "value": Name;
   "label": string;
   "values": StudioListedValues | StudioRunValues;
+};
+
+export type StudioCursor = {
+  "instance": string;
+  "position": number;
 };
 
 export type StudioDefinitionChange = {
@@ -4280,13 +4779,8 @@ export type StudioEvaluationResultDetail = {
   "bound_subject"?: StudioBoundBestSubject | null;
 };
 
-export type StudioEventReset = {
-  "cursor": number;
-  "oldest_cursor": number;
-};
-
 export type StudioEventWatermark = {
-  "cursor": number;
+  "cursor": StudioCursor;
 };
 
 export type StudioFamily = {
@@ -4487,6 +4981,18 @@ export type StudioJobEventHistory = {
   "events": Array<StudioJobEvent>;
 };
 
+export type StudioJobFrame = {
+  "job_id": string;
+  "completed_updates": number;
+  "trajectory": TrainingTrajectoryPayload;
+};
+
+export type StudioJobLog = {
+  "text": string;
+  "start": number;
+  "end": number;
+};
+
 export type StudioJobResumeRequest = {
   "token": string;
   "until"?: number | null;
@@ -4495,8 +5001,7 @@ export type StudioJobResumeRequest = {
 export type StudioJobSnapshot = {
   "jobs": Array<StudioActivityJob>;
   "unreadable": Array<StudioUnreadableJob>;
-  "cursor": number;
-  "oldest_cursor": number;
+  "cursor": StudioCursor;
   "sessions": Array<StudioLocalSession | StudioRemoteSession>;
   "remote_version"?: number | null;
   "machine_catalog_version"?: number | null;
@@ -4634,7 +5139,11 @@ export type StudioMemberCommand = {
 export type StudioMemberCommandResult = {
   "member": string;
   "snapshot": StudioProjectSnapshot;
-  "problems"?: Array<StudioProjectWindowMapProblem>;
+  "problems"?: Array<Refusal>;
+};
+
+export type StudioMemberKey = {
+  "key": string;
 };
 
 export type StudioMemberName = {
@@ -4645,6 +5154,11 @@ export type StudioMemberName = {
 export type StudioMemberNameRequest = {
   "revision": Sha256;
   "member": StudioNewDocumentName | StudioNewStepName | StudioNewElementName;
+};
+
+export type StudioMemberRange = {
+  "first"?: number;
+  "count"?: number | null;
 };
 
 export type StudioMethodPlace = {
@@ -4685,6 +5199,12 @@ export type StudioNewElementName = {
 export type StudioNewStepName = {
   "kind": "step";
   "step": StepKind;
+};
+
+export type StudioNotRunning = {
+  "code": "studio_not_running";
+  "at"?: Place;
+  "detail": string;
 };
 
 export type StudioObjectivePlace = {
@@ -4781,7 +5301,7 @@ export type StudioPlanMap = {
   "steps": Array<StudioPlanStep>;
   "rows": Array<StudioPlanMapRow>;
   "edges": Array<StudioPlanEdge>;
-  "problems": Array<StudioProjectWindowMapProblem>;
+  "problems": Array<Refusal>;
   "requests"?: Array<StudioPlanRequest>;
   "evaluations"?: Array<StudioPlanEvaluationRow>;
   "analysis_elements"?: Array<StudioPlanElement>;
@@ -4969,6 +5489,12 @@ export type StudioProjectNew = {
   "example"?: string | null;
 };
 
+export type StudioProjectOpened = {
+  "configuration": ProjectConfiguration;
+  "snapshot": StudioProjectSnapshot;
+  "cursor": StudioCursor;
+};
+
 export type StudioProjectPatch = {
   "address": AuthoredFileAddress;
   "patches": Array<ProjectValueEdit>;
@@ -5019,7 +5545,7 @@ export type StudioProjectSnapshot = {
   "default_keep_superseded_days"?: number | null;
   "composed"?: Record<string, JsonValue>;
   "report_values": Record<string, StudioReportValues>;
-  "problems"?: Array<StudioProjectWindowMapProblem>;
+  "problems"?: Array<Refusal>;
 };
 
 export type StudioProjectWindowMap = {
@@ -5027,7 +5553,7 @@ export type StudioProjectWindowMap = {
   "steps": Array<StudioProjectWindowMapStep>;
   "rows": Array<StudioProjectWindowMapRow>;
   "edges": Array<StudioProjectWindowMapEdge>;
-  "problems": Array<StudioProjectWindowMapProblem>;
+  "problems": Array<Refusal>;
   "requests"?: Array<StudioPlanRequest>;
   "evaluations"?: Array<StudioSavedEvaluationRow>;
   "analysis_elements"?: Array<StudioProjectWindowMapElement>;
@@ -5106,25 +5632,6 @@ export type StudioProjectWindowMapInputAxis = {
   "label": string | null;
   "carries": Array<string>;
   "axis_value": string;
-};
-
-export type StudioProjectWindowMapProblem = {
-  "code": string;
-  "path": string;
-  "detail": string;
-  "variant": string | null;
-  "step": string | null;
-  "row": string | null;
-  "place": StudioModelPlace | StudioTaskPlace | StudioObjectivePlace | StudioTrainingPlace | StudioMethodPlace | StudioAnalysisPlace | StudioInputPlace | StudioSetPlace | StudioStepPlace | null;
-  "missing_subject"?: string | null;
-  "document_path"?: string | null;
-  "address"?: string | null;
-  "layer"?: string | null;
-  "authored_path"?: string | null;
-  "blocked_by"?: StudioSavedTrainKey | null;
-  "span"?: TextSpan | null;
-  "selection_value"?: SelectedAxisValueProblem | null;
-  "package"?: string | null;
 };
 
 export type StudioProjectWindowMapRequest = {
@@ -5300,13 +5807,6 @@ export type StudioResultKeepRequest = {
   "chosen_steps"?: Array<string>;
 };
 
-export type StudioResultKeepingRefusal = {
-  "code": ResultKeepingRefusalCode;
-  "path": string;
-  "detail": string;
-  "reader"?: string | null;
-};
-
 export type StudioResultNotice = {
   "job_id": string;
   "notice": VersionNotice;
@@ -5344,6 +5844,11 @@ export type StudioRunDetailsRead = {
   "keys": Array<StudioSavedTrainKey>;
 };
 
+export type StudioRunEvents = {
+  "cursor": StudioCursor;
+  "events": Array<StudioJobEvent>;
+};
+
 export type StudioRunFollowed = {
   "project_id": string;
   "revision": string;
@@ -5357,9 +5862,8 @@ export type StudioRunFollowedMember = {
   "element"?: string | null;
 };
 
-export type StudioRunRefusal = {
-  "code": "runs_unconfirmed";
-  "run_keys": Array<StudioSavedTrainKey>;
+export type StudioRunFrame = {
+  "frame": StudioJobFrame | null;
 };
 
 export type StudioRunRuleCheck = {
@@ -5615,7 +6119,7 @@ export type StudioSetEdit = {
   "created"?: Array<CreateNamedDocument>;
   "selected"?: StudioAxisValue | null;
   "entry"?: StudioSetEntryRef | null;
-  "problems"?: Array<StudioProjectWindowMapProblem>;
+  "problems"?: Array<Refusal>;
   "store_choices"?: Array<StudioStoreChoice> | null;
 };
 
@@ -5679,10 +6183,30 @@ export type StudioSetMemberValue = {
   "value": AuthoredExpressionValue;
 };
 
+export type StudioSetMembers = {
+  "count": number;
+  "members": Array<StudioSetPlacedMember>;
+};
+
+export type StudioSetMembersRequest = {
+  "revision": string;
+  "set": string;
+  "entry": string;
+  "members"?: StudioMemberRange | StudioMemberKey;
+};
+
 export type StudioSetPlace = {
   "part": "set";
   "set": string;
   "entry"?: string | null;
+};
+
+export type StudioSetPlacedMember = {
+  "key": string;
+  "label": string;
+  "indices": Record<string, string>;
+  "variables": Array<StudioSetMemberValue>;
+  "ordinal": number;
 };
 
 export type StudioSetUse = {
@@ -5783,12 +6307,6 @@ export type StudioSideRunPromoted = {
   "revision": Sha256;
   "run": StudioSavedTrainKey;
   "kept": boolean;
-};
-
-export type StudioSideRunRefusal = {
-  "code": "unknown_run" | "ambiguous_run" | "side_run_kind" | "side_run_path" | "side_run_is_a_row" | "step_changed" | "side_run_live" | "unknown_side_run";
-  "path": string;
-  "detail": string;
 };
 
 export type StudioSideRunRerun = {
@@ -6027,7 +6545,7 @@ export type StudioTrainMetricSeries = {
 export type StudioTrainStartEdit = {
   "revision": Sha256;
   "files": Array<StudioProjectFilePatch>;
-  "problems"?: Array<StudioProjectWindowMapProblem>;
+  "problems"?: Array<Refusal>;
 };
 
 export type StudioTrainStartRequest = {
@@ -6293,6 +6811,12 @@ export type StudioTrialVariable = {
   "set_entry"?: StudioSetVariableOrigin | null;
 };
 
+export type StudioUnreachable = {
+  "code": "studio_unreachable";
+  "at"?: Place;
+  "detail": string;
+};
+
 export type StudioUnreadableJob = {
   "project_id": string;
   "job_id": string;
@@ -6309,6 +6833,7 @@ export type StudioUnreadableProject = {
 };
 
 export type StudioValidationMember = {
+  "ordinal": number;
   "label": string;
   "variables": Record<string, AuthoredExpressionValue>;
   "epoch_steps": Record<string, AuthoredExpressionValue>;
@@ -6318,6 +6843,7 @@ export type StudioValidationMembers = StudioValidationMembersListed | StudioVali
 
 export type StudioValidationMembersListed = {
   "kind": "listed";
+  "count": number;
   "members": Array<StudioValidationMember>;
 };
 
@@ -6329,6 +6855,7 @@ export type StudioValidationMembersRefused = {
 export type StudioValidationMembersRequest = {
   "key": string;
   "trial": StoredValidationTrial;
+  "range"?: StudioMemberRange;
 };
 
 export type StudioValueChoices = {
@@ -6593,6 +7120,13 @@ export type TextTooShort = {
   "code": "text_too_short";
   "at"?: Place;
   "minimum": number;
+};
+
+export type TicketWaiting = {
+  "code": "ticket_waiting";
+  "at"?: Place;
+  "state": string;
+  "seconds": number;
 };
 
 export type TimeValue = {
@@ -6894,9 +7428,75 @@ export type TrialVariablePlace = {
   "id": string;
 };
 
+export type TrialViewUnavailable = {
+  "code": "trial_view_unavailable";
+  "at"?: Place;
+};
+
+export type UnboundRequired = {
+  "code": "unbound_required";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type UndeclaredMetric = {
+  "code": "undeclared_metric";
+  "at"?: Place;
+  "detail": string;
+};
+
 export type UngroupComposite = {
   "op": "ungroup";
   "address": ModelAddress;
+};
+
+export type UnknownAddress = {
+  "code": "unknown_address";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type UnknownCommand = {
+  "code": "unknown_command";
+  "at"?: Place;
+  "command": string;
+};
+
+export type UnknownResult = {
+  "code": "unknown_result";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type UnknownRow = {
+  "code": "unknown_row";
+  "at"?: Place;
+  "detail": string;
+  "missing_subject"?: string | null;
+};
+
+export type UnknownRun = {
+  "code": "unknown_run";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type UnknownSchema = {
+  "code": "unknown_schema";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type UnknownSelector = {
+  "code": "unknown_selector";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type UnknownSideRun = {
+  "code": "unknown_side_run";
+  "at"?: Place;
+  "detail": string;
 };
 
 export type UnreachableTarget = {
@@ -6907,6 +7507,12 @@ export type UnreachableTarget = {
 export type UnresolvedValue = {
   "kind"?: "unresolved";
   "text": string;
+};
+
+export type UnsupportedPlan = {
+  "code": "unsupported_plan";
+  "at"?: Place;
+  "detail": string;
 };
 
 export type Until = {
@@ -6923,6 +7529,14 @@ export type UpdateCadence = {
 
 export type UpdateCheckpoint = {
   "at": number;
+};
+
+export type UpdateNotSaved = {
+  "code": "update_not_saved";
+  "at"?: Place;
+  "producer": string;
+  "updates": Array<number>;
+  "nearest": number;
 };
 
 export type UpdateRule = Array<UpdateCheckpoint | UpdateCadence>;
@@ -7304,14 +7918,12 @@ export const reportDocumentSchemaId = "feedbax.report_document.v1";
 export const subsetDocumentSchemaId = "subset";
 
 export type RefusalKind = "refused" | "conflict" | "unavailable";
-export type RefusalSlot = "number" | "literal" | "authored" | "name" | "place" | "run" | "server";
+export type RefusalSlot = "number" | "literal" | "authored" | "name" | "key" | "place" | "run" | "record" | "server";
 export interface RefusalText {
   readonly kind: RefusalKind;
   readonly template: string;
   readonly slots: { readonly [parameter: string]: RefusalSlot };
 }
-
-export type Refusal = ValueMissing | ValueWrongType | ValueNotAbove | ValueBelowMinimum | ValueNotBelow | ValueAboveMaximum | ValueNotOneOf | TextTooLong | TextTooShort | TooManyItems | TooFewItems | ValueNotExpected | ValueNotValid;
 
 export const refusalTexts = {
   "value_missing": {
@@ -7396,8 +8008,1058 @@ export const refusalTexts = {
     "kind": "refused",
     "template": "This value is not valid here.",
     "slots": {}
+  },
+  "missing_step": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server",
+      "missing_subject": "key"
+    }
+  },
+  "step_cycle": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "missing_document": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server",
+      "missing_subject": "key"
+    }
+  },
+  "document_cycle": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "bad_pointer": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "bad_reference": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server",
+      "missing_subject": "key"
+    }
+  },
+  "missing_authority": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "bad_external_content": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "invalid_payload": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "authored_graph_variation": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "invalid_delta": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "invalid_sweep": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "unknown_row": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server",
+      "missing_subject": "key"
+    }
+  },
+  "unbound_required": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "unknown_schema": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "invalid_document": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "unsupported_plan": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "models_differ": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "blocked_input": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server",
+      "blocked_by": "run"
+    }
+  },
+  "missing_package": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server",
+      "package": "name"
+    }
+  },
+  "package_unavailable": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server",
+      "package": "name"
+    }
+  },
+  "expression_parse": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "expression_unknown_name": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "expression_duplicate_name": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "expression_unknown_function": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "expression_plugin_missing": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "expression_arity": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "expression_type_mismatch": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "expression_unit_mismatch": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "expression_level_too_fine": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "expression_out_of_scope": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "expression_cycle": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "expression_unbounded_length": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "expression_length_budget": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "expression_missing_limit": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "expression_list_count": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "expression_structure": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "cannot_run": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "checkpoint_misfit": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "set_field_invalid": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "model_owner_unsupported": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "undeclared_metric": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "checkpoint_replicates_differ": {
+    "kind": "refused",
+    "template": "The checkpoint has {replicates} replicates.",
+    "slots": {
+      "replicates": "number"
+    }
+  },
+  "checkpoint_method_needed": {
+    "kind": "refused",
+    "template": "Carrying state needs the checkpoint's method, {method}.",
+    "slots": {
+      "method": "name"
+    }
+  },
+  "checkpoint_state_mismatch": {
+    "kind": "refused",
+    "template": "Carrying training state needs a Model with the checkpoint's learned values and no others.",
+    "slots": {}
+  },
+  "model_has_no_components": {
+    "kind": "refused",
+    "template": "Model has no components.",
+    "slots": {}
+  },
+  "objective_has_no_enabled_terms": {
+    "kind": "refused",
+    "template": "Objective has no enabled terms.",
+    "slots": {}
+  },
+  "set_needs_task": {
+    "kind": "refused",
+    "template": "A Set field needs a Task document.",
+    "slots": {}
+  },
+  "input_not_kept": {
+    "kind": "refused",
+    "template": "{step} does not keep {output}. Keep it to read it here.",
+    "slots": {
+      "step": "name",
+      "output": "name"
+    }
+  },
+  "not_reproducible": {
+    "kind": "refused",
+    "template": "Running {operation} again with the same code and environment made a different {output}.",
+    "slots": {
+      "operation": "name",
+      "output": "name"
+    }
+  },
+  "results_unread": {
+    "kind": "unavailable",
+    "template": "Results unavailable",
+    "slots": {}
+  },
+  "check_failed": {
+    "kind": "unavailable",
+    "template": "Status unavailable",
+    "slots": {}
+  },
+  "project_invalid": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "invalid_project_input": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "job_conflict": {
+    "kind": "conflict",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "rule_refused": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "host_unavailable": {
+    "kind": "unavailable",
+    "template": "{detail}",
+    "slots": {
+      "host_code": "key",
+      "detail": "server"
+    }
+  },
+  "host_refused": {
+    "kind": "conflict",
+    "template": "{detail}",
+    "slots": {
+      "host_code": "key",
+      "detail": "server"
+    }
+  },
+  "project_file_unavailable": {
+    "kind": "unavailable",
+    "template": "A project file could not be read or written.",
+    "slots": {}
+  },
+  "revision_changed": {
+    "kind": "conflict",
+    "template": "The {resource} changed before this edit.",
+    "slots": {
+      "current": "key",
+      "resource": "literal"
+    }
+  },
+  "runs_unconfirmed": {
+    "kind": "refused",
+    "template": "Confirm the long runs {runs} to start them.",
+    "slots": {
+      "runs": "run"
+    }
+  },
+  "trial_view_unavailable": {
+    "kind": "conflict",
+    "template": "The trial view changed; read it again.",
+    "slots": {}
+  },
+  "model_edit_refused": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "unknown_run": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "ambiguous_run": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "side_run_kind": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "side_run_path": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "side_run_is_a_row": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "step_changed": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "side_run_live": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "unknown_side_run": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "unknown_result": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "not_an_operation": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "read_by_heavy_step": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "reader": "place",
+      "detail": "server"
+    }
+  },
+  "release_refused": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "unknown_command": {
+    "kind": "refused",
+    "template": "Unknown command {command}.",
+    "slots": {
+      "command": "authored"
+    }
+  },
+  "invalid_arguments": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "admission_rejected": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "run": "key",
+      "detail": "server"
+    }
+  },
+  "note_without_set": {
+    "kind": "refused",
+    "template": "--note notes a side run, which --set launches.",
+    "slots": {}
+  },
+  "again_without_runs": {
+    "kind": "refused",
+    "template": "--again runs the selected rows again; select them.",
+    "slots": {}
+  },
+  "unknown_address": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "address_names_nothing": {
+    "kind": "refused",
+    "template": "{address} names nothing.",
+    "slots": {
+      "address": "authored"
+    }
+  },
+  "keep_of_row": {
+    "kind": "refused",
+    "template": "Whether a result is kept is set for an operation or a step, not for a row.",
+    "slots": {}
+  },
+  "no_analyze_operation": {
+    "kind": "refused",
+    "template": "The addresses name no Analyze operation.",
+    "slots": {}
+  },
+  "not_a_train_run": {
+    "kind": "refused",
+    "template": "{run} is not a Train run.",
+    "slots": {
+      "run": "run"
+    }
+  },
+  "no_attempt_to_resume": {
+    "kind": "refused",
+    "template": "{run} has no Train attempt to resume.",
+    "slots": {
+      "run": "run"
+    }
+  },
+  "cannot_resume": {
+    "kind": "refused",
+    "template": "{run}: {detail}",
+    "slots": {
+      "run": "run",
+      "detail": "server"
+    }
+  },
+  "retirement_refused": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "retirement_of_kept": {
+    "kind": "refused",
+    "template": "{address} is marked kept; Stop Keeping Result first.",
+    "slots": {
+      "address": "authored"
+    }
+  },
+  "unknown_selector": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "packages_unloadable": {
+    "kind": "refused",
+    "template": "The installed packages could not be loaded: {detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "store_check_refused": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "store_refused": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "studio_not_running": {
+    "kind": "unavailable",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "service_failed": {
+    "kind": "unavailable",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "ticket_refused": {
+    "kind": "refused",
+    "template": "Studio refused the project: {detail}.",
+    "slots": {
+      "fault": "key",
+      "detail": "server"
+    }
+  },
+  "studio_unreachable": {
+    "kind": "unavailable",
+    "template": "Studio did not answer: {detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "ticket_waiting": {
+    "kind": "unavailable",
+    "template": "Studio was still {state} the project's backend after {seconds} s without a word.",
+    "slots": {
+      "state": "name",
+      "seconds": "number"
+    }
+  },
+  "protocol_differs": {
+    "kind": "unavailable",
+    "template": "The Studio Service speaks protocol {service}; this command speaks {client}.",
+    "slots": {
+      "service": "number",
+      "client": "number"
+    }
+  },
+  "command_failed": {
+    "kind": "unavailable",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "producer_has_no_result": {
+    "kind": "refused",
+    "template": "The step this reads has no result yet.",
+    "slots": {
+      "producer": "key"
+    }
+  },
+  "output_not_kept": {
+    "kind": "refused",
+    "template": "{outputs} is not kept. Keep it, or run its step again.",
+    "slots": {
+      "producer": "key",
+      "outputs": "name"
+    }
+  },
+  "update_not_saved": {
+    "kind": "refused",
+    "template": "Update {updates} was not saved; the nearest saved update is {nearest}.",
+    "slots": {
+      "producer": "key",
+      "updates": "number",
+      "nearest": "number"
+    }
+  },
+  "no_such_output": {
+    "kind": "refused",
+    "template": "The step this reads makes no {output}.",
+    "slots": {
+      "producer": "key",
+      "output": "name"
+    }
+  },
+  "producer_changed": {
+    "kind": "conflict",
+    "template": "The step this reads has a new result since it was reviewed.",
+    "slots": {
+      "producer": "key"
+    }
+  },
+  "output_unreadable": {
+    "kind": "refused",
+    "template": "The saved {output} cannot be read.",
+    "slots": {
+      "producer": "key",
+      "output": "name"
+    }
+  },
+  "result_not_kept": {
+    "kind": "refused",
+    "template": "This output was not kept.",
+    "slots": {
+      "descriptor": "record"
+    }
+  },
+  "selection_value_missing": {
+    "kind": "refused",
+    "template": "{axis} no longer has {label}.",
+    "slots": {
+      "axis": "name",
+      "label": "name",
+      "clause": "number",
+      "missing": "record",
+      "remaining": "record"
+    }
+  },
+  "file_revision_unavailable": {
+    "kind": "refused",
+    "template": "A revision of a project file is no longer held.",
+    "slots": {
+      "addresses": "record"
+    }
   }
 } as const satisfies Record<Refusal['code'], RefusalText>;
+
+/** The contract that checks each code's record. */
+export const refusalContracts = {
+  "value_missing": "ValueMissing",
+  "value_wrong_type": "ValueWrongType",
+  "value_not_above": "ValueNotAbove",
+  "value_below_minimum": "ValueBelowMinimum",
+  "value_not_below": "ValueNotBelow",
+  "value_above_maximum": "ValueAboveMaximum",
+  "value_not_one_of": "ValueNotOneOf",
+  "text_too_long": "TextTooLong",
+  "text_too_short": "TextTooShort",
+  "too_many_items": "TooManyItems",
+  "too_few_items": "TooFewItems",
+  "value_not_expected": "ValueNotExpected",
+  "value_not_valid": "ValueNotValid",
+  "missing_step": "MissingStep",
+  "step_cycle": "StepCycle",
+  "missing_document": "MissingDocument",
+  "document_cycle": "DocumentCycle",
+  "bad_pointer": "BadPointer",
+  "bad_reference": "BadReference",
+  "missing_authority": "MissingAuthority",
+  "bad_external_content": "BadExternalContent",
+  "invalid_payload": "InvalidPayload",
+  "authored_graph_variation": "AuthoredGraphVariation",
+  "invalid_delta": "InvalidDelta",
+  "invalid_sweep": "InvalidSweep",
+  "unknown_row": "UnknownRow",
+  "unbound_required": "UnboundRequired",
+  "unknown_schema": "UnknownSchema",
+  "invalid_document": "InvalidDocument",
+  "unsupported_plan": "UnsupportedPlan",
+  "models_differ": "ModelsDiffer",
+  "blocked_input": "BlockedInput",
+  "missing_package": "MissingPackage",
+  "package_unavailable": "PackageUnavailable",
+  "expression_parse": "ExpressionParse",
+  "expression_unknown_name": "ExpressionUnknownName",
+  "expression_duplicate_name": "ExpressionDuplicateName",
+  "expression_unknown_function": "ExpressionUnknownFunction",
+  "expression_plugin_missing": "ExpressionPluginMissing",
+  "expression_arity": "ExpressionArity",
+  "expression_type_mismatch": "ExpressionTypeMismatch",
+  "expression_unit_mismatch": "ExpressionUnitMismatch",
+  "expression_level_too_fine": "ExpressionLevelTooFine",
+  "expression_out_of_scope": "ExpressionOutOfScope",
+  "expression_cycle": "ExpressionCycle",
+  "expression_unbounded_length": "ExpressionUnboundedLength",
+  "expression_length_budget": "ExpressionLengthBudget",
+  "expression_missing_limit": "ExpressionMissingLimit",
+  "expression_list_count": "ExpressionListCount",
+  "expression_structure": "ExpressionStructure",
+  "cannot_run": "CannotRunRequest",
+  "checkpoint_misfit": "CheckpointMisfit",
+  "set_field_invalid": "SetFieldInvalid",
+  "model_owner_unsupported": "ModelOwnerUnsupported",
+  "undeclared_metric": "UndeclaredMetric",
+  "checkpoint_replicates_differ": "CheckpointReplicatesDiffer",
+  "checkpoint_method_needed": "CheckpointMethodNeeded",
+  "checkpoint_state_mismatch": "CheckpointStateMismatch",
+  "model_has_no_components": "ModelHasNoComponents",
+  "objective_has_no_enabled_terms": "ObjectiveHasNoEnabledTerms",
+  "set_needs_task": "SetNeedsTask",
+  "input_not_kept": "InputNotKept",
+  "not_reproducible": "NotReproducible",
+  "results_unread": "ResultsUnread",
+  "check_failed": "StatusUnavailable",
+  "project_invalid": "ProjectInvalid",
+  "invalid_project_input": "InvalidProjectInput",
+  "job_conflict": "JobConflicted",
+  "rule_refused": "RuleRefused",
+  "host_unavailable": "HostUnavailable",
+  "host_refused": "HostRefused",
+  "project_file_unavailable": "ProjectFileUnavailable",
+  "revision_changed": "RevisionChanged",
+  "runs_unconfirmed": "RunsUnconfirmed",
+  "trial_view_unavailable": "TrialViewUnavailable",
+  "model_edit_refused": "ModelEditRefusal",
+  "unknown_run": "UnknownRun",
+  "ambiguous_run": "AmbiguousRun",
+  "side_run_kind": "SideRunKind",
+  "side_run_path": "SideRunPath",
+  "side_run_is_a_row": "SideRunIsARow",
+  "step_changed": "StepChanged",
+  "side_run_live": "SideRunLive",
+  "unknown_side_run": "UnknownSideRun",
+  "unknown_result": "UnknownResult",
+  "not_an_operation": "NotAnOperation",
+  "read_by_heavy_step": "ReadByHeavyStep",
+  "release_refused": "ReleaseRefused",
+  "unknown_command": "UnknownCommand",
+  "invalid_arguments": "InvalidArguments",
+  "admission_rejected": "AdmissionRejected",
+  "note_without_set": "NoteWithoutSet",
+  "again_without_runs": "AgainWithoutRuns",
+  "unknown_address": "UnknownAddress",
+  "address_names_nothing": "AddressNamesNothing",
+  "keep_of_row": "KeepOfRow",
+  "no_analyze_operation": "NoAnalyzeOperation",
+  "not_a_train_run": "NotATrainRun",
+  "no_attempt_to_resume": "NoAttemptToResume",
+  "cannot_resume": "CannotResume",
+  "retirement_refused": "RetirementRefused",
+  "retirement_of_kept": "RetirementOfKept",
+  "unknown_selector": "UnknownSelector",
+  "packages_unloadable": "PackagesUnloadable",
+  "store_check_refused": "StoreCheckRefused",
+  "store_refused": "StoreRefused",
+  "studio_not_running": "StudioNotRunning",
+  "service_failed": "ServiceFailed",
+  "ticket_refused": "ProjectTicketRefused",
+  "studio_unreachable": "StudioUnreachable",
+  "ticket_waiting": "TicketWaiting",
+  "protocol_differs": "ProtocolDiffers",
+  "command_failed": "CommandFailed",
+  "producer_has_no_result": "ProducerHasNoResult",
+  "output_not_kept": "OutputNotKept",
+  "update_not_saved": "UpdateNotSaved",
+  "no_such_output": "NoSuchOutput",
+  "producer_changed": "ProducerChanged",
+  "output_unreadable": "OutputUnreadable",
+  "result_not_kept": "ResultNotKept",
+  "selection_value_missing": "SelectionValueMissing",
+  "file_revision_unavailable": "FileRevisionUnavailable"
+} as const satisfies Record<Refusal['code'], ContractName>;
+
+export interface StepKindRecord {
+  readonly inputs: { readonly [role: string]: InputRole };
+  readonly trial_documents: boolean;
+  readonly sets_in_trials: boolean;
+  readonly produces_model: boolean;
+  readonly checkpoints: boolean;
+  readonly side_runs: boolean;
+  readonly sets_across_runs: boolean;
+  readonly views: readonly ProjectWindowView[];
+}
+
+export const stepKinds: Readonly<Record<StepKind, StepKindRecord>> = {
+  "train": {
+    "inputs": {
+      "checkpoint": {
+        "required": false,
+        "gathers": false,
+        "producers": [
+          {
+            "kind": "train",
+            "product": "checkpoint",
+            "operation_outputs": false
+          },
+          {
+            "kind": "synthesize",
+            "product": "model",
+            "operation_outputs": false
+          }
+        ],
+        "documents": [
+          "loaded_model"
+        ],
+        "checkpoint_sets": false
+      }
+    },
+    "trial_documents": true,
+    "sets_in_trials": true,
+    "produces_model": true,
+    "checkpoints": true,
+    "side_runs": true,
+    "sets_across_runs": true,
+    "views": [
+      "runs",
+      "model",
+      "task",
+      "objective",
+      "set",
+      "training",
+      "scene",
+      "results"
+    ]
+  },
+  "synthesize": {
+    "inputs": {},
+    "trial_documents": true,
+    "sets_in_trials": false,
+    "produces_model": true,
+    "checkpoints": false,
+    "side_runs": false,
+    "sets_across_runs": true,
+    "views": [
+      "runs",
+      "model",
+      "task",
+      "objective",
+      "set",
+      "results"
+    ]
+  },
+  "evaluate": {
+    "inputs": {
+      "subject": {
+        "required": true,
+        "gathers": true,
+        "producers": [
+          {
+            "kind": "train",
+            "product": "checkpoint",
+            "operation_outputs": false
+          },
+          {
+            "kind": "synthesize",
+            "product": "model",
+            "operation_outputs": false
+          }
+        ],
+        "documents": [
+          "model",
+          "loaded_model"
+        ],
+        "checkpoint_sets": true
+      },
+      "objective": {
+        "required": false,
+        "gathers": false,
+        "producers": [],
+        "documents": [
+          "objective"
+        ],
+        "checkpoint_sets": false
+      }
+    },
+    "trial_documents": true,
+    "sets_in_trials": true,
+    "produces_model": false,
+    "checkpoints": false,
+    "side_runs": true,
+    "sets_across_runs": true,
+    "views": [
+      "runs",
+      "model",
+      "task",
+      "objective",
+      "set",
+      "scene",
+      "results"
+    ]
+  },
+  "analyze": {
+    "inputs": {
+      "objective": {
+        "required": false,
+        "gathers": false,
+        "producers": [],
+        "documents": [
+          "objective"
+        ],
+        "checkpoint_sets": false
+      }
+    },
+    "trial_documents": false,
+    "sets_in_trials": false,
+    "produces_model": false,
+    "checkpoints": false,
+    "side_runs": false,
+    "sets_across_runs": false,
+    "views": [
+      "runs",
+      "analysis",
+      "figures",
+      "results"
+    ]
+  },
+  "report": {
+    "inputs": {},
+    "trial_documents": false,
+    "sets_in_trials": false,
+    "produces_model": false,
+    "checkpoints": false,
+    "side_runs": false,
+    "sets_across_runs": false,
+    "views": [
+      "runs",
+      "document"
+    ]
+  }
+};
 
 export const gpuComputeSlots = 1;
 
@@ -7912,6 +9574,38 @@ export const AdditiveGraphChannelTargetSpecSchema: z.ZodType<AdditiveGraphChanne
   }).strict().superRefine((value, ctx) => { if (value.kind === 'edge' && (value.source_node == null || value.source_port == null)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "edge additive channel adapters require source_node and source_port" }); if (value.kind === 'input' && (value.source_node != null || value.source_port != null)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "input additive channel adapters must not set source_node/source_port" }); })
 );
 
+export const AddressNamesNothingSchema: z.ZodType<AddressNamesNothing> = z.lazy(() =>
+  z.object({
+    "code": z.literal("address_names_nothing"),
+    "at": PlaceSchema.optional(),
+    "address": z.string(),
+  }).strict()
+);
+
+export const AdmissionRejectedSchema: z.ZodType<AdmissionRejected> = z.lazy(() =>
+  z.object({
+    "code": z.literal("admission_rejected"),
+    "at": PlaceSchema.optional(),
+    "run": z.string(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const AgainWithoutRunsSchema: z.ZodType<AgainWithoutRuns> = z.lazy(() =>
+  z.object({
+    "code": z.literal("again_without_runs"),
+    "at": PlaceSchema.optional(),
+  }).strict()
+);
+
+export const AmbiguousRunSchema: z.ZodType<AmbiguousRun> = z.lazy(() =>
+  z.object({
+    "code": z.literal("ambiguous_run"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
 export const AnalysisDocumentSchema: z.ZodType<AnalysisDocument> = z.lazy(() =>
   z.object({
     "inputs": AnalysisInputsSchema.optional(),
@@ -8005,6 +9699,14 @@ export const AuthoredFileAddressSchema: z.ZodType<AuthoredFileAddress> = z.lazy(
   }).strict()
 );
 
+export const AuthoredGraphVariationSchema: z.ZodType<AuthoredGraphVariation> = z.lazy(() =>
+  z.object({
+    "code": z.literal("authored_graph_variation"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
 export const AuthoredValueSchema: z.ZodType<AuthoredValue> = z.lazy(() =>
   z.union([FollowedValueSchema, jsonValueSchema])
 );
@@ -8061,6 +9763,31 @@ export const AxisValueRunsSchema: z.ZodType<AxisValueRuns> = z.lazy(() =>
     "kind": z.literal("axis_value"),
     "axis": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "value": z.union([z.literal(""), z.string().min(1)]),
+  }).strict()
+);
+
+export const BadExternalContentSchema: z.ZodType<BadExternalContent> = z.lazy(() =>
+  z.object({
+    "code": z.literal("bad_external_content"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const BadPointerSchema: z.ZodType<BadPointer> = z.lazy(() =>
+  z.object({
+    "code": z.literal("bad_pointer"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const BadReferenceSchema: z.ZodType<BadReference> = z.lazy(() =>
+  z.object({
+    "code": z.literal("bad_reference"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+    "missing_subject": z.union([z.string(), z.null()]).optional(),
   }).strict()
 );
 
@@ -8134,6 +9861,15 @@ export const BestCheckpointSchema: z.ZodType<BestCheckpoint> = z.lazy(() =>
   }).strict()
 );
 
+export const BlockedInputSchema: z.ZodType<BlockedInput> = z.lazy(() =>
+  z.object({
+    "code": z.literal("blocked_input"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+    "blocked_by": ModelProductKeySchema,
+  }).strict()
+);
+
 export const BoundRankSchema: z.ZodType<BoundRank> = z.lazy(() =>
   z.object({
     "key": z.string().min(1),
@@ -8157,6 +9893,23 @@ export const CallValueSchema: z.ZodType<CallValue> = z.lazy(() =>
     "function": z.string(),
     "args": z.array(ExpressionSchema).optional(),
     "kwargs": z.record(z.string(), ExpressionSchema).optional(),
+  }).strict()
+);
+
+export const CannotResumeSchema: z.ZodType<CannotResume> = z.lazy(() =>
+  z.object({
+    "code": z.literal("cannot_resume"),
+    "at": PlaceSchema.optional(),
+    "run": ModelProductKeySchema,
+    "detail": z.string(),
+  }).strict()
+);
+
+export const CannotRunRequestSchema: z.ZodType<CannotRunRequest> = z.lazy(() =>
+  z.object({
+    "code": z.literal("cannot_run"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
   }).strict()
 );
 
@@ -8213,6 +9966,30 @@ export const CheckpointCadenceSchema: z.ZodType<CheckpointCadence> = z.lazy(() =
   }).strict()
 );
 
+export const CheckpointMethodNeededSchema: z.ZodType<CheckpointMethodNeeded> = z.lazy(() =>
+  z.object({
+    "code": z.literal("checkpoint_method_needed"),
+    "at": PlaceSchema.optional(),
+    "method": z.string(),
+  }).strict()
+);
+
+export const CheckpointMisfitSchema: z.ZodType<CheckpointMisfit> = z.lazy(() =>
+  z.object({
+    "code": z.literal("checkpoint_misfit"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const CheckpointReplicatesDifferSchema: z.ZodType<CheckpointReplicatesDiffer> = z.lazy(() =>
+  z.object({
+    "code": z.literal("checkpoint_replicates_differ"),
+    "at": PlaceSchema.optional(),
+    "replicates": z.number().int().safe(),
+  }).strict()
+);
+
 export const CheckpointRuleSchema: z.ZodType<CheckpointRule> = z.lazy(() =>
   z.union([ValidCheckpointRuleSchema, UnresolvedValueSchema])
 );
@@ -8224,6 +10001,13 @@ export const CheckpointRuleAxisSchema: z.ZodType<CheckpointRuleAxis> = z.lazy(()
     "optional": z.boolean().optional(),
     "path": InputCheckpointPathSchema.optional(),
     "checkpoint_rule": UpdateRuleSchema,
+  }).strict()
+);
+
+export const CheckpointStateMismatchSchema: z.ZodType<CheckpointStateMismatch> = z.lazy(() =>
+  z.object({
+    "code": z.literal("checkpoint_state_mismatch"),
+    "at": PlaceSchema.optional(),
   }).strict()
 );
 
@@ -8255,6 +10039,14 @@ export const ColorEncodingSchema: z.ZodType<ColorEncoding> = z.lazy(() =>
 
 export const CombinationSchema: z.ZodType<Combination> = z.lazy(() =>
   z.union([z.union([z.literal("cross"), z.literal("zip")]), ManualCombinationSchema, GroupCombinationSchema])
+);
+
+export const CommandFailedSchema: z.ZodType<CommandFailed> = z.lazy(() =>
+  z.object({
+    "code": z.literal("command_failed"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
 );
 
 export const ComponentDefinitionSchema: z.ZodType<ComponentDefinition> = z.lazy(() =>
@@ -8690,6 +10482,14 @@ export const DocumentBaseSchema: z.ZodType<DocumentBase> = z.lazy(() =>
   }).strict()
 );
 
+export const DocumentCycleSchema: z.ZodType<DocumentCycle> = z.lazy(() =>
+  z.object({
+    "code": z.literal("document_cycle"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
 export const DocumentDifferenceSchema: z.ZodType<DocumentDifference> = z.lazy(() =>
   z.union([SetDocumentValueSchema, RemoveDocumentValueSchema, OrderDocumentMembersSchema])
 );
@@ -8722,34 +10522,6 @@ export const DocumentReferenceSchema: z.ZodType<DocumentReference> = z.lazy(() =
 
 export const DocumentSubjectSchema: z.ZodType<DocumentSubject> = z.lazy(() =>
   z.union([InitialModelReference_DocumentReference_Schema, LoadedModelReferenceSchema])
-);
-
-export const DomainCompileReportSchema: z.ZodType<DomainCompileReport> = z.lazy(() =>
-  z.object({
-    "schema_id": z.literal("feedbax.spec.domain_compile_report").optional(),
-    "schema_version": z.literal("feedbax.spec.domain_compile_report.v1").optional(),
-    "status": z.union([z.literal("ok"), z.literal("ok_with_warnings"), z.literal("error")]),
-    "interior_content_hash": z.string(),
-    "diagnostics": z.array(DomainDiagnosticSchema).optional(),
-    "derived_interface": z.union([z.record(z.string(), jsonValueSchema), z.null()]).optional(),
-    "summary": z.record(z.string(), z.number().int().safe()).optional(),
-  }).strict().superRefine((input, ctx) => { const value = { ...{"schema_id": "feedbax.spec.domain_compile_report", "schema_version": "feedbax.spec.domain_compile_report.v1", "diagnostics": [], "summary": {}}, ...input }; if ((value.status === 'ok' && value.diagnostics.some((diagnostic) => diagnostic.severity === 'error' || diagnostic.severity === 'warning')) || (value.status === 'ok_with_warnings' && value.diagnostics.some((diagnostic) => diagnostic.severity === 'error')) || (value.status === 'error' && !value.diagnostics.some((diagnostic) => diagnostic.severity === 'error'))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "domain report status must match diagnostic severities" }); })
-);
-
-export const DomainDiagnosticSchema: z.ZodType<DomainDiagnostic> = z.lazy(() =>
-  z.object({
-    "schema_id": z.literal("feedbax.diagnostic.domain").optional(),
-    "schema_version": z.literal("feedbax.diagnostic.domain.v1").optional(),
-    "severity": z.union([z.literal("error"), z.literal("warning"), z.literal("info")]).optional(),
-    "code": z.string(),
-    "message": z.string(),
-    "node_ids": z.array(z.string()).optional(),
-    "ports": z.array(z.tuple([z.string(), z.string()])).optional(),
-    "variables": z.array(z.string()).optional(),
-    "counts": z.union([z.record(z.string(), z.number().int().safe()), z.null()]).optional(),
-    "location": z.union([z.record(z.string(), jsonValueSchema), z.null()]).optional(),
-    "details": z.record(z.string(), jsonValueSchema).optional(),
-  }).strict()
 );
 
 export const DrawCadenceSchema: z.ZodType<DrawCadence> = z.lazy(() =>
@@ -8908,7 +10680,7 @@ export const EvaluateModelStateSchema: z.ZodType<EvaluateModelState> = z.lazy(()
     "source": z.union([StudioEvaluateValueSourceSchema, z.null()]).optional(),
     "field_sources": z.record(z.string(), StudioEvaluateValueSourceSchema).optional(),
     "changed_from": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
-    "problems": z.array(StudioProjectWindowMapProblemSchema).optional(),
+    "problems": z.array(RefusalSchema).optional(),
     "ungroup": z.array(ModelUngroupEligibilitySchema).optional(),
   }).strict()
 );
@@ -8924,11 +10696,139 @@ export const ExpressionSchema: z.ZodType<Expression> = z.lazy(() =>
   z.union([LiteralValueSchema, NameValueSchema, CallValueSchema, DrawValueSchema, SequenceValueSchema, UnresolvedValueSchema])
 );
 
+export const ExpressionAritySchema: z.ZodType<ExpressionArity> = z.lazy(() =>
+  z.object({
+    "code": z.literal("expression_arity"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const ExpressionCycleSchema: z.ZodType<ExpressionCycle> = z.lazy(() =>
+  z.object({
+    "code": z.literal("expression_cycle"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const ExpressionDuplicateNameSchema: z.ZodType<ExpressionDuplicateName> = z.lazy(() =>
+  z.object({
+    "code": z.literal("expression_duplicate_name"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const ExpressionLengthBudgetSchema: z.ZodType<ExpressionLengthBudget> = z.lazy(() =>
+  z.object({
+    "code": z.literal("expression_length_budget"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const ExpressionLevelTooFineSchema: z.ZodType<ExpressionLevelTooFine> = z.lazy(() =>
+  z.object({
+    "code": z.literal("expression_level_too_fine"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const ExpressionListCountSchema: z.ZodType<ExpressionListCount> = z.lazy(() =>
+  z.object({
+    "code": z.literal("expression_list_count"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const ExpressionMissingLimitSchema: z.ZodType<ExpressionMissingLimit> = z.lazy(() =>
+  z.object({
+    "code": z.literal("expression_missing_limit"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const ExpressionOutOfScopeSchema: z.ZodType<ExpressionOutOfScope> = z.lazy(() =>
+  z.object({
+    "code": z.literal("expression_out_of_scope"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const ExpressionParseSchema: z.ZodType<ExpressionParse> = z.lazy(() =>
+  z.object({
+    "code": z.literal("expression_parse"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
 export const ExpressionPartSiteSchema: z.ZodType<ExpressionPartSite> = z.lazy(() =>
   z.object({
     "path": z.array(z.union([z.string(), z.number().int().safe()])),
     "functions": z.array(z.string()),
     "names": z.array(z.string()),
+  }).strict()
+);
+
+export const ExpressionPluginMissingSchema: z.ZodType<ExpressionPluginMissing> = z.lazy(() =>
+  z.object({
+    "code": z.literal("expression_plugin_missing"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const ExpressionStructureSchema: z.ZodType<ExpressionStructure> = z.lazy(() =>
+  z.object({
+    "code": z.literal("expression_structure"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const ExpressionTypeMismatchSchema: z.ZodType<ExpressionTypeMismatch> = z.lazy(() =>
+  z.object({
+    "code": z.literal("expression_type_mismatch"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const ExpressionUnboundedLengthSchema: z.ZodType<ExpressionUnboundedLength> = z.lazy(() =>
+  z.object({
+    "code": z.literal("expression_unbounded_length"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const ExpressionUnitMismatchSchema: z.ZodType<ExpressionUnitMismatch> = z.lazy(() =>
+  z.object({
+    "code": z.literal("expression_unit_mismatch"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const ExpressionUnknownFunctionSchema: z.ZodType<ExpressionUnknownFunction> = z.lazy(() =>
+  z.object({
+    "code": z.literal("expression_unknown_function"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const ExpressionUnknownNameSchema: z.ZodType<ExpressionUnknownName> = z.lazy(() =>
+  z.object({
+    "code": z.literal("expression_unknown_name"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
   }).strict()
 );
 
@@ -9107,6 +11007,14 @@ export const FileDifferenceSchema: z.ZodType<FileDifference> = z.lazy(() =>
   }).strict()
 );
 
+export const FileRevisionUnavailableSchema: z.ZodType<FileRevisionUnavailable> = z.lazy(() =>
+  z.object({
+    "code": z.literal("file_revision_unavailable"),
+    "at": PlaceSchema.optional(),
+    "addresses": z.array(z.union([ReplayFileAddressSchema, ReplayDeclarationAddressSchema])),
+  }).strict()
+);
+
 export const FollowedReferenceSchema: z.ZodType<FollowedReference> = z.lazy(() =>
   z.object({
     "of": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -9275,10 +11183,28 @@ export const HoldAttachmentSchema: z.ZodType<HoldAttachment> = z.lazy(() =>
   }).strict()
 );
 
+export const HostRefusedSchema: z.ZodType<HostRefused> = z.lazy(() =>
+  z.object({
+    "code": z.literal("host_refused"),
+    "at": PlaceSchema.optional(),
+    "host_code": z.string(),
+    "detail": z.string(),
+  }).strict()
+);
+
 export const HostRuntimeSchema: z.ZodType<HostRuntime> = z.lazy(() =>
   z.object({
     "backend": z.string(),
     "devices": z.array(z.string()),
+  }).strict()
+);
+
+export const HostUnavailableSchema: z.ZodType<HostUnavailable> = z.lazy(() =>
+  z.object({
+    "code": z.literal("host_unavailable"),
+    "at": PlaceSchema.optional(),
+    "host_code": z.string(),
+    "detail": z.string(),
   }).strict()
 );
 
@@ -9372,6 +11298,15 @@ export const InputDifferenceSchema: z.ZodType<InputDifference> = z.lazy(() =>
   }).strict()
 );
 
+export const InputNotKeptSchema: z.ZodType<InputNotKept> = z.lazy(() =>
+  z.object({
+    "code": z.literal("input_not_kept"),
+    "at": PlaceSchema.optional(),
+    "step": z.string(),
+    "output": z.string(),
+  }).strict()
+);
+
 export const InputProducerSchema: z.ZodType<InputProducer> = z.lazy(() =>
   z.object({
     "kind": StepKindSchema,
@@ -9385,7 +11320,7 @@ export const InputRoleSchema: z.ZodType<InputRole> = z.lazy(() =>
     "required": z.boolean(),
     "gathers": z.boolean(),
     "producers": z.array(InputProducerSchema),
-    "documents": z.array(z.union([z.literal("model"), z.literal("task"), z.literal("objective"), z.literal("loaded_model")])),
+    "documents": z.array(RoleDocumentSchema),
     "checkpoint_sets": z.boolean(),
   }).strict()
 );
@@ -9436,10 +11371,66 @@ export const InterventionOperationSchema: z.ZodType<InterventionOperation> = z.l
   z.union([z.literal("add"), z.literal("scale"), z.literal("clamp")])
 );
 
+export const InvalidArgumentsSchema: z.ZodType<InvalidArguments> = z.lazy(() =>
+  z.object({
+    "code": z.literal("invalid_arguments"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const InvalidDeltaSchema: z.ZodType<InvalidDelta> = z.lazy(() =>
+  z.object({
+    "code": z.literal("invalid_delta"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const InvalidDocumentSchema: z.ZodType<InvalidDocument> = z.lazy(() =>
+  z.object({
+    "code": z.literal("invalid_document"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const InvalidPayloadSchema: z.ZodType<InvalidPayload> = z.lazy(() =>
+  z.object({
+    "code": z.literal("invalid_payload"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const InvalidProjectInputSchema: z.ZodType<InvalidProjectInput> = z.lazy(() =>
+  z.object({
+    "code": z.literal("invalid_project_input"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const InvalidSweepSchema: z.ZodType<InvalidSweep> = z.lazy(() =>
+  z.object({
+    "code": z.literal("invalid_sweep"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
 export const JaxOperationSchema: z.ZodType<JaxOperation> = z.lazy(() =>
   z.object({
     "backend": z.union([z.literal("cpu"), z.literal("gpu")]),
     "floating_point_bits": z.union([z.literal(32), z.literal(64)]),
+  }).strict()
+);
+
+export const JobConflictedSchema: z.ZodType<JobConflicted> = z.lazy(() =>
+  z.object({
+    "code": z.literal("job_conflict"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
   }).strict()
 );
 
@@ -9487,6 +11478,13 @@ export const JointDampingModeSchema: z.ZodType<JointDampingMode> = z.lazy(() =>
   z.object({
     "coefficients": z.record(z.string(), z.number().finite()).refine((entries) => Object.keys(entries).length >= 1, { message: 'expected at least 1 entries' }),
     "damping": z.number().finite().gt(0),
+  }).strict()
+);
+
+export const KeepOfRowSchema: z.ZodType<KeepOfRow> = z.lazy(() =>
+  z.object({
+    "code": z.literal("keep_of_row"),
+    "at": PlaceSchema.optional(),
   }).strict()
 );
 
@@ -9695,6 +11693,41 @@ export const MergeCardsSchema: z.ZodType<MergeCards> = z.lazy(() =>
   }).strict()
 );
 
+export const MissingAuthoritySchema: z.ZodType<MissingAuthority> = z.lazy(() =>
+  z.object({
+    "code": z.literal("missing_authority"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const MissingDocumentSchema: z.ZodType<MissingDocument> = z.lazy(() =>
+  z.object({
+    "code": z.literal("missing_document"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+    "missing_subject": z.union([z.string(), z.null()]).optional(),
+  }).strict()
+);
+
+export const MissingPackageSchema: z.ZodType<MissingPackage> = z.lazy(() =>
+  z.object({
+    "code": z.literal("missing_package"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+    "package": z.string(),
+  }).strict()
+);
+
+export const MissingStepSchema: z.ZodType<MissingStep> = z.lazy(() =>
+  z.object({
+    "code": z.literal("missing_step"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+    "missing_subject": z.union([z.string(), z.null()]).optional(),
+  }).strict()
+);
+
 export const ModelAddedElementSchema: z.ZodType<ModelAddedElement> = z.lazy(() =>
   z.object({
     "change": z.literal("added"),
@@ -9799,7 +11832,7 @@ export const ModelEditAppliedSchema: z.ZodType<ModelEditApplied> = z.lazy(() =>
     "undo_token": z.union([ModelUndoTokenSchema, z.null()]).optional(),
     "created": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).optional(),
     "problems": z.array(ModelGraphProblemSchema).optional(),
-    "sweep_problems": z.array(StudioProjectWindowMapProblemSchema).optional(),
+    "sweep_problems": z.array(RefusalSchema).optional(),
   }).strict()
 );
 
@@ -9817,17 +11850,11 @@ export const ModelEditCommandSchema: z.ZodType<ModelEditCommand> = z.lazy(() =>
   }).strict()
 );
 
-export const ModelEditProblemSchema: z.ZodType<ModelEditProblem> = z.lazy(() =>
+export const ModelEditRefusalSchema: z.ZodType<ModelEditRefusal> = z.lazy(() =>
   z.object({
-    "address": ModelAddressSchema,
+    "code": z.literal("model_edit_refused"),
+    "at": PlaceSchema.optional(),
     "detail": z.string(),
-  }).strict()
-);
-
-export const ModelEditRefusedSchema: z.ZodType<ModelEditRefused> = z.lazy(() =>
-  z.object({
-    "status": z.literal("refused"),
-    "problem": ModelEditProblemSchema,
   }).strict()
 );
 
@@ -9850,7 +11877,7 @@ export const ModelEditRequestSchema: z.ZodType<ModelEditRequest> = z.lazy(() =>
 
 export const ModelEditResponseSchema: z.ZodType<ModelEditResponse> = z.lazy(() =>
   z.object({
-    "result": z.union([ModelEditAppliedSchema, ModelEditRefusedSchema, ModelEditAskedSchema]),
+    "result": z.union([ModelEditAppliedSchema, ModelEditAskedSchema]),
   }).strict()
 );
 
@@ -9934,6 +11961,13 @@ export const ModelGraphProblemSchema: z.ZodType<ModelGraphProblem> = z.lazy(() =
   }).strict()
 );
 
+export const ModelHasNoComponentsSchema: z.ZodType<ModelHasNoComponents> = z.lazy(() =>
+  z.object({
+    "code": z.literal("model_has_no_components"),
+    "at": PlaceSchema.optional(),
+  }).strict()
+);
+
 export const ModelLibraryConnectionSchema: z.ZodType<ModelLibraryConnection> = z.lazy(() =>
   z.object({
     "component": z.string(),
@@ -9950,6 +11984,14 @@ export const ModelLiteralChoiceSchema: z.ZodType<ModelLiteralChoice> = z.lazy(()
 
 export const ModelOriginSchema: z.ZodType<ModelOrigin> = z.lazy(() =>
   z.union([InitialModelOriginSchema, LoadedModelOriginSchema, TrainedModelOriginSchema, SynthesizedModelOriginSchema])
+);
+
+export const ModelOwnerUnsupportedSchema: z.ZodType<ModelOwnerUnsupported> = z.lazy(() =>
+  z.object({
+    "code": z.literal("model_owner_unsupported"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
 );
 
 export const ModelPhysicalConnectionSchema: z.ZodType<ModelPhysicalConnection> = z.lazy(() =>
@@ -10147,6 +12189,14 @@ export const ModelWorldSchema: z.ZodType<ModelWorld> = z.lazy(() =>
   }).strict()
 );
 
+export const ModelsDifferSchema: z.ZodType<ModelsDiffer> = z.lazy(() =>
+  z.object({
+    "code": z.literal("models_differ"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
 export const MoveMemberSchema: z.ZodType<MoveMember> = z.lazy(() =>
   z.object({
     "op": z.literal("move"),
@@ -10253,6 +12303,30 @@ export const NoAccountTargetSchema: z.ZodType<NoAccountTarget> = z.lazy(() =>
   }).strict()
 );
 
+export const NoAnalyzeOperationSchema: z.ZodType<NoAnalyzeOperation> = z.lazy(() =>
+  z.object({
+    "code": z.literal("no_analyze_operation"),
+    "at": PlaceSchema.optional(),
+  }).strict()
+);
+
+export const NoAttemptToResumeSchema: z.ZodType<NoAttemptToResume> = z.lazy(() =>
+  z.object({
+    "code": z.literal("no_attempt_to_resume"),
+    "at": PlaceSchema.optional(),
+    "run": ModelProductKeySchema,
+  }).strict()
+);
+
+export const NoSuchOutputSchema: z.ZodType<NoSuchOutput> = z.lazy(() =>
+  z.object({
+    "code": z.literal("no_such_output"),
+    "at": PlaceSchema.optional(),
+    "producer": z.string(),
+    "output": z.string(),
+  }).strict()
+);
+
 export const NodePathSchema: z.ZodType<NodePath> = z.lazy(() =>
   z.array(z.union([z.string(), z.number().int().safe()]))
 );
@@ -10272,6 +12346,38 @@ export const NonfiniteValueSchema: z.ZodType<NonfiniteValue> = z.lazy(() =>
   z.union([z.literal("nan"), z.literal("inf"), z.literal("-inf")])
 );
 
+export const NotATrainRunSchema: z.ZodType<NotATrainRun> = z.lazy(() =>
+  z.object({
+    "code": z.literal("not_a_train_run"),
+    "at": PlaceSchema.optional(),
+    "run": ModelProductKeySchema,
+  }).strict()
+);
+
+export const NotAnOperationSchema: z.ZodType<NotAnOperation> = z.lazy(() =>
+  z.object({
+    "code": z.literal("not_an_operation"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const NotReproducibleSchema: z.ZodType<NotReproducible> = z.lazy(() =>
+  z.object({
+    "code": z.literal("not_reproducible"),
+    "at": PlaceSchema.optional(),
+    "operation": z.string(),
+    "output": z.string(),
+  }).strict()
+);
+
+export const NoteWithoutSetSchema: z.ZodType<NoteWithoutSet> = z.lazy(() =>
+  z.object({
+    "code": z.literal("note_without_set"),
+    "at": PlaceSchema.optional(),
+  }).strict()
+);
+
 export const ObjectiveDocumentSchema: z.ZodType<ObjectiveDocument> = z.lazy(() =>
   z.object({
     "id": z.string(),
@@ -10283,6 +12389,13 @@ export const ObjectiveDocumentReference_DocumentReference_Schema: z.ZodType<Obje
   z.object({
     "kind": z.literal("objective"),
     "source": DocumentReferenceSchema,
+  }).strict()
+);
+
+export const ObjectiveHasNoEnabledTermsSchema: z.ZodType<ObjectiveHasNoEnabledTerms> = z.lazy(() =>
+  z.object({
+    "code": z.literal("objective_has_no_enabled_terms"),
+    "at": PlaceSchema.optional(),
   }).strict()
 );
 
@@ -10393,6 +12506,24 @@ export const OutputBoundaryEndSchema: z.ZodType<OutputBoundaryEnd> = z.lazy(() =
   }).strict()
 );
 
+export const OutputNotKeptSchema: z.ZodType<OutputNotKept> = z.lazy(() =>
+  z.object({
+    "code": z.literal("output_not_kept"),
+    "at": PlaceSchema.optional(),
+    "producer": z.string(),
+    "outputs": z.array(z.string()),
+  }).strict()
+);
+
+export const OutputUnreadableSchema: z.ZodType<OutputUnreadable> = z.lazy(() =>
+  z.object({
+    "code": z.literal("output_unreadable"),
+    "at": PlaceSchema.optional(),
+    "producer": z.string(),
+    "output": z.string(),
+  }).strict()
+);
+
 export const OutputsElementSchema: z.ZodType<OutputsElement> = z.lazy(() =>
   z.object({
     "kind": z.literal("outputs"),
@@ -10404,6 +12535,23 @@ export const OverridePatchSchema: z.ZodType<OverridePatch> = z.lazy(() =>
     "path": z.string(),
     "value": jsonValueSchema.optional(),
     "op": z.union([z.literal("add"), z.literal("replace"), z.literal("remove")]).optional(),
+  }).strict()
+);
+
+export const PackageUnavailableSchema: z.ZodType<PackageUnavailable> = z.lazy(() =>
+  z.object({
+    "code": z.literal("package_unavailable"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+    "package": z.string(),
+  }).strict()
+);
+
+export const PackagesUnloadableSchema: z.ZodType<PackagesUnloadable> = z.lazy(() =>
+  z.object({
+    "code": z.literal("packages_unloadable"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
   }).strict()
 );
 
@@ -10468,47 +12616,6 @@ export const PayloadPathSchema: z.ZodType<PayloadPath> = z.lazy(() =>
   z.string().regex(new RegExp("^[^.]+(?:\\.[^.]+)*$"))
 );
 
-export const PenzaiBuilderInfoSchema: z.ZodType<PenzaiBuilderInfo> = z.lazy(() =>
-  z.object({
-    "schema_id": z.literal("feedbax.spec.studio.api_transport").optional(),
-    "schema_version": z.literal("feedbax.spec.studio.api_transport.v3").optional(),
-    "name": z.string(),
-    "description": z.string(),
-    "default_params": z.record(z.string(), jsonValueSchema).optional(),
-    "input_shape": z.union([z.array(z.string()), z.null()]).optional(),
-    "output_shape": z.union([z.array(z.string()), z.null()]).optional(),
-    "metadata": z.record(z.string(), jsonValueSchema).optional(),
-  }).strict()
-);
-
-export const PenzaiBuilderListPayloadSchema: z.ZodType<PenzaiBuilderListPayload> = z.lazy(() =>
-  z.object({
-    "schema_id": z.literal("feedbax.spec.studio.api_transport").optional(),
-    "schema_version": z.literal("feedbax.spec.studio.api_transport.v3").optional(),
-    "builders": z.array(PenzaiBuilderInfoSchema),
-  }).strict()
-);
-
-export const PenzaiBuilderListResponseSchema: z.ZodType<PenzaiBuilderListResponse> = z.lazy(() =>
-  z.object({
-    "schema_id": z.literal("feedbax.spec.studio.api_transport").optional(),
-    "schema_version": z.literal("feedbax.spec.studio.api_transport.v3").optional(),
-    "data": PenzaiBuilderListPayloadSchema,
-  }).strict()
-);
-
-export const PenzaiNodeRequestSchema: z.ZodType<PenzaiNodeRequest> = z.lazy(() =>
-  z.object({
-    "schema_id": z.literal("feedbax.spec.studio.api_transport").optional(),
-    "schema_version": z.literal("feedbax.spec.studio.api_transport.v3").optional(),
-    "node_path": z.array(z.string()).optional(),
-    "builder_name": z.string(),
-    "params": z.record(z.string(), jsonValueSchema).optional(),
-    "input_port": z.string().optional(),
-    "output_port": z.string().optional(),
-  }).strict()
-);
-
 export const PhysicalBoundaryEndSchema: z.ZodType<PhysicalBoundaryEnd> = z.lazy(() =>
   z.object({
     "owner": z.literal("boundary"),
@@ -10550,7 +12657,9 @@ export const PlaceSchema: z.ZodType<Place> = z.lazy(() =>
     "variant": z.union([z.string(), z.null()]).optional(),
     "step": z.union([z.string(), z.null()]).optional(),
     "row": z.union([z.string(), z.null()]).optional(),
+    "path": z.union([z.string(), z.null()]).optional(),
     "part": z.union([z.union([StudioModelPlaceSchema, StudioTaskPlaceSchema, StudioObjectivePlaceSchema, StudioTrainingPlaceSchema, StudioMethodPlaceSchema, StudioAnalysisPlaceSchema, StudioInputPlaceSchema, StudioSetPlaceSchema, StudioStepPlaceSchema]), z.null()]).optional(),
+    "document_pointer": z.union([z.string(), z.null()]).optional(),
     "file": z.union([z.string(), z.null()]).optional(),
     "pointer": z.union([z.string(), z.null()]).optional(),
     "span": z.union([TextSpanSchema, z.null()]).optional(),
@@ -10708,6 +12817,22 @@ export const ProblemCodeSchema: z.ZodType<ProblemCode> = z.lazy(() =>
   z.union([z.literal("parse"), z.literal("unknown_name"), z.literal("duplicate_name"), z.literal("unknown_function"), z.literal("plugin_missing"), z.literal("arity"), z.literal("type_mismatch"), z.literal("unit_mismatch"), z.literal("level_too_fine"), z.literal("out_of_scope"), z.literal("cycle"), z.literal("unbounded_length"), z.literal("length_budget"), z.literal("missing_limit"), z.literal("list_count"), z.literal("structure")])
 );
 
+export const ProducerChangedSchema: z.ZodType<ProducerChanged> = z.lazy(() =>
+  z.object({
+    "code": z.literal("producer_changed"),
+    "at": PlaceSchema.optional(),
+    "producer": z.string(),
+  }).strict()
+);
+
+export const ProducerHasNoResultSchema: z.ZodType<ProducerHasNoResult> = z.lazy(() =>
+  z.object({
+    "code": z.literal("producer_has_no_result"),
+    "at": PlaceSchema.optional(),
+    "producer": z.string(),
+  }).strict()
+);
+
 export const ProjectSchema: z.ZodType<Project> = z.lazy(() =>
   z.object({
     "documents": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), DocumentSchema).optional(),
@@ -10724,8 +12849,32 @@ export const ProjectConfigurationSchema: z.ZodType<ProjectConfiguration> = z.laz
   }).strict()
 );
 
+export const ProjectFileUnavailableSchema: z.ZodType<ProjectFileUnavailable> = z.lazy(() =>
+  z.object({
+    "code": z.literal("project_file_unavailable"),
+    "at": PlaceSchema.optional(),
+  }).strict()
+);
+
+export const ProjectInvalidSchema: z.ZodType<ProjectInvalid> = z.lazy(() =>
+  z.object({
+    "code": z.literal("project_invalid"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
 export const ProjectModelArchiveSchema: z.ZodType<ProjectModelArchive> = z.lazy(() =>
   z.string().regex(new RegExp("^models/[A-Za-z0-9_][A-Za-z0-9_-]*\\.feedbax-model$"))
+);
+
+export const ProjectTicketRefusedSchema: z.ZodType<ProjectTicketRefused> = z.lazy(() =>
+  z.object({
+    "code": z.literal("ticket_refused"),
+    "at": PlaceSchema.optional(),
+    "fault": z.string(),
+    "detail": z.string(),
+  }).strict()
 );
 
 export const ProjectValueEditSchema: z.ZodType<ProjectValueEdit> = z.lazy(() =>
@@ -10758,6 +12907,15 @@ export const ProjectWindowViewSchema: z.ZodType<ProjectWindowView> = z.lazy(() =
   z.union([z.literal("runs"), z.literal("model"), z.literal("task"), z.literal("objective"), z.literal("set"), z.literal("training"), z.literal("scene"), z.literal("results"), z.literal("analysis"), z.literal("figures"), z.literal("document")])
 );
 
+export const ProtocolDiffersSchema: z.ZodType<ProtocolDiffers> = z.lazy(() =>
+  z.object({
+    "code": z.literal("protocol_differs"),
+    "at": PlaceSchema.optional(),
+    "service": z.number().int().safe(),
+    "client": z.number().int().safe(),
+  }).strict()
+);
+
 export const PythonTaskSelectionSchema: z.ZodType<PythonTaskSelection> = z.lazy(() =>
   z.object({
     "type": z.string(),
@@ -10784,6 +12942,15 @@ export const RangeValuesSchema: z.ZodType<RangeValues> = z.lazy(() =>
   }).strict()
 );
 
+export const ReadByHeavyStepSchema: z.ZodType<ReadByHeavyStep> = z.lazy(() =>
+  z.object({
+    "code": z.literal("read_by_heavy_step"),
+    "at": PlaceSchema.optional(),
+    "reader": PlaceSchema,
+    "detail": z.string(),
+  }).strict()
+);
+
 export const ReadyTargetSchema: z.ZodType<ReadyTarget> = z.lazy(() =>
   z.object({
     "state": z.literal("ready"),
@@ -10804,6 +12971,10 @@ export const ReductionSchema: z.ZodType<Reduction> = z.lazy(() =>
 
 export const ReferenceSchema: z.ZodType<Reference> = z.lazy(() =>
   z.union([StepReferenceSchema, RunReferenceSchema, OmittedReferenceSchema, DocumentInputReferenceSchema, FollowedReferenceSchema])
+);
+
+export const RefusalSchema: z.ZodType<Refusal> = z.lazy(() =>
+  z.union([ValueMissingSchema, ValueWrongTypeSchema, ValueNotAboveSchema, ValueBelowMinimumSchema, ValueNotBelowSchema, ValueAboveMaximumSchema, ValueNotOneOfSchema, TextTooLongSchema, TextTooShortSchema, TooManyItemsSchema, TooFewItemsSchema, ValueNotExpectedSchema, ValueNotValidSchema, MissingStepSchema, StepCycleSchema, MissingDocumentSchema, DocumentCycleSchema, BadPointerSchema, BadReferenceSchema, MissingAuthoritySchema, BadExternalContentSchema, InvalidPayloadSchema, AuthoredGraphVariationSchema, InvalidDeltaSchema, InvalidSweepSchema, UnknownRowSchema, UnboundRequiredSchema, UnknownSchemaSchema, InvalidDocumentSchema, UnsupportedPlanSchema, ModelsDifferSchema, BlockedInputSchema, MissingPackageSchema, PackageUnavailableSchema, ExpressionParseSchema, ExpressionUnknownNameSchema, ExpressionDuplicateNameSchema, ExpressionUnknownFunctionSchema, ExpressionPluginMissingSchema, ExpressionAritySchema, ExpressionTypeMismatchSchema, ExpressionUnitMismatchSchema, ExpressionLevelTooFineSchema, ExpressionOutOfScopeSchema, ExpressionCycleSchema, ExpressionUnboundedLengthSchema, ExpressionLengthBudgetSchema, ExpressionMissingLimitSchema, ExpressionListCountSchema, ExpressionStructureSchema, CannotRunRequestSchema, CheckpointMisfitSchema, SetFieldInvalidSchema, ModelOwnerUnsupportedSchema, UndeclaredMetricSchema, CheckpointReplicatesDifferSchema, CheckpointMethodNeededSchema, CheckpointStateMismatchSchema, ModelHasNoComponentsSchema, ObjectiveHasNoEnabledTermsSchema, SetNeedsTaskSchema, InputNotKeptSchema, NotReproducibleSchema, ResultsUnreadSchema, StatusUnavailableSchema, ProjectInvalidSchema, InvalidProjectInputSchema, JobConflictedSchema, RuleRefusedSchema, HostUnavailableSchema, HostRefusedSchema, ProjectFileUnavailableSchema, RevisionChangedSchema, RunsUnconfirmedSchema, TrialViewUnavailableSchema, ModelEditRefusalSchema, UnknownRunSchema, AmbiguousRunSchema, SideRunKindSchema, SideRunPathSchema, SideRunIsARowSchema, StepChangedSchema, SideRunLiveSchema, UnknownSideRunSchema, UnknownResultSchema, NotAnOperationSchema, ReadByHeavyStepSchema, ReleaseRefusedSchema, UnknownCommandSchema, InvalidArgumentsSchema, AdmissionRejectedSchema, NoteWithoutSetSchema, AgainWithoutRunsSchema, UnknownAddressSchema, AddressNamesNothingSchema, KeepOfRowSchema, NoAnalyzeOperationSchema, NotATrainRunSchema, NoAttemptToResumeSchema, CannotResumeSchema, RetirementRefusedSchema, RetirementOfKeptSchema, UnknownSelectorSchema, PackagesUnloadableSchema, StoreCheckRefusedSchema, StoreRefusedSchema, StudioNotRunningSchema, ServiceFailedSchema, ProjectTicketRefusedSchema, StudioUnreachableSchema, TicketWaitingSchema, ProtocolDiffersSchema, CommandFailedSchema, ProducerHasNoResultSchema, OutputNotKeptSchema, UpdateNotSavedSchema, NoSuchOutputSchema, ProducerChangedSchema, OutputUnreadableSchema, ResultNotKeptSchema, SelectionValueMissingSchema, FileRevisionUnavailableSchema])
 );
 
 export const RegisteredComponentSchema: z.ZodType<RegisteredComponent> = z.lazy(() =>
@@ -10831,6 +13002,14 @@ export const RegistryDifferenceSchema: z.ZodType<RegistryDifference> = z.lazy(()
     "kind": z.literal("registry").optional(),
     "before": RegistryBindingSchema,
     "after": z.union([RegistryBindingSchema, z.null()]),
+  }).strict()
+);
+
+export const ReleaseRefusedSchema: z.ZodType<ReleaseRefused> = z.lazy(() =>
+  z.object({
+    "code": z.literal("release_refused"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
   }).strict()
 );
 
@@ -11262,8 +13441,19 @@ export const RestSchema: z.ZodType<Rest> = z.lazy(() =>
   }).strict()
 );
 
-export const ResultKeepingRefusalCodeSchema: z.ZodType<ResultKeepingRefusalCode> = z.lazy(() =>
-  z.union([z.literal("unknown_result"), z.literal("not_an_operation"), z.literal("read_by_heavy_step"), z.literal("release_refused")])
+export const ResultNotKeptSchema: z.ZodType<ResultNotKept> = z.lazy(() =>
+  z.object({
+    "code": z.literal("result_not_kept"),
+    "at": PlaceSchema.optional(),
+    "descriptor": DatasetDescriptorSchema,
+  }).strict()
+);
+
+export const ResultsUnreadSchema: z.ZodType<ResultsUnread> = z.lazy(() =>
+  z.object({
+    "code": z.literal("results_unread"),
+    "at": PlaceSchema.optional(),
+  }).strict()
 );
 
 export const RetainedObservableSpecSchema: z.ZodType<RetainedObservableSpec> = z.lazy(() =>
@@ -11299,6 +13489,35 @@ export const RetentionPolicySpecSchema: z.ZodType<RetentionPolicySpec> = z.lazy(
     "reason": z.union([z.string(), z.null()]).optional(),
     "metadata": z.record(z.string(), jsonValueSchema).optional(),
   }).strict()
+);
+
+export const RetirementOfKeptSchema: z.ZodType<RetirementOfKept> = z.lazy(() =>
+  z.object({
+    "code": z.literal("retirement_of_kept"),
+    "at": PlaceSchema.optional(),
+    "address": z.string(),
+  }).strict()
+);
+
+export const RetirementRefusedSchema: z.ZodType<RetirementRefused> = z.lazy(() =>
+  z.object({
+    "code": z.literal("retirement_refused"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const RevisionChangedSchema: z.ZodType<RevisionChanged> = z.lazy(() =>
+  z.object({
+    "code": z.literal("revision_changed"),
+    "at": PlaceSchema.optional(),
+    "current": z.string(),
+    "resource": z.union([z.literal("project"), z.literal("presentation")]),
+  }).strict()
+);
+
+export const RoleDocumentSchema: z.ZodType<RoleDocument> = z.lazy(() =>
+  z.union([z.literal("model"), z.literal("task"), z.literal("objective"), z.literal("loaded_model")])
 );
 
 export const RootDocumentSchema: z.ZodType<RootDocument> = z.lazy(() =>
@@ -11341,6 +13560,14 @@ export const RuleEncodingsSchema: z.ZodType<RuleEncodings> = z.lazy(() =>
   z.object({
     "axis": z.union([z.literal("x"), z.literal("y")]),
     "at": z.union([NameSchema, VariableBindingSchema, z.number().finite()]),
+  }).strict()
+);
+
+export const RuleRefusedSchema: z.ZodType<RuleRefused> = z.lazy(() =>
+  z.object({
+    "code": z.literal("rule_refused"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
   }).strict()
 );
 
@@ -11484,6 +13711,14 @@ export const RunPodNoAccountSchema: z.ZodType<RunPodNoAccount> = z.lazy(() =>
 export const RunReferenceSchema: z.ZodType<RunReference> = z.lazy(() =>
   z.object({
     "run": z.string().min(1),
+  }).strict()
+);
+
+export const RunsUnconfirmedSchema: z.ZodType<RunsUnconfirmed> = z.lazy(() =>
+  z.object({
+    "code": z.literal("runs_unconfirmed"),
+    "at": PlaceSchema.optional(),
+    "runs": z.array(ModelProductKeySchema),
   }).strict()
 );
 
@@ -11748,10 +13983,13 @@ export const SelectedAxisValueSchema: z.ZodType<SelectedAxisValue> = z.lazy(() =
   }).strict()
 );
 
-export const SelectedAxisValueProblemSchema: z.ZodType<SelectedAxisValueProblem> = z.lazy(() =>
+export const SelectionValueMissingSchema: z.ZodType<SelectionValueMissing> = z.lazy(() =>
   z.object({
-    "clause_index": z.number().int().safe().min(0),
-    "axis": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "code": z.literal("selection_value_missing"),
+    "at": PlaceSchema.optional(),
+    "axis": z.string(),
+    "label": z.string(),
+    "clause": z.number().int().safe(),
     "missing": SelectedAxisValueSchema,
     "remaining": z.array(SelectedAxisValueSchema),
   }).strict()
@@ -11768,6 +14006,14 @@ export const SequenceValueSchema: z.ZodType<SequenceValue> = z.lazy(() =>
     "first": ExpressionSchema,
     "last": ExpressionSchema,
     "count": z.union([ExpressionSchema, z.null()]).optional(),
+  }).strict()
+);
+
+export const ServiceFailedSchema: z.ZodType<ServiceFailed> = z.lazy(() =>
+  z.object({
+    "code": z.literal("service_failed"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
   }).strict()
 );
 
@@ -11908,6 +14154,14 @@ export const SetFieldSchema: z.ZodType<SetField> = z.lazy(() =>
   }).strict()
 );
 
+export const SetFieldInvalidSchema: z.ZodType<SetFieldInvalid> = z.lazy(() =>
+  z.object({
+    "code": z.literal("set_field_invalid"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
 export const SetFieldSamplingSchema: z.ZodType<SetFieldSampling> = z.lazy(() =>
   z.object({
     "kind": z.literal("set_field_sampling"),
@@ -11967,6 +14221,13 @@ export const SetModelAttachmentSchema: z.ZodType<SetModelAttachment> = z.lazy(()
   z.object({
     "op": z.literal("set_attachment"),
     "difference": z.union([AddModelAttachmentSchema, ChangeModelAttachmentSchema, RemoveModelAttachmentSchema]),
+  }).strict()
+);
+
+export const SetNeedsTaskSchema: z.ZodType<SetNeedsTask> = z.lazy(() =>
+  z.object({
+    "code": z.literal("set_needs_task"),
+    "at": PlaceSchema.optional(),
   }).strict()
 );
 
@@ -12081,6 +14342,38 @@ export const SetVariableOriginSchema: z.ZodType<SetVariableOrigin> = z.lazy(() =
 
 export const Sha256Schema: z.ZodType<Sha256> = z.lazy(() =>
   z.string().regex(new RegExp("^[a-f0-9]{64}$"))
+);
+
+export const SideRunIsARowSchema: z.ZodType<SideRunIsARow> = z.lazy(() =>
+  z.object({
+    "code": z.literal("side_run_is_a_row"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const SideRunKindSchema: z.ZodType<SideRunKind> = z.lazy(() =>
+  z.object({
+    "code": z.literal("side_run_kind"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const SideRunLiveSchema: z.ZodType<SideRunLive> = z.lazy(() =>
+  z.object({
+    "code": z.literal("side_run_live"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const SideRunPathSchema: z.ZodType<SideRunPath> = z.lazy(() =>
+  z.object({
+    "code": z.literal("side_run_path"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
 );
 
 export const SideRunRecordSchema: z.ZodType<SideRunRecord> = z.lazy(() =>
@@ -12254,6 +14547,13 @@ export const StateResetSchema: z.ZodType<StateReset> = z.lazy(() =>
   z.union([z.literal("trial"), z.literal("epoch")])
 );
 
+export const StatusUnavailableSchema: z.ZodType<StatusUnavailable> = z.lazy(() =>
+  z.object({
+    "code": z.literal("check_failed"),
+    "at": PlaceSchema.optional(),
+  }).strict()
+);
+
 export const StepSchema: z.ZodType<Step> = z.lazy(() =>
   z.object({
     "kind": StepKindSchema,
@@ -12278,6 +14578,22 @@ export const StepBaseSchema: z.ZodType<StepBase> = z.lazy(() =>
     "where": z.union([BaseRunsSchema, z.null()]).optional(),
     "optional": z.boolean().optional(),
     "unresolved": z.union([z.literal(true), z.null()]).optional(),
+  }).strict()
+);
+
+export const StepChangedSchema: z.ZodType<StepChanged> = z.lazy(() =>
+  z.object({
+    "code": z.literal("step_changed"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const StepCycleSchema: z.ZodType<StepCycle> = z.lazy(() =>
+  z.object({
+    "code": z.literal("step_cycle"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
   }).strict()
 );
 
@@ -12328,8 +14644,24 @@ export const StopModeSchema: z.ZodType<StopMode> = z.lazy(() =>
   z.union([z.literal("checkpoint"), z.literal("force")])
 );
 
+export const StoreCheckRefusedSchema: z.ZodType<StoreCheckRefused> = z.lazy(() =>
+  z.object({
+    "code": z.literal("store_check_refused"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
 export const StoreKindSchema: z.ZodType<StoreKind> = z.lazy(() =>
   z.union([z.literal("all_readers"), z.literal("selected_readers"), z.literal("sweep_value"), z.literal("set_entry"), z.literal("row_exception"), z.literal("variant"), z.literal("other_runs"), z.literal("whole_step")])
+);
+
+export const StoreRefusedSchema: z.ZodType<StoreRefused> = z.lazy(() =>
+  z.object({
+    "code": z.literal("store_refused"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
 );
 
 export const StoreTransferProgressSchema: z.ZodType<StoreTransferProgress> = z.lazy(() =>
@@ -12920,7 +15252,7 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
     "changed": z.array(PointerSchema).optional(),
     "files": z.array(StudioProjectFilePatchSchema).optional(),
     "created": z.array(CreateNamedDocumentSchema).optional(),
-    "problems": z.array(StudioProjectWindowMapProblemSchema).optional(),
+    "problems": z.array(RefusalSchema).optional(),
   }).strict()
 );
 
@@ -13043,13 +15375,6 @@ export const StudioAuthoredFileRevisionSchema: z.ZodType<StudioAuthoredFileRevis
   }).strict()
 );
 
-export const StudioAuthoredFileRevisionsUnavailableSchema: z.ZodType<StudioAuthoredFileRevisionsUnavailable> = z.lazy(() =>
-  z.object({
-    "code": z.literal("file_revision_unavailable"),
-    "addresses": z.array(z.union([ReplayFileAddressSchema, ReplayDeclarationAddressSchema])).min(1),
-  }).strict()
-);
-
 export const StudioAuthoredFilesSchema: z.ZodType<StudioAuthoredFiles> = z.lazy(() =>
   z.object({
     "files": z.array(StudioAuthoredFileSchema).min(1),
@@ -13064,7 +15389,6 @@ export const StudioAuthoredFilesReadSchema: z.ZodType<StudioAuthoredFilesRead> =
 
 export const StudioAuthoringCatalogSchema: z.ZodType<StudioAuthoringCatalog> = z.lazy(() =>
   z.object({
-    "step_inputs": z.record(z.string(), z.record(z.string(), InputRoleSchema)),
     "analyze_inputs": z.record(z.string(), InputRoleSchema),
     "tasks": StudioTaskCatalogSchema,
     "registries": StudioAuthoringRegistriesSchema,
@@ -13198,7 +15522,7 @@ export const StudioCheckpointRuleEditSchema: z.ZodType<StudioCheckpointRuleEdit>
   z.object({
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "files": z.array(StudioProjectFilePatchSchema),
-    "problems": z.array(StudioProjectWindowMapProblemSchema).optional(),
+    "problems": z.array(RefusalSchema).optional(),
     "store_choices": z.union([z.array(StudioStoreChoiceSchema), z.null()]).optional(),
   }).strict()
 );
@@ -13285,6 +15609,13 @@ export const StudioCoordinateChoiceSchema: z.ZodType<StudioCoordinateChoice> = z
     "value": NameSchema,
     "label": z.string().min(1),
     "values": z.union([StudioListedValuesSchema, StudioRunValuesSchema]),
+  }).strict()
+);
+
+export const StudioCursorSchema: z.ZodType<StudioCursor> = z.lazy(() =>
+  z.object({
+    "instance": z.string().min(1),
+    "position": z.number().int().safe().min(0),
   }).strict()
 );
 
@@ -13488,16 +15819,9 @@ export const StudioEvaluationResultDetailSchema: z.ZodType<StudioEvaluationResul
   }).strict()
 );
 
-export const StudioEventResetSchema: z.ZodType<StudioEventReset> = z.lazy(() =>
-  z.object({
-    "cursor": z.number().int().safe().min(0),
-    "oldest_cursor": z.number().int().safe().min(0),
-  }).strict()
-);
-
 export const StudioEventWatermarkSchema: z.ZodType<StudioEventWatermark> = z.lazy(() =>
   z.object({
-    "cursor": z.number().int().safe().min(0),
+    "cursor": StudioCursorSchema,
   }).strict()
 );
 
@@ -13757,6 +16081,22 @@ export const StudioJobEventHistorySchema: z.ZodType<StudioJobEventHistory> = z.l
   }).strict()
 );
 
+export const StudioJobFrameSchema: z.ZodType<StudioJobFrame> = z.lazy(() =>
+  z.object({
+    "job_id": z.string(),
+    "completed_updates": z.number().int().safe().min(0),
+    "trajectory": TrainingTrajectoryPayloadSchema,
+  }).strict()
+);
+
+export const StudioJobLogSchema: z.ZodType<StudioJobLog> = z.lazy(() =>
+  z.object({
+    "text": z.string(),
+    "start": z.number().int().safe().min(0),
+    "end": z.number().int().safe().min(0),
+  }).strict()
+);
+
 export const StudioJobResumeRequestSchema: z.ZodType<StudioJobResumeRequest> = z.lazy(() =>
   z.object({
     "token": z.string().min(1).max(128),
@@ -13768,8 +16108,7 @@ export const StudioJobSnapshotSchema: z.ZodType<StudioJobSnapshot> = z.lazy(() =
   z.object({
     "jobs": z.array(StudioActivityJobSchema),
     "unreadable": z.array(StudioUnreadableJobSchema),
-    "cursor": z.number().int().safe().min(0),
-    "oldest_cursor": z.number().int().safe().min(0),
+    "cursor": StudioCursorSchema,
     "sessions": z.array(z.union([StudioLocalSessionSchema, StudioRemoteSessionSchema])),
     "remote_version": z.union([z.number().int().safe().min(0), z.null()]).optional(),
     "machine_catalog_version": z.union([z.number().int().safe().min(0), z.null()]).optional(),
@@ -13951,7 +16290,13 @@ export const StudioMemberCommandResultSchema: z.ZodType<StudioMemberCommandResul
   z.object({
     "member": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "snapshot": StudioProjectSnapshotSchema,
-    "problems": z.array(StudioProjectWindowMapProblemSchema).optional(),
+    "problems": z.array(RefusalSchema).optional(),
+  }).strict()
+);
+
+export const StudioMemberKeySchema: z.ZodType<StudioMemberKey> = z.lazy(() =>
+  z.object({
+    "key": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 );
 
@@ -13966,6 +16311,13 @@ export const StudioMemberNameRequestSchema: z.ZodType<StudioMemberNameRequest> =
   z.object({
     "revision": Sha256Schema,
     "member": z.union([StudioNewDocumentNameSchema, StudioNewStepNameSchema, StudioNewElementNameSchema]),
+  }).strict()
+);
+
+export const StudioMemberRangeSchema: z.ZodType<StudioMemberRange> = z.lazy(() =>
+  z.object({
+    "first": z.number().int().safe().min(0).optional(),
+    "count": z.union([z.number().int().safe().min(0), z.null()]).optional(),
   }).strict()
 );
 
@@ -14020,6 +16372,14 @@ export const StudioNewStepNameSchema: z.ZodType<StudioNewStepName> = z.lazy(() =
   z.object({
     "kind": z.literal("step"),
     "step": StepKindSchema,
+  }).strict()
+);
+
+export const StudioNotRunningSchema: z.ZodType<StudioNotRunning> = z.lazy(() =>
+  z.object({
+    "code": z.literal("studio_not_running"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
   }).strict()
 );
 
@@ -14142,7 +16502,7 @@ export const StudioPlanMapSchema: z.ZodType<StudioPlanMap> = z.lazy(() =>
     "steps": z.array(StudioPlanStepSchema),
     "rows": z.array(StudioPlanMapRowSchema),
     "edges": z.array(StudioPlanEdgeSchema),
-    "problems": z.array(StudioProjectWindowMapProblemSchema),
+    "problems": z.array(RefusalSchema),
     "requests": z.array(StudioPlanRequestSchema).optional(),
     "evaluations": z.array(StudioPlanEvaluationRowSchema).optional(),
     "analysis_elements": z.array(StudioPlanElementSchema).optional(),
@@ -14379,6 +16739,14 @@ export const StudioProjectNewSchema: z.ZodType<StudioProjectNew> = z.lazy(() =>
   }).strict()
 );
 
+export const StudioProjectOpenedSchema: z.ZodType<StudioProjectOpened> = z.lazy(() =>
+  z.object({
+    "configuration": ProjectConfigurationSchema,
+    "snapshot": StudioProjectSnapshotSchema,
+    "cursor": StudioCursorSchema,
+  }).strict()
+);
+
 export const StudioProjectPatchSchema: z.ZodType<StudioProjectPatch> = z.lazy(() =>
   z.object({
     "address": AuthoredFileAddressSchema,
@@ -14442,7 +16810,7 @@ export const StudioProjectSnapshotSchema: z.ZodType<StudioProjectSnapshot> = z.l
     "default_keep_superseded_days": z.union([z.number().int().safe().min(0), z.null()]).optional(),
     "composed": z.record(z.string(), jsonValueSchema).optional(),
     "report_values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioReportValuesSchema),
-    "problems": z.array(StudioProjectWindowMapProblemSchema).optional(),
+    "problems": z.array(RefusalSchema).optional(),
   }).strict()
 );
 
@@ -14452,7 +16820,7 @@ export const StudioProjectWindowMapSchema: z.ZodType<StudioProjectWindowMap> = z
     "steps": z.array(StudioProjectWindowMapStepSchema),
     "rows": z.array(StudioProjectWindowMapRowSchema),
     "edges": z.array(StudioProjectWindowMapEdgeSchema),
-    "problems": z.array(StudioProjectWindowMapProblemSchema),
+    "problems": z.array(RefusalSchema),
     "requests": z.array(StudioPlanRequestSchema).optional(),
     "evaluations": z.array(StudioSavedEvaluationRowSchema).optional(),
     "analysis_elements": z.array(StudioProjectWindowMapElementSchema).optional(),
@@ -14549,27 +16917,6 @@ export const StudioProjectWindowMapInputAxisSchema: z.ZodType<StudioProjectWindo
     "label": z.union([z.string(), z.null()]),
     "carries": z.array(z.string()),
     "axis_value": z.string(),
-  }).strict()
-);
-
-export const StudioProjectWindowMapProblemSchema: z.ZodType<StudioProjectWindowMapProblem> = z.lazy(() =>
-  z.object({
-    "code": z.string(),
-    "path": z.string(),
-    "detail": z.string(),
-    "variant": z.union([z.string(), z.null()]),
-    "step": z.union([z.string(), z.null()]),
-    "row": z.union([z.string(), z.null()]),
-    "place": z.union([z.union([StudioModelPlaceSchema, StudioTaskPlaceSchema, StudioObjectivePlaceSchema, StudioTrainingPlaceSchema, StudioMethodPlaceSchema, StudioAnalysisPlaceSchema, StudioInputPlaceSchema, StudioSetPlaceSchema, StudioStepPlaceSchema]), z.null()]),
-    "missing_subject": z.union([z.string(), z.null()]).optional(),
-    "document_path": z.union([z.string(), z.null()]).optional(),
-    "address": z.union([z.string(), z.null()]).optional(),
-    "layer": z.union([z.string(), z.null()]).optional(),
-    "authored_path": z.union([z.string(), z.null()]).optional(),
-    "blocked_by": z.union([StudioSavedTrainKeySchema, z.null()]).optional(),
-    "span": z.union([TextSpanSchema, z.null()]).optional(),
-    "selection_value": z.union([SelectedAxisValueProblemSchema, z.null()]).optional(),
-    "package": z.union([z.string(), z.null()]).optional(),
   }).strict()
 );
 
@@ -14786,15 +17133,6 @@ export const StudioResultKeepRequestSchema: z.ZodType<StudioResultKeepRequest> =
   }).strict()
 );
 
-export const StudioResultKeepingRefusalSchema: z.ZodType<StudioResultKeepingRefusal> = z.lazy(() =>
-  z.object({
-    "code": ResultKeepingRefusalCodeSchema,
-    "path": z.string(),
-    "detail": z.string(),
-    "reader": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
-  }).strict()
-);
-
 export const StudioResultNoticeSchema: z.ZodType<StudioResultNotice> = z.lazy(() =>
   z.object({
     "job_id": z.string(),
@@ -14846,6 +17184,13 @@ export const StudioRunDetailsReadSchema: z.ZodType<StudioRunDetailsRead> = z.laz
   }).strict()
 );
 
+export const StudioRunEventsSchema: z.ZodType<StudioRunEvents> = z.lazy(() =>
+  z.object({
+    "cursor": StudioCursorSchema,
+    "events": z.array(StudioJobEventSchema),
+  }).strict()
+);
+
 export const StudioRunFollowedSchema: z.ZodType<StudioRunFollowed> = z.lazy(() =>
   z.object({
     "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -14863,10 +17208,9 @@ export const StudioRunFollowedMemberSchema: z.ZodType<StudioRunFollowedMember> =
   }).strict()
 );
 
-export const StudioRunRefusalSchema: z.ZodType<StudioRunRefusal> = z.lazy(() =>
+export const StudioRunFrameSchema: z.ZodType<StudioRunFrame> = z.lazy(() =>
   z.object({
-    "code": z.literal("runs_unconfirmed"),
-    "run_keys": z.array(StudioSavedTrainKeySchema),
+    "frame": z.union([StudioJobFrameSchema, z.null()]),
   }).strict()
 );
 
@@ -15182,7 +17526,7 @@ export const StudioSetEditSchema: z.ZodType<StudioSetEdit> = z.lazy(() =>
     "created": z.array(CreateNamedDocumentSchema).optional(),
     "selected": z.union([StudioAxisValueSchema, z.null()]).optional(),
     "entry": z.union([StudioSetEntryRefSchema, z.null()]).optional(),
-    "problems": z.array(StudioProjectWindowMapProblemSchema).optional(),
+    "problems": z.array(RefusalSchema).optional(),
     "store_choices": z.union([z.array(StudioStoreChoiceSchema), z.null()]).optional(),
   }).strict()
 );
@@ -15265,11 +17609,37 @@ export const StudioSetMemberValueSchema: z.ZodType<StudioSetMemberValue> = z.laz
   }).strict()
 );
 
+export const StudioSetMembersSchema: z.ZodType<StudioSetMembers> = z.lazy(() =>
+  z.object({
+    "count": z.number().int().safe(),
+    "members": z.array(StudioSetPlacedMemberSchema),
+  }).strict()
+);
+
+export const StudioSetMembersRequestSchema: z.ZodType<StudioSetMembersRequest> = z.lazy(() =>
+  z.object({
+    "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "entry": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "members": z.union([StudioMemberRangeSchema, StudioMemberKeySchema]).optional(),
+  }).strict()
+);
+
 export const StudioSetPlaceSchema: z.ZodType<StudioSetPlace> = z.lazy(() =>
   z.object({
     "part": z.literal("set"),
     "set": z.string(),
     "entry": z.union([z.string(), z.null()]).optional(),
+  }).strict()
+);
+
+export const StudioSetPlacedMemberSchema: z.ZodType<StudioSetPlacedMember> = z.lazy(() =>
+  z.object({
+    "key": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "label": z.string(),
+    "indices": z.record(IndexNameSchema, z.string()),
+    "variables": z.array(StudioSetMemberValueSchema),
+    "ordinal": z.number().int().safe(),
   }).strict()
 );
 
@@ -15396,14 +17766,6 @@ export const StudioSideRunPromotedSchema: z.ZodType<StudioSideRunPromoted> = z.l
     "revision": Sha256Schema,
     "run": StudioSavedTrainKeySchema,
     "kept": z.boolean(),
-  }).strict()
-);
-
-export const StudioSideRunRefusalSchema: z.ZodType<StudioSideRunRefusal> = z.lazy(() =>
-  z.object({
-    "code": z.union([z.literal("unknown_run"), z.literal("ambiguous_run"), z.literal("side_run_kind"), z.literal("side_run_path"), z.literal("side_run_is_a_row"), z.literal("step_changed"), z.literal("side_run_live"), z.literal("unknown_side_run")]),
-    "path": z.string(),
-    "detail": z.string(),
   }).strict()
 );
 
@@ -15712,7 +18074,7 @@ export const StudioTrainStartEditSchema: z.ZodType<StudioTrainStartEdit> = z.laz
   z.object({
     "revision": Sha256Schema,
     "files": z.array(StudioProjectFilePatchSchema),
-    "problems": z.array(StudioProjectWindowMapProblemSchema).optional(),
+    "problems": z.array(RefusalSchema).optional(),
   }).strict()
 );
 
@@ -16043,6 +18405,14 @@ export const StudioTrialVariableSchema: z.ZodType<StudioTrialVariable> = z.lazy(
   }).strict()
 );
 
+export const StudioUnreachableSchema: z.ZodType<StudioUnreachable> = z.lazy(() =>
+  z.object({
+    "code": z.literal("studio_unreachable"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
 export const StudioUnreadableJobSchema: z.ZodType<StudioUnreadableJob> = z.lazy(() =>
   z.object({
     "project_id": z.string(),
@@ -16064,6 +18434,7 @@ export const StudioUnreadableProjectSchema: z.ZodType<StudioUnreadableProject> =
 
 export const StudioValidationMemberSchema: z.ZodType<StudioValidationMember> = z.lazy(() =>
   z.object({
+    "ordinal": z.number().int().safe(),
     "label": z.string(),
     "variables": z.record(z.string(), AuthoredExpressionValueSchema),
     "epoch_steps": z.record(z.string(), AuthoredExpressionValueSchema),
@@ -16077,6 +18448,7 @@ export const StudioValidationMembersSchema: z.ZodType<StudioValidationMembers> =
 export const StudioValidationMembersListedSchema: z.ZodType<StudioValidationMembersListed> = z.lazy(() =>
   z.object({
     "kind": z.literal("listed"),
+    "count": z.number().int().safe(),
     "members": z.array(StudioValidationMemberSchema),
   }).strict()
 );
@@ -16092,6 +18464,7 @@ export const StudioValidationMembersRequestSchema: z.ZodType<StudioValidationMem
   z.object({
     "key": z.string(),
     "trial": StoredValidationTrialSchema,
+    "range": StudioMemberRangeSchema.optional(),
   }).strict()
 );
 
@@ -16438,6 +18811,15 @@ export const TextTooShortSchema: z.ZodType<TextTooShort> = z.lazy(() =>
     "code": z.literal("text_too_short"),
     "at": PlaceSchema.optional(),
     "minimum": z.number().int().safe(),
+  }).strict()
+);
+
+export const TicketWaitingSchema: z.ZodType<TicketWaiting> = z.lazy(() =>
+  z.object({
+    "code": z.literal("ticket_waiting"),
+    "at": PlaceSchema.optional(),
+    "state": z.string(),
+    "seconds": z.number().int().safe(),
   }).strict()
 );
 
@@ -16828,10 +19210,98 @@ export const TrialVariablePlaceSchema: z.ZodType<TrialVariablePlace> = z.lazy(()
   }).strict()
 );
 
+export const TrialViewUnavailableSchema: z.ZodType<TrialViewUnavailable> = z.lazy(() =>
+  z.object({
+    "code": z.literal("trial_view_unavailable"),
+    "at": PlaceSchema.optional(),
+  }).strict()
+);
+
+export const UnboundRequiredSchema: z.ZodType<UnboundRequired> = z.lazy(() =>
+  z.object({
+    "code": z.literal("unbound_required"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const UndeclaredMetricSchema: z.ZodType<UndeclaredMetric> = z.lazy(() =>
+  z.object({
+    "code": z.literal("undeclared_metric"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
 export const UngroupCompositeSchema: z.ZodType<UngroupComposite> = z.lazy(() =>
   z.object({
     "op": z.literal("ungroup"),
     "address": ModelAddressSchema,
+  }).strict()
+);
+
+export const UnknownAddressSchema: z.ZodType<UnknownAddress> = z.lazy(() =>
+  z.object({
+    "code": z.literal("unknown_address"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const UnknownCommandSchema: z.ZodType<UnknownCommand> = z.lazy(() =>
+  z.object({
+    "code": z.literal("unknown_command"),
+    "at": PlaceSchema.optional(),
+    "command": z.string(),
+  }).strict()
+);
+
+export const UnknownResultSchema: z.ZodType<UnknownResult> = z.lazy(() =>
+  z.object({
+    "code": z.literal("unknown_result"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const UnknownRowSchema: z.ZodType<UnknownRow> = z.lazy(() =>
+  z.object({
+    "code": z.literal("unknown_row"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+    "missing_subject": z.union([z.string(), z.null()]).optional(),
+  }).strict()
+);
+
+export const UnknownRunSchema: z.ZodType<UnknownRun> = z.lazy(() =>
+  z.object({
+    "code": z.literal("unknown_run"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const UnknownSchemaSchema: z.ZodType<UnknownSchema> = z.lazy(() =>
+  z.object({
+    "code": z.literal("unknown_schema"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const UnknownSelectorSchema: z.ZodType<UnknownSelector> = z.lazy(() =>
+  z.object({
+    "code": z.literal("unknown_selector"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const UnknownSideRunSchema: z.ZodType<UnknownSideRun> = z.lazy(() =>
+  z.object({
+    "code": z.literal("unknown_side_run"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
   }).strict()
 );
 
@@ -16846,6 +19316,14 @@ export const UnresolvedValueSchema: z.ZodType<UnresolvedValue> = z.lazy(() =>
   z.object({
     "kind": z.literal("unresolved").optional(),
     "text": z.string(),
+  }).strict()
+);
+
+export const UnsupportedPlanSchema: z.ZodType<UnsupportedPlan> = z.lazy(() =>
+  z.object({
+    "code": z.literal("unsupported_plan"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
   }).strict()
 );
 
@@ -16868,6 +19346,16 @@ export const UpdateCadenceSchema: z.ZodType<UpdateCadence> = z.lazy(() =>
 export const UpdateCheckpointSchema: z.ZodType<UpdateCheckpoint> = z.lazy(() =>
   z.object({
     "at": z.number().int().safe().min(0).max(9007199254740991),
+  }).strict()
+);
+
+export const UpdateNotSavedSchema: z.ZodType<UpdateNotSaved> = z.lazy(() =>
+  z.object({
+    "code": z.literal("update_not_saved"),
+    "at": PlaceSchema.optional(),
+    "producer": z.string(),
+    "updates": z.array(z.number().int().safe()),
+    "nearest": z.number().int().safe(),
   }).strict()
 );
 
@@ -17224,6 +19712,10 @@ export interface ContractTypeMap {
   AddValidationTrial: AddValidationTrial;
   AdditiveGraphChannelAdapterSpec: AdditiveGraphChannelAdapterSpec;
   AdditiveGraphChannelTargetSpec: AdditiveGraphChannelTargetSpec;
+  AddressNamesNothing: AddressNamesNothing;
+  AdmissionRejected: AdmissionRejected;
+  AgainWithoutRuns: AgainWithoutRuns;
+  AmbiguousRun: AmbiguousRun;
   AnalysisDocument: AnalysisDocument;
   AnalysisInputs: AnalysisInputs;
   AnalyzeDatasetInput: AnalyzeDatasetInput;
@@ -17238,6 +19730,7 @@ export interface ContractTypeMap {
   AuthoredExpressionText: AuthoredExpressionText;
   AuthoredExpressionValue: AuthoredExpressionValue;
   AuthoredFileAddress: AuthoredFileAddress;
+  AuthoredGraphVariation: AuthoredGraphVariation;
   AuthoredValue: AuthoredValue;
   AuthoringRegistry_StudioAuthoringDeclaration_: AuthoringRegistry_StudioAuthoringDeclaration_;
   Axis: Axis;
@@ -17247,6 +19740,9 @@ export interface ContractTypeMap {
   AxisSelectionClause: AxisSelectionClause;
   AxisValue: AxisValue;
   AxisValueRuns: AxisValueRuns;
+  BadExternalContent: BadExternalContent;
+  BadPointer: BadPointer;
+  BadReference: BadReference;
   BandEncodings: BandEncodings;
   BandStyle: BandStyle;
   BarnacleSpec: BarnacleSpec;
@@ -17256,9 +19752,12 @@ export interface ContractTypeMap {
   BasedDocument: BasedDocument;
   BatchCheckpoint: BatchCheckpoint;
   BestCheckpoint: BestCheckpoint;
+  BlockedInput: BlockedInput;
   BoundRank: BoundRank;
   BringSignalIn: BringSignalIn;
   CallValue: CallValue;
+  CannotResume: CannotResume;
+  CannotRunRequest: CannotRunRequest;
   CanvasPositionSpec: CanvasPositionSpec;
   CanvasSizeSpec: CanvasSizeSpec;
   CanvasViewportSpec: CanvasViewportSpec;
@@ -17266,13 +19765,18 @@ export interface ContractTypeMap {
   ChangeModelAttachment: ChangeModelAttachment;
   CheckpointBatches: CheckpointBatches;
   CheckpointCadence: CheckpointCadence;
+  CheckpointMethodNeeded: CheckpointMethodNeeded;
+  CheckpointMisfit: CheckpointMisfit;
+  CheckpointReplicatesDiffer: CheckpointReplicatesDiffer;
   CheckpointRule: CheckpointRule;
   CheckpointRuleAxis: CheckpointRuleAxis;
+  CheckpointStateMismatch: CheckpointStateMismatch;
   CloseWhenIdle: CloseWhenIdle;
   CodeDifference: CodeDifference;
   CollapseGraph: CollapseGraph;
   ColorEncoding: ColorEncoding;
   Combination: Combination;
+  CommandFailed: CommandFailed;
   ComponentDefinition: ComponentDefinition;
   ComponentDetailResponse: ComponentDetailResponse;
   ComponentElement: ComponentElement;
@@ -17322,14 +19826,13 @@ export interface ContractTypeMap {
   DirectDatasetSelector: DirectDatasetSelector;
   Document: Document;
   DocumentBase: DocumentBase;
+  DocumentCycle: DocumentCycle;
   DocumentDifference: DocumentDifference;
   DocumentEdit: DocumentEdit;
   DocumentInputReference: DocumentInputReference;
   DocumentPresentation: DocumentPresentation;
   DocumentReference: DocumentReference;
   DocumentSubject: DocumentSubject;
-  DomainCompileReport: DomainCompileReport;
-  DomainDiagnostic: DomainDiagnostic;
   DrawCadence: DrawCadence;
   DrawValue: DrawValue;
   DuplicateComponents: DuplicateComponents;
@@ -17352,7 +19855,23 @@ export interface ContractTypeMap {
   EvaluateModelState: EvaluateModelState;
   ExecutionTargets: ExecutionTargets;
   Expression: Expression;
+  ExpressionArity: ExpressionArity;
+  ExpressionCycle: ExpressionCycle;
+  ExpressionDuplicateName: ExpressionDuplicateName;
+  ExpressionLengthBudget: ExpressionLengthBudget;
+  ExpressionLevelTooFine: ExpressionLevelTooFine;
+  ExpressionListCount: ExpressionListCount;
+  ExpressionMissingLimit: ExpressionMissingLimit;
+  ExpressionOutOfScope: ExpressionOutOfScope;
+  ExpressionParse: ExpressionParse;
   ExpressionPartSite: ExpressionPartSite;
+  ExpressionPluginMissing: ExpressionPluginMissing;
+  ExpressionStructure: ExpressionStructure;
+  ExpressionTypeMismatch: ExpressionTypeMismatch;
+  ExpressionUnboundedLength: ExpressionUnboundedLength;
+  ExpressionUnitMismatch: ExpressionUnitMismatch;
+  ExpressionUnknownFunction: ExpressionUnknownFunction;
+  ExpressionUnknownName: ExpressionUnknownName;
   ExternalBase: ExternalBase;
   FieldDType: FieldDType;
   FieldDescriptor: FieldDescriptor;
@@ -17374,6 +19893,7 @@ export interface ContractTypeMap {
   FigureTemplateRef: FigureTemplateRef;
   FigureTraceMeta: FigureTraceMeta;
   FileDifference: FileDifference;
+  FileRevisionUnavailable: FileRevisionUnavailable;
   FollowedReference: FollowedReference;
   FollowedValue: FollowedValue;
   FunctionClass: FunctionClass;
@@ -17391,7 +19911,9 @@ export interface ContractTypeMap {
   GuardValue: GuardValue;
   GuardViolation: GuardViolation;
   HoldAttachment: HoldAttachment;
+  HostRefused: HostRefused;
   HostRuntime: HostRuntime;
+  HostUnavailable: HostUnavailable;
   ImportedModelProvenance: ImportedModelProvenance;
   IndexName: IndexName;
   IndexRule: IndexRule;
@@ -17406,6 +19928,7 @@ export interface ContractTypeMap {
   InputCheckpointPath: InputCheckpointPath;
   InputDefault: InputDefault;
   InputDifference: InputDifference;
+  InputNotKept: InputNotKept;
   InputProducer: InputProducer;
   InputRole: InputRole;
   InputsElement: InputsElement;
@@ -17413,13 +19936,21 @@ export interface ContractTypeMap {
   InsertComponentOnWire: InsertComponentOnWire;
   InterventionAttachment: InterventionAttachment;
   InterventionOperation: InterventionOperation;
+  InvalidArguments: InvalidArguments;
+  InvalidDelta: InvalidDelta;
+  InvalidDocument: InvalidDocument;
+  InvalidPayload: InvalidPayload;
+  InvalidProjectInput: InvalidProjectInput;
+  InvalidSweep: InvalidSweep;
   JaxOperation: JaxOperation;
+  JobConflicted: JobConflicted;
   JobError: JobError;
   JobOutcome: JobOutcome;
   JobProgress: JobProgress;
   JobReceipt: JobReceipt;
   JobStatus: JobStatus;
   JointDampingMode: JointDampingMode;
+  KeepOfRow: KeepOfRow;
   KeepOpen: KeepOpen;
   KeyedFamily: KeyedFamily;
   LeafComponent: LeafComponent;
@@ -17448,6 +19979,10 @@ export interface ContractTypeMap {
   MemberExposed: MemberExposed;
   MemberFamily: MemberFamily;
   MergeCards: MergeCards;
+  MissingAuthority: MissingAuthority;
+  MissingDocument: MissingDocument;
+  MissingPackage: MissingPackage;
+  MissingStep: MissingStep;
   ModelAddedElement: ModelAddedElement;
   ModelAddress: ModelAddress;
   ModelAttachmentDefaults: ModelAttachmentDefaults;
@@ -17461,8 +19996,7 @@ export interface ContractTypeMap {
   ModelEditApplied: ModelEditApplied;
   ModelEditAsked: ModelEditAsked;
   ModelEditCommand: ModelEditCommand;
-  ModelEditProblem: ModelEditProblem;
-  ModelEditRefused: ModelEditRefused;
+  ModelEditRefusal: ModelEditRefusal;
   ModelEditRequest: ModelEditRequest;
   ModelEditResponse: ModelEditResponse;
   ModelFieldRequest: ModelFieldRequest;
@@ -17472,9 +20006,11 @@ export interface ContractTypeMap {
   ModelFitReport: ModelFitReport;
   ModelGraphFitProblem: ModelGraphFitProblem;
   ModelGraphProblem: ModelGraphProblem;
+  ModelHasNoComponents: ModelHasNoComponents;
   ModelLibraryConnection: ModelLibraryConnection;
   ModelLiteralChoice: ModelLiteralChoice;
   ModelOrigin: ModelOrigin;
+  ModelOwnerUnsupported: ModelOwnerUnsupported;
   ModelPhysicalConnection: ModelPhysicalConnection;
   ModelPhysicalPortProjection: ModelPhysicalPortProjection;
   ModelPort: ModelPort;
@@ -17499,6 +20035,7 @@ export interface ContractTypeMap {
   ModelWire: ModelWire;
   ModelWireReplacement: ModelWireReplacement;
   ModelWorld: ModelWorld;
+  ModelsDiffer: ModelsDiffer;
   MoveMember: MoveMember;
   MovePort: MovePort;
   MoveSetEntry: MoveSetEntry;
@@ -17513,11 +20050,19 @@ export interface ContractTypeMap {
   NamedSubset: NamedSubset;
   NewSet: NewSet;
   NoAccountTarget: NoAccountTarget;
+  NoAnalyzeOperation: NoAnalyzeOperation;
+  NoAttemptToResume: NoAttemptToResume;
+  NoSuchOutput: NoSuchOutput;
   NodePath: NodePath;
   NodeUIState: NodeUIState;
   NonfiniteValue: NonfiniteValue;
+  NotATrainRun: NotATrainRun;
+  NotAnOperation: NotAnOperation;
+  NotReproducible: NotReproducible;
+  NoteWithoutSet: NoteWithoutSet;
   ObjectiveDocument: ObjectiveDocument;
   ObjectiveDocumentReference_DocumentReference_: ObjectiveDocumentReference_DocumentReference_;
+  ObjectiveHasNoEnabledTerms: ObjectiveHasNoEnabledTerms;
   ObjectiveTerm: ObjectiveTerm;
   ObjectiveWhen: ObjectiveWhen;
   OffTarget: OffTarget;
@@ -17530,8 +20075,12 @@ export interface ContractTypeMap {
   OrderProjectValue: OrderProjectValue;
   OrdinalColorScale: OrdinalColorScale;
   OutputBoundaryEnd: OutputBoundaryEnd;
+  OutputNotKept: OutputNotKept;
+  OutputUnreadable: OutputUnreadable;
   OutputsElement: OutputsElement;
   OverridePatch: OverridePatch;
+  PackageUnavailable: PackageUnavailable;
+  PackagesUnloadable: PackagesUnloadable;
   PanelAxis: PanelAxis;
   ParamSchema: ParamSchema;
   ParameterConstraintSpec: ParameterConstraintSpec;
@@ -17540,10 +20089,6 @@ export interface ContractTypeMap {
   PatchValue: PatchValue;
   Payload: Payload;
   PayloadPath: PayloadPath;
-  PenzaiBuilderInfo: PenzaiBuilderInfo;
-  PenzaiBuilderListPayload: PenzaiBuilderListPayload;
-  PenzaiBuilderListResponse: PenzaiBuilderListResponse;
-  PenzaiNodeRequest: PenzaiNodeRequest;
   PhysicalBoundaryEnd: PhysicalBoundaryEnd;
   PhysicalConnectionElement: PhysicalConnectionElement;
   PhysicalInterior: PhysicalInterior;
@@ -17568,25 +20113,34 @@ export interface ContractTypeMap {
   ProbeAttachment: ProbeAttachment;
   Problem: Problem;
   ProblemCode: ProblemCode;
+  ProducerChanged: ProducerChanged;
+  ProducerHasNoResult: ProducerHasNoResult;
   Project: Project;
   ProjectConfiguration: ProjectConfiguration;
+  ProjectFileUnavailable: ProjectFileUnavailable;
+  ProjectInvalid: ProjectInvalid;
   ProjectModelArchive: ProjectModelArchive;
+  ProjectTicketRefused: ProjectTicketRefused;
   ProjectValueEdit: ProjectValueEdit;
   ProjectWindowModelPath: ProjectWindowModelPath;
   ProjectWindowRun: ProjectWindowRun;
   ProjectWindowSection: ProjectWindowSection;
   ProjectWindowSlot: ProjectWindowSlot;
   ProjectWindowView: ProjectWindowView;
+  ProtocolDiffers: ProtocolDiffers;
   PythonTaskSelection: PythonTaskSelection;
   RangeAxis: RangeAxis;
   RangeValues: RangeValues;
+  ReadByHeavyStep: ReadByHeavyStep;
   ReadyTarget: ReadyTarget;
   ReceiptValidity: ReceiptValidity;
   Reduction: Reduction;
   Reference: Reference;
+  Refusal: Refusal;
   RegisteredComponent: RegisteredComponent;
   RegistryBinding: RegistryBinding;
   RegistryDifference: RegistryDifference;
+  ReleaseRefused: ReleaseRefused;
   RemoveAxisValue: RemoveAxisValue;
   RemoveDocumentValue: RemoveDocumentValue;
   RemoveIndexValue: RemoveIndexValue;
@@ -17637,15 +20191,21 @@ export interface ContractTypeMap {
   RepresentationTrialSpecPathBinding: RepresentationTrialSpecPathBinding;
   ResetDifference: ResetDifference;
   Rest: Rest;
-  ResultKeepingRefusalCode: ResultKeepingRefusalCode;
+  ResultNotKept: ResultNotKept;
+  ResultsUnread: ResultsUnread;
   RetainedObservableSpec: RetainedObservableSpec;
   RetainedObservableTargetSpec: RetainedObservableTargetSpec;
   RetentionPolicySpec: RetentionPolicySpec;
+  RetirementOfKept: RetirementOfKept;
+  RetirementRefused: RetirementRefused;
+  RevisionChanged: RevisionChanged;
+  RoleDocument: RoleDocument;
   RootDocument: RootDocument;
   RootFinderSpec: RootFinderSpec;
   RouteWire: RouteWire;
   Row: Row;
   RuleEncodings: RuleEncodings;
+  RuleRefused: RuleRefused;
   RunAction: RunAction;
   RunBase: RunBase;
   RunMemory: RunMemory;
@@ -17667,6 +20227,7 @@ export interface ContractTypeMap {
   RunPodMachineOffers: RunPodMachineOffers;
   RunPodNoAccount: RunPodNoAccount;
   RunReference: RunReference;
+  RunsUnconfirmed: RunsUnconfirmed;
   SampleValues: SampleValues;
   SampledAxis: SampledAxis;
   SaveSet: SaveSet;
@@ -17696,9 +20257,10 @@ export interface ContractTypeMap {
   ScopedValue: ScopedValue;
   SeenStatus: SeenStatus;
   SelectedAxisValue: SelectedAxisValue;
-  SelectedAxisValueProblem: SelectedAxisValueProblem;
+  SelectionValueMissing: SelectionValueMissing;
   SelectorSetting: SelectorSetting;
   SequenceValue: SequenceValue;
+  ServiceFailed: ServiceFailed;
   SessionTarget: SessionTarget;
   SessionTargetProfile: SessionTargetProfile;
   SetAxis: SetAxis;
@@ -17714,6 +20276,7 @@ export interface ContractTypeMap {
   SetEntryTask: SetEntryTask;
   SetEntryVariable: SetEntryVariable;
   SetField: SetField;
+  SetFieldInvalid: SetFieldInvalid;
   SetFieldSampling: SetFieldSampling;
   SetFieldWeight: SetFieldWeight;
   SetIndexValue: SetIndexValue;
@@ -17721,6 +20284,7 @@ export interface ContractTypeMap {
   SetLink: SetLink;
   SetMemberCoordinates: SetMemberCoordinates;
   SetModelAttachment: SetModelAttachment;
+  SetNeedsTask: SetNeedsTask;
   SetProjectValue: SetProjectValue;
   SetRepeatCount: SetRepeatCount;
   SetSpan: SetSpan;
@@ -17736,6 +20300,10 @@ export interface ContractTypeMap {
   SetVariableMarker: SetVariableMarker;
   SetVariableOrigin: SetVariableOrigin;
   Sha256: Sha256;
+  SideRunIsARow: SideRunIsARow;
+  SideRunKind: SideRunKind;
+  SideRunLive: SideRunLive;
+  SideRunPath: SideRunPath;
   SideRunRecord: SideRunRecord;
   Signal: Signal;
   SignalInput: SignalInput;
@@ -17756,8 +20324,11 @@ export interface ContractTypeMap {
   SplitCard: SplitCard;
   StackCoordinateKind: StackCoordinateKind;
   StateReset: StateReset;
+  StatusUnavailable: StatusUnavailable;
   Step: Step;
   StepBase: StepBase;
+  StepChanged: StepChanged;
+  StepCycle: StepCycle;
   StepInput: StepInput;
   StepKind: StepKind;
   StepNote: StepNote;
@@ -17765,7 +20336,9 @@ export interface ContractTypeMap {
   StepReference: StepReference;
   StepRuns: StepRuns;
   StopMode: StopMode;
+  StoreCheckRefused: StoreCheckRefused;
   StoreKind: StoreKind;
+  StoreRefused: StoreRefused;
   StoreTransferProgress: StoreTransferProgress;
   StoredAddressedMembers_StoredMemberKey_: StoredAddressedMembers_StoredMemberKey_;
   StoredBandLayer: StoredBandLayer;
@@ -17856,7 +20429,6 @@ export interface ContractTypeMap {
   StudioAuthoredFile: StudioAuthoredFile;
   StudioAuthoredFileRead: StudioAuthoredFileRead;
   StudioAuthoredFileRevision: StudioAuthoredFileRevision;
-  StudioAuthoredFileRevisionsUnavailable: StudioAuthoredFileRevisionsUnavailable;
   StudioAuthoredFiles: StudioAuthoredFiles;
   StudioAuthoredFilesRead: StudioAuthoredFilesRead;
   StudioAuthoringCatalog: StudioAuthoringCatalog;
@@ -17887,6 +20459,7 @@ export interface ContractTypeMap {
   StudioClassToSweep: StudioClassToSweep;
   StudioClassToValue: StudioClassToValue;
   StudioCoordinateChoice: StudioCoordinateChoice;
+  StudioCursor: StudioCursor;
   StudioDefinitionChange: StudioDefinitionChange;
   StudioDensity: StudioDensity;
   StudioDependentChoices: StudioDependentChoices;
@@ -17907,7 +20480,6 @@ export interface ContractTypeMap {
   StudioEvaluationPendingCheckpoint: StudioEvaluationPendingCheckpoint;
   StudioEvaluationPointProgress: StudioEvaluationPointProgress;
   StudioEvaluationResultDetail: StudioEvaluationResultDetail;
-  StudioEventReset: StudioEventReset;
   StudioEventWatermark: StudioEventWatermark;
   StudioFamily: StudioFamily;
   StudioFamilyIndex: StudioFamilyIndex;
@@ -17938,6 +20510,8 @@ export interface ContractTypeMap {
   StudioInterventionValueBounds: StudioInterventionValueBounds;
   StudioJobEvent: StudioJobEvent;
   StudioJobEventHistory: StudioJobEventHistory;
+  StudioJobFrame: StudioJobFrame;
+  StudioJobLog: StudioJobLog;
   StudioJobResumeRequest: StudioJobResumeRequest;
   StudioJobSnapshot: StudioJobSnapshot;
   StudioJobStopItem: StudioJobStopItem;
@@ -17962,8 +20536,10 @@ export interface ContractTypeMap {
   StudioMemberChoices: StudioMemberChoices;
   StudioMemberCommand: StudioMemberCommand;
   StudioMemberCommandResult: StudioMemberCommandResult;
+  StudioMemberKey: StudioMemberKey;
   StudioMemberName: StudioMemberName;
   StudioMemberNameRequest: StudioMemberNameRequest;
+  StudioMemberRange: StudioMemberRange;
   StudioMethodPlace: StudioMethodPlace;
   StudioModelPlace: StudioModelPlace;
   StudioNameChoices: StudioNameChoices;
@@ -17971,6 +20547,7 @@ export interface ContractTypeMap {
   StudioNewDocumentName: StudioNewDocumentName;
   StudioNewElementName: StudioNewElementName;
   StudioNewStepName: StudioNewStepName;
+  StudioNotRunning: StudioNotRunning;
   StudioObjectivePlace: StudioObjectivePlace;
   StudioObjectiveTerm: StudioObjectiveTerm;
   StudioObjectiveTermValues: StudioObjectiveTermValues;
@@ -18008,6 +20585,7 @@ export interface ContractTypeMap {
   StudioProjectListEntry: StudioProjectListEntry;
   StudioProjectMemberNames: StudioProjectMemberNames;
   StudioProjectNew: StudioProjectNew;
+  StudioProjectOpened: StudioProjectOpened;
   StudioProjectPatch: StudioProjectPatch;
   StudioProjectPatchBatch: StudioProjectPatchBatch;
   StudioProjectPlanChanged: StudioProjectPlanChanged;
@@ -18025,7 +20603,6 @@ export interface ContractTypeMap {
   StudioProjectWindowMapFigure: StudioProjectWindowMapFigure;
   StudioProjectWindowMapInput: StudioProjectWindowMapInput;
   StudioProjectWindowMapInputAxis: StudioProjectWindowMapInputAxis;
-  StudioProjectWindowMapProblem: StudioProjectWindowMapProblem;
   StudioProjectWindowMapRequest: StudioProjectWindowMapRequest;
   StudioProjectWindowMapRow: StudioProjectWindowMapRow;
   StudioProjectWindowMapStep: StudioProjectWindowMapStep;
@@ -18046,7 +20623,6 @@ export interface ContractTypeMap {
   StudioResultKeepEdit: StudioResultKeepEdit;
   StudioResultKeepHeldRequest: StudioResultKeepHeldRequest;
   StudioResultKeepRequest: StudioResultKeepRequest;
-  StudioResultKeepingRefusal: StudioResultKeepingRefusal;
   StudioResultNotice: StudioResultNotice;
   StudioResultRecomputeRequest: StudioResultRecomputeRequest;
   StudioResultRecomputed: StudioResultRecomputed;
@@ -18054,9 +20630,10 @@ export interface ContractTypeMap {
   StudioRunDetail: StudioRunDetail;
   StudioRunDetails: StudioRunDetails;
   StudioRunDetailsRead: StudioRunDetailsRead;
+  StudioRunEvents: StudioRunEvents;
   StudioRunFollowed: StudioRunFollowed;
   StudioRunFollowedMember: StudioRunFollowedMember;
-  StudioRunRefusal: StudioRunRefusal;
+  StudioRunFrame: StudioRunFrame;
   StudioRunRuleCheck: StudioRunRuleCheck;
   StudioRunRuleChosen: StudioRunRuleChosen;
   StudioRunRuleRefused: StudioRunRuleRefused;
@@ -18096,7 +20673,10 @@ export interface ContractTypeMap {
   StudioSetIndexValue: StudioSetIndexValue;
   StudioSetMember: StudioSetMember;
   StudioSetMemberValue: StudioSetMemberValue;
+  StudioSetMembers: StudioSetMembers;
+  StudioSetMembersRequest: StudioSetMembersRequest;
   StudioSetPlace: StudioSetPlace;
+  StudioSetPlacedMember: StudioSetPlacedMember;
   StudioSetUse: StudioSetUse;
   StudioSetVariable: StudioSetVariable;
   StudioSetVariableOrigin: StudioSetVariableOrigin;
@@ -18110,7 +20690,6 @@ export interface ContractTypeMap {
   StudioSideRunLaunch: StudioSideRunLaunch;
   StudioSideRunLaunched: StudioSideRunLaunched;
   StudioSideRunPromoted: StudioSideRunPromoted;
-  StudioSideRunRefusal: StudioSideRunRefusal;
   StudioSideRunRerun: StudioSideRunRerun;
   StudioSideRuns: StudioSideRuns;
   StudioSpendingBudget: StudioSpendingBudget;
@@ -18178,6 +20757,7 @@ export interface ContractTypeMap {
   StudioTrialTaskStructure: StudioTrialTaskStructure;
   StudioTrialUnresolvedLink: StudioTrialUnresolvedLink;
   StudioTrialVariable: StudioTrialVariable;
+  StudioUnreachable: StudioUnreachable;
   StudioUnreadableJob: StudioUnreadableJob;
   StudioUnreadableProject: StudioUnreadableProject;
   StudioValidationMember: StudioValidationMember;
@@ -18226,6 +20806,7 @@ export interface ContractTypeMap {
   TextSpan: TextSpan;
   TextTooLong: TextTooLong;
   TextTooShort: TextTooShort;
+  TicketWaiting: TicketWaiting;
   TimeValue: TimeValue;
   TooFewItems: TooFewItems;
   TooManyItems: TooManyItems;
@@ -18270,12 +20851,25 @@ export interface ContractTypeMap {
   TrialTermAggregate: TrialTermAggregate;
   TrialUnavailable: TrialUnavailable;
   TrialVariablePlace: TrialVariablePlace;
+  TrialViewUnavailable: TrialViewUnavailable;
+  UnboundRequired: UnboundRequired;
+  UndeclaredMetric: UndeclaredMetric;
   UngroupComposite: UngroupComposite;
+  UnknownAddress: UnknownAddress;
+  UnknownCommand: UnknownCommand;
+  UnknownResult: UnknownResult;
+  UnknownRow: UnknownRow;
+  UnknownRun: UnknownRun;
+  UnknownSchema: UnknownSchema;
+  UnknownSelector: UnknownSelector;
+  UnknownSideRun: UnknownSideRun;
   UnreachableTarget: UnreachableTarget;
   UnresolvedValue: UnresolvedValue;
+  UnsupportedPlan: UnsupportedPlan;
   Until: Until;
   UpdateCadence: UpdateCadence;
   UpdateCheckpoint: UpdateCheckpoint;
+  UpdateNotSaved: UpdateNotSaved;
   UpdateRule: UpdateRule;
   UserPortSpec: UserPortSpec;
   ValidCheckpointRule: ValidCheckpointRule;
@@ -18338,6 +20932,10 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   AddValidationTrial: AddValidationTrialSchema,
   AdditiveGraphChannelAdapterSpec: AdditiveGraphChannelAdapterSpecSchema,
   AdditiveGraphChannelTargetSpec: AdditiveGraphChannelTargetSpecSchema,
+  AddressNamesNothing: AddressNamesNothingSchema,
+  AdmissionRejected: AdmissionRejectedSchema,
+  AgainWithoutRuns: AgainWithoutRunsSchema,
+  AmbiguousRun: AmbiguousRunSchema,
   AnalysisDocument: AnalysisDocumentSchema,
   AnalysisInputs: AnalysisInputsSchema,
   AnalyzeDatasetInput: AnalyzeDatasetInputSchema,
@@ -18352,6 +20950,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   AuthoredExpressionText: AuthoredExpressionTextSchema,
   AuthoredExpressionValue: AuthoredExpressionValueSchema,
   AuthoredFileAddress: AuthoredFileAddressSchema,
+  AuthoredGraphVariation: AuthoredGraphVariationSchema,
   AuthoredValue: AuthoredValueSchema,
   AuthoringRegistry_StudioAuthoringDeclaration_: AuthoringRegistry_StudioAuthoringDeclaration_Schema,
   Axis: AxisSchema,
@@ -18361,6 +20960,9 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   AxisSelectionClause: AxisSelectionClauseSchema,
   AxisValue: AxisValueSchema,
   AxisValueRuns: AxisValueRunsSchema,
+  BadExternalContent: BadExternalContentSchema,
+  BadPointer: BadPointerSchema,
+  BadReference: BadReferenceSchema,
   BandEncodings: BandEncodingsSchema,
   BandStyle: BandStyleSchema,
   BarnacleSpec: BarnacleSpecSchema,
@@ -18370,9 +20972,12 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   BasedDocument: BasedDocumentSchema,
   BatchCheckpoint: BatchCheckpointSchema,
   BestCheckpoint: BestCheckpointSchema,
+  BlockedInput: BlockedInputSchema,
   BoundRank: BoundRankSchema,
   BringSignalIn: BringSignalInSchema,
   CallValue: CallValueSchema,
+  CannotResume: CannotResumeSchema,
+  CannotRunRequest: CannotRunRequestSchema,
   CanvasPositionSpec: CanvasPositionSpecSchema,
   CanvasSizeSpec: CanvasSizeSpecSchema,
   CanvasViewportSpec: CanvasViewportSpecSchema,
@@ -18380,13 +20985,18 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   ChangeModelAttachment: ChangeModelAttachmentSchema,
   CheckpointBatches: CheckpointBatchesSchema,
   CheckpointCadence: CheckpointCadenceSchema,
+  CheckpointMethodNeeded: CheckpointMethodNeededSchema,
+  CheckpointMisfit: CheckpointMisfitSchema,
+  CheckpointReplicatesDiffer: CheckpointReplicatesDifferSchema,
   CheckpointRule: CheckpointRuleSchema,
   CheckpointRuleAxis: CheckpointRuleAxisSchema,
+  CheckpointStateMismatch: CheckpointStateMismatchSchema,
   CloseWhenIdle: CloseWhenIdleSchema,
   CodeDifference: CodeDifferenceSchema,
   CollapseGraph: CollapseGraphSchema,
   ColorEncoding: ColorEncodingSchema,
   Combination: CombinationSchema,
+  CommandFailed: CommandFailedSchema,
   ComponentDefinition: ComponentDefinitionSchema,
   ComponentDetailResponse: ComponentDetailResponseSchema,
   ComponentElement: ComponentElementSchema,
@@ -18436,14 +21046,13 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   DirectDatasetSelector: DirectDatasetSelectorSchema,
   Document: DocumentSchema,
   DocumentBase: DocumentBaseSchema,
+  DocumentCycle: DocumentCycleSchema,
   DocumentDifference: DocumentDifferenceSchema,
   DocumentEdit: DocumentEditSchema,
   DocumentInputReference: DocumentInputReferenceSchema,
   DocumentPresentation: DocumentPresentationSchema,
   DocumentReference: DocumentReferenceSchema,
   DocumentSubject: DocumentSubjectSchema,
-  DomainCompileReport: DomainCompileReportSchema,
-  DomainDiagnostic: DomainDiagnosticSchema,
   DrawCadence: DrawCadenceSchema,
   DrawValue: DrawValueSchema,
   DuplicateComponents: DuplicateComponentsSchema,
@@ -18466,7 +21075,23 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   EvaluateModelState: EvaluateModelStateSchema,
   ExecutionTargets: ExecutionTargetsSchema,
   Expression: ExpressionSchema,
+  ExpressionArity: ExpressionAritySchema,
+  ExpressionCycle: ExpressionCycleSchema,
+  ExpressionDuplicateName: ExpressionDuplicateNameSchema,
+  ExpressionLengthBudget: ExpressionLengthBudgetSchema,
+  ExpressionLevelTooFine: ExpressionLevelTooFineSchema,
+  ExpressionListCount: ExpressionListCountSchema,
+  ExpressionMissingLimit: ExpressionMissingLimitSchema,
+  ExpressionOutOfScope: ExpressionOutOfScopeSchema,
+  ExpressionParse: ExpressionParseSchema,
   ExpressionPartSite: ExpressionPartSiteSchema,
+  ExpressionPluginMissing: ExpressionPluginMissingSchema,
+  ExpressionStructure: ExpressionStructureSchema,
+  ExpressionTypeMismatch: ExpressionTypeMismatchSchema,
+  ExpressionUnboundedLength: ExpressionUnboundedLengthSchema,
+  ExpressionUnitMismatch: ExpressionUnitMismatchSchema,
+  ExpressionUnknownFunction: ExpressionUnknownFunctionSchema,
+  ExpressionUnknownName: ExpressionUnknownNameSchema,
   ExternalBase: ExternalBaseSchema,
   FieldDType: FieldDTypeSchema,
   FieldDescriptor: FieldDescriptorSchema,
@@ -18488,6 +21113,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   FigureTemplateRef: FigureTemplateRefSchema,
   FigureTraceMeta: FigureTraceMetaSchema,
   FileDifference: FileDifferenceSchema,
+  FileRevisionUnavailable: FileRevisionUnavailableSchema,
   FollowedReference: FollowedReferenceSchema,
   FollowedValue: FollowedValueSchema,
   FunctionClass: FunctionClassSchema,
@@ -18505,7 +21131,9 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   GuardValue: GuardValueSchema,
   GuardViolation: GuardViolationSchema,
   HoldAttachment: HoldAttachmentSchema,
+  HostRefused: HostRefusedSchema,
   HostRuntime: HostRuntimeSchema,
+  HostUnavailable: HostUnavailableSchema,
   ImportedModelProvenance: ImportedModelProvenanceSchema,
   IndexName: IndexNameSchema,
   IndexRule: IndexRuleSchema,
@@ -18520,6 +21148,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   InputCheckpointPath: InputCheckpointPathSchema,
   InputDefault: InputDefaultSchema,
   InputDifference: InputDifferenceSchema,
+  InputNotKept: InputNotKeptSchema,
   InputProducer: InputProducerSchema,
   InputRole: InputRoleSchema,
   InputsElement: InputsElementSchema,
@@ -18527,13 +21156,21 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   InsertComponentOnWire: InsertComponentOnWireSchema,
   InterventionAttachment: InterventionAttachmentSchema,
   InterventionOperation: InterventionOperationSchema,
+  InvalidArguments: InvalidArgumentsSchema,
+  InvalidDelta: InvalidDeltaSchema,
+  InvalidDocument: InvalidDocumentSchema,
+  InvalidPayload: InvalidPayloadSchema,
+  InvalidProjectInput: InvalidProjectInputSchema,
+  InvalidSweep: InvalidSweepSchema,
   JaxOperation: JaxOperationSchema,
+  JobConflicted: JobConflictedSchema,
   JobError: JobErrorSchema,
   JobOutcome: JobOutcomeSchema,
   JobProgress: JobProgressSchema,
   JobReceipt: JobReceiptSchema,
   JobStatus: JobStatusSchema,
   JointDampingMode: JointDampingModeSchema,
+  KeepOfRow: KeepOfRowSchema,
   KeepOpen: KeepOpenSchema,
   KeyedFamily: KeyedFamilySchema,
   LeafComponent: LeafComponentSchema,
@@ -18562,6 +21199,10 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   MemberExposed: MemberExposedSchema,
   MemberFamily: MemberFamilySchema,
   MergeCards: MergeCardsSchema,
+  MissingAuthority: MissingAuthoritySchema,
+  MissingDocument: MissingDocumentSchema,
+  MissingPackage: MissingPackageSchema,
+  MissingStep: MissingStepSchema,
   ModelAddedElement: ModelAddedElementSchema,
   ModelAddress: ModelAddressSchema,
   ModelAttachmentDefaults: ModelAttachmentDefaultsSchema,
@@ -18575,8 +21216,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   ModelEditApplied: ModelEditAppliedSchema,
   ModelEditAsked: ModelEditAskedSchema,
   ModelEditCommand: ModelEditCommandSchema,
-  ModelEditProblem: ModelEditProblemSchema,
-  ModelEditRefused: ModelEditRefusedSchema,
+  ModelEditRefusal: ModelEditRefusalSchema,
   ModelEditRequest: ModelEditRequestSchema,
   ModelEditResponse: ModelEditResponseSchema,
   ModelFieldRequest: ModelFieldRequestSchema,
@@ -18586,9 +21226,11 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   ModelFitReport: ModelFitReportSchema,
   ModelGraphFitProblem: ModelGraphFitProblemSchema,
   ModelGraphProblem: ModelGraphProblemSchema,
+  ModelHasNoComponents: ModelHasNoComponentsSchema,
   ModelLibraryConnection: ModelLibraryConnectionSchema,
   ModelLiteralChoice: ModelLiteralChoiceSchema,
   ModelOrigin: ModelOriginSchema,
+  ModelOwnerUnsupported: ModelOwnerUnsupportedSchema,
   ModelPhysicalConnection: ModelPhysicalConnectionSchema,
   ModelPhysicalPortProjection: ModelPhysicalPortProjectionSchema,
   ModelPort: ModelPortSchema,
@@ -18613,6 +21255,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   ModelWire: ModelWireSchema,
   ModelWireReplacement: ModelWireReplacementSchema,
   ModelWorld: ModelWorldSchema,
+  ModelsDiffer: ModelsDifferSchema,
   MoveMember: MoveMemberSchema,
   MovePort: MovePortSchema,
   MoveSetEntry: MoveSetEntrySchema,
@@ -18627,11 +21270,19 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   NamedSubset: NamedSubsetSchema,
   NewSet: NewSetSchema,
   NoAccountTarget: NoAccountTargetSchema,
+  NoAnalyzeOperation: NoAnalyzeOperationSchema,
+  NoAttemptToResume: NoAttemptToResumeSchema,
+  NoSuchOutput: NoSuchOutputSchema,
   NodePath: NodePathSchema,
   NodeUIState: NodeUIStateSchema,
   NonfiniteValue: NonfiniteValueSchema,
+  NotATrainRun: NotATrainRunSchema,
+  NotAnOperation: NotAnOperationSchema,
+  NotReproducible: NotReproducibleSchema,
+  NoteWithoutSet: NoteWithoutSetSchema,
   ObjectiveDocument: ObjectiveDocumentSchema,
   ObjectiveDocumentReference_DocumentReference_: ObjectiveDocumentReference_DocumentReference_Schema,
+  ObjectiveHasNoEnabledTerms: ObjectiveHasNoEnabledTermsSchema,
   ObjectiveTerm: ObjectiveTermSchema,
   ObjectiveWhen: ObjectiveWhenSchema,
   OffTarget: OffTargetSchema,
@@ -18644,8 +21295,12 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   OrderProjectValue: OrderProjectValueSchema,
   OrdinalColorScale: OrdinalColorScaleSchema,
   OutputBoundaryEnd: OutputBoundaryEndSchema,
+  OutputNotKept: OutputNotKeptSchema,
+  OutputUnreadable: OutputUnreadableSchema,
   OutputsElement: OutputsElementSchema,
   OverridePatch: OverridePatchSchema,
+  PackageUnavailable: PackageUnavailableSchema,
+  PackagesUnloadable: PackagesUnloadableSchema,
   PanelAxis: PanelAxisSchema,
   ParamSchema: ParamSchemaSchema,
   ParameterConstraintSpec: ParameterConstraintSpecSchema,
@@ -18654,10 +21309,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   PatchValue: PatchValueSchema,
   Payload: PayloadSchema,
   PayloadPath: PayloadPathSchema,
-  PenzaiBuilderInfo: PenzaiBuilderInfoSchema,
-  PenzaiBuilderListPayload: PenzaiBuilderListPayloadSchema,
-  PenzaiBuilderListResponse: PenzaiBuilderListResponseSchema,
-  PenzaiNodeRequest: PenzaiNodeRequestSchema,
   PhysicalBoundaryEnd: PhysicalBoundaryEndSchema,
   PhysicalConnectionElement: PhysicalConnectionElementSchema,
   PhysicalInterior: PhysicalInteriorSchema,
@@ -18682,25 +21333,34 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   ProbeAttachment: ProbeAttachmentSchema,
   Problem: ProblemSchema,
   ProblemCode: ProblemCodeSchema,
+  ProducerChanged: ProducerChangedSchema,
+  ProducerHasNoResult: ProducerHasNoResultSchema,
   Project: ProjectSchema,
   ProjectConfiguration: ProjectConfigurationSchema,
+  ProjectFileUnavailable: ProjectFileUnavailableSchema,
+  ProjectInvalid: ProjectInvalidSchema,
   ProjectModelArchive: ProjectModelArchiveSchema,
+  ProjectTicketRefused: ProjectTicketRefusedSchema,
   ProjectValueEdit: ProjectValueEditSchema,
   ProjectWindowModelPath: ProjectWindowModelPathSchema,
   ProjectWindowRun: ProjectWindowRunSchema,
   ProjectWindowSection: ProjectWindowSectionSchema,
   ProjectWindowSlot: ProjectWindowSlotSchema,
   ProjectWindowView: ProjectWindowViewSchema,
+  ProtocolDiffers: ProtocolDiffersSchema,
   PythonTaskSelection: PythonTaskSelectionSchema,
   RangeAxis: RangeAxisSchema,
   RangeValues: RangeValuesSchema,
+  ReadByHeavyStep: ReadByHeavyStepSchema,
   ReadyTarget: ReadyTargetSchema,
   ReceiptValidity: ReceiptValiditySchema,
   Reduction: ReductionSchema,
   Reference: ReferenceSchema,
+  Refusal: RefusalSchema,
   RegisteredComponent: RegisteredComponentSchema,
   RegistryBinding: RegistryBindingSchema,
   RegistryDifference: RegistryDifferenceSchema,
+  ReleaseRefused: ReleaseRefusedSchema,
   RemoveAxisValue: RemoveAxisValueSchema,
   RemoveDocumentValue: RemoveDocumentValueSchema,
   RemoveIndexValue: RemoveIndexValueSchema,
@@ -18751,15 +21411,21 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   RepresentationTrialSpecPathBinding: RepresentationTrialSpecPathBindingSchema,
   ResetDifference: ResetDifferenceSchema,
   Rest: RestSchema,
-  ResultKeepingRefusalCode: ResultKeepingRefusalCodeSchema,
+  ResultNotKept: ResultNotKeptSchema,
+  ResultsUnread: ResultsUnreadSchema,
   RetainedObservableSpec: RetainedObservableSpecSchema,
   RetainedObservableTargetSpec: RetainedObservableTargetSpecSchema,
   RetentionPolicySpec: RetentionPolicySpecSchema,
+  RetirementOfKept: RetirementOfKeptSchema,
+  RetirementRefused: RetirementRefusedSchema,
+  RevisionChanged: RevisionChangedSchema,
+  RoleDocument: RoleDocumentSchema,
   RootDocument: RootDocumentSchema,
   RootFinderSpec: RootFinderSpecSchema,
   RouteWire: RouteWireSchema,
   Row: RowSchema,
   RuleEncodings: RuleEncodingsSchema,
+  RuleRefused: RuleRefusedSchema,
   RunAction: RunActionSchema,
   RunBase: RunBaseSchema,
   RunMemory: RunMemorySchema,
@@ -18781,6 +21447,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   RunPodMachineOffers: RunPodMachineOffersSchema,
   RunPodNoAccount: RunPodNoAccountSchema,
   RunReference: RunReferenceSchema,
+  RunsUnconfirmed: RunsUnconfirmedSchema,
   SampleValues: SampleValuesSchema,
   SampledAxis: SampledAxisSchema,
   SaveSet: SaveSetSchema,
@@ -18810,9 +21477,10 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   ScopedValue: ScopedValueSchema,
   SeenStatus: SeenStatusSchema,
   SelectedAxisValue: SelectedAxisValueSchema,
-  SelectedAxisValueProblem: SelectedAxisValueProblemSchema,
+  SelectionValueMissing: SelectionValueMissingSchema,
   SelectorSetting: SelectorSettingSchema,
   SequenceValue: SequenceValueSchema,
+  ServiceFailed: ServiceFailedSchema,
   SessionTarget: SessionTargetSchema,
   SessionTargetProfile: SessionTargetProfileSchema,
   SetAxis: SetAxisSchema,
@@ -18828,6 +21496,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   SetEntryTask: SetEntryTaskSchema,
   SetEntryVariable: SetEntryVariableSchema,
   SetField: SetFieldSchema,
+  SetFieldInvalid: SetFieldInvalidSchema,
   SetFieldSampling: SetFieldSamplingSchema,
   SetFieldWeight: SetFieldWeightSchema,
   SetIndexValue: SetIndexValueSchema,
@@ -18835,6 +21504,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   SetLink: SetLinkSchema,
   SetMemberCoordinates: SetMemberCoordinatesSchema,
   SetModelAttachment: SetModelAttachmentSchema,
+  SetNeedsTask: SetNeedsTaskSchema,
   SetProjectValue: SetProjectValueSchema,
   SetRepeatCount: SetRepeatCountSchema,
   SetSpan: SetSpanSchema,
@@ -18850,6 +21520,10 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   SetVariableMarker: SetVariableMarkerSchema,
   SetVariableOrigin: SetVariableOriginSchema,
   Sha256: Sha256Schema,
+  SideRunIsARow: SideRunIsARowSchema,
+  SideRunKind: SideRunKindSchema,
+  SideRunLive: SideRunLiveSchema,
+  SideRunPath: SideRunPathSchema,
   SideRunRecord: SideRunRecordSchema,
   Signal: SignalSchema,
   SignalInput: SignalInputSchema,
@@ -18870,8 +21544,11 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   SplitCard: SplitCardSchema,
   StackCoordinateKind: StackCoordinateKindSchema,
   StateReset: StateResetSchema,
+  StatusUnavailable: StatusUnavailableSchema,
   Step: StepSchema,
   StepBase: StepBaseSchema,
+  StepChanged: StepChangedSchema,
+  StepCycle: StepCycleSchema,
   StepInput: StepInputSchema,
   StepKind: StepKindSchema,
   StepNote: StepNoteSchema,
@@ -18879,7 +21556,9 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StepReference: StepReferenceSchema,
   StepRuns: StepRunsSchema,
   StopMode: StopModeSchema,
+  StoreCheckRefused: StoreCheckRefusedSchema,
   StoreKind: StoreKindSchema,
+  StoreRefused: StoreRefusedSchema,
   StoreTransferProgress: StoreTransferProgressSchema,
   StoredAddressedMembers_StoredMemberKey_: StoredAddressedMembers_StoredMemberKey_Schema,
   StoredBandLayer: StoredBandLayerSchema,
@@ -18970,7 +21649,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioAuthoredFile: StudioAuthoredFileSchema,
   StudioAuthoredFileRead: StudioAuthoredFileReadSchema,
   StudioAuthoredFileRevision: StudioAuthoredFileRevisionSchema,
-  StudioAuthoredFileRevisionsUnavailable: StudioAuthoredFileRevisionsUnavailableSchema,
   StudioAuthoredFiles: StudioAuthoredFilesSchema,
   StudioAuthoredFilesRead: StudioAuthoredFilesReadSchema,
   StudioAuthoringCatalog: StudioAuthoringCatalogSchema,
@@ -19001,6 +21679,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioClassToSweep: StudioClassToSweepSchema,
   StudioClassToValue: StudioClassToValueSchema,
   StudioCoordinateChoice: StudioCoordinateChoiceSchema,
+  StudioCursor: StudioCursorSchema,
   StudioDefinitionChange: StudioDefinitionChangeSchema,
   StudioDensity: StudioDensitySchema,
   StudioDependentChoices: StudioDependentChoicesSchema,
@@ -19021,7 +21700,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioEvaluationPendingCheckpoint: StudioEvaluationPendingCheckpointSchema,
   StudioEvaluationPointProgress: StudioEvaluationPointProgressSchema,
   StudioEvaluationResultDetail: StudioEvaluationResultDetailSchema,
-  StudioEventReset: StudioEventResetSchema,
   StudioEventWatermark: StudioEventWatermarkSchema,
   StudioFamily: StudioFamilySchema,
   StudioFamilyIndex: StudioFamilyIndexSchema,
@@ -19052,6 +21730,8 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioInterventionValueBounds: StudioInterventionValueBoundsSchema,
   StudioJobEvent: StudioJobEventSchema,
   StudioJobEventHistory: StudioJobEventHistorySchema,
+  StudioJobFrame: StudioJobFrameSchema,
+  StudioJobLog: StudioJobLogSchema,
   StudioJobResumeRequest: StudioJobResumeRequestSchema,
   StudioJobSnapshot: StudioJobSnapshotSchema,
   StudioJobStopItem: StudioJobStopItemSchema,
@@ -19076,8 +21756,10 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioMemberChoices: StudioMemberChoicesSchema,
   StudioMemberCommand: StudioMemberCommandSchema,
   StudioMemberCommandResult: StudioMemberCommandResultSchema,
+  StudioMemberKey: StudioMemberKeySchema,
   StudioMemberName: StudioMemberNameSchema,
   StudioMemberNameRequest: StudioMemberNameRequestSchema,
+  StudioMemberRange: StudioMemberRangeSchema,
   StudioMethodPlace: StudioMethodPlaceSchema,
   StudioModelPlace: StudioModelPlaceSchema,
   StudioNameChoices: StudioNameChoicesSchema,
@@ -19085,6 +21767,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioNewDocumentName: StudioNewDocumentNameSchema,
   StudioNewElementName: StudioNewElementNameSchema,
   StudioNewStepName: StudioNewStepNameSchema,
+  StudioNotRunning: StudioNotRunningSchema,
   StudioObjectivePlace: StudioObjectivePlaceSchema,
   StudioObjectiveTerm: StudioObjectiveTermSchema,
   StudioObjectiveTermValues: StudioObjectiveTermValuesSchema,
@@ -19122,6 +21805,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioProjectListEntry: StudioProjectListEntrySchema,
   StudioProjectMemberNames: StudioProjectMemberNamesSchema,
   StudioProjectNew: StudioProjectNewSchema,
+  StudioProjectOpened: StudioProjectOpenedSchema,
   StudioProjectPatch: StudioProjectPatchSchema,
   StudioProjectPatchBatch: StudioProjectPatchBatchSchema,
   StudioProjectPlanChanged: StudioProjectPlanChangedSchema,
@@ -19139,7 +21823,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioProjectWindowMapFigure: StudioProjectWindowMapFigureSchema,
   StudioProjectWindowMapInput: StudioProjectWindowMapInputSchema,
   StudioProjectWindowMapInputAxis: StudioProjectWindowMapInputAxisSchema,
-  StudioProjectWindowMapProblem: StudioProjectWindowMapProblemSchema,
   StudioProjectWindowMapRequest: StudioProjectWindowMapRequestSchema,
   StudioProjectWindowMapRow: StudioProjectWindowMapRowSchema,
   StudioProjectWindowMapStep: StudioProjectWindowMapStepSchema,
@@ -19160,7 +21843,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioResultKeepEdit: StudioResultKeepEditSchema,
   StudioResultKeepHeldRequest: StudioResultKeepHeldRequestSchema,
   StudioResultKeepRequest: StudioResultKeepRequestSchema,
-  StudioResultKeepingRefusal: StudioResultKeepingRefusalSchema,
   StudioResultNotice: StudioResultNoticeSchema,
   StudioResultRecomputeRequest: StudioResultRecomputeRequestSchema,
   StudioResultRecomputed: StudioResultRecomputedSchema,
@@ -19168,9 +21850,10 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioRunDetail: StudioRunDetailSchema,
   StudioRunDetails: StudioRunDetailsSchema,
   StudioRunDetailsRead: StudioRunDetailsReadSchema,
+  StudioRunEvents: StudioRunEventsSchema,
   StudioRunFollowed: StudioRunFollowedSchema,
   StudioRunFollowedMember: StudioRunFollowedMemberSchema,
-  StudioRunRefusal: StudioRunRefusalSchema,
+  StudioRunFrame: StudioRunFrameSchema,
   StudioRunRuleCheck: StudioRunRuleCheckSchema,
   StudioRunRuleChosen: StudioRunRuleChosenSchema,
   StudioRunRuleRefused: StudioRunRuleRefusedSchema,
@@ -19210,7 +21893,10 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioSetIndexValue: StudioSetIndexValueSchema,
   StudioSetMember: StudioSetMemberSchema,
   StudioSetMemberValue: StudioSetMemberValueSchema,
+  StudioSetMembers: StudioSetMembersSchema,
+  StudioSetMembersRequest: StudioSetMembersRequestSchema,
   StudioSetPlace: StudioSetPlaceSchema,
+  StudioSetPlacedMember: StudioSetPlacedMemberSchema,
   StudioSetUse: StudioSetUseSchema,
   StudioSetVariable: StudioSetVariableSchema,
   StudioSetVariableOrigin: StudioSetVariableOriginSchema,
@@ -19224,7 +21910,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioSideRunLaunch: StudioSideRunLaunchSchema,
   StudioSideRunLaunched: StudioSideRunLaunchedSchema,
   StudioSideRunPromoted: StudioSideRunPromotedSchema,
-  StudioSideRunRefusal: StudioSideRunRefusalSchema,
   StudioSideRunRerun: StudioSideRunRerunSchema,
   StudioSideRuns: StudioSideRunsSchema,
   StudioSpendingBudget: StudioSpendingBudgetSchema,
@@ -19292,6 +21977,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioTrialTaskStructure: StudioTrialTaskStructureSchema,
   StudioTrialUnresolvedLink: StudioTrialUnresolvedLinkSchema,
   StudioTrialVariable: StudioTrialVariableSchema,
+  StudioUnreachable: StudioUnreachableSchema,
   StudioUnreadableJob: StudioUnreadableJobSchema,
   StudioUnreadableProject: StudioUnreadableProjectSchema,
   StudioValidationMember: StudioValidationMemberSchema,
@@ -19340,6 +22026,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   TextSpan: TextSpanSchema,
   TextTooLong: TextTooLongSchema,
   TextTooShort: TextTooShortSchema,
+  TicketWaiting: TicketWaitingSchema,
   TimeValue: TimeValueSchema,
   TooFewItems: TooFewItemsSchema,
   TooManyItems: TooManyItemsSchema,
@@ -19384,12 +22071,25 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   TrialTermAggregate: TrialTermAggregateSchema,
   TrialUnavailable: TrialUnavailableSchema,
   TrialVariablePlace: TrialVariablePlaceSchema,
+  TrialViewUnavailable: TrialViewUnavailableSchema,
+  UnboundRequired: UnboundRequiredSchema,
+  UndeclaredMetric: UndeclaredMetricSchema,
   UngroupComposite: UngroupCompositeSchema,
+  UnknownAddress: UnknownAddressSchema,
+  UnknownCommand: UnknownCommandSchema,
+  UnknownResult: UnknownResultSchema,
+  UnknownRow: UnknownRowSchema,
+  UnknownRun: UnknownRunSchema,
+  UnknownSchema: UnknownSchemaSchema,
+  UnknownSelector: UnknownSelectorSchema,
+  UnknownSideRun: UnknownSideRunSchema,
   UnreachableTarget: UnreachableTargetSchema,
   UnresolvedValue: UnresolvedValueSchema,
+  UnsupportedPlan: UnsupportedPlanSchema,
   Until: UntilSchema,
   UpdateCadence: UpdateCadenceSchema,
   UpdateCheckpoint: UpdateCheckpointSchema,
+  UpdateNotSaved: UpdateNotSavedSchema,
   UpdateRule: UpdateRuleSchema,
   UserPortSpec: UserPortSpecSchema,
   ValidCheckpointRule: ValidCheckpointRuleSchema,

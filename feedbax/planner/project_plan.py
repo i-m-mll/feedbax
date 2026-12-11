@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Mapping, MutableMapping, Sequence
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import cache, cached_property, partial
@@ -55,7 +56,7 @@ from feedbax.contracts.objective_document import (
 )
 from feedbax.contracts.model_values import model_owner_problem
 from feedbax.contracts.operation import DatasetPort, ModelSelector
-from feedbax.contracts.studio_authoring import InputProducer, InputRole
+from feedbax.contracts.step_kinds import DEFINITION, STEP_KINDS, InputRole, Role
 from feedbax.contracts.studio_place import StudioTaskStart, authored_task_link_path, path_parts, task_start, variation_targets
 from feedbax.contracts.project import (
     DifferenceNotApplied, Differences, Document, DocumentReference, InlineBase, LoadedModelDocument, Payload, Project, RootDocument, Step,
@@ -97,8 +98,16 @@ from feedbax.contracts.project_inputs import (
     producer_member_key,
     select_step_rows,
 )
+from feedbax.contracts import refusal as refusal_codes
+from feedbax.contracts.outputs import store_only_readers
+from feedbax.contracts.refusal import Place, Refusal, declared_refusals
 from feedbax.contracts.project_resolution import (
+    FILE_READERS,
+    PINNED_READERS,
     BaseReaders,
+    FileFailure,
+    FileObservation,
+    FileRead,
     missing_document_detail,
     missing_slot_detail,
     LoadedModelRead,
@@ -602,9 +611,11 @@ class BlockedRow(PlannedRow):
 
 @dataclass(frozen=True)
 class RunProblem:
-    path: str
-    """A path in the row's request, or in its definition's ``inputs``, as a JSON pointer or a dotted path."""
-    detail: str
+    """A refusal that keeps a row from running, and what placing it needs that its site knows and the row does not."""
+
+    refusal: Refusal
+    """Its ``at.path`` is a path in the row's request, or in its definition's ``inputs``, as a JSON pointer or a
+    dotted path."""
     model_address: ModelAddress | None = None
     variable: str | None = None
     """The Task variable a link at ``path`` belongs to."""
@@ -614,6 +625,33 @@ class RunProblem:
     """The dotted path the variation entry at ``path`` patches, which places the problem."""
     sweep_source: ValueSource | None = None
     """The authored sweep member that supplied the Model field at this Problem."""
+
+    @property
+    def path(self) -> str:
+        return self.refusal.at.path or ""
+
+    @property
+    def detail(self) -> str:
+        """The refusal's text, as ``feedbax`` prints it."""
+        return self.refusal.text()
+
+    def moved(self, path: str) -> RunProblem:
+        """This Problem at ``path``."""
+        return replace(self, refusal=self.refusal.model_copy(update={"at": self.refusal.at.model_copy(update={"path": path})}))
+
+
+def _at(path: str) -> Place:
+    return Place(path=path)
+
+
+def _expression_refusal(problem: Problem, path: str) -> Refusal:
+    """An expression Problem's refusal at ``path``, under its own code."""
+    return declared_refusals()[f"expression_{problem.code}"](detail=problem.reason, at=_at(path))
+
+
+def _diagnostic_refusal(problem: ProjectDiagnostic) -> Refusal:
+    """A diagnostic's refusal at its path, under its own code."""
+    return declared_refusals()[problem.code](detail=problem.detail, at=_at(problem.path))
 
 
 @dataclass(frozen=True)
@@ -643,7 +681,7 @@ class PlannedRun(PlannedRow):
         return self.problems[0] if self.problems else None
 
 
-HEAVY_READERS = frozenset({"train", "evaluate"})
+HEAVY_READERS = store_only_readers()
 """The row kinds whose workers read their inputs from the Store only, so not from an output the Store does not keep."""
 
 
@@ -1023,6 +1061,22 @@ def authored_sources(variants: Mapping[str, Project], variant: str, name: str) -
                     yield source, reference.step
 
 
+type AuthoredKind = Literal["document", "step"]
+
+
+@dataclass(frozen=True)
+class PartReads:
+    """What a step's compile read: each authored document and step, each file and each Store read, with what each
+    gave."""
+
+    authored: Mapping[tuple[AuthoredKind, str], str | None] = field(default_factory=lambda: MappingProxyType({}))
+    """Each document and each step of its chain, of the step's variant, by kind and name, with its digest."""
+    files: Mapping[FileRead, FileObservation] = field(default_factory=lambda: MappingProxyType({}))
+    """Each file, with the digest of its content or why it could not be read."""
+    store: Mapping[StoreRead, object] = field(default_factory=lambda: MappingProxyType({}))
+    """Each Store reader's read, with its value or its failure."""
+
+
 @dataclass(frozen=True)
 class PlanPart:
     """What compiling one step produced: made once, when the step compiles, and shared by every later plan."""
@@ -1040,6 +1094,7 @@ class PlanPart:
     diagnostics: tuple[ProjectDiagnostic, ...]
     """The Problems that arose while the step compiled, the steps it reads excepted."""
     exception_matches: Mapping[str, tuple[str, ...]] = field(default_factory=lambda: MappingProxyType({}))
+    reads: PartReads = field(default_factory=PartReads, compare=False, kw_only=True)
 
     @cached_property
     def rows_by_key(self) -> Mapping[RunKey, PlannedRow]:
@@ -1054,7 +1109,7 @@ class PlanPart:
     @cached_property
     def light_requests(self) -> Mapping[RunKey | ElementKey, PlannedRun | PlannedElement]:
         return MappingProxyType({
-            **{run.key: run for run in self.runs if run.kind in {"report", "synthesize"}}, **self.elements,
+            **{run.key: run for run in self.runs if run.kind not in HEAVY_READERS}, **self.elements,
         })
 
     @cached_property
@@ -1097,13 +1152,20 @@ class PlanPart:
 
 @dataclass(frozen=True, eq=False)
 class PlanEdges:
-    """One compile's read edges between steps and the steps that hold each request, added to as each step compiles
-    and shared by every plan the compile publishes; a plan reads only the entries of its own parts."""
+    """One compile's read edges between steps, the steps that hold each request, and the steps that read each document
+    and file, added to as each step compiles and shared by every plan the compile publishes; a plan reads only the
+    entries of its own parts."""
 
     readers: dict[tuple[str, str], tuple[tuple[str, str], ...]] = field(default_factory=dict)
     """The steps that read each step."""
     holders: dict[RequestId, tuple[tuple[str, str], ...]] = field(default_factory=dict)
     """The steps whose runs or light requests are each request."""
+    authored: dict[tuple[str, AuthoredKind, str], tuple[tuple[str, str], ...]] = field(default_factory=dict)
+    """The steps whose compile read each document and each step's file, by variant, kind and name."""
+    files: dict[FileRead, tuple[tuple[str, str], ...]] = field(default_factory=dict)
+    """The steps whose compile read each file."""
+    prepared: dict[PlanRead, object] = field(default_factory=dict)
+    """What the compile read before any step, with what each read gave; every step's part counts it as its own."""
 
     def add(self, at: tuple[str, str], part: PlanPart, sources: Iterable[tuple[str, str]]) -> None:
         """Record compiled step ``at``, which reads ``sources``. Each entry is replaced whole, so a reader on another
@@ -1112,6 +1174,10 @@ class PlanEdges:
             self.readers[source] = (*self.readers.get(source, ()), at)
         for request in part.held:
             self.holders[request] = (*self.holders.get(request, ()), at)
+        for kind, name in part.reads.authored:
+            self.authored[at[0], kind, name] = (*self.authored.get((at[0], kind, name), ()), at)
+        for file in part.reads.files:
+            self.files[file] = (*self.files.get(file, ()), at)
 
 
 @dataclass(frozen=True, eq=False)
@@ -1357,86 +1423,22 @@ def _variant_label(row: ExpandedRow, number: int) -> str:
     return row.label or ("Default" if row.id == DEFAULT_SWEEP_ROW else f"Variant {number}")
 
 
-DEFINITION = "definition"
-"""What a role read only for its definition takes of a producer row in place of a product."""
-
-
-@dataclass(frozen=True)
-class _Role:
-    name: str
-    required: bool
-    producer_kind: StepKind
-    product_role: str
-    gathers: bool = False
-    """Whether the role takes a list of selections."""
-    operation_outputs: bool = False
-    """Whether a selection may instead name an Analyze operation's dataset product, read from the card that holds it."""
-    documents: tuple[Literal["model", "task", "loaded_model"], ...] = ()
-    """The documents the role may read instead of a step's rows."""
-    checkpoint_sets: bool = False
-    """Whether a selection's checkpoint may name a series of updates, read as one member with an ``update``
-    dimension."""
-    definition: bool = False
-    """Whether the role reads a step's rows only for their definitions: any step's, with no product."""
-
-    @property
-    def producers(self) -> tuple[InputProducer, ...]:
-        if self.definition:
-            return tuple(
-                InputProducer(kind=kind, product=DEFINITION, operation_outputs=False)
-                for kind in get_args(StepKind.__value__)
-            )
-        primary = InputProducer(
-            kind=self.producer_kind, product=self.product_role, operation_outputs=self.operation_outputs,
-        )
-        if self.producer_kind == "train" and self.product_role == "checkpoint":
-            return primary, InputProducer(kind="synthesize", product="model", operation_outputs=False)
-        if self.producer_kind == "evaluate" and self.operation_outputs:
-            return primary, InputProducer(kind="train", product="metrics", operation_outputs=False)
-        return (primary,)
-
-    @property
-    def entry(self) -> InputRole:
-        return InputRole(
-            required=self.required, gathers=self.gathers,
-            producers=list(self.producers),
-            documents=list(self.documents), checkpoint_sets=self.checkpoint_sets,
-        )
-
-
-_ROLES = {
-    "train": _Role("checkpoint", False, "train", "checkpoint", documents=("loaded_model",)),
-    "evaluate": _Role(
-        "subject", True, "train", "checkpoint", gathers=True, documents=("model", "loaded_model"), checkpoint_sets=True,
-    ),
-}
 _ANALYZE_TASK_ROLE = InputRole(required=True, gathers=False, producers=[], documents=["task"], checkpoint_sets=False)
-_OBJECTIVE_ROLE = InputRole(
-    required=False, gathers=False, producers=[], documents=["objective"], checkpoint_sets=False,
-)
 
 
-def _analyze_role(name: str, declaration: AnalyzeInput) -> _Role | None:
+def _analyze_role(name: str, declaration: AnalyzeInput) -> Role | None:
     """The role an Analyze document's input declares; a Task input reads only a Task document and has none."""
     match declaration:
         case AnalyzeModelInput():
-            return _Role(
+            return Role(
                 name, True, "train", "checkpoint", gathers=True, documents=("model", "loaded_model"), checkpoint_sets=True,
             )
         case AnalyzeDatasetInput():
-            return _Role(name, True, "evaluate", "states", gathers=True, operation_outputs=True)
+            return Role(name, True, "evaluate", "states", gathers=True, operation_outputs=True)
         case AnalyzeDefinitionInput():
-            return _Role(name, True, "train", DEFINITION, definition=True)
+            return Role(name, True, "train", DEFINITION, definition=True)
         case AnalyzeTaskInput():
             return None
-
-
-def step_input_roles() -> dict[str, dict[str, InputRole]]:
-    """Each step kind's inputs by name, as the planner resolves them."""
-    roles = {kind: {role.name: role.entry} for kind, role in _ROLES.items()}
-    roles["evaluate"]["objective"] = _OBJECTIVE_ROLE
-    roles["analyze"] = {"objective": _OBJECTIVE_ROLE}
-    return roles
 
 
 def analyze_input_roles() -> dict[str, InputRole]:
@@ -1511,7 +1513,7 @@ def _role_printed_names(items: Iterable[PlannedInput]) -> dict[tuple[str, LabelN
     return {(label, name): text for label, names in values.items() for name, text in printed_names(names).items()}
 
 
-def _labelled(role: _Role, members: _Members) -> bool:
+def _labelled(role: Role, members: _Members) -> bool:
     """Whether a role's members carry their labels: an Evaluate's always, and operation outputs when several
     elements are listed.
 
@@ -1647,6 +1649,8 @@ class _WorkEntry[T]:
     stamp: tuple[object, ...]
     documents: tuple[_DocumentStamp, ...]
     result: T
+    reads: tuple[tuple[PlanRead, _Observed], ...] = ()
+    """What the entry's computation read through the input readers, and what each read gave."""
 
 
 type _WorkKind = Literal["compositions", "sweeps", "rows", "analyze_rows", "reports", "initial_rows"]
@@ -1684,21 +1688,23 @@ def _work[K: RunKey | tuple[str, str], T](
     key: K,
     stamp: tuple[object, ...],
     inputs: _AuthoredInputs,
+    reads: _PlanReads,
     compute: Callable[[Callable[[str], Document | None], T | None], T],
 ) -> T:
-    """The result kept for ``key``, this compile's or else ``previous``'s, while its stamp and every document it read
-    are unchanged; else computed and kept in ``current``, and counted in ``current.computed``. A result is computed at
-    most once per compile, so a stamp that holds it (a composition, compared by identity) matches it in this compile and
-    in the next."""
+    """The result kept for ``key``, this compile's or else ``previous``'s, while its stamp, every document it read and
+    everything it read through the input readers are unchanged; else computed and kept in ``current``, and counted in
+    ``current.computed``. A result is computed at most once per compile, so a stamp that holds it (a composition,
+    compared by identity) matches it in this compile and in the next."""
     held: dict[K, _WorkEntry[T]] = getattr(current, kind)
     entry = found = held.get(key)
     if entry is None or entry.stamp != stamp:
         entry = getattr(previous, kind).get(key) if previous is not None else None
     if entry is not None and entry.stamp == stamp and all(
         inputs.document_stamp(name) == digest for name, digest in entry.documents
-    ):
+    ) and reads.same(entry.reads):
         if entry is not found:
             held[key] = entry
+        reads.record(entry.reads)
         return entry.result
     dependencies = {}
 
@@ -1706,8 +1712,9 @@ def _work[K: RunKey | tuple[str, str], T](
         dependencies[name] = inputs.document_stamp(name)
         return inputs.project.documents.get(name)
 
-    result = compute(read_document, entry.result if entry is not None else None)
-    held[key] = _WorkEntry(stamp, tuple(dependencies.items()), result)
+    with reads.frame() as read:
+        result = compute(read_document, entry.result if entry is not None else None)
+    held[key] = _WorkEntry(stamp, tuple(dependencies.items()), result, tuple(read.items()))
     current.computed += 1
     return result
 
@@ -1760,7 +1767,7 @@ class _Selection:
     """For each member, the key of its root role's member it was followed from."""
     refused: dict[str, dict[str, ProjectDiagnostic]] = field(default_factory=dict)
     """Why a root member's producer cannot be followed, by followed role and root member key."""
-    followed_roles: dict[str, _Role] = field(default_factory=dict)
+    followed_roles: dict[str, Role] = field(default_factory=dict)
     """Each role that follows an input, which labels the members a row reads as an authored binding of it would."""
     problems: list[ProjectDiagnostic] = field(default_factory=list)
     _labelled_rows: dict[tuple[str, str | None], tuple[PlannedInput, ...]] = field(default_factory=dict, repr=False)
@@ -2464,7 +2471,7 @@ def _trial_problems(
             else None
         )
         placed.append(RunProblem(
-            pointer((*slot, *parts)), problem.reason, problem.model_address, problem.variable, start=start,
+            _expression_refusal(problem, pointer((*slot, *parts))), problem.model_address, problem.variable, start=start,
         ))
     return tuple(placed)
 
@@ -2504,7 +2511,7 @@ def _set_problems(problems: Iterable[RunProblem], origins: SetOrigins) -> tuple[
         if place is None:
             placed.append(problem)
         elif place not in reported:
-            placed.append(replace(problem, path=pointer(place)))
+            placed.append(problem.moved(pointer(place)))
             reported.add(place)
     return tuple(placed)
 
@@ -2522,11 +2529,13 @@ def _checkpoint_fit_problem(
     from feedbax.contracts.model_values import component_model_facts
 
     if source.replicates != spec.training_config.replicates:
-        return RunProblem("/training_config/replicates", f"The checkpoint has {source.replicates} replicates.")
+        return RunProblem(refusal_codes.CheckpointReplicatesDiffer(
+            replicates=source.replicates, at=_at("/training_config/replicates"),
+        ))
     continuation = spec.continuation
     preserve = continuation is not None and continuation.state == "preserve"
     if preserve and source.method != spec.method:
-        return RunProblem("/method", f"Carrying state needs the checkpoint's method, {source.method!r}.")
+        return RunProblem(refusal_codes.CheckpointMethodNeeded(method=source.method, at=_at("/method")))
     misfit = checkpoint_transfer(source.graph, preparation.graph, components)
     if not isinstance(misfit, Misfit):
         nodes = dict(graph_leaf_specs(preparation.graph))
@@ -2536,17 +2545,14 @@ def _checkpoint_fit_problem(
             and any(value.kind == "parameter" for value in facts.values)
             for path in misfit.added
         )):
-            return RunProblem(
-                "/checkpoint_initialization/state",
-                "Carrying training state needs a Model with the checkpoint's learned values and no others.",
-            )
+            return RunProblem(refusal_codes.CheckpointStateMismatch(at=_at("/checkpoint_initialization/state")))
         return None
     if not misfit.path:
-        return RunProblem("/trial_documents/model", misfit.reason)
+        return RunProblem(refusal_codes.CheckpointMisfit(detail=misfit.reason, at=_at("/trial_documents/model")))
     graph_path = _owner_graph_path(misfit.path)
     address = preparation.lowered.source_address(pointer(graph_path))
     path = ("trial_documents", "model", *address.stored_path()) if address is not None else graph_path
-    return RunProblem(pointer(path), misfit.reason, address)
+    return RunProblem(refusal_codes.CheckpointMisfit(detail=misfit.reason, at=_at(pointer(path))), address)
 
 
 class _PayloadProblems(Exception):
@@ -2681,7 +2687,7 @@ def _encode_row(
     repeated: Mapping[str, tuple[PlannedInput, ...]] = MappingProxyType({}),
     repeat_names: Mapping[str, Mapping[str, str]] = MappingProxyType({}),
 ) -> _LoweredRow:
-    if kind in ("train", "synthesize") and (
+    if STEP_KINDS[kind].produces_model and (
         unregistered := _unregistered_component(payload, components)
     ) is not None:
         place = f"payload.{unregistered.path}"
@@ -2819,7 +2825,7 @@ def _encode_row(
                 pairing_problems = _trial_problems(problems, documents.model, synthesis=True)
             else:
                 if (problem := prepared.checkpoint_problem) is not None:
-                    checkpoint_problem = replace(problem, path=problem.path.removeprefix("/trial_documents"))
+                    checkpoint_problem = problem.moved(problem.path.removeprefix("/trial_documents"))
         else:
             spec = request_identity.REQUEST_KINDS[kind].spec_type.model_validate(payload)
         if isinstance(spec, DocumentTrainingRequestSpec):
@@ -2961,16 +2967,16 @@ def _encode_row(
         if pairing_problems:
             refusals = pairing_problems
         elif documents is not None and not documents.model.interior.components:
-            refusals = (RunProblem("/trial_documents/model/interior/components", "Model has no components."),)
+            refusals = (RunProblem(refusal_codes.ModelHasNoComponents(at=_at("/trial_documents/model/interior/components"))),)
         elif documents is not None and not any(term.enabled for term in documents.objective.terms):
-            refusals = (RunProblem("/trial_documents/objective/terms", "Objective has no enabled terms."),)
+            refusals = (RunProblem(refusal_codes.ObjectiveHasNoEnabledTerms(at=_at("/trial_documents/objective/terms"))),)
         elif isinstance(spec, EvaluationRequestSpec):
             from feedbax.contracts.rollout_request import check_rollout_request
 
             try:
                 check_rollout_request(spec, {role: (binding.request_member,) for role, binding in inputs.items()})
             except CannotRun as error:
-                refusals = (RunProblem(error.path, error.reason),)
+                refusals = (RunProblem(refusal_codes.CannotRunRequest(detail=error.reason, at=_at(error.path))),)
             else:
                 refusals = ()
         else:
@@ -3036,7 +3042,6 @@ class _PlanWork:
     """The steps whose groups their compile may still write: every other group is finished, and shared by copies."""
     inline_origins: OrderedDict[ValueSource, tuple[str, Any]] = field(default_factory=OrderedDict)
     request_documents: RequestDocumentMemo = field(default_factory=RequestDocumentMemo)
-    external_reads: dict[str, dict[object, object]] = field(default_factory=dict)
 
     def group(self, at: tuple[str, str]) -> _StepWork:
         """The group of ``at``, which its compile writes: a new one if ``at`` has none."""
@@ -3059,45 +3064,124 @@ class _PlanWork:
             groups[at] = groups[at].copy()
         return _PlanWork(
             groups, set(self.open), OrderedDict(self.inline_origins), self.request_documents.fork(),
-            {kind: dict(reads) for kind, reads in self.external_reads.items()},
         )
 
 
-def observe_plan_input[Key, T](reader: Callable[[Key], T], observations: dict[Key, object], name: Key) -> T:
-    """Read ``name`` and record what was read, a failed read included, so a later compile can check it is unchanged."""
-    try:
-        value = reader(name)
-    except (OSError, ValueError) as error:
-        observations[name] = (type(error), str(error))
-        raise
-    observations[name] = sha256_bytes(value) if isinstance(value, bytes) else value
-    return value
+type StoreRead = tuple[str, Hashable]
+"""A Store reader's read: the reader's field in `BaseReaders` and what it was asked."""
+type PlanRead = FileRead | StoreRead
+"""What a compile read from outside the project's documents."""
+type _Observed = FileObservation | tuple[type[Exception], str] | object
+"""What a read gave: a file's observation, a Store reader's value, or its failure."""
 
 
-def observing_plan_inputs(readers: BaseReaders) -> tuple[BaseReaders, dict[str, dict[object, object]]]:
-    """``readers`` with every input reader recording what it reads, and the record they fill."""
-    observations: dict[str, dict[object, object]] = {kind: {} for kind in readers.inputs()}
-    return replace(readers, **{
-        kind: partial(observe_plan_input, reader, observations[kind]) for kind, reader in readers.inputs().items()
-    }), observations
+class _PlanReads:
+    """What a compile reads through its input readers, recorded on the work that read it.
 
+    Every read is recorded in each open frame, innermost to outermost: the entries being computed and the step being
+    compiled. A read made with no frame open, as a run's definition is composed, must be one its step's record
+    holds. A recorded read is verified by reading it again, each once per compile: a file by its present observation,
+    a Store reader by its value. A reader of `PINNED_READERS` is recorded only when it fails, with the asset files a
+    success would recover from."""
 
-def same_plan_inputs(readers: BaseReaders, expected: Mapping[str, Mapping[object, object]]) -> bool:
-    """Whether every input a compile observed reads the same now, from the same kinds of reader."""
-    inputs = readers.inputs()
-    if inputs.keys() != expected.keys():
-        return False
-    for kind, observed in expected.items():
-        reader = inputs[kind]
-        current: dict[object, object] = {}
-        for name in observed:
-            try:
-                observe_plan_input(reader, current, name)
-            except (OSError, ValueError):
-                pass  # The failed read is also an observation.
-        if observed != current:
-            return False
-    return True
+    def __init__(self, readers: BaseReaders) -> None:
+        self.files = readers.files
+        self._readers = readers.inputs()
+        self.frames: list[dict[PlanRead, _Observed]] = []
+        self._expected: Collection[PlanRead] | None = None
+        self._observed: dict[PlanRead, _Observed] = {}
+        self._located: dict[str, FileRead] = {}
+
+    def recording(self, readers: BaseReaders) -> BaseReaders:
+        """``readers`` with each input reader recording what it reads."""
+        if self._readers.keys() & (FILE_READERS | PINNED_READERS) and self.files is None:
+            raise AssertionError("A compile that keeps its work reads files only through readers that name them.")
+        return replace(readers, **{
+            kind: partial(self._read_file if kind in FILE_READERS else self._read_store, kind, reader)
+            for kind, reader in self._readers.items()
+        })
+
+    @contextmanager
+    def frame(self) -> Iterator[dict[PlanRead, _Observed]]:
+        """A frame that every read made while it is open is recorded in."""
+        frame: dict[PlanRead, _Observed] = {}
+        self.frames.append(frame)
+        try:
+            yield frame
+        finally:
+            self.frames.pop()
+
+    @contextmanager
+    def within(self, record: Collection[PlanRead]) -> Iterator[None]:
+        """Reads made with no frame open, each of which ``record`` must hold."""
+        self._expected = record
+        try:
+            yield
+        finally:
+            self._expected = None
+
+    def record(self, reads: Iterable[tuple[PlanRead, _Observed]]) -> None:
+        """Record ``reads`` in every open frame, as work that made them is used."""
+        for read, observed in reads:
+            for frame in self.frames:
+                frame[read] = observed
+
+    def same(self, reads: Iterable[tuple[PlanRead, _Observed]]) -> bool:
+        """Whether each of ``reads`` gives what it gave when it was recorded."""
+        return all(self._now(read) == observed for read, observed in reads)
+
+    def _now(self, read: PlanRead) -> _Observed:
+        if read not in self._observed:
+            if isinstance(read, tuple):
+                kind, key = read
+                try:
+                    self._observed[read] = self._readers[kind](key)
+                except (OSError, ValueError) as error:
+                    self._observed[read] = type(error), str(error)
+            else:
+                assert self.files is not None
+                self._observed[read] = self.files.observe(read)
+        return self._observed[read]
+
+    def _made(self, read: PlanRead, observed: _Observed) -> None:
+        if not self.frames and (self._expected is None or read not in self._expected):
+            raise AssertionError(f"{read!r} was read outside every step, and no step's record holds it.")
+        self._observed.setdefault(read, observed)
+        self.record(((read, observed),))
+
+    def _file(self, name: str) -> FileRead:
+        assert self.files is not None
+        if (file := self._located.get(name)) is None:
+            file = self._located[name] = self.files.locate(name)
+        return file
+
+    def _read_file(self, kind: str, reader: Callable[[str], bytes | None], name: str) -> bytes | None:
+        assert self.files is not None
+        file = self._file(name)
+        try:
+            value = reader(name)
+        except (OSError, ValueError):
+            observed = self.files.observe(file)
+            self._made(file, observed if isinstance(observed, FileFailure) else FileFailure.UNREADABLE)
+            raise
+        self._made(file, FileFailure.ABSENT if value is None else sha256_bytes(value))
+        return value
+
+    def _read_store(self, kind: str, reader: Callable[[Hashable], object], key: Hashable) -> object:
+        read = kind, key
+        try:
+            value = reader(key)
+        except (OSError, ValueError) as error:
+            self._made(read, (type(error), str(error)))
+            if kind in PINNED_READERS:
+                assert self.files is not None
+                for name in cast(LoadedModelRead, key).assets:
+                    file = self._file(name)
+                    self._made(file, self.files.observe(file))
+            raise
+        if kind not in PINNED_READERS:
+            self._made(read, value)
+        return value
 
 
 class ProjectPlanMemo:
@@ -3127,7 +3211,7 @@ class ProjectPlanMemo:
 def compiler_authority(registries: ApplicationRegistryBundle) -> tuple[object, ...]:
     """Identify the compiler code and registries whose output a memoized plan depends on."""
     return (
-        compose_step, StepTemplate.resolve, expand_sweep, source_shape, tuple(_ROLES.items()),
+        compose_step, StepTemplate.resolve, expand_sweep, source_shape, tuple(STEP_KINDS.items()),
         request_identity.request_codec_authority(), registries,
     )
 
@@ -3209,7 +3293,12 @@ class _Compiler:
         self.project = project
         self.registries = registries
         self.regions = StoredRegionRegistries(registries)
-        self.readers = replace(readers, stored_regions=self.regions)
+        self.plan_reads = _PlanReads(readers)
+        self.readers = replace(
+            self.plan_reads.recording(readers) if previous is not None else readers, stored_regions=self.regions,
+        )
+        self.prepared_reads: dict[PlanRead, _Observed] = {}
+        """What the compile read before any step, which every step's part counts as its own."""
         self.previous = previous
         self.source_sweeps: dict[tuple[str, str], SourceSweep] | None = {} if capture_sources else None
         self.variant_sites: dict[str, bool] = {}
@@ -3242,7 +3331,7 @@ class _Compiler:
         self.requests: dict[RequestId, bytes] = _Recorded(self.outputs, "requests")
         self.decoded_specs: dict[RequestId, RequestSpec] = {}
         self.analyze_sources: dict[RunKey, DatasetStepSource] = {}
-        self.shared: dict[Hashable, tuple[object, tuple[str, ...]]] = {}
+        self.shared: dict[Hashable, tuple[object, tuple[str, ...], tuple[tuple[PlanRead, _Observed], ...]]] = {}
         """Work that rows of this compile share, with the documents it read."""
         self.documents: dict[str, bytes] = _Recorded(self.outputs, "documents")
         self.diagnostics: list[ProjectDiagnostic] = _RecordedProblems(self.outputs)
@@ -3279,7 +3368,7 @@ class _Compiler:
                 address = target.address
                 if target.step is not None:
                     step = self.project.steps.get(target.step)
-                    if step is None or step.kind not in {"train", "evaluate", "synthesize"}:
+                    if step is None or not STEP_KINDS[step.kind].trial_documents:
                         return False
                     template = compose_step(self.project, target.step, readers=self.readers)
                     if isinstance(template, ProjectDiagnostic):
@@ -3287,7 +3376,7 @@ class _Compiler:
                     resolved = template.resolve()
                     if isinstance(resolved, ProjectDiagnostic):
                         return False
-                    if step.kind in {"train", "synthesize"}:
+                    if STEP_KINDS[step.kind].produces_model:
                         _, source = self.lower_producer_model(
                             RunKey(DEFAULT_SWEEP_ROW, target.step, DEFAULT_SWEEP_ROW),
                             resolved.payload, resolved.document_ids, resolved.document_pointers,
@@ -3504,7 +3593,9 @@ class _Compiler:
 
     def prepare(self) -> None:
         """Expand the variants and report what reads only documents, before any step compiles."""
-        self.expand_variants()
+        with self.plan_reads.frame() as self.prepared_reads:
+            self.expand_variants()
+        self.edges.prepared.update(self.prepared_reads)
         if self.previous is not None:
             self.authored_inputs.update(
                 (variant, _AuthoredInputs(project)) for variant, project in self.variants.items()
@@ -3596,9 +3687,10 @@ class _Compiler:
                     self.step(*source, chain)
             output = _StepOutput()
             self.outputs.append(output)
-            self.runs[key] = runs = self.compile_step(variant, name, chain)
+            with self.plan_reads.frame() as reads:
+                self.runs[key] = runs = self.compile_step(variant, name, chain)
             self.outputs.pop()
-            self.parts[key] = part = self.part(key, runs, output)
+            self.parts[key] = part = self.part(key, runs, output, reads)
             self.edges.add(key, part, (
                 *authored_sources(self.variants, variant, name),
                 *((source.variant, source.step) for source in part.read_from),
@@ -3606,10 +3698,33 @@ class _Compiler:
             self.work.finish(key)
         return self.runs[key]
 
-    def part(self, at: tuple[str, str], runs: tuple[_CompiledRun, ...], output: _StepOutput) -> PlanPart:
-        """Compiled step ``at``'s part: its rows numbered within it."""
+    def part(
+        self, at: tuple[str, str], runs: tuple[_CompiledRun, ...], output: _StepOutput,
+        reads: Mapping[PlanRead, _Observed],
+    ) -> PlanPart:
+        """Compiled step ``at``'s part: its rows numbered within it, and what its compile read."""
         step = self.steps[at]
         rows = self.rows.of_step.get(at, {})
+        project = self.variants[at[0]]
+        group = self.work.groups.get(at)
+        authored: dict[tuple[AuthoredKind, str], str | None] = {
+            ("document", name): digest
+            for entry in (group.entries() if group is not None else ()) for name, digest in entry.documents
+        }
+        for row in rows.values():
+            for name in row.document_uses:
+                authored.setdefault(("document", name), optional_digest(project.documents.get(name)))
+        inputs = self.authored_inputs.get(at[0]) or _AuthoredInputs(project)
+        authored.update((("step", name), digest) for name, digest in inputs.step_chain(at[1]))
+        external = {**self.prepared_reads, **reads}
+        read = PartReads(
+            MappingProxyType(authored),
+            MappingProxyType({
+                file: cast(FileObservation, observed) for file, observed in external.items()
+                if not isinstance(file, tuple)
+            }),
+            MappingProxyType({read: observed for read, observed in external.items() if isinstance(read, tuple)}),
+        )
         numbered = {
             key: replace(row, number=number, step_name=step.name if len(rows) == 1 else None)
             for number, (key, row) in enumerate(rows.items(), 1)
@@ -3620,7 +3735,7 @@ class _Compiler:
             step, len(self.parts), tuple(numbered.values()),
             tuple(cast(PlannedRun, numbered[run.key]) for run in runs if isinstance(run, PlannedRun)),
             MappingProxyType(output.requests), MappingProxyType(output.documents), MappingProxyType(output.subsets),
-            tuple(output.diagnostics), *((matches,) if matches is not None else ()),
+            tuple(output.diagnostics), *((matches,) if matches is not None else ()), reads=read,
         )
 
     def step_rows(self, variant: str, name: str) -> tuple[PlannedRow, ...]:
@@ -3633,7 +3748,9 @@ class _Compiler:
     ) -> T:
         """`_work` for ``key`` of step ``at``, in the step's group."""
         assert self.previous is not None
-        return _work(self.previous.groups.get(at), self.work.group(at), kind, key, stamp, inputs, compute)
+        return _work(
+            self.previous.groups.get(at), self.work.group(at), kind, key, stamp, inputs, self.plan_reads, compute,
+        )
 
     def inline_origin(self, payload: Payload, source: ValueSource) -> Any:
         if self.previous is None:
@@ -3678,10 +3795,12 @@ class _Compiler:
                 applied = self.apply_variant(row, track=True)
                 assert not isinstance(applied, ProjectDiagnostic)
                 _, self.variant_sources[variant] = applied
-            template = compose_step(
-                self.variants[variant], step, readers=self.readers, track_sources=True,
-                variant_sources=self.variant_sources.get(variant), inline_origin=self.inline_origin,
-            )
+            part = self.parts.get(at)
+            with self.plan_reads.within((*part.reads.files, *part.reads.store) if part is not None else ()):
+                template = compose_step(
+                    self.variants[variant], step, readers=self.readers, track_sources=True,
+                    variant_sources=self.variant_sources.get(variant), inline_origin=self.inline_origin,
+                )
             self.definition_templates[at] = template if isinstance(template, ProjectDiagnostic) else template.composition
         return self.definition_templates[at]
 
@@ -3779,7 +3898,7 @@ class _Compiler:
                 return model
 
             def model_sites() -> tuple[tuple[str | None, ModelDocument], ...]:
-                if kind in {"train", "synthesize"}:
+                if STEP_KINDS[kind].produces_model:
                     source = producer_model()
                     return ((source.document, source.model),) if source is not None else ()
                 if isinstance(reference := composition.inputs.get("subject"), InitialModelReference):
@@ -3797,7 +3916,7 @@ class _Compiler:
                 if target is None:
                     if kind == "evaluate":
                         return _integer_subject_task_site(path, subject_tasks, self.registries.python_tasks)
-                    if kind not in {"train", "synthesize"}:
+                    if not STEP_KINDS[kind].produces_model:
                         return False
                     resolved = resolved_definition()
                     if kind == "synthesize" and isinstance(resolved, ResolvedStep):
@@ -4339,7 +4458,7 @@ class _Compiler:
             set_origins = {}
             read = reader or self.variants[key.variant].documents.get
             trial_names = train.trial_names if train is not None else None
-            if kind in {"train", "synthesize"}:
+            if STEP_KINDS[kind].produces_model:
                 flat = kind == "synthesize"
                 trial = payload if flat else payload.get("trial_documents")
                 if (
@@ -4379,9 +4498,9 @@ class _Compiler:
                                 place = (*place, "condition")
                             elif error.entry is not None:
                                 place = (*place, "entries", error.entry, *error.member_path)
-                            problem = RunProblem(pointer(place), str(error))
+                            problem = RunProblem(refusal_codes.SetFieldInvalid(detail=str(error), at=_at(pointer(place))))
                         else:
-                            problem = RunProblem("/task" if flat else "/trial_documents/task", "A Set field needs a Task document.")
+                            problem = RunProblem(refusal_codes.SetNeedsTask(at=_at("/task" if flat else "/trial_documents/task")))
                         return _LoweredRow(
                             None, (), lowering_stamp, problems=(problem,), document_ids=document_ids,
                             document_uses=document_uses, train=train,
@@ -4424,7 +4543,7 @@ class _Compiler:
                 trial_names = payload.trial_names
                 evaluation_trials = payload.evaluation_trials
                 refusals = tuple(
-                    RunProblem(problem.path, problem.detail, problem.model_address, problem.variation_target)
+                    RunProblem(_diagnostic_refusal(problem), problem.model_address, problem.variation_target)
                     for problem in payload.problems
                 )
                 if payload.payload is None:
@@ -4554,7 +4673,9 @@ class _Compiler:
             if problem := model_owner_problem(pairing.graph.graph, "checkpoint", components):
                 address = pairing.lowered.source_address(pointer(problem.path))
                 path = ("trial_documents", "model", *address.stored_path()) if address is not None else problem.path
-                checkpoint_problem = RunProblem(pointer(path), problem.reason, address)
+                checkpoint_problem = RunProblem(
+                    refusal_codes.ModelOwnerUnsupported(detail=problem.reason, at=_at(pointer(path))), address,
+                )
                 break
         graph = product.graph.graph
         evaluation: GraphSpec | ProjectDiagnostic = graph
@@ -4989,10 +5110,12 @@ class _Compiler:
                         )
                         refusals = tuple(
                             RunProblem(
-                                _set_placement(problem, set_origins)
-                                or (pointer(("inputs", *authored.path)) if authored is not problem
-                                    else variant.task_refusal(problem).path),
-                                authored.reason, problem.model_address,
+                                _expression_refusal(
+                                    authored, _set_placement(problem, set_origins)
+                                    or (pointer(("inputs", *authored.path)) if authored is not problem
+                                        else variant.task_refusal(problem).path),
+                                ),
+                                problem.model_address,
                             )
                             for problem, authored in zip(problems, authored_problems, strict=True)
                         )
@@ -5053,7 +5176,7 @@ class _Compiler:
         except SetFieldProblem as error:
             problem = _evaluate_set_problem(key, error)
             return _LoweredRow(
-                None, (), problems=(RunProblem(problem.path, problem.detail),),
+                None, (), problems=(RunProblem(refusal_codes.SetFieldInvalid(detail=problem.detail, at=_at(problem.path))),),
                 document_ids=document_ids, document_uses=document_uses,
                 pinned_model=pinned,
                 followed_documents=followed,
@@ -5250,7 +5373,7 @@ class _Compiler:
                 paired_task = pairing.task
                 if objective is not None:
                     refusals = tuple(ProjectDiagnostic(
-                        ResolutionCode.INVALID_PAYLOAD, problem.path, problem.detail, key.step,
+                        ResolutionCode.INVALID_PAYLOAD, problem.path, problem.refusal.text(), key.step,
                         row=key.row, variant=key.variant, model_address=problem.model_address,
                     ) for problem in objective.problems(
                         documents.model, self.objective_in_trials(objective.lowered, documents.model, pairing, read),
@@ -5559,18 +5682,6 @@ class _Compiler:
             guards=authored.guards, keep=step_keep(project.steps, name),
         )
         self.steps[variant, name] = step
-        role = _ROLES.get(kind)
-        if role is None and kind not in ("analyze", "report", "synthesize"):
-            self.diagnostics.append(
-                ProjectDiagnostic(
-                    ResolutionCode.UNSUPPORTED_PLAN,
-                    "kind",
-                    f"{kind} lowering is unavailable",
-                    name,
-                    variant=variant,
-                )
-            )
-            return ()
         template = self.compose(variant, name)
         if isinstance(template, ProjectDiagnostic):
             self.diagnostics.append(replace(template, variant=variant))
@@ -5592,14 +5703,14 @@ class _Compiler:
             return self.compile_analyze_step(variant, name, template, active)
         if kind == "synthesize":
             return self.compile_synthesize_step(variant, name, template, active)
+        record = STEP_KINDS[kind]
+        role = record.role
         assert role is not None
         if kind == "evaluate" and (refused := self.models_differ(variant, name, sweep)):
             self.diagnostics.extend(refused)
             return ()
         initial = "model" in role.documents and document_subject(template.inputs.get(role.name))
-        roles = {"subject", "task", "objective"} if initial else (
-            {role.name, "objective"} if kind == "evaluate" else {role.name}
-        )
+        roles = {"subject", "task", "objective"} if initial else {declared.name for declared in record.roles}
         dataset_roles = self.training_inputs(variant, template) if kind == "train" else ()
         if dataset_roles:
             roles |= set(dataset_roles)
@@ -5638,8 +5749,8 @@ class _Compiler:
         members, omissions, subsets = selected
         self.record_subsets(variant, name, subsets)
 
-        def dataset_role_of(dataset_role: str) -> _Role:
-            return _Role(dataset_role, True, "evaluate", "states", gathers=True, operation_outputs=True)
+        def dataset_role_of(dataset_role: str) -> Role:
+            return Role(dataset_role, True, "evaluate", "states", gathers=True, operation_outputs=True)
 
         static = _Selection()
         static.add(role.name, members)
@@ -6021,11 +6132,10 @@ class _Compiler:
                 producer = self.rows[element.run]
                 if isinstance(producer, PlannedAnalyzeRun) and not producer.elements[element].keep:
                     label = producer.elements[element].label or element.name
-                    problems[role] = RunProblem(
-                        f"/inputs/{role}",
-                        f"{self.steps[element.run.variant, element.run.step].name} does not keep {label}. "
-                        "Keep it to read it here.",
-                    )
+                    problems[role] = RunProblem(refusal_codes.InputNotKept(
+                        step=self.steps[element.run.variant, element.run.step].name, output=label,
+                        at=_at(f"/inputs/{role}"),
+                    ))
         return tuple(problems.values())
 
     def record_run(
@@ -6160,7 +6270,7 @@ class _Compiler:
         selected = {}
         unknown_roles = sorted(template.inputs.keys() - roles.keys())
         for name_of_role in sorted(template.inputs.keys() & roles.keys()):
-            role = _Role(name_of_role, True, "analyze", roles[name_of_role])
+            role = Role(name_of_role, True, "analyze", roles[name_of_role])
             result = self.select_input(variant, name, template, role, active)
             if isinstance(result, ProjectDiagnostic):
                 if roles[name_of_role] == "table":
@@ -6203,7 +6313,7 @@ class _Compiler:
                 identity = to_json((name_of_role, to_jsonable_python(binding))).decode()
                 if identity not in patched_members:
                     chosen = self.select_input(
-                        variant, name, template, _Role(name_of_role, True, "analyze", roles[name_of_role]), active, binding,
+                        variant, name, template, Role(name_of_role, True, "analyze", roles[name_of_role]), active, binding,
                     )
                     if isinstance(chosen, ProjectDiagnostic):
                         self.diagnostics.append(replace(chosen, variant=variant, row=row.id))
@@ -6348,7 +6458,7 @@ class _Compiler:
             if role_name not in template.inputs:
                 problem(f"inputs.{role_name}", "Select the dataset this input reads.")
                 continue
-            role = _Role(role_name, True, "evaluate", "states", operation_outputs=True)
+            role = Role(role_name, True, "evaluate", "states", operation_outputs=True)
             resolved = self.select_input(variant, name, template, role, active)
             if isinstance(resolved, ProjectDiagnostic):
                 self.diagnostics.append(replace(resolved, variant=variant))
@@ -6385,7 +6495,7 @@ class _Compiler:
                 identity = to_json((role_name, to_jsonable_python(binding))).decode()
                 if identity not in patched_members:
                     chosen = self.select_input(
-                        variant, name, template, _Role(role_name, True, "evaluate", "states", operation_outputs=True),
+                        variant, name, template, Role(role_name, True, "evaluate", "states", operation_outputs=True),
                         active, binding,
                     )
                     patched_members[identity] = replace(chosen, variant=variant, row=row.id) \
@@ -6480,7 +6590,7 @@ class _Compiler:
             subsets: dict[str, PlannedSubset] = {}
             followed: dict[str, FollowedReference] = {}
 
-            def followed_role(name_of_role: str) -> _Role:
+            def followed_role(name_of_role: str) -> Role:
                 role = _analyze_role(name_of_role, declarations[name_of_role])
                 assert role is not None, "a Task role cannot follow"
                 return role
@@ -6774,12 +6884,14 @@ class _Compiler:
     ) -> T:
         """Work that rows of this compile share under ``key``, computed once.
 
-        A row that reuses the work reads the documents its computation read, so the row's memo stamp stays exact.
+        A row that reuses the work reads the documents its computation read, and records what it read through the input
+        readers, so the row's memo stays exact.
         """
         if (entry := self.shared.get(key)) is not None:
-            result, reads = entry
-            for name in reads:
+            result, names, inputs = entry
+            for name in names:
                 read_document(name)
+            self.plan_reads.record(inputs)
             return cast(T, result)
         reads: dict[str, None] = {}
 
@@ -6787,8 +6899,9 @@ class _Compiler:
             reads[name] = None
             return read_document(name)
 
-        result = compute(read)
-        self.shared[key] = result, tuple(reads)
+        with self.plan_reads.frame() as inputs:
+            result = compute(read)
+        self.shared[key] = result, tuple(reads), tuple(inputs.items())
         return result
 
     def analyze_source(self, producer: RunKey, request_id: RequestId) -> DatasetStepSource:
@@ -7061,7 +7174,7 @@ class _Compiler:
         return _LoweredAnalyzeRow(run, tuple(encoded), tuple(problems))
 
     def rank_input(
-        self, name: str, template: StepComposition, role: _Role, members: _Members,
+        self, name: str, template: StepComposition, role: Role, members: _Members,
         subset: PlannedSubset, reference: StepReference, at: str,
     ) -> tuple[_Members, dict[str, str], PlannedSubset] | ProjectDiagnostic:
         path = f"{at}.where"
@@ -7074,7 +7187,7 @@ class _Compiler:
         return ProjectDiagnostic(ResolutionCode.BAD_REFERENCE, f"{path}.rule", reason, name)
 
     def rank_groups(
-        self, name: str, template: StepComposition, role: _Role, members: _Members, subset: PlannedSubset,
+        self, name: str, template: StepComposition, role: Role, members: _Members, subset: PlannedSubset,
         reference: StepReference, path: str,
     ) -> tuple[_Members, dict[str, str], PlannedSubset] | ProjectDiagnostic:
         best = subset.best
@@ -7173,8 +7286,6 @@ class _Compiler:
         return source
 
     def read_terminal_train(self, run: str) -> TerminalTrainSource | None:
-        if (terminal := self.terminal_sources.get(run)) is not None:
-            return terminal
         reader = self.readers.terminal_train
         if reader is None or (terminal := reader(run)) is None:
             return None
@@ -7245,7 +7356,7 @@ class _Compiler:
         variant: str,
         name: str,
         template: StepComposition,
-        role: _Role,
+        role: Role,
         active: tuple[tuple[str, str], ...],
         binding: InputBinding | None | EllipsisType = ...,
     ) -> tuple[_Members, dict[str, str], dict[str, PlannedSubset]] | ProjectDiagnostic:
@@ -7263,7 +7374,7 @@ class _Compiler:
 
     def follow_roles(
         self, variant: str, name: str, selection: _Selection, references: Mapping[str, FollowedReference],
-        role_of: Callable[[str], _Role],
+        role_of: Callable[[str], Role],
     ) -> None:
         """Resolve each followed role into ``selection`` after the role it follows.
 
@@ -7470,7 +7581,7 @@ class _Compiler:
         variant: str,
         name: str,
         template: StepComposition,
-        role: _Role,
+        role: Role,
         active: tuple[tuple[str, str], ...],
         references: list[StepReference],
     ) -> tuple[_Members, dict[str, str], dict[str, PlannedSubset]] | ProjectDiagnostic:
@@ -7546,7 +7657,7 @@ class _Compiler:
         variant: str,
         name: str,
         template: StepComposition,
-        role: _Role,
+        role: Role,
         active: tuple[tuple[str, str], ...],
         reference: Reference | None,
         path: str,
@@ -7969,20 +8080,12 @@ def open_compiler(
     project: Project, readers: BaseReaders, registries: ApplicationRegistryBundle, previous: _PlanWork | None, *,
     source_runs: Iterable[RunKey] = (), retain_definitions: bool = True,
 ) -> _Compiler:
-    """A compiler that reuses ``previous`` work whose external reads still read the same, and records in its work its
-    own reads and those of the work it reuses. The compiler's ``previous`` is ``previous`` exactly when it reuses it."""
-    readers = replace(readers, **{kind: cache(reader) for kind, reader in readers.inputs().items()})
-    if previous is not None and not same_plan_inputs(readers, previous.external_reads):
-        previous = None
-    readers, external_reads = observing_plan_inputs(readers)
-    if previous is not None:
-        for kind, reads in previous.external_reads.items():
-            external_reads[kind].update(reads)
-    compiler = _Compiler(
-        project, readers, source_runs, registries, previous or _PlanWork(), retain_definitions=retain_definitions,
+    """A compiler that reuses each entry of ``previous`` whose recorded reads still read the same, and records on each
+    entry it computes what it read."""
+    return _Compiler(
+        project, replace(readers, **{kind: cache(reader) for kind, reader in readers.inputs().items()}), source_runs,
+        registries, previous or _PlanWork(), retain_definitions=retain_definitions,
     )
-    compiler.work.external_reads = external_reads
-    return compiler
 
 
 @dataclass(frozen=True)

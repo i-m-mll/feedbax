@@ -12,7 +12,7 @@ import {
 } from '@/api/studioAuthoring';
 import { RegionSkeleton, StudioRegion, studioRegionIssue, type RegionPending, type StudioRegionState } from '@/components/activity/StudioRegion';
 import {
-  studioAccessibleName, studioCountOf, studioFormat, studioName, studioPlaceIsDocument, studioProblemDetail, studioProblemName, studioReason, studioStep,
+  problemPackage, studioAccessibleName, studioCountOf, studioFormat, studioName, studioPlaceIsDocument, studioProblemDetail, studioProblemName, studioReason, studioStep,
 } from '@/components/activity/studioVocabulary';
 import { HeaderActivity } from '@/components/layout/HeaderActivity';
 import {
@@ -61,10 +61,11 @@ import {
 import { pinnableViews, stepModelSource, usePinnedSubject } from './pinnedSlot';
 import {
   AnalysisDocumentSchema, StepReferenceSchema, StudioProjectRenameSchema, type PresentationDocument, type PresentationPosition, type ProjectValueEdit,
-  type FigureLayoutMeta, type StudioActivityJob, type StudioJobSubmission, type StudioMachineQuote, type StudioProjectDocument, type StudioProjectWindowMapProblem,
+  type FigureLayoutMeta, type StudioActivityJob, type StudioJobSubmission, type StudioMachineQuote, type StudioProjectOpened, type Refusal as StudioProblem,
   type LoadedModelReference, type StudioSavedTrainKey, type StepReference, type SubsetTerms,
   type StudioCheckpointRuleRequest, type JsonValue, type SweepExceptionTerms, type StudioPlanReviewSource, type StudioProjectWindowMapException, type ModelAddress, type PatchValue,
   type StudioClassField, type StudioProjectSnapshot, type StudioProjectFilePatch, type InputBinding, type Step,
+  stepKinds,
 } from '@/generated/studioContracts';
 import { useConnection } from '@/api/connection';
 import { useStudioJobActions, useStudioJobs } from '@/hooks/useStudioJobs';
@@ -81,7 +82,7 @@ import { useTrialClock } from './useTrialClock';
 import { declaredEvaluation, FigureClockContext } from './figureClock';
 import { drawnVariables } from './task/trialSample';
 import { usePlayheadStore } from '@/components/timeline/trialClock';
-import { planHolds, viewOffer, viewsByKind } from './viewContent';
+import { planHolds, viewOffer } from './viewContent';
 import {
   choosePick, clearSelection, isModelAddress, selectElement, useChoosing, useElementSelectionStore, usePick, type PickTarget,
 } from '@/features/projectWindow/elementSelection';
@@ -239,7 +240,7 @@ async function checkpointNewStep(source: PipelineMapStepSource, scope: ProjectWi
 
 export default function StudioProjectWorkspace({
   document, onNewStep = checkpointNewStep,
-}: { document: StudioProjectDocument } & ProjectWindowCommands) {
+}: { document: StudioProjectOpened } & ProjectWindowCommands) {
   const [load, setLoad] = useState<{ session: EditorSession } | { error: string }>();
   const [retry, setRetry] = useState(0);
   useEffect(() => {
@@ -307,7 +308,6 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   };
   const [machines, setMachines] = useState<Readonly<Record<string, string>>>({});
   const { data: authoringCatalog, error: catalogError } = useAuthoringCatalog();
-  const stepInputs = authoringCatalog?.step_inputs;
   const [machineQuote, setMachineQuote] = useState<StudioMachineQuote>();
   /** The upstream Trains a Run waits for the user to confirm, by run ID, and what starts them once confirmed. */
   const [longConfirmation, setLongConfirmation] = useState<{ runs: readonly string[]; start(confirmed: readonly string[]): void }>();
@@ -396,8 +396,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const runMenu: RunMenu = (runs) => {
     const owner = runs[0] && plan.steps.find(({ id }) => id === (JSON.parse(runs[0].id) as string[])[1]);
     return [
-      ...owner?.kind === 'train' && runUntilCommand ? [runUntilCommand] : [],
-      ...owner?.kind === 'train' && resumeUntilCommand ? [resumeUntilCommand] : [],
+      ...owner && stepKinds[owner.kind].checkpoints && runUntilCommand ? [runUntilCommand] : [],
+      ...owner && stepKinds[owner.kind].checkpoints && resumeUntilCommand ? [resumeUntilCommand] : [],
       ...owner ? [sets.duplicateRun(owner, runs)] : [],
       ...owner?.kind === 'train' && runs.length === 1 ? [exportModel(runs[0])] : [],
       ...owner?.id === step?.id ? sideRuns.runMenu(runs) : [],
@@ -490,12 +490,13 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   function packageReason(name: string) {
     const problem = shown?.window_map?.problems.find((item) => item.code === 'package_unavailable' && item.package === name);
     if (!problem) throw new Error(`The plan names no Problem for package ${name}`);
-    return problem.detail;
+    return studioProblemDetail(problem);
   }
   /** The plan's Problems on a step's Method and training fields, each with the anchor of the field it names. */
   const stepFieldProblems = (stepId: string) => (shown?.window_map?.problems ?? []).flatMap((problem) => {
-    const target = problem.step === stepId && (problem.variant === null || problem.variant === variant) &&
-      (problem.place?.part === 'method' || problem.place?.part === 'training') ? placeField(problem.place)?.target : undefined;
+    const at = problem.at ?? {};
+    const target = at.step === stepId && (at.variant == null || at.variant === variant) &&
+      (at.part?.part === 'method' || at.part?.part === 'training') ? placeField(at.part)?.target : undefined;
     return target ? [{ target, problem }] : [];
   });
   /** The mark of a field that needs unavailable package `name`, which reveals the package's own Problem. */
@@ -512,10 +513,12 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     onChooseSweepValue: (sweepId: string, valueId: string, extend: boolean) => {
       selection.select(selectSweepValue(latestState.current, step.id, sweepId, valueId, extend));
     },
-    reasons: new Map(stepFieldProblems(step.id).flatMap(({ target, problem }) => problem.package == null
-      ? [[target, problem.detail] as const] : []).reverse()),
-    marks: new Map(stepFieldProblems(step.id).flatMap(({ target, problem }) => problem.package != null
-      ? [[target, packageMark(problem.package)] as const] : [])),
+    reasons: new Map(stepFieldProblems(step.id).flatMap(({ target, problem }) => problemPackage(problem) === undefined
+      ? [[target, studioProblemDetail(problem)] as const] : []).reverse()),
+    marks: new Map(stepFieldProblems(step.id).flatMap(({ target, problem }) => {
+      const name = problemPackage(problem);
+      return name !== undefined ? [[target, packageMark(name)] as const] : [];
+    })),
   } : null;
   const trainLabels = useTrainFieldLabels(editor, step?.kind === 'train' ? step.id : undefined);
   const trainingDocument = step?.kind === 'train' ? trainingDocumentId(step.documentIds) : undefined;
@@ -722,8 +725,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const guarded = authored?.kind === 'train' ? authored.guards ?? [] : [];
   const guards = trainGuards({
     stepId: step?.id ?? '', guards: guarded,
-    problems: (shown?.window_map?.problems ?? []).filter((problem) => problem.step === step?.id &&
-      (problem.variant === null || problem.variant === variant)),
+    problems: (shown?.window_map?.problems ?? []).filter(({ at }) => at?.step === step?.id &&
+      (at?.variant == null || at.variant === variant)),
     edit: step && authored?.kind === 'train' && applies && wholeStep ? (name, next) => {
       void editor.edit({ kind: 'step', id: step.id }, name,
         next.length ? [{ op: guarded.length ? 'replace' : 'add', path: '/guards', value: [...next] }] : [{ op: 'remove', path: '/guards' }]);
@@ -795,7 +798,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const stepUnplanned = !!step && (plans.waiting && !planHolds(shown, step.id) || !!step.pending);
   const authoredEditors = useStepEditors(editor, stepUnplanned && step?.kind === 'evaluate' ? step.id : undefined);
   /** Whether the read that says which fields the step has is still to come: the catalog's, or else the first of its plan. */
-  const catalogUnread = !!step && !stepInputs && !catalogError;
+  const catalogUnread = !!step && !authoringCatalog && !catalogError;
   const subject = mapInputs?.find(({ id }) => id === 'subject');
   const boundByRank = new Map(authoredMap?.evaluations?.flatMap(({ key, bound_subject }) =>
     key.variant === variant && key.step === step?.id && bound_subject ? [[bound_subject.key, bound_subject]] : []));
@@ -870,7 +873,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   }
   const exactSources = selectedEvaluation?.result?.checkpoint_sources;
   const exactSource = subjectCheckpoint !== undefined && exactSources?.length === 1 ? exactSources[0] : undefined;
-  const trialStep = step?.kind === 'train' || step?.kind === 'synthesize' || step?.kind === 'evaluate';
+  const trialStep = !!step && stepKinds[step.kind].trial_documents;
   const selectedSweepValues = new Map<string, Set<string>>();
   if (state.selection && state.selection.kind !== 'steps') {
     for (const row of selectedDefinitionRows) {
@@ -883,11 +886,11 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   }
   // While the run is pending the trial scope stays the one drawn, so a step drawn with no run is not scoped to one.
   const trialSelection = trialStep && (namedRun === pendingRun ? drawnRun : namedRun) && variant !== null && state.selection;
-  const modelProblems = shown?.window_map?.problems.filter((problem) => placeMember(problem.place) &&
-    (problem.step === step?.id || step?.kind === 'evaluate' && placeMember(problem.place)?.document === modelSource) &&
-    (problem.variant === null || problem.variant === variant) &&
-    (!problem.row || !drawnRun || problem.step !== step?.id || problem.row === drawnRun.row))
-    .map((problem) => problem.package != null ? { ...problem, detail: packageReason(problem.package) } : problem);
+  const modelProblems = shown?.window_map?.problems.filter(({ at = {} }) => placeMember(at.part ?? null) &&
+    (at.step === step?.id || step?.kind === 'evaluate' && placeMember(at.part ?? null)?.document === modelSource) &&
+    (at.variant == null || at.variant === variant) &&
+    (!at.row || !drawnRun || at.step !== step?.id || at.row === drawnRun.row))
+    .map((problem) => problem.code === 'missing_package' ? { ...problem, detail: packageReason(problem.package) } : problem);
   const axis = trialSelection && valueTerms?.length === 1 ? valueTerms[0] : undefined;
   const trialScope = trialSelection && (singleStep
     ? primaryVariant ? { kind: 'step' } as const : { kind: 'variant', variant } as const
@@ -1017,10 +1020,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     },
     openModelProblems: (element: ModelAddress, opener: HTMLElement) => {
       const owner = modelProblems?.find((problem) => {
-        const member = placeMember(problem.place);
+        const member = placeMember(problem.at?.part ?? null);
         return member && holds(element, member.address);
       });
-      if (owner?.step) setPanel({ kind: 'problems', scope: { step: owner.step, variant, element }, opener });
+      if (owner?.at?.step) setPanel({ kind: 'problems', scope: { step: owner.at.step, variant, element }, opener });
     },
     fieldRows: state.selection && !singleStep && state.selection.kind !== 'steps' ? selectedDefinitionRows.map(({ key }) => key.row) : undefined,
     fieldAxes: valueTerms && Object.fromEntries(valueTerms.map(({ sweepId, valueIds }) => [sweepId, [...valueIds]])),
@@ -1110,7 +1113,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const exactRow = row ?? (runRows.length === 1 && state.selection ? runRows[0] : undefined);
   const exactJob = exactRow?.attempts?.at(-1);
   const resumable = exactJob && jobsById.get(exactJob.job_id);
-  const sideRunStep = step && (step.kind === 'train' || step.kind === 'evaluate') ? step : undefined;
+  const sideRunStep = step && stepKinds[step.kind].side_runs ? step : undefined;
   const selectedOne = step ? selectedRuns(step, state.selection) : [];
   const sideRuns = useSideRuns({
     editor, project: saved.project_id, step: sideRunStep, state, jobs: jobs.data?.jobs ?? [], applies, busy, refusal, perform,
@@ -1216,7 +1219,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         // The plan changed between the read and the click, or a run is long by its last duration: the Service names
         // the runs to confirm now.
         await refetchPlan();
-        setLongConfirmation({ runs: result.refusal.run_keys.map(savedRunId), start: (runs) => run(runs, until, again) });
+        setLongConfirmation({ runs: result.refusal.runs.map(savedRunId), start: (runs) => run(runs, until, again) });
       }
     }, refuseRuns(runTargets.map(({ runId }) => runId))).then(() => refetchPlan()).finally(() => setRunSending(false));
   }
@@ -1263,27 +1266,27 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const problemScope = problemPanel?.scope;
   const planned = shown?.window_map?.problems ?? [];
   const problems = plans.resultsError ? [...planned, resultsUnread] : planned;
-  const problemSteps = new Set(problems.flatMap((problem) =>
-    problem.step && (problem.variant === null || problem.variant === variant) ? [problem.step] : []));
+  const problemSteps = new Set(problems.flatMap(({ at }) =>
+    at?.step && (at.variant == null || at.variant === variant) ? [at.step] : []));
   const shownProblems = problemScope ? scopedProblems(problems, 'package' in problemScope
-    ? (problem) => problem.package === problemScope.package
-    : (problem) => problem.step === problemScope.step &&
-      (problem.variant === null || problem.variant === problemScope.variant) &&
+    ? (problem) => problemPackage(problem) === problemScope.package
+    : (problem) => problem.at?.step === problemScope.step &&
+      (problem.at.variant == null || problem.at.variant === problemScope.variant) &&
       (!problemScope.element || holdsMember(problemScope.element, problem))) : problems;
   const problemCount = problemEntries(problems).length;
   function openProjectProblems(opener: HTMLElement | null = null) {
     setPanel({ kind: 'problems', scope: null, opener });
   }
-  function holdsMember(element: ModelAddress, problem: StudioProjectWindowMapProblem) {
-    const member = placeMember(problem.place);
+  function holdsMember(element: ModelAddress, problem: StudioProblem) {
+    const member = placeMember(problem.at?.part ?? null);
     return !!member && holds(element, member.address);
   }
-  function addressedStep(at: { step: string | null; variant: string | null }) {
+  function addressedStep(at: { step?: string | null; variant?: string | null } = {}) {
     return shown?.window_map?.steps.find(({ step_id, variant: scope }) =>
       step_id === at.step && scope === (at.variant ?? variant));
   }
   /** Show the place a reason names in its step's view, at the run the reason belongs to. */
-  function reveal(at: { step: string | null; variant: string | null; row: string | null },
+  function reveal(at: { step?: string | null; variant?: string | null; row?: string | null } = {},
     { name, place, detail: reason, problem }: RunMention) {
     const destination = addressedStep(at);
     if (!destination) return;
@@ -1292,7 +1295,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       key.step === stepId && key.row === at.row && key.variant === scope);
     const named = placeView(place);
     const view = kind === 'analyze' ? 'analysis' : kind === 'report' ? 'document'
-      : viewsByKind[kind].some((item) => item === named) ? named : 'runs';
+      : stepKinds[kind].views.some((item) => item === named) ? named : 'runs';
     const runId = row ? savedRunId(row.key) : null;
     const field = view === named ? placeField(place) : null;
     selection.select(runId
@@ -1306,8 +1309,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     else requestSlotFocus((count) => count + 1);
     setPanel(null);
   }
-  function revealProblem(problem: StudioProjectWindowMapProblem) {
-    reveal(problem, { name: studioProblemName(problem), place: problem.place, detail: studioProblemDetail(problem), problem });
+  function revealProblem(problem: StudioProblem) {
+    reveal(problem.at, { name: studioProblemName(problem), place: problem.at?.part ?? null, detail: studioProblemDetail(problem), problem });
   }
   function revealRunMention(run: PlanRunView, mention: RunMention) {
     if (mention.problem) return revealProblem(mention.problem);
@@ -1317,7 +1320,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const graphRepair = revealed?.problem && removeGraphVariation(saved.project, revealed.problem);
   function removeRefusedVariation() {
     if (!graphRepair || !revealed?.problem || !applies) return;
-    const { step: stepId, variant: variantId } = revealed.problem;
+    const { step: stepId, variant: variantId } = revealed.problem.at ?? {};
     void perform(async (current) => {
       if (!await runRemoval.confirm((row) => row.key.step === stepId && (!variantId || row.key.variant === variantId))) return;
       editor.editFiles(studioName('removeVariation'), [graphRepair], { reviewedRevision: current.revision });
@@ -1536,8 +1539,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   /** Whether only the plan says which checkpoint an Evaluate reads. */
   const checkpointPlanned = !!saved.project.sweep ||
     Object.values(authored?.sweep?.axes ?? {}).some((axis) => axis && 'checkpoint_rule' in axis);
-  const startRole = stepInputs?.train?.checkpoint;
-  const subjectRole = stepInputs?.evaluate?.subject;
+  const startRole = stepKinds.train.inputs.checkpoint;
+  const subjectRole = stepKinds.evaluate.inputs.subject;
   const startSelections = stepSelections(authored?.inputs?.checkpoint);
   const startCheckpoints = startSelections && selectionCheckpoints(startSelections);
   /** An input's drafts belong to the runs they were made on, so its editor is remade for another selection. */
@@ -1609,8 +1612,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const evaluatedSubject = evaluateInputs && evaluateSubject(evaluateInputs);
   const subjectDocuments = evaluatedSubject?.kind === 'document' ? evaluatedSubject : undefined;
   /** The Evaluate or Analyze whose Objective the step states, or else reads from the producer of its Model. */
-  const objectiveReader = authored?.kind === 'evaluate' || authored?.kind === 'analyze' ? authored : undefined;
-  const objectiveRole = objectiveReader && stepInputs?.[objectiveReader.kind]?.objective;
+  const objectiveRole = authored && stepKinds[authored.kind].inputs.objective;
+  const objectiveReader = objectiveRole ? authored : undefined;
   const producedObjective = !evaluateInputs ? analyzedObjective() : evaluatedSubject?.kind === 'steps'
     ? trainDocuments(evaluatedSubject.selections[0]?.step).objective : undefined;
   const objectiveEditor = step && objectiveReader && objectiveRole && editors.includes('objective') && (
@@ -2258,7 +2261,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   ];
   /** What input `role` of `reader` is: its kind's, or for an Analyze the role its Analysis document declares. */
   function inputRoleOf(reader: Step, role: string) {
-    if (reader.kind !== 'analyze') return stepInputs?.[reader.kind]?.[role];
+    if (reader.kind !== 'analyze') return stepKinds[reader.kind].inputs[role];
     const document = stepDocument(reader.base);
     const analysis = document && AnalysisDocumentSchema.safeParse(documentPayload(saved.project.documents, saved.composed, document));
     const declared = analysis && analysis.success ? analysis.data.inputs?.[role] : undefined;
@@ -2355,9 +2358,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     if (!eligible.length && id === 'forceStop') continue;
     runCommands.push(bindStudioCommand(id, () => stop(eligible, mode), { enabled: eligible.length > 0 }));
   }
-  const canResume = step?.kind === 'train' && !!resumable && !!exactRow && jobAllowsCommand(resumable, 'resume');
+  const canResume = !!step && stepKinds[step.kind].checkpoints && !!resumable && !!exactRow && jobAllowsCommand(resumable, 'resume');
   const resumeEnabled = !machineQuote && (!remoteMachine || machineReady);
-  const runUntilCommand = step?.kind === 'train' ? bindStudioCommand('runUntil', () => setUntil({ command: 'runUntil', update: null }), {
+  const runUntilCommand = step && stepKinds[step.kind].checkpoints ? bindStudioCommand('runUntil', () => setUntil({ command: 'runUntil', update: null }), {
     enabled: runCommand.enabled, reason: runCommand.reason,
   }) : undefined;
   const resumeUntilCommand = canResume
@@ -2561,7 +2564,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
               openProjectProblems(opener);
             }
           }}>
-          <ProblemList entries={problemEntries(shownProblems)} refusal={refusal?.kind === 'problem' ? refusal : undefined} canReveal={(problem) => !!addressedStep(problem)}
+          <ProblemList entries={problemEntries(shownProblems)} refusal={refusal?.kind === 'problem' ? refusal : undefined} canReveal={(problem) => !!addressedStep(problem.at)}
             onChoose={revealProblem} showVariant={variants.length > 1 && !problemPanel?.scope} stepName={stepLabel}
             documentName={(problem, id) => problemDocumentName(plans.names, namedDocuments, problem, variant, id)}
             retry={plans.resultsError && !isStudioDefect(plans.resultsError) ? retryCommand : undefined} />
@@ -2616,10 +2619,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
             if (!drawnRun) return { body: <StudioRegion state={{ kind: 'loading' }} /> };
             // A slot that names no document is chosen in its picker, which carries the plan's problem with it.
             const slotPath = `${step?.kind === 'synthesize' ? 'payload.' : 'payload.trial_documents.'}${view}`;
-            const absent = shown?.window_map?.problems.find((problem) => problem.code === 'missing_document' &&
-              problem.step === step?.id && problem.path === slotPath && (problem.variant === null || problem.variant === variant) &&
-              (!problem.row || problem.row === drawnRun.row));
-            if (absent) return { picker: pickDocument.missing(view, absent.detail), body: null };
+            const absent = shown?.window_map?.problems.find(({ code, at = {} }) => code === 'missing_document' &&
+              at.step === step?.id && at.path === slotPath && (at.variant == null || at.variant === variant) &&
+              (!at.row || at.row === drawnRun.row));
+            if (absent) return { picker: pickDocument.missing(view, studioProblemDetail(absent)), body: null };
             if (trial.error || !trial.view) return { body: withProblem(
               <StudioRegion state={trial.error
                 ? { kind: 'failed', issue: studioRegionIssue(view, trial.error), retry: trial.retry }
@@ -2805,7 +2808,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                     {catalogUnread && <StudioRegion state={{ kind: 'loading' }} />}
                     {authored?.kind === 'synthesize' && <SynthesisForm key={step.id} step={authored} refusal={refusedAt('method')}
                       mark={stepFieldProblems(step.id).flatMap(({ target, problem }) =>
-                        target === '/method' && problem.package != null ? [packageMark(problem.package)] : [])[0]}
+                        target === '/method' ? [problemPackage(problem) ?? []].flat().map(packageMark) : [])[0]}
                       onEdit={applies && wholeStep ? onCurrentPlan('editSynthesis') : undefined} />}
                     {!catalogUnread && stepUnplanned && step.kind !== 'evaluate' && <StudioRegion state={{ kind: 'loading' }} />}
                     {inputEditor}
@@ -2910,45 +2913,42 @@ function ProblemDestination({ reveal, action, children }: { reveal: Reveal; acti
  * by when the project lacks it.
  */
 function problemDocumentName(
-  names: VariantNames, documents: ShownDocuments, problem: StudioProjectWindowMapProblem, variant: string | null, id: string,
+  names: VariantNames, documents: ShownDocuments, problem: StudioProblem, variant: string | null, id: string,
 ): TextPart {
-  const scope = problem.variant ?? variant;
+  const scope = problem.at?.variant ?? variant;
   const label = scope === null ? documents[id]?.label : variantNames(names, scope).documents[id];
   if (label !== undefined) return label;
-  if (problem.missing_subject !== id) throw new Error(`The project holds no document ${id}.`);
+  if (!('missing_subject' in problem) || problem.missing_subject !== id) throw new Error(`The project holds no document ${id}.`);
   return { missing: id };
 }
 
 /** The document a problem's place is in, or else its step: what the Problems panel groups it under. */
-function problemHolder(problem: StudioProjectWindowMapProblem): { kind: 'document' | 'step'; id: string } | null {
-  const place = problem.place;
+function problemHolder(problem: StudioProblem): { kind: 'document' | 'step'; id: string } | null {
+  const place = problem.at?.part;
   if (place && 'document' in place && place.document) return { kind: 'document', id: place.document };
-  return problem.step ? { kind: 'step', id: problem.step } : null;
+  return problem.at?.step ? { kind: 'step', id: problem.at.step } : null;
 }
 
 /** Whether a problem is about its document as a whole, which the group heading naming that document already says. */
-function namedByHolder(problem: StudioProjectWindowMapProblem, holder: string | null) {
-  const place = problem.place;
-  return !!place && 'document' in place && place.document === holder && studioPlaceIsDocument(place) && !problem.document_path;
+function namedByHolder(problem: StudioProblem, holder: string | null) {
+  const place = problem.at?.part ?? null;
+  return !!place && 'document' in place && place.document === holder && studioPlaceIsDocument(place) && !problem.at?.document_pointer;
 }
 
 /** The project's Problem while its plan has no results because reading them failed. */
-const resultsUnread: StudioProjectWindowMapProblem = {
-  code: 'results_unread', detail: studioReason('unavailable', studioName('results')),
-  place: null, path: '', step: null, variant: null, row: null,
-};
+const resultsUnread: StudioProblem = { code: 'results_unread' };
 
 function ProblemList({ entries: listed, refusal, onChoose, canReveal, showVariant, stepName, documentName, retry }: {
   entries: readonly ProblemEntry[];
   /** The problem whose repair was refused, and why. */
   refusal?: { problem: string; reason: string };
-  onChoose(problem: StudioProjectWindowMapProblem): void;
-  canReveal(problem: StudioProjectWindowMapProblem): boolean;
+  onChoose(problem: StudioProblem): void;
+  canReveal(problem: StudioProblem): boolean;
   showVariant: boolean;
   /** A step's label. */
   stepName(id: string): string;
   /** The name of document `id`, which `problem`'s place is in. */
-  documentName(problem: StudioProjectWindowMapProblem, id: string): TextPart;
+  documentName(problem: StudioProblem, id: string): TextPart;
   /** Reads the results again, when reading them failed. */
   retry?: StudioCommand;
 }) {
@@ -2970,10 +2970,10 @@ function ProblemList({ entries: listed, refusal, onChoose, canReveal, showVarian
         : name}</h2>}
       <ul>{entries.map(({ problem, runs }, index) => <li key={index} className="break-words">
         <ProblemRow problem={problem} refusal={refusal?.problem === problemKey(problem) ? refusal.reason : undefined}
-          context={[problem.step && !(holder?.kind === 'step' && holder.id === problem.step) ? stepName(problem.step) : null,
-            showVariant ? problem.variant : null,
+          context={[problem.at?.step && !(holder?.kind === 'step' && holder.id === problem.at.step) ? stepName(problem.at.step) : null,
+            showVariant ? problem.at?.variant : null,
             runs > 1 ? studioFormat('runCount', { count: runs }) : null].flatMap((part) => part ? [part] : [])}
-          placeShown={(problem.place !== null || problem.step !== null) && !namedByHolder(problem, holder?.kind === 'document' ? holder.id : null)}
+          placeShown={(problem.at?.part != null || problem.at?.step != null) && !namedByHolder(problem, holder?.kind === 'document' ? holder.id : null)}
           onReveal={canReveal(problem) ? () => onChoose(problem) : undefined} />
         {problem === resultsUnread && retry &&
           <Button {...commandAttributes(retry)} onClick={retry.run}><StudioName id="retry" /></Button>}

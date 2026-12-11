@@ -11,9 +11,6 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from feedbax.contracts.component import ComponentDefinition
-from feedbax.contracts.domain import (
-    DomainCompileReport,
-)
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.graph import StudioSelectorRef
 
@@ -85,39 +82,6 @@ class ComponentDetailResponse(StudioApiModel):
     """Standard API envelope for component detail retrieval."""
 
     data: ComponentDefinition
-
-
-class PenzaiBuilderInfo(StudioApiModel):
-    """Registry-visible Penzai builder metadata."""
-
-    name: str
-    description: str
-    default_params: dict[str, Any] = Field(default_factory=dict)
-    input_shape: Optional[list[str]] = None
-    output_shape: Optional[list[str]] = None
-    metadata: dict[str, Any] = Field(default_factory=dict)
-
-
-class PenzaiBuilderListPayload(StudioApiModel):
-    """Payload for ``GET /api/penzai/builders``."""
-
-    builders: list[PenzaiBuilderInfo]
-
-
-class PenzaiBuilderListResponse(StudioApiModel):
-    """Standard API envelope for Penzai builder listings."""
-
-    data: PenzaiBuilderListPayload
-
-
-class PenzaiNodeRequest(StudioApiModel):
-    """Penzai adapter node payload for authoring compile."""
-
-    node_path: list[str] = Field(default_factory=list)
-    builder_name: str
-    params: dict[str, Any] = Field(default_factory=dict)
-    input_port: str = "input"
-    output_port: str = "output"
 
 
 class StudioTrajectorySampleAxis(StrictModel):

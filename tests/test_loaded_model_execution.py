@@ -23,6 +23,7 @@ from tests.support.checked_runs import whole_train_runs, with_run_details
 from tests.support.host import token, wait_until
 from tests.support.saved_project import save_project
 from tests.support.saved_light_run import saved_light_definition
+from tests.support.refusals import placed
 
 
 def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(inline_host, tmp_path, monkeypatch):
@@ -244,7 +245,7 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(inline_ho
         assert (next_result.continuation.clock.segment_start, next_result.continuation.clock.schedule_origin) == (0, 0)
         assert next_result.inputs["checkpoint"][0].selection is None
         window = with_run_details(client, "receiver", whole_train_runs(client, "receiver", revision))["window_map"]
-        assert any(item["step"] == "invalid-continue" for item in window["problems"])
+        assert any(placed(item, "step") == "invalid-continue" for item in window["problems"])
         (selected,) = [row for row in window["evaluations"] if row["key"]["step"] == "baseline"]
         assert selected["result"]["loaded_model"]["kind"] == "imported"
         assert selected["result"].get("checkpoint_source") is None

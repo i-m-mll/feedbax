@@ -24,11 +24,12 @@ sweep of leaked processes and the `real_process` marker's rule.
 """
 
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from functools import cache
 import asyncio
 import itertools
+import json
 import os
 from pathlib import Path
 import signal
@@ -370,6 +371,16 @@ def admit(host, token, *jobs):
 def job_row(host, name, state=None):
     rows = host.jobs(job_id=name)
     return rows[0] if rows and (state is None or rows[0]["state"] == state) else None
+
+
+def evaluation_points(host, job_id: str) -> list[dict]:
+    """The points the live Evaluate `job_id` accepted, in the order accepted, each with the cursor of the checkpoint
+    publication it scores."""
+    with closing(sqlite3.connect(host.root / "host.sqlite")) as db:
+        rows = db.execute(
+            "SELECT publication_cursor, data FROM evaluation_points WHERE evaluation=? ORDER BY rowid", (job_id,)
+        ).fetchall()
+    return [json.loads(data) | {"publication_cursor": cursor} for cursor, data in rows]
 
 
 def ended(host, job_id) -> dict:

@@ -143,6 +143,11 @@ class Event(TypedDict):
     time: float
 
 
+class JobEventPage(TypedDict):
+    events: list[Event]
+    more: bool
+
+
 class EventPage(TypedDict):
     cursor: HostCursor
     events: list[Event]

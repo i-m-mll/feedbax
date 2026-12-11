@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type {
-  StudioPlanStepChecked, StudioPlanStructure, StudioProjectDocument, StudioProjectSnapshot, StudioSavedTrainRuns,
+  StudioPlanStepChecked, StudioPlanStructure, StudioProjectOpened, StudioProjectSnapshot, StudioSavedTrainRuns,
 } from '@/generated/studioContracts';
 import type { StudioJobMessage, StudioJobPort } from '@/jobs/studioJobConnection';
 import { StudioJobsProvider } from '@/hooks/useStudioJobs';
@@ -63,7 +63,9 @@ function projectOf(count: number) {
     declaration: { revision: hex(3), authored_revision: hex(3) }, file_revisions: [],
     project: { steps: Object.fromEntries(steps.map((step) => [step, { kind: 'train', label: step, base: { inline: {} } }])) },
   };
-  const document: StudioProjectDocument = { configuration: { project: 'reach', store: 'results' }, snapshot };
+  const document: StudioProjectOpened = {
+    configuration: { project: 'reach', store: 'results' }, snapshot, cursor: { instance: 'backend', position: 0 },
+  };
   return { steps, structure, full: reply(steps, 'not_run'), reply, document };
 }
 
@@ -114,7 +116,7 @@ async function checkOneStep(count: number) {
   const before = requests.length;
   cards.renders = 0;
   await act(async () => {
-    for (const port of ports) port.onmessage?.({ data: { type: 'plan-step-checked', checked } satisfies StudioJobMessage });
+    for (const port of ports) port.onmessage?.({ data: { type: 'plan-step-checked', checked, frame: null } satisfies StudioJobMessage });
   });
   await waitFor(() => expect(container.querySelector(`[data-map-step="${step}"] [data-status-mark="succeeded"]`)).not.toBeNull());
   expect(done()).toBe(1);
