@@ -873,7 +873,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   }
   const exactSources = selectedEvaluation?.result?.checkpoint_sources;
   const exactSource = subjectCheckpoint !== undefined && exactSources?.length === 1 ? exactSources[0] : undefined;
-  const trialStep = !!step && stepKinds[step.kind].trials;
+  const trialStep = !!step && stepKinds[step.kind].trial_documents;
   const selectedSweepValues = new Map<string, Set<string>>();
   if (state.selection && state.selection.kind !== 'steps') {
     for (const row of selectedDefinitionRows) {
@@ -1612,8 +1612,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const evaluatedSubject = evaluateInputs && evaluateSubject(evaluateInputs);
   const subjectDocuments = evaluatedSubject?.kind === 'document' ? evaluatedSubject : undefined;
   /** The Evaluate or Analyze whose Objective the step states, or else reads from the producer of its Model. */
-  const objectiveReader = authored?.kind === 'evaluate' || authored?.kind === 'analyze' ? authored : undefined;
-  const objectiveRole = objectiveReader && stepKinds[objectiveReader.kind].inputs.objective;
+  const objectiveRole = authored && stepKinds[authored.kind].inputs.objective;
+  const objectiveReader = objectiveRole ? authored : undefined;
   const producedObjective = !evaluateInputs ? analyzedObjective() : evaluatedSubject?.kind === 'steps'
     ? trainDocuments(evaluatedSubject.selections[0]?.step).objective : undefined;
   const objectiveEditor = step && objectiveReader && objectiveRole && editors.includes('objective') && (

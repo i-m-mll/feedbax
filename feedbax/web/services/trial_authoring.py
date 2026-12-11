@@ -1475,7 +1475,7 @@ def _set_condition_edit(expression, path, body, folders, project, settled, key, 
     whole = isinstance(scope, StudioTrialStepScope)
     fields = step_set_fields(project.steps, key.step) if whole else settled.plan.run_set_fields(key)
     if (
-        project.steps[key.step].kind not in {"train", "evaluate"} or len(path) != 3 or path[-1] != "condition"
+        not STEP_KINDS[project.steps[key.step].kind].sets_in_trials or len(path) != 3 or path[-1] != "condition"
         or path[1] not in fields
     ):
         raise ProjectFolderInvalid("The selected Set condition is unavailable.")
@@ -1861,7 +1861,7 @@ def _validate_files(
     """Calculate each store's reach on the authored definitions before preparing its files."""
     regions = folders.regions
     possible = {
-        row.key for row in settled.plan.rows if STEP_KINDS[row.kind].trials
+        row.key for row in settled.plan.rows if STEP_KINDS[row.kind].trial_documents
     }
     if not selected <= possible:
         raise ProjectFolderInvalid("The selected runs no longer belong to this edit.")
@@ -1968,7 +1968,7 @@ def _changed_runs(before, after, reached) -> frozenset[RunKey]:
                 if (definition := plan.selected_definitions.get(row.key)) is not None else None,
                 row.document_ids, row.coordinates, row.train, placement(plan, row),
             )
-            for row in plan.rows if STEP_KINDS[row.kind].trials
+            for row in plan.rows if STEP_KINDS[row.kind].trial_documents
             and (row.key in authored or row.key.step in reached)
         }
 
@@ -2179,7 +2179,7 @@ def document_choice(
     settled = folders.read_plan(project_id, revision=snapshot.revision, source_runs=(key,))
     plan = settled.plan
     step = plan.steps.get((key.variant, key.step))
-    if step is None or not STEP_KINDS[step.kind].trials:
+    if step is None or not STEP_KINDS[step.kind].trial_documents:
         raise ProjectFolderInvalid("The selected run has no authored trial pairing.")
     project = snapshot.project
     regions = folders.regions
@@ -2232,7 +2232,7 @@ def trial_authoring(
     settled = folders.read_plan(project_id, revision=snapshot.revision, source_runs=(key,))
     plan = settled.plan
     step = plan.steps.get((key.variant, key.step))
-    if step is None or not STEP_KINDS[step.kind].trials:
+    if step is None or not STEP_KINDS[step.kind].trial_documents:
         raise ProjectFolderInvalid("The selected run has no authored trial pairing.")
     try:
         project = snapshot.project

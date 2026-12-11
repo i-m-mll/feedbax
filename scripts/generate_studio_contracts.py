@@ -168,7 +168,8 @@ def _step_kinds() -> str:
     kinds = {
         kind: {
             "inputs": {name: role.model_dump(mode="json") for name, role in record.inputs.items()},
-            "trials": record.trials,
+            "trial_documents": record.trial_documents,
+            "sets_in_trials": record.sets_in_trials,
             "produces_model": record.produces_model,
             "checkpoints": record.checkpoints,
             "side_runs": record.side_runs,
@@ -180,7 +181,8 @@ def _step_kinds() -> str:
     return (
         "export interface StepKindRecord {\n"
         "  readonly inputs: { readonly [role: string]: InputRole };\n"
-        "  readonly trials: boolean;\n"
+        "  readonly trial_documents: boolean;\n"
+        "  readonly sets_in_trials: boolean;\n"
         "  readonly produces_model: boolean;\n"
         "  readonly checkpoints: boolean;\n"
         "  readonly side_runs: boolean;\n"

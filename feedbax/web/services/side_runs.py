@@ -18,6 +18,7 @@ from feedbax.contracts.project_sweep import PatchValue
 from feedbax.contracts.side_run import (
     SIDE_RUN_SCHEMA, SideRunRecord, StudioSideRun, StudioSideRunPromoted, path_problem, side_run_scope,
 )
+from feedbax.contracts.step_kinds import STEP_KINDS
 from feedbax.contracts.store_closure import StoreClosureRef, read_store_closure_ref
 from feedbax.contracts.studio_project import StudioProjectPatchBatch
 from feedbax.host.plan_history import plan_run_key
@@ -36,8 +37,6 @@ type RefusalCode = Literal[
     "unknown_side_run",
 ]
 
-SIDE_RUN_KINDS = frozenset({"train", "evaluate"})
-"""The kinds of step Duplicate Run copies a run of. An Analyze, Render or Report is cheap and is edited in place."""
 
 
 def side_run_address(step: str, record: str) -> str:
@@ -145,7 +144,7 @@ class SideRuns:
         planned = settled.plan.steps.get(at)
         if planned is None or settled.plan.row(key) is None:
             raise SideRunRefused("unknown_run", path, "No saved run matches the selection.")
-        if planned.kind not in SIDE_RUN_KINDS:
+        if not STEP_KINDS[planned.kind].side_runs:
             raise SideRunRefused("side_run_kind", path, "Only a run of a Train or an Evaluate step runs with changes.")
         if key.variant != settled.plan.variants[0]:
             raise SideRunRefused("unknown_run", path, "A run with changes is made in the default variant.")

@@ -98,13 +98,15 @@ class StepKindRecord:
     """One kind of pipeline step.
 
     ``roles`` are the inputs every step of the kind has; an Analyze's other inputs are those its document declares.
-    ``trials``: its runs simulate trials, so it has Task, Model and Objective documents and Sets in trials.
+    ``trial_documents``: it has Task, Model and Objective documents.
+    ``sets_in_trials``: a Set's entries can be given to the trials of each of its runs.
     ``side_runs``: a run can be launched beside the step's rows with stated changes.
     ``sets_across_runs``: a Set can give the step one run per entry. ``views``: the window views offered."""
 
     name: StepKind
     roles: tuple[Role, ...]
-    trials: bool
+    trial_documents: bool
+    sets_in_trials: bool
     side_runs: bool
     sets_across_runs: bool
     views: tuple[ProjectWindowView, ...]
@@ -132,11 +134,12 @@ _TRIAL_VIEWS: tuple[ProjectWindowView, ...] = ("runs", "model", "task", "objecti
 STEP_KINDS: Mapping[StepKind, StepKindRecord] = MappingProxyType({
     "train": StepKindRecord(
         "train", (Role("checkpoint", False, "train", "checkpoint", documents=("loaded_model",)),),
-        trials=True, side_runs=True, sets_across_runs=True,
+        trial_documents=True, sets_in_trials=True, sets_across_runs=True, side_runs=True,
         views=(*_TRIAL_VIEWS, "training", "scene", "results"),
     ),
     "synthesize": StepKindRecord(
-        "synthesize", (), trials=True, side_runs=False, sets_across_runs=True, views=(*_TRIAL_VIEWS, "results"),
+        "synthesize", (), trial_documents=True, sets_in_trials=False, sets_across_runs=True, side_runs=False,
+        views=(*_TRIAL_VIEWS, "results"),
     ),
     "evaluate": StepKindRecord(
         "evaluate", (
@@ -146,14 +149,16 @@ STEP_KINDS: Mapping[StepKind, StepKindRecord] = MappingProxyType({
             ),
             OBJECTIVE,
         ),
-        trials=True, side_runs=True, sets_across_runs=True, views=(*_TRIAL_VIEWS, "scene", "results"),
+        trial_documents=True, sets_in_trials=True, sets_across_runs=True, side_runs=True,
+        views=(*_TRIAL_VIEWS, "scene", "results"),
     ),
     "analyze": StepKindRecord(
-        "analyze", (OBJECTIVE,), trials=False, side_runs=False, sets_across_runs=False,
+        "analyze", (OBJECTIVE,), trial_documents=False, sets_in_trials=False, sets_across_runs=False, side_runs=False,
         views=("runs", "analysis", "figures", "results"),
     ),
     "report": StepKindRecord(
-        "report", (), trials=False, side_runs=False, sets_across_runs=False, views=("runs", "document"),
+        "report", (), trial_documents=False, sets_in_trials=False, sets_across_runs=False, side_runs=False,
+        views=("runs", "document"),
     ),
 })
 assert STEP_KINDS.keys() == set(get_args(StepKind.__value__))

@@ -8881,7 +8881,8 @@ export const refusalContracts = {
 
 export interface StepKindRecord {
   readonly inputs: { readonly [role: string]: InputRole };
-  readonly trials: boolean;
+  readonly trial_documents: boolean;
+  readonly sets_in_trials: boolean;
   readonly produces_model: boolean;
   readonly checkpoints: boolean;
   readonly side_runs: boolean;
@@ -8913,7 +8914,8 @@ export const stepKinds: Readonly<Record<StepKind, StepKindRecord>> = {
         "checkpoint_sets": false
       }
     },
-    "trials": true,
+    "trial_documents": true,
+    "sets_in_trials": true,
     "produces_model": true,
     "checkpoints": true,
     "side_runs": true,
@@ -8931,7 +8933,8 @@ export const stepKinds: Readonly<Record<StepKind, StepKindRecord>> = {
   },
   "synthesize": {
     "inputs": {},
-    "trials": true,
+    "trial_documents": true,
+    "sets_in_trials": false,
     "produces_model": true,
     "checkpoints": false,
     "side_runs": false,
@@ -8978,7 +8981,8 @@ export const stepKinds: Readonly<Record<StepKind, StepKindRecord>> = {
         "checkpoint_sets": false
       }
     },
-    "trials": true,
+    "trial_documents": true,
+    "sets_in_trials": true,
     "produces_model": false,
     "checkpoints": false,
     "side_runs": true,
@@ -9005,7 +9009,8 @@ export const stepKinds: Readonly<Record<StepKind, StepKindRecord>> = {
         "checkpoint_sets": false
       }
     },
-    "trials": false,
+    "trial_documents": false,
+    "sets_in_trials": false,
     "produces_model": false,
     "checkpoints": false,
     "side_runs": false,
@@ -9019,7 +9024,8 @@ export const stepKinds: Readonly<Record<StepKind, StepKindRecord>> = {
   },
   "report": {
     "inputs": {},
-    "trials": false,
+    "trial_documents": false,
+    "sets_in_trials": false,
     "produces_model": false,
     "checkpoints": false,
     "side_runs": false,

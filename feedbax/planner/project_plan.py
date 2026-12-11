@@ -3368,7 +3368,7 @@ class _Compiler:
                 address = target.address
                 if target.step is not None:
                     step = self.project.steps.get(target.step)
-                    if step is None or not STEP_KINDS[step.kind].trials:
+                    if step is None or not STEP_KINDS[step.kind].trial_documents:
                         return False
                     template = compose_step(self.project, target.step, readers=self.readers)
                     if isinstance(template, ProjectDiagnostic):
