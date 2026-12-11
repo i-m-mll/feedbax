@@ -11,6 +11,7 @@ from feedbax.contracts.project_io import project_declaration_name
 from feedbax.contracts.project_resolution import ProjectDiagnostic, StepTemplate, compose_step
 from feedbax.contracts.project_sweep import Sweep
 from feedbax.contracts.run_matrix import MatrixCompositionDelta
+from feedbax.contracts.step_kinds import STEP_KINDS
 from feedbax.contracts.studio_authoring import StudioTrainStartEdit, StudioTrainStartRequest
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch
 from feedbax.studio.step_differences import difference_patches
@@ -135,7 +136,7 @@ def prepare_train_start(
         raise ProjectFolderInvalid("Choose a Train step.")
     parent = project.steps.get(source.step) if isinstance(source, StepReference) else None
     if isinstance(source, StepReference):
-        if parent is None or parent.kind not in {"train", "synthesize"} or source.step == step_id:
+        if parent is None or not STEP_KINDS[parent.kind].produces_model or source.step == step_id:
             raise ProjectFolderInvalid("Choose another Train's checkpoint or a Synthesize model.")
         if parent.kind == "synthesize" and any(value is not None for value in (source.checkpoint, source.element, source.product)):
             raise ProjectFolderInvalid("Choose a Synthesize row's model without a checkpoint or a product selector.")

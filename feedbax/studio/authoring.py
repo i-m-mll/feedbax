@@ -35,7 +35,8 @@ from feedbax.contracts.project import (
 )
 from feedbax.contracts.project_sweep import SweepCoordinate
 from feedbax.contracts.project_inputs import StepReference
-from feedbax.planner.project_plan import PlannedRun, ProjectPlan, RunKey, analyze_input_roles, step_input_roles
+from feedbax.planner.project_plan import PlannedRun, ProjectPlan, RunKey, analyze_input_roles
+from feedbax.contracts.step_kinds import STEP_KINDS
 from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.project_resolution import (
     BaseReaders, ProjectDiagnostic, ResolvedStep, StepTemplate, compose_document, compose_step, document_write_target,
@@ -170,7 +171,6 @@ def _studio_catalog(
         ),
     )
     return StudioAuthoringCatalog(
-        step_inputs=step_input_roles(),
         analyze_inputs=analyze_input_roles(),
         tasks=_task_catalog(StoredRegionRegistries(bundle)),
         registries=registries,
@@ -200,7 +200,7 @@ def authoring_surface(state: BootstrapState) -> AuthoringCatalog:
             for kind in get_args(StepKind.__value__) if kind != "synthesize"
         } | {"synthesize": SynthesisStepPayload.model_json_schema()},
         document_families=documents,
-        step_inputs=editor.step_inputs,
+        step_inputs={kind: record.inputs for kind, record in STEP_KINDS.items()},
         analyze_inputs=editor.analyze_inputs,
         tasks=editor.tasks,
         registries={

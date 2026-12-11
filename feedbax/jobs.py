@@ -26,6 +26,7 @@ from feedbax._secure_fs import (
 )
 from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
+from feedbax.contracts import outputs
 from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.worker_environment import FORWARDED_KEYS
@@ -481,7 +482,7 @@ class PlanJobReader:
             raise ValueError("Launch differs from the canonical Evaluate request.")
         params, checkpoint = check_rollout_request(decoded.spec, decoded.inputs)
         if isinstance(checkpoint, ProductRef) and checkpoint.request_id in plan.requests:
-            if checkpoint.request_id.partition(":")[0] not in {"train", "synthesize"}:
+            if not outputs.produces_model(outputs.kind_of(checkpoint.request_id)):
                 raise CannotRun("/inputs/subject", "Managed Evaluate needs a model product from resolved trial documents.")
         return params, checkpoint
 

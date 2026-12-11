@@ -1304,7 +1304,7 @@ class ProjectRemoteRuns:
         selected = [run for key in keys if isinstance(run := reviewed.plan.row(key), PlannedRun)]
         if len(selected) != len(keys):
             raise JobConflict("This machine cannot run the selection.")
-        if any(run.kind not in {"train", "evaluate"} for run in selected):
+        if any(run.kind not in SESSION_RUN_KINDS for run in selected):
             raise JobConflict("This machine cannot run the selection.")
         values = [{axis: item.value for axis, item in run.coordinates.items()} for run in selected]
         varied = {
