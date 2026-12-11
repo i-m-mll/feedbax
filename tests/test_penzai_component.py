@@ -29,7 +29,7 @@ from feedbax.builtins.components.penzai import (
     build_penzai_subgraph,
 )
 from feedbax.builtins.components.penzai import PenzaiAdapter
-from feedbax.compiler.penzai_compiler import compile_penzai_authoring_report, inspect_penzai_model
+from feedbax.compiler.penzai_compiler import compile_penzai_authoring_report
 from feedbax.compiler.serialization import graph_to_spec
 from tests.support.application_registry import installed_component_registry
 
@@ -548,10 +548,11 @@ class TestFactoryRegistry:
                     {"input": jnp.ones(1)}, init_state_from_component(component), key=key
                 )
                 assert jnp.array_equal(outputs["output"], expected)
-                report, html = inspect_penzai_model(builder_name=builder_name, params=authored)
+                report = compile_penzai_authoring_report(
+                    builder_name=builder_name, params=authored
+                )
                 assert report.status == "ok"
                 assert report.summary["parameter_count"] == 2
-                assert html
                 reports.append(report)
 
             assert reports[0] == reports[1]
@@ -623,47 +624,6 @@ class TestFactoryRegistry:
             assert constructions == 1
         finally:
             pc._PENZAI_MODEL_BUILDERS.pop(builder_name, None)
-
-    @pytest.mark.skipif(
-        not PENZAI_AVAILABLE, reason="penzai not installed"
-    )
-    def test_inspector_renders_the_model_described_by_its_report(
-        self
-    ):
-        from fastapi import FastAPI
-        from fastapi.testclient import TestClient
-        from penzai import pz
-
-        import feedbax.builtins.components.penzai as pc
-        from feedbax.web.api import penzai as penzai_api
-
-        @pz.pytree_dataclass
-        class InspectionProjection(pz.nn.Layer):
-            weight: jax.Array
-
-            def __call__(self, x, /, **side_inputs):
-                return x @ self.weight
-
-        models = iter([InspectionProjection(weight=jnp.ones((1, 2)))])
-        builder_name = "test_inspection_projection"
-        register_penzai_builder(builder_name, lambda params: next(models))
-        app = FastAPI()
-        app.include_router(penzai_api.router)
-        try:
-            response = TestClient(app).post(
-                "/inspect", json={"builder_name": builder_name, "node_path": ["projection"]}
-            )
-            assert response.status_code == 200
-            inspection = response.json()["data"]
-            assert inspection["report"]["summary"]["parameter_count"] == 2
-            assert inspection["html"]
-        finally:
-            pc._PENZAI_MODEL_BUILDERS.pop(builder_name, None)
-
-
-# =============================================================================
-# Treescope Integration Tests
-# =============================================================================
 
 
 # =============================================================================

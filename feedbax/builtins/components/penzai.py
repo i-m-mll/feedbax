@@ -5,7 +5,6 @@ models for use within feedbax computational graphs. It handles:
 
 - Input/output mapping between feedbax dict-based ports and Penzai layer interfaces
 - State variable extraction and binding at call boundaries
-- Treescope HTML rendering for model inspection
 
 :copyright: Copyright 2024 by MLL <mll@mll.bio>.
 :license: Apache 2.0. See LICENSE for details.
@@ -335,7 +334,6 @@ class PenzaiSubgraph(GraphNode):
       dict-based port outputs via OutputMapping.
     - **State management**: Extracts and binds Penzai StateVariable objects at
       call boundaries, persisting them in feedbax's State system.
-    - **Visualization**: Provides treescope HTML rendering for model inspection.
 
     Example:
         >>> import penzai as pz
@@ -520,17 +518,6 @@ class PenzaiSubgraph(GraphNode):
             State with Penzai StateVariable initial values.
         """
         return State(self)
-
-    def treescope_html(self) -> str:
-        """Render the Penzai model to HTML using treescope.
-
-        Returns:
-            HTML string containing the treescope visualization.
-
-        Raises:
-            ImportError: If treescope is not installed.
-        """
-        return render_penzai_model_html(self.pz_model)
 
     def state_view(self, state: State) -> PyTree | None:
         """Return the state view for this component.
@@ -815,14 +802,6 @@ def resolve_penzai_model(
     builder_fn, default_params, _ = builder_info
     effective_params = {**default_params, **(params if params is not None else {})}
     return builder_fn(_snapshot_builder_data(effective_params, "params"))
-
-
-def render_penzai_model_html(model: PyTree) -> str:
-    """Render an already constructed Penzai model."""
-    import treescope
-
-    assert treescope is not None
-    return str(treescope.render_to_html(model, roundtrip_mode=False))
 
 
 def build_penzai_subgraph(

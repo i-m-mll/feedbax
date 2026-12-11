@@ -7,16 +7,12 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-from jaxtyping import PyTree
-
 from feedbax.builtins.components.penzai import (
     PENZAI_AVAILABLE,
-    build_penzai_subgraph,
     UnknownPenzaiBuilderError,
     list_penzai_builder_info,
     penzai_state_variable_paths,
     penzai_structure_summary,
-    render_penzai_model_html,
     resolve_penzai_model,
 )
 from feedbax.contracts.domain import (
@@ -42,43 +38,6 @@ def compile_penzai_authoring_report(
 ) -> DomainCompileReport:
     """Return a structural Penzai authoring report without training execution."""
 
-    report, _ = _analyze_penzai_model(
-        builder_name=builder_name,
-        params=params,
-        input_port=input_port,
-        output_port=output_port,
-        node_path=node_path,
-    )
-    return report
-
-
-def inspect_penzai_model(
-    *,
-    builder_name: str,
-    params: Mapping[str, Any] | None = None,
-    input_port: str = "input",
-    output_port: str = "output",
-    node_path: list[str] | None = None,
-) -> tuple[DomainCompileReport, str]:
-    """Inspect and render the same model in one operation."""
-    report, model = _analyze_penzai_model(
-        builder_name=builder_name,
-        params=params,
-        input_port=input_port,
-        output_port=output_port,
-        node_path=node_path,
-    )
-    return report, "" if report.status == "error" else render_penzai_model_html(model)
-
-
-def _analyze_penzai_model(
-    *,
-    builder_name: str,
-    params: Mapping[str, Any] | None,
-    input_port: str,
-    output_port: str,
-    node_path: list[str] | None,
-) -> tuple[DomainCompileReport, PyTree]:
     node_ids = list(node_path or [])
     payload = {
         "builder_name": builder_name,
@@ -103,7 +62,7 @@ def _analyze_penzai_model(
                 node_ids=node_ids,
             )
         )
-        return _report(content_hash, diagnostics, summary, derived_interface), None
+        return _report(content_hash, diagnostics, summary, derived_interface)
 
     try:
         model = resolve_penzai_model(builder_name, params)
@@ -122,7 +81,7 @@ def _analyze_penzai_model(
                 details={"builder_name": builder_name},
             )
         )
-        return _report(content_hash, diagnostics, summary, derived_interface), None
+        return _report(content_hash, diagnostics, summary, derived_interface)
     except Exception as exc:  # noqa: BLE001 - authoring endpoint reports, not raises.
         diagnostics.append(
             DomainDiagnostic(
@@ -133,7 +92,7 @@ def _analyze_penzai_model(
                 details={"builder_name": builder_name},
             )
         )
-        return _report(content_hash, diagnostics, summary, derived_interface), None
+        return _report(content_hash, diagnostics, summary, derived_interface)
 
     if state_paths:
         diagnostics.append(
@@ -151,25 +110,7 @@ def _analyze_penzai_model(
             )
         )
 
-    return _report(content_hash, diagnostics, summary, derived_interface), model
-
-
-def render_penzai_treescope_html(
-    *,
-    builder_name: str,
-    params: Mapping[str, Any] | None = None,
-    input_port: str = "input",
-    output_port: str = "output",
-) -> str:
-    """Render a Penzai adapter model as Treescope HTML."""
-
-    component = build_penzai_subgraph(
-        builder_name=builder_name,
-        params=params,
-        input_port=input_port,
-        output_port=output_port,
-    )
-    return component.treescope_html()
+    return _report(content_hash, diagnostics, summary, derived_interface)
 
 
 def _report(

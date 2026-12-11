@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 
-from feedbax.contracts.base import diagnostic_detail
 from feedbax.compiler.penzai_compiler import (
     compile_penzai_authoring_report,
-    inspect_penzai_model,
     penzai_builder_options,
 )
 from feedbax.contracts.domain import DomainCompileReport
@@ -13,8 +11,6 @@ from feedbax.contracts.studio_api import (
     PenzaiBuilderInfo,
     PenzaiBuilderListPayload,
     PenzaiBuilderListResponse,
-    PenzaiInspectorPayload,
-    PenzaiInspectorResponse,
     PenzaiNodeRequest,
 )
 
@@ -36,20 +32,3 @@ async def compile_node(payload: PenzaiNodeRequest) -> DomainCompileReport:
         output_port=payload.output_port,
         node_path=payload.node_path,
     )
-
-
-@router.post("/inspect", response_model=PenzaiInspectorResponse)
-async def inspect_node(payload: PenzaiNodeRequest) -> PenzaiInspectorResponse:
-    try:
-        report, html = inspect_penzai_model(
-            builder_name=payload.builder_name,
-            params=payload.params,
-            input_port=payload.input_port,
-            output_port=payload.output_port,
-            node_path=payload.node_path,
-        )
-    except ImportError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=diagnostic_detail(exc)) from exc
-    return PenzaiInspectorResponse(data=PenzaiInspectorPayload(html=html, report=report))
