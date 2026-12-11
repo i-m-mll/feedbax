@@ -5,12 +5,14 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+import csv
 from hashlib import sha256
 from importlib import metadata
 import json
 import logging
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -34,10 +36,12 @@ ENVIRONMENT_VARIABLE = "FEEDBAX_STUDIO_ENVIRONMENT"
 """Names the uv project whose environment a Studio backend was started in; unset in Studio's own runtime."""
 
 _FEEDBAX_PROBE = (
-    "import json, importlib.util as u, importlib.metadata as m; "
+    "import json, sysconfig, importlib.util as u, importlib.metadata as m; "
     "spec = u.find_spec('feedbax'); "
     "print(json.dumps(None if spec is None or any(u.find_spec(name) is None for name in ('fastapi', 'uvicorn')) "
-    "else (spec.submodule_search_locations[0], m.version('feedbax'))))"
+    "else {'package': spec.submodule_search_locations[0], 'version': m.version('feedbax'), "
+    "'magic': u.MAGIC_NUMBER.hex(), 'site_packages': sysconfig.get_path('purelib'), "
+    "'stdlib': sysconfig.get_path('stdlib')}))"
 )
 _LOG = logging.getLogger("uvicorn.error")
 _PREPARE_SECONDS = 520
@@ -103,7 +107,9 @@ def environment_root(folder: Path) -> Path | None:
 
 
 _SYNC_RECORD = ".feedbax-studio-sync.json"
-_BYTECODE_RULE = "checked-hash-v1"
+_BYTECODE_RULE = "store-v1"
+_UNUSED_SECONDS = 30 * 24 * 60 * 60
+"""How long a store entry that no environment check has linked is kept."""
 
 
 def _path_sources(pyproject: bytes, directory: Path) -> list[Path]:
@@ -158,26 +164,60 @@ def _environment_state(interpreter: Path, package: Path) -> dict:
     }
 
 
-def _synced_environment(root: Path, inputs: dict[str, str]) -> tuple[Path, Path, str] | None:
+def _synced_environment(root: Path, inputs: dict[str, str], store: Path) -> tuple[Path, Path, str] | None:
     configured = Path(os.environ.get("UV_PROJECT_ENVIRONMENT", ".venv"))
     directories = (root, *root.parents) if not configured.is_absolute() else (root,)
     for directory in directories:
         environment = directory / configured
         try:
             record = read_private_json(environment / _SYNC_RECORD)
-            if record.get("bytecode") != _BYTECODE_RULE or record["inputs"] != inputs:
+            if record.get("bytecode") != _BYTECODE_RULE or record["inputs"] != inputs or record["store"] != str(store):
                 continue
             state = record["environment"]
             interpreter, package = Path(state["interpreter"]), Path(state["package"])
             bytecode = interpreter.parent.parent / BYTECODE_DIRECTORY
+            links = {Path(place): Path(entry) for place, entry in record["links"].items()}
             if (
                 bytecode.is_dir() and not bytecode.is_symlink() and package.is_dir()
+                and all(place.is_dir() for place in links)
                 and state == _environment_state(interpreter, package)
             ):
+                _used(links.values())
                 return interpreter, package, record["version"]
-        except (OSError, KeyError, TypeError, ValueError):
+        except (OSError, KeyError, TypeError, ValueError, AttributeError):
             continue
     return None
+
+
+def _installed_key(site_packages: Path, magic: str) -> str:
+    """The identity of the installed sources a compile of ``site_packages`` reads: the ``.py`` lines of every
+    distribution's ``RECORD``, under the bytecode format of the environment's Python."""
+    sources = []
+    for record in site_packages.glob("*.dist-info/RECORD"):
+        with record.open(newline="") as lines:
+            sources.extend((row[0], row[1]) for row in csv.reader(lines) if len(row) > 1 and row[0].endswith(".py"))
+    return sha256(json.dumps([magic, "checked-hash", sorted(sources)]).encode()).hexdigest()
+
+
+def _path_entry(store: Path, magic: str, folder: Path) -> Path:
+    """The store's bytecode folder for sources that every environment of one Python finds at ``folder``."""
+    return store / "paths" / magic / sha256(str(folder).encode()).hexdigest()
+
+
+def _used(entries) -> None:
+    for entry in entries:
+        os.utime(entry)
+
+
+def _remove_unused(store: Path) -> None:
+    """Delete each store entry that no environment check has linked for ``_UNUSED_SECONDS``."""
+    unused = time.time() - _UNUSED_SECONDS
+    for entry in (*(store / "installed").iterdir(), *(store / "paths").glob("*/*")):
+        try:
+            if entry.stat().st_mtime < unused:
+                shutil.rmtree(entry)
+        except FileNotFoundError:
+            continue  # another sync removed it
 
 
 @dataclass(frozen=True)
@@ -206,16 +246,21 @@ def _matching_environment(
 
 
 def project_environment(
-    folder: Path, *, uv: str | None, feedbax: StudioFeedbax, preparing: Callable[[], None] | None = None,
+    folder: Path, *, uv: str | None, feedbax: StudioFeedbax, store: Path,
+    preparing: Callable[[], None] | None = None,
 ) -> ProjectEnvironment | EnvironmentFailure:
-    """Sync the folder's uv project as locked and find its interpreter. Studio reuses a successful sync."""
+    """Sync the folder's uv project as locked and find its interpreter. Studio reuses a successful sync.
+
+    ``store`` keeps bytecode for every environment: the environment's bytecode folder links each folder of sources
+    that is not the project's own into it, so that environments with the same installed packages compile them once.
+    """
     folder = folder.resolve()
     root = environment_root(folder)
     if root is None:
         return StudioRuntime()
     if preparing is not None:
         inputs = _uv_inputs(root)
-        if synced := _synced_environment(root, inputs):
+        if synced := _synced_environment(root, inputs, store):
             return _matching_environment(root, *synced, feedbax)
     if uv is None:
         return EnvironmentFailure(EnvironmentFault.NO_UV, root, "No `uv` command is on PATH.")
@@ -258,10 +303,8 @@ def project_environment(
             with TemporaryDirectory(prefix=f"{BYTECODE_DIRECTORY}-", dir=venv) as cleared:
                 for entry in bytecode.iterdir():
                     entry.rename(Path(cleared) / entry.name)
-        environment.update(
-            PYTHONPYCACHEPREFIX=str(bytecode), PYC_INVALIDATION_MODE="CHECKED_HASH", PYTHONDONTWRITEBYTECODE="1",
-        )
-        synced = run("sync", "--locked", "--compile-bytecode", "--output-format", "json")
+        environment["PYTHONDONTWRITEBYTECODE"] = "1"
+        synced = run("sync", "--locked", "--output-format", "json")
     except (OSError, subprocess.TimeoutExpired) as error:
         return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, f"Could not sync the uv environment: {error}.")
     if synced.returncode:
@@ -284,16 +327,49 @@ def project_environment(
     except (OSError, subprocess.TimeoutExpired) as error:
         return EnvironmentFailure(EnvironmentFault.NO_FEEDBAX, root, f"Could not run {interpreter}: {error}.")
     try:
-        package_path, version = json.loads(probe.stdout) if probe.returncode == 0 else None
-        package = Path(package_path)
-    except (TypeError, ValueError):
+        found = json.loads(probe.stdout) if probe.returncode == 0 else None
+        package, version, magic = Path(found["package"]), found["version"], found["magic"]
+        site_packages, stdlib = Path(found["site_packages"]), Path(found["stdlib"])
+    except (TypeError, ValueError, KeyError):
         return EnvironmentFailure(
             EnvironmentFault.NO_FEEDBAX, root, f"{interpreter} cannot import feedbax with its web dependencies.",
         )
+    installed = store / "installed" / _installed_key(site_packages, magic)
+    try:
+        added = not installed.is_dir()
+        if added:
+            (store / "installed").mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(prefix="compiling-", dir=store) as compiling:
+                environment.update(PYTHONPYCACHEPREFIX=compiling, PYC_INVALIDATION_MODE="CHECKED_HASH")
+                compiled = run("sync", "--locked", "--compile-bytecode")
+                if compiled.returncode:
+                    return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, compiled.stderr.strip())
+                written = Path(compiling) / site_packages.relative_to(site_packages.anchor)
+                written.mkdir(parents=True, exist_ok=True)
+                try:
+                    written.rename(installed)
+                except OSError:
+                    if not installed.is_dir():
+                        raise
+        sources = [stdlib] if package.resolve().is_relative_to(venv) else [stdlib, package]
+        links = {site_packages: installed} | {folder: _path_entry(store, magic, folder) for folder in sources}
+        for folder, entry in links.items():
+            if not entry.is_dir():
+                entry.mkdir(parents=True, exist_ok=True)
+                added = True
+            place = bytecode / folder.relative_to(folder.anchor)
+            place.parent.mkdir(parents=True, exist_ok=True)
+            place.symlink_to(entry, target_is_directory=True)
+        _used(links.values())
+        if added:
+            _remove_unused(store)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, f"Could not prepare project bytecode: {error}.")
     if preparing is not None and inputs == _uv_inputs(root):
         write_private_json(interpreter.parent.parent / _SYNC_RECORD, {
             "inputs": inputs, "environment": _environment_state(interpreter, package), "version": version,
-            "bytecode": _BYTECODE_RULE,
+            "bytecode": _BYTECODE_RULE, "store": str(store),
+            "links": {str(bytecode / folder.relative_to(folder.anchor)): str(entry) for folder, entry in links.items()},
         })
     return _matching_environment(root, interpreter, package, version, feedbax)
 

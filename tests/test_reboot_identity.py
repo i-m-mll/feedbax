@@ -112,7 +112,7 @@ def test_a_project_keeps_its_id_window_and_compile_through_a_reboot(tmp_path, mo
     calls = tmp_path / "calls"
     uv = _fake_uv(tmp_path / "bin", _interpreter(environment.parent / ".venv"), calls=calls) / "uv"
     assert not isinstance(
-        project_environment(environment, uv=str(uv), feedbax=STUDIO, preparing=lambda: None), EnvironmentFailure,
+        project_environment(environment, uv=str(uv), feedbax=STUDIO, store=tmp_path / "bytecode", preparing=lambda: None), EnvironmentFailure,
     )
 
     before = _Studio(paths)
