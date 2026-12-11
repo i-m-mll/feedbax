@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from base64 import b64decode
 from collections.abc import Collection, Iterator
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import json
 import os
@@ -151,34 +151,33 @@ class _DelegatedProjectPlans:
     bundle: ApplicationRegistryBundle
     memo: SavedPlanMemo = field(default_factory=SavedPlanMemo, repr=False, compare=False)
 
-    @contextmanager
-    def _review(
-        self, project_id: str, *, write: bool, steps: Collection[StepAt] | None = None,
-    ) -> Iterator[SettledProjectPlan]:
+    def _review(self, project_id: str, *, steps: Collection[StepAt] | None = None) -> SettledProjectPlan:
         if project_id != self.request.project:
             raise SessionError("The venue project differs from the authenticated delegation.")
-        with _folder_lock(self.location, write=write) as folder:
+        with _folder_lock(self.location, write=False) as folder:
             text = read_text_project_snapshot(folder.path)
-            if text.revision != self.request.revision or project_semantic_root(text.project) != self.request.semantic_root:
-                raise SessionError("Authored snapshot differs from the saved delegation.")
-            read_pin = TextProjectExternalInputs(text, authority=self.location.path.parent).read
-            yield compile_saved_project(
-                text, self.bundle, project_id=self.request.project, store=self.store,
-                readers=BaseReaders(figure_external=read_pin), memo=self.memo, steps=steps,
-            )
+        if text.revision != self.request.revision or project_semantic_root(text.project) != self.request.semantic_root:
+            raise SessionError("Authored snapshot differs from the saved delegation.")
+        read_pin = TextProjectExternalInputs(text, authority=self.location.path.parent).read
+        return compile_saved_project(
+            text, self.bundle, project_id=self.request.project, store=self.store,
+            readers=BaseReaders(figure_external=read_pin), memo=self.memo, steps=steps,
+        )
 
     def read_plan(
         self, project_id: str, *, revision: str | None, steps: Collection[StepAt] | None = None,
     ) -> SettledProjectPlan:
         if revision != self.request.revision:
             raise SessionError("The requested revision differs from the authenticated delegation.")
-        with self._review(project_id, write=False, steps=steps) as plan:
-            return plan
+        return self._review(project_id, steps=steps)
 
-    def admission_plan(
-        self, project_id: str, *, steps: Collection[StepAt] | None = None,
-    ) -> AbstractContextManager[SettledProjectPlan]:
-        return self._review(project_id, write=True, steps=steps)
+    def admission_plan(self, project_id: str, *, steps: Collection[StepAt] | None = None) -> SettledProjectPlan:
+        return self._review(project_id, steps=steps)
+
+    @contextmanager
+    def holding_revision(self, project_id: str, revision: str) -> Iterator[bool]:
+        with _folder_lock(self.location, write=False) as folder:
+            yield read_text_project_snapshot(folder.path).revision == revision
 
 
 def _serve(args: argparse.Namespace, call: _Admission) -> StudioJobSubmission:

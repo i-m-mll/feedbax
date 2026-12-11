@@ -537,7 +537,9 @@ class SavedProjectPlans(Protocol):
 
     def admission_plan(
         self, project_id: str, edit: PlanEdit | None = None, *, steps: Collection[StepAt] | None = None,
-    ) -> AbstractContextManager[SettledProjectPlan]: ...
+    ) -> SettledProjectPlan: ...
+
+    def holding_revision(self, project_id: str, revision: str) -> AbstractContextManager[bool]: ...
 
 
 _SAVED_PLAN_CACHE_SIZE = 4
@@ -1784,24 +1786,22 @@ class ProjectFolder:
     def revision_plan(self, project_id: str, revision: str) -> RevisionPlan:
         return RevisionPlan(self, project_id, revision)
 
-    @contextmanager
     def admission_plan(
         self, project_id: str, edit: PlanEdit | None = None, *, steps: Collection[StepAt] | None = None,
-    ) -> Iterator[SettledProjectPlan]:
-        """Hold the project folder's writer lock through comparison and Host admission; with ``edit``, the plan is
-        the edited project's, of its steps; with ``steps``, the plan waits for those steps and the steps they read."""
-        from feedbax import phases
+    ) -> SettledProjectPlan:
+        """The saved plan an admission decides from, compiled with no lock held; with ``edit``, the edited project's
+        plan of its steps; with ``steps``, the plan waits for those steps and the steps they read. The admission
+        submits only inside `holding_revision` of its revision."""
+        location = self._folder(project_id)
+        text = self._read_authored_snapshot(location, revision=None, declaration=None)
+        return self._compile(location, text, steps=steps) if edit is None else self._compile_edited(location, text, edit)
 
-        with self._locked_folder(project_id) as folder:
-            phases.mark("writer lock")
-            text = self._load(folder.path)
-            plan = (
-                self._compile(folder.location, text, steps=steps) if edit is None
-                else self._compile_edited(folder.location, text, edit)
-            )
-            folder.check()
-            phases.mark("compile under lock")
-            yield plan
+    @contextmanager
+    def holding_revision(self, project_id: str, revision: str) -> Iterator[bool]:
+        """Whether ``revision`` is still the saved one; no save lands until the block exits, and readers do not
+        wait for it."""
+        with self._locked_folder(project_id, write=False) as folder:
+            yield self._load(folder.path).revision == revision
 
     def edited_plan(self, project_id: str, edit: PlanEdit, *, revision: str | None = None) -> SettledProjectPlan:
         """The plan of the saved project with ``edit``, which is not written: of its steps and the steps they read."""
