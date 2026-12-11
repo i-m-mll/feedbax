@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 
-from .project_commands import CommandBackend, CommandOutput, project_failures
+from .project_commands import CommandBackend, CommandOutput, file_unavailable, side_run_refused
 
 
 def _changes(patches) -> str:
@@ -44,8 +44,6 @@ def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend
         side_runs.dismiss(project, args.id)
         return 0
     except SideRunRefused as error:
-        output.error(error.code, error.detail, path=error.path, address=error.path)
-        return 2
-    except project_failures() as error:
-        output.failure(error, path=args.project_dir)
-        return 2
+        raise side_run_refused(error) from error
+    except OSError as error:
+        raise file_unavailable(error, args.project_dir) from error

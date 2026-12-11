@@ -1,5 +1,8 @@
 import { serviceDidNotRespond, serviceResponded } from './connection';
-import { ContractViolation, parseContract, type ContractName, type ContractTypeMap } from '@/generated/studioContracts';
+import { refusalText } from '@/components/activity/studioVocabulary';
+import {
+  ContractViolation, parseContract, refusalContracts, type ContractName, type ContractTypeMap, type Place, type Refusal,
+} from '@/generated/studioContracts';
 
 /**
  * `request`: Studio's own check refused what it was about to send, so nothing was sent. `response`: the service's
@@ -12,6 +15,10 @@ export class ApiRequestError extends Error {
   readonly status: number | null;
   readonly path: string;
   readonly detail: unknown;
+  /** Why the service refused the request, when it answered with refusals. */
+  readonly refusals: readonly Refusal[];
+  /** The ref under which the service logged its own defect, when it answered with one. */
+  readonly defect: string | undefined;
   readonly method: string | undefined;
   /** The body sent, or refused before sending. */
   readonly sent: unknown;
@@ -20,7 +27,10 @@ export class ApiRequestError extends Error {
     kind: ApiRequestErrorKind,
     path: string,
     message: string,
-    options: { status?: number | null; cause?: unknown; detail?: unknown; method?: string; sent?: unknown } = {},
+    options: {
+      status?: number | null; cause?: unknown; detail?: unknown; refusals?: readonly Refusal[]; defect?: string;
+      method?: string; sent?: unknown;
+    } = {},
   ) {
     super(message);
     this.name = 'ApiRequestError';
@@ -28,6 +38,8 @@ export class ApiRequestError extends Error {
     this.status = options.status ?? null;
     this.path = path;
     this.detail = options.detail;
+    this.refusals = options.refusals ?? [];
+    this.defect = options.defect;
     this.method = options.method;
     this.sent = options.sent;
     (this as Error & { cause?: unknown }).cause = options.cause;
@@ -52,13 +64,41 @@ export function sentBody<K extends ContractName>(contract: K, body: ContractType
   return JSON.stringify(body);
 }
 
-async function parseErrorBody(response: Response): Promise<unknown> {
+interface ErrorBody {
+  readonly detail?: unknown;
+  readonly refusals?: readonly Refusal[];
+  readonly defect?: string;
+}
+
+/** What a failed response's body says: its refusals, each checked against its code's contract; a defect's ref; or a
+ * body not yet in those forms, as `detail`. */
+async function parseErrorBody(response: Response): Promise<ErrorBody> {
+  let body: unknown;
   try {
-    const body: unknown = await response.json();
-    if (body && typeof body === 'object' && 'detail' in body) return body.detail;
+    body = await response.json();
   } catch {
-    return undefined;
+    return {};
   }
+  if (!body || typeof body !== 'object') return {};
+  if ('refusals' in body && Array.isArray(body.refusals)) {
+    return { detail: body, refusals: body.refusals.map(parseRefusal) };
+  }
+  if ('defect' in body && typeof body.defect === 'string') return { detail: body, defect: body.defect };
+  return 'detail' in body ? { detail: body.detail } : {};
+}
+
+function parseRefusal(item: unknown): Refusal {
+  const code = item && typeof item === 'object' && 'code' in item ? item.code : undefined;
+  if (typeof code !== 'string' || !(code in refusalContracts)) {
+    throw new Error(`The service refused with an unknown code ${JSON.stringify(code)}`);
+  }
+  return parseContract(refusalContracts[code as Refusal['code']], item) as Refusal;
+}
+
+/** What a refusal's text names: a place by its run's step, and never a key. A caller that knows the project's labels formats the
+ * refusal itself with `refusalText`. */
+function placeLabel(named: Place | string) {
+  return typeof named === 'string' ? '' : named.step ?? '';
 }
 
 function detailMessage(detail: unknown): string {
@@ -88,12 +128,20 @@ export async function requestResponse(path: string, options?: RequestInit, answe
   serviceResponded();
 
   if (!response.ok && !answers.includes(response.status)) {
-    const detail = await parseErrorBody(response);
+    let body: ErrorBody;
+    try {
+      body = await parseErrorBody(response);
+    } catch (error) {
+      throw new ApiRequestError('response', path, error instanceof Error ? error.message : String(error), {
+        cause: error, status: response.status, method: options?.method,
+      });
+    }
+    const refused = body.refusals?.map((refusal) => refusalText(refusal, placeLabel)).join(' ');
     throw new ApiRequestError(
       'http',
       path,
-      detailMessage(detail) || `Request failed with status ${response.status}`,
-      { status: response.status, detail, method: options?.method },
+      refused || detailMessage(body.detail) || `Request failed with status ${response.status}`,
+      { status: response.status, ...body, method: options?.method },
     );
   }
 

@@ -140,6 +140,7 @@ class ProjectReadError(ValueError):
 
     def __init__(self, source: str | Path, message: str):
         self.source = str(source)
+        self.message = message
         super().__init__(f"{self.source}: {message}")
 
 

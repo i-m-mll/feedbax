@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from feedbax.bin.project_commands import CommandBackend, CommandOutput, configure_selection
+from feedbax.bin.project_commands import CommandBackend, CommandOutput, configure_selection, file_unavailable
 
 from feedbax._atomic import write_bytes_atomic
 from feedbax.contracts.project_io import (
@@ -85,10 +85,11 @@ type _Targets = Mapping[str, tuple[ResultTarget, ...]] | None
 
 
 def _targets(
-    output: CommandOutput, plan: ProjectPlan, addresses: list[str], variants: tuple[str, ...] | None,
-    regions: StoredRegionResolver,
-) -> _Targets | int:
-    """Each variant's resolved targets of ``addresses``, None when none are given, or 2 after reporting a refusal."""
+    plan: ProjectPlan, addresses: list[str], variants: tuple[str, ...] | None, regions: StoredRegionResolver,
+) -> _Targets:
+    """Each variant's resolved targets of ``addresses``, None when none are given; refused when one names nothing."""
+    from feedbax.contracts.refusal import Place, Refused, UnknownAddress
+
     if not addresses:
         return None
     scope = [variant for variant in variants or plan.variants if variant in plan.variant_projects]
@@ -97,8 +98,7 @@ def _targets(
         try:
             address = ResultAddress.parse(text)
         except ValueError as error:
-            output.error("unknown_address", str(error), path=text, address=text)
-            return 2
+            raise Refused(UnknownAddress(detail=str(error), at=Place(path=text))) from error
         problems = []
         for variant in scope:
             project = plan.variant_projects[variant]
@@ -108,8 +108,7 @@ def _targets(
             else:
                 targets.setdefault(variant, []).append(resolved)
         if len(problems) == len(scope):
-            output.error("unknown_address", problems[0].detail, path=text, address=text)
-            return 2
+            raise Refused(UnknownAddress(detail=problems[0].detail, at=Place(path=text)))
     return {variant: tuple(found) for variant, found in targets.items()}
 
 
@@ -308,9 +307,7 @@ def _plan(args: argparse.Namespace, output: CommandOutput, registries: Applicati
         known_variants.update(saved_variants or ())
         known_variants.update(run_key(key).variant for key in before.entries)
     _validate_variants(text.root, variants, known_variants)
-    targets = _targets(output, plan, args.addresses, variants, StoredRegionRegistries(registries))
-    if isinstance(targets, int):
-        return targets
+    targets = _targets(plan, args.addresses, variants, StoredRegionRegistries(registries))
     scoped = select_plan_requests(current, variants)
     problems = write_diagnostics(output, plan, variants, declaration=text.declaration)
     write_row_problems(output, plan, variants)
@@ -365,9 +362,8 @@ def run(args: argparse.Namespace, output: CommandOutput) -> int:
 
     try:
         return _plan(args, output, load_application().bundle)
-    except (ProjectReadError, OSError) as error:
-        output.failure(error, path=args.project_dir)
-        return 2
+    except OSError as error:
+        raise file_unavailable(error, args.project_dir) from error
 
 
 def _status_cell(text: str) -> str:
@@ -377,8 +373,7 @@ def _status_cell(text: str) -> str:
 def run_status(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
     from feedbax.contracts.jobs import JobStatus
     from feedbax.contracts.project_io import project_declaration_name
-    from feedbax.host import HostError
-    from feedbax.project_folder import ProjectFolderInvalid
+    from feedbax.contracts.refusal import AddressNamesNothing, Place, Refused
     from feedbax.web.services.project_plan import TrainRowHistory
 
     jobs = backend.state.job_service
@@ -387,20 +382,12 @@ def run_status(args: argparse.Namespace, output: CommandOutput, backend: Command
         view = backend.read_project(args.project_dir, args.addresses, variants=variants, status=output.status)
         plan = view.settled.plan
         _validate_variants(view.settled.project_root, variants, set(plan.variants))
-        targets = _targets(output, plan, args.addresses, variants, backend.state.project_folders.regions)
-        if isinstance(targets, int):
-            return targets
+        targets = _targets(plan, args.addresses, variants, backend.state.project_folders.regions)
         problems = write_diagnostics(
             output, plan, variants, declaration=project_declaration_name(view.settled.configuration.project),
         )
-    except HostError as error:
-        output.failure(
-            error, path=args.project_dir, detail=f"saved result history is unavailable: {error}",
-        )
-        return 2
-    except (ProjectReadError, ProjectFolderInvalid, OSError) as error:
-        output.failure(error, path=args.project_dir)
-        return 2
+    except OSError as error:
+        raise file_unavailable(error, args.project_dir) from error
 
     if output.json:
         output.response(view.response(
@@ -430,7 +417,5 @@ def run_status(args: argparse.Namespace, output: CommandOutput, backend: Command
             output.write("\t".join((_address(item.key, plan), _status_cell(item.label), item.status.value, _status_cell(reason))))
     if unselected := [target for found in (targets or {}).values() for target in found
                       if target.labels and target not in selected]:
-        output.error("unknown_address", f"{unselected[0]} names nothing.", path=str(unselected[0]),
-                     address=str(unselected[0]))
-        return 2
+        raise Refused(AddressNamesNothing(address=str(unselected[0]), at=Place(path=str(unselected[0]))))
     return 2 if problems else 0

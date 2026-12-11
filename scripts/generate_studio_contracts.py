@@ -197,7 +197,10 @@ def _refusal_texts() -> str:
         "  readonly slots: { readonly [parameter: string]: RefusalSlot };\n"
         "}\n\n"
         f"export const refusalTexts = {json.dumps(texts, indent=2, ensure_ascii=False)} as const satisfies "
-        "Record<Refusal['code'], RefusalText>;\n"
+        "Record<Refusal['code'], RefusalText>;\n\n"
+        "/** The contract that checks each code's record. */\n"
+        f"export const refusalContracts = {json.dumps({code: record.__name__ for code, record in refusals.items()}, indent=2)} "
+        "as const satisfies Record<Refusal['code'], ContractName>;\n"
     )
 
 

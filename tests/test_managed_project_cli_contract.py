@@ -31,6 +31,7 @@ from feedbax.project_folder import ProjectRevisionConflict, resave_project_decla
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.app import create_app
 from feedbax.host import HostClient
+from tests.support.refusals import written_refusals
 from tests.support.application_registry import application_regions, application_registries
 from tests.support.checked_runs import whole_train_runs
 from tests.support.commands import command
@@ -39,21 +40,6 @@ from tests.support.store_damage import writable_store_object
 from tests.support.inline_host import deliveries_held
 from tests.support.text_project_plan_cli import _edit, write_walkthrough
 from tests.support.saved_project import save_project
-
-
-def _problem(line: str):
-    """A line of standard error under ``--json``: a Problem's refusal, or the record of a command's error."""
-    raw = json.loads(line)
-    record = declared_refusals().get(raw["code"])
-    return record.model_validate(raw) if record is not None else SimpleNamespace(**raw)
-
-
-def _address(problem) -> str | None:
-    return problem.at.file if isinstance(problem, Refusal) else problem.address
-
-
-def _path(problem) -> str | None:
-    return problem.at.path if isinstance(problem, Refusal) else problem.path
 
 
 @pytest.fixture
@@ -172,12 +158,12 @@ def test_check_locates_unrolled_family_in_a_fresh_based_project(tmp_path, capsys
     assert not store.exists()
     assert main(["check", str(tmp_path), "--attempt", "missing", "--json"]) == 2
     captured = capsys.readouterr()
-    assert captured.out == "" and _problem(captured.err).code == "io_error"
+    assert captured.out == "" and written_refusals(captured.err)[0].code == "project_file_unavailable"
     assert not store.exists()
     store.mkdir()
     assert main(["check", str(tmp_path), "--store", "--json"]) == 2
     captured = capsys.readouterr()
-    assert captured.out == "" and _problem(captured.err).code == "io_error"
+    assert captured.out == "" and written_refusals(captured.err)[0].code == "project_file_unavailable"
     assert not tuple(store.iterdir())
 
 
@@ -257,7 +243,7 @@ def test_check_can_resave_a_declaration_without_changing_its_project(tmp_path, c
     assert len(requests) == (2 if with_variants else 1) and not plan.diagnostics
 
     assert main(["check", str(path), "--attempt", "some-run", "--fix-declaration", "--json"]) == 2
-    assert _problem(capsys.readouterr().err).code == "invalid_arguments"
+    assert written_refusals(capsys.readouterr().err)[0].code == "invalid_arguments"
     assert path.read_bytes() == old
     assert main(["check", str(path), "--fix-declaration", "--json"]) == 0
     captured = capsys.readouterr()
@@ -313,12 +299,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
         else:
             payload = response.model_validate_json(out)
             assert len(out.splitlines()) == 1
-        problems = []
-        for line in err.splitlines():
-            problem = _problem(line)
-            assert problem.code and _address(problem) and _path(problem)
-            problems.append(problem)
-        return payload, problems
+        return payload, written_refusals(err)
 
     def comparable_status(view):
         # Studio includes trial-condition previews for editing.
@@ -334,7 +315,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
         _, problems = call([name, "--not-a-real-flag", "--json"], 2)
         (problem,) = problems
         assert problem.code == "invalid_arguments"
-        assert problem.address == problem.path == "--not-a-real-flag"
+        assert problem.at.path == "--not-a-real-flag"
         assert "suggest" not in problem.detail and "did you mean" not in problem.detail
         results[name], problems = call([name, *args, "--json"], 0, model)
         assert problems == []
@@ -355,13 +336,13 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
             object_path.write_bytes(altered)
             damaged, problems = call(["check", str(declaration), "--store", "--json"], 1, CheckResult)
             assert damaged.scope.verified_objects == before_damage.scope.verified_objects - 1
-            assert [problem.address for problem in problems] == [payload.object_id]
+            assert not problems and [finding.address for finding in damaged.findings] == [payload.object_id]
             assert object_path.read_bytes() == altered
         finally:
             object_path.write_bytes(original)
     # The damage stays recorded, and a project check reports it, until a Store check settles it.
-    _, problems = call(["check", str(declaration), "--json"], 1, CheckResult)
-    assert [problem.address for problem in problems] == [payload.object_id]
+    recorded, problems = call(["check", str(declaration), "--json"], 1, CheckResult)
+    assert not problems and [finding.address for finding in recorded.findings] == [payload.object_id]
     call(["check", str(declaration), "--store", "--json"], 0, CheckResult)
     assert call(["check", str(declaration), "--json"], 0, CheckResult)[1] == []
 
@@ -403,9 +384,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
     assert selected.step_payloads == {"report": results["describe"].step_payloads["report"]}
     assert selected.document_families == selected.registries == {}
     _, problems = call(["describe", "step:missing", "--json"], 2)
-    assert [(problem.code, problem.address) for problem in problems] == [
-        ("unknown_selector", "step:missing"),
-    ]
+    assert [(problem.code, problem.at.path) for problem in problems] == [("unknown_selector", "step:missing")]
 
     check_args = ["plan", str(walkthrough), "--json", "--check", str(baseline)]
     unchanged, problems = call(check_args, 0, StudioSavedTrainRuns)
@@ -423,8 +402,8 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
 
     _, problems = call(["run", str(walkthrough), "report", "--json"], 2)
     (unconfirmed,) = problems
-    assert (unconfirmed.code, unconfirmed.address) == ("runs_unconfirmed", "/runs")
-    assert "train" in unconfirmed.detail and "--start-long" in unconfirmed.detail
+    assert (unconfirmed.code, unconfirmed.at.path) == ("runs_unconfirmed", "/runs")
+    assert "train" in {run.step for run in unconfirmed.runs}
     assert not host.jobs(project=ProjectFolderLocation.selected(walkthrough).project_id)
 
     _edit(
@@ -447,8 +426,8 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
             result, problems = call([name, str(walkthrough), "--json"], 2, cases[name][0])
         project_errors[name] = problems
         assert any(
-            _address(problem) == "steps/analyze.json"
-            and _path(problem) == "payload.operations.align.operation"
+            problem.at.file == "steps/analyze.json"
+            and problem.at.path == "payload.operations.align.operation"
             for problem in problems
         )
         if result is not None:
@@ -543,7 +522,7 @@ def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inli
         code, out, err = command(state, *args)
         if "--json" not in args:
             return code, out, err
-        return code, out, [_problem(line) for line in err.splitlines()]
+        return code, out, written_refusals(err)
 
     def attempt():
         code, out, _ = call("status", declaration, "--json")
@@ -561,7 +540,7 @@ def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inli
     assert (stopped.job_id, stopped.status.value, stopped.progress.completed) == (first, "stopped", 5)
 
     code, _, problems = call("resume", declaration, "train", "--until", "5", "--json")
-    assert code == 1 and [(problem.code, problem.address) for problem in problems] == [("cannot_resume", "train")]
+    assert code == 1 and [(problem.code, problem.run.step) for problem in problems] == [("cannot_resume", "train")]
     code, _, problems = call("resume", declaration, "missing", "--json")
     assert code == 2 and problems[0].code == "unknown_run"
 
@@ -591,12 +570,12 @@ def test_a_side_run_is_launched_listed_promoted_and_dismissed_from_the_command_l
         code, out, err = command(state, *args)
         if "--json" not in args:
             return code, out, err
-        return code, out, [_problem(line) for line in err.splitlines()]
+        return code, out, written_refusals(err)
 
     code, _, problems = call("run", declaration, "train", "--note", "alone", "--json")
     assert code == 2 and problems[0].code == "note_without_set"
     code, _, problems = call("run", declaration, "train", "--set", "training_config.no_such=1", "--json")
-    assert code == 2 and (problems[0].code, problems[0].path) == ("side_run_path", "training_config.no_such")
+    assert code == 2 and (problems[0].code, problems[0].at.path) == ("side_run_path", "training_config.no_such")
 
     code, out, _ = call(
         "run", declaration, "train", "--set", "training_config.batch_size=2", "--until", "5", "--note", "small",
@@ -646,7 +625,7 @@ def test_results_are_kept_stopped_recomputed_and_listed_from_the_command_line(
 
     def call(*args):
         code, out, err = command(state, *args, "--project-dir", project, "--json")
-        return code, out, [_problem(line) for line in err.splitlines()]
+        return code, out, written_refusals(err)
 
     def settled(submission):
         return [ended(inline_host, item.job_id) for item in submission.items if item.disposition == "admitted"]
