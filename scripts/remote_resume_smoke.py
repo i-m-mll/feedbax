@@ -555,7 +555,7 @@ class Smoke:
         self.studio.close(project, session)
         result.second_held = self.held(store, second)
         result.continuation = self.checkpoints(store, second)
-        third = self.studio.resume_here(project, second, "remote-resume-smoke-here")
+        third = self.studio.resume_here(project, self.step, second, "remote-resume-smoke-here")
         rate = Rate()
         until = now_ms() + int(self.timing.this_mac_seconds * 1000)
         self._wait("the resume on This Mac", lambda: self._collected(project, third, rate), until_ms=lambda: until)

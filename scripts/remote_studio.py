@@ -222,8 +222,12 @@ class Studio:
         """Stop ``job_ids`` at once, as Studio's Stop without waiting for a checkpoint."""
         self._call(project, "POST", "/api/jobs/stop", 202, json={"job_ids": list(job_ids), "mode": "force"})
 
-    def resume_here(self, project: str, job_id: str, token: str) -> str:
-        return self._call(project, "POST", f"/api/jobs/{job_id}/resume", 202, json={"token": token})["job_id"]
+    def resume_here(self, project: str, step: str, job_id: str, token: str) -> str:
+        """Resume ``job_id``, an attempt of the one Train row of ``step``, on This Mac; the new attempt."""
+        run = self.row(project, step)["key"]
+        return self._call(
+            project, "POST", f"/api/projects/{project}/jobs/{job_id}/resume", 202, json={"run": run, "token": token},
+        )["job_id"]
 
     def jobs(self, project: str) -> list[dict]:
         return self._call(project, "GET", "/api/jobs", params={"project": project})["jobs"]
