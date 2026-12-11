@@ -19,7 +19,8 @@ from feedbax.orchestration.runpod_account import RunPodEmailCodes, check_runpod_
 from feedbax.orchestration.runpod_cutoff import NativeRunPodCutoff
 from feedbax.orchestration.runpod_session import RunPodEnvironment, RunPodSessionProvider
 from feedbax.orchestration.runpod_session_provider import RunPodAcquisition, SshIdentity
-from feedbax.orchestration.session import SessionDriver, SessionError, SessionRequest
+from feedbax.orchestration.project_lock import ProjectLock
+from feedbax.orchestration.session import SessionDriver, SessionError, SessionRequest, session_records
 from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote
 from feedbax.web.services.runpod_connection import CredentialStore, RunPodConnection
 
@@ -88,6 +89,14 @@ def _sealed_source(environment: RunPodEnvironment, release: Release) -> SealedRe
     return SealedRepoSnapshot("feedbax", source, source, record)
 
 
+def _open_projects(controller: Path) -> tuple[ProjectLock, ...]:
+    """The projects of the sessions the driver at ``controller`` has not closed."""
+    return tuple(
+        record.launch.request.project for record in session_records(controller)
+        if record.phase != "closed" and record.launch.request.project is not None
+    )
+
+
 def _runpod_venue(
     paths: AppPaths, environment: RunPodEnvironment, release: Release, root: Path,
     transport: SubprocessRunPodTransport, approval: DesktopApproval, api_key: str,
@@ -98,7 +107,7 @@ def _runpod_venue(
     )
     provider = RunPodSessionProvider(
         acquisition, environment, _sealed_source(environment, release),
-        lock_uv=release.resource("uv"), install_timeout=480,
+        lock_uv=release.resource("uv"), install_timeout=480, open_projects=partial(_open_projects, root / "controller"),
     )
     driver = SessionDriver(root / "controller", provider, verify_authorization=approval.verify)
 

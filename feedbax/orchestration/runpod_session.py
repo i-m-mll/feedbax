@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal, cast
@@ -24,7 +24,7 @@ from feedbax.host.client import HostClient, StdioAttachment
 from feedbax.host.io import private_directory
 from feedbax.host.protocol import JsonObject, SessionAccess
 from feedbax.orchestration import repo_tree, runpod_bootstrap
-from feedbax.orchestration.project_lock import REMOTE_GROUP, ProjectLock, seal_project_lock
+from feedbax.orchestration.project_lock import REMOTE_GROUP, ProjectLock, seal_project_lock, sealed_entries
 from feedbax.orchestration.repo_snapshot import (
     RepoSnapshotError, RepoSnapshotRecord, SealedRepoSnapshot, repo_snapshot_path, verify_repo_snapshot,
 )
@@ -108,7 +108,7 @@ class RunPodSessionProvider:
     def __init__(
         self, acquisition: RunPodAcquisition, environment: RunPodEnvironment,
         snapshot: SealedRepoSnapshot, *,
-        lock_uv: Path | None = None,
+        lock_uv: Path | None = None, open_projects: Callable[[], Iterable[ProjectLock]] = lambda: (),
         rsync_executable: str = "rsync", install_timeout: Positive = 300,
     ):
         if snapshot.record != environment.snapshot:
@@ -117,6 +117,8 @@ class RunPodSessionProvider:
             raise ValueError("RunPod environment installation timeout must be positive.")
         self._lock_uv = lock_uv
         """This Mac's uv, which checks a project's lock and builds its wheels before it is sealed."""
+        self._open_projects = open_projects
+        """The projects of the sessions not yet closed, whose sealed trees stay."""
         cutoff = acquisition.running_cutoff
         self._native_cutoff = cutoff if isinstance(cutoff, NativeRunPodCutoff) else None
         if self._native_cutoff is not None and (
@@ -160,7 +162,10 @@ class RunPodSessionProvider:
     def seal_project(self, root: Path) -> ProjectLock:
         if self._lock_uv is None:
             raise SessionError("This RunPod venue has no uv on This Mac to seal a project.")
-        return seal_project_lock(root, private_directory(self._project_cache), uv=self._lock_uv)
+        parent = private_directory(self._project_cache)
+        return seal_project_lock(root, parent, uv=self._lock_uv, held=lambda: tuple(
+            entry for lock in self._open_projects() for entry in sealed_entries(parent.resolve(), lock)
+        ))
 
     def _sync(self, project: ProjectLock | None) -> dict[str, object]:
         """What the venue ships and syncs: the project's lock and wheels, or this venue's own Feedbax."""

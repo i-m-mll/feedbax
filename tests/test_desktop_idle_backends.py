@@ -267,6 +267,21 @@ def test_a_ticket_asked_while_its_backend_is_ending_gets_a_ready_backend(tmp_pat
         stubbed.stack.close()
 
 
+def test_a_service_start_removes_the_temporary_files_of_an_earlier_services_backends(tmp_path, studio_root, monkeypatch):
+    """Caught: a Service that ended without closing its backends (killed, or the machine stopped) leaves their
+    temporary folders under ``<cache>/tmp`` for good."""
+    stubbed = _Stubbed(tmp_path, studio_root, monkeypatch, lambda stubbed, control: {"ended": True})
+    left = stubbed.paths.cache / "tmp" / "b40123"
+    left.mkdir(parents=True)
+    (left / "scratch").write_bytes(b"x")
+    service = Backends(stubbed.paths, stubbed.runtime)
+    try:
+        assert not left.exists()
+    finally:
+        service.close()
+        stubbed.stack.close()
+
+
 class _Host:
     """The home's Host, holding ``finished`` finished jobs of the backend's project, counting what it is asked."""
 
