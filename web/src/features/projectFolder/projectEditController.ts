@@ -857,20 +857,22 @@ export class ProjectEditController {
   }
 
   /**
-   * A save made outside the editor's queue replied with `members`. They are merged into the project the editor holds
-   * when they follow its revision; when the editor is behind, the project is read.
+   * A presentation save replied with `members`. The editor takes the presentation they carry and nothing else: a
+   * presentation reply moves no project revision, and the files that changed before it reach the editor as their own
+   * changes of the stream, which this reply's cursor does not hide.
    */
-  merge(members: StudioProjectMembers): Promise<void> {
+  presentationSaved(members: StudioProjectMembers): Promise<void> {
     if (members.project_id !== this.saved.project_id || this.abort.signal.aborted) return Promise.resolve();
-    this.observation = members;
     return this.sequence(async () => {
       const held = this.outside ?? this.document;
-      if (versionsMatch(members, held.snapshot)) return;
-      if (members.revision !== held.snapshot.revision) {
-        await this.refresh();
-        return;
-      }
-      await this.receive({ ...held, snapshot: this.merged(held.snapshot, members) });
+      if (!members.files.some(({ kind }) => kind === 'presentation') ||
+          held.snapshot.presentation_revision === members.presentation_revision) return;
+      await this.receive({ ...held, snapshot: {
+        ...held.snapshot,
+        presentation_revision: members.presentation_revision,
+        presentation: members.presentation ?? null,
+        presentation_error: members.presentation_error ?? null,
+      } });
     });
   }
 
