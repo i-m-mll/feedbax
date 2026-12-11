@@ -22,7 +22,7 @@ def traced_feedbax_files(store: Path) -> list[str]:
     """The Feedbax source files the traces of ``store``'s results recorded, largest first."""
     view = SuccessView(ImmutableArtifactBlobProvider(store))
     sizes: dict[str, int] = {}
-    for ref in view._index.attempts.values():
+    for ref in view.attempt_refs().values():
         receipt = view.read_receipt(ref)
         for trace in receipt_traces(view, receipt):
             for snapshot in trace.sources:

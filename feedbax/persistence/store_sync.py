@@ -172,7 +172,7 @@ def _inventory(store: ImmutableArtifactBlobProvider, selection: _Selection) -> _
             closure=closure, objects=objects, custody=carried,
             supersession_times={
                 ref.sha256: when for chain in carried.values() for ref in chain
-                if (when := custody.supersession_times.get(ref.sha256)) is not None
+                if (when := custody.accepted(ref)) is not None
             },
         )
 
@@ -210,7 +210,9 @@ def _inventory(store: ImmutableArtifactBlobProvider, selection: _Selection) -> _
                 raise ValueError(f"Conflicting object evidence: {ref.sha256}")
         for ref, result in graph.receipts:
             if result.supersedes is not None:
-                times[ref.sha256] = index.supersession_times[ref.sha256]
+                if (when := index.accepted(ref)) is None:
+                    raise KeyError(ref.sha256)
+                times[ref.sha256] = when
     return _Inventory(
         closure=closure, objects=tuple(by_digest[digest] for digest in sorted(by_digest)),
         supersession_times=times,

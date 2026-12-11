@@ -302,7 +302,7 @@ class SuccessView:
         if model_member is not None and checkpoint_bound is not None:
             self._verify_bound(decoded, model_member, checkpoint_bound)
         if origins is None:
-            origins = self._index.authored
+            origin = self._index.authored_ref
         else:
             expected = {
                 member.reference.request_id
@@ -312,11 +312,12 @@ class SuccessView:
             }
             if origins.keys() != expected:
                 raise ValueError("Explicit origins must cover the exact authored producer requests")
+            origin = origins.get
         inputs = {
             role: tuple(
                 checkpoint_bound if member == model_member and checkpoint_bound is not None else self.resolve(
                     decoded, member,
-                    origins.get(member.reference.request_id)
+                    origin(member.reference.request_id)
                     if isinstance(member.reference, ProductRef)
                     else None,
                 )
@@ -408,7 +409,7 @@ class SuccessView:
         return None
 
     def authored_ref(self, request_id: RequestId) -> ContentObjectRef | None:
-        return self._index.authored.get(request_id)
+        return self._index.authored_ref(request_id)
 
     def authored(self, request_id: RequestId) -> PublishedSuccess | None:
         ref = self.authored_ref(request_id)
@@ -420,11 +421,15 @@ class SuccessView:
         return result
 
     def attempt_ref(self, attempt: str) -> ContentObjectRef | None:
-        return self._index.attempts.get(attempt)
+        return self._index.attempt_ref(attempt)
+
+    def attempt_refs(self) -> Mapping[str, ContentObjectRef]:
+        """Every attempt with its newest receipt."""
+        return self._index.attempt_refs()
 
     def receipt_attempt(self, ref: ContentObjectRef) -> str | None:
         """The attempt the index commits this receipt to, without reading the receipt."""
-        return next((attempt for attempt, held in self._index.attempts.items() if held == ref), None)
+        return next((attempt for attempt, held in self._index.attempt_refs().items() if held == ref), None)
 
     def read_attempt(self, attempt: str) -> PublishedSuccess | None:
         ref = self.attempt_ref(attempt)
@@ -461,7 +466,7 @@ class SuccessView:
             if selection is not None:
                 if _receipt_root(selection).receipt != receipt_ref or not promote:
                     raise ValueError("Imported selection differs from the receipt being admitted")
-                current = self._index.authored.get(request_id)
+                current = self._index.authored_ref(request_id)
                 if current not in (None, receipt_ref):
                     raise PublicationConflict(
                         f"Run {request_id} already has receipt {current.sha256}; incoming receipt is {receipt_ref.sha256}"
@@ -525,7 +530,7 @@ class SuccessView:
     ) -> SuccessIndex | None:
         """The index with the carried custody of the attempts it does not name; None when it names them all."""
         index = self._index
-        adopted = {attempt: chain for attempt, chain in custody.items() if attempt not in index.attempts}
+        adopted = {attempt: chain for attempt, chain in custody.items() if index.attempt_ref(attempt) is None}
         if not adopted:
             return None
         return SuccessIndex(
@@ -586,7 +591,7 @@ class SuccessView:
         """Reconcile the ordinary ref when replay observes an already committed result."""
         with self.store._exclusive_lock():
             index = decode_success_index(self.store.read_ref(INDEX_REF))
-            if index.authored.get(receipt.request.id) == ref:
+            if index.authored_ref(receipt.request.id) == ref:
                 self._publish_run_ref(
                     receipt.request.id, StoreClosureRef(roots=(ReceiptRoot(receipt=ref),)),
                     previous=receipt.supersedes,
@@ -619,7 +624,7 @@ class SuccessView:
         objects are verified first. Keeping a result kept already returns its receipt."""
         with self.store._exclusive_lock():
             receipt = self.read_receipt(ref)
-            if self._index.authored.get(receipt.request.id) != ref:
+            if self._index.authored_ref(receipt.request.id) != ref:
                 raise PublicationConflict(f"Receipt {ref.sha256} is no longer the authored result of its request")
             products = kept_form(receipt.products)
             if products == receipt.products:
@@ -653,7 +658,7 @@ class SuccessView:
 
         exclusions = excluded or {}
         with self.store._exclusive_lock():
-            if existing := self._index.attempts.get(attempt):
+            if existing := self._index.attempt_ref(attempt):
                 if bindings is None:
                     raise ValueError("This attempt already published a success")
                 published = self.read_owned_success(existing)
@@ -675,7 +680,7 @@ class SuccessView:
             else:
                 effective = self.verify_bindings(request, bindings, excluded=exclusions)
                 inputs = bindings
-            previous = self._index.authored.get(request.id)
+            previous = self._index.authored_ref(request.id)
             supersedes = previous
             if previous is not None:
                 try:

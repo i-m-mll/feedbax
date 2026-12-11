@@ -117,10 +117,10 @@ def _success_roots(
     closure = snapshot.committed(index)
     visitors = closure.visitors
     receipts: dict[str, tuple[ContentObjectRef, Success]] = {}
-    for attempt in index.attempts:
+    for attempt, newest in index.attempt_refs().items():
         try:
             if visitors is not None:
-                visitors.object(index.attempts[attempt])
+                visitors.object(newest)
             ref, receipt = closure.receipt_for_attempt(attempt)
             receipts[ref.sha256] = ref, receipt
             for earlier in closure.earlier_receipts(ref):
@@ -157,7 +157,7 @@ def _success_roots(
     for ref in selected:
         try:
             attempt = receipt_at(ref).attempt
-            name = "success" if index.attempts.get(attempt) == ref else "custody-success"
+            name = "success" if index.attempt_ref(attempt) == ref else "custody-success"
             yield RootObservation(f"{name}:{attempt}", targets(ref))
         except (ValueError, OSError) as error:
             gaps.append(f"success {ref.sha256}: {error}")
@@ -168,7 +168,7 @@ def _success_roots(
     attempt (False). A receipt may be superseded once in each; twice in one is an error."""
     for ref, successor in receipts.values():
         previous = successor.supersedes
-        when = index.supersession_times.get(ref.sha256)
+        when = index.accepted(ref)
         if previous is None:
             if when is not None:
                 gaps.append(f"success {successor.attempt}: timestamp has no predecessor")
@@ -265,7 +265,7 @@ def _side_run_root(
         raise ContentRetentionError("a side run's ref names its record object")
     targets = [object_target(record)]
     request = SideRunRecord.model_validate_json(store.get_object(record)).request_id
-    if index is not None and (receipt := decode_success_index(index).authored.get(request)) is not None:
+    if index is not None and (receipt := decode_success_index(index).authored_ref(request)) is not None:
         selection = StoreClosureRef(roots=(ReceiptRoot(receipt=receipt),), include_ancestry=True)
         targets.extend(object_target(item) for item in closures.walk(selection))
     return RootObservation(f"side_run:{name.removeprefix(f'{SIDE_RUN_REFS}/')}", tuple(targets))
@@ -367,7 +367,7 @@ def _legacy_roots(
     *,
     retention_gaps: list[str],
 ) -> Iterator[RootObservation]:
-    committed = custody.attempts if custody is not None else {}
+    committed = custody.attempt_refs() if custody is not None else {}
     for _, root in retention_roots(_read_index(store), now, retention_gaps=retention_gaps, committed=committed):
         yield root
 

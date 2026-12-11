@@ -361,7 +361,7 @@ class ResultView(SuccessView):
             if isinstance(source, Path):
                 current = self.store.path_state(source)
             else:
-                ref = (self._index.authored if source[0] == "authored" else self._index.attempts).get(source[1])
+                ref = (self._index.authored_ref if source[0] == "authored" else self._index.attempt_ref)(source[1])
                 current = ref.root if ref is not None else None
             if current != before:
                 return False

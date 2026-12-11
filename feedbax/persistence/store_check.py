@@ -207,7 +207,7 @@ class _Check:
 
     def receipt(self, attempt: str) -> ContentObjectRef:
         index = decode_success_index(self.store.read_ref(INDEX_REF))
-        if (ref := index.attempts.get(attempt)) is None:
+        if (ref := index.attempt_ref(attempt)) is None:
             from feedbax.persistence.retirement import no_committed_receipt
 
             raise ValueError(no_committed_receipt(self.store, attempt))
@@ -252,11 +252,11 @@ class _Check:
         """Report each supersession time in the success index that names no committed receipt: neither an attempt's
         newest receipt nor one of its earlier custody receipts."""
         index = decode_success_index(self.store.read_ref(INDEX_REF))
-        unnamed = index.supersession_times.keys() - {ref.sha256 for ref in index.attempts.values()}
+        unnamed = index.supersession_times.keys() - {ref.sha256 for ref in index.attempt_refs().values()}
         if not unnamed:
             return
         closure = ReceiptClosure(self.store, index)
-        for ref in index.attempts.values():
+        for ref in index.attempt_refs().values():
             try:
                 unnamed.difference_update(earlier.sha256 for earlier in closure.earlier_receipts(ref))
             except (ValueError, OSError):
@@ -317,7 +317,7 @@ def check_store(store: ImmutableArtifactBlobProvider, *, attempt: str | None = N
     with explicit_check(store):
         receipt = read_unlocked(store, read, settle)
         if attempt is None:
-            check.details(tuple(decode_success_index(store.read_ref(INDEX_REF)).attempts.values()))
+            check.details(tuple(decode_success_index(store.read_ref(INDEX_REF)).attempt_refs().values()))
             scope = StoreScope(kind="store", verified_objects=check.verified_objects(), verified_bytes=check.verified_bytes())
         else:
             assert receipt is not None
