@@ -273,7 +273,8 @@ def can_still_publish(
     """Whether a Train's lineage can still publish what ``read`` waits on: it has no receipt (a request with one is
     complete), a job of it is live or its newest attempt can resume, and each update it did not bind is past the
     newest the lineage published; its last Model is always still to come. With ``gaps``, an unbound update at or
-    below the newest published is a gap the recovery closure closes, so it waits while any unbound update is past it."""
+    below the newest published is a gap closed by the newest attempt once it has ended, so it waits while a job of the
+    lineage is live or any unbound update is past the newest published."""
     if store.authored_ref(read.producer) is not None or (
         read.producer not in host.jobs and read.producer not in host.resumable
     ):
@@ -284,7 +285,9 @@ def can_still_publish(
     unbound = [
         update for update, result in zip(read.items.updates, results, strict=True) if not isinstance(result, Bound)
     ]
-    return (any if gaps else all)(update > reached for update in unbound)
+    if gaps:
+        return read.producer in host.jobs or any(update > reached for update in unbound)
+    return all(update > reached for update in unbound)
 
 
 def _publication(
@@ -480,8 +483,8 @@ def gap_closure(
 
     A Train with a receipt closes with its terminal checkpoint and its run manifest, which enters the Store only when
     the Host's job receipt for that attempt recorded its digest and the file matches it; a file that differs is
-    unreadable. One without a receipt closes with the newest update its lineage published, which closes only gaps
-    below it.
+    unreadable. One without a receipt closes, once its newest attempt has ended, with the newest update its lineage
+    published, which closes only gaps below it; while a job of it is live there is no closure yet.
     """
     from feedbax.contracts.manifest import canonical_manifest_path, training_run_manifest_id
     from feedbax.persistence.evaluation_subject import terminal_train_subject_at, verify_train_terminal
@@ -514,7 +517,9 @@ def gap_closure(
             manifest = store.store.store_object(raw)
             verify_train_terminal(store.store, manifest, source, terminal.clock.completed_updates)
             return EvaluationClosure(kind="completion", checkpoint=source, receipt=manifest)
-        if not published.updates or max(gaps) > (last := max(published.updates)):
+        if (host is not None and producer in host.jobs) or not published.updates or max(gaps) > (
+            last := max(published.updates)
+        ):
             return None
         _, source = _publication(store.store, *published.updates[last])
         return EvaluationClosure(kind="recovery", checkpoint=source)
