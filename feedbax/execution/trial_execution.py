@@ -295,23 +295,6 @@ class TrialExecution:
                 )
         return TrialEvaluation(score, trials, retained, history, traces)
 
-    def training_batch(
-        self,
-        graph: Graph,
-        objective: ObjectiveExecutor,
-        parameters: TaskParameters,
-        *,
-        run_key: jax.Array,
-        update_key: jax.Array,
-        count: int,
-    ) -> ObjectiveResult:
-        trials, keys = self.sample_trials(
-            parameters, run_key=run_key, update_key=update_key, count=count,
-        )
-        scored = self.score(graph, objective, trials, run_key=run_key, trial_keys=keys)
-        assert scored.objective is not None
-        return scored.objective
-
     def evaluate_trial(
         self, graph: Graph, objective: ObjectiveExecutor | None, parameters: TaskParameters, *,
         key: jax.Array, trial: EvaluationTrials, capture_state: Callable | None = None,

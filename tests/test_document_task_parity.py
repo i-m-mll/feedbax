@@ -725,7 +725,7 @@ def test_document_pair_drives_signed_model_graph_with_real_reset(kind, functions
         inputs = task.model_inputs(trial)
         prepared = interface.reset.prepare(graph, trial.inits, key=key, inputs=inputs)
         before = graph.nodes["plant"].state_view(prepared.state).effector
-        outputs, _, retained = graph.rollout_with_trace(
+        outputs, _, retained, _ = graph.rollout_with_trace_and_history(
             inputs,
             prepared.state,
             key=key,

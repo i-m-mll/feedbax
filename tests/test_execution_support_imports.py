@@ -3,13 +3,6 @@ import sys
 
 import pytest
 
-import feedbax
-from feedbax.runtime.mapping import WhereDict
-
-
-def test_runtime_mapping_is_available_from_package_root() -> None:
-    assert feedbax.WhereDict is WhereDict
-
 
 @pytest.mark.parametrize(
     "module_name",

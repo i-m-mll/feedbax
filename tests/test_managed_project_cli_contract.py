@@ -365,7 +365,8 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
     external_status, problems = call(["status", str(declaration), "--json"], 0, StudioSavedTrainRuns)
     assert not problems
     with TestClient(app) as client:
-        opened, _ = app.state.project_folders.open_native_document(declaration)
+        folders = app.state.project_folders
+        opened = folders.open_native_selection(folders.select_native_document(declaration), declaration=declaration.name)
         assert opened.snapshot.project_id == submission.project_id
         studio_status = StudioSavedTrainRuns.model_validate(
             whole_train_runs(client, walkthrough.name, read_text_project_snapshot(walkthrough).revision),

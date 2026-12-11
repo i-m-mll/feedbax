@@ -1,129 +1,196 @@
-"""Module import graph for feedbax: who imports each module (prod, tests, scripts, rlrmp3, string refs)."""
+"""Module reachability over feedbax: the import graph, its entry points, and the modules no entry point reaches.
+
+``unreachable`` is what ``tests/test_module_reachability.py`` holds. Run as a script, it prints each unreachable module
+with who still names it (tests, scripts, rlrmp3's tracked files), and with module names as further arguments, what
+else becomes unreachable once those are deleted.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
 import os
-import ast, json, re, subprocess, sys
-from pathlib import Path
+import re
+import subprocess
+import sys
+import tomllib
 from collections import defaultdict
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+
 ROOT = Path(__file__).resolve().parents[2]
-RLR = Path(os.environ.get("FEEDBAX_DOWNSTREAM", Path.home() / "dev/rlrmp3"))
+DOWNSTREAM = Path(os.environ.get("FEEDBAX_DOWNSTREAM", Path.home() / "dev/rlrmp3"))
 
-def tracked(repo, pat):
-    out = subprocess.run(["git", "-C", str(repo), "ls-files", pat], capture_output=True, text=True).stdout.split()
-    return [repo / p for p in out if p.endswith(".py")]
+MODULE_STRING = re.compile(r"""["']((?:feedbax)(?:\.[A-Za-z_]\w*)+)(?::[A-Za-z_]\w*)?["']""")
+"""A module named in a string: ``"feedbax.host.light_worker:main"``, ``run_module('feedbax.desktop.venue_release')``."""
+DYNAMIC_PACKAGE = re.compile(r"""f["']((?:feedbax)(?:\.[A-Za-z_]\w*)+)\.\{""")
+"""``import_module(f"feedbax.bin.{name}")``: any module of the package can be loaded."""
+SIBLING_FILE = re.compile(r"""["']([a-z_]+)\.py["']""")
+"""A sibling file named by path, as a process launched by file is."""
+ENTRY_FILES = ("makefile", "pyproject.toml", "desktop/", "web/src/")
+"""Tracked files outside the package whose mentions of a module are entry points."""
 
-def modname(p):
-    rel = p.relative_to(ROOT).with_suffix("")
-    parts = list(rel.parts)
-    if parts[-1] == "__init__": parts = parts[:-1]
-    return ".".join(parts)
 
-mods = {modname(p): p for p in tracked(ROOT, "feedbax")}
-STR = re.compile(r"""["']((?:feedbax)(?:\.[A-Za-z_][A-Za-z0-9_]*)+)(?::[A-Za-z_]\w*)?["']""")
+def tracked(repo: Path, *paths: str) -> list[Path]:
+    """The files under ``paths`` that git tracks or would track, as they are in the working tree."""
+    listed = subprocess.run(
+        ["git", "-C", str(repo), "ls-files", "--cached", "--others", "--exclude-standard", *paths],
+        capture_output=True, text=True, check=True,
+    )
+    return [repo / path for path in dict.fromkeys(listed.stdout.split()) if (repo / path).is_file()]
 
-def imports_of(path, selfmod, is_pkg):
-    try: src = path.read_text()
-    except Exception: return set(), set()
-    try: tree = ast.parse(src)
-    except SyntaxError: return set(), set()
-    out = set()
-    for n in ast.walk(tree):
-        if isinstance(n, ast.Import):
-            for a in n.names: out.add(a.name)
-        elif isinstance(n, ast.ImportFrom):
-            if n.level:
-                base = selfmod.split(".") if selfmod else []
-                if not is_pkg: base = base[:-1]
-                base = base[: len(base) - (n.level - 1)] if n.level > 1 else base
-                m = ".".join(base + ([n.module] if n.module else []))
-            else:
-                m = n.module or ""
-            out.add(m)
-            for a in n.names: out.add(m + "." + a.name)
-    strs = set(m.group(1) for m in STR.finditer(src))
-    return out, strs
 
-def resolve(names):
+def module_files(root: Path = ROOT) -> dict[str, Path]:
+    modules = {}
+    for path in tracked(root, "feedbax"):
+        if path.suffix != ".py":
+            continue
+        parts = list(path.relative_to(root).with_suffix("").parts)
+        if parts[-1] == "__init__":
+            parts.pop()
+        modules[".".join(parts)] = path
+    return modules
+
+
+def resolve(names: Iterable[str], modules: Mapping[str, Path]) -> set[str]:
+    """The modules that importing each dotted name loads: its longest module prefix and that module's packages."""
     hit = set()
-    for n in names:
-        parts = n.split(".")
-        for i in range(len(parts), 0, -1):
-            c = ".".join(parts[:i])
-            if c in mods:
-                hit.add(c)
-                # importing a.b.c imports packages a, a.b too
-                for j in range(1, i):
-                    pk = ".".join(parts[:j])
-                    if pk in mods: hit.add(pk)
+    for name in names:
+        parts = name.split(".")
+        for end in range(len(parts), 0, -1):
+            if ".".join(parts[:end]) in modules:
+                hit.update(".".join(parts[:index]) for index in range(1, end + 1))
                 break
-    return hit
+    return hit & modules.keys()
 
-graph = defaultdict(set)   # importer -> imported (static)
-strref = defaultdict(set)
-for m, p in mods.items():
-    imps, strs = imports_of(p, m, p.name == "__init__.py")
-    graph[m] = resolve(imps) - {m}
-    strref[m] = resolve(strs) - {m}
 
-def ext_users(files, label):
-    res = defaultdict(set)
-    for f in files:
-        imps, strs = imports_of(f, "", False)
-        for t in resolve(imps | strs): res[t].add(label + ":" + str(f))
-    return res
+def _imported(source: str, module: str, is_package: bool) -> set[str]:
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return set()
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                base = module.split(".") if module else []
+                if not is_package:
+                    base = base[:-1]
+                base = base[: len(base) - (node.level - 1)]
+                parent = ".".join(base + ([node.module] if node.module else []))
+            else:
+                parent = node.module or ""
+            names.add(parent)
+            names.update(f"{parent}.{alias.name}" for alias in node.names)
+    return names
 
-tests = ext_users(tracked(ROOT, "tests"), "test")
-scripts = ext_users(tracked(ROOT, "scripts") + [ROOT / "hatch_build.py"], "script")
-rlr = ext_users(tracked(RLR, "."), "rlrmp3")
-# non-py tracked files referencing modules (makefile, json, yaml, toml, ts)
-other = defaultdict(set)
-for f in subprocess.run(["git", "-C", str(ROOT), "ls-files"], capture_output=True, text=True).stdout.split():
-    if f.endswith(".py"): continue
-    fp = ROOT / f
-    try: s = fp.read_text()
-    except Exception: continue
-    for mm in re.finditer(r"feedbax(?:[./][A-Za-z_][A-Za-z0-9_]*)+", s):
-        for t in resolve([mm.group(0).replace("/", ".")]): other[t].add(f)
 
-roots = {"feedbax", "feedbax.cli", "feedbax.bin.run", "feedbax.bin.resume", "feedbax.builtins"}
-roots |= {m for m in mods if m.endswith("__main__")}
-roots |= {m for m in mods if m.startswith("feedbax.builtins.")}   # plugin bootstrap scans every module
-roots |= {"feedbax.bin." + n for n in ("check","project_plan","run","resume","side_run","describe","store")}
-roots |= {"feedbax.host.launcher", "feedbax.host.worker"}
-# sibling files named by literal "x.py"
-for m, p in mods.items():
-    src = p.read_text(errors="ignore")
-    for mm in re.finditer(r"[\"']([a-z_]+)\.py[\"']", src):
-        cand = ".".join(m.split(".")[:-1] + [mm.group(1)]) if p.name != "__init__.py" else m + "." + mm.group(1)
-        if cand in mods: roots.add(cand)
-def reach(seed, edges):
-    seen, st = set(), list(seed)
-    while st:
-        x = st.pop()
-        if x in seen or x not in mods: continue
-        seen.add(x); st.extend(edges.get(x, ()))
+def references(path: Path, module: str, modules: Mapping[str, Path]) -> set[str]:
+    """The modules one file loads: by import, by a module name in a string, by a package it loads dynamically, or by
+    a sibling file it names."""
+    source = path.read_text(errors="ignore")
+    is_package = path.name == "__init__.py"
+    names = _imported(source, module, is_package) | {match.group(1) for match in MODULE_STRING.finditer(source)}
+    found = resolve(names, modules)
+    for match in DYNAMIC_PACKAGE.finditer(source):
+        package = match.group(1)
+        found.update(name for name in modules if name.startswith(package + "."))
+    if module:
+        package = module if is_package else module.rpartition(".")[0]
+        for match in SIBLING_FILE.finditer(source):
+            if (sibling := f"{package}.{match.group(1)}") in modules:
+                found.add(sibling)
+    return found - {module}
+
+
+def entry_points(root: Path, modules: Mapping[str, Path]) -> set[str]:
+    """The console scripts, every module of a plugin entry point's package, every ``__main__``, and modules that the
+    build, the desktop app or the page name."""
+    project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
+    targets = list(project.get("scripts", {}).values())
+    plugin_packages = [
+        target.partition(":")[0] for group in project.get("entry-points", {}).values() for target in group.values()
+    ]
+    found = resolve([target.partition(":")[0] for target in targets] + plugin_packages, modules)
+    found.update(
+        name for name in modules
+        if name.endswith("__main__") or any(name.startswith(package + ".") for package in plugin_packages)
+    )
+    for path in tracked(root, *ENTRY_FILES):
+        if path.suffix == ".md" or not path.is_file():
+            continue
+        text = path.read_text(errors="ignore")
+        found |= resolve((match.replace("/", ".") for match in re.findall(r"feedbax(?:[./][A-Za-z_]\w*)+", text)), modules)
+    return found
+
+
+def reach(seeds: Iterable[str], edges: Mapping[str, set[str]]) -> set[str]:
+    seen: set[str] = set()
+    pending = list(seeds)
+    while pending:
+        module = pending.pop()
+        if module not in seen and module in edges:
+            seen.add(module)
+            pending.extend(edges[module])
     return seen
-both = {m: graph[m] | strref[m] for m in mods}
-r_static = reach(roots, graph)
-r_all = reach(roots | {m for m, fs in other.items() if any(f in ("makefile", "pyproject.toml") or f.startswith(("desktop/", "web/src/")) and not f.endswith(".md") for f in fs)}, both)
-lines = {m: sum(1 for _ in mods[m].open(errors="ignore")) for m in mods}
-rows = []
-for m in sorted(mods):
-    importers = {k for k, v in both.items() if m in v}
-    rows.append(dict(mod=m, lines=lines[m], static=m in r_static, reach=m in r_all,
-                     prod_importers=sorted(importers), tests=len(tests.get(m, ())), scripts=sorted(scripts.get(m, ())),
-                     rlrmp3=sorted(rlr.get(m, ())), other=sorted(other.get(m, ()))[:5]))
-json.dump(rows, open(sys.argv[1], "w"), indent=1)
-unr = [r for r in rows if not r["reach"]]
-print("modules", len(rows), "unreachable(all edges)", len(unr), "lines", sum(r["lines"] for r in unr))
-for r in sorted(unr, key=lambda r: -r["lines"]):
-    print(f'{r["lines"]:6} {r["mod"]:70} imp={len(r["prod_importers"])} tests={r["tests"]} scripts={len(r["scripts"])} rlr={len(r["rlrmp3"])}')
 
-# What else becomes unreachable when the given modules are deleted (argv[2:])
-if len(sys.argv) > 2:
-    gone = set(sys.argv[2:])
-    pruned = {m: (v - gone) for m, v in both.items() if m not in gone}
-    roots2 = (roots | {m for m, fs in other.items() if any(f in ("makefile", "pyproject.toml") or f.startswith(("desktop/", "web/src/")) and not f.endswith(".md") for f in fs)}) - gone
-    r2 = reach(roots2, pruned)
-    lost = sorted(m for m in r_all if m not in r2)
-    print("DELETING", sorted(gone), "makes unreachable:")
-    for m in lost: print(f"  {lines[m]:5} {m}  tests={len(tests.get(m, ()))} rlr={len(rlr.get(m, ()))}")
-    print("  total", sum(lines[m] for m in lost))
+
+def graph(root: Path = ROOT) -> tuple[dict[str, Path], dict[str, set[str]], set[str]]:
+    modules = module_files(root)
+    edges = {name: references(path, name, modules) for name, path in modules.items()}
+    return modules, edges, entry_points(root, modules)
+
+
+def unreachable(kept: Iterable[str] = (), root: Path = ROOT) -> dict[str, int]:
+    """Each module that no entry point and no module of ``kept`` reaches, with its line count."""
+    modules, edges, roots = graph(root)
+    reached = reach(roots | set(kept), edges)
+    return {name: len(path.read_text(errors="ignore").splitlines()) for name, path in modules.items() if name not in reached}
+
+
+def _users(files: Iterable[Path], modules: Mapping[str, Path], label: str) -> dict[str, set[str]]:
+    users = defaultdict(set)
+    for path in files:
+        if path.suffix == ".py" and path.is_file():
+            for name in references(path, "", modules):
+                users[name].add(f"{label}:{path}")
+    return users
+
+
+def main(output: str, deleted: list[str]) -> None:
+    modules, edges, roots = graph()
+    reached = reach(roots, edges)
+    tests = _users(tracked(ROOT, "tests"), modules, "test")
+    scripts = _users(tracked(ROOT, "scripts"), modules, "script")
+    downstream = _users(tracked(DOWNSTREAM, "."), modules, "rlrmp3")
+    lines = {name: len(path.read_text(errors="ignore").splitlines()) for name, path in modules.items()}
+    rows = [
+        dict(
+            mod=name, lines=lines[name], reach=name in reached,
+            prod_importers=sorted(importer for importer, targets in edges.items() if name in targets),
+            tests=len(tests.get(name, ())), scripts=sorted(scripts.get(name, ())), rlrmp3=sorted(downstream.get(name, ())),
+        )
+        for name in sorted(modules)
+    ]
+    Path(output).write_text(json.dumps(rows, indent=1))
+    dead = [row for row in rows if not row["reach"]]
+    print("modules", len(rows), "unreachable", len(dead), "lines", sum(row["lines"] for row in dead))
+    for row in sorted(dead, key=lambda row: -row["lines"]):
+        print(
+            f'{row["lines"]:6} {row["mod"]:70} imp={len(row["prod_importers"])} tests={row["tests"]} '
+            f'scripts={len(row["scripts"])} rlr={len(row["rlrmp3"])}'
+        )
+    if deleted:
+        gone = set(deleted)
+        pruned = {name: targets - gone for name, targets in edges.items() if name not in gone}
+        lost = sorted(reached - reach(roots - gone, pruned) - gone)
+        print("deleting", sorted(gone), "makes unreachable:")
+        for name in lost:
+            print(f"  {lines[name]:5} {name}  tests={len(tests.get(name, ()))} rlr={len(downstream.get(name, ()))}")
+        print("  total", sum(lines[name] for name in lost))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], sys.argv[2:])

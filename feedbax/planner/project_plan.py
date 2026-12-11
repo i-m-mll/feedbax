@@ -1162,11 +1162,6 @@ class ProjectPlan:
             **self.elements,
         }))
 
-    @cached_property
-    def evaluated_models(self) -> frozenset[tuple[str, str]]:
-        """Each Model document an Evaluate row names, paired with its subject run's Model document."""
-        return frozenset(row.evaluated_model for row in self.rows if row.evaluated_model is not None)
-
     def document_users(self, variant: str, document: str) -> frozenset[str]:
         """The steps of ``variant`` whose rows read ``document``. The plan must hold every step of ``variant``: a
         reader asks for them (`ProjectFolder.read_variant_plan`) before it asks for their users."""

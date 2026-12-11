@@ -1924,28 +1924,6 @@ class Graph(GraphNode):
 
         return outputs
 
-    def rollout_with_trace(
-        self,
-        inputs: dict[str, PyTree],
-        state: State,
-        *,
-        key: PRNGKeyArray,
-        n_steps: int,
-        trace: tuple[GraphTraceRequest, ...],
-        cycle_init: Optional[dict[tuple[str, str], PyTree]] = None,
-        rollout_step_hook: Optional[RolloutStepHook] = None,
-    ) -> tuple[dict[str, PyTree], State, dict[str, PyTree]]:
-        """Roll out a graph with selected post-step observations.
-
-        Trial initializer inputs are passed without a time axis. Other inputs
-        are time-major. Each trace entry aligns with the output of that step.
-        """
-        outputs, final_state, traces, _ = self.rollout_with_trace_and_history(
-            inputs, state, key=key, n_steps=n_steps, trace=trace,
-            cycle_init=cycle_init, rollout_step_hook=rollout_step_hook,
-        )
-        return outputs, final_state, traces
-
     def rollout_with_trace_and_history(
         self,
         inputs: dict[str, PyTree],

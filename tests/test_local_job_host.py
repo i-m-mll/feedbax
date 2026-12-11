@@ -1461,7 +1461,7 @@ def test_a_read_that_writes_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(Store, "submissions", submissions)
 
     async def probe(host, task):
-        failed = await asyncio.to_thread(_request, host, "submissions", id=None, token=None, project=None)
+        failed = await asyncio.to_thread(_request, host, "submissions", id=None, token=None)
         return failed["error"]["code"], await asyncio.to_thread(_request, host, "record_get", key="written")
 
     assert _run_host(tmp_path, probe) == ("host_failed", {"value": None})

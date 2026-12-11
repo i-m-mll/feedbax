@@ -148,13 +148,13 @@ def test_model_document_checkpoints_command_multiplied_by_noise(tmp_path):
     key = jax.random.key(82)
 
     def rollout(graph):
-        return graph.rollout_with_trace(
+        return graph.rollout_with_trace_and_history(
             {"command": commands}, graph.init_state(key=key), key=key, n_steps=3,
             trace=(GraphTraceRequest("port", "noise", node="noise", port="output"),),
         )
 
-    outputs, _, traces = rollout(compiled)
-    restored_outputs, _, _ = rollout(restored)
+    outputs, _, traces, _ = rollout(compiled)
+    restored_outputs, _, _, _ = rollout(restored)
     np.testing.assert_array_equal(outputs["product"], commands * traces["noise"])
     np.testing.assert_array_equal(restored_outputs["product"], outputs["product"])
 

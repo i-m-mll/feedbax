@@ -149,9 +149,6 @@ class LinearProblem:
     def Qf(self) -> jax.Array:
         return self.cost.Qf
 
-    @property
-    def reference_rank(self) -> int:
-        return self.reference_basis.shape[1]
 
 
 @dataclass(frozen=True)

@@ -14,11 +14,8 @@ import feedbax
 import feedbax.orchestration.repo_snapshot as repo_snapshot_module
 from feedbax._distribution_provenance import PROVENANCE_PATH, provenance_for_distribution_build
 from feedbax.orchestration.repo_snapshot import (
-    REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V1,
-    REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V2,
     RepoSnapshotCacheFault,
     RepoSnapshotError,
-    RepoSnapshotManifest,
     RepoSnapshotSourceFault,
     seal_repo_snapshot,
     verify_repo_snapshot,
@@ -82,26 +79,6 @@ def test_feedbax_snapshot_carries_verified_distribution_provenance(tmp_path: Pat
         == hashlib.sha256(provenance.read_bytes()).hexdigest()
     )
     assert json.loads(provenance.read_bytes())["revision"] == run_fixture_git(root, "rev-parse", "HEAD")
-
-
-@pytest.mark.parametrize(
-    "version",
-    [REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V1, REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V2],
-)
-def test_old_manifest_is_rejected_because_it_lacks_complete_source_provenance(
-    version: str,
-) -> None:
-    payload = {
-        "schema_id": "feedbax.orchestration.repo_snapshot_manifest",
-        "schema_version": version,
-        "repos": {},
-    }
-
-    with pytest.raises(
-        ValueError,
-        match=r"cannot prove stable working-tree source provenance.*not migrated",
-    ):
-        RepoSnapshotManifest.model_validate(payload)
 
 
 def test_snapshot_rejects_file_swapped_to_symlink_before_open(

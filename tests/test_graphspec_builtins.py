@@ -33,9 +33,6 @@ from feedbax.expression_builtins import register_builtins
 from feedbax.runtime._graph_key_schedule import derive_key, step_key
 from feedbax.runtime.graph import GraphTraceRequest, init_state_from_component
 from feedbax.runtime.iteration import run_component
-from feedbax.runtime.task_bindings import (
-    expose_task_inputs,
-)
 from feedbax.builtins.mechanics.force_fields import (
     CurlField,
     CurlFieldParams,
@@ -300,97 +297,6 @@ def test_elementwise_affine_modulator_graphspec_round_trips_and_runs() -> None:
     assert params["baseline"] == [1.0, 1.0, 1.0]
     assert params["gain_init"] == [0.5, -1.0, 2.0]
     assert jnp.allclose(jnp.asarray(params["bias_init"]), jnp.array([0.1, 0.0, -0.2]))
-
-
-def test_task_data_reference_vector_composes_into_matrix_gain_input() -> None:
-    task_binding_spec = {
-        "schema_version": "feedbax.spec.studio.task_bindings.v3",
-        "exposed_data": [
-            {
-                "id": "target_position",
-                "label": "Target position",
-                "kind": "signal",
-                "role": "model_input",
-                "path": "inputs.target_position",
-                "bindable": True,
-                "expected_shape": ["time", 2],
-                "dtype": "vector",
-                "metadata": {"temporal_support": "trajectory"},
-            }
-        ],
-        "bindings": [
-            {
-                "id": "task:target_position->reference_concatenate:in_0",
-                "source_data_id": "target_position",
-                "target_node_id": "reference_concatenate",
-                "target_port": "in_0",
-                "role": "model_input",
-                "metadata": {},
-            }
-        ],
-        "metadata": {},
-    }
-    spec = GraphSpec(
-        nodes={
-            "zero_velocity": ComponentSpec(
-                type="feedbax.Constant",
-                params={"value": [0.0, 0.0]},
-                input_ports=[],
-                output_ports=["output"],
-            ),
-            "reference_concatenate": ComponentSpec(
-                type="feedbax.Concatenate",
-                params={"n_inputs": 2},
-                input_ports=["in_0", "in_1"],
-                output_ports=["output"],
-            ),
-            "controller": ComponentSpec(
-                type="feedbax.MatrixGain",
-                params={"gain": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]]},
-                input_ports=["input"],
-                output_ports=["output"],
-            ),
-        },
-        wires=[
-            WireSpec(
-                source_node="zero_velocity",
-                source_port="output",
-                target_node="reference_concatenate",
-                target_port="in_1",
-            ),
-            WireSpec(
-                source_node="reference_concatenate",
-                source_port="output",
-                target_node="controller",
-                target_port="input",
-            ),
-        ],
-        output_ports=["command"],
-        output_bindings={"command": ("controller", "output")},
-    )
-
-    graph = spec_to_graph(
-        spec,
-        component_registry=_components(),
-        input_prototypes=prototypes_from_task_bindings(task_binding_spec),
-    )
-    graph, plans = expose_task_inputs(
-        graph,
-        StudioTaskBindingSpec.model_validate(task_binding_spec),
-    )
-    assert plans[0].graph_input == "task:target_position->reference_concatenate.in_0"
-
-    state = init_state_from_component(graph)
-    outputs, _ = graph(
-        {plans[0].graph_input: jnp.asarray([1.5, -2.0], dtype=jnp.float32)},
-        state,
-        key=jax.random.PRNGKey(0),
-    )
-
-    assert jnp.allclose(outputs["command"], jnp.asarray([1.5, -2.0]))
-    roundtrip = graph_to_spec(graph, _components())
-    assert roundtrip.nodes["zero_velocity"].type == "feedbax.Constant"
-    assert roundtrip.input_bindings[plans[0].graph_input] == ("reference_concatenate", "in_0")
 
 
 def _derived_concatenate_gru_spec(declared_input_size: Any = "__missing__") -> GraphSpec:
@@ -670,7 +576,7 @@ def test_disabled_channel_roundtrip_preserves_authored_noise(noise_model: str) -
 
     @eqx.filter_jit
     def rollout(model):
-        return model.rollout_with_trace(
+        return model.rollout_with_trace_and_history(
             signal, model.init_state(key=key), key=key, n_steps=5, trace=()
         )[0]["output"]
 
@@ -723,7 +629,7 @@ def test_feedback_channels_materialize_point_mass_selector() -> None:
     assert interior.nodes["select"].params["paths"] == ["plant.skeleton.pos", "plant.skeleton.vel"]
     assert params["noise_role"] == "sensory_feedback"
     restored = spec_to_graph(roundtrip, component_registry=_components())
-    _, _, trace = restored.rollout_with_trace(
+    _, _, trace, _ = restored.rollout_with_trace_and_history(
         {"force": jnp.ones((4, 2))},
         restored.init_state(key=jr.key(0)),
         key=jr.key(1),
@@ -941,7 +847,7 @@ def test_nested_feedback_rollout_preserves_mixed_state_dtypes() -> None:
         input_prototypes={("nested", "mechanics"): mechanics},
     )
     trajectory = jax.tree.map(lambda x: jnp.stack((x + 1, x + 2, x + 3)), mechanics)
-    outputs, _, _ = graph.rollout_with_trace(
+    outputs, _, _, _ = graph.rollout_with_trace_and_history(
         {"mechanics": trajectory},
         init_state_from_component(graph),
         key=jr.key(0),

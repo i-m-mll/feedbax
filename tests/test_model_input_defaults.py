@@ -61,7 +61,7 @@ def test_model_defaults_feed_an_unwired_composite_port_and_respect_an_existing_d
         assert isinstance(prepared, PreparedTrialExecution), prepared
         graph = prepared.executable.graph
         key = jax.random.key(0)
-        rollout, _, _ = graph.rollout_with_trace({}, graph.init_state(key=key), n_steps=2, key=key, trace=())
+        rollout, _, _, _ = graph.rollout_with_trace_and_history({}, graph.init_state(key=key), n_steps=2, key=key, trace=())
         layout = ModelParameterLayout.from_model(prepared.lowered, graph)
     assert not layout.arrays
     assert rollout["Result"].dtype == np.dtype(f"float{bits}")

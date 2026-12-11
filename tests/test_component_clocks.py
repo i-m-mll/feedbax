@@ -101,10 +101,10 @@ def test_waveforms_keep_their_own_clocks_across_scanned_rollouts(x64: bool) -> N
             for name, sample in eager.items():
                 np.testing.assert_allclose(sample, expected[name][step], atol=2e-6)
 
-        first, state, _ = graph.rollout_with_trace(
+        first, state, _, _ = graph.rollout_with_trace_and_history(
             {}, init_state_from_component(graph), key=key, n_steps=2, trace=()
         )
-        resumed, state, _ = graph.rollout_with_trace({}, state, key=key, n_steps=9, trace=())
+        resumed, state, _, _ = graph.rollout_with_trace_and_history({}, state, key=key, n_steps=9, trace=())
         for name, samples in expected.items():
             np.testing.assert_allclose(first[name], samples[:2], atol=2e-6)
             np.testing.assert_allclose(resumed[name], samples[2:], atol=2e-6)

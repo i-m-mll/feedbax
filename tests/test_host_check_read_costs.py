@@ -96,7 +96,6 @@ def _grow(database, project: str) -> None:
         for index in range(SUBMISSIONS):
             response = responses[index % len(responses)] | {"id": f"again-{index}", "token": f"again-{index}"}
             writer.db.execute("INSERT INTO submissions VALUES (?,?,?)", (response["id"], response["token"], json.dumps(response)))
-            writer.db.execute("INSERT INTO submission_projects VALUES (?,?)", (response["id"], project))
             writer._record_attempt_addresses(response)
     writer.db.close()
 

@@ -67,7 +67,7 @@ def _rollout(graph, steps, state=None):
     key = jax.random.key(1)
     if state is None:
         state = graph.init_state(key=key)
-    values, state, _ = graph.rollout_with_trace(
+    values, state, _, _ = graph.rollout_with_trace_and_history(
         {"Drive": jnp.broadcast_to(jnp.array([2.0, 5.0]), (steps, 2))},
         state, key=key, n_steps=steps, trace=(),
     )

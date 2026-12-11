@@ -16,11 +16,10 @@ from feedbax.persistence.content_materialization import (
 
 def _content_bindings(tmp_path: Path) -> tuple[tuple[ContentBinding, ...], ImmutableArtifactBlobProvider]:
     provider = ImmutableArtifactBlobProvider(tmp_path / "content-store")
-    selected = tmp_path / "selected"
-    selected.mkdir()
-    (selected / "checkpoint.json").write_bytes(b"checkpoint")
-    (selected / "manifest.json").write_text("manifest", encoding="utf-8")
-    tree = provider.ingest_tree(selected)
+    tree = provider.store_tree_members({
+        "checkpoint.json": provider.store_object(b"checkpoint"),
+        "manifest.json": provider.store_object(b"manifest"),
+    })
     return (
         ContentBinding(binding_name="paired_trial_bank", root_kind="manifest-store", tree=tree),
         ContentBinding(binding_name="training", root_kind="manifest-store", tree=tree),

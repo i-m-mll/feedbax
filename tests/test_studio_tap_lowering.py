@@ -183,7 +183,7 @@ def test_serialized_recurrent_tap_preserves_owned_state_reset_and_distinguishes_
     )
     np.testing.assert_allclose(outputs["read"], first)
     np.testing.assert_allclose(next(iter(carry.values())), first_write)
-    trajectory, _, _ = graph.rollout_with_trace(inputs, state, key=jr.key(2), n_steps=2, trace=())
+    trajectory, _, _, _ = graph.rollout_with_trace_and_history(inputs, state, key=jr.key(2), n_steps=2, trace=())
     np.testing.assert_allclose(trajectory["read"], [first, [8, 10]])
     np.testing.assert_allclose(trajectory["plant"], [[4, 5], [5, 6]])
 

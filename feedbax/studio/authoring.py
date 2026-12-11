@@ -498,10 +498,6 @@ class _StepFields:
             name or path[-1:],
         )
 
-    def named_documents(self, field: str) -> tuple[str, ...]:
-        reference = _read(DocumentReference, self.payload.get(field))
-        return (reference.document,) if reference else ()
-
     def checkpoint_boundary(self, read_plan: _ReadPlan, policy) -> tuple[int, tuple[str, ...]] | None:
         checkpoint = self.step.inputs["checkpoint"]
         assert isinstance(checkpoint, StepReference)

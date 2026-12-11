@@ -5,7 +5,7 @@ import jax.random as jr
 import pytest
 
 from feedbax.builtins.runtime.channel import Channel, toggle_channel_noise
-from feedbax.runtime import Graph
+from feedbax.runtime.graph import Graph
 from feedbax.runtime.noise import Normal
 
 
@@ -63,7 +63,7 @@ def test_nested_channel_toggles_reuse_carry_with_the_delay_queue_intact():
 
     @eqx.filter_jit
     def rollout(graph, signal, carry):
-        outputs, carry, _ = graph.rollout_with_trace(
+        outputs, carry, _, _ = graph.rollout_with_trace_and_history(
             {"input": signal, "instant": signal}, carry, key=key, n_steps=len(signal), trace=()
         )
         return outputs, carry

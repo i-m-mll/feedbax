@@ -11,7 +11,6 @@ import stat
 import sys
 import threading
 import time
-import unicodedata
 import uuid
 from collections import OrderedDict
 from collections.abc import Buffer, Callable, Hashable, Mapping, Sequence
@@ -964,7 +963,6 @@ class ImmutableArtifactBlobProvider:
         return True
 
     def _require_named_objects(self, value: dict[str, JsonValue]) -> None:
-        from feedbax.contracts.code_validity import CheckpointEvidenceRoot
         from feedbax.contracts.store_closure import STORE_CLOSURE_REF_SCHEMA, ReceiptRoot, StoreClosureRef
 
         if value.get("schema_version") != STORE_CLOSURE_REF_SCHEMA:
@@ -972,8 +970,6 @@ class ImmutableArtifactBlobProvider:
         for root in StoreClosureRef.model_validate(value).roots:
             if isinstance(root, ReceiptRoot):
                 ref = root.receipt
-            elif isinstance(root, CheckpointEvidenceRoot):
-                ref = root.evidence
             elif isinstance(root, ContentTreeRef):
                 ref = root.descriptor
             else:
@@ -1287,46 +1283,6 @@ class ImmutableArtifactBlobProvider:
                 validate(path)
         return True
 
-    def ingest_tree(self, source_root: Path | str) -> ContentTreeRef:
-        """Ingest a canonical regular-file tree with identity independent of its role."""
-        with self._exclusive_lock():
-            return self._ingest_tree_locked(source_root)
-
-    def _ingest_tree_locked(self, source_root: Path | str) -> ContentTreeRef:
-        """Ingest a tree while publication and GC share one store transaction."""
-        source = _canonicalize_trusted_system_aliases(_validate_explicit_root(source_root))
-        try:
-            source_stat = source.stat(follow_symlinks=False)
-            resolved = source.resolve(strict=True)
-        except OSError as exc:
-            raise ArtifactBlobContainmentError("content-tree source root is unavailable") from exc
-        if resolved != source or not stat.S_ISDIR(source_stat.st_mode):
-            raise ArtifactBlobContainmentError(
-                "content-tree source root must be a canonical non-symlink directory"
-            )
-        directories: list[str] = []
-        files: list[ContentTreeFile] = []
-        root_descriptor = open_existing_directory(
-            source,
-            error_factory=ArtifactBlobContainmentError,
-            context="content-tree source root",
-        )
-        try:
-            self._ingest_tree_directory(root_descriptor, (), directories, files)
-            after = os.stat(source, follow_symlinks=False)
-            opened_after = os.fstat(root_descriptor)
-            if _file_state(source_stat) != _file_state(after) or _file_state(
-                source_stat
-            ) != _file_state(opened_after):
-                raise ArtifactBlobIntegrityError("content-tree source changed during ingest")
-        finally:
-            os.close(root_descriptor)
-        tree = ContentTree(
-            directories=tuple(sorted(directories)),
-            files=tuple(sorted(files, key=lambda entry: entry.relative_path)),
-        )
-        return self.store_tree(tree)
-
     def store_tree(self, tree: ContentTree) -> ContentTreeRef:
         """Store a canonical descriptor whose members already have exact content references."""
         descriptor = self.store_object(canonical_json_v1_bytes(tree.model_dump(mode="json")))
@@ -1551,80 +1507,6 @@ class ImmutableArtifactBlobProvider:
             raise ArtifactBlobIntegrityError(f"manifest reference must be one regular file: {path}")
         return self._read_canonical_blob(path, path_stat.st_size)
 
-    def _ingest_tree_directory(
-        self,
-        directory_descriptor: int,
-        relative: tuple[str, ...],
-        directories: list[str],
-        files: list[ContentTreeFile],
-    ) -> None:
-        children = sorted(
-            os.scandir(directory_descriptor), key=lambda entry: os.fsencode(entry.name)
-        )
-        for child in children:
-            name = child.name
-            if unicodedata.normalize("NFC", name) != name:
-                raise ArtifactBlobContainmentError(
-                    "content-tree member names must use NFC Unicode normalization"
-                )
-            before = child.stat(follow_symlinks=False)
-            path = PurePosixPath(*relative, name).as_posix()
-            if stat.S_ISDIR(before.st_mode):
-                child_descriptor = open_existing_directory(
-                    name,
-                    error_factory=ArtifactBlobContainmentError,
-                    context=f"content-tree directory {path}",
-                    dir_fd=directory_descriptor,
-                )
-                directories.append(path)
-                try:
-                    self._ingest_tree_directory(
-                        child_descriptor,
-                        (*relative, name),
-                        directories,
-                        files,
-                    )
-                    after = os.fstat(child_descriptor)
-                    current = os.stat(name, dir_fd=directory_descriptor, follow_symlinks=False)
-                    if _file_state(before) != _file_state(after) or _file_state(
-                        before
-                    ) != _file_state(current):
-                        raise ArtifactBlobIntegrityError(
-                            f"content-tree directory changed during ingest: {path}"
-                        )
-                finally:
-                    os.close(child_descriptor)
-            elif stat.S_ISREG(before.st_mode):
-                if before.st_nlink != 1:
-                    raise ArtifactBlobContainmentError(
-                        f"content-tree files must have exactly one hard link: {path}"
-                    )
-                descriptor, opened = open_existing_file(
-                    name,
-                    rigor=SecurePathRigor.SINGLE_LINK_FILE_IDENTITY,
-                    error_factory=ArtifactBlobContainmentError,
-                    context=f"content-tree file {path}",
-                    dir_fd=directory_descriptor,
-                )
-                try:
-                    data = _read_file_descriptor(descriptor)
-                    after = os.fstat(descriptor)
-                    current = os.stat(name, dir_fd=directory_descriptor, follow_symlinks=False)
-                    if (
-                        _file_state(before) != _file_state(opened)
-                        or _file_state(opened) != _file_state(after)
-                        or _file_state(before) != _file_state(current)
-                    ):
-                        raise ArtifactBlobIntegrityError(
-                            f"content-tree file changed during ingest: {path}"
-                        )
-                finally:
-                    os.close(descriptor)
-                files.append(ContentTreeFile(relative_path=path, object=self.store_object(data)))
-            else:
-                raise ArtifactBlobContainmentError(
-                    f"content-tree members must be regular files or directories: {path}"
-                )
 
 
     def _canonical_path(self, digest: str) -> Path:

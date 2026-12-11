@@ -186,12 +186,6 @@ class TestCanonicalSixMuscleDefaults:
             muscle_config.moment_arms,
             default_6muscle_2link_moment_arms(),
         )
-        assert len(muscle_config.origin_frames) == 6
-        assert len(muscle_config.insertion_frames) == 6
-        assert muscle_config.origin_frames[0].body == "world"
-        assert muscle_config.origin_frames[0].pos.shape == (3,)
-        assert muscle_config.insertion_frames[4].body == "link1"
-        assert muscle_config.insertion_frames[4].pos.shape == (3,)
 
     def test_legacy_muscled_arm_defaults_match_canonical_geometry(self):
         arm = MuscledArm(
@@ -226,15 +220,7 @@ class TestCanonicalSixMuscleDefaults:
 
         assert jnp.allclose(plant.moment_arms, muscle_config.moment_arms)
         assert jnp.allclose(
-            plant.current_musculotendon_lengths(state),
-            plant.musculotendon_lengths(state.skeleton.angle),
-        )
-        assert jnp.allclose(
             plant.musculotendon_velocities(state.skeleton.d_angle),
-            jnp.zeros(6),
-        )
-        assert jnp.allclose(
-            plant.current_muscle_activations(state),
             jnp.zeros(6),
         )
 

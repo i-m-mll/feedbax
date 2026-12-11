@@ -116,7 +116,7 @@ def test_library_controller_rolls_out_the_shifted_estimate_from_schedule_step_ze
         reset = execution.reset.prepare(
             graph, trial.inits, key=key, inputs=inputs, input_series=True, reset_values=trial.variables,
         )
-        result, _, _ = graph.rollout_with_trace(
+        result, _, _, _ = graph.rollout_with_trace_and_history(
             inputs, reset.state, key=key, n_steps=3, trace=(), cycle_init=reset.cycle_init,
         )
     np.testing.assert_allclose(result["Estimate"][:, 0], estimates, rtol=0, atol=1e-12)
@@ -183,7 +183,7 @@ def test_lqg_cancels_same_step_command_innovation_and_minimizes_the_hold_cost(tm
         assert isinstance(synthesized, PreparedSynthesis), synthesized
         model = synthesized.model
         key = jax.random.key(0)
-        outputs, _, traces = model.rollout_with_trace({}, model.init_state(key=key), key=key, n_steps=3, trace=(
+        outputs, _, traces, _ = model.rollout_with_trace_and_history({}, model.init_state(key=key), key=key, n_steps=3, trace=(
             GraphTraceRequest("port", "innovation", scope=("controller",), node="innovation", port="out"),
         ))
 

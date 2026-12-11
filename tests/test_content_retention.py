@@ -10,9 +10,9 @@ from feedbax.contracts.artifact_custody import (
     ContentRetentionTarget,
     ContentRootRecord,
 )
-from feedbax.persistence import ContentRetentionError, ImmutableArtifactBlobProvider
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.content_retention import ContentRetentionError
 from tests.support.store_walk import walked
-
 
 pytestmark = pytest.mark.feedbax_contract
 
@@ -22,12 +22,8 @@ def _object_target(reference) -> ContentRetentionTarget:
 
 
 def test_tree_root_holds_its_full_closure_and_nothing_else(tmp_path: Path) -> None:
-    source = tmp_path / "source"
-    source.mkdir()
-    (source / "one").write_bytes(b"one")
-    (source / "two").write_bytes(b"two")
     provider = ImmutableArtifactBlobProvider(tmp_path / "store")
-    tree_ref = provider.ingest_tree(source)
+    tree_ref = provider.store_tree_members({"one": provider.store_object(b"one"), "two": provider.store_object(b"two")})
     orphan = provider.store_object(b"orphan")
     provider.register_root(
         ContentRootRecord(

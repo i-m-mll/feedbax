@@ -286,31 +286,6 @@ class MuscleConfig(eqx.Module):
         """Number of joints."""
         return self.moment_arms.shape[1]
 
-    @property
-    def origin_frames(self) -> tuple[MuscleAttachmentFrame, ...]:
-        """Origin attachment frames for each muscle.
-
-        Returns:
-            One frame per muscle.  Each frame contains the body name and local
-            attachment position, shape ``(3,)`` [m].
-        """
-        return tuple(
-            MuscleAttachmentFrame(body=body, pos=self.origin_pos[i])
-            for i, body in enumerate(self.origin_body)
-        )
-
-    @property
-    def insertion_frames(self) -> tuple[MuscleAttachmentFrame, ...]:
-        """Insertion attachment frames for each muscle.
-
-        Returns:
-            One frame per muscle.  Each frame contains the body name and local
-            attachment position, shape ``(3,)`` [m].
-        """
-        return tuple(
-            MuscleAttachmentFrame(body=body, pos=self.insertion_pos[i])
-            for i, body in enumerate(self.insertion_body)
-        )
 
 
 def default_muscle_config(

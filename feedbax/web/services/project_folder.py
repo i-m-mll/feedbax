@@ -107,19 +107,11 @@ class ProjectFolderService(ProjectFolder):
                 self._task_choice_problems.popitem(last=False)
         return problems
 
-    def open_selected_folder(self, folder: Path) -> StudioProjectDocument:
-        """Open a folder selected through the private native control socket."""
-        return self.open_native_folder(folder)[0]
-
     def open_native_folder(
         self, folder: Path, expected_inode: int | None = None,
     ) -> tuple[StudioProjectDocument, ProjectFolderLocation]:
         location = self.select_native_folder(folder, expected_inode)
         return self.open_native_selection(location), location
-
-    def open_native_document(self, file: Path) -> tuple[StudioProjectDocument, ProjectFolderLocation]:
-        location = self.select_native_document(file)
-        return self.open_native_selection(location, declaration=file.name), location
 
     def select_native_document(self, file: Path, expected_inode: int | None = None) -> ProjectFolderLocation:
         if not file.is_absolute() or ".." in file.parts or not file.name.endswith(PROJECT_DECLARATION_SUFFIX):

@@ -137,7 +137,7 @@ def test_noncontiguous_group_preserves_rollout_and_gradient(delay, initial_value
         requests = (GraphTraceRequest("graph_output", "result", port="result"),)
         if graph is second.graph:
             requests += (GraphTraceRequest("port", "first scale", node="a", port="output", scope=(group,)),)
-        outputs, _, trace = graph.rollout_with_trace(
+        outputs, _, trace, _ = graph.rollout_with_trace_and_history(
             {"signal": signal}, graph.init_state(key=jax.random.key(5)), n_steps=signal.size,
             key=jax.random.key(5),
             trace=requests,
@@ -2054,7 +2054,7 @@ def test_discrete_mechanics_effector_reads_start_velocity_in_curl_loop(kind):
     spec = lower_model_document(document, registry).graph
     graph = compile_graph(GraphDocument(graph=spec), registry).graph
     key = jax.random.key(4)
-    outputs, _, traces = graph.rollout_with_trace(
+    outputs, _, traces, _ = graph.rollout_with_trace_and_history(
         {}, graph.init_state(key=key), key=key, n_steps=5,
         trace=(GraphTraceRequest("port", "effector", node="plant", port="effector"),),
     )
@@ -2100,7 +2100,7 @@ def test_serial_mechanics_hold_samples_this_step_and_delay_adds_five_steps():
     initial = graph.nodes["arm"].initial_outputs(graph.nodes["arm"].state_view(state))["pos"]
     (hold_node,) = [name for name in lowered.graph.nodes if name.startswith("_model_hold_")]
     trace = (GraphTraceRequest("port", "sample", node=hold_node, port="output"),)
-    outputs, _, traces = graph.rollout_with_trace(
+    outputs, _, traces, _ = graph.rollout_with_trace_and_history(
         {}, state, n_steps=10, key=key, trace=trace,
     )
     np.testing.assert_array_equal(traces["sample"][0], initial)
@@ -2118,7 +2118,7 @@ def test_serial_mechanics_hold_samples_this_step_and_delay_adds_five_steps():
     delayed = compile_graph(GraphDocument(graph=linked.graph), registry).graph
     carries = delayed.initial_cycle_port_values(delayed.init_state(key=key))
     np.testing.assert_array_equal(carries[hold_node, "input"], np.stack([initial] * 5))
-    _, _, delayed_traces = delayed.rollout_with_trace(
+    _, _, delayed_traces, _ = delayed.rollout_with_trace_and_history(
         {}, delayed.init_state(key=key), n_steps=10, key=key, trace=trace,
     )
     np.testing.assert_array_equal(delayed_traces["sample"][:5], np.stack([initial] * 5))

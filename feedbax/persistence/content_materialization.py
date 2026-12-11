@@ -57,9 +57,6 @@ class ContentInputProjection:
     trees: tuple[tuple[ContentTreeRef, ContentTree], ...]
     objects: tuple[ContentObjectRef, ...]
 
-    @property
-    def unique_bytes(self) -> int:
-        return sum(item.size_bytes for item in self.objects)
 
 
 def acquire_content_projection_lease(

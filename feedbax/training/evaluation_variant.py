@@ -39,14 +39,6 @@ class EvaluationVariant:
     source_overrides: Mapping[str, float]
     edit_origins: Mapping[tuple[str, ...], str] = field(compare=False)
 
-    def edit_location(self, model_path: str) -> str | None:
-        """Trace a resolved graph diagnostic back to the contributing edit."""
-        tokens = tuple(
-            token.replace("~1", "/").replace("~0", "~") for token in model_path.split("/")[1:]
-        )
-        _, wires = _addressable_graph(self.graph)
-        return _edit_location(tokens, wires, self.edit_origins)
-
     def task_refusal(self, problem: Problem) -> CannotRun:
         """Locate a failed trial pairing at the responsible Task edit when identifiable."""
         path = tuple(map(str, problem.path))

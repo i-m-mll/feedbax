@@ -823,36 +823,6 @@ class CompliantTendonHillMuscle(DAEComponent[CompliantTendonState]):
         }
         return outputs, state
 
-    def compute_constraint_residual(
-        self,
-        state: CompliantTendonState,
-        mt_length: Array,
-    ) -> Array:
-        """Compute force equilibrium constraint residual.
-
-        For a well-solved DAE, this should be close to zero.
-
-        Args:
-            state: Current muscle state.
-            mt_length: Current musculotendon length.
-
-        Returns:
-            Residual: F_fiber * cos(alpha) - F_tendon.
-        """
-        tendon_length = self.compute_tendon_length(state.fiber_length, mt_length)
-        tendon_force = self.compute_tendon_force(tendon_length)
-
-        # Need fiber velocity to compute fiber force
-        # For constraint check, assume equilibrium (zero residual) means correct velocity
-        cos_alpha = jnp.cos(self.compute_pennation_angle(state.fiber_length))
-        required_fiber_force = tendon_force / cos_alpha
-
-        # Compute actual fiber force at zero velocity (isometric approximation)
-        isometric_fiber_force = self.compute_fiber_force(
-            state.activation, state.fiber_length, jnp.zeros(())
-        )
-
-        return required_fiber_force - isometric_fiber_force
 
 
 # ============================================================================

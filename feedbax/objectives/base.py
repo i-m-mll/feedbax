@@ -3,7 +3,7 @@
 import functools as ft
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Optional, Self, Tuple, TypeVar
+from typing import Optional, Self, Tuple, TypeVar
 
 import equinox as eqx
 import jax.numpy as jnp
@@ -90,16 +90,6 @@ class TermTree[T](Mapping[str, "TermTree"]):
             weight=weight,
             leaf_fn=leaf_fn,
             # originator=originator,
-        )
-
-    def with_weight(self, weight: float) -> Self:
-        return TermTree(
-            label=self.label,
-            names=self.names,
-            children=self.children,
-            value=self.value,
-            leaf_fn=self.leaf_fn,
-            weight=weight,
         )
 
     def fold(
@@ -200,12 +190,6 @@ class TermTree[T](Mapping[str, "TermTree"]):
             out[path] = (w * arr) if apply_weights else arr
         return out
 
-    def iter_items(self, *, include_root: bool = False):
-        """Yield (path, leaf_node) for all leaves (no weights, no reduction)."""
-        for path, node, _ in self._walk_leaves(include_root=include_root, apply_weights=False):
-            if node.value is not None:
-                yield path, node
-
     def __len__(self):
         return len(self.children)
 
@@ -217,5 +201,3 @@ class TermTree[T](Mapping[str, "TermTree"]):
         return self.children[i]
 
 
-def is_termtree(x):
-    return isinstance(x, TermTree)
