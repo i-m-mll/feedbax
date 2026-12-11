@@ -14,7 +14,8 @@ import threading
 
 import pytest
 
-from feedbax.host import HostClient, HostError
+from feedbax.contracts.refusal import Refused
+from feedbax.host import HostClient
 from feedbax.host import client as host_client
 from feedbax.host.io import encode, socket_path
 from feedbax.host.protocol import VERSION
@@ -130,9 +131,9 @@ def test_an_admit_whose_answer_is_lost_before_the_host_committed_fails(tmp_path,
     def admit(host: _Host, connection: socket.socket) -> None:
         pass
 
-    with _serving(tmp_path, admit) as (_, client), pytest.raises(HostError) as raised:
+    with _serving(tmp_path, admit) as (_, client), pytest.raises(Refused) as raised:
         _admit(client)
-    assert raised.value.code == "disconnected"
+    assert raised.value.refusals[0].code in ("host_disconnected", "host_unanswered")
 
 
 @pytest.mark.real_process("The client's wait windows end on the real clock, and each end sends a ping.")
@@ -143,7 +144,7 @@ def test_an_admit_on_a_host_that_stops_answering_fails_with_an_unknown_outcome(t
         host.silent.set()
         host.silent_until.wait(HANG_SECONDS)
 
-    with _serving(tmp_path, admit) as (host, client), pytest.raises(HostError) as raised:
+    with _serving(tmp_path, admit) as (host, client), pytest.raises(Refused) as raised:
         _admit(client)
-    assert raised.value.code == "outcome_unknown"
+    assert raised.value.refusals[0].code == "outcome_unknown"
     assert host.after_silence == 1, "one ping, of half the hang limit, after a window of the other half"

@@ -22,7 +22,8 @@ from feedbax.contracts.execution_target import attempt_target
 from feedbax.contracts.request_refs import BestRank
 from feedbax.persistence.checkpoint_selection import requested_checkpoint_selection
 from feedbax.host.live_evaluate import PLACEMENT_EVENT
-from feedbax.host.protocol import HostError, LIGHT_ENTRYPOINT, MANAGED_ENTRYPOINTS
+from feedbax.contracts.refusal import Refused, RetainedAttemptElsewhere, StoreUnreadable
+from feedbax.host.protocol import LIGHT_ENTRYPOINT, MANAGED_ENTRYPOINTS
 from feedbax.host.records import DeferredReuse
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
@@ -42,17 +43,6 @@ _RESERVATION = TypeAdapter(DeferredReuse)
 
 _ROOTS = TypeAdapter(dict[str, Path])
 _UNAVAILABLE = (KeyError, OSError, TypeError, ValueError)
-
-
-class RetainedAttemptElsewhere(HostError):
-    """A reader tied to one attempt asked for the attempt a reused result retains, which was made on another Host and
-    has no job here."""
-
-    def __init__(self) -> None:
-        super().__init__(
-            "retained_attempt_elsewhere",
-            "The reused result was made on another Host, which keeps its checkpoints; run its row again to read them here.",
-        )
 
 
 class DeferredAdmissions:
@@ -89,7 +79,7 @@ class DeferredAdmissions:
             ):
                 raise ValueError("Deferred reuse requires exact producer edges or a result the Store does not keep.")
         except (*_UNAVAILABLE, OverflowError) as error:
-            raise HostError("invalid_request", str(error)) from error
+            raise Refused(StoreUnreadable(detail=str(error))) from error
         self.db.execute(
             """INSERT INTO deferred_reuses(job, attempt, receipt, policy, threshold_seconds, roots)
                VALUES (?, ?, ?, ?, ?, ?)""",
@@ -131,7 +121,7 @@ class DeferredAdmissions:
         if reservation is None:
             return row
         if self.store.get(reservation["attempt"]) is None:
-            raise RetainedAttemptElsewhere()
+            raise Refused(RetainedAttemptElsewhere())
         view = self.store._success_view(json.loads(row["data"])["manifest_root"])
         return self._source(row, reservation, view)
 

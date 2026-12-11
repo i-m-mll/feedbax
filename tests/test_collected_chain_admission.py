@@ -162,9 +162,11 @@ def test_a_train_started_from_a_collected_train_reports_its_source(inline_host, 
     assert attempt.checkpoint_source.completed_updates == 4
 
 
-# Catches a defect in the Host's admission that reaches a client as raw exception text, naming no run (7e9cb83).
-def test_a_defect_in_admission_names_the_run_and_not_the_exception(inline_host, tmp_path, monkeypatch):
-    from feedbax.host import HostError
+# Catches a defect in the Host's admission that reaches a client as raw exception text, or is logged naming no run (7e9cb83).
+def test_a_defect_in_admission_reaches_the_client_as_a_ref_and_the_log_names_the_run(
+    inline_host, tmp_path, monkeypatch, caplog,
+):
+    from feedbax.host import HostDefect
     from feedbax.host.store import Store
 
     def defect(self, job):
@@ -174,10 +176,10 @@ def test_a_defect_in_admission_names_the_run_and_not_the_exception(inline_host, 
     plan = save_chain(folders, chain_project("last"), tmp_path / "results")
     train = next(run for run in plan.plan.runs if run.kind == "train")
     monkeypatch.setattr(Store, "_validate_job", defect)
-    with pytest.raises(HostError) as raised:
+    with pytest.raises(HostDefect) as raised:
         JobService(inline_host, new_application_registry_bundle()).admit_plan(
             folders, plan, run_keys=(train.key,), token=token("defect"),
         )
-    assert raised.value.code == "admission_failed"
     assert "Defect" not in str(raised.value)
-    assert plan.plan.steps[train.key.variant, train.key.step].name in str(raised.value)
+    (logged,) = [record for record in caplog.records if raised.value.ref in record.getMessage()]
+    assert plan.plan.steps[train.key.variant, train.key.step].name in " ".join(logged.exc_info[1].__notes__)

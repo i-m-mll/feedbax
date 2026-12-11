@@ -8,7 +8,8 @@ import sys
 import time
 
 from feedbax.desktop.release import AppPaths
-from feedbax.host import HostClient, HostError
+from feedbax.contracts.refusal import HostDisconnected, HostUnanswered, Refused
+from feedbax.host import HostClient
 from tests.support.browser_seed_actions import NonSeed
 from tests.support.application_registry import application_regions, application_registries
 
@@ -55,8 +56,8 @@ def restart(paths, host, project, attempt):
     while time.monotonic() < deadline:
         try:
             new_pid = host.ping()["pid"]
-        except HostError as error:
-            if error.code != "disconnected":
+        except Refused as error:
+            if not isinstance(error.refusals[0], (HostDisconnected, HostUnanswered)):
                 raise
         else:
             if new_pid != old_pid:

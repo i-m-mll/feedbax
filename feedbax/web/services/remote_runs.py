@@ -38,7 +38,6 @@ from feedbax.contracts.jobs import (
 from feedbax.orchestration.project_lock import ProjectLock
 from feedbax.orchestration.repo_snapshot import RepoSnapshotError
 from feedbax.planner.project_plan import PlannedRun, RunKey
-from feedbax.host import HostError
 from feedbax.host.logs import LogPart
 from feedbax.host.protocol import LIVE_STATES, JsonObject
 from feedbax.contracts.train_guard import Guard
@@ -736,7 +735,7 @@ class StudioRemoteRuns:
             self._opening_error(session_id, None)
             log.warning("Approved runs %s were not confirmed: %s", session_id, error)
             self.acknowledge_opening(session_id)
-        except (HostError, OSError, SessionError, Refused) as error:
+        except (OSError, SessionError, Refused) as error:
             if self._opening_error(session_id, str(error)):
                 log.warning("Approved runs %s await recovery: %s", session_id, error)
         except Exception:
@@ -798,7 +797,7 @@ class StudioRemoteRuns:
                     # A newer pass recorded a different entry than the one queued: take that one instead.
                     stale = {job for job in wanted if job not in collected and live.get(job, wanted[job]) != wanted[job]}
                     wanted = {job: live[job] for job in advanced | stale if job in live}
-            except (HostError, OSError, JobConflict, SessionError, Refused, ValueError):
+            except (OSError, JobConflict, SessionError, Refused, ValueError):
                 log.exception("Result collection is unresolved for %s on %s", project, session_id)
             finally:
                 with self._lock:
@@ -925,7 +924,7 @@ class StudioRemoteRuns:
                     cutoff = round(state["expires_at"] * 1000)
                     if state["session_id"] != str(session_id) or cutoff != record.launch.ends_at_ms:
                         raise SessionError("The machine did not confirm the authorized cutoff.")
-                except (HostError, OSError, SessionError, Refused) as error:
+                except (OSError, SessionError, Refused) as error:
                     self._forget_session(session_id)
                     if previous is None or previous.reachable:
                         log.info("Venue %s is unreachable: %s", session_id, error)

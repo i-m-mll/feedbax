@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from feedbax.contracts.refusal import Refused
 from feedbax.contracts.checkpoint_projection import ContinuationEncoding
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.jobs import StudioSubmissionActor, StudioTrainMetricHistory
@@ -22,7 +23,7 @@ from feedbax.contracts.request_refs import NamedMember, ProductRef
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef, read_store_closure_ref
 from feedbax.contracts.studio_project import StudioProjectCreateFiles, StudioProjectPatch
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
-from feedbax.host import HostError, Job, Launch
+from feedbax.host import Job, Launch
 from feedbax.persistence.completion import CompletionFileError
 from feedbax.host.job_completion import verify_bound_training_completion, verify_training_model_product
 from feedbax.jobs import JobConflict, JobService
@@ -276,8 +277,8 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
                 return True
             try:
                 row = job_row(inline_host, attempt)
-            except HostError as error:
-                if error.code != "disconnected":
+            except Refused as error:
+                if error.refusals[0].code not in ("host_disconnected", "host_unanswered"):
                     raise
                 return marker.exists()
             if row and row["state"] in {"failed", "blocked", "stopped"}:
@@ -293,8 +294,8 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
         def recovered():
             try:
                 return job_row(inline_host, attempt, "failed" if damage_committed_state else "succeeded")
-            except HostError as error:
-                if error.code != "disconnected":
+            except Refused as error:
+                if error.refusals[0].code not in ("host_disconnected", "host_unanswered"):
                     raise
                 return None
 

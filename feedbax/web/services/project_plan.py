@@ -165,7 +165,6 @@ from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.dataset import Dataset
 from feedbax.persistence.dataset import open_stored_dataset, read_descriptor_object
-from feedbax.host import HostError
 from feedbax.host.job_completion import read_stored_training_binding
 from feedbax.host.held_outputs import HELD_DIRECTORY
 from feedbax.host.light_jobs import dataset_member
@@ -1759,7 +1758,7 @@ class ProjectPlanService:
                     check.draining = False
                     return
                 _log.exception("The statuses of %s could not be checked", check.project_id)
-                code = error.code if isinstance(error, HostError) else "check_failed"
+                code = error.refusals[0].code if isinstance(error, Refused) else "check_failed"
                 with kept.lock:
                     failed = [at for at in batch if _held_check(kept, at) < number]
                     for at in failed:
@@ -1865,7 +1864,7 @@ class ProjectPlanService:
             at = self.jobs.host.stopped_checkpoint(
                 job_id, project=self.folders.project_id(project_id), manifest_root=str(text.store_path),
             )
-        except HostError as error:
+        except Refused as error:
             if not host_absent(error):
                 raise
             at = None
@@ -2060,7 +2059,7 @@ class ProjectPlanService:
                 project=settled.project_id, job_id=job_id, start_host=False,
                 attempt_addresses=(str(settled.store_path), list(nodes)),
             )
-        except HostError as error:
+        except Refused as error:
             if not host_absent(error):
                 raise
             return []

@@ -825,7 +825,7 @@ class StudioPlanStepChecked(StrictModel):
 class StudioPlanCheckFailed(StrictModel):
     """A check of some of a revision's steps failed, sent on the event connection in place of their shares.
 
-    ``code`` is a Host error code the `train-runs` route gives, or `check_failed` for any other failure.
+    ``code`` is the code of the refusal the check met, or `check_failed` for any other failure.
     """
 
     project_id: ProjectName

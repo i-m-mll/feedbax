@@ -20,7 +20,8 @@ import sqlite3
 
 import pytest
 
-from feedbax.host import HostError, frames, ladder, logs
+from feedbax.contracts.refusal import Refused
+from feedbax.host import frames, ladder, logs
 from feedbax.host.store import Store, jobs_written_to_store
 
 FIXTURE = Path(__file__).parent / "fixtures" / "host_ladder"
@@ -107,19 +108,19 @@ def test_a_database_at_a_version_this_code_does_not_know_is_refused(tmp_path):
     Store(database).db.close()
     with closing(sqlite3.connect(database)) as db:
         db.execute(f"PRAGMA user_version={ladder.VERSION + 1}")
-    with pytest.raises(HostError) as refused:
+    with pytest.raises(Refused) as refused:
         Store(database)
-    assert refused.value.code == "host_database_unknown"
-    with pytest.raises(HostError) as refused:
+    assert refused.value.refusals[0].code == "host_database_unknown"
+    with pytest.raises(Refused) as refused:
         jobs_written_to_store(database, "store", since=None, until=None)
-    assert refused.value.code == "host_database_unknown"
+    assert refused.value.refusals[0].code == "host_database_unknown"
 
 
 def test_the_store_command_refuses_a_database_the_host_has_not_converted(tmp_path):
     database = _restored(tmp_path)
-    with pytest.raises(HostError) as refused:
+    with pytest.raises(Refused) as refused:
         jobs_written_to_store(database, "store", since=None, until=None)
-    assert refused.value.code == "host_database_unconverted"
+    assert refused.value.refusals[0].code == "host_database_unconverted"
 
 
 def test_a_train_queued_under_the_earlier_launch_ends_with_an_outcome_that_says_to_run_it_again(tmp_path):

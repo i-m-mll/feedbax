@@ -14,7 +14,12 @@ from pathlib import Path
 from typing import cast
 
 from feedbax.contracts.execution_target import HostRuntime
+from feedbax.contracts.refusal import (
+    HostClientClosed, HostDidNotStart, HostDidNotStop, HostDisconnected, HostSourceDiffers, HostUnanswered,
+    MessageTooLarge, OutcomeUnknown, Refused,
+)
 from feedbax.host import logs
+from feedbax.host.errors import failure
 from feedbax.host.io import OWNER_ENV, decode_line, encode, private_directory, socket_path
 from feedbax.host.protocol import (
     HANG_SECONDS,
@@ -29,7 +34,6 @@ from feedbax.host.protocol import (
     ReadAgainPage,
     ShutdownMode,
     Job,
-    HostError,
     Json,
     JsonObject,
     Launch,
@@ -73,21 +77,16 @@ def launch_host(
     return process
 
 
-class Unanswered(HostError):
-    """A request that may have reached the Host, whose answer did not arrive: a write in it may have committed."""
+class Unanswered(Refused):
+    """A request that may have reached the Host, whose answer did not arrive: a write in it may have committed. The
+    transport's error is its cause."""
 
-    def __init__(self, message: str):
-        super().__init__("disconnected", message)
+    def __init__(self) -> None:
+        super().__init__(HostUnanswered())
 
 
 class HostSilent(Unanswered):
     """A write whose answer did not arrive from a Host that then stopped answering `ping`."""
-
-
-_OUTCOME_UNKNOWN = (
-    "The Host stopped answering during the admission, so whether it started the runs is unknown. "
-    "Running the command again is safe."
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,8 +116,8 @@ class _WhileWriting:
     def __call__(self) -> bool:
         try:
             reply = self._ping(self.window)
-        except HostError as error:
-            raise HostSilent("The Host stopped answering.") from error
+        except Refused as error:
+            raise HostSilent() from error
         return "writing" in reply or time.monotonic() < self._deadline
 
 
@@ -154,8 +153,9 @@ class StdioAttachment:
         if not isinstance(reply, dict) or reply.keys() not in ({"value"}, {"error"}):
             raise EOFError("Host attachment returned an invalid reply.")
         if "error" in reply and (
-            not isinstance(reply["error"], dict) or reply["error"].keys() != {"code", "message"}
-            or any(not isinstance(value, str) for value in reply["error"].values())
+            not isinstance(error := reply["error"], dict)
+            or not (error.keys() == {"defect"} and isinstance(error["defect"], str))
+            and not (error.keys() == {"refusals"} and isinstance(error["refusals"], list) and error["refusals"])
         ):
             raise EOFError("Host attachment returned an invalid error reply.")
         return cast(JsonObject, reply)
@@ -193,13 +193,10 @@ def require_matching_host(host: "HostClient", expected: HostSource) -> None:
     if not isinstance(source, dict) or source.get("sha256") != expected["sha256"]:
         reported_path = source.get("package", "unreported") if isinstance(source, dict) else "unreported"
         reported_digest = source.get("sha256", "unreported") if isinstance(source, dict) else "unreported"
-        raise HostError(
-            "source_differs",
-            f"Studio cannot use Host PID {running['pid']} at {host.root}. "
-            f"The Host loaded {reported_path} ({reported_digest}); "
-            f"this process uses {expected['package']} ({expected['sha256']}). "
-            "Stop that Host when its jobs are safe to stop, then try again.",
-        )
+        raise Refused(HostSourceDiffers(
+            pid=running["pid"], loaded=reported_path, loaded_sha256=reported_digest,
+            package=expected["package"], sha256=expected["sha256"],
+        ))
 
 
 @contextlib.contextmanager
@@ -289,9 +286,7 @@ class HostClient:
                         continue
                     starting = process.returncode is None or held
                     if not starting or time.monotonic() >= deadline:
-                        raise HostError(
-                            "unavailable", f"Host did not start. See {self.root / 'host.log'}."
-                        ) from error
+                        raise Refused(HostDidNotStart()) from error
                     time.sleep(0.02)
 
     def _host_lock_held(self) -> bool:
@@ -307,7 +302,7 @@ class HostClient:
     def _exchange(self, message: bytes, *, timeout: float, wait: Wait, start_host: bool) -> JsonObject:
         with self._start_lock:
             if self._closed:
-                raise HostError("closed", "This Host client is closed.")
+                raise Refused(HostClientClosed())
         """The answer to `message`. A failure once the message may have reached the Host raises `Unanswered`; one
         before raises the transport's own error."""
         if self._attachment is not None:
@@ -316,22 +311,24 @@ class HostClient:
             try:
                 reply = self._attachment(message, wait=wait, start_host=start_host)
             except (OSError, EOFError) as error:
-                raise Unanswered(str(error)) from error
-            if cast(dict[str, str], reply.get("error", {})).get("code") == "unanswered":
-                raise Unanswered(cast(dict[str, str], reply["error"])["message"])
+                raise Unanswered() from error
+            if "error" in reply:
+                failed = failure(cast(JsonObject, reply["error"]))
+                if isinstance(failed, Refused) and isinstance(failed.refusals[0], HostUnanswered):
+                    raise Unanswered() from failed
             return reply
         connect = self._connect_or_start if start_host else self._connect
         with connect(timeout) as sock:
             with self._start_lock:
                 if self._closed:
-                    raise HostError("closed", "This Host client is closed.")
+                    raise Refused(HostClientClosed())
                 self._open.add(sock)
             try:
                 sock.sendall(message)
                 sock.settimeout(wait.window)
                 return _receive(sock, wait)
             except (OSError, EOFError) as error:
-                raise Unanswered(str(error)) from error
+                raise Unanswered() from error
             finally:
                 with self._start_lock:
                     self._open.discard(sock)
@@ -349,15 +346,14 @@ class HostClient:
             request["background"] = True
         message = encode({"version": VERSION, "op": op, **request})
         if len(message) > MAX_RPC_BYTES:
-            raise HostError("message_too_large", "Host message exceeds size limit.")
+            raise Refused(MessageTooLarge())
         timeout = HANG_SECONDS if timeout is None else timeout
         try:
             reply = self._exchange(message, timeout=timeout, wait=self.wait(op, timeout), start_host=start_host)
         except (OSError, EOFError) as error:
-            raise HostError("disconnected", str(error)) from error
+            raise Refused(HostDisconnected()) from error
         if "error" in reply:
-            error = cast(dict[str, str], reply["error"])
-            raise HostError(error["code"], error["message"])
+            raise failure(cast(JsonObject, reply["error"]))
         return reply["value"]
 
     def wait(self, op: str, timeout: float) -> Wait:
@@ -435,7 +431,7 @@ class HostClient:
                 ),
             )
         except HostSilent as error:
-            raise HostError("outcome_unknown", _OUTCOME_UNKNOWN) from error
+            raise Refused(OutcomeUnknown()) from error
         except Unanswered as error:
             return self._admitted(token, error)
 
@@ -450,10 +446,10 @@ class HostClient:
                 if not writing:
                     raise lost
                 time.sleep(0.05)
-        except HostError as error:
-            if error is lost or error.code == "closed":
+        except Refused as error:
+            if error is lost or isinstance(error.refusals[0], HostClientClosed):
                 raise
-            raise HostError("outcome_unknown", _OUTCOME_UNKNOWN) from lost
+            raise Refused(OutcomeUnknown()) from lost
 
     def jobs(
         self,
@@ -655,7 +651,7 @@ class HostClient:
         the result is `deferred`. Otherwise it is `exited`, or `absent` when no Host answered. A Host that was
         already exiting, on a signal or because its owner exited, closes the request unanswered and ends no job;
         the result is then `exited` with no jobs. This client starts no Host after it has ended one. A Host that
-        does not answer, or that outlives `timeout` seconds, raises `HostError`.
+        does not answer, or that outlives `timeout` seconds, is refused.
         """
         deadline = time.monotonic() + timeout
         result = self._call_existing("shutdown", timeout=timeout, mode=mode)
@@ -667,7 +663,7 @@ class HostClient:
         pid = cast(int | None, result.get("pid"))
         while (pid is not None and _running(pid)) or self._host_lock_held():
             if time.monotonic() >= deadline:
-                raise HostError("shutdown_timeout", f"The Host at {self.root} did not exit within {timeout} s.")
+                raise Refused(HostDidNotStop(seconds=timeout))
             time.sleep(0.02)
         return result if result["status"] == "absent" else {"status": "exited", "jobs": result["jobs"]}
 
@@ -680,7 +676,7 @@ class HostClient:
         """
         try:
             return cast(JsonObject, self._call(op, timeout=timeout, start_host=False, **request))
-        except HostError as error:
+        except Refused as error:
             cause = error.__cause__
             if self._attachment is not None or not isinstance(
                 cause, (FileNotFoundError, ConnectionRefusedError, ConnectionResetError, EOFError)

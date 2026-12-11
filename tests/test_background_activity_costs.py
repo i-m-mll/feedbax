@@ -13,8 +13,9 @@ import time
 import pytest
 
 from tests.support.application_registry import new_application_registry_bundle
+from feedbax.contracts.refusal import Refused
 from feedbax.feeds import Cursor
-from feedbax.host import HostClient, HostError
+from feedbax.host import HostClient
 from feedbax.host.store import Store
 from feedbax.jobs import JobService, JobStatus
 from tests.support.hang import HANG_SECONDS
@@ -142,7 +143,7 @@ def test_an_idle_host_exits_while_the_activity_read_polls_it(tmp_path, monkeypat
                 try:
                     jobs.background_activity(None)
                     polls += 1
-                except HostError:
+                except Refused:
                     if not serving.done():
                         time.sleep(0.01)  # real clock: a refused poll must recur within the idle limit
                 time.sleep(idle / 10)  # real clock: polls must recur several times within the idle limit

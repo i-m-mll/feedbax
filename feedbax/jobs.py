@@ -60,7 +60,7 @@ from feedbax.contracts.jobs import (
 )
 from feedbax.contracts.loaded_model import ImportedModelProvenance
 from feedbax.contracts.model_origin import ModelOrigin, ModelProductKey
-from feedbax.contracts.refusal import JobMissing, Place, Refused, RunsUnconfirmed
+from feedbax.contracts.refusal import AdmissionChanged, JobMissing, Place, Refused, RunsUnconfirmed
 from feedbax.contracts.live_evaluate import LIVE_EVALUATE_POINT, LiveEvaluationObservation
 from feedbax.contracts.manifest import (
     TrainingRunManifest,
@@ -89,7 +89,7 @@ from feedbax.contracts.train_guard import NO_ATTEMPT_POLICY, Guard, GuardViolati
 from feedbax.contracts.rollout import RolloutParameters
 from feedbax.contracts.validation_placement import ValidationPlacement
 from feedbax.feeds import Cursor, ReadAgain
-from feedbax.host import Admission, AdmissionItem, Edge, HostClient, HostError, Job, Launch
+from feedbax.host import Admission, AdmissionItem, Edge, HostClient, Job, Launch
 from feedbax.host.live_evaluate import DELEGATION_EVENT
 from feedbax.host.plan_history import plan_run_key
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, HostCursor, ReusePolicy, can_resume_attempt
@@ -438,7 +438,8 @@ class AutomaticRuns:
         )
 
 
-def host_absent(error: HostError) -> bool:
+def host_absent(error: Refused) -> bool:
+    """Whether ``error`` refused a call because no Host was running to answer it."""
     return isinstance(error.__cause__, (FileNotFoundError, ConnectionRefusedError))
 
 
@@ -518,7 +519,7 @@ class PlanJobReader:
                 self.host, project=project, root=manifest_root, store_id=store_id, requests=requests,
                 addresses=addresses,
             )
-        except HostError as error:
+        except Refused as error:
             if not host_absent(error):
                 raise
             host_answered = False
@@ -1689,8 +1690,8 @@ class JobService(PlanJobReader):
                 if unchanged:
                     try:
                         return self._admit(token, chosen, admission_record)
-                    except HostError as exc:
-                        if exc.code != "admission_changed" or attempt == 2:
+                    except Refused as refused:
+                        if not isinstance(refused.refusals[0], AdmissionChanged) or attempt == 2:
                             raise
                         continue
             decision = None
@@ -2005,7 +2006,7 @@ class JobService(PlanJobReader):
                     self._training_worker,
                     runtime_owner=os.path.realpath(self._training_worker.argv[0]),
                 )
-            except HostError as error:
+            except Refused as error:
                 _log.warning("The host could not warm a training worker: %s", error)
 
     def retire_runtime(self, release: str, disposition: str) -> dict:
@@ -2102,7 +2103,7 @@ class JobService(PlanJobReader):
         with the current one and no row."""
         try:
             snapshot = self.host.jobs_snapshot(states=sorted(_LIVE_STATES), start_host=False, background=True)
-        except HostError as error:
+        except Refused as error:
             if host_absent(error):
                 return after, [], None
             raise

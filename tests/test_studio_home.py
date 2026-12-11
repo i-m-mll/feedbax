@@ -13,13 +13,14 @@ import threading
 
 import pytest
 
+from feedbax.contracts.refusal import Refused
 from feedbax.cli import main
 from feedbax.desktop import control
 from feedbax.desktop.control import call_control
 from feedbax.desktop.release import AppPaths, addressed_home
 from feedbax.desktop.service import StudioNotRunning, service_at
 from feedbax.home import HOME_VARIABLE
-from feedbax.host import HostClient, HostError
+from feedbax.host import HostClient
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
 from tests.support.managed_train_fixture import managed_train_project
@@ -34,8 +35,8 @@ def _write_project(root: Path) -> Path:
 def _answering(root: Path) -> bool:
     try:
         HostClient(root, interpreter=None).ping()
-    except HostError as error:
-        if error.code != "disconnected":
+    except Refused as error:
+        if error.refusals[0].code not in ("host_disconnected", "host_unanswered"):
             raise
         return False
     return True

@@ -27,7 +27,7 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.execution_target import SessionTargetProfile, attempt_target
 from feedbax.contracts.jobs import GPU_COMPUTE_SLOTS
 from feedbax.contracts.project import Project
-from feedbax.host.protocol import HostError
+from feedbax.contracts.refusal import Refused
 from feedbax.orchestration.repo_snapshot import seal_repo_snapshot
 from feedbax.orchestration.repo_tree import snapshot_tree_identity
 from feedbax.orchestration.runpod import SubprocessRunPodTransport
@@ -537,9 +537,9 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
         ).fetchone()
     adopted = SessionDriver(controller / "adopted", provider, verify_authorization=verifier)
     assert adopted.adopt(request, authorization, adoption_token=adoption).epoch == 1
-    with pytest.raises(HostError) as stale:
+    with pytest.raises(Refused) as stale:
         driver.close(request.id)
-    assert stale.value.code == "session_fenced"
+    assert stale.value.refusals[0].code == "session_fenced"
     foreign = {"id": "foreign-pod", "name": "another user's job"}
     fake.pods["foreign-pod"] = foreign
     close = adopted.close(request.id)

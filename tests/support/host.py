@@ -43,7 +43,8 @@ from typing import TYPE_CHECKING, TypeVar
 
 import pytest
 
-from feedbax.host import AdmissionItem, HostClient, HostError, Job, Launch
+from feedbax.contracts.refusal import Refused
+from feedbax.host import AdmissionItem, HostClient, Job, Launch
 from feedbax.host import client as _client_module
 from feedbax.desktop.release import AppPaths
 from feedbax.home import HOME_VARIABLE
@@ -114,8 +115,8 @@ def _client(root: Path) -> HostClient:
 def _answering(root: Path) -> int | None:
     try:
         return _client(root).ping()["pid"]
-    except HostError as error:
-        if error.code != "disconnected":
+    except Refused as error:
+        if error.refusals[0].code not in ("host_disconnected", "host_unanswered"):
             raise
         return None
 
@@ -221,8 +222,8 @@ def restart(host: HostClient) -> None:
         def new_pid():
             try:
                 pid = host.ping()["pid"]
-            except HostError as error:
-                if error.code != "disconnected":
+            except Refused as error:
+                if error.refusals[0].code not in ("host_disconnected", "host_unanswered"):
                     raise
                 return None
             return pid if pid != before else None
@@ -259,8 +260,8 @@ def wait_until(read: Callable[[], T]) -> T:
                 page = listening.events(cursor, limit=1, wait=_LISTEN_SECONDS, start_host=False)
                 cursor = page["head"] if "head" in page else page["cursor"]
                 continue
-            except HostError as error:
-                if error.code != "disconnected":
+            except Refused as error:
+                if error.refusals[0].code not in ("host_disconnected", "host_unanswered"):
                     raise
                 cursor = None
         time.sleep(_STEP_SECONDS)
@@ -309,8 +310,8 @@ def stream_start(host: HostClient) -> HostCursor:
 def _head(client: HostClient) -> HostCursor | None:
     try:
         return client.events(None, start_host=False)["cursor"]
-    except HostError as error:
-        if error.code != "disconnected":
+    except Refused as error:
+        if error.refusals[0].code not in ("host_disconnected", "host_unanswered"):
             raise
         return None
 
@@ -320,7 +321,7 @@ def _live_jobs(client: HostClient | None) -> str:
         return "No Host was being followed."
     try:
         live = [f"{job['id']}: {job['state']}" for job in client.jobs() if job["outcome"] is None]
-    except HostError as error:
+    except Refused as error:
         return f"The Host did not answer: {error}."
     return f"Live jobs: {', '.join(live) or 'none'}."
 

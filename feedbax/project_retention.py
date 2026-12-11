@@ -21,7 +21,8 @@ from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
-from feedbax.host import HostClient, HostError
+from feedbax.contracts.refusal import Refused
+from feedbax.host import HostClient
 from feedbax.persistence.completion import completion_checkpoint, completion_file
 from feedbax.host.protocol import LIVE_STATES
 from feedbax.host.records import JobsSnapshot
@@ -356,7 +357,7 @@ def project_observations(
     host_error = None
     try:
         snapshot = _snapshot(host, project, store.read_store_id(), requests)
-    except HostError as error:
+    except Refused as error:
         host_error = f"Host job roots unavailable: {error}"
     else:
         jobs = {
@@ -435,7 +436,7 @@ def inspect_project_retention(
     if objects.eligible is not None and objects.eligible.objects:
         try:
             stable = observed.snapshot == _snapshot(host, project, store.read_store_id())
-        except HostError:
+        except Refused:
             stable = False
         if not stable:
             objects = replace(

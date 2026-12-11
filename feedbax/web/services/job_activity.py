@@ -15,7 +15,7 @@ from feedbax.contracts.jobs import (
     StudioRunEvents,
 )
 from feedbax.feeds import Answer, Changed, Cursor, Follower, Journal, ReadAgain
-from feedbax.host import HostError
+from feedbax.host import HostDefect
 from feedbax.jobs import (
     ActivityEntry,
     ActivityPage,
@@ -93,7 +93,7 @@ class JobActivity:
                 return
         try:
             head = self._service.activity_page(after=None, wait=0).cursor
-        except HostError as error:
+        except (Refused, HostDefect) as error:
             self._fail(error)
             return
         with self._changed:
@@ -132,7 +132,7 @@ class JobActivity:
             self._changed.wait()
         if self._stopped:
             raise Refused(JobActivityStopped())
-        if isinstance(self._error, HostError):
+        if isinstance(self._error, Refused):
             raise self._error
         if self._error is not None:
             raise Refused(JobActivityStopped()) from self._error

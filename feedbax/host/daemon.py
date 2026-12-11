@@ -24,6 +24,11 @@ from pathlib import Path
 from feedbax._secure_fs import directory_operation
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.execution_target import HostRuntime
+from feedbax.contracts.refusal import (
+    AcceleratorUnavailable, CollectionDiffers, MessageTooLarge, ProtocolVersionDiffers, Refused, RootHeld, RunRecordDiskFull,
+    RuntimeOwnedElsewhere, RuntimeStopping, VenueBusy, VenueExpired, VenueFenceUnreadable, VenueUninitialized,
+)
+from feedbax.host.errors import defect_reply, refused_reply
 from feedbax.host import frames, jax_cache, live_evaluate, logs, memory
 from feedbax.persistence.checkpoint_selection import requested_checkpoint_selection
 from feedbax.persistence.completion import CompletionFileError
@@ -31,7 +36,7 @@ from feedbax.host.io import OWNER_ENV, encode, private_directory, socket_path, w
 from feedbax.host.executor import Executor, ProcessExecutor
 from feedbax.host.platform import FileChanges, ProcessExit, local_filesystem
 from feedbax.host.protocol import (
-    HANG_SECONDS, LIGHT_ENTRYPOINT, LIVE_STATES, MAX_RPC_BYTES, VERSION, WRITES, HostError, JsonObject,
+    HANG_SECONDS, LIGHT_ENTRYPOINT, LIVE_STATES, MAX_RPC_BYTES, VERSION, WRITES, JsonObject, MalformedCall,
     TERMINAL_STATES, SessionCloseClaim, SessionStatus,
 )
 from feedbax.host.session import SessionFence
@@ -98,7 +103,7 @@ def _runtime_inventory() -> HostRuntime:
         backend = jax.default_backend()
         return HostRuntime(backend=backend, devices=tuple(device.device_kind for device in jax.devices(backend)))
     except RuntimeError as error:
-        raise HostError("runtime_unavailable", str(error)) from error
+        raise Refused(AcceleratorUnavailable(detail=str(error))) from error
 
 
 @dataclass(slots=True)
@@ -117,7 +122,7 @@ class _Timing:
         value = reply.get("value")
         rows = value if isinstance(value, list) else value.get("jobs") if isinstance(value, dict) else None
         answer = (
-            f"failed with {reply['error']['code']}" if "error" in reply
+            _failure(reply["error"]) if "error" in reply
             else f"returned {len(rows)} rows" if isinstance(rows, list) else "returned"
         )
         return (
@@ -125,6 +130,12 @@ class _Timing:
             f"{self.queued:.2f} s for its thread, ran {self.running:.2f} s and {answer} in {len(encoded)} bytes; "
             f"{seconds:.2f} s in all."
         )
+
+
+def _failure(error: dict) -> str:
+    if "defect" in error:
+        return f"failed with defect {error['defect']}"
+    return "was refused with " + ", ".join(refusal["code"] for refusal in error["refusals"])
 
 
 def _size(value) -> int:
@@ -167,16 +178,16 @@ class Host:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             self.lock.close()
-            raise HostError("root_held", f"Another Host holds {root}.") from None
+            raise Refused(RootHeld()) from None
         self.source = host_source()
         self.session = SessionFence.load(root)
         if required_expiry_ms is not None:
             if self.session is None or self.session.state.expires_at != required_expiry_ms / 1000:
                 self.lock.close()
-                raise HostError("session_unavailable", "The Host fence does not match the venue cutoff.")
+                raise Refused(VenueFenceUnreadable())
             if self.session.expired:
                 self.lock.close()
-                raise HostError("session_expired", "A watchdog cannot start an expired venue Host.")
+                raise Refused(VenueExpired())
         self.address = socket_path(root)
         self.deliveries = private_directory(root / logs.DELIVERIES)
         self.frames = private_directory(root / frames.DIRECTORY)
@@ -243,7 +254,7 @@ class Host:
             if self.session is not None:
                 self._bind_session_stream(store, self.session.state.session_id)
             elif store.db.execute("SELECT session_id FROM session_stream").fetchone()[0] is not None:
-                raise HostError("session_unavailable", "The venue's Host database has no controller fence.")
+                raise Refused(VenueFenceUnreadable())
         except BaseException:
             store.db.close()
             raise
@@ -409,9 +420,9 @@ class Host:
         if runtime_owner is not None and (
             not isinstance(runtime_owner, str) or runtime_owner != os.path.realpath(launch["argv"][0])
         ):
-            raise HostError("invalid_request", "Warm runtime owner differs from its interpreter.")
+            raise MalformedCall("Warm runtime owner differs from its interpreter.")
         if runtime_owner in self.retiring or self.exiting:
-            raise HostError("shutting_down", "The desktop runtime is stopping.")
+            raise Refused(RuntimeStopping())
         if launch["warm_entrypoint"]:
             key, profile = self._profile(launch, "compute", runtime_owner)
             self.profiles.pop(key, None)
@@ -439,10 +450,10 @@ class Host:
 
     def _retire_runtime(self, runtime: str, release: str, mode: str) -> dict:
         if not Path(release).is_absolute() or not Path(runtime).is_relative_to(release) or mode not in SHUTDOWN_MODES:
-            raise HostError("invalid_request", "Invalid installed runtime retirement.")
+            raise MalformedCall("Invalid installed runtime retirement.")
         owned = self.release_owner == release and self.interpreter == runtime
         if self.interpreter == runtime and self.release_owner is not None and not owned:
-            raise HostError("runtime_owner", "The installed interpreter's Host has no matching release owner.")
+            raise Refused(RuntimeOwnedElsewhere())
         result = self._retire(runtime, mode, owned=owned)
         self._notify()
         return result
@@ -450,7 +461,7 @@ class Host:
     async def _shutdown(self, mode: str) -> dict:
         """End the whole Host's jobs and workers, then reply; the Host exits once the reply is delivered."""
         if mode not in SHUTDOWN_MODES:
-            raise HostError("invalid_request", f"Unknown shutdown mode: {mode}")
+            raise MalformedCall(f"Unknown shutdown mode: {mode}")
         jobs = None
         while (result := await self._write("shutdown", self._retire, None, mode, owned=True))["status"] == "settling":
             jobs = jobs or result["jobs"]
@@ -1044,9 +1055,9 @@ class Host:
         """At most `limit` bytes of a job's log (`logs.read`). With `start` and `wait`, waits up to `wait` seconds for
         the log to grow past `start` when it has not."""
         if not isinstance(job_id, str) or "/" in job_id or job_id in {"", ".", ".."}:
-            raise HostError("invalid_request", "Invalid job ID.")
+            raise MalformedCall("Invalid job ID.")
         if not 1 <= limit <= logs.LIMIT or not 0 <= wait <= 60 or (start is not None and start < 0):
-            raise HostError("invalid_request", "Invalid log start, limit, or wait.")
+            raise MalformedCall("Invalid log start, limit, or wait.")
         directory = self.deliveries / job_id
         deadline = self.loop.time() + wait
         while True:
@@ -1065,7 +1076,7 @@ class Host:
 
     async def _events(self, after: dict, projects: list[str], limit: int, wait: float) -> dict:
         if not 1 <= limit <= 1024 or not 0 <= wait <= 60 or len(projects) > 512:
-            raise HostError("invalid_request", "Invalid event limit, wait, or project filter.")
+            raise MalformedCall("Invalid event limit, wait, or project filter.")
         deadline = self.loop.time() + wait
         while True:
             page = await self._read(lambda store: store.events(after, projects, limit))
@@ -1113,24 +1124,24 @@ class Host:
 
     def _acknowledge_collection(self, fence: SessionFence, job_id: str, sha256: str) -> None:
         if not isinstance(job_id, str):
-            raise HostError("invalid_request", "Collection acknowledgement requires a job ID.")
+            raise MalformedCall("Collection acknowledgement requires a job ID.")
         digest = self._collection_receipts(self.store, job_id).get(job_id)
         if digest is None or digest != sha256:
-            raise HostError("collection_conflict", "Collection evidence differs from the terminal Host receipt.")
+            raise Refused(CollectionDiffers())
         fence.acknowledge_collection(job_id, digest)
 
     def _claim_session_close(self, fence: SessionFence) -> SessionCloseClaim:
         if fence.expired:
-            raise HostError("session_expired", "The venue session has expired.")
+            raise Refused(VenueExpired())
         if not fence.state.closing:
             status = self._session_status(self.store, fence)
             if status["live_jobs"] or status["pending"]:
-                raise HostError("session_busy", "The venue still has live jobs or unacknowledged results.")
+                raise Refused(VenueBusy())
         return fence.claim_close()
 
     async def _call(self, message: dict):
         if message.pop("version") != VERSION:
-            raise HostError("protocol_version", f"Host expects protocol version {VERSION}.")
+            raise Refused(ProtocolVersionDiffers(expected=VERSION))
         op = message.pop("op")
         access = message.pop("session", None)
         fence = self.session
@@ -1139,7 +1150,7 @@ class Host:
                 "session_epoch", "adopt_session", "session_status", "acknowledge_collection", "claim_session_close",
                 "recover_session_close",
             }:
-                raise HostError("session_uninitialized", "This Host does not own a venue session.")
+                raise Refused(VenueUninitialized())
         elif op not in _UNAUTHENTICATED:
             fence.authenticate(access)
             if op == "session_status":
@@ -1171,14 +1182,14 @@ class Host:
             case "shutdown":
                 return await self._shutdown(**message)
             case _:
-                raise HostError("invalid_request", f"Unknown host operation: {op}")
+                raise MalformedCall(f"Unknown host operation: {op}")
 
     def _admit(self, message: dict, **context) -> dict:
         if self.exiting or any(
             item.get("job") is not None and self._runtime(item["job"]["data"]) in self.retiring
             for item in message["items"]
         ):
-            raise HostError("shutting_down", "The desktop runtime is stopping.")
+            raise Refused(RuntimeStopping())
         result = self.store.admit(**message, **context)
         self._notify()
         return result
@@ -1209,23 +1220,14 @@ class Host:
                     if name not in {"op", "version", "session"} and isinstance(value, (list, dict))
                 }
             return {"value": await self._call(message)}
-        except HostError as error:
-            return {"error": {"code": error.code, "message": str(error)}}
-        except (KeyError, TypeError, ValueError) as error:
-            return {"error": {"code": "invalid_request", "message": str(error)}}
+        except Refused as refused:
+            return refused_reply(refused)
         except sqlite3.OperationalError as error:
             if error.sqlite_errorcode == sqlite3.SQLITE_FULL:
-                return {"error": {"code": "disk_full", "message": "The host's state disk is full."}}
-            _log.exception("Host operation %s failed.", timing.op)
-            return {"error": {"code": "host_failed", "message": f"The Host failed during {timing.op}; host.log has the cause."}}
-        except OSError as error:
-            _log.exception("Host operation %s could not use a file.", timing.op)
-            where = f" {error.filename}" if error.filename is not None else ""
-            reason = error.strerror or type(error).__name__
-            return {"error": {"code": "io_failed", "message": f"The Host's {timing.op} could not use a file: {reason}{where}."}}
-        except Exception:
-            _log.exception("Host operation %s failed.", timing.op)
-            return {"error": {"code": "host_failed", "message": f"The Host failed during {timing.op}; host.log has the cause."}}
+                return refused_reply(Refused(RunRecordDiskFull()))
+            return defect_reply(error, f"Host operation {timing.op}")
+        except Exception as error:
+            return defect_reply(error, f"Host operation {timing.op}")
 
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         exiting = False
@@ -1239,8 +1241,8 @@ class Host:
                 raw = await asyncio.wait_for(reader.readline(), HANG_SECONDS)
             except (OSError, TimeoutError):
                 return
-            except ValueError as error:
-                encoded = encode({"error": {"code": "invalid_request", "message": str(error)}})
+            except ValueError:
+                encoded = encode(refused_reply(Refused(MessageTooLarge())))
             else:
                 if not raw.endswith(b"\n"):
                     return

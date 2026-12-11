@@ -28,7 +28,8 @@ from typing import BinaryIO
 
 from feedbax.backends import BackendProcess, BackendSupervisor, rules_process, stop_process
 from feedbax.desktop.release import AppPaths
-from feedbax.host import HostClient, HostError, require_matching_host
+from feedbax.contracts.refusal import Refused
+from feedbax.host import HostClient, require_matching_host
 from feedbax.host.io import OWNER_ENV
 from feedbax.host.platform import end_with
 from feedbax.host.python import python_argv
@@ -429,7 +430,7 @@ def serve(home: Path, args: argparse.Namespace, scope: ExitStack, backend_app: s
     # Saved-project reads observe the host without starting it, so the launcher starts it.
     try:
         require_matching_host(HostClient(paths.host, interpreter=Path(sys.executable)), host_source())
-    except HostError as error:
+    except Refused as error:
         raise SystemExit(str(error)) from error
 
     frontend = None

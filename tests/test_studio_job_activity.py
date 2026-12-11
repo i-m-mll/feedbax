@@ -12,7 +12,7 @@ from threading import Event
 
 from fastapi.testclient import TestClient
 
-from feedbax.host import HostError
+from feedbax.contracts.refusal import HostDisconnected, Refused
 from feedbax.host.records import AdmissionItem
 from feedbax.contracts.jobs import StudioActivityJob
 from feedbax.feeds import Changed, Cursor, Journal, ReadAgain
@@ -272,7 +272,7 @@ def test_reads_recover_as_soon_as_a_quiet_host_answers_again(local_host, tmp_pat
 
         def restarting(**kwargs):
             if down.is_set():
-                raise HostError("disconnected", "host socket closed before a complete message")
+                raise Refused(HostDisconnected())
             if kwargs["wait"]:
                 # A follow wait is held until the test ends, as one longer than the hang limit would be.
                 ended.wait()
@@ -285,7 +285,7 @@ def test_reads_recover_as_soon_as_a_quiet_host_answers_again(local_host, tmp_pat
                 response = studio.get("/api/jobs")
                 return response if response.status_code == 503 else None
 
-            assert wait_until(failing).json()["refusals"][0]["host_code"] == "disconnected"
+            assert wait_until(failing).json()["refusals"][0]["code"] == "host_disconnected"
             down.clear()
             # No event wakes the follower here, so recovery while follow waits are held means its first page was a probe.
             assert wait_until(lambda: studio.get("/api/jobs").status_code == 200)

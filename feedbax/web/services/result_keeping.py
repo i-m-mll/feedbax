@@ -28,7 +28,6 @@ from feedbax.contracts.result_keeping import StudioKeptResults
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch, StudioProjectPatchBatch
 from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document
 from feedbax.contracts.stored_regions import StoredRegionResolver
-from feedbax.host import HostError
 from feedbax.jobs import JobService, host_absent, run_label
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
@@ -467,7 +466,7 @@ class ResultKeeping:
                 continue
             try:
                 path = self.jobs.host.hold_output(store.store_id, receipt.request.id, start_host=False)
-            except HostError as error:
+            except Refused as error:
                 if host_absent(error):
                     return False
                 raise
@@ -490,7 +489,7 @@ class ResultKeeping:
         try:
             for request in requests:
                 self.jobs.host.hold_output(store_id, request, start_host=start_host)
-        except HostError as error:
+        except Refused as error:
             if start_host or not host_absent(error):
                 raise
 

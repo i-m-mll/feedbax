@@ -8,7 +8,8 @@ import sys
 
 import pytest
 
-from feedbax.host import AdmissionItem, HostError, Job, Launch
+from feedbax.contracts.refusal import Refused
+from feedbax.host import AdmissionItem, Job, Launch
 from feedbax.host.protocol import TRAINING_ENTRYPOINT
 from feedbax.host.ladder import _BEFORE_LADDER
 from feedbax.host.store import Store, dump
@@ -119,6 +120,6 @@ def test_checkpoint_export_refuses_replacement_store_at_the_same_path(tmp_path):
 
         root.rename(tmp_path / "original")
         assert ImmutableArtifactBlobProvider(root).store_id != original_id
-        with pytest.raises(HostError, match="belongs to a different Store") as refused:
+        with pytest.raises(Refused, match="belongs to a different Store") as refused:
             host.checkpoint_for_export(**export)
-        assert refused.value.code == "checkpoint_unavailable"
+        assert refused.value.refusals[0].code == "checkpoint_unreadable"

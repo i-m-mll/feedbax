@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 
 from feedbax.desktop.control import CONTROL_ROUTE, Endpoint, bind_studio
 from feedbax.desktop.release import SERVICE_PROTOCOL, AppPaths, Release, ServiceRuntime
-from feedbax.host import HostClient, HostError
+from feedbax.host import HostClient
 
 if TYPE_CHECKING:
     from feedbax.desktop.transport import ScriptedWindows
@@ -312,15 +312,7 @@ def _retire_host(release: Release, paths: AppPaths, disposition: str, seconds: f
     host = HostClient(paths.host, interpreter=None)
     deadline = time.monotonic() + seconds
     while True:
-        try:
-            result = host.retire_runtime(str(release.resource("python")), str(release.contents), disposition)
-        except HostError as error:
-            if error.code == "invalid_request":
-                raise RuntimeError(
-                    "The running Host does not support installed-runtime retirement. "
-                    "Stop that Host before replacing or uninstalling Studio."
-                ) from error
-            raise
+        result = host.retire_runtime(str(release.resource("python")), str(release.contents), disposition)
         if result["status"] in ("absent", "released"):
             return {"status": "ready_to_stop", "disposition": disposition}
         if result["status"] == "deferred":

@@ -17,7 +17,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from feedbax.contracts.refusal import Refusal, RefusalKind, Refused
+from feedbax.contracts.refusal import Refusal, RefusalKind, Refused, defect_ref
 
 _log = logging.getLogger(__name__)
 
@@ -29,13 +29,6 @@ _PRECEDENCE: tuple[RefusalKind, ...] = ("unavailable", "conflict", "refused")
 def kind_of(refusals: Sequence[Refusal]) -> RefusalKind:
     """The kind that answers for several refusals: something that did not answer, else a change, else a refusal."""
     return next(kind for kind in _PRECEDENCE if any(refusal.kind == kind for refusal in refusals))
-
-
-def defect_ref(error: BaseException, during: str) -> str:
-    """A new ref for ``error``, its traceback logged under it."""
-    ref = secrets.token_hex(4)
-    _log.error("Defect %s during %s", ref, during, exc_info=error)
-    return ref
 
 
 def refused_response(refused: Refused) -> JSONResponse:
