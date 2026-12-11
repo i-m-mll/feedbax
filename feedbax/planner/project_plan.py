@@ -202,7 +202,7 @@ from feedbax.contracts.request_specs import (
     saved_updates,
 )
 from feedbax.contracts.synthesis import SynthesisStepPayload
-from feedbax.contracts.task_document import (
+from feedbax.contracts.task_document import (TaskSource, 
     ValidationTrialProblem,
     PYTHON_TASK_SCHEMA_ID, STORED_TASK_DOCUMENT_SCHEMA_ID, PythonTaskSelection, StoredTaskDocument, StoredTaskDraftError,
     TaskAdditions, TaskDocument, Variable, add_to_task,
@@ -480,7 +480,7 @@ def _upstream_source(binding: PlannedInput) -> ValueSource | None:
 class TrainFacts:
     """What a Train row's Task and run controls say, whether or not its request lowers."""
 
-    task: TaskDocument | PythonTaskSelection | None
+    task: TaskSource | None
     """None when the Task does not resolve."""
     origin: int | None
     """The completed-update count the run starts from: 0 when fresh; None when the run controls do not resolve."""
@@ -504,7 +504,7 @@ def _train_facts(payload: Payload, python_tasks: PythonTaskRegistry) -> TrainFac
     from feedbax.tasks.registry import resolve_python_task_instance
 
     trial = payload.get("trial_documents")
-    task: TaskDocument | PythonTaskSelection | None = None
+    task: TaskSource | None = None
     bindings = {}
     names = None
     if isinstance(trial, dict):
@@ -898,7 +898,7 @@ class PlanSourceIndex:
         return definition.sources.get(pointer(parts))
 
 
-def own_task_variation(subject_task: TaskDocument | PythonTaskSelection, task: Any, variation: Any) -> list[Any] | None:
+def own_task_variation(subject_task: TaskSource, task: Any, variation: Any) -> list[Any] | None:
     """The variation an Evaluate step that names its own Task, of content ``task``, runs: its authored ``variation``
     after a replacement of the subject's Task, or None when ``task`` is the subject's."""
     try:
@@ -947,7 +947,7 @@ def resolve_authored_evaluation_task(
 
 
 def _lower_evaluation_task_edits(
-    raw: dict, source: TaskDocument | PythonTaskSelection,
+    raw: dict, source: TaskSource,
     stored_source: StoredTaskDocument | None, *, step_seconds: float | UnresolvedValue,
     selected: StoredTaskDocument | PythonTaskSelection | None = None,
 ) -> tuple[dict, dict[tuple[str, ...], str], StoredTaskDocument | None]:
@@ -1908,7 +1908,7 @@ def _integer_schema_site(segments: Sequence[str], annotation: type) -> bool:
 
 
 def _integer_subject_task_site(
-    path: str, tasks: Iterable[TaskDocument | PythonTaskSelection | None], python_tasks: PythonTaskRegistry,
+    path: str, tasks: Iterable[TaskSource | None], python_tasks: PythonTaskRegistry,
 ) -> bool:
     """Whether ``path`` names an integer parameter of the Python Task an Evaluate runs from every subject."""
     from feedbax.tasks.registry import python_task_parameter_site
@@ -2050,7 +2050,7 @@ def _task_field_labels(
     return TaskFieldLabels(variables | dict(set_variables), signals)
 
 
-def _task_signal_labels(task: TaskDocument | PythonTaskSelection, labels: TaskFieldLabels) -> dict[str, str]:
+def _task_signal_labels(task: TaskSource, labels: TaskFieldLabels) -> dict[str, str]:
     names = dict(labels.signals)
     if isinstance(task, TaskDocument):
         for signal in task.signals:
@@ -2065,7 +2065,7 @@ def _task_signal_labels(task: TaskDocument | PythonTaskSelection, labels: TaskFi
 def _evaluation_field_port(
     pairing: TrialPair, model: ModelDocument, retention: Retention, update_axis: UpdateAxis | None, *,
     components: ComponentRegistry, objective: ObjectiveDocument | None,
-    compiled: ObjectiveExecutor | tuple[Problem, ...] | None, trials: tuple[str, ...], task: TaskDocument | PythonTaskSelection,
+    compiled: ObjectiveExecutor | tuple[Problem, ...] | None, trials: tuple[str, ...], task: TaskSource,
     task_labels: TaskFieldLabels, variable_labels: Mapping[str, str],
     value_labels: Mapping[str, Mapping[str, str]], replicate: FieldDescriptor | None, copies: int,
 ) -> tuple[DatasetPort, Mapping[str, str], KeptSize]:
@@ -5109,7 +5109,7 @@ class _Compiler:
 
     def evaluate_model_variation(
         self, key: RunKey, payload: Payload, settings: RolloutSettings, source: ModelDocument, evaluated: ModelDocument,
-        differences: tuple[ModelDifference, ...], task: TaskDocument | PythonTaskSelection,
+        differences: tuple[ModelDifference, ...], task: TaskSource,
         read: Callable[[str], Document | None], *, source_graph: GraphSpec | None, task_labels: TaskFieldLabels,
         fields: Mapping[str, TrialSetField],
     ) -> tuple[Payload, RolloutSettings, LoweredEvaluateAttachments]:

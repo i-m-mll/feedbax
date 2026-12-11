@@ -796,3 +796,7 @@ PYTHON_TASK_SCHEMA_ID = "feedbax.spec.python_task"
 class PythonTaskSelection(ValueRecord):
     type: str
     params: dict[str, JsonValue] = Field(default_factory=dict)
+
+
+type TaskSource = TaskDocument | PythonTaskSelection
+"""A Task given as a document or as a Python Task with its parameters."""

@@ -69,7 +69,7 @@ from feedbax.contracts.studio_trials import (
     StudioTrialOutput, StudioTrialRelate, StudioTrialReset, StudioTrialStepScope,
     StudioTrialStructureEdit, StudioTrialTaskStructure, StudioTrialUnresolvedLink, StudioTrialVariable,
 )
-from feedbax.contracts.task_document import (
+from feedbax.contracts.task_document import (TaskSource, 
     PYTHON_TASK_SCHEMA_ID, STORED_TASK_DOCUMENT_SCHEMA_ID, PythonTaskSelection,
     StoredLength, StoredTaskDocument, StoredTaskDraftError, StoredUntil, StoredVariable, TaskAdditions, TaskDocument, Variable, add_to_task,
 )
@@ -120,7 +120,7 @@ _FAMILY_RULE_FIELDS = (("over",), ("combination",), ("label",), ("member_label",
 @dataclass(frozen=True)
 class _InitialTrialDocuments:
     model: ModelDocument
-    task_source: TaskDocument | PythonTaskSelection | StoredTaskDocument
+    task_source: TaskSource | StoredTaskDocument
     objective: ObjectiveDocument | None
     input_bindings: dict[str, str | None]
     draft_additions: tuple[TaskAdditions, ...] = ()
@@ -381,7 +381,7 @@ def _authoring_task(task: StoredTaskDocument, *, first: bool = True) -> TaskDocu
         return task
 
 
-def _task_payload(entry: RootDocument) -> TaskDocument | PythonTaskSelection | StoredTaskDocument:
+def _task_payload(entry: RootDocument) -> TaskSource | StoredTaskDocument:
     if entry.schema_id == STORED_TASK_DOCUMENT_SCHEMA_ID:
         return _authoring_task(StoredTaskDocument.model_validate(entry.payload))
     assert entry.schema_id == PYTHON_TASK_SCHEMA_ID

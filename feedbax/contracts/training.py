@@ -12,7 +12,7 @@ from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.objective_document import ObjectiveDocument, StoredObjectiveDocument
 from feedbax.contracts.stored_model import ModelParameterModels, StoredModelDocument
 from feedbax.contracts.studio_refinements import validate_cross_field_refinements
-from feedbax.contracts.task_document import PythonTaskSelection, StoredTaskDocument, TaskDocument
+from feedbax.contracts.task_document import TaskSource, PythonTaskSelection, StoredTaskDocument, TaskDocument
 from feedbax.contracts.trial_bindings import selected_signal_id
 
 
@@ -39,7 +39,7 @@ class TrialDocuments(StrictModel):
         return value
 
     @property
-    def task_source(self) -> TaskDocument | PythonTaskSelection:
+    def task_source(self) -> TaskSource:
         if self.task is not None:
             return self.task
         assert self.python_task is not None
@@ -85,7 +85,7 @@ class TrialDocuments(StrictModel):
             return self
         return self.model_copy(update={"task": task, "input_bindings": bindings, "unplaced": unplaced})
 
-    def bindings_for_same_task(self, task: TaskDocument | PythonTaskSelection) -> Mapping[str, str | None]:
+    def bindings_for_same_task(self, task: TaskSource) -> Mapping[str, str | None]:
         """Keep a model producer's input choices when an operation uses its Task."""
         if isinstance(task, PythonTaskSelection):
             return self.input_bindings if task == self.python_task else {}

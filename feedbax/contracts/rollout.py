@@ -16,7 +16,7 @@ from feedbax.contracts.identity import derived_once, read_payload
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_refs import Sha256
-from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
+from feedbax.contracts.task_document import TaskSource, PythonTaskSelection
 
 if TYPE_CHECKING:
     from feedbax.compiler.graph import GraphKeySchedule
@@ -202,7 +202,7 @@ class RolloutSettings(SharedModel):
 
 class RolloutParameters(RolloutSettings):
     trial_set: RolloutTrialSet
-    best_variant_tasks: dict[str, TaskDocument | PythonTaskSelection] = Field(
+    best_variant_tasks: dict[str, TaskSource] = Field(
         default_factory=dict, exclude_if=lambda value: not value,
     )
 
@@ -260,7 +260,7 @@ class ResolvedSynthesizedRollout(StrictModel):
 
 
 def rollout_semantics(
-    graph: GraphSpec, schedule: GraphKeySchedule, task_source: TaskDocument | PythonTaskSelection,
+    graph: GraphSpec, schedule: GraphKeySchedule, task_source: TaskSource,
     input_bindings: Mapping[str, str | None] | tuple[tuple[str, str], ...], source_overrides: Mapping[str, float],
 ) -> tuple[str, str]:
     """Identify the resolved model and task without using their numerical state."""

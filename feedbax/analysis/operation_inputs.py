@@ -9,7 +9,8 @@ from typing import TYPE_CHECKING
 import jax
 
 from feedbax.contracts.base import ValidationFailure
-from feedbax.contracts.model_input import DocumentInput, TaskInputSource
+from feedbax.contracts.model_input import DocumentInput
+from feedbax.contracts.task_document import TaskSource
 from feedbax.contracts.dataset import FieldDType, FieldDescriptor
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, stacking_dimensions
 from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
@@ -139,7 +140,7 @@ def verify_dataset(
     return stacking
 
 
-def require_task_source(role: str, task: DocumentInput, key: str | None) -> TaskInputSource:
+def require_task_source(role: str, task: DocumentInput, key: str | None) -> TaskSource:
     if isinstance(task, TaskDocument) and key is None:
         return task
     if isinstance(task, PythonTaskSelection) and task.type == key:

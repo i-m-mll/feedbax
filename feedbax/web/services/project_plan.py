@@ -158,7 +158,7 @@ from feedbax.contracts.request_refs import (
 from feedbax.contracts.request_specs import (
     DocumentTrainingRequestSpec, EvaluationRequestSpec, RenderRequestSpec, SynthesisRequestSpec,
 )
-from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
+from feedbax.contracts.task_document import TaskSource
 from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.dataset import Dataset
@@ -1177,7 +1177,7 @@ def plan_map(
     )
 
 
-def _synthesis_task(plan: ProjectPlan, run: PlannedRun) -> TaskDocument | PythonTaskSelection | None:
+def _synthesis_task(plan: ProjectPlan, run: PlannedRun) -> TaskSource | None:
     spec = decode_request(plan.requests[run.request_id], plan.documents.__getitem__).spec
     return spec.trial_documents.task_source if isinstance(spec, SynthesisRequestSpec) else None
 
