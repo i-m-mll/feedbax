@@ -1895,13 +1895,14 @@ class ProjectFolder:
 
     def _document_values(
         self, text: TextProject, names: Iterable[str],
-    ) -> tuple[dict[str, JsonValue], dict[str, StudioReportValues], list[Refusal]]:
+    ) -> tuple[dict[str, JsonValue], dict[str, StudioReportValues], dict[str, list[Refusal]]]:
         """Of the documents ``names`` that exist: the composed payload of each based one that composes, the values of
-        each readable Report, and the Problem of each that does not compose."""
+        each readable Report, and by document the Problem of each that does not compose, placed at the document of its
+        chain that it is about."""
         documents = text.project.documents
         composed = {}
         report_values = {}
-        problems = []
+        problems: dict[str, list[Refusal]] = {}
         for name in names:
             if (document := documents.get(name)) is None:
                 continue
@@ -1909,7 +1910,7 @@ class ProjectFolder:
             if isinstance(document, BasedDocument):
                 entry = compose_document(documents.get, name, regions=self.regions)
                 if isinstance(entry, ProjectDiagnostic):
-                    problems.append(diagnostic_refusal(
+                    problems.setdefault(name, []).append(diagnostic_refusal(
                         replace(entry, authored_file=f"documents/{entry.document or name}.json"),
                         declaration=text.declaration,
                     ))

@@ -130,7 +130,8 @@ class StudioProjectSnapshot(StudioProjectRevision):
     """The composed payload of each based document whose base chain composes."""
     report_values: dict[ProjectName, StudioReportValues]
     """Effective completeness of each readable Report at this revision."""
-    problems: list[AnyRefusal] = Field(default_factory=list)
+    problems: dict[ProjectName, list[AnyRefusal]] = Field(default_factory=dict)
+    """By document, the Problems its composition raised, each placed where it is about."""
 
 
 class StudioProjectDocumentsChanged(StrictModel):
@@ -180,7 +181,8 @@ class StudioProjectMembers(StudioProjectRevision):
     documents based on them."""
     composed: dict[str, JsonValue]
     report_values: dict[ProjectName, StudioReportValues]
-    problems: list[AnyRefusal]
+    problems: dict[ProjectName, list[AnyRefusal]]
+    """By recomposed document, the Problems its composition raised; a recomposed document absent here raised none."""
     variant_names: dict[str, StudioProjectMemberNames]
     """The names of the named documents and steps in each variant; of every member when the sweep was named."""
     presentation: PresentationDocument | None = None

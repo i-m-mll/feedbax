@@ -1,4 +1,4 @@
-import type { Refusal, StudioProjectMembers, StudioProjectSnapshot } from '@/generated/studioContracts';
+import type { StudioProjectMembers, StudioProjectSnapshot } from '@/generated/studioContracts';
 import { addressKey } from './authoredEdits';
 
 const without = <T>(record: Record<string, T> | undefined, names: Iterable<string>) => {
@@ -17,9 +17,6 @@ const presentInto = <T>(record: Record<string, T> | undefined, values: Record<st
   }
   return merged;
 };
-
-/** The document whose file a Problem is placed in, as the Service places the Problems of composing documents. */
-const problemDocument = (problem: Refusal) => /^documents\/(.+)\.json$/.exec(problem.at?.file ?? '')?.[1];
 
 /**
  * The snapshot `held` with the members of a later revision merged in: the named files' members and revisions, and
@@ -64,10 +61,7 @@ export function mergeMembers(held: StudioProjectSnapshot, members: StudioProject
     settings: members.settings,
     composed: { ...without(held.composed, recomposed), ...members.composed },
     report_values: { ...without(held.report_values, recomposed), ...members.report_values },
-    problems: [
-      ...(held.problems ?? []).filter((problem) => !recomposed.has(problemDocument(problem) ?? '')),
-      ...members.problems,
-    ],
+    problems: { ...without(held.problems, recomposed), ...members.problems },
     ...(presentationNamed ? {
       presentation: members.presentation ?? null, presentation_error: members.presentation_error ?? null,
     } : {}),

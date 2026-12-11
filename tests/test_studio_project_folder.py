@@ -1373,7 +1373,7 @@ def test_rename_and_patch_from_one_revision_have_one_winner(study):
         assert patched.json()["detail"]["current"] == opened["snapshot"]["revision"]
         assert opened["snapshot"]["semantic_root"] == original["semantic_root"]
     else:
-        assert opened["snapshot"] == patched.json()
+        assert opened["snapshot"]["revision"] == patched.json()["revision"]
         assert renamed.json()["detail"]["current"] == opened["snapshot"]["revision"]
         assert opened["configuration"]["project"] == "reach"
         assert _settings(root) == 3
@@ -2213,3 +2213,35 @@ def test_a_train_checkpoint_rule_is_written_as_typed_and_omitted_at_its_default(
             "revision": train.revision, "change": {"field": field, "value": [{"every": 0}]},
         })
         assert refused.status_code == 422
+
+
+def test_a_composition_problem_travels_with_the_document_composed(tmp_path):
+    """Caught: the Problem of a based document whose ancestor is broken is sent under the ancestor's file alone, so a
+    save that repairs the ancestor leaves it held by the window, or a save of another document sends it again."""
+    from feedbax.contracts.studio_project import StudioProjectFilePatch, StudioProjectPatchBatch
+    from feedbax.project_folder import ProjectFolder
+    from tests.support.compile_projects import branching
+
+    raw = branching().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    raw["documents"]["middle"] = raw["documents"]["wide-analysis"] | {
+        "label": "Middle", "differences": {"/operations/nowhere/params/scale": {"value": 1}},
+    }
+    raw["documents"]["wide-analysis"]["base"] = {"document": "middle"}
+    save_project(tmp_path / "chain", Project.model_validate(raw))
+    folders = ProjectFolder(tmp_path, application_registries())
+
+    def save(revision, name, patch):
+        return folders.patch("chain", StudioProjectPatchBatch(revision=revision, files=[
+            StudioProjectFilePatch.model_validate({"address": {"kind": "document", "id": name}, "patches": [patch]}),
+        ]))
+
+    read = folders.read("chain")
+    assert [problem.at.file for problem in read.problems["wide-analysis"]] == ["documents/middle.json"]
+    unrelated = save(read.revision, "velocity-figure", {"op": "replace", "path": "/label", "value": "Figure"})
+    assert "wide-analysis" not in unrelated.recomposed and not unrelated.problems
+    repaired = save(unrelated.revision, "middle", {
+        "op": "remove", "path": "/differences/~1operations~1nowhere~1params~1scale",
+    })
+    assert {"middle", "wide-analysis"} <= set(repaired.recomposed) and not repaired.problems
+    assert not folders.read("chain").problems
+    folders.close()

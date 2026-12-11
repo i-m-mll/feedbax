@@ -169,7 +169,7 @@ def test_snapshot_names_follow_authored_edits_and_variant_overrides(tmp_path):
     assert before.project.documents["velocity-analysis"].payload["operations"]["align"]["label"] == "Align velocity"
     assert before.variant_names["compare"].steps["analyze"] == "Compare"
     assert before.variant_names["compare"].documents["velocity-analysis"] == "Comparison analysis"
-    problem, = before.problems
+    (problem,) = (problem for problems in before.problems.values() for problem in problems)
     assert problem.missing_subject == "absent-figure"
 
     after = folders.patch("reach", StudioProjectPatch.model_validate({

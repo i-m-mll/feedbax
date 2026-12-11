@@ -55,7 +55,7 @@ function membersOf(snapshot: StudioProjectSnapshot, files: readonly AuthoredFile
     documents, steps: of('step', snapshot.project.steps), sweep: snapshot.project.sweep ?? null,
     file_revisions: snapshot.file_revisions.filter(({ address }) => named.has(addressKey(address))),
     declaration: snapshot.declaration!, settings: snapshot.settings ?? {},
-    recomposed: Object.keys(documents), composed: {}, report_values: {}, problems: [],
+    recomposed: Object.keys(documents), composed: {}, report_values: {}, problems: {},
     variant_names: snapshot.variant_names, presentation: snapshot.presentation, presentation_error: snapshot.presentation_error ?? null,
   };
 }

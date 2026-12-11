@@ -5500,7 +5500,7 @@ export type StudioProjectMembers = {
   "recomposed": Array<string>;
   "composed": Record<string, JsonValue>;
   "report_values": Record<string, StudioReportValues>;
-  "problems": Array<Refusal>;
+  "problems": Record<string, Array<Refusal>>;
   "variant_names": Record<string, StudioProjectMemberNames>;
   "presentation"?: PresentationDocument | null;
   "presentation_error"?: "unreadable_presentation" | null;
@@ -5576,7 +5576,7 @@ export type StudioProjectSnapshot = {
   "default_keep_superseded_days"?: number | null;
   "composed"?: Record<string, JsonValue>;
   "report_values": Record<string, StudioReportValues>;
-  "problems"?: Array<Refusal>;
+  "problems"?: Record<string, Array<Refusal>>;
 };
 
 export type StudioProjectWindowMap = {
@@ -16605,7 +16605,7 @@ export const StudioProjectMembersSchema: z.ZodType<StudioProjectMembers> = z.laz
     "recomposed": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))),
     "composed": z.record(z.string(), jsonValueSchema),
     "report_values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioReportValuesSchema),
-    "problems": z.array(RefusalSchema),
+    "problems": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(RefusalSchema)),
     "variant_names": z.record(z.string(), StudioProjectMemberNamesSchema),
     "presentation": z.union([PresentationDocumentSchema, z.null()]).optional(),
     "presentation_error": z.union([z.literal("unreadable_presentation"), z.null()]).optional(),
@@ -16703,7 +16703,7 @@ export const StudioProjectSnapshotSchema: z.ZodType<StudioProjectSnapshot> = z.l
     "default_keep_superseded_days": z.union([z.number().int().safe().min(0), z.null()]).optional(),
     "composed": z.record(z.string(), jsonValueSchema).optional(),
     "report_values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioReportValuesSchema),
-    "problems": z.array(RefusalSchema).optional(),
+    "problems": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(RefusalSchema)).optional(),
   }).strict()
 );
 
