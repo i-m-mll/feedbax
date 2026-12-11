@@ -38,6 +38,7 @@ from feedbax.orchestration.project_lock import ProjectLock
 from feedbax.orchestration.repo_snapshot import RepoSnapshotError
 from feedbax.planner.project_plan import PlannedRun, RunKey
 from feedbax.host import HostError
+from feedbax.host.logs import LogPart
 from feedbax.host.protocol import LIVE_STATES, JsonObject
 from feedbax.contracts.train_guard import Guard
 from feedbax.jobs import JobConflict, JobNotFound, JobService, StepGuards, can_resume_job
@@ -200,6 +201,11 @@ class RemoteRunsOwner(Protocol):
 
     def venue_frame(self, job_id: str) -> JsonObject | None:
         """A machine's job's latest frame as last observed; None for a job no machine ran or one with no frame."""
+        ...
+
+    def venue_log(self, job_id: str, *, start: int | None, limit: int, wait: float) -> LogPart | None:
+        """`limit` bytes of a machine's job's log as kept here, waiting up to `wait` seconds for a poll to keep bytes
+        past `start`; None for a job no machine ran."""
         ...
 
     def advance_openings(self) -> None: ...
@@ -833,7 +839,7 @@ class StudioRemoteRuns:
             if row["state"] == "succeeded" and isinstance(outcome := row["outcome"], dict) and "store_success" in outcome
         }
         activity = local.project_venue_activity(
-            snapshot["jobs"], pending=pending, collected=set(), logs=history.log_tails(session_id),
+            snapshot["jobs"], pending=pending, collected=set(),
         )
         off = record.phase == "closed" or provider is not None and provider.state == "off"
         for job in activity:
@@ -907,7 +913,6 @@ class StudioRemoteRuns:
                     assert snapshot is not None
                     state = session.host.session_status()
                     stores = session.destination_stores()
-                    tails = session.history.log_tails(session_id)
                     cutoff = round(state["expires_at"] * 1000)
                     if state["session_id"] != str(session_id) or cutoff != record.launch.ends_at_ms:
                         raise SessionError("The machine did not confirm the authorized cutoff.")
@@ -925,7 +930,7 @@ class StudioRemoteRuns:
                     and isinstance(outcome := row["outcome"], dict) and "store_success" in outcome
                 )
                 activity = local_jobs.project_venue_activity(
-                    snapshot["jobs"], pending=pending, collected=set(state["collections"]), logs=tails,
+                    snapshot["jobs"], pending=pending, collected=set(state["collections"]),
                 )
                 self._publish(_VenueObservation(
                     record, activity, stores, True, not (state["live_jobs"] or pending or state["expired"] or state["closing"]),
@@ -1093,6 +1098,12 @@ class StudioRemoteRuns:
         for history in self._history.values():
             if (frame := history.frame(job_id)) is not None:
                 return frame
+        return None
+
+    def venue_log(self, job_id: str, *, start: int | None, limit: int, wait: float) -> LogPart | None:
+        for history in self._history.values():
+            if (part := history.log(job_id, start, limit, wait)) is not None:
+                return part
         return None
 
     def _project_jobs(self, observation: _VenueObservation) -> tuple[StudioActivityJob, ...]:
@@ -1282,6 +1293,9 @@ class ProjectRemoteRuns:
 
     def venue_frame(self, job_id: str) -> JsonObject | None:
         return self.owner.venue_frame(job_id)
+
+    def venue_log(self, job_id: str, *, start: int | None, limit: int, wait: float) -> LogPart | None:
+        return self.owner.venue_log(job_id, start=start, limit=limit, wait=wait)
 
     def quote(self, view: ProjectPlanRead, body: StudioSavedMachineQuoteRequest, local: JobService) -> StudioMachineQuote:
         """Quote the selected rows on a machine, or with ``body.continues`` the Resume of one Train row's attempt."""

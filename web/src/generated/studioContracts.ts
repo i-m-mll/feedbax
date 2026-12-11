@@ -4301,7 +4301,6 @@ export type StudioActivityJob = {
   "actor"?: StudioSubmissionActor | null;
   "placement"?: "ordinary" | "live" | null;
   "target"?: LocalTarget | SessionTarget;
-  "log_tail"?: Array<string>;
   "collection_progress"?: StoreTransferProgress | null;
 };
 
@@ -15039,7 +15038,6 @@ export const StudioActivityJobSchema: z.ZodType<StudioActivityJob> = z.lazy(() =
     "actor": z.union([StudioSubmissionActorSchema, z.null()]).optional(),
     "placement": z.union([z.union([z.literal("ordinary"), z.literal("live")]), z.null()]).optional(),
     "target": z.union([LocalTargetSchema, SessionTargetSchema]).optional(),
-    "log_tail": z.array(z.string()).optional(),
     "collection_progress": z.union([StoreTransferProgressSchema, z.null()]).optional(),
   }).strict()
 );

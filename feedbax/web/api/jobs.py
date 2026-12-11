@@ -621,11 +621,16 @@ def job_log(
     wait: Annotated[float, Query(ge=0, le=MAX_JOB_LOG_WAIT)] = 0,
 ) -> Response:
     """At most `limit` bytes of a job's log: its last lines, or with `start` those after it, waiting up to `wait`
-    seconds for them."""
+    seconds for them. A job a machine ran is answered from its log as kept here, a job of this Mac by its Host."""
+    remote = request.app.state.remote_runs
     try:
-        part = _jobs(request).host.job_log(job_id, start=start, limit=limit, wait=wait)
+        part = remote.venue_log(job_id, start=start, limit=limit, wait=wait) if remote is not None else None
+        if part is None:
+            part = _jobs(request).host.job_log(job_id, start=start, limit=limit, wait=wait)
     except HostError as exc:
         raise _host_error(exc) from exc
+    except SessionError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
     return Response(orjson.dumps(part), media_type="application/json")
 
 

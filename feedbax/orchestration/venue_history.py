@@ -3,7 +3,10 @@
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+import sqlite3
 from pathlib import Path
+from threading import Condition
+import time
 from uuid import UUID
 
 from feedbax.contracts.strict_json import strict_json_loads
@@ -14,8 +17,6 @@ from feedbax.orchestration.session import SessionDriver, SessionError
 
 
 _LIVE = ("queued", "assigned", "running", "stopping")
-_TAIL_LINES = 12
-_TAIL_LINE = 1024
 MACHINE_LOST = {"code": "machine_lost", "message": "The machine was lost while this run was training."}
 
 
@@ -32,6 +33,13 @@ class HeldAttempt:
     @property
     def project(self) -> str:
         return str(self.attempt["project"])
+
+
+_VERSION = 1
+"""The controller database's `user_version` once its mirrored `log` events are kept logs."""
+
+_recorded = Condition()
+"""Notified when a poll in this process records an observation, for log reads waiting on a venue job's log."""
 
 
 def _placeholders(values: Sequence[object]) -> str:
@@ -64,6 +72,7 @@ class VenueHistory:
                 );
                 """
             )
+            _keep_mirrored_logs(db)
 
     def observation(self, session: UUID | str) -> tuple[str, int, JobsSnapshot] | None:
         with self.driver.connection() as db:
@@ -159,17 +168,23 @@ class VenueHistory:
             row = db.execute("SELECT frame FROM session_frames WHERE job=?", (job,)).fetchone()
         return strict_json_loads(row[0]) if row is not None else None
 
-    def log(self, job: str) -> host_logs.LogPart | None:
-        """The last lines of a venue job's log as last observed, as `{text, start, end}` byte offsets in its log."""
-        with self.driver.connection() as db:
-            row = db.execute("SELECT text, start, end FROM session_logs WHERE job=?", (job,)).fetchone()
-        return {"text": row[0], "start": row[1], "end": row[2]} if row is not None else None
-
-    def log_tails(self, session: UUID | str) -> dict[str, list[str]]:
-        """The last lines of each kept log of ``session``, as a machine's run shows them in Activity."""
-        with self.driver.connection() as db:
-            rows = db.execute("SELECT job, text FROM session_logs WHERE session=?", (str(session),)).fetchall()
-        return {job: [line[:_TAIL_LINE] for line in text.splitlines()[-_TAIL_LINES:]] for job, text in rows if text}
+    def log(
+        self, job: str, start: int | None = None, limit: int = host_logs.LIMIT, wait: float = 0,
+    ) -> host_logs.LogPart | None:
+        """`limit` bytes of a venue job's log as kept here (`host_logs.kept`), waiting up to `wait` seconds for a poll
+        in this process to keep bytes past `start`. None for a job no machine's log is kept for."""
+        deadline = time.monotonic() + wait
+        with _recorded:
+            while True:
+                with self.driver.connection() as db:
+                    row = db.execute("SELECT text, start FROM session_logs WHERE job=?", (job,)).fetchone()
+                if row is None:
+                    return None
+                part = host_logs.kept(row[0], row[1], start, limit)
+                remaining = deadline - time.monotonic()
+                if start is None or part["end"] > start or remaining <= 0:
+                    return part
+                _recorded.wait(remaining)
 
     def log_ends(self, session: UUID | str) -> dict[str, int]:
         """The end offset of each kept log of ``session``: where the next read of the venue's log starts."""
@@ -243,22 +258,40 @@ class VenueHistory:
                     (kept[0] + part["text"], kept[1]) if kept is not None and part["start"] == kept[2]
                     else (part["text"], part["start"])
                 )
-                text, start = _last_lines(text, start)
+                last = host_logs.kept(text, start)
                 db.execute(
                     """INSERT INTO session_logs VALUES (?, ?, ?, ?, ?)
                        ON CONFLICT(job) DO UPDATE SET text=excluded.text, start=excluded.start, end=excluded.end""",
-                    (job, session, text, start, part["end"]),
+                    (job, session, last["text"], last["start"], last["end"]),
                 )
+        with _recorded:
+            _recorded.notify_all()
 
 
-def _last_lines(text: str, start: int) -> tuple[str, int]:
-    """``text``, which begins at byte ``start`` of a log, cut to its last `logs.LIMIT` bytes from a line start."""
-    data = text.encode()
-    if len(data) <= host_logs.LIMIT:
-        return text, start
-    cut = len(data) - host_logs.LIMIT
-    line = data.find(b"\n", cut)
-    cut = line + 1 if line != -1 and line + 1 < len(data) else cut
-    while cut < len(data) and data[cut] & 0xC0 == 0x80:
-        cut += 1
-    return data[cut:].decode(), start + cut
+
+def _keep_mirrored_logs(db: sqlite3.Connection) -> None:
+    """Once per controller database: each job's mirrored `log` events become its kept log, whole, unless it has one;
+    then the `log` events go. Other mirrored events stay."""
+    if db.execute("PRAGMA user_version").fetchone()[0] == _VERSION:
+        return
+    db.execute("BEGIN IMMEDIATE")
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version == _VERSION:
+        db.commit()
+        return
+    if version != 0:
+        raise SessionError(f"This controller database is of a later Studio (version {version}).")
+    lines: dict[str, tuple[str, list[str]]] = {}
+    for session, job, line in db.execute(
+        """SELECT session, json_extract(event, '$.job_id'), json_extract(event, '$.data.line') FROM session_events
+           WHERE json_extract(event, '$.kind')='log' ORDER BY session, cursor"""
+    ):
+        lines.setdefault(job, (session, []))[1].append(line if isinstance(line, str) else "")
+    for job, (session, text) in lines.items():
+        whole = "".join(f"{line}\n" for line in text)
+        db.execute(
+            "INSERT OR IGNORE INTO session_logs VALUES (?, ?, ?, 0, ?)", (job, session, whole, len(whole.encode())),
+        )
+    db.execute("DELETE FROM session_events WHERE json_extract(event, '$.kind')='log'")
+    db.execute(f"PRAGMA user_version={_VERSION}")
+    db.commit()

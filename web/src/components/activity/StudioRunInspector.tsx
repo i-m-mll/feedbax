@@ -64,8 +64,8 @@ function RunScene({ jobId }: { jobId: string }) {
 const logText = 'select-text whitespace-pre-wrap break-words text-xs text-shell-muted';
 const logBox = 'min-h-9 max-h-32 rounded border border-shell-divider bg-shell-surface p-2';
 
-/** A local job's log: its last lines, kept at the bottom while the job prints, with earlier lines read at the top. */
-function LocalRunLog({ job }: { job: StudioActivityJob }) {
+/** A job's log: its last lines, kept at the bottom while the job prints, with earlier lines read at the top. */
+function RunLogPane({ job }: { job: StudioActivityJob }) {
   const { log, error, earlier, retry } = useStudioJobLog(job.job_id, isLive(job));
   const box = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
@@ -104,11 +104,7 @@ function RunLog({ job }: { job: StudioActivityJob }) {
   return (
     <section aria-label={studioName('log')} className="min-w-0 space-y-1">
       <h4 className="text-xs font-medium"><StudioName id="log" /></h4>
-      {job.target?.kind === 'session' ? (
-        <ScrollFade className={logBox}>
-          <pre className={logText}>{job.log_tail?.join('\n')}</pre>
-        </ScrollFade>
-      ) : <LocalRunLog key={job.job_id} job={job} />}
+      <RunLogPane key={job.job_id} job={job} />
     </section>
   );
 }

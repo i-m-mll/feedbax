@@ -369,6 +369,7 @@ export function useStudioJobLog(jobId: string, live: boolean) {
   const [attempt, setAttempt] = useState(0);
   const read = useRef<StudioJobLog | null>(null);
   const reading = useRef(false);
+  const exhausted = useRef(false);
   const shown = useCallback((next: StudioJobLog) => {
     read.current = next;
     setLog(next);
@@ -392,6 +393,9 @@ export function useStudioJobLog(jobId: string, live: boolean) {
         const current = read.current!;
         if (after.start === current.end && after.end > current.end) {
           shown({ ...current, text: current.text + after.text, end: after.end });
+        } else if (after.start > current.end) {
+          // The log was cut between reads: what follows the held end is no longer there to join.
+          shown(after);
         }
       } while (live);
     })().catch((thrown: unknown) => { if (!signal.aborted) setError(thrown); });
@@ -399,11 +403,13 @@ export function useStudioJobLog(jobId: string, live: boolean) {
   }, [jobId, live, attempt, shown]);
   const earlier = useCallback(async () => {
     const first = read.current;
-    if (first === null || first.start === 0 || reading.current) return;
+    if (first === null || first.start === 0 || reading.current || exhausted.current) return;
     reading.current = true;
     const start = Math.max(0, first.start - LOG_PAGE);
     try {
       const before = await fetchStudioJobLog(jobId, { start, limit: first.start - start });
+      // Nothing earlier is held where the log is read from.
+      if (before.text === '') exhausted.current = true;
       const current = read.current!;
       if (before.end === current.start) shown({ ...current, text: before.text + current.text, start: before.start });
     } catch (thrown) {
