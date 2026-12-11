@@ -22,8 +22,8 @@ class EventStream {
     this.listeners.set(name, listener);
   }
 
-  emit(name: string, data: unknown) {
-    const event = new MessageEvent(name, { data: JSON.stringify(data) });
+  emit(name: string, data: unknown, id = '') {
+    const event = new MessageEvent(name, { data: JSON.stringify(data), lastEventId: id });
     if (name === 'message') this.onmessage?.(event);
     else this.listeners.get(name)?.(event);
   }
@@ -93,6 +93,9 @@ const jobs = (cursor: number) => ({
   cursor, job_id: 'train-1', project_id: 'training', request_id: 'fit', kind: 'progress', data: {},
 });
 const revision = (id: string) => ({ project_id: id, revision: 'a'.repeat(64), presentation_revision: 'b'.repeat(64) });
+/** The backend's cursor at `position`, and the frame id that names it. */
+const at = (position: number, instance = 'backend') => ({ instance, position });
+const id = (position: number, instance = 'backend') => `${instance}:${position}`;
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -110,22 +113,65 @@ afterEach(() => {
   held = false;
 });
 
+it('opens the stream at the cursor of a window\'s read and never before one', async () => {
+  const only = await windowOf();
+  const training = only.attach({ type: 'subscribe', projectId: 'training' });
+  await settle();
+  expect(open()).toHaveLength(0);
+
+  training.send({ type: 'read', cursor: at(7) });
+  await settle();
+  const [stream] = open();
+  expect(stream.query().get('after')).toBe(id(7));
+  stream.onopen!();
+  stream.emit('message', jobs(40), id(8));
+  await settle();
+  expect(training.received).toContainEqual({ type: 'event', event: jobs(40), frame: at(8) });
+});
+
+it('reopens at a later window\'s read when it is before where the stream is, so that window misses nothing', async () => {
+  const first = await windowOf();
+  const training = first.attach({ type: 'subscribe', projectId: 'training' });
+  training.send({ type: 'read', cursor: at(5) });
+  await settle();
+  const [stream] = open();
+  stream.onopen!();
+  stream.emit('message', jobs(40), id(9));
+  await settle();
+
+  const second = await windowOf();
+  const reach = second.attach({ type: 'subscribe', projectId: 'reach' });
+  reach.send({ type: 'read', cursor: at(7) });
+  await settle();
+  const [reopened] = open();
+  expect(reopened).not.toBe(stream);
+  expect(reopened.query().getAll('project').sort()).toEqual(['reach', 'training']);
+  expect(reopened.query().get('after')).toBe(id(7));
+
+  // A read after where the stream is leaves it open where it is.
+  const third = await windowOf();
+  third.attach({ type: 'subscribe', projectId: 'reach' }).send({ type: 'read', cursor: at(12) });
+  await settle();
+  expect(open()).toEqual([reopened]);
+});
+
 it('opens one stream for every window and hands it to another when its holder goes', async () => {
   const first = await windowOf();
   const training = first.attach({ type: 'subscribe', projectId: 'training' });
   const second = await windowOf();
   const reach = second.attach({ type: 'subscribe', projectId: 'reach' });
+  training.send({ type: 'read', cursor: at(3) });
   await settle();
 
   expect(open()).toHaveLength(1);
   const [stream] = open();
   expect(stream.query().getAll('project').sort()).toEqual(['reach', 'training']);
   stream.onopen!();
-  stream.emit('message', jobs(5));
+  stream.emit('message', jobs(40), id(5));
   await settle();
   for (const window of [training, reach]) {
     expect(window.received).toContainEqual({ type: 'state', state: 'connected' });
-    expect(window.received).toContainEqual({ type: 'event', event: jobs(5) });
+    expect(window.received).toContainEqual({ type: 'event', event: jobs(40), frame: at(5) });
   }
 
   first.hide();
@@ -134,32 +180,53 @@ it('opens one stream for every window and hands it to another when its holder go
   expect(open()).toHaveLength(1);
   const [taken] = open();
   expect(taken.query().getAll('project')).toEqual(['reach']);
-  expect(taken.query().get('after')).toBe('5');
+  expect(taken.query().get('after')).toBe(id(5));
   const before = reach.received.length;
   taken.onopen!();
-  taken.emit('message', jobs(6));
+  taken.emit('message', jobs(41), id(6));
   await settle();
   expect(reach.received.slice(before)).toEqual([
     { type: 'state', state: 'connected' },
-    { type: 'event', event: jobs(6) },
+    { type: 'event', event: jobs(41), frame: at(6) },
   ]);
   expect(reach.received).toContainEqual({ type: 'state', state: 'connecting' });
 });
 
-it('gives a folder subscriber in another window a fresh-read notice and its revisions before jobs replay', async () => {
+it('tells every window to read again on read_again, and opens again only at a new read', async () => {
   const first = await windowOf();
-  first.attach({ type: 'subscribe', projectId: 'training' });
+  const training = first.attach({ type: 'subscribe', projectId: 'training' });
+  const second = await windowOf();
+  const reach = second.attach({ type: 'subscribe', projectId: 'reach' });
+  training.send({ type: 'read', cursor: at(3) });
   await settle();
   const [stream] = open();
   stream.onopen!();
-  stream.emit('replay_complete', { cursor: 3 });
+  stream.emit('read_again', { cursor: at(1, 'restarted') });
+  await settle();
+  expect(stream.closed).toBe(true);
+  expect(open()).toHaveLength(0);
+  for (const window of [training, reach]) expect(window.received).toContainEqual({ type: 'read-again' });
+
+  reach.send({ type: 'read', cursor: at(1, 'restarted') });
+  await settle();
+  const [reopened] = open();
+  expect(reopened.query().get('after')).toBe(id(1, 'restarted'));
+});
+
+it('gives a folder subscriber in another window its revisions and a fresh-read notice', async () => {
+  const first = await windowOf();
+  first.attach({ type: 'subscribe', projectId: 'training' }).send({ type: 'read', cursor: at(3) });
+  await settle();
+  const [stream] = open();
+  stream.onopen!();
+  stream.emit('heartbeat', { cursor: at(3) }, id(3));
 
   const second = await windowOf();
   const folder = second.attach({ type: 'subscribe-folder', folderId: 'reach' });
   await settle();
   const [reopened] = open();
   expect(reopened.query().getAll('folder')).toEqual(['reach']);
-  expect(reopened.query().get('after')).toBe('3');
+  expect(reopened.query().get('after')).toBe(id(3));
   reopened.onopen!();
   reopened.emit('project_revision', revision('other'));
   reopened.emit('project_revision', revision('reach'));
@@ -171,20 +238,21 @@ it('gives a folder subscriber in another window a fresh-read notice and its revi
   ]);
 });
 
-it('reopens a stream the browser closed, after the last event it delivered', async () => {
+it('reopens a stream the browser closed, after the last frame it delivered', async () => {
   const only = await windowOf();
   const training = only.attach({ type: 'subscribe', projectId: 'training' });
+  training.send({ type: 'read', cursor: at(2) });
   await settle();
   const [first] = open();
   first.onopen!();
-  first.emit('message', jobs(4));
+  first.emit('message', jobs(40), id(4));
   first.readyState = EventStream.CLOSED;
   first.onerror!();
   expect(training.received.at(-1)).toEqual({ type: 'state', state: 'disconnected' });
   expect(open()).toHaveLength(0);
   await vi.advanceTimersByTimeAsync(250);
   const [second] = open();
-  expect(second.query().get('after')).toBe('4');
+  expect(second.query().get('after')).toBe(id(4));
   second.onopen!();
   expect(training.received.at(-1)).toEqual({ type: 'state', state: 'connected' });
 });

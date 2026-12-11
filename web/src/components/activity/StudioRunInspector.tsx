@@ -10,17 +10,16 @@ import {
   normalizeTrainingTrajectoryPayload,
 } from '@/features/scenario/liveTraining';
 import { workspaceReplayPolyline } from '@/features/scenario/workspaceReplay';
-import { useStudioJobActions, useStudioJobHistory, useStudioJobs, useTrainMetricHistories } from '@/hooks/useStudioJobs';
+import { useStudioJobActions, useStudioJobs, useStudioRunEvents, useTrainMetricHistories } from '@/hooks/useStudioJobs';
 import { RegionSkeleton, StudioRegion, StudioRegionBoundary, studioRegionIssue, type StudioRegionState } from './StudioRegion';
 import { StudioCollectionProgress, StudioRunProgress, StudioRunReason, StudioRunStatus } from './StudioRunStatus';
 import { studioName, studioReason } from './studioVocabulary';
-import { MetricPlots, studioRunHistory } from './StudioTrainMetrics';
+import { MetricPlots, attemptChain, studioRunHistory } from './StudioTrainMetrics';
 import { PlotTrack, plotHeight, plotWidth, projectSeries } from './studioPlot';
 import { ScrollFade } from '@/components/ui/ScrollFade';
 import { StudioName } from '@/help/StudioName';
 
 const emptyJobs: readonly StudioActivityJob[] = [];
-const emptyEvents: readonly StudioJobEvent[] = [];
 
 function RunScene({ event, retry }: { event?: StudioJobEvent; retry: () => void }) {
   const parsed = useMemo(() => event ? TrainingTrajectoryPayloadSchema.safeParse(event.data.trajectory) : null, [event]);
@@ -69,16 +68,16 @@ function RunScene({ event, retry }: { event?: StudioJobEvent; retry: () => void 
 
 function RunInspector({ job }: { job: StudioActivityJob }) {
   const jobs = useStudioJobs().data?.jobs ?? emptyJobs;
-  const history = useStudioJobHistory(job.project_id);
-  const events = history.data ?? emptyEvents;
+  const history = useStudioRunEvents(job.project_id, useMemo(() => attemptChain(job, jobs), [job, jobs]));
+  const events = history.events;
   const actions = useStudioJobActions();
   const metricHistories = useTrainMetricHistories(job.project_id,
     job.kind === 'train' && job.status === 'succeeded' ? [job.job_id] : []);
   const data = useMemo(() => studioRunHistory(job, jobs, events, metricHistories.retained),
     [job, jobs, events, metricHistories.retained]);
   const retry = () => { void actions.refresh(); };
-  const state: StudioRegionState = history.isError
-    ? { kind: 'failed', issue: studioRegionIssue('inspector', history.error), retry }
+  const state: StudioRegionState = history.error
+    ? { kind: 'failed', issue: studioRegionIssue('inspector', history.error), retry: history.retry }
     : metricHistories.error
     ? { kind: 'failed', issue: studioRegionIssue('metric', metricHistories.error), retry: metricHistories.retry }
     : history.isPending

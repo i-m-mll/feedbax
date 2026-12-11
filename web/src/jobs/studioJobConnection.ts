@@ -1,5 +1,5 @@
 import type {
-  StudioJobEvent, StudioPlanCheckFailed, StudioPlanStepChecked, StudioPlanStepCompiled, StudioProjectPlanChanged, StudioProjectRevision,
+  StudioCursor, StudioJobEvent, StudioPlanCheckFailed, StudioPlanStepChecked, StudioPlanStepCompiled, StudioProjectPlanChanged, StudioProjectRevision,
 } from '@/generated/studioContracts';
 
 export type StudioJobConnection = 'connecting' | 'connected' | 'disconnected';
@@ -9,14 +9,15 @@ export type StudioJobCommand =
   | { type: 'subscribe-folder'; folderId: StudioProjectRevision['project_id'] }
   | { type: 'release' }
   | { type: 'retry' }
+  | { type: 'read'; cursor: StudioCursor }
   | { type: 'seen'; jobId: string };
 
 export type StudioJobMessage =
   | { type: 'attached' }
-  | { type: 'reset' }
+  | { type: 'read-again' }
   | { type: 'machines-changed' }
   | { type: 'state'; state: StudioJobConnection }
-  | { type: 'event'; event: StudioJobEvent }
+  | { type: 'event'; event: StudioJobEvent; frame: StudioCursor | null }
   | { type: 'seen'; jobId: string }
   | { type: 'folder-connected' }
   | { type: 'project-plan-changed'; change: StudioProjectPlanChanged }

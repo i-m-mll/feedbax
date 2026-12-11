@@ -111,6 +111,16 @@ export function retainedObservations({ start_exclusive, ends, metrics }: StudioT
  * The metrics, log and last frame of an attempt and the attempts it continues. An attempt with a `retained` history
  * plots that history, one point per interval, in place of its progress events; one mapped to `null` plots nothing.
  */
+/** The ids of `job` and of the attempts it continues, as far as `jobs` holds them. */
+export function attemptChain(job: Attempt, jobs: readonly Attempt[]) {
+  const byId = new Map(jobs.map((attempt) => [attempt.job_id, attempt]));
+  const chain = [job.job_id];
+  for (let previous = job.continues; previous && !chain.includes(previous); previous = byId.get(previous)?.continues ?? null) {
+    chain.push(previous);
+  }
+  return chain;
+}
+
 export function studioRunHistory(
   job: Attempt,
   jobs: readonly Attempt[],

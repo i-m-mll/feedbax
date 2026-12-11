@@ -335,12 +335,18 @@ export function addRunPodMachine(machine: RunPodMachine) {
   return readContract('/api/runpod-machines', 'RunPodMachineAdded', undefined, { contract: 'RunPodMachine', body: machine });
 }
 
-export async function fetchStudioJobHistory(
+/** One run's events, with the backend's cursor taken before they were read. */
+export function fetchStudioRunEvents(jobId: string, signal?: AbortSignal) {
+  return readContract(`/api/jobs/${encodeURIComponent(jobId)}/events`, 'StudioRunEvents', { signal });
+}
+
+/** One project's events of a machine's Host stream after `after` and up to `through`. */
+export async function fetchVenueHistory(
   projectId: string,
   after: number,
   through: number,
+  venue: StudioVenueStream,
   signal?: AbortSignal,
-  venue?: StudioVenueStream,
 ): Promise<StudioJobEvent[]> {
   const events: StudioJobEvent[] = [];
   while (after < through) {
@@ -348,11 +354,9 @@ export async function fetchStudioJobHistory(
       project: projectId,
       after: String(after),
       through: String(through),
+      venue: venue.session_id,
+      stream: venue.stream_id,
     });
-    if (venue) {
-      params.set('venue', venue.session_id);
-      params.set('stream', venue.stream_id);
-    }
     const path = `/api/events/history?${params}`;
     const page = await readContract(path, 'StudioJobEventHistory', { signal });
     if (page.cursor <= after || page.cursor > through) {

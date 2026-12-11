@@ -1,4 +1,6 @@
-import type { StudioPlanCheckFailed, StudioPlanStepChecked, StudioSavedTrainRuns } from '../../../src/generated/studioContracts';
+import type {
+  StudioJobSnapshot, StudioPlanCheckFailed, StudioPlanStepChecked, StudioSavedTrainRuns,
+} from '../../../src/generated/studioContracts';
 import { withCheckFailed, withStepChecked } from '../../../src/features/projectFolder/planSteps';
 
 const waitMs = 120_000;
@@ -12,7 +14,12 @@ const waitMs = 120_000;
 export async function checkedTrainRuns(origin: string, projectPath: string, revision: string): Promise<StudioSavedTrainRuns> {
   const project = decodeURIComponent(projectPath.split('/').pop()!);
   const signal = AbortSignal.timeout(waitMs);
-  const connection = await fetch(`${origin}/api/events?${new URLSearchParams({ folder: project })}`, { signal });
+  // The stream opens at the cursor of a read, as a window's does.
+  const read = await fetch(`${origin}/api/jobs?${new URLSearchParams({ project })}`, { signal });
+  if (!read.ok) throw new Error(`The jobs read was refused: ${read.status}`);
+  const { cursor } = await read.json() as StudioJobSnapshot;
+  const after = `${cursor.instance}:${cursor.position}`;
+  const connection = await fetch(`${origin}/api/events?${new URLSearchParams({ folder: project, after })}`, { signal });
   if (!connection.ok || !connection.body) throw new Error(`The event connection was refused: ${connection.status}`);
   const events = serverSentEvents(connection.body);
   try {

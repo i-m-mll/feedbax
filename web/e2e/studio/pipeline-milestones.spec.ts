@@ -1,7 +1,7 @@
 import { expect, jobTimeout, test } from './fixtures/studio';
 import { type Page } from '@playwright/test';
 import type {
-  ModelFieldResponse, StudioActivityJob, StudioJobEventHistory, StudioJobSnapshot, StudioJobSubmission,
+  ModelFieldResponse, StudioActivityJob, StudioRunEvents, StudioJobSnapshot, StudioJobSubmission,
   StudioProjectDocument, StudioProjectSnapshot, StudioSavedTrainKey, StudioTrainMetricReduction,
 } from '../../src/generated/studioContracts';
 import { StudioTrainMetricIntervalSchema } from '../../src/generated/studioContracts';
@@ -101,15 +101,11 @@ test('M1 starts an ordinary run, watches loss, and resumes the checkpoint from A
     });
     expect(continuation.job_id).not.toBe(jobId);
 
-    const replayed = page.waitForResponse((response) => {
-      const url = new URL(response.url());
-      return url.pathname === '/api/events/history' && url.searchParams.get('project') === id;
-    });
     await page.reload();
     await select(page, 'train');
-    const replay = await replayed;
-    expect(replay.ok(), await replay.text()).toBe(true);
-    const history = await replay.json() as StudioJobEventHistory;
+    const read = await page.request.get(`/api/jobs/${encodeURIComponent(jobId)}/events`);
+    expect(read.ok(), await read.text()).toBe(true);
+    const history = await read.json() as StudioRunEvents;
     expect(history.events.some((event) => event.job_id === jobId && event.kind === 'progress')).toBe(true);
     await expect(runs(page).getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible({ timeout: jobTimeout });
   },
@@ -168,14 +164,12 @@ test('M1 runs only the selected row of a sweep authored in Studio', { tag: '@job
   await expect(runs(page).getByText(studioRunStatus('not_run'), { exact: true })).toHaveCount(2);
   const response = await request.get('/api/jobs', { params: { project: snapshot.project_id } });
   expect(response.ok()).toBe(true);
-  const { jobs, cursor } = await response.json() as StudioJobSnapshot;
+  const { jobs } = await response.json() as StudioJobSnapshot;
   expect(jobs).toHaveLength(1);
   expect(jobs[0]).toMatchObject({ run_key: submitted.run_key, job_id: submitted.job_id });
-  const historyResponse = await request.get('/api/events/history', {
-    params: { project: snapshot.project_id, through: cursor },
-  });
+  const historyResponse = await request.get(`/api/jobs/${encodeURIComponent(jobs[0].job_id)}/events`);
   expect(historyResponse.ok()).toBe(true);
-  const { events } = await historyResponse.json() as StudioJobEventHistory;
+  const { events } = await historyResponse.json() as StudioRunEvents;
   const intervals = events
     .filter((event) => event.kind === 'progress' && event.job_id === jobs[0].job_id)
     .flatMap((event) => event.data.metric_interval ? [StudioTrainMetricIntervalSchema.parse(event.data.metric_interval)] : []);
