@@ -160,6 +160,11 @@ class ProjectFolderService(ProjectFolder):
             self.select_native_folder(folder), revision=None, declaration=declaration, exact=True,
         )
 
+    def saved_plan(self, text: TextProject, *, publish_models: bool) -> SettledProjectPlan:
+        """The plan of every step of ``text``, a revision read from its folder, from the project's compile session.
+        Unless ``publish_models``, it publishes no Loaded Model to the Store."""
+        return self._compile(self.select_native_folder(text.root), text, publish_models=publish_models)
+
     def open_native_id(self, project_id: str) -> tuple[StudioProjectDocument, ProjectFolderLocation]:
         location = self.select_native_id(project_id)
         return self.open_native_selection(location), location

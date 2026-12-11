@@ -357,7 +357,11 @@ def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend
 
         from feedbax.project_retention import inspect_project_retention
 
-        report = inspect_project_retention(text, backend.state.job_service.host, backend.state.bootstrap_state.bundle)
+        folders = backend.state.project_folders
+        report = inspect_project_retention(
+            text, backend.state.job_service.host, backend.state.bootstrap_state.bundle,
+            folders.saved_plan(text, publish_models=False).plan,
+        )
     except ValueError as error:
         raise (family_refused(error) or Refused(StoreRefused(detail=str(error)))) from error
     except OSError as error:

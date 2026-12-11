@@ -986,6 +986,27 @@ def test_a_store_command_on_a_warm_backend_reads_no_unchanged_authored_file(anal
         assert code == 2 and "velocity-analysis" in err, err
 
 
+@pytest.mark.parametrize("analyzes", [2, 8])
+def test_a_retention_report_on_a_warm_backend_compiles_no_step(analyzes, tmp_path):
+    """Caught: `feedbax store gc` compiles the whole project again beside the project's compile session, so each
+    report costs a compile of every step."""
+    from tests.support.commands import backend
+    from tests.support.compile_projects import branching
+
+    grown = branching()
+    for number in range(analyzes - 2):
+        grown.steps[f"analysis-{number}"] = grown.steps["wide"].model_copy(update={"label": f"Analysis {number}"})
+    save_project(tmp_path / "branching", grown)
+    ImmutableArtifactBlobProvider(tmp_path / "branching/results").store_object(b"seed")
+    with backend(tmp_path) as state:
+        assert command(state, "store", "gc", "--dry-run", "branching", cwd=tmp_path)[0] == 2
+        with counting(_STEP_COMPILES) as counts:
+            code, out, err = command(state, "store", "gc", "--dry-run", "branching", cwd=tmp_path)
+        assert code == 2 and out, err
+        assert json.loads(out)["dry_run"]
+        assert counts["_Compiler.compile_step"].calls == 0
+
+
 def test_an_edit_that_changes_no_value_writes_nothing(tmp_path):
     """Caught: a save rewrites a file whose canonical bytes are already on disk, moving its revision and telling every
     window of a change."""
