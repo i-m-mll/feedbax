@@ -460,6 +460,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(privat
     control = evaluate_here("control", "held")
 
     with ExitStack() as cleanup:
+        cleanup.callback(service.close)
         cleanup.callback(owner.stop_collection)
         cleanup.callback(lambda: [provider.remove(resource) for resource in provider.inventory()])
         # A Train held after update 2 on the machine: its update 2 is evaluated here while it runs, then it succeeds.
@@ -537,6 +538,7 @@ def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machin
         by_step = {run.key.step: run for run in plan.plan.runs}
         store = ImmutableArtifactBlobProvider(plan.store_path)
         service = ProjectPlanService(folders, local_jobs, machines.remote)
+        cleanup.callback(service.close)
 
         def observe():
             machines.remote.observe(local_jobs)
