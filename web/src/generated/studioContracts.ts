@@ -2075,19 +2075,6 @@ export type PenzaiBuilderListResponse = {
   "data": PenzaiBuilderListPayload;
 };
 
-export type PenzaiInspectorPayload = {
-  "schema_id"?: "feedbax.spec.studio.api_transport";
-  "schema_version"?: "feedbax.spec.studio.api_transport.v3";
-  "html": string;
-  "report": DomainCompileReport;
-};
-
-export type PenzaiInspectorResponse = {
-  "schema_id"?: "feedbax.spec.studio.api_transport";
-  "schema_version"?: "feedbax.spec.studio.api_transport.v3";
-  "data": PenzaiInspectorPayload;
-};
-
 export type PenzaiNodeRequest = {
   "schema_id"?: "feedbax.spec.studio.api_transport";
   "schema_version"?: "feedbax.spec.studio.api_transport.v3";
@@ -10510,23 +10497,6 @@ export const PenzaiBuilderListResponseSchema: z.ZodType<PenzaiBuilderListRespons
   }).strict()
 );
 
-export const PenzaiInspectorPayloadSchema: z.ZodType<PenzaiInspectorPayload> = z.lazy(() =>
-  z.object({
-    "schema_id": z.literal("feedbax.spec.studio.api_transport").optional(),
-    "schema_version": z.literal("feedbax.spec.studio.api_transport.v3").optional(),
-    "html": z.string(),
-    "report": DomainCompileReportSchema,
-  }).strict()
-);
-
-export const PenzaiInspectorResponseSchema: z.ZodType<PenzaiInspectorResponse> = z.lazy(() =>
-  z.object({
-    "schema_id": z.literal("feedbax.spec.studio.api_transport").optional(),
-    "schema_version": z.literal("feedbax.spec.studio.api_transport.v3").optional(),
-    "data": PenzaiInspectorPayloadSchema,
-  }).strict()
-);
-
 export const PenzaiNodeRequestSchema: z.ZodType<PenzaiNodeRequest> = z.lazy(() =>
   z.object({
     "schema_id": z.literal("feedbax.spec.studio.api_transport").optional(),
@@ -17573,8 +17543,6 @@ export interface ContractTypeMap {
   PenzaiBuilderInfo: PenzaiBuilderInfo;
   PenzaiBuilderListPayload: PenzaiBuilderListPayload;
   PenzaiBuilderListResponse: PenzaiBuilderListResponse;
-  PenzaiInspectorPayload: PenzaiInspectorPayload;
-  PenzaiInspectorResponse: PenzaiInspectorResponse;
   PenzaiNodeRequest: PenzaiNodeRequest;
   PhysicalBoundaryEnd: PhysicalBoundaryEnd;
   PhysicalConnectionElement: PhysicalConnectionElement;
@@ -18689,8 +18657,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   PenzaiBuilderInfo: PenzaiBuilderInfoSchema,
   PenzaiBuilderListPayload: PenzaiBuilderListPayloadSchema,
   PenzaiBuilderListResponse: PenzaiBuilderListResponseSchema,
-  PenzaiInspectorPayload: PenzaiInspectorPayloadSchema,
-  PenzaiInspectorResponse: PenzaiInspectorResponseSchema,
   PenzaiNodeRequest: PenzaiNodeRequestSchema,
   PhysicalBoundaryEnd: PhysicalBoundaryEndSchema,
   PhysicalConnectionElement: PhysicalConnectionElementSchema,

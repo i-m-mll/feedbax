@@ -111,26 +111,13 @@ class PenzaiBuilderListResponse(StudioApiModel):
 
 
 class PenzaiNodeRequest(StudioApiModel):
-    """Penzai adapter node payload for authoring compile and inspector routes."""
+    """Penzai adapter node payload for authoring compile."""
 
     node_path: list[str] = Field(default_factory=list)
     builder_name: str
     params: dict[str, Any] = Field(default_factory=dict)
     input_port: str = "input"
     output_port: str = "output"
-
-
-class PenzaiInspectorPayload(StudioApiModel):
-    """Payload for rendered Penzai inspector content."""
-
-    html: str
-    report: DomainCompileReport
-
-
-class PenzaiInspectorResponse(StudioApiModel):
-    """Standard API envelope for Penzai inspector HTML."""
-
-    data: PenzaiInspectorPayload
 
 
 class StudioTrajectorySampleAxis(StrictModel):
