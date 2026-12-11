@@ -124,9 +124,16 @@ def test_order_can_name_model_ports_and_address_keyed_task_links(study):
     assert list(task.json()["project"]["documents"]["task"]["payload"]["links"]) == MODEL_LINKS[::-1]
 
 
+@pytest.mark.parametrize("order", [("last", "last"), (" ",)])
+def test_an_order_that_fails_its_contract_is_a_defect_and_writes_nothing(study, order):
+    _, client = study
+    before = _snapshot(client)
+    response = _patch(client, before, "document", "loss", _order("/payload/terms", *order))
+    assert set(response.json()) == {"defect"}, response.text
+    assert _snapshot(client)["revision"] == before["revision"]
+
+
 @pytest.mark.parametrize(("kind", "name", "edits"), [
-    ("document", "loss", [_order("/payload/terms", "last", "last")]),
-    ("document", "loss", [_order("/payload/terms", " ")]),
     ("document", "loss", [_order("/payload/terms/first", "measure")]),
     ("document", "loss", [_order("/payloads/terms", "last")]),
     ("document", "model", [_order("/payload/ports/outputs", "missing")]),
