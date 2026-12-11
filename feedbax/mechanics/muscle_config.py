@@ -14,7 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 from jaxtyping import Array, Bool, Float, Int
 
-from feedbax.mechanics.body import BodyPreset
+from feedbax.mechanics.body import BodyPreset, canonical_floats
 
 
 _DEFAULT_6MUSCLE_2LINK_ROUTING: tuple[tuple[bool, ...], ...] = (
@@ -148,22 +148,22 @@ def default_6muscle_2link_moment_arm_magnitudes() -> Float[Array, "6 2"]:
     encoded as zero so callers can use this matrix directly for presets and
     sampling bounds.
     """
-    return jnp.array(_DEFAULT_6MUSCLE_2LINK_MOMENT_ARM_MAGNITUDES)
+    return canonical_floats(_DEFAULT_6MUSCLE_2LINK_MOMENT_ARM_MAGNITUDES)
 
 
 def default_6muscle_2link_reference_lengths() -> Float[Array, "6"]:
     """Canonical musculotendon reference lengths at zero angles [m]."""
-    return jnp.array(_DEFAULT_6MUSCLE_2LINK_REFERENCE_LENGTHS)
+    return canonical_floats(_DEFAULT_6MUSCLE_2LINK_REFERENCE_LENGTHS)
 
 
 def signed_moment_arm_matrix(
     magnitudes: Array,
     topology: MuscleTopology,
 ) -> Float[Array, "n_muscles n_joints"]:
-    """Apply topology signs and routing to unsigned moment-arm magnitudes.
+    """Apply topology signs and routing to unsigned moment-arm magnitudes, on the host.
 
     Args:
-        magnitudes: Unsigned moment-arm magnitudes, shape
+        magnitudes: Concrete unsigned moment-arm magnitudes, shape
             ``(n_muscles, n_joints)`` [m].
         topology: Static muscle-joint routing and signs.
 
@@ -174,16 +174,16 @@ def signed_moment_arm_matrix(
     Raises:
         ValueError: If ``magnitudes`` does not match ``topology``.
     """
-    magnitudes = jnp.asarray(magnitudes)
+    magnitudes = np.asarray(magnitudes)
     expected_shape = (topology.n_muscles, topology.n_joints)
     if magnitudes.shape != expected_shape:
         raise ValueError(
             "moment arm magnitudes must match topology shape: "
             f"{magnitudes.shape} != {expected_shape}"
         )
-    return jnp.where(
-        topology.routing_array,
-        magnitudes * topology.sign_array,
+    return np.where(
+        np.asarray(topology.routing, dtype=bool),
+        magnitudes * np.asarray(topology.sign, dtype=magnitudes.dtype),
         0.0,
     )
 
@@ -346,8 +346,8 @@ def _attachment_geometry(
     n_muscles = topology.n_muscles
     origin_body: list[str] = []
     insertion_body: list[str] = []
-    origin_pos = jnp.zeros((n_muscles, 3))
-    insertion_pos = jnp.zeros((n_muscles, 3))
+    origin_pos = canonical_floats(0.0, (n_muscles, 3))
+    insertion_pos = canonical_floats(0.0, (n_muscles, 3))
     y_offset = 0.02
 
     for i in range(n_muscles):
@@ -367,8 +367,8 @@ def _attachment_geometry(
 
         origin_body.append(parent_name)
         insertion_body.append(child_name)
-        origin_pos = origin_pos.at[i].set(jnp.array([0.1 * parent_len, lateral, 0.0]))
-        insertion_pos = insertion_pos.at[i].set(jnp.array([0.1 * child_len, lateral, 0.0]))
+        origin_pos[i] = 0.1 * parent_len, lateral, 0.0
+        insertion_pos[i] = 0.1 * child_len, lateral, 0.0
 
     return tuple(origin_body), tuple(insertion_body), origin_pos, insertion_pos
 

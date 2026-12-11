@@ -18,6 +18,7 @@ from feedbax.mechanics.geometry import TwoLinkArmMuscleGeometry
 from feedbax.builtins.mechanics.muscle_graph import (
     JointMuscleGeometry,
     RadialMuscleGeometry,
+    default_six_muscle_path_parameters,
     muscle_path_parameters,
 )
 from feedbax.builtins.mechanics.muscles.relu_muscle import ReluMuscle
@@ -32,17 +33,17 @@ def arm_6muscle_rigid_tendon_graph(
     tendon_slack_length: Annotated[float, Field(ge=0)] = 0.1,
     geometry: TwoLinkArmMuscleGeometry | None = None,
 ) -> GraphSpec:
-    """Build a joint-kinematics and excitation to muscle force and torque graph."""
-    if geometry is None:
-        geometry = TwoLinkArmMuscleGeometry.default_six_muscle()
+    """Build a joint-kinematics and excitation to muscle force and torque graph, by default with the canonical six
+    paths."""
+    paths = default_six_muscle_path_parameters() if geometry is None else muscle_path_parameters(geometry)
     return _muscle_force_graph(
         geometry=ComponentSpec(
             type="feedbax.JointMuscleGeometry",
-            params={"paths": muscle_path_parameters(geometry)},
+            params={"paths": paths},
             input_ports=list(JointMuscleGeometry.input_ports),
             output_ports=list(JointMuscleGeometry.output_ports),
         ),
-        muscle_count=geometry.n_muscles,
+        muscle_count=len(paths),
         actuator=ComponentSpec(
             type="feedbax.RigidTendonHillMuscleThelen",
             params={
