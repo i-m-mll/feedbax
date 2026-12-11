@@ -75,6 +75,12 @@ class GraphParameterResolution:
     node_configs: dict[str, BaseModel]
     delay_layouts: dict[tuple[str, str], DelayLayout]
 
+    def __post_init__(self) -> None:
+        """A resolution is shared by later calls, so its errors keep what failed and not the frames of the call that
+        found it, whose locals would otherwise live as long as the resolution is kept."""
+        for error in self.errors:
+            _drop_frames(error)
+
     @property
     def graph_outputs(self) -> dict[str, Any]:
         return {
@@ -668,6 +674,20 @@ class _Completion:
         return GraphParameterResolution(
             graph, self.inputs, self.outputs, tuple(errors), children, self.configs, delay_layouts,
         )
+
+
+def _drop_frames(error: BaseException) -> None:
+    """Clear the tracebacks of ``error``, its cause and the exceptions chained to either."""
+    seen: set[int] = set()
+    pending: list[BaseException | None] = [error]
+    while pending:
+        if (current := pending.pop()) is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        current.__traceback__ = None
+        pending += [current.__cause__, current.__context__]
+        if isinstance(current, ParameterResolutionError):
+            pending.append(current.cause)
 
 
 RESOLUTIONS: Recent[tuple, tuple[Any, GraphParameterResolution]] = Recent(256)
