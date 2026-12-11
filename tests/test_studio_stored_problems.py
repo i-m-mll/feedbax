@@ -380,5 +380,5 @@ def test_studio_edit_is_written_and_reopened_at_its_authored_place(tmp_path, mon
     save_project(folders.root / _PROJECT, Project.model_validate(seed()))
     app = create_app(projects_dir=tmp_path, automatic_run="off")
     with TestClient(app) as client:
-        monkeypatch.setattr(app.state.job_service.host, "jobs_snapshot", lambda **_: {"cursor": 0, "jobs": []})
+        monkeypatch.setattr(app.state.job_service.host, "jobs_snapshot", lambda **_: {"cursor": {"instance": "one", "position": 0}, "jobs": []})
         witness(_Studio(client, folders))

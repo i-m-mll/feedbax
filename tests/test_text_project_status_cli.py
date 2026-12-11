@@ -72,7 +72,7 @@ def test_cli_reads_and_plans_a_portable_loaded_model(tmp_path, monkeypatch, caps
     def jobs_snapshot(self, *, project, start_host, checkpoint_progress_root, **options):
         assert project == expected.project_id and not start_host
         assert checkpoint_progress_root == str(expected.store_path)
-        return {"jobs": [], "cursor": 0}
+        return {"jobs": [], "cursor": {"instance": "one", "position": 0}}
 
     monkeypatch.setattr(HostClient, "jobs_snapshot", jobs_snapshot)
     with backend(tmp_path) as state:
@@ -155,7 +155,7 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(inline_host, tm
     monkeypatch.setattr(HostClient, "jobs_snapshot", snapshot_rpc)
     # The stand-in changes its jobs without events, so it names every request touched each time.
     monkeypatch.setattr(HostClient, "touched_requests", lambda self, *, project, after, **_: {
-        "cursor": after + 1, "requests": sorted({job["request"] for job in snapshot["jobs"]}),
+        "cursor": after | {"position": after["position"] + 1}, "requests": sorted({job["request"] for job in snapshot["jobs"]}),
     })
     service = ProjectPlanService(folders, JobService(HostClient(interpreter=None), registries))
     studio = ExitStack()
@@ -251,7 +251,7 @@ def test_status_displays_failed_element_with_valid_siblings(tmp_path, monkeypatc
     monkeypatch.setattr(
         HostClient,
         "jobs_snapshot",
-        lambda *args, **kwargs: {"jobs": [], "cursor": 0},
+        lambda *args, **kwargs: {"jobs": [], "cursor": {"instance": "one", "position": 0}},
     )
     with backend(tmp_path) as state:
         code, out, err = command(state, "status", root)

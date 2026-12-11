@@ -121,7 +121,7 @@ class _SavedReports:
         result_accounts._store_accounts.cache_clear()
         inline_host = SimpleNamespace(
             jobs_snapshot=lambda **_: JobsSnapshot(cursor={"instance": "one", "position": 1}, jobs=self.jobs),
-            touched_requests=lambda **_: {"cursor": 1, "requests": []},
+            touched_requests=lambda **_: {"cursor": {"instance": "one", "position": 1}, "requests": []},
         )
         self.reader = PlanJobReader(inline_host, registries=new_application_registry_bundle())
         return self.reader
