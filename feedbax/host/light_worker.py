@@ -484,7 +484,8 @@ def main(_argv: list[str]) -> int:
         delivery.declaration.require_resolved(operation)
     try:
         with bind_managed_inputs(
-            view, delivery.request, origins=exact.origins, checkpoint_bindings=exact.bindings, held=delivery.held,
+            view, delivery.request, origins=exact.origins, checkpoint_bindings=exact.bindings,
+            checkpoints=delivery.checkpoints,
         ) as (_, bindings, _):
             progress.phase("running")
             products = _compute_products(

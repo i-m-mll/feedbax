@@ -1346,7 +1346,8 @@ class Store:
                     best = isinstance(checkpoint, dict) and checkpoint.get("kind") == "best_rank"
                     start = canonical_request.get("start") if canonical_request is not None and not evaluate else None
                     terminal = canonical_request.get("terminal") if evaluate else None
-                    held = canonical_request.get("held") if evaluate else payload.get("held") if light else None
+                    held = canonical_request.get("held") if evaluate else None
+                    admitted = payload.get("checkpoints") if light else None
                     initial = canonical_request.get("initial_model") if evaluate else None
                     synthesized = canonical_request.get("model") if evaluate else None
                     if synthesized is not None:
@@ -1427,24 +1428,32 @@ class Store:
                                 "reason": f"{input_path}: {error}",
                             })
                             continue
-                    elif held is not None:
-                        from feedbax.contracts.effective_success import HeldTrainSubject
+                    elif held is not None or admitted:
+                        from feedbax.contracts.effective_success import BoundMember, HeldTrainSubject
                         from feedbax.persistence.checkpoint_publication import read_retained_checkpoint
 
                         try:
-                            pin = HeldTrainSubject.model_validate(held)
+                            if held is not None:
+                                pin = HeldTrainSubject.model_validate(held)
+                                producer, publications = pin.producer, pin.checkpoints
+                            else:
+                                sources = [BoundMember.model_validate(item).checkpoint_model for item in admitted]
+                                if any(source is None or source.producer != sources[0].producer for source in sources):
+                                    raise ValueError("Admitted Train checkpoints name no single Train.")
+                                producer = sources[0].producer
+                                publications = tuple(source.publication for source in sources)
                             if (
                                 not allow_completion or job["continues"] is not None
                                 or any(edge.get("authenticated_completion") for edge in job["edges"])
                                 or (evaluate and job["edges"])
-                                or selected is None or pin.producer.id != checkpoint.get("request_id")
-                                or tuple(publication.pointer.completed_updates for publication in pin.checkpoints)
+                                or selected is None or producer.id != checkpoint.get("request_id")
+                                or tuple(publication.pointer.completed_updates for publication in publications)
                                 != selected.coordinates
                             ):
                                 raise ValueError("Held Train checkpoints are pinned without a checkpoint edge.")
                             store = self._success_view(payload["manifest_root"]).store
-                            for publication in pin.checkpoints:
-                                read_retained_checkpoint(store, publication, pin.producer)
+                            for publication in publications:
+                                read_retained_checkpoint(store, publication, producer)
                         except (OSError, TypeError, ValueError, KeyError) as error:
                             results.append({
                                 "run_key": run_key, "job_id": None, "disposition": "rejected",
@@ -1484,7 +1493,8 @@ class Store:
                         raise HostError("invalid_request", f"{input_path}: Evaluate requires a Train subject.")
                     source = None
                     if (
-                        terminal is None and held is None and start is None and not best and checkpoint is not None
+                        terminal is None and held is None and not admitted and start is None and not best
+                        and checkpoint is not None
                         and job["continues"] is None
                     ):
                         edges = [edge for edge in job["edges"] if edge.get("authenticated_completion")]
@@ -2138,6 +2148,15 @@ class Store:
         from feedbax.host.current_checkpoints import CurrentCheckpoints
 
         return CurrentCheckpoints(self, self._success_view(manifest_root), project).native_anchor(request)
+
+    @inspect_without_recording()
+    def output_facts(self, *, project: str, manifest_root: str, requests: list[str]) -> dict:
+        """What this Host says of each of ``requests`` in the Store at ``manifest_root``, in `HostFacts`' JSON form."""
+        from feedbax.host.current_checkpoints import CurrentCheckpoints
+        from feedbax.persistence.outputs import HostFacts
+
+        selection = CurrentCheckpoints(self, self._success_view(manifest_root), project)
+        return HostFacts.merged(selection.host_facts(request) for request in requests).json()
 
     @inspect_without_recording()
     def _project_checkpoints(

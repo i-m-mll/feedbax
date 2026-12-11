@@ -7,8 +7,9 @@ in what the Host says it is running. It imports no project package, so the backe
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from typing import Any
 
 from pydantic import JsonValue
 
@@ -104,6 +105,38 @@ class HostFacts:
     jobs: Mapping[RequestId, HostJob] = field(default_factory=dict)
     attempts: Mapping[RequestId, str] = field(default_factory=dict)
     scratch: frozenset[str] = frozenset()
+
+    @staticmethod
+    def merged(facts: Iterable[HostFacts]) -> HostFacts:
+        jobs: dict[RequestId, HostJob] = {}
+        attempts: dict[RequestId, str] = {}
+        scratch: set[str] = set()
+        for each in facts:
+            jobs.update(each.jobs)
+            attempts.update(each.attempts)
+            scratch.update(each.scratch)
+        return HostFacts(jobs, attempts, frozenset(scratch))
+
+    def json(self) -> dict[str, Any]:
+        return {
+            "jobs": {
+                request: {"id": job.id, "produces": list(job.produces) if job.produces is not None else None}
+                for request, job in self.jobs.items()
+            },
+            "attempts": dict(self.attempts),
+            "scratch": sorted(self.scratch),
+        }
+
+    @staticmethod
+    def from_json(value: Mapping[str, Any]) -> HostFacts:
+        return HostFacts(
+            jobs={
+                request: HostJob(job["id"], tuple(job["produces"]) if job["produces"] is not None else None)
+                for request, job in value["jobs"].items()
+            },
+            attempts=dict(value["attempts"]),
+            scratch=frozenset(value["scratch"]),
+        )
 
 
 @dataclass(frozen=True)

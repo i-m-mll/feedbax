@@ -415,7 +415,7 @@ class HostClient:
             if any(edge.authenticated_completion for edge in job.edges):
                 return True
             request = job.launch.payload.get("canonical_request")
-            return job.launch.payload.get("held") is not None or (
+            return bool(job.launch.payload.get("checkpoints")) or (
                 isinstance(request, dict) and (request.get("terminal") is not None or request.get("held") is not None)
             )
 
@@ -549,6 +549,13 @@ class HostClient:
         return cast(str | None, self._call(
             "checkpoint_producer", project=project,
             manifest_root=manifest_root, request=request,
+        ))
+
+    def output_facts(self, *, project: str, manifest_root: str, requests: Sequence[str]) -> JsonObject:
+        """What the Host says of each of ``requests`` (`feedbax.persistence.outputs.HostFacts`, as JSON): its live job
+        and the updates it will save, and its newest attempt."""
+        return cast(JsonObject, self._call(
+            "output_facts", project=project, manifest_root=manifest_root, requests=list(requests),
         ))
 
     def stopped_checkpoint(self, job_id: str, *, project: str, manifest_root: str) -> int | None:
