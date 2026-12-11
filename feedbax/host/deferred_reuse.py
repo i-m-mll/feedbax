@@ -48,6 +48,10 @@ class DeferredAdmissions:
     def __init__(self, store: Store):
         self.store = store
         self.db = store.db
+        self._seen: int | None = None
+        """The event cursor ``settle`` has read through; None before its first pass."""
+        self._changed: set[str] = set()
+        """Jobs whose reservation was confirmed or released since ``settle`` last read them, which no event names."""
 
     def _reservation(self, job: str) -> sqlite3.Row | None:
         return self.db.execute("SELECT * FROM deferred_reuses WHERE job=?", (job,)).fetchone()
@@ -127,7 +131,10 @@ class DeferredAdmissions:
         return success
 
     def discard(self, job: str) -> bool:
-        return self.db.execute("DELETE FROM deferred_reuses WHERE job=?", (job,)).rowcount > 0
+        if self.db.execute("DELETE FROM deferred_reuses WHERE job=?", (job,)).rowcount == 0:
+            return False
+        self._changed.add(job)
+        return True
 
     def execute(self, row: sqlite3.Row, *, occupied: set[str] | None = None) -> None:
         if not self.discard(row["id"]):
@@ -148,38 +155,30 @@ class DeferredAdmissions:
     @inspect_without_recording()
     def settle(self) -> None:
         """Settle every reservation that can be settled now, until none changes: a settled reservation can let its
-        producer or its readers settle."""
+        producer or its readers settle. A reservation is read again only when an event or a change of reservation
+        names it, a job it reads or a job that reads it; the first pass reads every one."""
         while True:
-            before = self._reservations()
+            head, woken = self.store.jobs_with_events(self._seen)
+            self._seen = head
+            if woken is not None:
+                woken = [*woken, *self._changed]
+                if not woken:
+                    return
+            self._changed = set()
             for row in self.db.execute(
-                """SELECT jobs.* FROM jobs JOIN deferred_reuses d ON d.job=jobs.id
-                   WHERE NOT d.confirmed AND state='queued' AND delivery=0 AND stop_mode IS NULL
-                   AND NOT EXISTS (
-                       SELECT 1 FROM edges e WHERE e.job=jobs.id AND NOT e.satisfied
-                       AND NOT (NOT e.authenticated_completion AND EXISTS (
-                           SELECT 1 FROM deferred_reuses p JOIN jobs producer ON producer.id=p.job
-                           WHERE p.job=e.parent AND p.confirmed AND producer.state='queued'
-                       ))
-                   )
-                   ORDER BY seq"""
+                *_reservations(_UNCONFIRMED, _NEAR_READ, woken),
             ).fetchall():
                 launch = json.loads(row["launch"])
                 store = ImmutableArtifactBlobProvider(Path(launch["payload"]["manifest_root"]))
                 with store._exclusive_lock(), self.db:
                     self._settle(row, launch, SuccessView(store))
             for row in self.db.execute(
-                """SELECT jobs.* FROM jobs JOIN deferred_reuses d ON d.job=jobs.id
-                   WHERE d.confirmed AND state='queued' AND delivery=0 AND stop_mode IS NULL ORDER BY seq DESC"""
+                *_reservations(_CONFIRMED, _NEAR_READER, woken),
             ).fetchall():
                 launch = json.loads(row["launch"])
                 store = ImmutableArtifactBlobProvider(Path(launch["payload"]["manifest_root"]))
                 with store._exclusive_lock(), self.db:
                     self._settle_on_demand(row, SuccessView(store))
-            if self._reservations() == before:
-                return
-
-    def _reservations(self) -> set[tuple[str, int]]:
-        return {(row[0], row[1]) for row in self.db.execute("SELECT job, confirmed FROM deferred_reuses")}
 
     def _released(self, row: sqlite3.Row, published: PublishedSuccess) -> bool:
         """Whether the reserved result has an output the Store does not keep and the Host does not hold."""
@@ -258,6 +257,7 @@ class DeferredAdmissions:
         match reuse_disposition(validity, pending["policy"], quick=quick, long=long):
             case "reuse" if self._released(row, published):
                 self.db.execute("UPDATE deferred_reuses SET confirmed=1 WHERE job=?", (row["id"],))
+                self._changed.add(row["id"])
             case "reuse":
                 if self.db.execute(
                     """SELECT 1 FROM jobs WHERE id=? AND state='queued' AND delivery=0
@@ -336,6 +336,38 @@ class DeferredAdmissions:
 
     def _block(self, row: sqlite3.Row, code: str, message: str) -> None:
         self.store.finished(row, {"outcome": "blocked", "error": {"code": code, "message": message}})
+
+
+_NEAR_READ = """WITH woken(id) AS (SELECT value FROM json_each(?)),
+near(id) AS (
+    SELECT id FROM woken UNION SELECT edges.job FROM woken JOIN edges INDEXED BY edges_by_parent ON edges.parent=woken.id
+)"""
+"""The woken jobs and the jobs that read one of them."""
+_NEAR_READER = """WITH woken(id) AS (SELECT value FROM json_each(?)),
+near(id) AS (SELECT id FROM woken UNION SELECT edges.parent FROM woken JOIN edges ON edges.job=woken.id)"""
+"""The woken jobs and the jobs one of them reads."""
+_UNCONFIRMED = """NOT d.confirmed AND state='queued' AND delivery=0 AND stop_mode IS NULL
+AND NOT EXISTS (
+    SELECT 1 FROM edges e WHERE e.job=jobs.id AND NOT e.satisfied
+    AND NOT (NOT e.authenticated_completion AND EXISTS (
+        SELECT 1 FROM deferred_reuses p JOIN jobs producer ON producer.id=p.job
+        WHERE p.job=e.parent AND p.confirmed AND producer.state='queued'
+    ))
+)
+ORDER BY seq"""
+_CONFIRMED = """d.confirmed AND state='queued' AND delivery=0 AND stop_mode IS NULL ORDER BY seq DESC"""
+
+
+def _reservations(where: str, near: str, woken: list[str] | None) -> tuple[str, tuple]:
+    """A query of the reservations ``where`` selects: every one, or only those ``near`` the ``woken`` jobs."""
+    if woken is None:
+        return f"SELECT jobs.* FROM jobs JOIN deferred_reuses d ON d.job=jobs.id WHERE {where}", ()
+    return (
+        f"""{near}
+        SELECT jobs.* FROM near CROSS JOIN deferred_reuses d ON d.job=near.id CROSS JOIN jobs ON jobs.id=near.id
+        WHERE {where}""",
+        (json.dumps(woken),),
+    )
 
 
 def _not_kept(receipt: Success) -> bool:

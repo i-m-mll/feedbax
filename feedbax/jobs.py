@@ -96,7 +96,10 @@ from feedbax.orchestration.targets import TargetRegistry
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.evidence import EvidenceSegment
-from feedbax.persistence.outputs import HostFacts, Last, Pending, Read, Updates, checkpoint_pin, resolve
+from feedbax.persistence.outputs import (
+    HostFacts, Pending, Read, Updates, can_still_publish, checkpoint_pin, checkpoint_read, resolve, series_gaps,
+)
+from feedbax.contracts.refusal import ProducerHasNoResult, UpdateNotSaved
 from feedbax.persistence.store_damage import inspect_without_recording
 from feedbax.result_accounts import EvaluationDetail, ResultView, is_collected_train, project_best_subject
 from feedbax.application.bundle import ApplicationRegistryBundle
@@ -880,7 +883,7 @@ class JobService(PlanJobReader):
             synthesized: dict[str, tuple[RunKey | None, RequestId]] = {}
             datasets: dict[str, tuple[tuple[RunKey | ElementKey | None, RequestId], ...]] = {}
             known_anchors: dict[RequestId, str | None] = {}
-            known_facts: dict[RequestId, HostFacts] = {}
+            known_facts: dict[RequestId, tuple[HostFacts, frozenset[str]]] = {}
             if current.store_path != reviewed.store_path:
                 raise JobConflict("The saved project's store changed since the reviewed Plan.")
             after = {run.key: run for run in current.plan.runs_of(selected_steps)}
@@ -898,7 +901,7 @@ class JobService(PlanJobReader):
                     known_anchors[request] = self._checkpoint_producer(project, current.store_path, request)
                 return known_anchors[request]
 
-            def train_facts(request: RequestId) -> HostFacts:
+            def train_facts(request: RequestId) -> tuple[HostFacts, frozenset[str]]:
                 if request not in known_facts:
                     known_facts[request] = self.host.train_facts(
                         project=project, manifest_root=str(current.store_path), requests=(request,),
@@ -930,10 +933,12 @@ class JobService(PlanJobReader):
                         continue
                     held = None
                     waits = None
-                    read = _checkpoint_read(checkpoint) if terminal is None else None
+                    read = checkpoint_read(checkpoint) if terminal is None else None
                     if read is not None and planned.producer not in names_by_key:
                         try:
-                            pin = checkpoint_pin(read, resolve(read, view, train_facts(read.producer)), view, gaps=read_gaps(checkpoint))
+                            facts, resumable = train_facts(read.producer)
+                            results = resolve(read, view, facts)
+                            pin = checkpoint_pin(read, results, view, gaps=series_gaps(checkpoint))
                         except (ValueError, KeyError, OSError) as error:
                             items[name] = _rejected(name, f"cannot_run /inputs/subject: {error}")
                             continue
@@ -944,6 +949,10 @@ class JobService(PlanJobReader):
                                 held = pin
                             case Pending():
                                 waits = pin.job
+                            case UpdateNotSaved() | ProducerHasNoResult() if can_still_publish(
+                                read, results, view, facts, resumable=read.producer in resumable,
+                            ):
+                                waits = facts.jobs[read.producer].id if read.producer in facts.jobs else facts.attempts[read.producer]
                             case _:
                                 items[name] = _rejected(name, f"cannot_run /inputs/subject: {pin.text()}")
                                 continue
@@ -956,7 +965,7 @@ class JobService(PlanJobReader):
                         edges=(Edge(waits, authenticated_completion=True),) if waits is not None else (),
                     )
                     if read is not None and planned.producer in names_by_key:
-                        pins.deferred[candidate.id] = _DeferredPin("subject", read, read_gaps(checkpoint))
+                        pins.deferred[candidate.id] = _DeferredPin("subject", read, series_gaps(checkpoint))
                     if is_synthesized_model_product(checkpoint):
                         synthesized[name] = planned.producer, checkpoint.request_id
                     elif isinstance(checkpoint, BestRank):
@@ -2939,24 +2948,6 @@ class _DeferredPin:
     role: str
     read: Read
     gaps: bool
-
-
-def _checkpoint_read(reference: object) -> Read | None:
-    """The resolver's read of an Evaluate subject that names a Train's checkpoints: its updates, or its last."""
-    from feedbax.contracts.rollout_request import evaluation_checkpoint_coordinates
-
-    if not isinstance(reference, ProductRef) or is_synthesized_model_product(reference):
-        return None
-    if (coordinates := evaluation_checkpoint_coordinates(reference)) is not None:
-        return Read(reference.request_id, "checkpoint", Updates(coordinates))
-    if isinstance(reference.select, LastMember):
-        return Read(reference.request_id, "checkpoint", Last())
-    return None
-
-
-def read_gaps(reference: object) -> bool:
-    """Whether a reference's updates allow gaps: a series records an update not saved as a gap."""
-    return isinstance(reference, ProductRef) and isinstance(reference.select, UpdateSeriesMember)
 
 
 @dataclass

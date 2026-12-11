@@ -8,7 +8,7 @@ from pathlib import Path
 from sqlite3 import Row
 from typing import TYPE_CHECKING
 
-from feedbax.contracts.effective_success import BoundMember, Success
+from feedbax.contracts.effective_success import BoundMember, HeldTrainSubject, Success
 from feedbax.contracts.jobs import JobReceipt
 from feedbax.contracts.manifest import training_run_manifest_id
 from feedbax.contracts.receipt_validity import InputDifference
@@ -212,7 +212,13 @@ def compare_pinned_checkpoint(root: Path, receipt: Success, binding: dict) -> In
         for bound in members:
             if (before := bound_updates(store, bound)) is None:
                 continue
-            if "best_rank" in binding:
+            if "held" in binding:
+                pin = HeldTrainSubject.model_validate(binding["held"])
+                selected = pin.producer.id, tuple(
+                    (manifest.clock.completed_updates, model_product(manifest).content.sha256)
+                    for manifest, _ in (read_retained_checkpoint(store, source, pin.producer) for source in pin.checkpoints)
+                )
+            elif "best_rank" in binding:
                 completion = binding["completion"]
                 selected = completion["request_id"], (_native_model(root, completion),)
             else:

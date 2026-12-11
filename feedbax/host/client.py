@@ -546,8 +546,11 @@ class HostClient:
             manifest_root=manifest_root, request=request,
         ))
 
-    def train_facts(self, *, project: str, manifest_root: str, requests: Sequence[str]) -> "HostFacts":
-        """What the Host says of each Train request in a project's Store, for the resolver."""
+    def train_facts(
+        self, *, project: str, manifest_root: str, requests: Sequence[str],
+    ) -> tuple["HostFacts", frozenset[str]]:
+        """What the Host says of each Train request in a project's Store, for the resolver, and the requests whose
+        newest attempt can resume."""
         from feedbax.persistence.outputs import HostFacts, HostJob
 
         answer = cast(dict[str, dict], self._call(
@@ -559,7 +562,7 @@ class HostClient:
                 for request, fact in answer.items() if fact["job"] is not None
             },
             attempts={request: fact["attempt"] for request, fact in answer.items() if fact["attempt"] is not None},
-        )
+        ), frozenset(request for request, fact in answer.items() if fact["resumable"])
 
     def stopped_checkpoint(self, job_id: str, *, project: str, manifest_root: str) -> int | None:
         return cast(int | None, self._call(

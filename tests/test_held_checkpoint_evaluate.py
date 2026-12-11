@@ -141,7 +141,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_collected_train(private_host, tmp
         settled = service.read(project, revision=local.revision)
         assert settled.evaluations[by_step["held"].key].can_run
         unheld = launch(local_jobs, local, "unheld", "local-unheld")
-        assert unheld.disposition == "rejected"
+        assert unheld.disposition == "admitted", unheld.reason  # update 4 is still to come from the stopped Train
 
         train_request = by_step["train"].request_id
         view = SuccessView(ImmutableArtifactBlobProvider(local.store_path))
@@ -180,6 +180,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_collected_train(private_host, tmp
         resumed = local_jobs.resume(train.job_id, token("local-resume"), guards=no_guards)
         terminal(private_host, resumed.job_id, "succeeded")
         assert settled_state(service, project, local, by_step["held"]) == "current"
+        terminal(private_host, unheld.job_id, "succeeded")
 
 
 def settled_state(service, project, plan, run):
@@ -263,6 +264,72 @@ def test_analyze_reads_a_held_checkpoint_of_a_collected_train(probe, tmp_path):
         resumed = probe.jobs.resume(train.job_id, token("local-resume"), guards=no_guards)
         terminal(probe.host, resumed.job_id, "succeeded")
         assert held_state() == "current"
+
+
+@pytest.mark.real_process("Analyze steps read a collected Train that was resumed to success on another Host.")
+@pytest.mark.parametrize("with_train", [True, False], ids=["with its Train", "alone"])
+def test_readers_of_a_collected_train_resumed_here_succeed_or_state_a_problem(probe, tmp_path, with_train):
+    """A reader of a Train stopped on a machine, collected and resumed to success here, ends: it succeeds, or it is
+    refused or blocked with a reason. None waits on an edge nothing will bind."""
+    registries = application_registries()
+    venue = HostClient(tmp_path / "venue-host", interpreter=Path(sys.executable))
+    probe.raw["steps"]["train"]["base"]["inline"]["training_config"]["n_batches"] = 6
+    probe.document("read-model", "read_weight")
+    probe.analyze("early", "read-model", {"at": 2})
+    probe.analyze("late", "read-model", {"at": 4})
+    probe.analyze("series", "read-model", [{"at": 2}, {"at": 4}])
+    reviewed = probe.save()
+    by_step = {row.key.step: row for row in reviewed.plan.rows}
+
+    def ended(client, job):
+        def read():
+            (found,) = client.jobs(job_id=job, include_launch=True)
+            return found if found["outcome"] is not None else None
+
+        return wait_until(read)
+
+    def close_venue():
+        if venue.address.exists():
+            os.kill(venue.ping()["pid"], signal.SIGTERM)
+            wait_until(lambda: not venue.address.exists())
+        venue.prohibit_start()
+
+    with ExitStack() as cleanup:
+        venue.policy(compute=1)
+        cleanup.callback(close_venue)
+        gated = JobService(venue, registries)
+        install_finite_gate(gated, tmp_path, stop_at=3, resume_at=4)
+        (train,) = gated.admit_plan(
+            probe.folders, reviewed, run_keys=(by_step["train"].key,), token=token("venue-train"),
+        ).items
+        wait_until(lambda: (tmp_path / "before-stop").exists())
+        gated.stop((train.job_id,), "checkpoint")
+        stopped = ended(venue, train.job_id)
+        assert stopped["state"] == "stopped", stopped["outcome"]
+        close_venue()
+
+        save_project(probe.folders.root / "probe", Project.model_validate(probe.raw), store=str(tmp_path / "collected-results"))
+        local = probe.folders.read_plan("probe", revision=None)
+        take_custody(ImmutableArtifactBlobProvider(reviewed.store_path), stopped, project=local.project_id, store=local.store_path)
+        probe.jobs.mirror_session_attempt(
+            stopped, project=local.project_id, store=local.store_path, project_root=local.project_root,
+        )
+        resumed = probe.jobs.resume(train.job_id, token("local-resume"), guards=no_guards)
+        assert ended(probe.host, resumed.job_id)["state"] == "succeeded"
+
+        readers = ("early", "late", "series")
+        steps = ("train", *readers) if with_train else readers
+        items = probe.jobs.admit_plan(
+            probe.folders, local, run_keys=tuple(by_step[step].key for step in steps), token=token("local"),
+        ).items
+        assert len(items) == len(steps)
+        for item in items:
+            step = json.loads(item.run_key.split("/")[0])[1]
+            if step == "train" or item.disposition == "rejected":
+                assert item.disposition != "rejected" or item.reason, step
+                continue
+            row = ended(probe.host, item.job_id)
+            assert row["state"] == "succeeded" or row["outcome"].get("error", {}).get("message"), (step, row["outcome"])
 
 
 ISSUER_KEY = b"fixture issuing key for held checkpoint reads"

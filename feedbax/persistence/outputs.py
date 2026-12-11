@@ -22,7 +22,9 @@ from feedbax.contracts.outputs import declared_output
 from feedbax.contracts.refusal import (
     NoSuchOutput, OutputNotKept, OutputUnreadable, ProducerChanged, ProducerHasNoResult, Refusal, UpdateNotSaved,
 )
-from feedbax.contracts.request_refs import ContentRef, Name, RequestId
+from feedbax.contracts.request_refs import (
+    ContentRef, LastMember, Name, ProductRef, RequestId, UpdateSeriesMember, is_synthesized_model_product,
+)
 from feedbax.contracts.rollout import ResolvedRolloutMember
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
@@ -221,6 +223,23 @@ def _updates(
     return tuple(results)
 
 
+def can_still_publish(
+    read: Read, results: tuple[Resolved, ...], store: SuccessView, host: HostFacts, *, resumable: bool,
+) -> bool:
+    """Whether a Train's lineage can still publish every item ``read`` did not bind: a job of it is live, or its
+    newest attempt can resume (``resumable``), and each such update is past the newest it published; its last Model
+    is always still to come."""
+    if read.producer not in host.jobs and not resumable:
+        return False
+    if not isinstance(read.items, Updates):
+        return True
+    reached = max(train_publications(store, read.producer, host.attempts.get(read.producer)).updates, default=-1)
+    return all(
+        update > reached for update, result in zip(read.items.updates, results, strict=True)
+        if not isinstance(result, Bound)
+    )
+
+
 def train_publications(
     store: SuccessView, request: RequestId, attempt: str | None, *, receipt: Success | None = None,
 ) -> Publications:
@@ -267,6 +286,24 @@ def _lineage(store: ImmutableArtifactBlobProvider, request: RequestId, attempt: 
         lineage.append(entry)
         attempt = binding.collected_resume or (binding.resume.run_id if binding.resume is not None else None)
     return tuple(lineage)
+
+
+def checkpoint_read(reference: object) -> Read | None:
+    """The read of a reference that names a Train's checkpoints: its updates, or its last; None for any other."""
+    from feedbax.contracts.rollout_request import evaluation_checkpoint_coordinates
+
+    if not isinstance(reference, ProductRef) or is_synthesized_model_product(reference):
+        return None
+    if (coordinates := evaluation_checkpoint_coordinates(reference)) is not None:
+        return Read(reference.request_id, "checkpoint", Updates(coordinates))
+    if isinstance(reference.select, LastMember):
+        return Read(reference.request_id, "checkpoint", Last())
+    return None
+
+
+def series_gaps(reference: object) -> bool:
+    """Whether a reference's updates allow gaps: a series records an update not saved as a gap."""
+    return isinstance(reference, ProductRef) and isinstance(reference.select, UpdateSeriesMember)
 
 
 def checkpoint_pin(
