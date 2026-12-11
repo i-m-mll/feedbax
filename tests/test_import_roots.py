@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 ARRAYS = ("jax", "equinox", "diffrax", "optax")
 PLOTTING = ("plotly",)
-WEB = ("anyio", "fastapi", "httpx", "starlette", "uvicorn")
+WEB = ("anyio", "fastapi", "httpx", "starlette", "uvicorn", "watchfiles")
 
 ROWS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     # The root facade and the plugin facade are what a downstream package imports first; their exports are lazy.

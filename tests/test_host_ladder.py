@@ -16,7 +16,7 @@ import sqlite3
 
 import pytest
 
-from feedbax.host import HostError, frames, ladder
+from feedbax.host import HostError, frames, ladder, live_evaluate
 from feedbax.host.store import Store, jobs_written_to_store
 from feedbax.persistence.checkpoint_selection import CheckpointSelection
 
@@ -84,6 +84,10 @@ def test_a_database_written_before_the_ladder_reads_as_it_did_and_has_the_schema
         ).binding["checkpoint_selection"]["members"]
         assert members == answers["checkpoint_members"]
         assert {job: host.completion_bindings(job) for job in answers["completion_bindings"]} == answers["completion_bindings"]
+        (live,) = answers["completion_bindings"][answers["evaluation"]]
+        assert live_evaluate.selected_points(
+            host.db, answers["evaluation"], live["checkpoint_selection"]["members"],
+        ) == live["live_evaluation_points"]
         directory = database.parent / frames.DIRECTORY
         producer, resumed = answers["producer"], answers["resumed"]
         assert set(last_frames) == {producer, resumed}

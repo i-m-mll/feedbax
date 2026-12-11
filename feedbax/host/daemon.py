@@ -1102,15 +1102,13 @@ class Host:
         live = [row["id"] for row in store.db.execute(
             "SELECT id FROM jobs WHERE state IN (?, ?, ?, ?) ORDER BY seq", LIVE_STATES,
         )]
-        idle = store.db.execute(
-            "SELECT time FROM events WHERE kind IN ('terminal', 'blocked', 'reused') ORDER BY cursor DESC LIMIT 1",
-        ).fetchone() if not live else None
+        idle = store.db.execute("SELECT max(ended_at_ms) FROM jobs").fetchone()[0] if not live else None
         return {
             "session_id": state.session_id, "stream_id": self.stream_id,
             "operator": state.operator, "epoch": state.epoch,
             "expires_at": state.expires_at, "closing": state.closing, "expired": fence.expired,
             "live_jobs": live,
-            "idle_since_ms": round(idle["time"] * 1000) if idle is not None else None,
+            "idle_since_ms": idle,
             "pending": {
                 job: digest for job, digest in self._collection_receipts(store).items()
                 if state.collections.get(job) != digest

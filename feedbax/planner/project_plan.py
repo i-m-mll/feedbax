@@ -7,6 +7,7 @@ from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, 
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import cache, cached_property, partial
+from itertools import chain
 from threading import Lock
 from types import EllipsisType, MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, cast, get_args
@@ -720,6 +721,15 @@ def planned_input_groups(
     return node.input_groups
 
 
+def row_inputs(row: PlannedRow) -> Iterable[PlannedInput]:
+    """What a row reads; nothing for a row that reads nothing."""
+    if isinstance(row, PlannedRun):
+        return chain.from_iterable(row.input_groups.values())
+    if isinstance(row, (PlannedAnalyzeRun, BlockedRow)):
+        return chain.from_iterable(row.inputs.values())
+    return ()
+
+
 @dataclass(frozen=True)
 class PlannedAnalyzeRun(PlannedRow):
     elements: Mapping[ElementKey, PlannedElement]
@@ -1057,6 +1067,52 @@ class PlanPart:
         """The requests of the step's runs and light requests."""
         return frozenset(node.request_id for node in (*self.runs, *self.light_requests.values()))
 
+    @cached_property
+    def inputs(self) -> Mapping[RunKey | ElementKey, tuple[PlannedInput, ...]]:
+        """What each row and element of the step reads: its edges upstream."""
+        return MappingProxyType({
+            **{row.key: tuple(row_inputs(row)) for row in self.rows},
+            **{key: tuple(chain.from_iterable(element.inputs.values())) for key, element in self.elements.items()},
+        })
+
+    @cached_property
+    def read_from(self) -> Mapping[RunKey, tuple[RunKey | ElementKey, ...]]:
+        """The rows and elements of the step that read each producer row: its edges downstream, by producer."""
+        found: dict[RunKey, dict[RunKey | ElementKey, None]] = {}
+        for reader, bindings in self.inputs.items():
+            for binding in bindings:
+                for source in binding.sources:
+                    found.setdefault(source, {})[reader] = None
+        return MappingProxyType({source: tuple(readers) for source, readers in found.items()})
+
+    @cached_property
+    def row_diagnostics(self) -> Mapping[RunKey, tuple[ProjectDiagnostic, ...]]:
+        """The step's Problems of each of its rows."""
+        problems: dict[RunKey, list[ProjectDiagnostic]] = {}
+        for problem in self.diagnostics:
+            if problem.variant is not None and problem.step is not None and problem.row is not None:
+                problems.setdefault(RunKey(problem.variant, problem.step, problem.row), []).append(problem)
+        return MappingProxyType({key: tuple(found) for key, found in problems.items()})
+
+
+@dataclass(frozen=True, eq=False)
+class PlanEdges:
+    """One compile's read edges between steps and the steps that hold each request, added to as each step compiles
+    and shared by every plan the compile publishes; a plan reads only the entries of its own parts."""
+
+    readers: dict[tuple[str, str], tuple[tuple[str, str], ...]] = field(default_factory=dict)
+    """The steps that read each step."""
+    holders: dict[RequestId, tuple[tuple[str, str], ...]] = field(default_factory=dict)
+    """The steps whose runs or light requests are each request."""
+
+    def add(self, at: tuple[str, str], part: PlanPart, sources: Iterable[tuple[str, str]]) -> None:
+        """Record compiled step ``at``, which reads ``sources``. Each entry is replaced whole, so a reader on another
+        thread sees it before or after, never in between."""
+        for source in dict.fromkeys(sources).keys() - {at}:
+            self.readers[source] = (*self.readers.get(source, ()), at)
+        for request in part.held:
+            self.holders[request] = (*self.holders.get(request, ()), at)
+
 
 @dataclass(frozen=True, eq=False)
 class ProjectPlan:
@@ -1077,6 +1133,7 @@ class ProjectPlan:
     variant_labels: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
     uncompiled: frozenset[tuple[str, str]] = field(default=frozenset(), repr=False, compare=False)
     """The steps of a plan published mid-compile that it does not hold yet."""
+    edges: PlanEdges = field(default_factory=PlanEdges, repr=False, compare=False)
 
     _definition_reader: Callable[[RunKey], SelectedRunDefinition | None] | None = field(
         default=None, repr=False, compare=False,
@@ -1150,6 +1207,45 @@ class ProjectPlan:
         part = self.parts.get((key.variant, key.step))
         return part.rows_by_key.get(key) if part is not None else None
 
+    def light_request(self, key: RunKey | ElementKey) -> PlannedRun | PlannedElement | None:
+        """Light request ``key``: a Report's or Synthesize's run, or an Analyze element's request."""
+        run = key.run if isinstance(key, ElementKey) else key
+        part = self.parts.get((run.variant, run.step))
+        return part.light_requests.get(key) if part is not None else None
+
+    def inputs_of(self, key: RunKey | ElementKey) -> tuple[PlannedInput, ...]:
+        """What row or element ``key`` reads."""
+        run = key.run if isinstance(key, ElementKey) else key
+        part = self.parts.get((run.variant, run.step))
+        return part.inputs.get(key, ()) if part is not None else ()
+
+    def readers_of(self, key: RunKey) -> Iterator[RunKey | ElementKey]:
+        """The compiled rows and elements that read row ``key``."""
+        at = key.variant, key.step
+        for reader in (at, *self.edges.readers.get(at, ())):
+            if (part := self.parts.get(reader)) is not None:
+                yield from part.read_from.get(key, ())
+
+    def row_problems(self, key: RunKey) -> tuple[ProjectDiagnostic, ...]:
+        """The Problems of row ``key``."""
+        part = self.parts.get((key.variant, key.step))
+        return part.row_diagnostics.get(key, ()) if part is not None else ()
+
+    def holding_steps(self, requests: Collection[RequestId]) -> set[tuple[str, str]]:
+        """The compiled steps whose runs or light requests are one of ``requests``."""
+        return {at for request in requests for at in self.edges.holders.get(request, ()) if at in self.parts}
+
+    def reading_steps(self, steps: Collection[tuple[str, str]]) -> set[tuple[str, str]]:
+        """``steps`` and the compiled steps that read them, transitively."""
+        found = set(steps)
+        pending = list(steps)
+        while pending:
+            for reader in self.edges.readers.get(pending.pop(), ()):
+                if reader not in found and reader in self.parts:
+                    found.add(reader)
+                    pending.append(reader)
+        return found
+
     def set_fields(self, variant: str, step: str) -> Mapping[str, TrialSetField]:
         """The Sets the step uses in trials in ``variant``, its base step's included."""
         return self.once(("set fields", variant, step), lambda: step_set_fields(self.variant_projects[variant].steps, step))
@@ -1217,15 +1313,6 @@ class ProjectPlan:
         if steps is None:
             return self.light_requests
         return _joined(part.light_requests for _, part in self.parts_of(steps))
-
-    @cached_property
-    def row_diagnostics(self) -> Mapping[RunKey, tuple[ProjectDiagnostic, ...]]:
-        """The diagnostics of each row, in plan order. A copy has its own, since copies' diagnostics can differ."""
-        problems: dict[RunKey, list[ProjectDiagnostic]] = {}
-        for problem in self.diagnostics:
-            if problem.variant is not None and problem.step is not None and problem.row is not None:
-                problems.setdefault(RunKey(problem.variant, problem.step, problem.row), []).append(problem)
-        return MappingProxyType({key: tuple(found) for key, found in problems.items()})
 
     @property
     def elements(self) -> Mapping[ElementKey, PlannedElement]:
@@ -3169,6 +3256,7 @@ class _Compiler:
         self.element_holders: dict[str, ElementHolders] = {}
         self.parts: dict[tuple[str, str], PlanPart] = {}
         """Each compiled step's part, in the order they completed."""
+        self.edges = PlanEdges()
         self.order_steps: frozenset[tuple[str, str]] = frozenset()
         self.expanded: dict[RunKey, ExpandedRow] = {}
         """Each planned row's expanded sweep row, its followed values resolved, which a follower composes."""
@@ -3460,6 +3548,7 @@ class _Compiler:
                 (definitions or self.run_definition) if self.retain_definitions or self.wanted_sources else None
             ),
             uncompiled=self.order_steps - self.parts.keys(),
+            edges=self.edges,
         )
 
     def holders(self, variant: str) -> ElementHolders:
@@ -3509,7 +3598,11 @@ class _Compiler:
             self.outputs.append(output)
             self.runs[key] = runs = self.compile_step(variant, name, chain)
             self.outputs.pop()
-            self.parts[key] = self.part(key, runs, output)
+            self.parts[key] = part = self.part(key, runs, output)
+            self.edges.add(key, part, (
+                *authored_sources(self.variants, variant, name),
+                *((source.variant, source.step) for source in part.read_from),
+            ))
             self.work.finish(key)
         return self.runs[key]
 

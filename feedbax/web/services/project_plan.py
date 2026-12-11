@@ -129,8 +129,8 @@ from feedbax.contracts.studio_subset import (
 )
 from feedbax.contracts.project_io import project_declaration_name
 from feedbax.planner.project_plan import (
-    BlockedRow, DefinitionMember, ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedInput, PlannedRow, PlannedRun, PlannedSubset,
-    ProjectPlan, RunKey, authored_sources,
+    DefinitionMember, ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedInput, PlannedRow, PlannedRun, PlannedSubset,
+    ProjectPlan, RunKey, row_inputs,
     RunProblem,
     authored_request_change, common_train_metrics, planned_input_groups,
 )
@@ -296,25 +296,24 @@ class ProjectPlanRead:
     def upstream_edges_of(self, steps: Collection[StepAt] | None) -> dict[RunKey, dict[RunKey, bool]]:
         """Group prerequisites by consumer and mark the bindings already held by the current producer: of the
         consumers of ``steps``, or of every step."""
+        return {
+            row.key: upstream for row in self.settled.plan.rows_of(steps) if (upstream := self.upstream_of(row.key))
+        }
+
+    def upstream_of(self, key: RunKey) -> dict[RunKey, bool]:
+        """The rows row ``key`` reads, each marked when the current producer already holds every binding of it."""
         plan = self.settled.plan
-        edges = {}
-        for row in plan.rows_of(steps):
-            upstream = {}
-            for binding in _run_inputs(row):
-                for source in binding.sources:
-                    upstream[source] = upstream.get(source, True) and _settled_checkpoint(
-                        binding, plan.row(source), self.jobs,
-                    )
-            if upstream:
-                edges[row.key] = upstream
-        return edges
+        upstream: dict[RunKey, bool] = {}
+        for binding in plan.inputs_of(key):
+            for source in binding.sources:
+                upstream[source] = upstream.get(source, True) and _settled_checkpoint(binding, plan.row(source), self.jobs)
+        return upstream
 
     def status_rows(self, steps: Collection[StepAt] | None = None) -> Iterator[PlanStatusRow]:
         """Project saved attempt states and the compiler's refused rows and elements: of ``steps``, or of every step
         this read read."""
         plan = self.settled.plan
         steps = self.steps if steps is None else steps
-        problems = plan.row_diagnostics
 
         for row in plan.rows_of(steps):
             label = row.label or row.key.row
@@ -327,7 +326,7 @@ class ProjectPlanRead:
 
             row_problems = []
             element_problems: dict[str, list[ProjectDiagnostic]] = defaultdict(list)
-            for problem in problems.get(row.key, ()):
+            for problem in plan.row_problems(row.key):
                 if problem.element is None:
                     row_problems.append(problem)
                 else:
@@ -350,7 +349,7 @@ class ProjectPlanRead:
                         states.append(replace(
                             _analysis_status(key, label, element_problems[name], requests), requests=tuple(requests),
                         ))
-                yield _analysis_status(row.key, label, list(problems.get(row.key, ())), states)
+                yield _analysis_status(row.key, label, list(plan.row_problems(row.key)), states)
                 yield from states
             elif isinstance(row, PlannedRun):
                 yield _planned_status(row.key, label, [*row_problems, *row.problems])
@@ -770,31 +769,6 @@ class _SessionStructure:
     lock: Lock = field(default_factory=Lock)
 
 
-def _holding_steps(plan: ProjectPlan, requests: Collection[RequestId]) -> set[StepAt]:
-    """The steps whose runs or light requests are one of ``requests``."""
-    return {at for at, part in plan.parts.items() if not part.held.isdisjoint(requests)}
-
-
-def _reading_steps(plan: ProjectPlan, steps: Collection[StepAt]) -> set[StepAt]:
-    """``steps`` and the steps that read them, transitively."""
-    def readers_by_step() -> Mapping[StepAt, tuple[StepAt, ...]]:
-        found: dict[StepAt, list[StepAt]] = defaultdict(list)
-        for at in plan.steps:
-            for source in authored_sources(plan.variant_projects, *at):
-                found[source].append(at)
-        return MappingProxyType({source: tuple(readers) for source, readers in found.items()})
-
-    readers = plan.once(("readers by step",), readers_by_step)
-    found = set(steps)
-    pending = list(steps)
-    while pending:
-        for reader in readers.get(pending.pop(), ()):
-            if reader not in found:
-                found.add(reader)
-                pending.append(reader)
-    return found
-
-
 def _held_check(kept: _SessionStructure, at: StepAt) -> int:
     """The number of the latest check whose share or failure of ``at`` is kept; 0 for none."""
     share, failure = kept.checked.get(at), kept.failed.get(at)
@@ -1129,7 +1103,7 @@ def plan_map(
                 to_key=StudioSavedTrainKey.model_validate(consumer.key, from_attributes=True),
             )
             for consumer in rows
-            for producer in dict.fromkeys(source for binding in _run_inputs(consumer) for source in binding.sources)
+            for producer in dict.fromkeys(source for binding in row_inputs(consumer) for source in binding.sources)
         ],
         problems=problems,
         requests=[
@@ -1343,14 +1317,6 @@ class RunSelectionRow:
     prerequisites: tuple[RunKey, ...] = ()
 
 
-def _run_inputs(row: PlannedRow) -> Iterable[PlannedInput]:
-    if isinstance(row, PlannedRun):
-        return chain.from_iterable(row.input_groups.values())
-    if isinstance(row, (PlannedAnalyzeRun, BlockedRow)):
-        return chain.from_iterable(row.inputs.values())
-    return ()
-
-
 def _held_checkpoint_updates(jobs: PlanJobAttempts, request: RequestId) -> tuple[int, ...]:
     return jobs.finished_checkpoints.get(request, jobs.retained_checkpoints.get(request, ()))
 
@@ -1380,11 +1346,10 @@ def run_selection(read: ProjectPlanRead, targets: Collection[RunKey]) -> tuple[R
     """Select a saved plan's dependencies in the same order as the submitted targets."""
     plan = read.settled.plan
     statuses = {row.key: row for row in read.status_rows() if isinstance(row.key, RunKey)}
-    problems: dict[RunKey, str] = {}
-    for problem in (*plan.diagnostics, *read.evaluation_problems):
+    evaluation_problems: dict[RunKey, str] = {}
+    for problem in read.evaluation_problems:
         if problem.variant is not None and problem.step is not None and problem.row is not None:
-            problems.setdefault(RunKey(problem.variant, problem.step, problem.row), problem.detail)
-    edges = read.upstream_edges_of(read.steps)
+            evaluation_problems.setdefault(RunKey(problem.variant, problem.step, problem.row), problem.detail)
     seen = set()
     rows = []
     selected = set(targets)
@@ -1398,13 +1363,16 @@ def run_selection(read: ProjectPlanRead, targets: Collection[RunKey]) -> tuple[R
             rows.append(RunSelectionRow(key, "cannot", key in selected, None, key.step,
                                         "No saved run matches the selection."))
             return
-        prerequisites = tuple(producer for producer, settled in edges.get(key, {}).items() if not settled)
+        prerequisites = tuple(producer for producer, settled in read.upstream_of(key).items() if not settled)
         for producer in prerequisites:
             visit(producer)
         status = statuses[key]
         reason = status.reason
         if status.on_run == "cannot":
-            reason = problems.get(key) or (row.problems[0].detail if row.problems else reason)
+            problems = plan.row_problems(key)
+            reason = (
+                problems[0].detail if problems else evaluation_problems.get(key)
+            ) or (row.problems[0].detail if row.problems else reason)
         rows.append(RunSelectionRow(
             key, status.on_run, key in selected, read.live_target(key, status), status.label, reason, prerequisites,
         ))
@@ -1470,7 +1438,9 @@ def admit_run_selection(
     refused = run_refusals(selected, LOCAL_TARGET_ID, labels)
     keys = tuple(row.key for row in selected)
     confirmed = set(confirmed).intersection(keys)
-    trains = {row.key for row in reviewed.plan.runs if row.kind == "train"}
+    trains = {
+        key for key in keys if isinstance(row := reviewed.plan.row(key), PlannedRun) and row.kind == "train"
+    }
     to_confirm = tuple(
         row.key for row in selected
         if row.action == "submit" and not row.live_target
@@ -1721,9 +1691,9 @@ class ProjectPlanService:
             settled, check = kept.settled, kept.check
             if check is None or settled is None:
                 return
-            steps = _holding_steps(settled.plan, fresh)
+            steps = settled.plan.holding_steps(fresh)
             if readers:
-                steps = _reading_steps(settled.plan, steps)
+                steps = settled.plan.reading_steps(steps)
             steps = [at for at in steps if at in kept.steps]
             if not steps or set(steps) <= set(check.queue):
                 return

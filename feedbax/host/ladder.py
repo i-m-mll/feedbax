@@ -411,7 +411,93 @@ def _step_1(db: sqlite3.Connection) -> None:
     run_script(db, _STEP_1_INDEXES)
 
 
-def _frame_files(db: sqlite3.Connection) -> None:
+def _step_2(db: sqlite3.Connection) -> None:
+    """Keep when each job was submitted and ended as columns, filled with what `Store.jobs` computed from the job's
+    events: its first `queued` event, else the venue's time on a collected attempt's terminal event, else that
+    event's time; and, for an ended job, its terminal event's time or the venue's, for an attempt with no `queued`
+    event."""
+    run_script(db, """
+ALTER TABLE jobs ADD COLUMN submitted_at_ms INTEGER;
+ALTER TABLE jobs ADD COLUMN ended_at_ms INTEGER;
+CREATE INDEX IF NOT EXISTS jobs_by_end ON jobs(ended_at_ms);
+""")
+    db.execute(f"""
+        UPDATE jobs SET submitted_at_ms=x.submitted, ended_at_ms=x.ended FROM (
+            SELECT jobs.id AS id,
+                   coalesce(
+                       CAST(queued.time * 1000 AS INTEGER),
+                       json_extract(terminal.data, '$.venue_times.submitted_at_ms'),
+                       CAST(terminal.time * 1000 AS INTEGER)
+                   ) AS submitted,
+                   coalesce(
+                       CASE WHEN queued.cursor IS NULL
+                           THEN json_extract(terminal.data, '$.venue_times.ended_at_ms') END,
+                       CAST(terminal.time * 1000 AS INTEGER)
+                   ) AS ended
+            FROM jobs
+            LEFT JOIN events queued ON queued.cursor = (
+                SELECT cursor FROM events WHERE job=jobs.id AND kind='queued' ORDER BY cursor LIMIT 1
+            )
+            LEFT JOIN events terminal ON jobs.state IN {_TERMINAL} AND terminal.cursor = (
+                SELECT cursor FROM events WHERE job=jobs.id
+                AND kind=CASE WHEN jobs.state='reused' THEN 'reused' ELSE 'terminal' END
+                ORDER BY cursor LIMIT 1
+            )
+        ) AS x WHERE jobs.id=x.id
+    """)
+
+
+_FACTS = """
+ALTER TABLE jobs ADD COLUMN binding_sha256 TEXT;
+UPDATE jobs SET binding_sha256=(
+    SELECT json_extract(data, '$.binding_sha256') FROM events WHERE job=jobs.id AND kind='binding' ORDER BY cursor LIMIT 1
+);
+ALTER TABLE publications RENAME TO publications_before;
+CREATE TABLE publications (
+    job TEXT NOT NULL REFERENCES jobs(id),
+    key TEXT NOT NULL,
+    cursor INTEGER NOT NULL,
+    data TEXT NOT NULL,
+    PRIMARY KEY (job, key)
+);
+INSERT INTO publications(job, key, cursor, data)
+SELECT p.job, p.key, e.cursor, e.data FROM publications_before p LEFT JOIN events e ON e.cursor=(
+    SELECT min(cursor) FROM events WHERE job=p.job AND kind='publication' AND json_extract(data, '$.key')=p.key
+);
+DROP TABLE publications_before;
+CREATE TABLE evaluation_points (
+    evaluation TEXT NOT NULL REFERENCES jobs(id),
+    publication_cursor INTEGER NOT NULL,
+    data TEXT NOT NULL,
+    PRIMARY KEY (evaluation, publication_cursor)
+);
+INSERT INTO evaluation_points(evaluation, publication_cursor, data)
+SELECT job, json_extract(data, '$.publication_cursor'), json_remove(data, '$.publication_cursor')
+FROM events WHERE kind='evaluation_point';
+CREATE TABLE completion_rejections (
+    job TEXT NOT NULL REFERENCES jobs(id),
+    anchor TEXT NOT NULL,
+    candidate TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    error TEXT NOT NULL,
+    PRIMARY KEY (job, anchor, candidate, stage)
+);
+INSERT OR IGNORE INTO completion_rejections(job, anchor, candidate, stage, error)
+SELECT job, json_extract(data, '$.dependency_job_id'), json_extract(data, '$.candidate_job_id'),
+json_extract(data, '$.stage'), json_extract(data, '$.error.message')
+FROM events WHERE kind='dependency_rejected';
+DELETE FROM events WHERE kind='dependency_rejected';
+"""
+
+
+def _step_3(db: sqlite3.Connection) -> None:
+    """Hold each publication's data, each Train's binding digest, each live Evaluate point and each rejected completion
+    candidate where its readers take it, in place of the events they were found among. A publication's data is its first
+    event's, which the Host recorded only before the job ended."""
+    run_script(db, _FACTS)
+
+
+def _step_4(db: sqlite3.Connection) -> None:
     """Keep each job's last frame as its file in the Host's frames folder, and reduce every `frame` event to its
     notice. The earlier frames, which nothing showed, are dropped."""
     (database,) = [row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main"]
@@ -431,7 +517,7 @@ def _frame_files(db: sqlite3.Connection) -> None:
     _log.info("Host database: kept %d frames as files and dropped %d earlier ones.", kept, reduced - kept)
 
 
-STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (_step_1, _frame_files)
+STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (_step_1, _step_2, _step_3, _step_4)
 """Step `n` carries a database from version `n - 1` to version `n`."""
 
 VERSION = len(STEPS)

@@ -54,6 +54,8 @@ from feedbax.contracts.artifact_custody import (
 from feedbax.contracts.canonical_json import canonical_json_v1_bytes, canonical_json_v2_bytes
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax._atomic import sync_directory
+from feedbax.feeds import Answer, Cursor
+from feedbax.persistence import store_journal
 from feedbax.persistence._store_metadata import write_store_metadata
 from feedbax.persistence.store_damage import (
     EVALUATION_DETAIL, ObjectVerificationError, checking_explicitly, clear_damage, inspect_without_recording,
@@ -85,17 +87,7 @@ def _manifest_reference_key(kind: str, manifest_id: str) -> str:
     return hashlib.sha256(f"{kind}\0{manifest_id}".encode("utf-8")).hexdigest()
 
 
-@contextmanager
-def _exclusive_store_lock(root: Path, *, create: bool = True) -> Iterator[None]:
-    lock_key = str(root)
-    held = getattr(_store_lock_state, "held", {})
-    if lock_key in held:
-        held[lock_key] += 1
-        try:
-            yield
-        finally:
-            held[lock_key] -= 1
-        return
+def _open_store_lock(root: Path, *, create: bool) -> int:
     if create:
         root.mkdir(parents=True, exist_ok=True)
     lock_path = root / ".content-store.lock"
@@ -110,6 +102,25 @@ def _exclusive_store_lock(root: Path, *, create: bool = True) -> Iterator[None]:
             or (lock_stat.st_dev, lock_stat.st_ino) != (path_stat.st_dev, path_stat.st_ino)
         ):
             raise ArtifactBlobContainmentError("content-store lock must be one stable regular file")
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
+@contextmanager
+def _exclusive_store_lock(root: Path, *, create: bool = True) -> Iterator[None]:
+    lock_key = str(root)
+    held = getattr(_store_lock_state, "held", {})
+    if lock_key in held:
+        held[lock_key] += 1
+        try:
+            yield
+        finally:
+            held[lock_key] -= 1
+        return
+    descriptor = _open_store_lock(root, create=create)
+    try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         held[lock_key] = 1
         _store_lock_state.held = held
@@ -117,6 +128,21 @@ def _exclusive_store_lock(root: Path, *, create: bool = True) -> Iterator[None]:
             yield
         finally:
             del held[lock_key]
+    finally:
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        os.close(descriptor)
+
+
+@contextmanager
+def _shared_store_lock(root: Path) -> Iterator[None]:
+    """Wait for the writer that holds the Store lock. A thread that holds it exclusively passes through."""
+    if str(root) in getattr(_store_lock_state, "held", {}):
+        yield
+        return
+    descriptor = _open_store_lock(root, create=False)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_SH)
+        yield
     finally:
         fcntl.flock(descriptor, fcntl.LOCK_UN)
         os.close(descriptor)
@@ -857,6 +883,16 @@ class ImmutableArtifactBlobProvider:
         """Return the one store lock shared by references and retention state."""
         return _exclusive_store_lock(self.root, create=create)
 
+    def journal(self, *names: str) -> None:
+        """Record in the journal, before it is written, each name about to change. The caller holds the Store lock."""
+        if str(self.root) not in getattr(_store_lock_state, "held", {}):
+            raise ArtifactBlobContainmentError("the journal is written under the Store lock")
+        store_journal.append(self.root, names)
+
+    def changes(self, after: Cursor | None) -> Answer:
+        """The names of the Store that changed after ``after``, under the feed contract; see ``store_journal``."""
+        return store_journal.changes(self.root, after, partial(_shared_store_lock, self.root))
+
     def read_section[T](self, section: Callable[[], T], *, create: bool = False) -> T:
         """Run a section that writes nothing without the Store lock, as git reads refs.
 
@@ -954,6 +990,7 @@ class ImmutableArtifactBlobProvider:
             if replacement is not None:
                 self._require_named_objects(replacement)
             self._ensure_store_id_locked()
+            self.journal(f"refs/{name}")
             if new is None:
                 path.unlink()
                 sync_directory(path.parent)
@@ -1041,6 +1078,7 @@ class ImmutableArtifactBlobProvider:
             return ref
 
     def _record_publication_damage(self, ref: ContentObjectRef, error: Exception) -> None:
+        self.journal(f"objects/{ref.sha256}")
         record_damage(self, ref, error, verifier="publication")
 
     def _settle_install(self, ref: ContentObjectRef) -> None:

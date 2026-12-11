@@ -5,12 +5,14 @@ they return, not the project's other jobs, however large their launches, nor the
 """
 
 from collections import Counter
+from contextlib import closing
 import json
 import sqlite3
 
 import pytest
 
 from feedbax.desktop.release import AppPaths
+from feedbax.host import ladder
 from feedbax.host.store import Store
 from feedbax.jobs import plan_attempt_key
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -119,10 +121,9 @@ def test_an_older_host_database_gains_the_addresses_its_submissions_recorded(sav
     """Caught: a Host upgraded from before the address record shows no earlier attempt at its authored row."""
     database, arguments = saved
     _, shown = _counted(database, arguments)
-    with sqlite3.connect(database) as db:
+    with closing(sqlite3.connect(database)) as db, db:
         db.execute("DROP TABLE attempt_addresses")
-        db.execute("PRAGMA user_version=0")
-    Store(database).db.close()
+        ladder.STEPS[0](db)
     _, upgraded = _counted(database, arguments)
     assert upgraded["attempt_addresses"] == shown["attempt_addresses"] != {}
 

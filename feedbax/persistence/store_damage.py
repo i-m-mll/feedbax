@@ -133,7 +133,15 @@ def record_damage(
     store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, error: Exception,
     *, verifier: str, descriptor_sha256: str | None = None,
 ) -> None:
-    """Record a failure while the verifier holds the Store lock."""
+    """Record a failure; the Store lock is held for it."""
+    with store._exclusive_lock(create=False):
+        _record_damage(store, ref, error, verifier=verifier, descriptor_sha256=descriptor_sha256)
+
+
+def _record_damage(
+    store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, error: Exception,
+    *, verifier: str, descriptor_sha256: str | None,
+) -> None:
     from feedbax.persistence.artifact_custody import _encode_store_document
 
     previous = read_damage(store, ref.sha256)
@@ -147,6 +155,7 @@ def record_damage(
         found_size=error.found_size if isinstance(error, ObjectVerificationError) else None,
         found_sha256=error.found_sha256 if isinstance(error, ObjectVerificationError) else None,
     )
+    store.journal(f"integrity/{ref.sha256}")
     write_store_metadata(
         store.root, _path(store, ref.sha256),
         _encode_store_document(observation.model_dump(mode="json")),
@@ -155,15 +164,17 @@ def record_damage(
 
 
 def clear_damage(store: ImmutableArtifactBlobProvider, digest: str) -> None:
-    """Remove a settled observation while holding the Store lock."""
+    """Remove a settled observation; the Store lock is held for it."""
     path = _path(store, digest)
-    if read_damage(store, digest) is None:
-        return
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        return
-    sync_directory(path.parent)
+    with store._exclusive_lock(create=False):
+        if read_damage(store, digest) is None:
+            return
+        store.journal(f"integrity/{digest}")
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return
+        sync_directory(path.parent)
 
 
 def checking_explicitly(store: ImmutableArtifactBlobProvider) -> bool:
