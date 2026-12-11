@@ -29,7 +29,6 @@ export function bindProjectEditor(initial: StudioProjectOpened, signal?: AbortSi
       readAgain: () => editor.readAgain(),
       documents: (change, frame) => editor.documentsChanged(change, frame),
       projectReadAgain: () => editor.projectReadAgain(),
-      planChanged: () => editor.planChanged(),
       planStep: (event) => editor.planStep(event),
       planStepChecked: (event) => editor.planStepChecked(event),
       planCheckFailed: (event) => editor.planCheckFailed(event),

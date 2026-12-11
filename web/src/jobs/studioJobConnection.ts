@@ -1,6 +1,6 @@
 import type {
   StudioCursor, StudioJobEvent, StudioPlanCheckFailed, StudioPlanStepChecked, StudioPlanStepCompiled, StudioProjectDocumentsChanged,
-  StudioProjectPlanChanged, StudioProjectReadAgain,
+  StudioProjectReadAgain,
 } from '@/generated/studioContracts';
 
 export type StudioJobConnection = 'connecting' | 'connected' | 'disconnected';
@@ -20,7 +20,6 @@ export type StudioJobMessage =
   | { type: 'state'; state: StudioJobConnection }
   | { type: 'event'; event: StudioJobEvent; frame: StudioCursor | null }
   | { type: 'seen'; jobId: string }
-  | { type: 'project-plan-changed'; change: StudioProjectPlanChanged }
   | { type: 'plan-step'; compiled: StudioPlanStepCompiled; frame: StudioCursor | null }
   | { type: 'plan-step-checked'; checked: StudioPlanStepChecked; frame: StudioCursor | null }
   | { type: 'plan-check-failed'; failed: StudioPlanCheckFailed; frame: StudioCursor | null }

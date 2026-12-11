@@ -23,6 +23,7 @@ from feedbax.contracts.jobs import (
     StudioActivityJob,
     StudioEvaluationObjectiveSeries,
     StudioEventWatermark,
+    StudioMachinesChanged,
     StudioJobEventHistory,
     StudioJobLog,
     StudioJobResumeRequest,
@@ -70,7 +71,7 @@ from feedbax.contracts.jobs import (
 from feedbax.contracts.project import Sha256
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.studio_analyze import MAX_OPERATION_DATASET_PAGE, StudioOperationDatasetPage
-from feedbax.contracts.studio_project import StudioProjectDocumentsChanged, StudioProjectPlanChanged, StudioProjectReadAgain
+from feedbax.contracts.studio_project import StudioProjectDocumentsChanged, StudioProjectReadAgain
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
@@ -81,7 +82,7 @@ from feedbax.web.api.projects import _project_response
 from feedbax.web.services.job_activity import HostEvent, JobActivity, studio_cursor
 from feedbax.web.services.plan_step_events import PlanStepEvent
 from feedbax.web.services.project_plan import (
-    JobEventRechecks, admit_run_selection, saved_step_guards,
+    admit_run_selection, saved_step_guards,
 )
 from feedbax.web.services.remote_runs import ProjectRemoteRuns
 from feedbax.web.services.result_keeping import ResultKeeping, kept_results
@@ -701,8 +702,6 @@ async def job_events(
                 yield f"event: read_again\ndata: {watermark.model_dump_json()}\n\n"
                 return
             wait = _JOURNAL_WAIT if remote is None else _VENUE_WAIT
-            changed_plans: set[str] = set()
-            rechecks = JobEventRechecks()
             sent = cursor
             for append in answer.appends:
                 for value in append.values.values():
@@ -724,8 +723,7 @@ async def job_events(
                 yield _watermark_event("heartbeat", cursor)
             if remote is not None and remote.version != last_remote_version:
                 last_remote_version = remote.version
-                yield f'event: machines_changed\ndata: {{"version":{last_remote_version}}}\n\n'
-                changed_plans.update(folders)
+                yield f"event: machines_changed\ndata: {StudioMachinesChanged(version=last_remote_version).model_dump_json()}\n\n"
             if remote is not None and projects:
                 for source in await run_in_threadpool(remote.venue_cursors):
                     key = (source.session_id, source.stream_id)
@@ -739,22 +737,12 @@ async def job_events(
                     venue_positions[key] = history.cursor
                     for event in history.events:
                         yield f"event: venue_event\ndata: {event.model_dump_json()}\n\n"
-                        if event.project_id in folders:
-                            rechecks.add(event.project_id, event.request_id, event.kind)
-            if rechecks.runs:
-                await run_in_threadpool(rechecks.run, request.app.state.project_plan)
-            for changed in sorted(changed_plans):
-                yield _plan_changed_event(changed)
 
     return StreamingResponse(
         journal_frames(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
-
-
-def _plan_changed_event(project_id: str) -> str:
-    return f"event: project_plan_changed\ndata: {StudioProjectPlanChanged(project_id=project_id).model_dump_json()}\n\n"
 
 
 def folder_event(event: StudioProjectDocumentsChanged | StudioProjectReadAgain, cursor: Cursor) -> str:

@@ -1388,6 +1388,12 @@ class StudioJobLog(StrictModel):
     end: int = Field(ge=0)
 
 
+class StudioMachinesChanged(StrictModel):
+    """The machines' state moved to ``version``: the machines display reads it again."""
+
+    version: int = Field(ge=0)
+
+
 class StudioEventWatermark(StrictModel):
     """The backend's cursor on a frame that carries no change: a wait that ended with nothing, or ``read_again``."""
 

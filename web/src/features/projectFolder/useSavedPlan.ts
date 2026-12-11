@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'r
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchPlanStep, fetchPlanStructure, fetchSavedTrainRuns } from '@/api/jobs';
 import { ApiRequestError, refusalMessage } from '@/api/request';
-import { useFollowingQuery } from '@/hooks/useFollowingQuery';
 import type {
   Project, Refusal, StudioPlanCheckFailed, StudioPlanStepAddress, StudioPlanStepChecked, StudioPlanStepCompiled, StudioPlanStructure, StudioSavedTrainRuns,
 } from '@/generated/studioContracts';
@@ -145,7 +144,7 @@ export interface SavedPlan {
 }
 
 export function useSavedPlan(editor: ProjectEditController): SavedPlan {
-  const { saved, planVersion } = useSyncExternalStore(editor.subscribe, editor.getSnapshot);
+  const { saved } = useSyncExternalStore(editor.subscribe, editor.getSnapshot);
   const queries = useQueryClient();
   /**
    * Each kept revision's latest check of each step that arrived as an event, a share or a failure, by `stepAddressId`.
@@ -156,12 +155,12 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
     const reply = await fetchSavedTrainRuns(project, revision, signal);
     return [...checks.current.get(revision)?.values() ?? []].reduce(withCheck, reply);
   }, []);
-  const query = useFollowingQuery({
+  const query = useQuery({
     queryKey: planKey(saved.project_id, saved.revision),
     queryFn: ({ signal }) => readChecked(saved.project_id, saved.revision, signal),
     placeholderData: keepPreviousData,
     gcTime: 0,
-  }, String(planVersion));
+  });
   const { project_id: projectId, revision, project, variant_names: names } = saved;
   /** How many times the event connection has opened. */
   const connections = useRef(0);

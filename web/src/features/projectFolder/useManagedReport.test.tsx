@@ -28,7 +28,7 @@ const saved = {
   file_revisions: [], project, variant_names: names, report_values: { summary: { completeness: 'complete' } },
 } satisfies StudioProjectSnapshot;
 const snapshot = {
-  saved, draft: project, outside: null, pending: 0, saving: false, error: null, undoName: null, redoName: null, planVersion: 0,
+  saved, draft: project, outside: null, pending: 0, saving: false, error: null, undoName: null, redoName: null,
   configuration: { project: 'reach', store: 'results' },
 } satisfies ProjectEditSnapshot;
 

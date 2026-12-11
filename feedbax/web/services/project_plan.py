@@ -8,13 +8,15 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from functools import cache, cached_property, partial
 from itertools import chain, count
+import logging
 from math import isfinite, prod
 import json
 from mimetypes import guess_type
 from pathlib import Path
 from threading import Event, Lock, Thread, current_thread
 from types import MappingProxyType
-from typing import Any, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
+from uuid import UUID
 from urllib.parse import quote
 
 import numpy as np
@@ -45,6 +47,8 @@ from feedbax.contracts.operation import DatasetPort
 from feedbax.contracts.intent_diff import first_request_change
 from feedbax.contracts.jobs import (
     JobProgress,
+    StudioJobEvent,
+    StudioVenueStream,
     StudioEvaluationCheckpointAttempt,
     StudioActivityJob,
     StudioBoundBestSubject,
@@ -212,6 +216,11 @@ from feedbax.web.services.job_activity import HostEvent, JobActivity
 from feedbax.web.services.kept_statuses import KeptStatuses
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService, SettledProjectPlan
 from feedbax.project_members import figure_role_names
+
+if TYPE_CHECKING:
+    from feedbax.web.services.remote_runs import ProjectRemoteRuns
+
+_log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, eq=False)
@@ -777,26 +786,62 @@ _LIFECYCLE_JOB_EVENTS = frozenset({
 the automatic runs of those steps admitted."""
 
 
+@dataclass(frozen=True)
+class MachineFactsChanged:
+    """A journal value of ``ProjectRemoteRuns``: the requests of one project and Store whose facts changed, those
+    whose lifecycle part changed apart from those whose progress alone did."""
+
+    project: str
+    store: Path
+    lifecycle: frozenset[RequestId]
+    progress: frozenset[RequestId]
+
+
+VENUES = "venues"
+"""The journal name of a move of a venue's event cursor."""
+
+
 class JobEventRechecks:
-    """The requests a page of job events changed, by project, with what their recheck covers."""
+    """What a page of job events and machine facts changed, by project and recheck scope: each request, with the
+    addresses its events' jobs were made at."""
 
     def __init__(self) -> None:
-        self.runs: dict[tuple[str, bool, bool], set[RequestId]] = {}
+        self.runs: dict[tuple[str, bool, bool], dict[RequestId, set[str]]] = {}
 
-    def add(self, project: str, request: RequestId, kind: str) -> None:
-        if kind in _RUN_JOB_EVENTS:
+    def add(self, event: StudioJobEvent) -> None:
+        if event.kind in _RUN_JOB_EVENTS:
             scope = False, False
-        elif kind in _READ_JOB_EVENTS:
+        elif event.kind in _READ_JOB_EVENTS:
             scope = True, False
-        elif kind in _LIFECYCLE_JOB_EVENTS:
+        elif event.kind in _LIFECYCLE_JOB_EVENTS:
             scope = True, True
         else:
             return
-        self.runs.setdefault((project, *scope), set()).add(request)
+        addresses = self.runs.setdefault((event.project_id, *scope), {}).setdefault(event.request_id, set())
+        if event.activity is not None:
+            addresses.add(event.activity.run_key)
+
+    def add_facts(self, project: str, lifecycle: Iterable[RequestId], progress: Iterable[RequestId]) -> None:
+        """Requests whose machine facts changed: a change of state has a lifecycle event's scope, of progress alone a
+        progress event's."""
+        for requests, wide in ((lifecycle, True), (progress, False)):
+            for request in requests:
+                self.runs.setdefault((project, wide, wide), {}).setdefault(request, set())
 
     def run(self, plans: ProjectPlanService) -> None:
         for (project, readers, admits), requests in self.runs.items():
-            plans.recheck(project, requests, readers=readers, admits=admits)
+            plans.recheck(project, requests.keys(), readers=readers, admits=admits, addresses=requests)
+
+
+def _address_step(address: str) -> StepAt | None:
+    """The step of a job's address, a run key (`plan_run_key`); None for another form."""
+    try:
+        key = json.loads(address)
+    except ValueError:
+        return None
+    if isinstance(key, list) and len(key) == 3 and all(isinstance(part, str) for part in key):
+        return key[0], key[1]
+    return None
 
 
 @dataclass
@@ -1604,16 +1649,14 @@ def _check_base_rule(rule: str, runs: tuple[tuple[str, Mapping[str, SweepCoordin
 class ProjectPlanService:
     def __init__(
         self, folders: ProjectFolderService, jobs: JobService,
-        remote_attempts: Callable[[SettledProjectPlan], Sequence[StudioActivityJob]] | None = None,
-        remote_openings: Callable[[SettledProjectPlan], Mapping[RunKey, ApprovedRowStatus]] | None = None,
-        activity: JobActivity | None = None,
+        remote: ProjectRemoteRuns | None = None, activity: JobActivity | None = None,
     ) -> None:
         """With ``activity``, the checks keep each request's status until a name drops it, and follow the host's
-        events in the backend's journal to drop and check again what they name; without, every check reads anew."""
+        events in the backend's journal to drop and check again what they name; without, every check reads anew. With
+        ``remote``, they read the machines' facts too, and follow its journal and its venues' events likewise."""
         self.folders = folders
         self.jobs = jobs
-        self._remote_attempts = remote_attempts
-        self._remote_openings = remote_openings
+        self._remote = remote
         self._activity = activity
         self._structures: OrderedDict[int, _SessionStructure] = OrderedDict()
         self._structures_lock = Lock()
@@ -1628,42 +1671,96 @@ class ProjectPlanService:
         self._followed = ExitStack()
         self._followed.enter_context(jobs.kept_validity.subscribed(self._files_changed))
         self._stores_followed: set[Path] = set()
-        if activity is not None:
-            self._follow_host_events(activity.journal)
+        if activity is not None or remote is not None:
+            self._follow(activity.journal if activity is not None else None, remote)
 
-    def _follow_host_events(self, journal: Journal) -> None:
-        """Check again, from the backend's journal, the steps whose requests the host's events name, on one thread."""
+    def _follow(self, host: Journal | None, remote: ProjectRemoteRuns | None) -> None:
+        """Check again, on one thread, the steps whose requests the host's events in the backend's journal, the
+        machines' changed facts and the venues' events name."""
         woken = Event()
-        cursor = journal.cursor
+        host_cursor = host.cursor if host is not None else None
+        machines_cursor = remote.journal.cursor if remote is not None else None
+        venues: dict[tuple[UUID, str], int] = {}
+        """Each venue's position, from its cursor when the follower starts."""
 
         def follow() -> None:
-            nonlocal cursor
+            nonlocal host_cursor, machines_cursor
             while True:
                 woken.wait()
                 woken.clear()
                 if self._closing.is_set():
                     return
-                answer = journal.appends(cursor, 0)
-                cursor = answer.cursor
-                if isinstance(answer, ReadAgain):
-                    self._read_again(None)
-                    continue
                 rechecks = JobEventRechecks()
-                for append in answer.appends:
-                    for value in append.values.values():
-                        if isinstance(value, HostEvent):
-                            for event in stream_events((value.entry,), projects=(), machine=False):
-                                rechecks.add(event.project_id, event.request_id, event.kind)
+                if host is not None:
+                    answer = host.appends(host_cursor, 0)
+                    host_cursor = answer.cursor
+                    if isinstance(answer, ReadAgain):
+                        self._read_again(None)
+                    else:
+                        for append in answer.appends:
+                            for value in append.values.values():
+                                if isinstance(value, HostEvent):
+                                    for event in stream_events((value.entry,), projects=(), machine=False):
+                                        rechecks.add(event)
+                if remote is not None:
+                    answer = remote.journal.appends(machines_cursor, 0)
+                    machines_cursor = answer.cursor
+                    if isinstance(answer, ReadAgain):
+                        self._read_again(None)
+                    else:
+                        for append in answer.appends:
+                            for value in append.values.values():
+                                if isinstance(value, MachineFactsChanged) and self._shows(value.project, value.store):
+                                    rechecks.add_facts(value.project, value.lifecycle, value.progress)
+                        if any(VENUES in append.names for append in answer.appends):
+                            self._venue_events(remote, venues, rechecks)
                 rechecks.run(self)
 
         def stop() -> None:
             woken.set()
             thread.join()
 
-        thread = Thread(target=follow, name="plan-host-events", daemon=True)
-        self._followed.enter_context(journal.subscribed(woken.set))
+        if remote is not None:
+            venues.update(((source.session_id, source.stream_id), source.cursor) for source in remote.venue_cursors())
+        thread = Thread(target=follow, name="plan-events", daemon=True)
+        for journal in (host, remote.journal if remote is not None else None):
+            if journal is not None:
+                self._followed.enter_context(journal.subscribed(woken.set))
         thread.start()
         self._followed.callback(stop)
+
+    def _shows(self, project: str, store: Path) -> bool:
+        with self._structures_lock:
+            kept = self._shown.get(project)
+        return kept is not None and kept.settled is not None and kept.settled.store_path == store
+
+    def _venue_events(
+        self, remote: ProjectRemoteRuns, venues: dict[tuple[UUID, str], int], rechecks: JobEventRechecks,
+    ) -> None:
+        """Add to ``rechecks`` the events of the shown projects that each venue appended after ``venues``, its
+        position, which moves to the venue's cursor."""
+        with self._structures_lock:
+            shown = tuple(self._shown)
+        for source in remote.venue_cursors():
+            key = (source.session_id, source.stream_id)
+            position = venues.get(key, 0)
+            if position == source.cursor:
+                continue
+            if not shown:
+                venues[key] = source.cursor
+                continue
+            try:
+                history = remote.venue_history(
+                    StudioVenueStream(session_id=source.session_id, stream_id=source.stream_id),
+                    after=position, through=source.cursor, projects=shown,
+                )
+            except Exception:
+                # Its position stays, so the venue's next move reads these events again.
+                _log.exception("Could not read a machine's events")
+                continue
+            venues[key] = history.cursor
+            for event in history.events:
+                rechecks.add(event)
 
     def _kept_statuses(self, settled: SettledProjectPlan) -> KeptStatuses | None:
         """The statuses a check of ``settled`` keeps, once every host event is heard of; None before then."""
@@ -1855,11 +1952,15 @@ class ProjectPlanService:
 
     def recheck(
         self, project_id: str, requests: Collection[RequestId], *, readers: bool, admits: bool = False,
+        addresses: Mapping[RequestId, Collection[str]] | None = None,
     ) -> None:
         """Drop the kept statuses of ``requests`` and check again, in the revision of ``project_id`` whose statuses
         were asked for last, the compiled steps that hold one of them; with ``readers``, also the steps that read
         those, transitively, whose statuses are dropped too. With ``admits``, the check admits the automatic runs of
-        the steps it checks again."""
+        the steps it checks again.
+
+        ``addresses`` gives a request's jobs' addresses: for a request the revision holds no row of, as an earlier
+        revision's job at a row's address, what was read at those addresses is dropped and their steps checked again."""
         with self._structures_lock:
             kept = self._shown.get(project_id)
         if kept is None:
@@ -1868,13 +1969,22 @@ class ProjectPlanService:
             settled, check = kept.settled, kept.check
             if settled is None:
                 return
-            steps = settled.plan.holding_steps(requests)
+            plan = settled.plan
+            steps = plan.holding_steps(requests)
             if readers:
-                steps = settled.plan.reading_steps(steps)
+                steps = plan.reading_steps(steps)
+            found, dropped = _rows_of(plan, steps, requests=None if readers else requests, also=requests)
+            for request, places in (addresses or {}).items():
+                if plan.holding_steps((request,)):
+                    continue
+                for address in places:
+                    if (at := _address_step(address)) is not None and at in plan.parts:
+                        dropped.add(address)
+                        steps.add(at)
             with self._structures_lock:
                 statuses = self._statuses.get((project_id, settled.store_path))
             if statuses is not None:
-                statuses.drop(*_rows_of(settled.plan, steps, requests=None if readers else requests, also=requests))
+                statuses.drop(found, dropped)
             steps = [at for at in steps if at in kept.steps]
             if check is None or not steps:
                 return
@@ -1949,8 +2059,8 @@ class ProjectPlanService:
         batch_of: _Batch,
     ) -> None:
         batch = frozenset(planned)
-        remote = self._remote_attempts(settled) if self._remote_attempts is not None else ()
-        openings = self._remote_openings(settled) if self._remote_openings is not None else None
+        remote = self._remote.project_attempts(settled) if self._remote is not None else ()
+        openings = self._remote.opening_rows(settled) if self._remote is not None else None
 
         number = batch_of.number
         reads = self.jobs.open_store(settled.store_path, settled.project_root, settled.plan)
@@ -2030,8 +2140,8 @@ class ProjectPlanService:
             ))
         )
         status(f"Checking {counted(runs, 'run')}")
-        remote = self._remote_attempts(settled) if self._remote_attempts is not None else ()
-        openings = self._remote_openings(settled) if self._remote_openings is not None else None
+        remote = self._remote.project_attempts(settled) if self._remote is not None else ()
+        openings = self._remote.opening_rows(settled) if self._remote is not None else None
         reads = self.jobs.open_store(settled.store_path, settled.project_root, settled.plan, exact=exact)
         view = read_settled_project_plan(
             settled, self.jobs, remote_attempts=remote, openings=openings, reads=reads, steps=checked,

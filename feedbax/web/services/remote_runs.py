@@ -8,7 +8,7 @@ or in an environment backend through the owner's control socket.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 import logging
@@ -25,7 +25,7 @@ from feedbax.contracts.execution_target import (
     LOCAL_PROFILE, LOCAL_RUN_KINDS, LOCAL_TARGET_ID, SESSION_RUN_KINDS, CloseWhenIdle, ExecutionTargets, ReadyTarget,
     SessionTargetProfile, TargetOption,
 )
-from feedbax.contracts.request_refs import RequestKind
+from feedbax.contracts.request_refs import RequestId, RequestKind
 from feedbax.contracts.jobs import (
     JobStatus, RemoteHeldAttempt, RemoteMachine, RemoteOpening, RemoteOpeningRow, RemoteQuoteRequest, RemoteRunsState,
     StopMode, StudioActivityJob, StudioJobEventHistory, StudioJobSnapshot, StudioJobStopItem,
@@ -35,6 +35,7 @@ from feedbax.contracts.jobs import (
     RunPodEmailCodeSent, RunPodMachine, RunPodMachineAdded, RunPodMachineOffer, RunPodMachineOffers,
     RunPodNoAccount,
 )
+from feedbax.feeds import Journal
 from feedbax.orchestration.project_lock import ProjectLock
 from feedbax.orchestration.repo_snapshot import RepoSnapshotError
 from feedbax.planner.project_plan import PlannedRun, RunKey
@@ -55,7 +56,7 @@ from feedbax.orchestration.targets import TargetRegistry
 from feedbax.orchestration.venue_history import VenueHistory
 from feedbax.project_environment import running_environment
 from feedbax.project_folder import ProjectFolder, SettledProjectPlan
-from feedbax.web.services.project_plan import ProjectPlanRead, run_refusals, run_selection
+from feedbax.web.services.project_plan import VENUES, MachineFactsChanged, ProjectPlanRead, run_refusals, run_selection
 from feedbax.web.services.runpod_connection import RunPodConnection
 
 
@@ -273,38 +274,102 @@ def remote_continued(state: RemoteRunsState) -> set[str]:
     return continued
 
 
-def remote_project_attempts(state: RemoteRunsState, reviewed: SettledProjectPlan) -> tuple[StudioActivityJob, ...]:
-    """The attempts of ``reviewed``'s project that machines report, and how each collected one that did not succeed
-    ended, which no Host here has a row for; a collected success is the Store's."""
-    store = str(reviewed.store_path)
-    observed = {
-        job.job_id: job for machine in state.machines if machine.stores.get(reviewed.project_id) == store
-        for job in machine.jobs if job.project_id == reviewed.project_id
-    }
+@dataclass(frozen=True)
+class RemoteRequestFacts:
+    """What a status reads of one request from the machines: its attempts, and its approved rows, each with whether a
+    machine reports the row's job."""
+
+    attempts: tuple[StudioActivityJob, ...] = ()
+    openings: tuple[tuple[RemoteOpeningRow, str, bool], ...] = ()
+    """Each row, in the order approved, with its opening's profile and whether a machine reports its job."""
+
+    def lifecycle(self) -> tuple[object, ...]:
+        """The part of the facts whose change has the scope of a lifecycle event; a change of the rest is progress."""
+        return (
+            tuple((job.job_id, job.status, job.reason, job.continues, job.target, job.outcome) for job in self.attempts),
+            tuple((row.key, row.status, row.reason, row.job_id, profile, observed) for row, profile, observed in self.openings),
+        )
+
+
+type RemoteFacts = Mapping[tuple[str, str], Mapping[RequestId, RemoteRequestFacts]]
+"""By project and Store, each request's facts."""
+
+
+def remote_facts(state: RemoteRunsState) -> RemoteFacts:
+    """Each request's facts in ``state``, by project and Store: the attempts machines report for it, and how each
+    collected one that did not succeed ended, which no Host here has a row for (a collected success is the Store's);
+    and its approved rows."""
+    attempts: dict[tuple[str, str], dict[str, StudioActivityJob]] = {}
+    for machine in state.machines:
+        for job in machine.jobs:
+            if (store := machine.stores.get(job.project_id)) is not None:
+                attempts.setdefault((job.project_id, store), {})[job.job_id] = job
     for held in state.held:
         attempt = held.attempt
-        if held.store == store and attempt["project"] == reviewed.project_id and attempt["state"] != "succeeded":
+        if attempt["state"] != "succeeded":
             # How it ended, which a lost machine's last observation does not show.
-            observed[str(attempt["id"])] = held_activity(attempt, Path(held.store))
-    return tuple(observed.values())
-
-
-def remote_opening_rows(state: RemoteRunsState, reviewed: SettledProjectPlan) -> dict[RunKey, ApprovedRowStatus]:
-    current = {run.key: run.request_id for run in reviewed.plan.runs}
+            attempts.setdefault((str(attempt["project"]), held.store), {})[str(attempt["id"])] = held_activity(
+                attempt, Path(held.store),
+            )
+    grouped: dict[tuple[str, str], dict[RequestId, tuple[list[StudioActivityJob], list[tuple[RemoteOpeningRow, str, bool]]]]] = {}
+    for at, jobs in attempts.items():
+        for job in jobs.values():
+            grouped.setdefault(at, {}).setdefault(job.request_id, ([], []))[0].append(job)
     observed_ids = {job.job_id for machine in state.machines for job in machine.jobs}
-    rows: dict[RunKey, ApprovedRowStatus] = {}
     for entry in state.openings:
-        if (entry.project, entry.store) != (reviewed.project_id, str(reviewed.store_path)):
-            continue
         for row in entry.rows:
-            key = RunKey(row.key.variant, row.key.step, row.key.row)
-            if current.get(key) != row.request_id:
+            grouped.setdefault((entry.project, entry.store), {}).setdefault(row.request_id, ([], []))[1].append(
+                (row, entry.profile, row.job_id in observed_ids),
+            )
+    return {
+        at: {request: RemoteRequestFacts(tuple(jobs), tuple(rows)) for request, (jobs, rows) in requests.items()}
+        for at, requests in grouped.items()
+    }
+
+
+def changed_requests(
+    before: RemoteFacts, after: RemoteFacts,
+) -> dict[tuple[str, str], tuple[frozenset[RequestId], frozenset[RequestId]]]:
+    """By project and Store, the requests whose facts differ between ``before`` and ``after``: those whose lifecycle
+    part differs, and those whose progress alone differs."""
+    changed = {}
+    for at in before.keys() | after.keys():
+        old, new = before.get(at, {}), after.get(at, {})
+        lifecycle, progress = set(), set()
+        for request in old.keys() | new.keys():
+            was, now = old.get(request, _NO_FACTS), new.get(request, _NO_FACTS)
+            if was == now:
                 continue
-            if row.job_id in observed_ids:
+            (lifecycle if was.lifecycle() != now.lifecycle() else progress).add(request)
+        if lifecycle or progress:
+            changed[at] = frozenset(lifecycle), frozenset(progress)
+    return changed
+
+
+_NO_FACTS = RemoteRequestFacts()
+
+
+def remote_project_attempts(facts: RemoteFacts, reviewed: SettledProjectPlan) -> tuple[StudioActivityJob, ...]:
+    """The attempts of ``reviewed``'s project in its Store that ``facts`` hold."""
+    held = facts.get((reviewed.project_id, str(reviewed.store_path)), {})
+    return tuple(job for request in held.values() for job in request.attempts)
+
+
+def remote_opening_rows(facts: RemoteFacts, reviewed: SettledProjectPlan) -> dict[RunKey, ApprovedRowStatus]:
+    """The approved rows of ``reviewed`` that no machine reports yet, by the key of the row that makes the same
+    request."""
+    current = {run.key: run.request_id for run in reviewed.plan.runs}
+    rows: dict[RunKey, ApprovedRowStatus] = {}
+    for request, held in facts.get((reviewed.project_id, str(reviewed.store_path)), {}).items():
+        for row, profile, observed in held.openings:
+            key = RunKey(row.key.variant, row.key.step, row.key.row)
+            if current.get(key) != request:
+                continue
+            if observed:
                 rows.pop(key, None)
             else:
                 rows[key] = ApprovedRowStatus(
-                    key, row.request_id, row.status, row.reason, row.opening_step, row.job_id, entry.profile,
+                    key, request, row.status, row.reason, row.opening_step, row.job_id, profile,
                 )
     return rows
 
@@ -1241,7 +1306,11 @@ class _QuotedRun:
 
 
 class ProjectRemoteRuns:
-    """Remote runs as the backend serving a project sees them: plan-dependent work here, the rest by the owner."""
+    """Remote runs as the backend serving a project sees them: plan-dependent work here, the rest by the owner.
+
+    ``journal`` names what changed each time the owner's state moves: by project and Store, the requests whose facts a
+    status reads changed (``MachineFactsChanged``), and ``VENUES`` when a venue's event cursor moved. A move that changes
+    neither, as of spending, the account or the catalog, appends nothing."""
 
     def __init__(self, owner: RemoteRunsOwner) -> None:
         self.owner = owner
@@ -1249,38 +1318,58 @@ class ProjectRemoteRuns:
         environment = running_environment()
         self._environment = str(environment) if environment is not None else None
         self._lock = Lock()
-        self._state: RemoteRunsState | None = None
+        self._state: tuple[RemoteRunsState, RemoteFacts] | None = None
         self._quotes: dict[UUID, _QuotedRun] = {}
+        self.journal = Journal(uuid4().hex, 256)
 
-    def _read(self) -> RemoteRunsState:
+    def refresh(self) -> None:
+        """Read the owner's state, and journal what changed since the last read."""
+        self._read()
+
+    def _read(self) -> tuple[RemoteRunsState, RemoteFacts]:
         with self._lock:
             current = self._state
-        latest = self.owner.state(after=current.version if current is not None else None)
+        latest = self.owner.state(after=current[0].version if current is not None else None)
         if latest is None:
             assert current is not None
             return current
+        facts = remote_facts(latest)
         with self._lock:
-            self._state = latest
-        return latest
+            before = self._state
+            if before is not None and before[0].version == latest.version:
+                return before
+            self._state = latest, facts
+            if before is not None:
+                self._journal(before, (latest, facts))
+        return latest, facts
+
+    def _journal(self, before: tuple[RemoteRunsState, RemoteFacts], after: tuple[RemoteRunsState, RemoteFacts]) -> None:
+        values: dict[str, object] = {
+            f"machines:{project}:{store}": MachineFactsChanged(project, Path(store), lifecycle, progress)
+            for (project, store), (lifecycle, progress) in changed_requests(before[1], after[1]).items()
+        }
+        names = {VENUES} if before[0].cursors != after[0].cursors else set()
+        if values or names:
+            self.journal.append(names, values)
 
     @property
     def version(self) -> int:
-        return self._read().version
+        return self._read()[0].version
 
     def catalog(self, kinds: Sequence[RequestKind]) -> ExecutionTargets:
-        return remote_catalog(self._read(), kinds)
+        return remote_catalog(self._read()[0], kinds)
 
     def snapshot(self, local: StudioJobSnapshot, *, project: str | None = None) -> StudioJobSnapshot:
-        return remote_snapshot(self._read(), local, project=project, now_ms=time_ns() // 1_000_000)
+        return remote_snapshot(self._read()[0], local, project=project, now_ms=time_ns() // 1_000_000)
 
     def project_attempts(self, reviewed: SettledProjectPlan) -> tuple[StudioActivityJob, ...]:
-        return remote_project_attempts(self._read(), reviewed)
+        return remote_project_attempts(self._read()[1], reviewed)
 
     def opening_rows(self, reviewed: SettledProjectPlan) -> dict[RunKey, ApprovedRowStatus]:
-        return remote_opening_rows(self._read(), reviewed)
+        return remote_opening_rows(self._read()[1], reviewed)
 
     def venue_cursors(self) -> tuple[StudioVenueCursor, ...]:
-        return tuple(self._read().cursors)
+        return tuple(self._read()[0].cursors)
 
     def venue_history(
         self, stream: StudioVenueStream, *, after: int, through: int, projects: Sequence[str],
@@ -1306,7 +1395,7 @@ class ProjectRemoteRuns:
         else:
             expansion = run_selection(view, targets)
             refused = run_refusals(expansion, body.target, {
-                option.profile.id: option.profile.label for option in self._read().catalog.targets
+                option.profile.id: option.profile.label for option in self._read()[0].catalog.targets
             })
             keys = tuple(row.key for row in expansion if row.action == "submit" and row.key not in refused)
             if not keys:
@@ -1345,7 +1434,7 @@ class ProjectRemoteRuns:
         from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 
         attempt = local.continuable(reviewed.project_id, reviewed.store_path, job_id)
-        if job_id in remote_continued(self._read()):
+        if job_id in remote_continued(self._read()[0]):
             raise JobConflict("This run is already resuming on a machine.")
         (key,) = keys if len(keys) == 1 else (None,)
         run = reviewed.plan.row(key) if key is not None else None
@@ -1412,7 +1501,7 @@ class ProjectRemoteRuns:
         until: int | None = None,
     ) -> StudioActivityJob:
         """Resume attempt ``job_id`` as ``run``: on the machine that holds it, or else here."""
-        state = self._read()
+        state, _ = self._read()
         if job_id in remote_continued(state):
             raise JobConflict("This run is already resuming on a machine.")
         if any(job.job_id == job_id for machine in state.machines for job in machine.jobs):

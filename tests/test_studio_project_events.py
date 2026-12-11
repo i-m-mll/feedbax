@@ -51,22 +51,11 @@ def _documents(journal: Journal, project_id: str, revision: int) -> Cursor:
     )})
 
 
-class _Rechecks:
-    """The project plan service, as far as the event stream asks it to check steps again."""
-
-    def __init__(self) -> None:
-        self.calls = []
-
-    def recheck(self, project_id, requests, *, readers, admits=False):
-        self.calls.append((project_id, set(requests), readers, admits))
-
-
-def _app(journal: Journal, plans=None):
+def _app(journal: Journal):
     app = FastAPI()
     app.include_router(jobs.router)
     app.state.journal = journal
     app.state.remote_runs = None
-    app.state.project_plan = plans if plans is not None else _Rechecks()
     return app
 
 
@@ -136,23 +125,6 @@ def test_an_open_stream_is_told_to_read_again_when_the_journal_forgets():
 
     frames = asyncio.run(frames_until(_app(journal), f"after={_id(opened)}&project=training-project", until))
     assert [frame.event for frame in frames] == ["heartbeat", "read_again"]
-
-
-def test_a_jobs_events_tell_no_window_to_read_its_plan_and_leave_its_checks_to_the_plan_service():
-    """Caught: a job's event makes a window read its whole plan again, or each connection that sends it checks steps
-    again, which the plan service already does once from the journal."""
-    journal = Journal("backend", 64)
-    plans = _Rechecks()
-    opened = journal.cursor
-    for position, kind in enumerate(("queued", "progress", "phase", "publication", "terminal"), start=2):
-        _job_event(journal, position, kind=kind)
-    last = _job_event(journal, 9, project="other", kind="terminal")
-    frames = asyncio.run(frames_until(
-        _app(journal, plans), f"after={_id(opened)}&folder=training-project&project=training-project",
-        lambda frames: ("heartbeat", _id(last)) in _jobs_from(frames),
-    ))
-    assert not [frame for frame in frames if frame.event == "project_plan_changed"]
-    assert plans.calls == []
 
 
 def test_a_published_step_reaches_the_windows_of_its_folder_with_an_id():

@@ -1,11 +1,11 @@
 import {
   StudioEventWatermarkSchema,
   StudioJobEventSchema,
+  StudioMachinesChangedSchema,
   StudioPlanCheckFailedSchema,
   StudioPlanStepCheckedSchema,
   StudioPlanStepCompiledSchema,
   StudioProjectDocumentsChangedSchema,
-  StudioProjectPlanChangedSchema,
   StudioProjectReadAgainSchema,
   type StudioCursor,
   type StudioJobEvent,
@@ -13,7 +13,6 @@ import {
   type StudioPlanStepChecked,
   type StudioPlanStepCompiled,
   type StudioProjectDocumentsChanged,
-  type StudioProjectPlanChanged,
   type StudioProjectReadAgain,
 } from '@/generated/studioContracts';
 import { reconnectDelay } from '@/api/backoff';
@@ -48,7 +47,6 @@ type Broadcast =
   | { type: 'read-again' }
   | { type: 'event'; event: StudioJobEvent; frame: StudioCursor | null }
   | { type: 'machines-changed' }
-  | { type: 'project-plan-changed'; change: StudioProjectPlanChanged }
   | { type: 'plan-step'; compiled: StudioPlanStepCompiled; frame: StudioCursor | null }
   | { type: 'plan-step-checked'; checked: StudioPlanStepChecked; frame: StudioCursor | null }
   | { type: 'plan-check-failed'; failed: StudioPlanCheckFailed; frame: StudioCursor | null }
@@ -219,9 +217,6 @@ class JobStreamHub {
       case 'machines-changed':
         this.toJobs({ type: 'machines-changed' });
         break;
-      case 'project-plan-changed':
-        this.toFolders(message, message.change.project_id);
-        break;
       case 'plan-step':
         this.toFolders(message, message.compiled.project_id);
         break;
@@ -368,9 +363,6 @@ class JobStreamHub {
     stream.addEventListener('project_read_again', read((data) => {
       this.publish({ type: 'project-read-again', change: StudioProjectReadAgainSchema.parse(data) });
     }));
-    stream.addEventListener('project_plan_changed', read((data) => {
-      this.publish({ type: 'project-plan-changed', change: StudioProjectPlanChangedSchema.parse(data) });
-    }));
     stream.addEventListener('plan_step', read((data, frame) => {
       this.publish({ type: 'plan-step', compiled: StudioPlanStepCompiledSchema.parse(data), frame });
     }));
@@ -380,9 +372,10 @@ class JobStreamHub {
     stream.addEventListener('plan_check_failed', read((data, frame) => {
       this.publish({ type: 'plan-check-failed', failed: StudioPlanCheckFailedSchema.parse(data), frame });
     }));
-    stream.addEventListener('machines_changed', () => {
-      if (this.source === stream) this.publish({ type: 'machines-changed' });
-    });
+    stream.addEventListener('machines_changed', read((data) => {
+      StudioMachinesChangedSchema.parse(data);
+      this.publish({ type: 'machines-changed' });
+    }));
     stream.addEventListener('read_again', read((data) => {
       StudioEventWatermarkSchema.parse(data);
       stream.close();

@@ -1624,14 +1624,21 @@ def test_a_publication_checks_again_the_step_that_holds_it_and_the_steps_that_re
     assert visited[0] <= len(checked), (visited[0], len(checked))
 
 
-def _host_event(client: TestClient, project: str, request: str, kind: str) -> None:
-    """Append a Host event of ``kind`` for ``request`` to the backend's journal, as the job activity does."""
+def _host_event(client: TestClient, project: str, request: str, kind: str, *, address: str | None = None) -> None:
+    """Append a Host event of ``kind`` for ``request`` to the backend's journal, as the job activity does; with
+    ``address``, of a job made at that address, whose Activity row the event carries."""
+    from feedbax.contracts.jobs import JobStatus, StudioActivityJob
     from feedbax.feeds import Cursor
     from feedbax.jobs import ActivityEntry
     from feedbax.web.services.job_activity import HostEvent
 
     event = {"cursor": 1, "job_id": "job", "project": project, "request": request, "kind": kind, "data": {}, "time": 0.0}
-    client.app.state.journal.append(("job:job",), {"job:job": HostEvent(Cursor("host", 1), ActivityEntry(event, None))})
+    row = None if address is None else StudioActivityJob(
+        job_id="job", project_id=project, request_id=request, kind=request.partition(":")[0], run_key=address,
+        stage_id="stage", scenario_id="scenario", label="Job", coordinates={}, status=JobStatus.FAILED,
+        submitted_at_ms=0, ended_at_ms=1, allowed_actions=[],
+    )
+    client.app.state.journal.append(("job:job",), {"job:job": HostEvent(Cursor("host", 1), ActivityEntry(event, row))})
 
 
 def _edited(client: TestClient, revision: str, step: str, edit: int) -> str:
@@ -1743,6 +1750,132 @@ def test_a_save_that_changes_no_request_reads_no_status_and_an_event_reads_only_
             _host_event(client, project, request, "terminal")
             wait_until(lambda: expected <= set(read) and _drained(client))
             assert set(read) == expected, steps
+
+
+@contextmanager
+def _status_reads(monkeypatch, inline_host) -> Iterator[list[tuple[frozenset[str], frozenset[str]]]]:
+    """Each read of statuses while the block runs, as its requests and addresses, with the inline Host as the Host."""
+    from feedbax.jobs import PlanJobReader
+
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    reads: list[tuple[frozenset[str], frozenset[str]]] = []
+    original = PlanJobReader.read_plan_attempts
+
+    def counted(self, *, requests, addresses=(), **kwargs):
+        reads.append((frozenset(requests), frozenset(addresses)))
+        return original(self, requests=requests, addresses=addresses, **kwargs)
+
+    monkeypatch.setattr(PlanJobReader, "read_plan_attempts", counted)
+    yield reads
+
+
+def test_an_earlier_revisions_job_at_a_shown_rows_address_reads_that_row_again(tmp_path, monkeypatch, inline_host):
+    """Caught: the event of a job an earlier revision made at a row's address, whose request the shown revision holds
+    no row of, leaves the row's kept status as it was, so the row shows that job as it was; or it reads rows at other
+    addresses."""
+    from feedbax.jobs import plan_attempt_key
+    from tests.support.checked_runs import requested_train_runs
+
+    with _status_reads(monkeypatch, inline_host) as reads, studio(tmp_path, SMALL) as (client, _, revision):
+        project = client.get(URL).json()["project_id"]
+        assert client.get("/api/jobs", params={"project": project}).status_code == 200
+        requested_train_runs(client, project, revision)
+        wait_until(lambda: _drained(client))
+        plan = client.app.state.project_folders.read_plan(project, revision=revision).plan
+        (run,) = (run for run in plan.runs if run.key.step == "evaluate-0")
+        address = plan_attempt_key(run.key)
+        reads.clear()
+        _host_event(client, project, "evaluate:" + "0" * 64, "terminal", address=address)
+        wait_until(lambda: reads and _drained(client))
+        assert reads == [(frozenset({run.request_id}), frozenset({address}))]
+
+
+class _Machines:
+    """An owner of machines whose state the test sets."""
+
+    refresh_seconds = 3600.0
+
+    def __init__(self) -> None:
+        from feedbax.contracts.execution_target import ExecutionTargets
+        from feedbax.contracts.jobs import RemoteRunsState
+
+        self.document = RemoteRunsState(
+            version=0, catalog_version=0, catalog=ExecutionTargets(default="local", targets=()),
+            machines=[], queued=[], openings=[], cursors=[], held=[],
+        )
+
+    def state(self, after: int | None = None):
+        return None if after == self.document.version else self.document
+
+    def move(self, **changes) -> None:
+        self.document = self.document.model_copy(update={"version": self.document.version + 1, **changes})
+
+    def advance_openings(self) -> None:
+        pass
+
+    def observe(self, local_jobs) -> None:
+        pass
+
+    def stop_collection(self) -> None:
+        pass
+
+
+def test_a_machines_change_reads_only_the_statuses_of_the_request_it_changed_whatever_the_project_or_its_edits(
+    tmp_path, monkeypatch, inline_host,
+):
+    """Caught: a change of the machines' state leaves the statuses of the requests it changed as they were until a
+    window reads its whole plan; or it reads statuses of requests it did not change, of rows that neither hold nor read
+    them, in proportion to the project or its edits, or any status when it changed no request's facts (spending, the
+    catalog). An opening's progress reads only its own request."""
+    from uuid import uuid4
+
+    from feedbax.contracts.jobs import JobStatus, RemoteOpening, RemoteOpeningRow, StudioSavedTrainKey
+    from tests.support.checked_runs import requested_train_runs
+
+    for name, (steps, edits) in {"small": (SMALL, 0), "rest of the project": (LARGE, 0), "edits": (SMALL, 2)}.items():
+        machines = _Machines()
+        root = tmp_path / name.replace(" ", "-")
+        with _status_reads(monkeypatch, inline_host) as reads, studio(root, steps, machines) as (client, _, revision):
+            project = client.get(URL).json()["project_id"]
+            remote = client.app.state.remote_runs
+            assert client.get("/api/jobs", params={"project": project}).status_code == 200
+            requested_train_runs(client, project, revision)
+            for edit in range(edits):
+                revision = _edited(client, revision, "train-0", edit)
+                requested_train_runs(client, project, revision)
+            wait_until(lambda: _drained(client))
+            settled = client.app.state.project_folders.read_plan(project, revision=revision)
+            plan = settled.plan
+            (run,) = (run for run in plan.runs if run.key.step == "evaluate-0")
+            closure = [at for at in plan.steps if ("default", "evaluate-0") in plan.closure(at)]
+            expected = {run.request_id for run in plan.runs_of(closure)} | {
+                node.request_id for node in plan.light_requests_of(closure).values()
+            }
+
+            def opening(step: str | None) -> RemoteOpening:
+                return RemoteOpening(
+                    session_id=session, profile="machine", project=project, store=str(settled.store_path), rows=[
+                        RemoteOpeningRow(
+                            key=StudioSavedTrainKey(variant="default", step="evaluate-0", row=run.key.row),
+                            request_id=run.request_id, status=JobStatus.QUEUED, reason=None, opening_step=step, job_id=None,
+                        ),
+                    ],
+                )
+
+            session = uuid4()
+            remote.refresh()
+            reads.clear()
+            machines.move(catalog_version=1)
+            remote.refresh()
+            machines.move(openings=[opening(None)])
+            remote.refresh()
+            wait_until(lambda: expected <= {request for requests, _ in reads for request in requests} and _drained(client))
+            assert {request for requests, _ in reads for request in requests} == expected, name
+            reads.clear()
+            machines.move(openings=[opening("connecting")])
+            remote.refresh()
+            wait_until(lambda: reads and _drained(client))
+            assert {request for requests, _ in reads for request in requests} == {run.request_id}, name
 
 
 @contextmanager
