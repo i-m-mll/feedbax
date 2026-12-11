@@ -5,7 +5,7 @@ A count does not depend on the machine's load. The wall time of a cold open is c
 
 import builtins
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from functools import wraps
@@ -44,7 +44,7 @@ from feedbax.home import WEB_DATA_VARIABLE
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.planner.compile_counts import UNDIGESTED, Derivation, Target, counting, distinct_arguments
 from feedbax.planner.project_analyze import lower_analyze
-from feedbax.planner.project_plan import compile_project
+from feedbax.planner.project_plan import ProjectPlan, compile_project
 from feedbax.project_folder import _SAVED_PLAN_CACHE_SIZE, ProjectFolder
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -1480,6 +1480,186 @@ def test_a_whole_checks_calls_grow_with_its_rows_whether_steps_or_runs_per_step_
     assert more_steps < 2 * base and wider < 2 * base, (base, more_steps, wider)
 
 
+def _first_compile_calls(root: Path, steps: int, width: int, forget: Callable[[], None]) -> int:
+    """The Python calls of the first compile of the swept project of ``steps`` steps of ``width`` runs, each compiled
+    step told to Studio's listener."""
+    from tests.support.populated_project import swept_project
+
+    save_project(root / NAME, swept_project(steps, width))
+    with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
+        opened = client.get(URL).json()
+        forget()
+        with _python_calls() as calls:
+            client.app.state.project_folders.read_plan(opened["project_id"], revision=opened["revision"])
+    return calls[0]
+
+
+def test_a_first_compiles_calls_grow_with_its_rows_whether_steps_or_runs_per_step_grow(
+    tmp_path, monkeypatch, first_compile,
+):
+    """Caught: each compiled step copies or derives again the plan of the steps before it, or the compile's work kept
+    for them (steps times rows)."""
+    monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / "home"))
+    steps, width = 10, 3
+    base = _first_compile_calls(tmp_path / "base", steps, width, first_compile)
+    more_steps = _first_compile_calls(tmp_path / "steps", 2 * steps, width, first_compile)
+    wider = _first_compile_calls(tmp_path / "wider", steps, 2 * width, first_compile)
+    assert more_steps < 2 * base and wider < 2 * base, (base, more_steps, wider)
+
+
+def test_a_plan_published_after_a_step_shares_every_part_of_the_plan_before_it(tmp_path):
+    """Caught: a step's plan copies or rebuilds what earlier steps compiled, so publishing each step costs the whole
+    plan so far."""
+    from tests.support.populated_project import swept_project
+
+    save_project(tmp_path / NAME, swept_project(10, 3))
+    folders = ProjectFolder(tmp_path, application_registries())
+    plans = []
+    folders.on_steps_compiled(lambda settled, compiled: plans.append((settled.plan, compiled.steps)))
+    whole = folders.read_plan(NAME, revision=folders.read(NAME).revision).plan
+    folders.close()
+    assert len(plans) > 1 and whole.parts.keys() == {at for _, steps in plans for at in steps}
+    for (before, _), (after, steps) in zip(plans, plans[1:]):
+        assert after.parts.keys() == before.parts.keys() | set(steps)
+        assert all(after.parts[at] is part for at, part in before.parts.items())
+
+
+def _demand_calls(root: Path, steps: int, revisions: int) -> int:
+    """The Python calls of the compile of one Report step of the swept project of ``steps`` steps, and the steps it
+    reads, in a revision that relabels its Train, after ``revisions`` earlier revisions were each compiled whole. The
+    revision's files are read before."""
+    from feedbax.planner.compile_session import answering
+    from tests.support.populated_project import swept_project
+
+    project = swept_project(steps, 3)
+    folders = ProjectFolder(root, application_registries())
+    for revision in range(revisions + 1):
+        project.steps["train-0"].label = f"Train {revision}"
+        save_project(root / NAME, project)
+        saved = folders.read(NAME).revision
+        if revision < revisions:
+            folders.read_plan(NAME, revision=saved)
+    location = folders._folder(NAME)
+    text = folders._read_authored_snapshot(location, revision=saved, declaration=None)
+    with answering(), _python_calls() as calls:
+        folders._compile(location, text, steps={("default", "report-0")})
+    folders.close()
+    return calls[0]
+
+
+def test_a_one_step_read_does_not_grow_with_the_rest_of_the_project_or_its_earlier_revisions(tmp_path, first_compile):
+    """Caught: a read that asks for one step and the steps it reads pays for the project's other steps, or for each
+    revision compiled before it."""
+    _demand_calls(tmp_path / "warm", 10, 1)
+    base = _demand_calls(tmp_path / "base", 10, 1)
+    larger = _demand_calls(tmp_path / "larger", 20, 1)
+    older = _demand_calls(tmp_path / "older", 10, 5)
+    assert larger < 1.1 * base and older < 1.1 * base, (base, larger, older)
+
+
+@contextmanager
+def _stepwise(root: Path, steps: int, monkeypatch) -> Iterator[tuple[TestClient, str, Callable[[], ProjectPlan]]]:
+    """A Studio over the swept project of ``steps`` steps whose statuses were asked for while every compile step is
+    held; the function given lets one more step compile, and returns the plan once it has."""
+    from threading import Semaphore
+
+    from feedbax.planner.compile_session import CompileSession
+    from tests.support.populated_project import swept_project
+
+    save_project(root / NAME, swept_project(steps, 3))
+    allowed, ended = Semaphore(0), [False]
+    step = CompileSession._step
+
+    def held(self, at):
+        assert ended[0] or allowed.acquire(timeout=HANG_SECONDS)
+        return step(self, at)
+
+    monkeypatch.setattr(CompileSession, "_step", held)
+    with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
+        try:
+            opened = client.get(URL).json()
+            project = opened["project_id"]
+            asked = client.get(f"{URL}/train-runs", params={"revision": opened["revision"]})
+            assert asked.status_code == 200, asked.text
+            kept = client.app.state.project_plan._shown[project]
+
+            def advance() -> ProjectPlan:
+                before = len(kept.settled.plan.parts) if kept.settled is not None else 0
+                allowed.release()
+                wait_until(lambda: kept.settled is not None and len(kept.settled.plan.parts) > before)
+                return kept.settled.plan
+
+            yield client, project, advance
+        finally:
+            ended[0] = True
+            allowed.release(steps)
+
+
+def test_a_check_again_during_a_compile_checks_a_step_compiled_after_an_earlier_check_again(tmp_path, monkeypatch):
+    """Caught: a check again during a compile finds the steps that hold its requests only among the steps compiled
+    when an earlier check again looked, so a step compiled since keeps the status it had."""
+    from feedbax.contracts.jobs import StudioPlanStepChecked
+
+    with _stepwise(tmp_path, 10, monkeypatch) as (client, project, advance):
+        service = client.app.state.project_plan
+        kept = service._shown[project]
+        first = advance()
+        service.recheck(project, {first.runs[0].request_id: None}, readers=False)
+        later = advance()
+        (at, part), *_ = ((at, part) for at, part in later.parts.items() if at not in first.parts)
+        wait_until(lambda: not kept.check.draining)
+        with client.app.state.project_folders.step_events.subscribed([project]) as events:
+            service.recheck(project, {part.runs[0].request_id: None}, readers=False)
+            number = kept.check.number
+            wait_until(lambda: not kept.check.draining)
+            checked = {
+                (event.step.variant, event.step.step_id) for event in events()
+                if isinstance(event, StudioPlanStepChecked) and event.check == number
+            }
+    assert at in checked
+
+
+@pytest.mark.parametrize(("asked", "steps", "seen"), [(1, 10, 0), (4, 10, 0), (1, 40, 0), (1, 10, 100)])
+def test_checks_again_after_each_compiled_step_visit_each_row_at_most_once_over_the_compile(
+    asked, steps, seen, tmp_path, monkeypatch,
+):
+    """Caught: a check again finds the steps that hold its requests by walking every row compiled so far, so checks
+    again made as a compile goes on visit steps times rows."""
+    from threading import get_ident
+
+    from feedbax.planner.project_plan import PlannedElement, PlannedRow
+
+    visited, reader = [0], [None]
+
+    def counted(kind: type):
+        read = kind.__getattribute__
+
+        def request_read(self, name):
+            if name == "request_id" and reader[0] == get_ident():
+                visited[0] += 1
+            return read(self, name)
+        return request_read
+
+    with _stepwise(tmp_path, steps, monkeypatch) as (client, project, advance):
+        service = client.app.state.project_plan
+        before: Mapping[tuple[str, str], object] = {}
+        plan = advance()
+        service.recheck(project, {f"seen-{event}": event + 1 for event in range(seen)}, readers=False)
+        while True:
+            requests = [run.request_id for at, part in plan.parts.items() if at not in before for run in part.runs]
+            with monkeypatch.context() as patch:
+                for kind in (PlannedRow, PlannedElement):
+                    patch.setattr(kind, "__getattribute__", counted(kind))
+                reader[0] = get_ident()
+                service.recheck(project, dict.fromkeys(requests[:asked]), readers=False)
+                reader[0] = None
+            if len(plan.parts) == steps:
+                break
+            before, plan = plan.parts, advance()
+    bound = len(plan.runs) + len(plan.light_requests)
+    assert visited[0] <= bound, (visited[0], bound)
+
+
 def test_checking_one_step_reads_the_receipts_of_its_own_requests_and_no_others(tmp_path, monkeypatch):
     """Caught: a step's statuses wait for, or read, the saved results of steps it does not show."""
     from feedbax.result_accounts import ResultView
@@ -1690,7 +1870,7 @@ def test_kept_work_is_not_used_once_a_store_object_it_read_reads_differently(kep
     compiles = KeptCompiles(tmp_path / "cache", lambda _root: "code")
     kept = compiles.project("branching")
     kept.bind(kept_code / "branching", registries)
-    kept.keep(_PlanWork(external_reads={"terminal_train": {"run": "before"}}), complete=True)
+    kept.keep(_PlanWork(external_reads={"terminal_train": {"run": "before"}}), (), complete=True)
     compiles.flush()
     for stored, reused in (("before", True), ("after", False)):
         kept = KeptCompiles(tmp_path / "cache", lambda _root: "code").project("branching")

@@ -712,10 +712,25 @@ def package_problems(plan: ProjectPlan, packages: PackageAvailability, folder: P
     """Report each unavailable package once, as a project Problem that the rows needing it point at.
 
     A row that needs the package carries no detail of its own: why the package is unavailable is said once, on the
-    project's Problem.
+    project's Problem. The copy shares every part whose Problems name no unavailable package.
     """
-    diagnostics = package_diagnostics(plan.diagnostics, packages, folder)
-    return plan if diagnostics is plan.diagnostics else replace(plan, diagnostics=diagnostics)
+    if not any(part.names_declarations for part in plan.parts.values()) and not any(
+        diagnostic.missing_key is not None for diagnostic in plan.project_diagnostics
+    ):
+        return plan
+    reasons: dict[str, str] = {}
+    parts = {
+        at: replace(part, diagnostics=found) for at, part in plan.parts.items()
+        if part.names_declarations and (found := _needing_packages(part.diagnostics, packages, folder, reasons))
+        is not part.diagnostics
+    }
+    project = _needing_packages(plan.project_diagnostics, packages, folder, reasons)
+    if not reasons:
+        return plan
+    return replace(
+        plan, parts=MappingProxyType({**plan.parts, **parts}),
+        project_diagnostics=(*_unavailable_packages(reasons), *project),
+    )
 
 
 def package_diagnostics(
@@ -723,19 +738,31 @@ def package_diagnostics(
 ) -> tuple[ProjectDiagnostic, ...]:
     """``found`` with each unavailable package reported once, first, and the Problems that need it pointing at it."""
     reasons: dict[str, str] = {}
+    diagnostics = _needing_packages(found, packages, folder, reasons)
+    return (*_unavailable_packages(reasons), *diagnostics) if reasons else found
+
+
+def _needing_packages(
+    found: tuple[ProjectDiagnostic, ...], packages: PackageAvailability, folder: Path, reasons: dict[str, str],
+) -> tuple[ProjectDiagnostic, ...]:
+    """``found`` with each Problem that needs an unavailable package pointing at it, and the reason added to
+    ``reasons``; ``found`` itself when none does."""
     diagnostics = []
+    changed = False
     for diagnostic in found:
         package = declaration_package(diagnostic.missing_key) if diagnostic.missing_key is not None else None
         if package is not None and (reason := packages.unavailable(package, folder)) is not None:
             reasons[package] = reason
             diagnostic = replace(diagnostic, code=ResolutionCode.MISSING_PACKAGE, detail="", package=package)
+            changed = True
         diagnostics.append(diagnostic)
-    if not reasons:
-        return found
+    return tuple(diagnostics) if changed else found
+
+
+def _unavailable_packages(reasons: Mapping[str, str]) -> Iterator[ProjectDiagnostic]:
     return (
-        *(ProjectDiagnostic(ResolutionCode.PACKAGE_UNAVAILABLE, "", reason, package=package)
-          for package, reason in reasons.items()),
-        *diagnostics,
+        ProjectDiagnostic(ResolutionCode.PACKAGE_UNAVAILABLE, "", reason, package=package)
+        for package, reason in reasons.items()
     )
 
 
@@ -762,8 +789,7 @@ def compile_saved_project(
         return settle(compile_project(text.project, registries, source_runs=wanted or (), readers=settle.readers))
     compiled = session.plan(steps)
     plan = compiled.plan
-    covered = plan.steps if steps is None else {at for step in steps for at in plan.closure(step)}
-    computed = {at: compiled.computed[at] for at in covered if at in compiled.computed}
+    computed = compiled.computed(plan.parts if steps is None else {at for step in steps for at in plan.closure(step)})
     return settle(plan if wanted is None else plan.with_definitions(wanted), computed)
 
 
