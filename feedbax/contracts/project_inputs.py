@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 
 from pydantic import (
     BeforeValidator,
+    ConfigDict,
     Field,
     JsonValue,
     PlainSerializer,
@@ -85,6 +86,8 @@ def _require_row_list(rows: object) -> object:
 
 
 class SelectedAxisValue(StrictModel):
+    model_config = ConfigDict(frozen=True)
+
     id: AxisValueId
     label: str
     """The value's display name at selection time, used if the ID subsequently disappears."""
@@ -96,10 +99,12 @@ type AxisSelectionClause = Annotated[
 
 
 class SelectedAxisValueProblem(StrictModel):
+    model_config = ConfigDict(frozen=True)
+
     clause_index: int = Field(ge=0)
     axis: ProjectName
     missing: SelectedAxisValue
-    remaining: list[SelectedAxisValue]
+    remaining: tuple[SelectedAxisValue, ...]
 
 
 class SelectedAxisValueRefusal(RuleRefusal):
@@ -194,10 +199,10 @@ def select_step_rows[Row, Coordinate: SweepCoordinate](
                 absent = [(index, value) for index, value in enumerate(wanted) if value.id not in options]
                 if absent:
                     broken = True
-                    remaining = [
+                    remaining = tuple(
                         SelectedAxisValue(id=option.value_id, label=coordinate_label(option))
                         for option, _ in options.values()
-                    ]
+                    )
                     for index, value in absent:
                         missing(SelectedAxisValueRefusal(index, SelectedAxisValueProblem(
                             clause_index=clause_index, axis=axis, missing=value, remaining=remaining,

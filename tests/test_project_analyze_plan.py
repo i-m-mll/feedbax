@@ -945,7 +945,7 @@ def test_diagonal_axis_clauses_widen_and_keep_their_other_matches():
     assert (problem.authored_file, problem.authored_path) == (
         "steps/analyze.json", "/inputs/states/where/clauses/1/mass/0",
     )
-    assert problem.selection_value.model_dump() == {
+    assert problem.selection_value.model_dump(mode="json") == {
         "clause_index": 1, "axis": "mass", "missing": {"id": "b", "label": "Heavy"},
         "remaining": [{"id": "a", "label": "Nominal load"}],
     }

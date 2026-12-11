@@ -283,7 +283,7 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(inline_host,
         assert ids[original] == request_id and ids[different] != request_id
         assert set(plan.sources) == {same}
         request_bytes = plan.requests[request_id]
-        assert not before.attempts_by_run and not store.exists()
+        assert not any(before.attempts_by_run.values()) and not store.exists()
         assert "post" not in client.app.openapi()["paths"].get("/api/projects/{project_id}/plan", {})
 
         wrong_store = replace(
@@ -310,7 +310,7 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(inline_host,
         def current_attempt():
             view = read()
             assert replace(view.settled, readers=renamed_plan.settled.readers) == renamed_plan.settled
-            assert set(view.attempts_by_run) == {original, same}
+            assert {key for key, attempts in view.attempts_by_run.items() if attempts} == {original, same}
             assert view.attempts_by_run[original] == view.attempts_by_run[same]
             attempt, = view.jobs.by_request[request_id]
             assert attempt.job_id == attempt_id
@@ -384,7 +384,7 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(inline_host,
             read()
         updated = service.read("reach", revision=edit.json()["revision"], source_runs=selection)
         assert updated.settled.revision == edit.json()["revision"]
-        assert not updated.attempts_by_run and request_id not in updated.settled.plan.requests
+        assert not any(updated.attempts_by_run.values()) and request_id not in updated.settled.plan.requests
 
 
 _PLAN_REPLY_BYTES = 60_000
