@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Annotated
+from typing import Annotated, NamedTuple
 
 from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Query, Request, Response
 
@@ -657,6 +657,13 @@ def command_project_member(
     )
 
 
+class FolderChanges(NamedTuple):
+    revisions: list[StudioProjectRevision]
+    """The folders whose saved revision changed."""
+    unreadable: list[str]
+    """The folders that could be read and now cannot."""
+
+
 class ProjectRevisionWatch:
     """Reconcile one connection's folder revisions against current file observations."""
 
@@ -665,9 +672,10 @@ class ProjectRevisionWatch:
         self._folders = folders
         self._fingerprints: dict[str, object] = {}
         self._revisions: dict[str, StudioProjectRevision] = {}
+        self._unreadable: set[str] = set()
 
-    def changed(self) -> list[StudioProjectRevision]:
-        revisions = []
+    def changed(self) -> FolderChanges:
+        revisions, unreadable = [], []
         for folder in self._folders:
             try:
                 fingerprint = self._service.fingerprint(folder)
@@ -676,9 +684,13 @@ class ProjectRevisionWatch:
                 revision = self._service.revision(folder)
             except (ProjectFolderInvalid, OSError):
                 self._fingerprints.pop(folder, None)
+                if folder not in self._unreadable:
+                    self._unreadable.add(folder)
+                    unreadable.append(folder)
                 continue
+            self._unreadable.discard(folder)
             self._fingerprints[folder] = fingerprint
             if revision != self._revisions.get(folder):
                 self._revisions[folder] = revision
                 revisions.append(revision)
-        return revisions
+        return FolderChanges(revisions, unreadable)

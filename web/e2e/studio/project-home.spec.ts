@@ -2,13 +2,16 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, folderChoice, test } from './fixtures/studio';
 import { runPython } from './fixtures/python';
-import type { StudioProjectList } from '../../src/generated/studioContracts';
+import type { StudioProjectList, StudioProjectListEntry } from '../../src/generated/studioContracts';
 import { runProjectFixture } from './fixtures/canonicalTrain';
 import { studioName } from '../../src/components/activity/studioVocabulary';
 
+const readable = (list: StudioProjectList): StudioProjectListEntry[] =>
+  list.projects.flatMap((project) => 'unreadable' in project ? [] : [project]);
+
 test('the start page stays until a project is opened from its row, and makes none of its own', async ({ page, request, studio }) => {
   const project: string = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.canonical_evaluate', 'seed', studio.home, 'listed'));
-  const listed = async () => (await (await request.get('/api/projects')).json() as StudioProjectList).projects;
+  const listed = async () => readable(await (await request.get('/api/projects')).json() as StudioProjectList);
   const before = await listed();
   const { name } = before.find(({ project_id }) => project_id === project)!;
   await page.goto('/');
@@ -27,7 +30,7 @@ test('the start page stays until a project is opened from its row, and makes non
 // Catches a saved project opened on the start page's own origin when the launcher serves it from its environment's.
 test('a listed project with a location opens there', async ({ page, request, studio }) => {
   const project: string = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.canonical_evaluate', 'seed', studio.home, 'located'));
-  const { name } = (await (await request.get('/api/projects')).json() as StudioProjectList).projects
+  const { name } = readable(await (await request.get('/api/projects')).json() as StudioProjectList)
     .find(({ project_id }) => project_id === project)!;
   const location = `http://127.0.0.1:9/?project=${project}`;
   await page.route('**/api/projects', async (route) => {
@@ -63,7 +66,7 @@ test('the project\'s name and the palette\'s Projects return to the start page',
 });
 
 test('an example makes a named copy that opens, and Delete removes a filtered row', async ({ page, request }) => {
-  const listed = async () => (await (await request.get('/api/projects')).json() as StudioProjectList).projects;
+  const listed = async () => readable(await (await request.get('/api/projects')).json() as StudioProjectList);
   await page.goto('/');
   const start = page.getByRole('dialog', { name: studioName('studio'), exact: true });
   await start.getByRole('button', { name: studioName('examples'), exact: true }).click();
@@ -92,7 +95,7 @@ test('an example makes a named copy that opens, and Delete removes a filtered ro
 // Catches a browser-served Studio with no Open Folder, a cancelled dialog read as a failure, a folder opened by copy or
 // missing from the list, and Remove from List deleting the folder or leaving its row.
 test('Open Folder opens a chosen folder in place and lists it until it is removed from the list', async ({ page, request, studio }) => {
-  const listed = async () => (await (await request.get('/api/projects')).json() as StudioProjectList).projects;
+  const listed = async () => readable(await (await request.get('/api/projects')).json() as StudioProjectList);
   const start = page.getByRole('dialog', { name: studioName('studio'), exact: true });
   const openFolder = start.getByRole('button', { name: studioName('openFolder'), exact: true });
   const opening = () => page.waitForResponse((response) => response.url().endsWith('/api/projects/open-folder'));

@@ -231,8 +231,18 @@ class StudioProjectListEntry(StrictModel):
     """The browser-served project window URL, when the launcher assigns its origin."""
 
 
+class StudioUnreadableProject(StrictModel):
+    """A listed project folder whose project cannot be read; opening it states why."""
+
+    project_id: ProjectName
+    folder: str
+    place: Literal["home", "opened"]
+    location: str | None = None
+    unreadable: Literal[True]
+
+
 class StudioProjectList(StrictModel):
-    projects: list[StudioProjectListEntry]
+    projects: list[StudioProjectListEntry | StudioUnreadableProject]
     open_folder: bool
     """Whether the Service shows the system's folder dialog to open a folder in place."""
 

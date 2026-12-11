@@ -6117,7 +6117,7 @@ export type StudioProjectFilePatch = {
 };
 
 export type StudioProjectList = {
-  "projects": Array<StudioProjectListEntry>;
+  "projects": Array<StudioProjectListEntry | StudioUnreadableProject>;
   "open_folder": boolean;
 };
 
@@ -6979,6 +6979,14 @@ export type StudioTrialVariable = {
   "level": Level;
   "list_count"?: number | null;
   "set_entry"?: StudioSetVariableOrigin | null;
+};
+
+export type StudioUnreadableProject = {
+  "project_id": string;
+  "folder": string;
+  "place": "home" | "opened";
+  "location"?: string | null;
+  "unreadable": true;
 };
 
 export type StudioValidationMember = {
@@ -17268,7 +17276,7 @@ export const StudioProjectFilePatchSchema: z.ZodType<StudioProjectFilePatch> = z
 
 export const StudioProjectListSchema: z.ZodType<StudioProjectList> = z.lazy(() =>
   z.object({
-    "projects": z.array(StudioProjectListEntrySchema),
+    "projects": z.array(z.union([StudioProjectListEntrySchema, StudioUnreadableProjectSchema])),
     "open_folder": z.boolean(),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectList>;
@@ -18348,6 +18356,16 @@ export const StudioTrialVariableSchema: z.ZodType<StudioTrialVariable> = z.lazy(
     "set_entry": z.union([StudioSetVariableOriginSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioTrialVariable>;
+
+export const StudioUnreadableProjectSchema: z.ZodType<StudioUnreadableProject> = z.lazy(() =>
+  z.object({
+    "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "folder": z.string(),
+    "place": z.union([z.literal("home"), z.literal("opened")]),
+    "location": z.union([z.string(), z.null()]).optional(),
+    "unreadable": z.literal(true),
+  }).strict()
+) as unknown as z.ZodType<StudioUnreadableProject>;
 
 export const StudioValidationMemberSchema: z.ZodType<StudioValidationMember> = z.lazy(() =>
   z.object({
