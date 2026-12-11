@@ -16,7 +16,7 @@ from feedbax.contracts.base import ArtifactRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import ComputationUnavailable
 from feedbax.contracts.effective_success import (
-    Product, RequestObject, Success, TerminalTrainSubject, read_effective_request, read_success_request,
+    HeldTrainSubject, Product, RequestObject, Success, TerminalTrainSubject, read_effective_request, read_success_request,
     success_content_ref,
 )
 from feedbax.contracts.jobs import JobReceipt
@@ -896,43 +896,48 @@ def main(argv: Sequence[str]) -> int:
                 objective_override=objective_override,
             )),)
             train, provenance = [], anchored.provenance(model_origin)
-        elif (held := launch.held) is not None:
-            from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
-
-            binding = {"held": held.model_dump(mode="json")}
-            pinned = []
-            for publication in held.checkpoints:
-                checkpoint, authored = read_retained_checkpoint(store, publication, held.producer)
-                coordinate = checkpoint.clock.completed_updates
-                pinned.append((coordinate, partial(
-                    _prepare_stored_rollout, store, model_product(checkpoint), authored, params, coordinate,
-                    registry=registry, objective_override=objective_override,
-                )))
-            members = tuple(pinned)
-            train, provenance = held_train_provenance(held)
-        elif launch.terminal is not None or "terminal" in (binding := read_host_completion_binding()):
-            if not isinstance(subject, ProductRef) or not isinstance(subject.select, LastMember):
-                raise ValueError("Store terminal subject requires an authored last checkpoint")
-            pin = launch.terminal or TerminalTrainSubject.model_validate(binding["terminal"])
-            binding = {"terminal": pin.model_dump(mode="json")}
-            source, authored = read_terminal_train_subject(store, pin, subject.request_id)
-            occurrence = source.continuation
-            assert occurrence is not None
-            coordinate = occurrence.clock.completed_updates
-            members = ((coordinate, partial(
-                _prepare_stored_rollout, store, pin.model, authored, params, coordinate, registry=registry,
-                objective_override=objective_override,
-            )),)
-            train, provenance = terminal_train_provenance(pin, source)
         else:
-            checkpoints, selected_params = _bound_native_subject(request, binding, params)
-            members = tuple(
-                (point.completed_updates, partial(
-                    prepare_rollout, source, point, selected_params, objective_override=objective_override,
-                ))
-                for point, source in checkpoints
+            binding = (
+                {"held": launch.held.model_dump(mode="json")} if launch.held is not None
+                else {"terminal": launch.terminal.model_dump(mode="json")} if launch.terminal is not None
+                else read_host_completion_binding()
             )
-            train, provenance = evaluation_subject_provenance(binding)
+            if "held" in binding:
+                from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
+
+                held = HeldTrainSubject.model_validate(binding["held"])
+                pinned = []
+                for publication in held.checkpoints:
+                    checkpoint, authored = read_retained_checkpoint(store, publication, held.producer)
+                    coordinate = checkpoint.clock.completed_updates
+                    pinned.append((coordinate, partial(
+                        _prepare_stored_rollout, store, model_product(checkpoint), authored, params, coordinate,
+                        registry=registry, objective_override=objective_override,
+                    )))
+                members = tuple(pinned)
+                train, provenance = held_train_provenance(held)
+            elif "terminal" in binding:
+                if not isinstance(subject, ProductRef) or not isinstance(subject.select, LastMember):
+                    raise ValueError("Store terminal subject requires an authored last checkpoint")
+                pin = TerminalTrainSubject.model_validate(binding["terminal"])
+                source, authored = read_terminal_train_subject(store, pin, subject.request_id)
+                occurrence = source.continuation
+                assert occurrence is not None
+                coordinate = occurrence.clock.completed_updates
+                members = ((coordinate, partial(
+                    _prepare_stored_rollout, store, pin.model, authored, params, coordinate, registry=registry,
+                    objective_override=objective_override,
+                )),)
+                train, provenance = terminal_train_provenance(pin, source)
+            else:
+                checkpoints, selected_params = _bound_native_subject(request, binding, params)
+                members = tuple(
+                    (point.completed_updates, partial(
+                        prepare_rollout, source, point, selected_params, objective_override=objective_override,
+                    ))
+                    for point, source in checkpoints
+                )
+                train, provenance = evaluation_subject_provenance(binding)
         events.phase("running")
         is_series = isinstance(subject, ProductRef) and isinstance(subject.select, UpdateSeriesMember)
         with ExitStack() as opened:

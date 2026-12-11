@@ -180,7 +180,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
     prior = wait_until(lambda: job_row(inline_host, first.job_id, "succeeded"))
     (evaluate,) = submit("evaluate").items
     attempt = evaluate.job_id
-    result = wait_until(lambda: job_row(inline_host, attempt, "succeeded"))
+    wait_until(lambda: job_row(inline_host, attempt, "succeeded"))
     committed = SuccessView(store).read_attempt(attempt)
     assert committed.receipt.supersedes.model_dump(mode="json") == prior["outcome"]["store_success"]
     attempt_roots = {evaluation_manifest_id(first.job_id), evaluation_manifest_id(attempt)}
@@ -239,8 +239,8 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
         model_path.write_bytes(model_raw[:-1] + bytes([model_raw[-1] ^ 1]))
     try:
         checked(["--attempt", train["id"]], 1)
-        binding = next(edge["binding"] for edge in result["edges"] if edge["authenticated_completion"])
-        pin = TerminalTrainSubject.model_validate(binding["terminal"])
+        (launched,) = inline_host.jobs(job_id=attempt, include_launch=True)
+        pin = TerminalTrainSubject.model_validate(launched["launch"]["payload"]["canonical_request"]["terminal"])
         with pytest.raises(ArtifactBlobIntegrityError, match=model_array.sha256):
             read_terminal_train_subject(store, pin, runs["train"].request_id)
         new_definition = _definition()
@@ -249,9 +249,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
         new_plan = folders.read_plan(project, revision=None)
         new_evaluate = next(run for run in new_plan.plan.runs if run.kind == "evaluate")
         (new_reader,) = jobs.admit_plan(folders, new_plan, run_keys=(new_evaluate.key,), token=token("blocked")).items
-        assert new_reader.disposition == "admitted"
-        blocked = wait_until(lambda: job_row(inline_host, new_reader.job_id, "blocked"))
-        assert blocked["delivery"] == 0 and model_array.sha256 in blocked["outcome"]["error"]["message"]
+        assert new_reader.disposition == "rejected" and model_array.sha256 in new_reader.reason
         requests = {runs["train"].request_id, runs["evaluate"].request_id}
         attempts = jobs.read_plan_attempts(project=plan.project_id, store=plan.store_path, requests=requests)
         assert any(row.job_id == attempt and row.status == "succeeded"

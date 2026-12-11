@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
@@ -118,6 +118,23 @@ class LightDelivery(StrictModel):
 class LightCompletionBindings(StrictModel):
     bindings: tuple[dict, ...]
     origins: LightOrigins
+
+
+def bound_checkpoints(
+    delivery: LightDelivery, bindings: Sequence[Mapping[str, object]],
+) -> tuple[tuple[BoundMember, ...], EvaluationClosure | None]:
+    """The exact checkpoint input's members and closure: admission's, or else those the Host bound to the input's
+    waiting edge."""
+    if not bindings:
+        return delivery.checkpoints, delivery.closure
+    if delivery.checkpoints or len(bindings) != 1:
+        raise ValueError("Analyze requires one exact checkpoint binding")
+    (binding,) = bindings
+    closure = binding["closure"]
+    return (
+        tuple(BoundMember.model_validate(item) for item in binding["checkpoints"]),
+        EvaluationClosure.model_validate(closure) if closure is not None else None,
+    )
 
 
 _PRODUCTS = TypeAdapter(Products)
@@ -545,9 +562,9 @@ def publish_light_success(
         ordered = tuple(result[name][0] for name in order)
         if any(isinstance(product, NotKeptProduct) for product in ordered) == delivery.keep:
             raise ValueError("The products' custody differs from the delivery's keep setting.")
+        checkpoints, closure = bound_checkpoints(delivery, checkpoint_bindings)
         with bind_managed_inputs(
-            view, delivery.request, origins=exact_origins, checkpoint_bindings=checkpoint_bindings,
-            checkpoints=delivery.checkpoints, closure=delivery.closure,
+            view, delivery.request, origins=exact_origins, checkpoints=checkpoints, closure=closure,
         ) as (_, bindings, excluded):
             if view.attempt_ref(job_id) is None:
                 (root,) = read_active_roots(store, (root_id,))

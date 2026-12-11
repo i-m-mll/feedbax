@@ -485,7 +485,6 @@ class HostClient:
         start_host: bool = True,
         checkpoint_progress_root: str | None = None,
         checkpoint_objective_root: str | None = None,
-        terminal_train: tuple[str, list[str]] | None = None,
         checkpoint_admission: tuple[str, list[str]] | None = None,
         attempt_addresses: tuple[str, list[str]] | None = None,
         live_store_id: str | None = None,
@@ -518,7 +517,6 @@ class HostClient:
                 **({"states": list(states)} if states is not None else {}),
                 **({"launch_states": list(launch_states)} if launch_states is not None else {}),
                 **({"reading": list(reading)} if reading is not None else {}),
-                **({"terminal_train": list(terminal_train)} if terminal_train is not None else {}),
                 **({"checkpoint_admission": list(checkpoint_admission)} if checkpoint_admission is not None else {}),
                 **({"attempt_addresses": list(attempt_addresses)} if attempt_addresses is not None else {}),
                 **({"checkpoint_progress_root": checkpoint_progress_root} if checkpoint_progress_root is not None else {}),
@@ -528,12 +526,6 @@ class HostClient:
                 ),
             ),
         )
-        if subjects := snapshot.get("terminal_train_subjects"):
-            from feedbax.contracts.effective_success import TerminalTrainSubject
-
-            snapshot["terminal_train_subjects"] = {
-                attempt: TerminalTrainSubject.model_validate(pin) for attempt, pin in subjects.items()
-            }
         return snapshot
 
     def touched_requests(

@@ -8,13 +8,13 @@ from pathlib import Path
 from sqlite3 import Row
 from typing import TYPE_CHECKING
 
-from feedbax.contracts.effective_success import BoundMember, Success
+from feedbax.contracts.effective_success import BoundMember, HeldTrainSubject, Success
 from feedbax.contracts.jobs import JobReceipt
 from feedbax.contracts.manifest import training_run_manifest_id
 from feedbax.contracts.receipt_validity import InputDifference
 from feedbax.contracts.refusal import Refusal, UpdateNotSaved
 from feedbax.contracts.request_refs import BestRank, RequestId
-from feedbax.host.protocol import LIVE_STATES
+from feedbax.host.protocol import LIVE_STATES, can_resume_attempt
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.best_selection import rank_train_metric, ranked_requests
 from feedbax.persistence.checkpoint_selection import CheckpointSelection, is_checkpoint_producer, requested_checkpoint_selection
@@ -55,7 +55,7 @@ class CurrentCheckpoints:
         """The Host's live job of ``request`` in this project's Store with the updates it will save, and its newest
         attempt there."""
         if request not in self.facts:
-            jobs, attempts = {}, {}
+            jobs, attempts, resumable = {}, {}, set()
             scope, identity = (
                 ("store_id=?", self.store_id) if self.store_id is not None
                 else ("store_id IS NULL AND project=?", self.project)
@@ -67,12 +67,16 @@ class CurrentCheckpoints:
                 if not self._belongs(row, request):
                     continue
                 attempts.setdefault(request, row["id"])
+                if row["state"] in ("stopped", "interrupted") and can_resume_attempt(
+                    row["state"], row["checkpoint"], row["delivery"],
+                ):
+                    resumable.add(request)
                 if row["state"] in LIVE_STATES:
                     payload = json.loads(row["launch"])["payload"]
                     produces = tuple(payload.get("checkpoint_catalog", ())) if request.startswith("train:") else None
                     jobs[request] = HostJob(row["id"], produces)
                 break
-            self.facts[request] = HostFacts(jobs=jobs, attempts=attempts)
+            self.facts[request] = HostFacts(jobs=jobs, attempts=attempts, resumable=frozenset(resumable))
         return self.facts[request]
 
     def publications(self, request: RequestId) -> Publications:
@@ -212,7 +216,19 @@ def compare_pinned_checkpoint(root: Path, receipt: Success, binding: dict) -> In
         for bound in members:
             if (before := bound_updates(store, bound)) is None:
                 continue
-            if "best_rank" in binding:
+            if "held" in binding:
+                pin = HeldTrainSubject.model_validate(binding["held"])
+                selected = pin.producer.id, tuple(
+                    (manifest.clock.completed_updates, model_product(manifest).content.sha256)
+                    for manifest, _ in (read_retained_checkpoint(store, source, pin.producer) for source in pin.checkpoints)
+                )
+            elif "checkpoints" in binding:
+                members = [BoundMember.model_validate(item) for item in binding["checkpoints"]]
+                selected = members[0].checkpoint_model.producer.id, tuple(
+                    (member.checkpoint_model.publication.pointer.completed_updates, member.content.sha256)
+                    for member in members
+                )
+            elif "best_rank" in binding:
                 completion = binding["completion"]
                 selected = completion["request_id"], (_native_model(root, completion),)
             else:

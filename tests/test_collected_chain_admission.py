@@ -101,15 +101,18 @@ def test_a_collected_chain_is_read_at_exact_updates_from_the_store(inline_host, 
     wait_until(lambda: job_row(inline_host, row["id"], "succeeded"))
 
 
-# Catches a Host-run resumed chain that loses its authenticated edge on the root.
-def test_a_host_run_resumed_chain_keeps_its_edge_on_the_root(inline_host, tmp_path, monkeypatch):
+# Catches an Evaluate of a Host-run resumed chain that reads the stopped attempt's checkpoint, or waits, instead of the
+# terminal Model of the chain's receipt.
+def test_an_evaluate_of_a_host_run_resumed_chain_reads_its_terminal_model(inline_host, tmp_path, monkeypatch):
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
     plan = save_chain(folders, chain_project("last"), tmp_path / "results")
     jobs = JobService(inline_host, new_application_registry_bundle())
     root = _first(inline_host, jobs, folders, plan, tmp_path, monkeypatch, stop=True)
-    settled_row(inline_host, jobs.resume(root["id"], token("resume"), guards=no_guards).job_id, "succeeded")
+    resumed = settled_row(inline_host, jobs.resume(root["id"], token("resume"), guards=no_guards).job_id, "succeeded")
     row = _evaluate(jobs, folders, plan)
-    assert [(edge["job_id"], edge["authenticated_completion"]) for edge in row["edges"]] == [(root["id"], True)]
+    assert row["edges"] == []
+    terminal = row["launch"]["payload"]["canonical_request"]["terminal"]
+    assert terminal["receipt"] == resumed["outcome"]["store_success"]
     wait_until(lambda: job_row(inline_host, row["id"], "succeeded"))
 
 

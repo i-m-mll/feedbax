@@ -57,6 +57,7 @@ from feedbax.host.model_checkpoint_input import bind_managed_inputs
 from feedbax.host.light_jobs import (
     LightDeclaration,
     LightCompletionBindings,
+    bound_checkpoints,
     LightDelivery,
     dataset_member,
     light_staging_target,
@@ -483,9 +484,9 @@ def main(_argv: list[str]) -> int:
         assert delivery.declaration is not None
         delivery.declaration.require_resolved(operation)
     try:
+        checkpoints, closure = bound_checkpoints(delivery, exact.bindings)
         with bind_managed_inputs(
-            view, delivery.request, origins=exact.origins, checkpoint_bindings=exact.bindings,
-            checkpoints=delivery.checkpoints, closure=delivery.closure,
+            view, delivery.request, origins=exact.origins, checkpoints=checkpoints, closure=closure,
         ) as (_, bindings, _):
             progress.phase("running")
             products = _compute_products(

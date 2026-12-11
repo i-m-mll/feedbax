@@ -1048,3 +1048,13 @@ class CheckpointUnavailable(Refusal, code="checkpoint_unavailable", text="The se
 
 class DatasetFieldMissing(Refusal, code="dataset_field_missing", text="The dataset has no field {field}."):
     field: Authored
+
+
+class ProducerEndedWithout(
+    Refusal, code="producer_ended_without", text="The run this read waited on ended without making {outputs}.",
+):
+    """The job a waiting input's producer ran ended, and no job of that producer will make the items."""
+
+    producer: Key
+    job: Key
+    outputs: tuple[Name, ...]

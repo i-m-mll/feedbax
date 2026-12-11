@@ -144,10 +144,14 @@ def _publish(
         trees.append(success_content_ref(pin.model.content))
     elif "held" in binding:
         pin = HeldTrainSubject.model_validate(binding["held"])
-        if launch.canonical_request.held != pin:
+        if launch.canonical_request.held not in (None, pin):
             raise ValueError("Evaluate held subject differs from its exact admitted pin")
         producer = pin.producer
-        coordinates = tuple(source.pointer.completed_updates for source in pin.checkpoints)
+        held = tuple(source.pointer.completed_updates for source in pin.checkpoints)
+        coordinates = evaluation_checkpoint_coordinates(subject) or held
+        selected = {"gaps": [
+            {"update": update, "reason": "checkpoint_unavailable"} for update in coordinates if update not in held
+        ]}
         for source in pin.checkpoints:
             manifest_checkpoint, _ = read_retained_checkpoint(store, source, producer)
             checkpoints.append(source)

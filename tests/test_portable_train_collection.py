@@ -29,7 +29,7 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evidence import read_result_evidence
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.ssh_store import SSHStoreConnection
-from feedbax.persistence.train_job import held_train_job_ref, read_held_lineage, read_train_job
+from feedbax.persistence.train_job import held_train_attempt, held_train_job_ref, read_train_job, train_lineage
 from feedbax.persistence.train_metrics import metric_segments, read_metric_prefix, train_metrics_ref
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.remote_runs import ProjectRemoteRuns, StudioRemoteRuns, StudioVenue, StudioVenueQuote
@@ -141,7 +141,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(private_h
         assert [c.pointer.completed_updates for c in final.checkpoints] == [0, 16, 32, 48, 64]
         # The run's scene is its last frame on the machine, kept here when it was observed.
         assert (remote.venue_frame(str(control_item.job_id)) or {}).get("completed_updates") == 64
-        assert read_held_lineage(destination, final.request.id)[0] == final
+        assert train_lineage(destination, final.request.id, held_train_attempt(destination, final.request.id))[0] == final
 
         # Observation keeps one attachment to an open machine, and attaches again after a pass that failed.
         observe()
