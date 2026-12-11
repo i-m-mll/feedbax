@@ -141,7 +141,7 @@ def _store(stores: Stores, stage: Path, tmp_path: Path) -> ImmutableArtifactBlob
 
 def _tree(root: Path) -> dict:
     """The Store's files and their bytes, apart from what a retirement adds and what changes with every write: the
-    retirement records, the retention index's generation and the manifest index's bytes, compared by its rows. An
+    journal, the retirement records, the retention index's generation and the manifest index's bytes, compared by its rows. An
     index with nothing in it counts as no index."""
     store = ImmutableArtifactBlobProvider(root)
     records = set()
@@ -150,7 +150,7 @@ def _tree(root: Path) -> dict:
     files = {}
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root).as_posix()
-        if path.is_dir() or relative.startswith("refs/retired/") or path.name in records:
+        if path.is_dir() or relative == "journal" or relative.startswith("refs/retired/") or path.name in records:
             continue
         if relative == "retention/index.json":
             index = json.loads(path.read_bytes())
@@ -482,7 +482,8 @@ def _state(root: Path) -> dict:
     files = {
         path.relative_to(root).as_posix(): path.stat().st_size
         for path in root.rglob("*")
-        if path.is_file() and not path.relative_to(root).as_posix().startswith(("index/", "retention/"))
+        if path.is_file() and path.relative_to(root).as_posix() != "journal"
+        and not path.relative_to(root).as_posix().startswith(("index/", "retention/"))
     }
     index = json.loads((root / "refs" / INDEX_REF).read_bytes())
     parts = {
