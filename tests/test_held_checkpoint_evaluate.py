@@ -144,7 +144,6 @@ def test_evaluate_reads_a_held_checkpoint_of_a_collected_train(private_host, tmp
         assert unheld.disposition == "rejected"
 
         train_request = by_step["train"].request_id
-        view = SuccessView(ImmutableArtifactBlobProvider(local.store_path))
         database = Store(private_host.root / "host.sqlite")
         cleanup.callback(database.db.close)
 
@@ -159,6 +158,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_collected_train(private_host, tmp
                     counting.setattr(ImmutableArtifactBlobProvider, name, count)
                 database.db.set_trace_callback(reads.append)
                 try:
+                    view = SuccessView(ImmutableArtifactBlobProvider(local.store_path))
                     assert CurrentCheckpoints(database, view, local.project_id).publications(train_request).attempts
                 finally:
                     database.db.set_trace_callback(None)
