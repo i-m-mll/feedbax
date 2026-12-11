@@ -4,7 +4,7 @@ import type { ModelAddress, StudioProjectDocument, StudioProjectSnapshot } from 
 import { modelDocumentSchemaId } from '../../src/generated/studioContracts';
 import { mapCard, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { modelViewDelayStart } from './fixtures/seeds/modelViewSigns';
-import { payloadOf, storedStep } from './fixtures/stored';
+import { payloadOf, storedDocument, storedStep } from './fixtures/stored';
 import { studioName } from '../../src/components/activity/studioVocabulary';
 import { detailsDrawer, tab } from './fixtures/page';
 
@@ -73,11 +73,7 @@ test('the Outline groups the root graph, a start value is a stub until selected,
 // Catches an Evaluate's Model shown without saying it cannot be edited there, naming a step other than the Train whose
 // Model it is, or naming it without leading to it; and the Train's own Model marked as if it were read-only.
 test("a step's Model view says when the Model is another step's", async ({ page, request, studio }) => {
-  const seeded = await seedManagedProject(request, []);
-  await runProjectFixture('web.e2e.studio.fixtures.stored_model', studio.home, seeded.configuration.project, 'variant');
-  const opened = await request.get(`${seeded.projectPath}/open`);
-  expect(opened.ok(), await opened.text()).toBe(true);
-  const { snapshot } = await opened.json() as StudioProjectDocument;
+  const { snapshot } = await openStoredModel(request, studio.home, 'variant');
   const slot = page.locator('[data-slot="primary"]');
   const mark = slot.locator('[data-model-read-only]');
   const library = detailsDrawer(page).getByRole('textbox', { name: studioName('searchLibrary'), exact: true });
@@ -95,7 +91,12 @@ test("a step's Model view says when the Model is another step's", async ({ page,
   await expect(mark).toHaveCount(0);
 });
 
-async function openStoredModel(request: APIRequestContext, home: string, scope: string) {
+/**
+ * The project once the Service has heard of the stored-model fixture's files, which it learns of from the operating
+ * system a moment after they are written: until then a read answers the project as it was. `steps` are the steps the
+ * fixture writes that the spec reads.
+ */
+async function openStoredModel(request: APIRequestContext, home: string, scope: string, steps = ['train']) {
   const seeded = await seedManagedProject(request, []);
   await runProjectFixture('web.e2e.studio.fixtures.stored_model', home, seeded.configuration.project, scope);
   const read = async () => {
@@ -103,6 +104,9 @@ async function openStoredModel(request: APIRequestContext, home: string, scope: 
     expect(opened.ok(), await opened.text()).toBe(true);
     return (await opened.json() as StudioProjectDocument).snapshot;
   };
+  const written = (snapshot: StudioProjectSnapshot) =>
+    storedDocument(snapshot, 'reach-model') !== undefined && steps.every((step) => storedStep(snapshot, step) !== undefined);
+  await expect.poll(async () => written(await read())).toBe(true);
   return { snapshot: await read(), read };
 }
 
@@ -157,7 +161,7 @@ test("a selection of some of a step's runs says where its Model's structure is e
 // points at the selected step (which changes nothing) instead of the step left out, or a sign whose control changes
 // the selection rather than putting the step back.
 test("a Model edit that leaves out one of its steps says which, and puts it back", async ({ page, request, studio }) => {
-  const { snapshot } = await openStoredModel(request, studio.home, 'two-trains');
+  const { snapshot } = await openStoredModel(request, studio.home, 'two-trains', ['train', 'second']);
   const mark = page.locator('[data-slot="primary"] [data-model-read-only]');
   const library = detailsDrawer(page).getByRole('textbox', { name: studioName('searchLibrary'), exact: true });
   const second = mapStep(page, 'second');
