@@ -5,11 +5,11 @@ import jax.numpy as jnp
 import pytest
 
 from feedbax.compiler import CompilerPhase, GraphCompilationError, GraphDocument, compile_graph
-from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler.serialization import graph_to_spec
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
 from feedbax.builtins.control.pid import PID, PIDDiscrete
 from feedbax.runtime.graph import Graph, init_state_from_component
+from tests.support.application_registry import installed_component_registry
 
 
 def test_compiled_control_blocks_run_on_float16_vectors() -> None:
@@ -67,7 +67,7 @@ def test_compiled_control_blocks_run_on_float16_vectors() -> None:
     samples = jnp.array([[1.0, -2.0], [3.0, 0.5], [-0.5, 4.0]], dtype=jnp.float16)
     compiled = compile_graph(
         GraphDocument(graph=spec),
-        ComponentRegistry(),
+        installed_component_registry(),
         input_prototypes={("__graph__", "command"): samples[0]},
     )
     graph = compiled.graph
@@ -130,7 +130,7 @@ def test_compiled_control_rejects_late_incompatible_prototype(shape, dtype, obse
     with pytest.raises(GraphCompilationError) as caught:
         compile_graph(
             GraphDocument(graph=spec),
-            ComponentRegistry(),
+            installed_component_registry(),
             input_prototypes={("__graph__", "command"): jnp.zeros(shape, dtype=dtype)},
         )
 
@@ -142,7 +142,7 @@ def test_compiled_control_rejects_late_incompatible_prototype(shape, dtype, obse
 
 
 def test_programmatic_pid_unbounded_limits_survive_serialization() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     graph = Graph(nodes={"continuous": PID(), "discrete": PIDDiscrete()})
     document = GraphDocument(graph=graph_to_spec(graph, registry))
 
@@ -174,7 +174,7 @@ def test_default_python_construction_matches_graphspec(component_name, input_por
         if hasattr(module, component_name)
     )
     direct = owner()
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     spec = GraphSpec(
         nodes={"block": ComponentSpec(type=f"feedbax.{component_name}")},
         input_ports=["signal"],

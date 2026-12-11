@@ -26,7 +26,6 @@ from feedbax.contracts.task_document import PythonTaskSelection, StoredTaskDocum
 from feedbax.host import HostClient
 from feedbax.jobs import JobService, PlanJobReader
 from feedbax.persistence.array_container import ArrayContainerReader
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.persistence.canonical_evaluate import RAW_STATES_SCHEMA
 from feedbax.contracts.rollout import CannotRun
 from feedbax.examples import load_shipped_projects
@@ -38,6 +37,7 @@ from tests.support.canonical_evaluate_admission import managed_evaluation_defini
 from tests.support.model_documents import read_changed_model
 from tests.support.host import job_row, token, wait_until
 from tests.support.model_document_plan import add_attachment, attachment_owner
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 
 
 
@@ -125,7 +125,7 @@ def test_two_crossed_wire_insertions_compose_through_saved_plan(tmp_path):
     project = Project.model_validate(definition | {"steps": {
         "train": definition["steps"]["train"], "crossed": baseline,
     }})
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     save_project(folders.root / "crossed", project)
     plan = folders.read_plan("crossed", revision=None).plan
     assert not plan.diagnostics
@@ -174,7 +174,7 @@ def test_saved_raw_graph_edit_refuses_at_its_exact_author(tmp_path, scope, site,
             "where": {"rule": ""},
             "patches": {f"params.variation.{site}": {"op": "add", "value": edit}},
         }}}
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     save_project(folders.root / "raw", Project.model_validate(raw))
     target = folders.root / "raw" / "steps" / "baseline.json"
     saved = target.read_bytes()
@@ -265,7 +265,7 @@ def test_saved_task_field_and_timed_intervention_use_each_selected_train(host, t
 
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "task-fields"
     authored, addresses = _selected_task_variants()
     save_project(folders.root / project, authored)
@@ -360,7 +360,7 @@ def test_saved_task_replacement_and_scale_use_one_exact_trained_checkpoint(host,
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     registry = new_application_registry_bundle()
     jobs = JobService(host, registry)
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "compatibility"
     save_project(folders.root / project, _saved_variants())
     reviewed = folders.read_plan(project, revision=None)
@@ -514,7 +514,7 @@ def test_an_evaluate_variation_edits_a_task_document_field_by_id():
     missing = deepcopy(evaluate)
     missing["base"]["inline"]["params"]["variation"] = {"absent": _patch("task.variables.goal.value", target)}
     raw["steps"] = {"train": raw["steps"]["train"], "baseline": evaluate, "missing": missing}
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert [(problem.step, problem.path) for problem in plan.diagnostics] == [("missing", "/params/variation/absent")]
     runs = {run.key: run for run in plan.runs}
     (evaluated,) = (run for run in plan.runs if run.key.step == "baseline")

@@ -18,7 +18,6 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.planner.project_plan import RunKey
 from feedbax.web.app import create_app
-from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import admit_run_selection
 from tests.support.checked_runs import whole_train_runs
 from tests.support.host import job_row, token, wait_until
@@ -221,6 +220,6 @@ def _session(
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    save_project(ProjectFolderService(tmp_path).root / project, Project.model_validate(_definition(producer_kept, chain=chain, later=later, twin=twin)))
+    save_project(tmp_path / project, Project.model_validate(_definition(producer_kept, chain=chain, later=later, twin=twin)))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         yield Session(host, client, project, ImmutableArtifactBlobProvider(tmp_path / project / "results"))

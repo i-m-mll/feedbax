@@ -25,7 +25,7 @@ from feedbax.contracts.expression_values import LENGTH, TIME, ValueBase, ValueTy
 from feedbax.contracts.graph import GraphSpec, StudioTaskBindingSpec
 from feedbax.examples import load_shipped_projects
 from feedbax.contracts.jobs import JobStatus
-from feedbax.component_registry import ComponentRegistry
+from tests.support.application_registry import application_registries, installed_component_registry, new_application_registry_bundle
 from tests.support.checked_runs import whole_train_runs
 from tests.support.trial_replay import trial_rows
 from tests.support.component_owners import register_owners
@@ -41,7 +41,6 @@ from feedbax.contracts.rollout import RolloutParameters
 from feedbax.jobs import JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.compiler.model_edit import apply_model_edit
 from feedbax.compiler.model_ports import ModelRegistryPorts
 from feedbax.runtime.graph import GraphTraceRequest
@@ -109,7 +108,7 @@ def test_noncontiguous_group_preserves_rollout_and_gradient(delay, initial_value
             },
         },
     })
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     ports = ModelRegistryPorts(registry)
     command = ModelEditCommand.model_validate({"operation": {
         "op": "group",
@@ -200,7 +199,7 @@ def test_a_projected_delay_carries_its_conversion_to_the_other_time_unit(tmp_pat
     model["step_seconds"] = step
     controller = model["interior"]["components"]["wrapper"]["interior"]["components"]["controller"]
     controller["interior"]["wires"]["carry"]["attachments"]["carry"]["delay"] = delay
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "delay", Project.model_validate(raw))
     url = "/api/projects/delay"
     owner = {"composites": ["wrapper", "controller"],
@@ -233,7 +232,7 @@ def test_intervention_window_field_edits_and_sweeps_in_the_authored_unit(tmp_pat
         }]},
     }
     model["interior"]["wires"]["drive"]["attachments"] = {"pulse": pulse}
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "window", Project.model_validate(raw))
     url = "/api/projects/window"
     owner = {"composites": [], "element": {
@@ -325,7 +324,7 @@ def test_scale_operand_sweep_has_the_field_name_without_changing_the_axis_key(tm
         "kind": "intervention", "operation": "Scale",
         "operands": {"factor": {"kind": "value", "value": 0.5}},
     }}
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "scale", Project.model_validate(raw))
     url = "/api/projects/scale"
     owner = {"composites": [], "element": {
@@ -368,7 +367,7 @@ def test_addressed_field_range_sample_and_row_provenance(tmp_path):
     raw["steps"]["train"]["base"]["inline"]["alias"] = {"document": "reach-model", "pointer": "/step_seconds"}
     model["step_seconds"] = "0.02 s"
     model["interior"]["components"]["plant"]["fields"]["mass"] = 1.25
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "fields", Project.model_validate(raw))
     model_file = tmp_path / "fields/documents/reach-model.json"
     authored_model = model_file.read_bytes()
@@ -465,7 +464,7 @@ def test_model_field_tau_keeps_units_and_allows_subsequent_leaf_edits(tmp_path, 
         "kind": "leaf", "label": "RNN", "type": "feedbax.VanillaRNN",
         "fields": {"tau": 2, "hidden_size": 4},
     }
-    save_project(ProjectFolderService(tmp_path).root / "duration", Project.model_validate(raw))
+    save_project(ProjectFolderService(tmp_path, application_registries()).root / "duration", Project.model_validate(raw))
     url = "/api/projects/duration"
     owner = {"composites": [], "element": {"kind": "component", "id": "rnn"}}
 
@@ -508,7 +507,7 @@ def test_model_field_tau_keeps_units_and_allows_subsequent_leaf_edits(tmp_path, 
         axis = snapshot["project"]["steps"]["train"]["sweep"]["axes"]["tau"]
         assert model_field_target(axis["path"]).address.element.path == ("fields", "tau")
         assert axis["range"] == {"start": 0.02, "stop": 0.04, "count": 3}
-        folders = ProjectFolderService(tmp_path)
+        folders = ProjectFolderService(tmp_path, application_registries())
         revision = folders.read("duration").revision
         keys = tuple(row.key for row in folders.read_plan("duration", revision=revision).plan.rows if row.key.step == "train")
         definitions = folders.read_plan("duration", revision=revision, source_runs=keys).plan.selected_definitions
@@ -555,7 +554,7 @@ def test_class_parameter_axes_are_named_by_the_field_holding_the_class(tmp_path)
     raw["steps"]["train"]["base"]["inline"]["settings"]["optimizer"]["learning_rate"] = {
         "type": "warmup_cosine_decay_schedule", "init_value": 0.0, "peak_value": 1e-3, "warmup_steps": 10, "decay_steps": 100,
     }
-    save_project(ProjectFolderService(tmp_path).root / "class-axes", Project.model_validate(raw))
+    save_project(ProjectFolderService(tmp_path, application_registries()).root / "class-axes", Project.model_validate(raw))
     url = "/api/projects/class-axes"
     endpoint = url + "/authoring/train/train/fields"
     with TestClient(create_app(projects_dir=tmp_path)) as client:
@@ -590,7 +589,7 @@ def test_a_sweep_with_an_exception_can_still_sweep_the_fields_the_exception_leav
             "patches": {"training_config.batch_size": {"value": 8}},
         }},
     }
-    save_project(ProjectFolderService(tmp_path).root / "excepted", Project.model_validate(raw))
+    save_project(ProjectFolderService(tmp_path, application_registries()).root / "excepted", Project.model_validate(raw))
     url = "/api/projects/excepted"
     endpoint = url + "/authoring/train/train/fields"
     with TestClient(create_app(projects_dir=tmp_path)) as client:
@@ -606,10 +605,10 @@ def test_a_sweep_with_an_exception_can_still_sweep_the_fields_the_exception_leav
         assert not recipe["problems"], recipe
         client.patch(url, json=body | {"files": recipe["files"]}).raise_for_status()
         revision = client.get(url).json()["revision"]
-    plan = ProjectFolderService(tmp_path).read_plan("excepted", revision=revision).plan
+    plan = ProjectFolderService(tmp_path, application_registries()).read_plan("excepted", revision=revision).plan
     keys = tuple(row.key for row in plan.rows if row.key.step == "train")
     assert len(keys) == 4
-    plan = ProjectFolderService(tmp_path).read_plan("excepted", revision=revision, source_runs=keys).plan
+    plan = ProjectFolderService(tmp_path, application_registries()).read_plan("excepted", revision=revision, source_runs=keys).plan
     batch_sizes = sorted(
         (definition.payload["settings"]["optimizer"]["learning_rate"]["value"], definition.payload["training_config"]["batch_size"])
         for definition in plan.selected_definitions.values()
@@ -625,7 +624,7 @@ def _seed_swept_project(tmp_path, name):
     raw["steps"]["train"]["sweep"] = {"axes": {"seed": {"values": {
         f"seed-{seed}": {"value": seed, "patches": {"seed": {"value": seed}}} for seed in (1, 2, 3)
     }}}}
-    save_project(ProjectFolderService(tmp_path).root / name, Project.model_validate(raw))
+    save_project(ProjectFolderService(tmp_path, application_registries()).root / name, Project.model_validate(raw))
     return f"/api/projects/{name}"
 
 
@@ -641,7 +640,7 @@ class _TrainClient:
         return self.client.get(self.url).json()["revision"]
 
     def plan(self, tmp_path, name):
-        folders = ProjectFolderService(tmp_path)
+        folders = ProjectFolderService(tmp_path, application_registries())
         plan = folders.read_plan(name, revision=self.revision).plan
         keys = tuple(row.key for row in plan.rows)
         return folders.read_plan(name, revision=self.revision, source_runs=keys).plan
@@ -764,7 +763,7 @@ def _optimizer_swept_project(tmp_path, name):
     raw["steps"]["train"]["base"]["inline"]["settings"]["optimizer"] |= {
         "b1": 0.8, "b2": 0.999, "eps": 1e-8, "eps_root": 0.0, "nesterov": False,
     }
-    save_project(ProjectFolderService(tmp_path).root / name, Project.model_validate(raw))
+    save_project(ProjectFolderService(tmp_path, application_registries()).root / name, Project.model_validate(raw))
     url = f"/api/projects/{name}"
     return url
 
@@ -832,7 +831,7 @@ def test_a_parameter_swept_for_one_optimizer_divides_only_its_runs(tmp_path):
         ]}],
     }
     name, optimizer, b1 = "conditional", "/settings/optimizer", "/settings/optimizer/b1"
-    save_project(ProjectFolderService(tmp_path).root / name, Project.model_validate(raw))
+    save_project(ProjectFolderService(tmp_path, application_registries()).root / name, Project.model_validate(raw))
     url = f"/api/projects/{name}"
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         train = _TrainClient(client, url, accepted_steps=("train", "train-2"))
@@ -992,7 +991,7 @@ def test_a_class_without_a_swept_parameter_keeps_the_authored_axis(tmp_path):
         "type": "warmup_cosine_decay_schedule", "init_value": 0.0, "peak_value": 0.001, "warmup_steps": 10,
         "decay_steps": 100, "end_value": 0.0,
     }
-    save_project(ProjectFolderService(tmp_path).root / "peak", Project.model_validate(raw))
+    save_project(ProjectFolderService(tmp_path, application_registries()).root / "peak", Project.model_validate(raw))
     url, schedule = "/api/projects/peak", "/settings/optimizer/learning_rate"
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         train = _TrainClient(client, url)
@@ -1024,7 +1023,7 @@ def test_a_sweep_turned_into_its_value_keeps_the_edits_made_for_that_value(tmp_p
 def test_managed_rate_field_keeps_one_authored_geomspace_rule(tmp_path):
     raw = model_project()
     raw["steps"].pop("baseline")
-    save_project(ProjectFolderService(tmp_path).root / "managed-rate", Project.model_validate(raw))
+    save_project(ProjectFolderService(tmp_path, application_registries()).root / "managed-rate", Project.model_validate(raw))
     url = "/api/projects/managed-rate"
     field_path = "/settings/optimizer/learning_rate/value"
     endpoint = url + "/authoring/train/train/fields"
@@ -1053,7 +1052,7 @@ def test_managed_rate_field_keeps_one_authored_geomspace_rule(tmp_path):
         rate, = [field for field in fields if field["id"] == field_path]
         assert rate["text"] == "geomspace(0.0001, 0.01, 5)"
         assert rate["sweep"]["rule"]["scale"] == "log"
-        folders = ProjectFolderService(tmp_path)
+        folders = ProjectFolderService(tmp_path, application_registries())
         plan = folders.read_plan("managed-rate", revision=reopened["revision"]).plan
         keys = tuple(row.key for row in plan.rows)
         assert len(keys) == 5
@@ -1089,7 +1088,7 @@ def test_managed_rate_field_projects_the_omitted_linear_range_scale(tmp_path):
     raw["steps"]["train"]["sweep"] = {"axes": {
         "learning-rate": {"path": field_path[1:].replace("/", "."), "range": rule},
     }}
-    save_project(ProjectFolderService(tmp_path).root / "managed-rate", Project.model_validate(raw))
+    save_project(ProjectFolderService(tmp_path, application_registries()).root / "managed-rate", Project.model_validate(raw))
     path = tmp_path / "managed-rate" / "steps" / "train.json"
     before = path.read_bytes()
     assert json.loads(before)["sweep"]["axes"]["learning-rate"]["range"] == rule
@@ -1140,10 +1139,10 @@ def _group_reaching_pipeline(raw, registry):
 
 def test_nested_model_plans_with_stable_identity_and_compiles():
     raw = model_project()
-    before = compile_project(Project.model_validate(raw))
+    before = compile_project(Project.model_validate(raw), application_registries())
     assert not before.diagnostics
     _change_presentation(raw["documents"]["reach-model"]["payload"])
-    after = compile_project(Project.model_validate(raw))
+    after = compile_project(Project.model_validate(raw), application_registries())
     assert not after.diagnostics
     assert [run.request_id for run in before.runs] == [run.request_id for run in after.runs]
     assert before.requests == after.requests
@@ -1162,7 +1161,7 @@ def test_nested_model_plans_with_stable_identity_and_compiles():
     model = raw["documents"]["reach-model"]["payload"]
     model["ports"]["inputs"]["unknown"] = model["ports"]["inputs"].pop("task-input") | {"label": "Unknown signal"}
     model["interior"]["wires"]["task-wire"]["source"]["port"] = "unknown"
-    refused = compile_project(Project.model_validate(raw))
+    refused = compile_project(Project.model_validate(raw), application_registries())
     (problem,) = [problem for row in refused.rows if row.key.step == "train" for problem in row.problems]
     assert problem.path.startswith("/trial_documents/model/")
     assert problem.detail == "Model input 'Unknown signal' needs a Task signal."
@@ -1177,14 +1176,14 @@ def test_a_memoized_plan_relowers_an_initial_evaluate_whose_documents_changed():
     raw = model_project()
     use_initial_evaluation(raw)
     memo = ProjectPlanMemo()
-    compile_project(Project.model_validate(raw), memo=memo)
+    compile_project(Project.model_validate(raw), application_registries(), memo=memo)
     for change in (
         lambda: raw["documents"]["task"]["payload"]["variables"]["start"].update(value="[U(-0.2, 0.5), U(-0.3, 0.45)]"),
         lambda: raw["documents"]["reach-model"]["payload"].update(step_seconds="0.02 s"),
     ):
         change()
         project = Project.model_validate(raw)
-        assert compile_project(project, memo=memo) == compile_project(project)
+        assert compile_project(project, application_registries(), memo=memo) == compile_project(project, application_registries())
 
 
 def test_plan_reports_all_authored_graph_problems_for_train_and_initial_evaluate():
@@ -1194,7 +1193,7 @@ def test_plan_reports_all_authored_graph_problems_for_train_and_initial_evaluate
     wires = raw["documents"]["reach-model"]["payload"]["interior"]["wires"]
     for key in ("dangling-first", "dangling-second"):
         wires[key] = _wire({"owner": "inputs", "port": key}, {"owner": "outputs", "port": key})
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     for step in ("train", "baseline"):
         row, = (row for row in plan.rows if row.key.step == step)
         assert {item.model_address.element.id for item in row.problems} == {"dangling-first", "dangling-second"}
@@ -1209,17 +1208,16 @@ def test_unwired_linear_review_accepts_the_gru_width(tmp_path):
     for wire in ("target", "decode"):
         del interior["wires"][wire]
     interior["components"]["scalar"] = {"kind": "leaf", "label": "Scalar", "type": "feedbax.Constant", "fields": {"value": 2.0}}
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "unwired", Project.model_validate(data))
     revision = folders.read("unwired").revision
-    registry = new_application_registry_bundle()
 
     def candidate(component):
         review = folders.review_model_connections("unwired", ModelConnectionReviewRequest.model_validate({
             "revision": revision, "document": "point-mass",
             "graph": {"composites": [], "element": {"kind": "graph"}},
             "source": {"owner": "component", "component": component, "port": "output"},
-        }), registry)
+        }))
         return next(item for item in review.targets if item.target.owner == "component"
                     and item.target.component == "readout" and item.target.port == "input")
 
@@ -1239,7 +1237,7 @@ def test_model_projection_and_compilation_get_input_size_from_the_wire(tmp_path,
         }
         interior["wires"]["sender-input"] = _wire({"owner": "inputs", "port": "task-input"}, _end("sender", "input"))
         interior["wires"]["receiver-input"] = _wire(_end("sender", "output"), _end("receiver", "input"))
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "nested", Project.model_validate(raw))
     document = "reach-model"
     graph = {"composites": [], "element": {"kind": "graph"}}
@@ -1313,7 +1311,7 @@ def test_unresolved_relative_link_is_reported_at_the_task():
     address = ModelAddress.from_authored_text(key)
     missing = address.model_copy(update={"composites": ("absent",)}).to_authored_text()
     links[missing] = links.pop(key)
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
 
     assert not plan.diagnostics
     assert {(run.key.step, tuple(problem.path for problem in run.problems)) for run in plan.runs} == {
@@ -1332,7 +1330,7 @@ def test_trial_view_resolves_compact_link_keys_and_labels_nested_missing_fields(
     (reset_key,) = task["links"]
     missing_key = ModelAddress.at_state((group,), "plant", "effector/missing").to_authored_text()
     task["links"][missing_key] = task["links"][reset_key]
-    save_project(ProjectFolderService(tmp_path).root / "links", Project.model_validate(raw))
+    save_project(ProjectFolderService(tmp_path, application_registries()).root / "links", Project.model_validate(raw))
     url = "/api/projects/links"
     run = {"variant": "default", "step": "train", "row": "default"}
     with TestClient(create_app(projects_dir=tmp_path)) as client:
@@ -1372,7 +1370,7 @@ def test_window_map_labels_the_model_fields_in_an_exception(tmp_path, monkeypatc
             "training_config.batch_size": {"value": 8},
         }},
     }}
-    save_project(ProjectFolderService(tmp_path).root / "exceptions", Project.model_validate(raw))
+    save_project(ProjectFolderService(tmp_path, application_registries()).root / "exceptions", Project.model_validate(raw))
     url = "/api/projects/exceptions"
     app = create_app(projects_dir=tmp_path, automatic_run="off")
     with TestClient(app) as client:
@@ -1400,12 +1398,12 @@ def test_stored_model_plan_uses_the_supplied_component_registry():
     model["interior"]["wires"]["custom-wire"] = _wire(_end("custom", "output"), _end("wrapper", "target"))
     project = Project.model_validate(raw)
     memo = ProjectPlanMemo()
-    first = compile_project(project, memo=memo)
+    first = compile_project(project, application_registries(), memo=memo)
     assert "test.CustomRelay" in {diagnostic.missing_key for diagnostic in first.diagnostics}
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     register_owners(registry, "test", CustomRelay)
     registry.seal()
-    registered = compile_project(project, memo=memo, components=registry)
+    registered = compile_project(project, application_registries(components=registry), memo=memo)
     (train,) = registered.runs
     assert train.kind == "train"
     problem, blocked = sorted(registered.diagnostics, key=lambda item: item.code == "blocked_input")
@@ -1420,13 +1418,13 @@ def test_stored_model_plan_uses_the_supplied_component_registry():
         "element": {"kind": "component", "id": "custom"},
     })
     assert problem.model_address == train.admission_problem.model_address == address
-    assert compile_project(project, memo=memo) == first
+    assert compile_project(project, application_registries(), memo=memo) == first
 
 
 def test_generated_delay_and_input_relay_keep_the_authored_source_addresses():
     raw = model_project()
     model = StoredModelDocument.model_validate(raw["documents"]["reach-model"]["payload"]).lower()
-    lowered = lower_model_document(model, ComponentRegistry())
+    lowered = lower_model_document(model, installed_component_registry())
     (root_relay, _) = lowered.graph.input_bindings["reach_target"]
     port = lowered.source_address(f"/graph/nodes/{root_relay}/input")
     assert port.element.end.port == "task-input"
@@ -1455,9 +1453,9 @@ def test_nested_evaluate_variation_uses_scoped_wire_ids(monkeypatch):
     def compile_incrementally():
         project = Project.model_validate(raw)
         encode.reset_mock()
-        incremental = compile_project(project, memo=memo, source_runs=(train_key,))
+        incremental = compile_project(project, application_registries(), memo=memo, source_runs=(train_key,))
         calls = sum(call.kwargs.get("document_memo") is not None for call in encode.call_args_list)
-        assert incremental == compile_project(project, source_runs=(train_key,))
+        assert incremental == compile_project(project, application_registries(), source_runs=(train_key,))
         return incremental, calls
 
     plan, calls = compile_incrementally()
@@ -1466,7 +1464,7 @@ def test_nested_evaluate_variation_uses_scoped_wire_ids(monkeypatch):
     train = next(run for run in plan.runs if run.kind == "train")
     request = decode_request(plan.requests[train.request_id], plan.documents.__getitem__).spec
     documents = request.trial_documents
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     graph = lower_model_document(documents.model, registry).graph
     evaluate = next(run for run in plan.runs if run.kind == "evaluate")
     params = RolloutParameters.model_validate(
@@ -1519,9 +1517,9 @@ def test_train_model_attachment_rebinds_a_pointer_with_the_same_authored_value()
 
     def train_request(expected_rate):
         project = Project.model_validate(raw)
-        plan = compile_project(project, memo=memo)
+        plan = compile_project(project, application_registries(), memo=memo)
         assert not plan.diagnostics
-        assert plan == compile_project(project)
+        assert plan == compile_project(project, application_registries())
         (run,) = plan.runs
         spec = decode_request(plan.requests[run.request_id], plan.documents.__getitem__).spec
         assert spec.settings["optimizer"]["learning_rate"]["value"] == expected_rate
@@ -1544,7 +1542,7 @@ def test_an_evaluate_attachment_for_selected_runs_changes_only_their_request(tmp
     }}}}
     selected = RunKey("default", "baseline", "seed=control")
     project = Project.model_validate(raw)
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "nested", project)
     authored_documents = folders.read("nested").project.documents
     before = folders.read_plan("nested", revision=None)
@@ -1613,7 +1611,7 @@ def test_a_variant_edit_of_an_evaluation_is_a_document_the_variant_points_it_at(
     raw = model_project()
     raw["sweep"] = {"rows": {"control": {}, "treated": {}}}
     project = Project.model_validate(raw)
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "nested", project)
     before = folders.read_plan("nested", revision=None)
     snapshot = folders.read("nested")
@@ -1683,7 +1681,7 @@ def test_evaluate_attachment_order_follows_effective_graph():
     ]
     source = StoredModelDocument.model_validate(raw["documents"]["reach-model"]["payload"]).lower()
     resolved = resolve_effective_model(
-        source, ComponentRegistry(), tuple(MODEL_ATTACHMENT_BATCHES.validate_python({"step": records})["step"]),
+        source, installed_component_registry(), tuple(MODEL_ATTACHMENT_BATCHES.validate_python({"step": records})["step"]),
     )
     controller = resolved.interior.components["wrapper"].interior.components["controller"]
     assert [item.id for item in controller.interior.wires["carry"].attachments] == ["first", "second", "carry", "following"]
@@ -1696,7 +1694,7 @@ def test_a_sweep_that_writes_model_attachments_is_refused(path):
     raw["steps"]["baseline"]["sweep"] = {"axes": {"edit": {"values": {"on": {"patches": {
         path: {"op": "add", "value": [add_attachment(owner, "condition", None)]},
     }}}}}}
-    plan = compile_project(Project.model_validate(raw), memo=ProjectPlanMemo())
+    plan = compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
     problem, = plan.diagnostics
     assert problem.step == "baseline" and "model_attachments" in problem.detail
     assert [run.kind for run in plan.runs] == ["train"]
@@ -1724,7 +1722,7 @@ def test_group_keeps_delay_on_a_crossing_gru_output():
     )
     assert isinstance(result, ModelEditResult), result
     raw["documents"]["reach-model"]["payload"] = authored_model_payload(result.state.document)
-    planned = compile_project(Project.model_validate(raw))
+    planned = compile_project(Project.model_validate(raw), application_registries())
     assert not planned.diagnostics, planned.diagnostics
     train = next(run for run in planned.runs if run.kind == "train")
     spec = decode_request(planned.requests[train.request_id], planned.documents.__getitem__).spec
@@ -1779,7 +1777,7 @@ def test_stored_equations_use_the_scalar_solver_and_free_boundary():
             },
         },
     }
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     lowered = lower_model_document(ModelDocument.model_validate(model), registry)
     assert lowered.graph.subgraphs["equations"].solver.dt == model["step_seconds"]
     graph = compile_graph(
@@ -1799,7 +1797,7 @@ def test_stored_equations_use_the_scalar_solver_and_free_boundary():
     reaching["wires"]["equations-force"] = _wire(
         _end("constant-force", "output"), _end("equations", "input-force"),
     )
-    assert not compile_project(Project.model_validate(project)).diagnostics
+    assert not compile_project(Project.model_validate(project), application_registries()).diagnostics
     interior = model["interior"]["components"]["equations"]["interior"]
     interior["connections"].pop("act-flange")
     with pytest.raises(ModelCompilationProblem) as exc:
@@ -1814,7 +1812,7 @@ def test_linked_delay_repeats_the_completed_reset_state():
     delay = controller["interior"]["wires"]["carry"]["attachments"]["carry"]
     delay["delay"] = "3 st"
     delay["initial_source"] = {"kind": "wire", "source": _end("cell", "hidden")}
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert not plan.diagnostics
     train = next(run for run in plan.runs if run.kind == "train")
     request = decode_request(plan.requests[train.request_id], plan.documents.__getitem__).spec
@@ -1827,7 +1825,7 @@ def test_linked_delay_repeats_the_completed_reset_state():
     (queue,) = carry.values()
     np.testing.assert_array_equal(queue, np.full((3, cell.hidden_size), 2.0))
     delay["initial_source"]["source"] = _end("not-in-this-graph", "hidden")
-    refused = compile_project(Project.model_validate(raw))
+    refused = compile_project(Project.model_validate(raw), application_registries())
     (problem, *_) = next(run for run in refused.runs if run.kind == "train").problems
     assert problem.model_address.element.id == "carry"
 
@@ -1855,7 +1853,7 @@ def test_root_period_resolves_leaky_cell_tau_and_model_interface(tau, alpha):
             },
         },
     }
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     model = ModelDocument.model_validate(payload)
     lowered = lower_model_document(model, registry, StudioTaskBindingSpec())
     interface = lowered.interface(model, registry)
@@ -1888,7 +1886,7 @@ def test_saved_managed_mechanics_refuses_at_model_address(host, tmp_path, domain
                           _end("readout", "input")),
         drive_arm=_wire(_end("readout", "output"), _end("arm", "drive")),
     )
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "mechanics"
     save_project(folders.root / project, Project.model_validate(raw))
     jobs = JobService(host, new_application_registry_bundle())
@@ -1939,7 +1937,7 @@ def test_shipped_reaching_matches_the_original_plant_feedback():
     document = load_shipped_projects()["point-mass-reaching"].documents["point-mass"]
     model = StoredModelDocument.model_validate(document.payload).lower()
     assert not model.interior.wires["sense-hand"].attachments
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     lowered = lower_model_document(model, registry).graph
     raw = lowered.model_dump(mode="json")
     sample = next(wire for wire in raw["wires"] if (wire.get("recurrent_initializer") or {}).get("model_state_sample"))
@@ -1992,7 +1990,7 @@ def test_discrete_mechanics_feedback_reads_start_state_with_exact_delay(kind):
             },
         },
     }
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     key = jax.random.key(4)
 
     def run():
@@ -2054,7 +2052,7 @@ def test_discrete_mechanics_effector_reads_start_velocity_in_curl_loop(kind):
             },
         },
     })
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     spec = lower_model_document(document, registry).graph
     graph = compile_graph(GraphDocument(graph=spec), registry).graph
     key = jax.random.key(4)
@@ -2096,7 +2094,7 @@ def test_serial_mechanics_hold_samples_this_step_and_delay_adds_five_steps():
             "observed": _wire(_end("arm", "pos"), {"owner": "outputs", "port": "pos"}),
         }},
     }
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     lowered = lower_model_document(ModelDocument.model_validate(payload), registry)
     graph = compile_graph(GraphDocument(graph=lowered.graph), registry).graph
     key = jax.random.key(7)
@@ -2146,7 +2144,7 @@ def test_three_level_model_train_evaluate_and_rename_current(host, tmp_path, cap
 
     registry = new_application_registry_bundle()
     jobs = JobService(host, registry)
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", registry)
     raw = document_project(authored_documents(), evaluation=True)
     group = _group_reaching_pipeline(raw, registry.components) if grouped else None
     if grouped:
@@ -2179,10 +2177,10 @@ def test_three_level_model_train_evaluate_and_rename_current(host, tmp_path, cap
                 "document": "reach-model", "step": "baseline",
                 "command": {"operation": {"op": "set_attachment", "difference": difference}},
             })
-            applied = folders.edit_model(project, request, registry.components)
+            applied = folders.edit_model(project, request)
             if applied.result.status == "asked":
                 choice = next(item for item in applied.result.store_choices if item.kind == "selected_readers")
-                applied = folders.edit_model(project, request.model_copy(update={"store_choice": choice.id}), registry.components)
+                applied = folders.edit_model(project, request.model_copy(update={"store_choice": choice.id}))
             assert applied.result.status == "applied", applied.result
         raw = folders.read(project).project.model_dump(mode="json", by_alias=True, exclude_unset=True)
         plan = folders.read_plan(project, revision=None)
@@ -2282,7 +2280,7 @@ def test_three_level_model_train_evaluate_and_rename_current(host, tmp_path, cap
                 assert (attempt.job_id, attempt.successful_receipt) == (job.job_id, receipt)
         model_name = "reach-model-renamed"
 
-    reopened = ProjectFolderService(folders.root)
+    reopened = ProjectFolderService(folders.root, application_registries())
     reopened_view = ProjectPlanService(reopened, jobs).read(project, revision=None)
     reopened_model = reopened.read(project).project.documents[model_name].payload
     saved_model = StoredModelDocument.model_validate(reopened_model).lower(registry.components)
@@ -2341,9 +2339,9 @@ def test_reading_the_plan_realizes_no_model(monkeypatch, scope):
     if scope != "plain":
         add_physical_interior(raw, scope)
     project = Project.model_validate(raw)
-    expected = compile_project(project)
+    expected = compile_project(project, application_registries())
     _refuse_realization(monkeypatch)
-    plan = compile_project(project)
+    plan = compile_project(project, application_registries())
     assert plan == expected
     refusals = [
         problem.detail for row in plan.rows for problem in row.problems if "within-step evaluation" in problem.detail
@@ -2369,7 +2367,7 @@ def test_reading_the_plan_of_a_grounded_network_realizes_no_model(monkeypatch):
         },
     }
     _refuse_realization(monkeypatch)
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert len(plan.requests) == 1
     assert plan.diagnostics == ()
 
@@ -2380,7 +2378,7 @@ def test_reading_the_plan_refuses_an_acausal_leaf_in_a_causal_model(monkeypatch)
         "kind": "leaf", "label": "Mass", "type": "feedbax.Mass", "fields": {"mass": 1},
     }
     _refuse_realization(monkeypatch)
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     (train,) = [run for run in plan.runs if run.kind == "train"]
     assert any(
         "'feedbax.Mass' for node 'mass' belongs to domain 'feedbax.domain.acausal'" in problem.detail
@@ -2396,11 +2394,10 @@ def test_shipped_effector_delay_keeps_the_full_recorded_value(tmp_path):
     example = load_shipped_projects()["point-mass-reaching"]
     name = "simple-reaches"
     selected = example.model_copy(update={"steps": {name: example.steps[name]}})
-    app = create_app(projects_dir=tmp_path)
-    folders = app.state.project_folders
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "reach", selected)
     snapshot = folders.read("reach")
-    with TestClient(app) as client:
+    with TestClient(create_app(projects_dir=tmp_path)) as client:
         response = client.post("/api/projects/reach/model/edit", json={
             "revision": snapshot.revision, "presentation_revision": snapshot.presentation_revision,
             "document": "point-mass",
@@ -2487,7 +2484,7 @@ def test_each_refused_value_list_is_one_problem_on_its_trainable(component, fiel
     raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     model = next(document for document in raw["documents"].values() if "interior" in document["payload"])["payload"]
     model["interior"]["components"][component]["fields"].update(fields)
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     (problem,) = [problem for row in plan.rows if row.key.step == "train" for problem in row.problems]
     assert problem.path == f"/trial_documents/model/interior/components/{component}/fields/trainable", problem
     assert problem.model_address == ModelAddress.model_validate({"composites": [], "element": {

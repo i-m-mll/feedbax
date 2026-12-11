@@ -13,6 +13,7 @@ from feedbax.contracts.project_sweep import SetValue, SweepInputMember, count_sw
 from feedbax.planner.project_plan import compile_project
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.saved_project import save_project
+from tests.support.application_registry import application_regions, application_registries
 
 
 LEARNING_RATE = "settings.optimizer.learning_rate.value"
@@ -45,8 +46,8 @@ def _runs(plan, step: str) -> dict[str, str]:
 
 def test_a_value_added_to_the_base_does_not_join_a_step_that_keeps_one_value():
     """Caught: a new arm of the base joins the based step silently, or changes its runs."""
-    before = compile_project(Project.model_validate(_project(child=_KEEP_B)))
-    after = compile_project(Project.model_validate(_project(("a", "b", "c"), child=_KEEP_B)))
+    before = compile_project(Project.model_validate(_project(child=_KEEP_B)), application_registries())
+    after = compile_project(Project.model_validate(_project(("a", "b", "c"), child=_KEEP_B)), application_registries())
     assert not before.diagnostics and not after.diagnostics
     runs = _runs(before, "child")
     assert sorted(runs) == ["arm=b--lr=fast", "arm=b--lr=slow"]
@@ -72,10 +73,10 @@ def test_the_kept_runs_carry_the_input_members_their_base_runs_pair_with():
 def test_a_constant_coordinate_kept_by_the_rule_does_not_enter_a_train_request():
     """Caught: keeping dose 1 of a base that gained a dose axis changes the based step's requests."""
     plain = _train({"step": "fit"}, sweep={"axes": _RATES})
-    before = compile_project(Project.model_validate(_project(child=plain)))
+    before = compile_project(Project.model_validate(_project(child=plain)), application_registries())
     dosed = _project(child=_train({"step": "fit", "where": {"rule": "dose=4"}}, sweep={"axes": _RATES}))
     dosed["steps"]["fit"]["sweep"]["axes"]["dose"] = {"path": "training_config.batch_size", "values": [4, 8]}
-    after = compile_project(Project.model_validate(dosed))
+    after = compile_project(Project.model_validate(dosed), application_registries())
     assert not before.diagnostics and not after.diagnostics
     requests = {
         "--".join(part for part in row.split("--") if not part.startswith("dose=")): request
@@ -101,7 +102,7 @@ def test_a_refused_rule_is_one_problem_on_the_step_that_wrote_it(rule):
     """Caught: a refusal that is silent, restated on the steps based on the author, or placed off the rule."""
     data = _project(child=_train({"step": "fit", "where": {"rule": rule}}),
                     grandchild=_train({"step": "child"}))
-    plan = compile_project(Project.model_validate(data))
+    plan = compile_project(Project.model_validate(data), application_registries())
     problems = [problem for problem in plan.diagnostics if problem.step in ("child", "grandchild")]
     assert len(problems) == 1
     (problem,) = problems
@@ -133,7 +134,7 @@ def test_a_continuation_with_a_rule_pairs_each_kept_run_with_its_base_run():
             {"path": "checkpoint_initialization", "op": "add", "value": "initialize_from"},
         ]}],
     }
-    plan = compile_project(Project.model_validate(_project(child=continued)))
+    plan = compile_project(Project.model_validate(_project(child=continued)), application_registries())
     assert not plan.diagnostics
     pairs = {run.key.row: run.inputs["checkpoint"].producer.row for run in plan.runs if run.key.step == "child"}
     assert pairs == {"arm=b--lr=slow": "arm=b", "arm=b--lr=fast": "arm=b"}
@@ -156,7 +157,7 @@ def test_counting_expanding_and_planning_a_based_step_give_the_same_runs():
     assert isinstance(child, ResolvedStep)
     rows = [row.id for row in expand_sweep(child.sweep)]
     assert count_sweep(child.sweep) == len(rows) == 2
-    assert sorted(rows) == sorted(_runs(compile_project(project), "child"))
+    assert sorted(rows) == sorted(_runs(compile_project(project, application_registries()), "child"))
 
 
 _BATCH = "training_config.batch_size"
@@ -187,7 +188,7 @@ def test_a_based_step_takes_its_bases_own_runs_and_a_new_optional_axis_does_not_
     plain = _project(child=_PLAIN)
     copied = _with_optional(plain, copy=_optional("copy"))
     dosed = _with_optional(copied, dose=_optional("double", path="training_config.n_batches"))
-    plans = [compile_project(Project.model_validate(data)) for data in (plain, copied, dosed)]
+    plans = [compile_project(Project.model_validate(data), application_registries()) for data in (plain, copied, dosed)]
     assert not any(plan.diagnostics for plan in plans)
     assert len({frozenset(_runs(plan, "child").items()) for plan in plans}) == 1
     assert len({tuple(_rows(Project.model_validate(data), "child")) for data in (plain, copied, dosed)}) == 1
@@ -202,7 +203,7 @@ def test_an_optional_axis_a_based_step_does_not_take_cannot_conflict_with_its_ow
     }}}})
     plain = _project(child=child)
     dosed = _with_optional(plain, dose=_optional("double"))
-    before, after = (compile_project(Project.model_validate(data)) for data in (plain, dosed))
+    before, after = (compile_project(Project.model_validate(data), application_registries()) for data in (plain, dosed))
     assert not before.diagnostics and not after.diagnostics
     assert _runs(after, "child") == _runs(before, "child")
     assert sorted(_runs(after, "child")) == ["arm=a--batch=large", "arm=a--batch=small", "arm=b--batch=large", "arm=b--batch=small"]
@@ -212,7 +213,7 @@ def test_a_based_step_that_asks_takes_every_run_of_its_base():
     """Caught: `optional` drops or renames the base's optional runs."""
     data = _with_optional(_project(child=_train({"step": "fit", "optional": True}, sweep={"axes": _RATES})),
                           copy=_optional("copy"))
-    plan = compile_project(Project.model_validate(data))
+    plan = compile_project(Project.model_validate(data), application_registries())
     assert not plan.diagnostics
     assert sorted(_runs(plan, "child")) == sorted(
         f"{arm}--{copy}lr={rate}" for arm in ("arm=a", "arm=b") for copy in ("", "copy=copy--") for rate in ("fast", "slow")
@@ -232,7 +233,7 @@ def test_what_a_step_did_not_take_is_not_there_for_the_steps_based_on_it():
 def test_a_rule_naming_an_axis_the_step_did_not_take_is_refused_and_the_bases_exceptions_are_not():
     """Caught: a step can choose by an optional axis it did not take, or a base exception naming one refuses it."""
     data = _with_optional(_project(child=_train({"step": "fit", "where": {"rule": "copy=copy"}})), copy=_optional("copy"))
-    plan = compile_project(Project.model_validate(data))
+    plan = compile_project(Project.model_validate(data), application_registries())
     (problem,) = [problem for problem in plan.diagnostics if problem.step == "child"]
     assert problem.path == "base.where.rule" and problem.detail.endswith("copy is not swept in this step")
 
@@ -240,7 +241,7 @@ def test_a_rule_naming_an_axis_the_step_did_not_take_is_refused_and_the_bases_ex
     data["steps"]["fit"]["sweep"]["exceptions"] = {
         "copied": {"where": {"rule": "copy=copy"}, "patches": {LEARNING_RATE: {"value": 0.5}}},
     }
-    plan = compile_project(Project.model_validate(data))
+    plan = compile_project(Project.model_validate(data), application_registries())
     assert not plan.diagnostics
     assert len(_runs(plan, "child")) == 4
 
@@ -252,7 +253,7 @@ def test_an_optional_axis_the_step_authors_applies_even_when_it_redefines_the_ba
     data = _with_optional(_project(child=_train({"step": "fit"}, sweep={"axes": {
         "copy": _optional("mine"), "extra": _optional("more", path="training_config.n_batches"),
     }})), copy=_optional("copy"))
-    plan = compile_project(Project.model_validate(data))
+    plan = compile_project(Project.model_validate(data), application_registries())
     assert not plan.diagnostics
     assert sorted(_runs(plan, "child")) == sorted(
         f"{arm}{copy}{extra}" for arm in ("arm=a", "arm=b")
@@ -269,7 +270,7 @@ def test_starting_a_train_from_another_trains_checkpoint_continues_every_run_of_
 
     data = _with_optional(_project(), copy=_optional("copy"))
     data["steps"]["next"] = deepcopy(data["steps"]["fit"]) | {"label": "Next"}
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "continued", Project.model_validate(data))
     edit = prepare_train_start(folders, "continued", "next", StudioTrainStartRequest(
         revision=folders.read("continued").revision, source=StepReference(step="fit", checkpoint="last"),
@@ -283,7 +284,7 @@ def test_starting_a_train_from_another_trains_checkpoint_continues_every_run_of_
         else:
             step[key] = patch.value
     assert step["base"] == {"step": "fit", "optional": True}
-    plan = compile_project(Project.model_validate(data))
+    plan = compile_project(Project.model_validate(data), application_registries())
     assert not plan.diagnostics
     pairs = {run.key.row: run.inputs["checkpoint"].producer.row for run in plan.runs if run.key.step == "next"}
     assert pairs == {row: row for row in ("arm=a", "arm=b", "arm=a--copy=copy", "arm=b--copy=copy")}
@@ -291,17 +292,17 @@ def test_starting_a_train_from_another_trains_checkpoint_continues_every_run_of_
 
 def test_a_step_that_takes_the_optional_runs_can_leave_them_by_rule_and_one_that_did_not_cannot_name_them():
     """Caught: `without copy` keeps a copy run, drops an own run, or names an optional axis the step did not take."""
-    plain = compile_project(Project.model_validate(_with_optional(_project(child=_PLAIN), copy=_optional("copy"))))
+    plain = compile_project(Project.model_validate(_with_optional(_project(child=_PLAIN), copy=_optional("copy"))), application_registries())
     taken = _with_optional(_project(child=_train(
         {"step": "fit", "optional": True, "where": {"rule": "without copy"}}, sweep={"axes": _RATES},
     )), copy=_optional("copy"))
-    plan = compile_project(Project.model_validate(taken))
+    plan = compile_project(Project.model_validate(taken), application_registries())
     assert not plain.diagnostics and not plan.diagnostics
     assert sorted(_runs(plan, "child")) == sorted(_runs(plain, "child"))
 
     untaken = deepcopy(taken)
     del untaken["steps"]["child"]["base"]["optional"]
-    plan = compile_project(Project.model_validate(untaken))
+    plan = compile_project(Project.model_validate(untaken), application_registries())
     (problem,) = [problem for problem in plan.diagnostics if problem.step == "child"]
     assert problem.path == "base.where.rule" and problem.detail.endswith("copy is not swept in this step")
 
@@ -316,10 +317,10 @@ def test_a_copied_run_of_a_step_that_takes_its_bases_optional_runs_leaves_them_t
     data = _with_optional(_project(child=_train({"step": "fit", "optional": True}, sweep={"axes": _RATES})),
                           run=_optional("again"))
     project = Project.model_validate(data)
-    plan = compile_project(project)
+    plan = compile_project(project, application_registries())
     before = _runs(plan, "child")
-    stored, value, copies = copied_runs(project, plan, RunKey("default", "child", "arm=a--lr=fast"))
-    edited = compile_project(preview_stored(project, stored))
+    stored, value, copies = copied_runs(project, plan, RunKey("default", "child", "arm=a--lr=fast"), regions=application_regions())
+    edited = compile_project(preview_stored(project, stored), application_registries())
     assert not edited.diagnostics
     after = _runs(edited, "child")
     assert value.axis != "run" and before.items() <= after.items() and copies["arm=a--lr=fast"] in after

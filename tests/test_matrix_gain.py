@@ -3,7 +3,6 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from feedbax.application.composition import load_application
 from feedbax.compiler.serialization import graph_to_spec
 from feedbax.contracts.model_address import ComponentPortAddress, ModelAddress, PortElement
 from feedbax.contracts.model_document import ModelDocument
@@ -14,11 +13,12 @@ from feedbax.host.model_checkpoint import ModelParameterLayout
 from feedbax.linear import Linearization, linearize
 from feedbax.runtime.raw_state import bind_raw_state
 from feedbax.tasks.document import TaskParameters
+from tests.support.application_registry import application_registries
 from tests.support.linearize import _trial
 
 
 def _compile(gain, steps=3):
-    bundle = load_application().bundle
+    bundle = application_registries()
     model = ModelDocument.model_validate({
         "step_seconds": 0.01,
         "ports": {
@@ -102,7 +102,7 @@ def test_parameter_gain_takes_weights_without_losing_its_authored_configuration(
     filled = layout.apply({address: jnp.array(weights)})
     values, _ = _rollout(filled, 3)
     np.testing.assert_array_equal(values, response)
-    restored = graph_to_spec(filled, load_application().bundle.components).nodes["gain"].params["gain"]
+    restored = graph_to_spec(filled, application_registries().components).nodes["gain"].params["gain"]
     assert restored == {"kind": "parameter", "outputs": 1, "steps": steps}
 
 
@@ -116,7 +116,7 @@ def test_encoded_matrix_gain_rolls_out_without_losing_its_array_declaration():
     assert isinstance(built, PreparedTrialExecution), built
     values, _ = _rollout(built.executable.graph, 3)
     np.testing.assert_array_equal(values, [[21.0], [21.0], [21.0]])
-    restored = graph_to_spec(built.executable.graph, load_application().bundle.components)
+    restored = graph_to_spec(built.executable.graph, application_registries().components)
     assert restored.nodes["gain"].params["gain"] == gain
 
 

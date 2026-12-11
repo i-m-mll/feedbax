@@ -16,7 +16,6 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.builtins.figure_templates import SpeedByTrial, SpeedByTrialSettings
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.code_validity import SourcePath
@@ -53,6 +52,7 @@ from tests.support.project_history_replay import replay_body
 from tests.support.project_report_plan import report_project
 from web.e2e.studio.fixtures.report_task_names import report_task_names_project
 from tests.support.saved_light_run import TRIALS, saved_light_definition
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 
 
 @pytest.fixture
@@ -66,7 +66,7 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     project = "signal-rename"
     url = f"/api/projects/{project}"
-    save_project(ProjectFolderService(tmp_path).root / project, report_task_names_project())
+    save_project(ProjectFolderService(tmp_path, application_registries()).root / project, report_task_names_project())
     rollout = {"variant": "default", "step": "rollout", "row": "default"}
     plot = rollout | {"step": "plot"}
 
@@ -275,7 +275,7 @@ def test_relabelling_one_member_renames_its_stacked_field_without_changing_resul
         "table": {"rows": ["source", "condition", "trial", "transition", "xy"], "columns": [{"value": field}]},
     }
     path = "/api/projects/stack"
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "stack", Project.model_validate(definition))
     plot = {"variant": "default", "step": "plot", "row": "default"}
     store = ImmutableArtifactBlobProvider(tmp_path / "stack" / "results")
@@ -369,7 +369,7 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(host, tmp_path, mon
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     jobs = JobService(host, new_application_registry_bundle())
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     service = ProjectPlanService(folders, jobs)
     project = "stopped-train"
     definition = saved_light_definition()
@@ -425,7 +425,7 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(host, tmp_path, mon
 
 def test_an_invalid_upstream_refuses_only_its_own_branch(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     definition = saved_light_definition()
     definition["steps"]["broken-train"] = broken = deepcopy(definition["steps"]["train"])
     broken["base"]["inline"]["trial_documents"]["objective"] = {"document": "broken-objective"}
@@ -488,7 +488,7 @@ def test_an_invalid_upstream_refuses_only_its_own_branch(host, tmp_path, monkeyp
 def test_authored_train_from_another_folder_joins_the_shared_store_attempt(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     host.policy(compute=1)
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     project = Project.model_validate(saved_light_definition())
     save_project(folders.root / "first", project)
     save_project(folders.root / "second", project)
@@ -537,7 +537,7 @@ def test_running_train_is_joined_and_a_failed_chain_can_be_retried(host, tmp_pat
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "reaching", Project.model_validate(saved_light_definition()))
     revision = folders.open("reaching").snapshot.revision
     path = "/api/projects/reaching/train-runs"
@@ -618,8 +618,7 @@ def test_a_late_host_refusal_prunes_only_descendants(host, tmp_path, monkeypatch
         ]}],
     }
     registry = new_application_registry_bundle()
-    folders = ProjectFolderService(tmp_path / "projects", operations=registry.operations,
-                                   figure_templates=registry.figure_templates)
+    folders = ProjectFolderService(tmp_path / "projects", registry)
     save_project(folders.root / "late-admission", Project.model_validate(definition))
     reviewed = folders.read_plan("late-admission", revision=None)
     assert not reviewed.plan.diagnostics, reviewed.plan.diagnostics
@@ -734,7 +733,7 @@ def test_saved_operation_products_can_be_read_without_a_figure(host, tmp_path, m
     del analysis["views"]
 
     path = "/api/projects/datasets"
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "datasets", Project.model_validate(definition))
 
     def expect(response, status=200):
@@ -811,7 +810,7 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
     definition = saved_light_definition()
     model_key = definition["steps"]["train"]["base"]["inline"]["trial_documents"]["model"]["document"]
     definition["documents"][model_key]["payload"]["interior"]["components"]["plant"]["label"] = "Point mass"
-    folders = ProjectFolderService(projects)
+    folders = ProjectFolderService(projects, application_registries())
     save_project(folders.root / project, Project.model_validate(definition))
     project_id = folders.open(project).snapshot.project_id
     path = f"/api/projects/{project}"
@@ -1104,7 +1103,7 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tm
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1, light=1)
     projects = tmp_path / "projects"
-    folders = ProjectFolderService(projects)
+    folders = ProjectFolderService(projects, application_registries())
     definition = saved_light_definition()
     shipped = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     documents = definition["documents"]
@@ -1305,7 +1304,7 @@ def test_kicks_with_different_set_signals_finish_one_analysis_and_report(host, t
     host.policy(compute=1, light=1)
     project = load_shipped_projects()["point-mass-set-campaign"].model_dump(mode="json", by_alias=True, exclude_unset=True)
     del project["steps"]["kick-analysis"]["inputs"]["states"]["where"]
-    save_project(ProjectFolderService(tmp_path).root / "campaign", Project.model_validate(project))
+    save_project(tmp_path / "campaign", Project.model_validate(project))
 
     path = "/api/projects/campaign"
     with TestClient(create_app(projects_dir=tmp_path)) as client:
@@ -1398,16 +1397,15 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(host, tmp_path, m
     }})
     rows = {
         run.coordinates["mass"].value_id: run.key.row
-        for run in compile_project(upstream).runs if run.key.step == "conditions"
+        for run in compile_project(upstream, application_registries()).runs if run.key.step == "conditions"
     }
     order = tuple(rows)
     selected = [{"id": key, "label": mass_values[key]["label"]} for key in order]
     steps["analyze"]["inputs"]["states"] = {"step": "conditions", "where": {"clauses": [{"mass": selected}]}}
     del steps["baseline"]
-    from feedbax.application.composition import load_application
 
-    bundle = load_application().bundle
-    folders = ProjectFolderService(projects, operations=bundle.operations, figure_templates=bundle.figure_templates)
+    bundle = application_registries()
+    folders = ProjectFolderService(projects, bundle)
     save_project(folders.root / project, Project.model_validate(definition))
 
     def address(step, row="default"):
@@ -1603,7 +1601,7 @@ def test_a_states_input_without_a_row_reads_every_saved_run_of_its_step(host, tm
     definition = saved_light_definition(paired=True)
     definition["steps"]["analyze"]["inputs"]["states"] = {"step": "conditions"}
     del definition["steps"]["baseline"]
-    folders = ProjectFolderService(projects, operations=_operations())
+    folders = ProjectFolderService(projects, application_registries(operations=_operations()))
     save_project(folders.root / "rowless", Project.model_validate(definition))
     review = folders.read_plan("rowless", revision=None)
     evaluations = [run.key for run in review.plan.runs if run.key.step == "conditions"]

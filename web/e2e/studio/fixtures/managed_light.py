@@ -9,6 +9,7 @@ from feedbax.desktop.release import AppPaths
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.browser_seed_actions import HomeSeed, NonSeed
 from tests.support.saved_project import save_project
+from tests.support.application_registry import application_registries
 
 
 def seed(project: str, root: Path, *, variants: bool = False) -> None:
@@ -20,7 +21,7 @@ def seed(project: str, root: Path, *, variants: bool = False) -> None:
     if variants:
         raw["sweep"] = {"rows": {"base": {"label": "Baseline"}, "compare": {"from": "base", "label": "Comparison"}}}
     save_project(root, Project.model_validate(raw), name=project)
-    document = ProjectFolderService(root.parent).open(project)
+    document = ProjectFolderService(root.parent, application_registries()).open(project)
     print(json.dumps(document.snapshot.project_id))
 
 
@@ -35,7 +36,7 @@ def status(instance: str, project: str) -> int:
 
     paths = AppPaths.resolve(instance_root=Path(instance))
     projects = paths.web / "projects"
-    _, location = ProjectFolderService(projects).open_native_id(project)
+    _, location = ProjectFolderService(projects, application_registries()).open_native_id(project)
     return cli(["status", str(location.path), "--json", "--home", instance])
 
 

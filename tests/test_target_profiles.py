@@ -23,6 +23,7 @@ from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider
 from tests.support.saved_project import save_project
 from tests.support.canonical_evaluate_admission import managed_evaluation_definition
 from tests.support.host import token, wait_until
+from tests.support.application_registry import application_registries
 
 
 @pytest.fixture
@@ -48,7 +49,7 @@ def test_target_catalog_and_default_saved_submission_share_one_contract(tmp_path
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     host.policy(compute=1)
     root = tmp_path / "projects"
-    folders = ProjectFolderService(root)
+    folders = ProjectFolderService(root, application_registries())
     save_project(folders.root / "reaching", Project.model_validate(managed_evaluation_definition()))
     provider = LocalVenueProvider(tmp_path / "venue")
     ready = SessionTargetProfile(

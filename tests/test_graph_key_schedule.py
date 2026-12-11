@@ -22,7 +22,6 @@ from feedbax.compiler import (
     compile_graph,
 )
 from feedbax.builtins.templates.templates import recurrent_node_output_initializer
-from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.graph import ComponentSpec, GraphMetadata, GraphSpec, WireSpec
 from feedbax.runtime._graph_key_schedule import (
     derive_key,
@@ -36,6 +35,7 @@ from feedbax.runtime._graph_key_schedule import (
 from feedbax.builtins.runtime.components import RandomSample
 from feedbax.runtime.graph import Component, Graph, Wire, init_state_from_component
 from feedbax.runtime.iteration import iterate_component
+from tests.support.application_registry import installed_component_registry
 from tests.support.hang import HANG_SECONDS
 
 
@@ -104,7 +104,7 @@ def test_nested_noise_reset_keys_follow_producers() -> None:
         output_bindings=outputs,
     )
     compiled = compile_graph(
-        GraphDocument(graph=spec), ComponentRegistry()
+        GraphDocument(graph=spec), installed_component_registry()
     )
     # Both sides of the reset fix originally emitted this resolved identity.
     assert compiled.resolved.resolved_sha256 != (
@@ -176,7 +176,7 @@ def test_reordered_random_nodes_preserve_compiler_evidence_and_seeded_execution(
                 output_bindings=bindings,
             )
         compiled.append(
-            compile_graph(GraphDocument(graph=spec), ComponentRegistry())
+            compile_graph(GraphDocument(graph=spec), installed_component_registry())
         )
         direct.append(graph)
 
@@ -206,7 +206,7 @@ def test_construction_keys_are_scoped_and_support_explicit_overrides() -> None:
         nodes={name: ComponentSpec(type="feedbax.Subgraph") for name in siblings},
         subgraphs=siblings,
     )
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
 
     def build(spec, **kwargs):
         graph = compile_graph(GraphDocument(graph=spec), registry, **kwargs).graph
@@ -398,7 +398,7 @@ def test_branching_seeded_execution_and_cycle_diagnostics_ignore_hash_seed():
 
 
 def test_historical_compiler_evidence_requires_authored_document_recompilation():
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     compiled = compile_graph(GraphDocument(graph=GraphSpec()), registry)
     for model, current in (
         (ResolvedGraph, compiled.resolved),

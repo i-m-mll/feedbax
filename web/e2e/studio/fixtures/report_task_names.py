@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from feedbax.application.project_writer import dump_text_project
+from feedbax.contracts.project_io import dump_text_project
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import ProjectConfiguration
@@ -10,6 +10,7 @@ from feedbax.desktop.release import AppPaths
 from feedbax.examples import load_shipped_projects
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.browser_seed_actions import HomeSeed, print_action
+from tests.support.application_registry import application_regions, application_registries
 
 
 def report_task_names_project() -> Project:
@@ -75,11 +76,11 @@ def seed(home: str, project_id: str) -> str:
     paths = AppPaths.resolve(instance_root=Path(home))
     root = paths.web / "projects" / project_id
     configuration = ProjectConfiguration(project=project_id, store="results")
-    for name, data in dump_text_project(report_task_names_project(), configuration).items():
+    for name, data in dump_text_project(report_task_names_project(), configuration, registries=application_regions()).items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-    return ProjectFolderService(root.parent).open(project_id).snapshot.project_id
+    return ProjectFolderService(root.parent, application_registries()).open(project_id).snapshot.project_id
 
 
 ACTIONS = {"seed": HomeSeed(seed)}

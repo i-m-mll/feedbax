@@ -20,6 +20,7 @@ from feedbax.dataset_replicates import stack_replicates
 from feedbax.persistence.canonical_evaluate import EvaluationResult
 from feedbax.persistence.evaluation_trial_records import RecordedTrialLayout
 from tests.support.trial_replay import trial_rows
+from tests.support.application_registry import application_registries, installed_component_registry
 
 _POSITION = "/v1/model/state/hand/pos"
 _TIME = np.arange(9) * 0.5
@@ -332,7 +333,6 @@ def test_stacked_figure_matches_the_bound_member_with_repeated_trial_ids(unequal
 def test_loaded_linear_state_replay_poses_and_averages_retained_replicates(
     tmp_path, unequal_epochs, saved_evaluation, monkeypatch,
 ):
-    from feedbax.component_registry import ComponentRegistry
     from feedbax.contracts.artifact_custody import ContentTree, ContentTreeFile
     from feedbax.contracts.loaded_model import ImportedModelSource, encode_imported_model_document
     from feedbax.contracts.model_input import encode_document_input
@@ -342,7 +342,7 @@ def test_loaded_linear_state_replay_poses_and_averages_retained_replicates(
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.studio.scene_geometry import prepare_scene_geometry
 
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     payload = {
         "step_seconds": "10 ms", "ports": {},
         "interior": {"components": {"plant": {
@@ -399,10 +399,11 @@ def test_loaded_linear_state_replay_poses_and_averages_retained_replicates(
     }}})
     from feedbax.contracts.studio_scene import SceneRecordedRequest, SceneRestRequest
 
-    rest = prepare_scene_geometry(project, "fitted", SceneRestRequest(kind="rest"), registry)
+    registries = application_registries(components=registry)
+    rest = prepare_scene_geometry(project, "fitted", SceneRestRequest(kind="rest"), registries)
     retained = saved_evaluation.recorded_pose_addresses(registry)
     missing = prepare_scene_geometry(
-        project, "fitted", SceneRecordedRequest(kind="recorded", result="result", poses=[{}]), registry,
+        project, "fitted", SceneRecordedRequest(kind="recorded", result="result", poses=[{}]), registries,
         retained=retained,
     )
     expected_initial = [110, 105]
@@ -410,12 +411,12 @@ def test_loaded_linear_state_replay_poses_and_averages_retained_replicates(
         project, "fitted", SceneRecordedRequest(
             kind="recorded", result="result", poses=[{replay.position: track["samples"][0]}],
             initial_pose={replay.position: expected_initial},
-        ), registry, retained=retained,
+        ), registries, retained=retained,
     )
     later = prepare_scene_geometry(
         project, "fitted", SceneRecordedRequest(
             kind="recorded", result="result", poses=[{replay.position: track["samples"][-1]}],
-        ), registry, retained=retained,
+        ), registries, retained=retained,
     )
     (element,) = rest.elements
     key = element.address.to_text()

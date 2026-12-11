@@ -12,13 +12,13 @@ import pytest
 
 from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.compiler.serialization import graph_to_spec
-from feedbax.component_registry import ComponentRegistry
 from feedbax.builtins.runtime.components import GRU, RateLimiter
 from feedbax.builtins.runtime.filters import LowPassFilter
 from feedbax.runtime.graph import Graph
 from feedbax.compiler.trainability import model_trainability
 from feedbax.tasks.document import TaskParameters
 from feedbax.training.method_runtime import TrainingContext
+from tests.support.application_registry import installed_component_registry
 
 
 def test_prepared_gru_reconstruction_reuses_trace_and_retains_weight_updates():
@@ -114,7 +114,7 @@ def test_filter_change_input_preserves_solver_configuration_and_mixed_float_rese
 
 def test_gradient_update_trains_weights_and_keeps_reset_template_fixed():
     key = jax.random.key(0)
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     authored = Graph(nodes={"cell": GRU(2, 3, key=key)}, wires=())
     graph = compile_graph(
         GraphDocument(graph=graph_to_spec(authored, registry)), registry, initialization_key=key,

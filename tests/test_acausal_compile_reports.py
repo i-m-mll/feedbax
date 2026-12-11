@@ -15,13 +15,14 @@ from feedbax.contracts.domain import (
 from feedbax.contracts.graph import ComponentSpec
 from feedbax.compiler.acausal_compiler import compile_acausal_authoring_report
 from feedbax.builtins.templates.mechanics_templates import two_link_arm_6muscle_template_graph
+from tests.support.application_registry import installed_component_registry
 
 
 pytestmark = pytest.mark.feedbax_contract
 
 
 def _registry() -> ComponentRegistry:
-    return ComponentRegistry()
+    return installed_component_registry()
 
 
 def _report(graph: AcausalGraphSpec) -> DomainCompileReport:

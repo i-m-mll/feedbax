@@ -8,6 +8,7 @@ from feedbax.contracts.project import Project
 from feedbax.contracts.request_identity import decode_request
 from feedbax.desktop.release import AppPaths
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.application_registry import application_regions
 from tests.support.inline_host import inline_host_at
 from tests.support.saved_project import save_project
 from tests.support.train_dataset_inputs import CALIBRATIONS, run_budgets, budget_project, compile_budget
@@ -196,7 +197,7 @@ def test_following_a_model_gives_each_row_its_own_models_row(budget_bundle):
 
 def test_a_definition_role_is_admitted_and_runs_with_its_producer_not_run(budget_bundle, tmp_path):
     projects = tmp_path / "projects"
-    folders = ProjectFolderService(projects, operations=budget_bundle.operations, training_methods=budget_bundle.training_methods)
+    folders = ProjectFolderService(projects, budget_bundle)
     save_project(folders.root / "budgets", Project.model_validate(_definition_only(_campaign())))
     review = folders.read_plan("budgets", revision=None)
     assert not review.plan.diagnostics, review.plan.diagnostics
@@ -217,7 +218,7 @@ def _advice(raw: dict) -> dict[str, set[tuple[frozenset[str], str]]]:
     from feedbax.bin.family_advice import step_family_advice
 
     found: dict[str, set[tuple[frozenset[str], str]]] = {"followable_steps": set(), "sibling_steps": set()}
-    for item in step_family_advice(Project.model_validate(raw)):
+    for item in step_family_advice(Project.model_validate(raw), application_regions()):
         if not all(name.startswith("calibration-") for name in item.members):
             found[item.code].add((frozenset(item.members), item.path))
     return found
@@ -385,7 +386,7 @@ def test_the_plan_map_shows_followed_definition_and_patched_bindings(budget_bund
     raw["steps"]["replay"]["sweep"]["exceptions"] = {"fixed": {"where": {"rule": "model=a-high"}, "patches": {
         "inputs.budget": {"value": {"step": "calibration-low", "element": "crossing", "product": "budget"}},
     }}}
-    folders = ProjectFolderService(tmp_path, operations=budget_bundle.operations, training_methods=budget_bundle.training_methods)
+    folders = ProjectFolderService(tmp_path, budget_bundle)
     save_project(folders.root / "budgets", Project.model_validate(raw))
     (step,) = (step for step in plan_map(folders.read_plan("budgets", revision=None)).steps if step.step_id == "replay")
     assert {(item.id, item.of, item.input, item.definition) for item in step.followed} == {
@@ -396,7 +397,7 @@ def test_the_plan_map_shows_followed_definition_and_patched_bindings(budget_bund
     }
 
     definition = _definition_only(_campaign())
-    folders = ProjectFolderService(tmp_path / "definition", operations=budget_bundle.operations, training_methods=budget_bundle.training_methods)
+    folders = ProjectFolderService(tmp_path / "definition", budget_bundle)
     save_project(folders.root / "budgets", Project.model_validate(definition))
     (step,) = (step for step in plan_map(folders.read_plan("budgets", revision=None)).steps if step.step_id == "replay")
     assert [(item.source_step_id, item.definition) for item in step.inputs] == [("campaign", True)]
@@ -409,7 +410,7 @@ def test_removing_a_step_leaves_a_patch_that_names_it_unresolved_and_a_followed_
         "inputs": {"adversary": {"of": "campaign"}},
         "sweep": {"exceptions": {"fixed": {"patches": {"inputs.budget": {"value": {"step": "campaign"}}}}}},
     }}}
-    kept = preserve_dangling_member(project, "steps", "campaign")["steps"]["replay"]
+    kept = preserve_dangling_member(project, "steps", "campaign", application_regions())["steps"]["replay"]
     assert kept["sweep"]["exceptions"]["fixed"]["patches"]["inputs.budget"]["value"] == {
         "step": "campaign", "unresolved": True,
     }
@@ -420,7 +421,7 @@ def test_a_run_reports_the_runs_and_values_it_followed(budget_bundle, tmp_path):
     from feedbax.web.services.project_plan import ProjectPlanService
 
     raw = following(_campaign(), {"of": "adversary", "value": "settings.grad_clip"})
-    folders = ProjectFolderService(tmp_path, operations=budget_bundle.operations, training_methods=budget_bundle.training_methods)
+    folders = ProjectFolderService(tmp_path, budget_bundle)
     save_project(folders.root / "budgets", Project.model_validate(raw))
     review = folders.read_plan("budgets", revision=None)
     service = ProjectPlanService(folders, None)
@@ -442,7 +443,7 @@ def test_an_input_bound_for_selected_runs_binds_only_those_runs(budget_bundle, t
     from feedbax.web.services.input_binding import input_binding_edit
     from feedbax.web.services.project_plan import ProjectPlanService
 
-    folders = ProjectFolderService(tmp_path, operations=budget_bundle.operations, training_methods=budget_bundle.training_methods)
+    folders = ProjectFolderService(tmp_path, budget_bundle)
     save_project(folders.root / "budgets", Project.model_validate(following(_campaign())))
     review = folders.read_plan("budgets", revision=None)
     high = _by_arm(review.plan)["a-high"].key

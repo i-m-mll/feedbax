@@ -287,9 +287,7 @@ def test_stop_keeping_result_is_refused_on_an_output_a_train_reads_compiling_onl
     monkeypatch.setattr(CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}))
     raw = budget_project(arms=_ARMS)
     raw["steps"]["spare"] = raw["steps"]["calibration-low"] | {"label": "Spare"}
-    folders = ProjectFolderService(
-        tmp_path / "projects", operations=budget_bundle.operations, training_methods=budget_bundle.training_methods,
-    )
+    folders = ProjectFolderService(tmp_path / "projects", budget_bundle)
     save_project(folders.root / "budgets", Project.model_validate(raw))
     revision = folders.read("budgets").revision
     keeping = ResultKeeping(folders, None, None)
@@ -312,9 +310,7 @@ def test_stop_keeping_result_on_a_shared_document_is_refused_for_a_train_reading
     stops keeping the node in every step that uses it."""
     raw = budget_project(arms=_ARMS)
     raw["steps"]["calibration-spare"] = raw["steps"]["calibration-low"] | {"label": "Spare calibration"}
-    folders = ProjectFolderService(
-        tmp_path / "projects", operations=budget_bundle.operations, training_methods=budget_bundle.training_methods,
-    )
+    folders = ProjectFolderService(tmp_path / "projects", budget_bundle)
     save_project(folders.root / "budgets", Project.model_validate(raw))
     keeping = ResultKeeping(folders, None, None)
 

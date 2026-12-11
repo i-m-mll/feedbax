@@ -8,8 +8,6 @@ from typing import Annotated
 
 import pytest
 from fastapi.testclient import TestClient
-
-from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler.model_ports import ModelRegistryPorts
 from feedbax.analysis.operations import DatasetOutput, OperationDeclaration, OperationRegistry
 from feedbax.contracts.analysis_document import AnalysisDocument
@@ -29,6 +27,7 @@ from tests.support.saved_project import save_project
 from tests.support.evaluate_condition_coordinates import BEARING, DISTANCE, DRAW, LOAD, _project
 from tests.support.project_analyze_plan import _operations
 from tests.support.trial_gain import DRIVE, MODULATION, RESPONSE, managed_project
+from tests.support.application_registry import application_registries, installed_component_registry
 
 
 @pytest.fixture
@@ -36,7 +35,7 @@ def host(inline_host):
     return inline_host
 
 
-_NO_MODELS = ModelRegistryPorts(ComponentRegistry())
+_NO_MODELS = ModelRegistryPorts(installed_component_registry())
 
 
 def _choices(raw):
@@ -47,7 +46,7 @@ def _choices(raw):
         "change": {"label": "Change", "operation": "feedbax.difference", "params": {}, "inputs": speed},
     }
     operations = _operations()
-    plan = compile_project(Project.model_validate(raw), operations=operations)
+    plan = compile_project(Project.model_validate(raw), application_registries(operations=operations))
     row = plan.row(RunKey("default", "analyze", "default"))
     return setting_choices(AnalysisDocument.model_validate(analysis), operations, row, [], _NO_MODELS)
 
@@ -93,7 +92,7 @@ def test_a_drawn_coordinate_offers_its_values_only_at_run():
 
 def test_saved_states_add_what_plan_does_not_declare_without_renaming_what_it_does():
     key = RunKey("default", "analyze", "default")
-    row = compile_project(Project.model_validate(_project()), operations=_operations()).row(key)
+    row = compile_project(Project.model_validate(_project()), application_registries(operations=_operations())).row(key)
     planned = row.dataset_inputs["states"]
     position = next(iter(planned.variables))
     extra = FieldDescriptor(dims=("trial",), label="Saved only")
@@ -135,7 +134,7 @@ def test_select_offers_distinct_coordinate_choices_for_each_arm_and_dimension(tm
     operations = _operations()
     key = RunKey("default", "analyze", "default")
     project = Project.model_validate(raw)
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "choices", project)
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         response = client.post("/api/projects/choices/authoring/analyze", json={
@@ -161,15 +160,15 @@ def test_select_offers_distinct_coordinate_choices_for_each_arm_and_dimension(tm
     selection = {"kind": "range", "coordinate": "state_time", "minimum": 0.0}
     analysis["operations"]["restrict"]["params"]["selection"] = selection
     analysis["operations"]["restrict"]["params"]["dimension"] = "state_time"
-    valid = compile_project(Project.model_validate(raw), operations=operations)
+    valid = compile_project(Project.model_validate(raw), application_registries(operations=operations))
     assert valid.row(key).requests("restrict")
     analysis["operations"]["restrict"]["params"]["dimension"] = "trial"
-    invalid = compile_project(Project.model_validate(raw), operations=operations)
+    invalid = compile_project(Project.model_validate(raw), application_registries(operations=operations))
     assert [p.path for p in invalid.diagnostics if p.element == "restrict"] == [
         "payload.operations.restrict.params.selection.range.coordinate",
     ]
     analysis["operations"]["restrict"]["params"]["dimension"] = "missing dimension"
-    absent = compile_project(Project.model_validate(raw), operations=operations)
+    absent = compile_project(Project.model_validate(raw), application_registries(operations=operations))
     assert [p.path for p in absent.diagnostics if p.element == "restrict"] == ["payload.operations.restrict.params.dimension"]
 
 
@@ -198,7 +197,7 @@ def test_stacked_operation_outputs_offer_trials_in_cohort_order():
         ]},
     }
     operations = _operations()
-    plan = compile_project(Project.model_validate(raw), operations=operations)
+    plan = compile_project(Project.model_validate(raw), application_registries(operations=operations))
     assert not plan.diagnostics, plan.diagnostics
     row = plan.row(RunKey("default", "comparison", "default"))
     baseline = setting_choices(AnalysisDocument.model_validate(analysis), operations, row, [], _NO_MODELS)["change"]["baseline"]
@@ -261,8 +260,8 @@ def test_blank_linearizations_offer_authored_signals_and_only_openable_wires(hos
         operations[name] = deepcopy(operations["gain"]) | {"operation": f"feedbax.{action}", "label": name}
     key = RunKey("default", "analyze", "default")
     project = Project.model_validate(raw)
-    assert not compile_project(project).row(key).elements
-    folders = ProjectFolderService(tmp_path)
+    assert not compile_project(project, application_registries()).row(key).elements
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "choices", project)
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         response = client.post("/api/projects/choices/authoring/analyze", json={
@@ -292,7 +291,7 @@ def test_blank_linearizations_offer_authored_signals_and_only_openable_wires(hos
 
     operations["trajectory"]["params"] = complete | {"openings": [command.model_dump(mode="json")]}
     operations["gain"]["params"] = complete | {"openings": [boundary.model_dump(mode="json")]}
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert plan.row(key).requests("trajectory")
     assert not plan.row(key).requests("gain")
     assert [problem.path for problem in plan.diagnostics if problem.element == "gain"] == [

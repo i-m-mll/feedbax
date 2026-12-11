@@ -1,9 +1,9 @@
 """Builders shared by the tests of stability operations."""
 
-from feedbax.application.composition import load_application
 from feedbax.contracts.stored_model import StoredModelDocument
 from feedbax.contracts.task_document import StoredTaskDocument
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
+from tests.support.application_registry import application_registries
 
 
 def _model():
@@ -59,7 +59,7 @@ def _task():
 
 
 def _pair(*, model=None, task=None):
-    bundle = load_application().bundle
+    bundle = application_registries()
     pair = compile_trial_execution(
         StoredModelDocument.model_validate(model or _model()).lower(), StoredTaskDocument.model_validate(task or _task()).lower(),
         bundle.components, bundle.expression_functions, python_tasks=bundle.python_tasks,

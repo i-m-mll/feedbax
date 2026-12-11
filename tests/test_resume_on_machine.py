@@ -12,7 +12,6 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.checkpoint_projection import CheckpointOccurrenceRef
 from feedbax.contracts.execution_target import SessionTargetProfile
@@ -35,6 +34,7 @@ from tests.support.publication_gate import publication_gate
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, evidence, verify_authorization
 from tests.support.store_transport import loopback_store
 from tests.support.canonical_train_admission import saved_chain
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 
 host = host_fixture
 ISSUER_KEY = b"fixture issuing key for Resume on a machine"
@@ -108,7 +108,7 @@ def test_a_lost_train_resumes_on_a_second_machine(host, tmp_path, monkeypatch):
         session = venue_jobs(driver, first.id)
         # The control is the same project run whole on this Mac in a Store of its own, so the cut's request has no
         # result here before its continuation comes home.
-        control_folders = ProjectFolderService(tmp_path / "control-projects")
+        control_folders = ProjectFolderService(tmp_path / "control-projects", application_registries())
         control_plan, _, _ = saved_chain(control_folders, updates=64, every=16)
         assert control_plan.plan.requests == reviewed.plan.requests
         control_items = local_jobs.admit_plan(control_folders, control_plan, run_keys=(prefix, child), token="control").items

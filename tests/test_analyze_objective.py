@@ -11,7 +11,7 @@ import pytest
 
 from feedbax.analysis.operation_inputs import SampledTask
 from feedbax.analysis.operations import DatasetOutput, OperationDeclaration
-from feedbax.application.bundle import new_application_registry_bundle
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.operation import DatasetPort, JaxOperation, ModelPort, TaskPort
@@ -91,7 +91,7 @@ def test_loaded_analyze_reads_and_tracks_only_the_objective_its_operation_reques
         "inputs": analyze["inputs"] | {"model": {"kind": "loaded_model", "source": {"document": "imported"}}},
     }
     project = "analysis-objective"
-    save_project(ProjectFolderService(tmp_path).root / project, Project.model_validate(raw))
+    save_project(ProjectFolderService(tmp_path, application_registries()).root / project, Project.model_validate(raw))
     url = f"/api/projects/{project}"
 
     def expect(response, status=200):

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from feedbax.component_registry import ComponentRegistry
 
 import jax
 import jax.numpy as jnp
@@ -17,6 +16,7 @@ from feedbax.runtime.graph import init_state_from_component
 from feedbax.builtins.mechanics.linear_state_space import LinearStateSpace
 from feedbax.builtins.runtime.components import Constant, Gain, Sum
 from feedbax.builtins.runtime.graph_channel_adapters import materialize_additive_channel_adapters
+from tests.support.application_registry import installed_component_registry
 from tests.support.graph_compiler_test_support import spec_to_graph
 
 
@@ -107,7 +107,7 @@ def test_edge_additive_channel_adapter_materializes_sum_and_runs() -> None:
         (adapter_id, "output", "readout", "input"),
     }
 
-    graph = spec_to_graph(spec, ComponentRegistry())
+    graph = spec_to_graph(spec, installed_component_registry())
     state = init_state_from_component(graph)
     outputs, _ = graph(
         {"perturbation.feedback": jnp.asarray(3.0)},
@@ -146,7 +146,7 @@ def test_input_additive_channel_adapter_wraps_existing_input_binding() -> None:
         output_bindings={"output": ("readout", "output")},
     )
 
-    graph = spec_to_graph(spec, ComponentRegistry())
+    graph = spec_to_graph(spec, installed_component_registry())
     state = init_state_from_component(graph)
     outputs, _ = graph(
         {
@@ -200,7 +200,7 @@ def test_input_additive_channel_adapter_binds_direct_model_input() -> None:
         output_bindings={"state": ("mechanics", "state")},
     )
 
-    graph = spec_to_graph(spec, ComponentRegistry())
+    graph = spec_to_graph(spec, installed_component_registry())
     state = init_state_from_component(graph)
     outputs, _ = graph(
         {

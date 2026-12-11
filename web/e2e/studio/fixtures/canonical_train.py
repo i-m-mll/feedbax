@@ -23,10 +23,10 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.completion import completion_checkpoint
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.browser_seed_actions import FileSeed, HomeSeed, NonSeed, print_action
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.saved_project import save_project
@@ -184,7 +184,7 @@ def write_project(home: str, project_id: str, project: Project) -> str:
     """Write ``project`` as the folder ``project_id`` of the Studio home ``home``."""
     root = AppPaths.resolve(instance_root=Path(home)).web / "projects" / project_id
     save_project(root, project, name=project_id)
-    return ProjectFolderService(root.parent).open(project_id).snapshot.project_id
+    return ProjectFolderService(root.parent, application_registries()).open(project_id).snapshot.project_id
 
 
 def last_train_loss(events, attempt: str):
@@ -210,7 +210,7 @@ def observe(
     home: Path, project: str, revision: str, attempt: str, stopped_attempt: str, successor_attempt: str,
 ):
     paths = AppPaths.resolve(instance_root=home)
-    folders = ProjectFolderService(paths.web / "projects")
+    folders = ProjectFolderService(paths.web / "projects", application_registries())
     host = HostClient(paths.host, interpreter=None)
     service = ProjectPlanService(folders, JobService(host, new_application_registry_bundle()))
     train = RunKey("default", "train", "default")
@@ -326,7 +326,7 @@ def observe_swept(home: Path, project: str, successors: list[str]):
     host = HostClient(paths.host, interpreter=None)
     jobs = {job["id"]: job for job in host.jobs_snapshot(project=project, start_host=False)["jobs"]}
     events = host.events(projects=(project,), limit=1024)["events"]
-    root = ProjectFolderService(paths.web / "projects").read_plan(project, revision=None).store_path
+    root = ProjectFolderService(paths.web / "projects", application_registries()).read_plan(project, revision=None).store_path
     result = {}
     for attempt in successors:
         job = jobs[attempt]
@@ -371,7 +371,7 @@ def observe_swept(home: Path, project: str, successors: list[str]):
 
 def observe_history(home: Path, project: str, revision: str):
     paths = AppPaths.resolve(instance_root=home)
-    folders = ProjectFolderService(paths.web / "projects")
+    folders = ProjectFolderService(paths.web / "projects", application_registries())
     host = HostClient(paths.host, interpreter=None)
     service = ProjectPlanService(folders, JobService(host, new_application_registry_bundle()))
     view = service.read(project, revision=revision)

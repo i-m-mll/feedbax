@@ -5,7 +5,7 @@ import json
 import numpy as np
 import pytest
 
-from feedbax.application.bundle import new_application_registry_bundle
+from tests.support.application_registry import new_application_registry_bundle
 from feedbax.builtins.operations import TrialSpeedParameters, trial_speed
 from feedbax.compiler.model_signals import boundary_signal_port
 from feedbax.contracts.model_input import InitialModelSource, encode_document_input
@@ -134,7 +134,7 @@ def test_planned_observations_refuse_a_figure_bound_to_hidden_state():
         },
     }
     memo = ProjectPlanMemo()
-    plan = compile_project(Project.model_validate(raw), operations=registry.operations, memo=memo)
+    plan = compile_project(Project.model_validate(raw), registry, memo=memo)
     rollout = next(run for run in plan.runs if run.kind == "evaluate")
     variables = rollout.dataset_port.variables
     assert _STATE not in variables
@@ -151,14 +151,14 @@ def test_planned_observations_refuse_a_figure_bound_to_hidden_state():
     assert {key.name for key in plan.elements} == {"speed"}
 
     raw["documents"]["point-mass"]["payload"]["ports"]["outputs"]["velocity"]["label"] = "Hand velocity"
-    renamed = compile_project(Project.model_validate(raw), operations=registry.operations, memo=memo)
+    renamed = compile_project(Project.model_validate(raw), registry, memo=memo)
     current = next(run for run in renamed.runs if run.kind == "evaluate")
     assert current.request_id == rollout.request_id
     assert renamed.requests[current.request_id] == plan.requests[rollout.request_id]
     assert current.dataset_port.variables[_output("velocity")].label == "Hand velocity"
 
     del raw["steps"]["rollout"]["base"]["inline"]["params"]["retention"]
-    with_state = compile_project(Project.model_validate(raw), operations=registry.operations, memo=memo)
+    with_state = compile_project(Project.model_validate(raw), registry, memo=memo)
     raw_port = next(run.dataset_port for run in with_state.runs if run.kind == "evaluate")
     field = raw_port.variables[_STATE]
     assert field.dtype == "float"
@@ -276,7 +276,7 @@ def test_a_listed_retention_keeps_those_fields_and_every_per_trial_field(tmp_pat
 
     def plan(retention):
         params["retention"] = retention
-        return compile_project(Project.model_validate(raw), operations=registry.operations)
+        return compile_project(Project.model_validate(raw), registry)
 
     full = next(run for run in plan("raw_states").runs if run.kind == "evaluate").dataset_port.variables
     kept = [_STATE, _output("velocity"), signal]
@@ -363,7 +363,7 @@ def test_a_retention_list_keeps_a_recurrent_network_s_hidden_state(tmp_path):
 
     def plan(retention):
         params["retention"] = retention
-        return compile_project(Project.model_validate(raw), operations=registry.operations)
+        return compile_project(Project.model_validate(raw), registry)
 
     full = next(run for run in plan("raw_states").runs if run.kind == "evaluate").dataset_port.variables
     narrowed = plan(kept)
@@ -424,7 +424,7 @@ def test_plan_states_the_bytes_an_evaluate_will_keep(tmp_path):
 
     def planned(count, retention):
         params.update(trial_set={"kind": "sample", "count": count}, retention=retention)
-        plan = compile_project(Project.model_validate(raw), operations=registry.operations)
+        plan = compile_project(Project.model_validate(raw), registry)
         assert not plan.diagnostics
         return next(run for run in plan.runs if run.kind == "evaluate").kept_size
 

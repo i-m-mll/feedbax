@@ -29,6 +29,7 @@ from feedbax.project_folder import SavedPlanMemo, compile_saved_project
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanRead
+from tests.support.application_registry import application_registries
 from tests.support.documents import editing
 from tests.support.project_analyze_plan import _operations
 from tests.support.project_report_plan import _REPORT, _compile, report_project
@@ -53,28 +54,28 @@ def test_snapshot_projects_report_completeness_apart_from_the_authored_presence(
     save_project(root, project, name="reach")
     report_path = root / "documents/velocity-report.json"
     original = report_path.read_bytes()
-    client = TestClient(create_app(projects_dir=tmp_path))
-    url = "/api/projects/reach"
-    opened = client.get(url).json()
-    assert opened["report_values"] == {
-        "velocity-report": {"completeness": "complete"},
-        "partial-report": {"completeness": "allow_omissions"},
-    }
-    assert "completeness" not in opened["project"]["documents"]["velocity-report"]["payload"]
+    with TestClient(create_app(projects_dir=tmp_path)) as client:
+        url = "/api/projects/reach"
+        opened = client.get(url).json()
+        assert opened["report_values"] == {
+            "velocity-report": {"completeness": "complete"},
+            "partial-report": {"completeness": "allow_omissions"},
+        }
+        assert "completeness" not in opened["project"]["documents"]["velocity-report"]["payload"]
 
-    def edit(revision, change):
-        response = client.patch(url, json={
-            "revision": revision, "address": {"kind": "document", "id": "velocity-report"},
-            "patches": [change | {"path": "/payload/completeness"}],
-        })
-        assert response.status_code == 200, response.text
-        return response.json()
+        def edit(revision, change):
+            response = client.patch(url, json={
+                "revision": revision, "address": {"kind": "document", "id": "velocity-report"},
+                "patches": [change | {"path": "/payload/completeness"}],
+            })
+            assert response.status_code == 200, response.text
+            return response.json()
 
-    saved = edit(opened["revision"], {"op": "add", "value": "allow_omissions"})
-    assert saved["report_values"]["velocity-report"]["completeness"] == "allow_omissions"
-    edit(saved["revision"], {"op": "remove"})
-    assert client.get(url).json()["report_values"] == opened["report_values"]
-    assert report_path.read_bytes() == original
+        saved = edit(opened["revision"], {"op": "add", "value": "allow_omissions"})
+        assert saved["report_values"]["velocity-report"]["completeness"] == "allow_omissions"
+        edit(saved["revision"], {"op": "remove"})
+        assert client.get(url).json()["report_values"] == opened["report_values"]
+        assert report_path.read_bytes() == original
 
 
 def test_an_empty_report_keeps_its_row_and_reports_the_old_figure_input(tmp_path):
@@ -83,7 +84,7 @@ def test_an_empty_report_keeps_its_row_and_reports_the_old_figure_input(tmp_path
         report["blocks"] = []
     save_project(tmp_path / "reach", project)
 
-    plan = ProjectFolderService(tmp_path, operations=_operations()).read_plan("reach", revision=None)
+    plan = ProjectFolderService(tmp_path, application_registries(operations=_operations())).read_plan("reach", revision=None)
     window = ProjectPlanRead.without_history(plan).window_map()
     (row,) = [row for row in window.rows if row.key.step == "report"]
     assert row.status.value == "cannot_run"
@@ -98,7 +99,7 @@ def test_report_binds_the_typed_figure_and_preserves_other_requests():
     operations = _operations()
     upstream = deepcopy(project)
     upstream.steps.pop("report")
-    original = compile_project(upstream, operations=operations)
+    original = compile_project(upstream, application_registries(operations=operations))
     plan = _compile(project, operations)
     assert not plan.diagnostics
     assert len(plan.requests) == len(original.requests) + 1
@@ -274,7 +275,7 @@ def test_wrong_or_ambiguous_figure_ref_is_refused_and_text_report_needs_no_regis
                     }
                 }
             }
-        )
+        ), application_registries()
     )
     assert not text.diagnostics
     request = decode_request(
@@ -376,8 +377,8 @@ def compile_forty_step_project(tmp_path):
 
     def read(text, *source_runs):
         return compile_saved_project(
-            text, project_id="reaching", store=text.store_path, readers=BaseReaders(),
-            operations=operations, memo=memo, source_runs=source_runs,
+            text, application_registries(operations=operations), project_id="reaching", store=text.store_path,
+            readers=BaseReaders(), memo=memo, source_runs=source_runs,
         ).plan
 
     return project, operations, save, read
@@ -405,7 +406,7 @@ def test_analyze_edit_only_lowers_the_edited_steps_rows(compile_forty_step_proje
     assert lowered == [key]
 
     first_compile()
-    expected = compile_project(text.project, operations=operations, source_runs=(key,))
+    expected = compile_project(text.project, application_registries(operations=operations), source_runs=(key,))
     assert len(revised.steps) == 40
     assert not expected.diagnostics
     assert replace(revised, requests={}, documents={}) == replace(expected, requests={}, documents={})

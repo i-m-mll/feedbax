@@ -4,7 +4,6 @@ import jax
 import numpy as np
 
 from feedbax.analysis.operations import OperationRegistry
-from feedbax.application.composition import load_application
 from tests.support.commands import command_on
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import BoundMember
@@ -23,6 +22,7 @@ from tests.support import driven_probe
 from tests.support.host import wait_until
 from tests.support.saved_project import save_project
 from tests.support.managed_dynamics_operations import dynamics_project
+from tests.support.application_registry import application_registries
 
 _OPERATION = "driven_probe.driven_rollout"
 _PLAIN = "driven_probe.plain_rollout"
@@ -54,10 +54,10 @@ def test_plan_refuses_a_driven_input_that_the_task_also_drives():
         driven_probe.driven_rollout, callable_declaration(driven_probe.driven_rollout), key=_OPERATION,
         source=DistributionSource("driven-probe", "driven-probe", "1"),
     )
-    plan = compile_project(Project.model_validate(_project(task_drives=True)), operations=operations)
+    plan = compile_project(Project.model_validate(_project(task_drives=True)), application_registries(operations=operations))
     (problem,) = [problem for problem in plan.diagnostics if problem.step == "analyze"]
     assert (problem.element, problem.path) == ("probe", "payload.operations.probe.inputs.task")
-    plan = compile_project(Project.model_validate(_project(task_drives=False)), operations=operations)
+    plan = compile_project(Project.model_validate(_project(task_drives=False)), application_registries(operations=operations))
     assert not plan.diagnostics, plan.diagnostics
 
 
@@ -68,7 +68,7 @@ def _run_analysis(raw, request, bundle, tmp_path, monkeypatch):
     host = request.getfixturevalue("inline_host")
     host.policy(compute=1, light=1)
     projects = tmp_path / "projects"
-    folders = ProjectFolderService(projects, operations=bundle.operations, training_methods=bundle.training_methods)
+    folders = ProjectFolderService(projects, bundle)
     save_project(folders.root / "driven", Project.model_validate(raw))
     review = folders.read_plan("driven", revision=None)
     assert not review.plan.diagnostics, review.plan.diagnostics
@@ -89,7 +89,7 @@ def _rerun_on_initial_model(receipt, store, operation, settings):
     source, _ = model_product_source(model, artifacts=store)
     content, data = encode_document_input(source.initial)
     store.store_object(data)
-    registry = load_application().bundle
+    registry = application_registries()
     with jax.enable_x64(False):
         return run_operation(
             registry.operations.resolve(operation), settings,

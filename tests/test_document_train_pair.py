@@ -14,13 +14,11 @@ import pytest
 from feedbax.builtins.training import StandardTrainingSettings, supervised_gradient
 from feedbax.execution import trial_resolution as trial_execution
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution, resolve_trial_execution
-from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project_sweep import model_field_path
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import load_text_project
 from feedbax.planner.project_plan import PlanRequests, ProjectPlanMemo, RunKey, compile_project
-from feedbax.application.composition import load_application
 from feedbax.planner.project_plan_io import dump_plan_requests, load_plan_requests
 from feedbax.contracts.request_identity import decode_request, encode_request
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
@@ -29,15 +27,15 @@ from feedbax.contracts.jobs import JobStatus
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
 from feedbax.runtime._graph_key_schedule import model_initialization_key
 from feedbax.tasks.document import TaskParameters
-from feedbax.application.composition import application_python_tasks
 from feedbax.host.evaluate_worker import score_paired_validation
 from feedbax.training.method_runtime import TrainingLoop, initialize_method, replica_value
-from feedbax.training.methods import TrainingMethodRegistry
+from feedbax.training.methods import TrainingMethodRegistry, register_training_method
 from feedbax.web.services import project_plan as window_service
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.saved_project import save_project
 from tests.support.document_train_pair import two_optimizer_rates, document_project
 from tests.support.document_train_pair import authored  # noqa: F401 -- pytest fixture
+from tests.support.application_registry import application_registries, installed_component_registry
 
 
 @pytest.fixture
@@ -60,7 +58,7 @@ def prepared_trials(monkeypatch, first_compile):
 
 def test_bounded_train_and_evaluate_share_trial_objective(authored):
     functions, model, task, objective = authored
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     seed = 10
     validation_key = jr.key(3)
     paired = compile_trial_execution(
@@ -68,7 +66,7 @@ def test_bounded_train_and_evaluate_share_trial_objective(authored):
         task,
         registry,
         functions,
-        python_tasks=application_python_tasks(),
+        python_tasks=application_registries().python_tasks,
         objective=objective,
         input_bindings={"task-input": "target_pos"},
         initialization_key=model_initialization_key(seed),
@@ -80,9 +78,9 @@ def test_bounded_train_and_evaluate_share_trial_objective(authored):
         ModelAddress.from_text(paired.execution.observation_origins[0][0]).element.end.port
         == "command"
     )
-    methods = TrainingMethodRegistry()
-    methods.register_declaration(
-        supervised_gradient, callable_declaration(supervised_gradient),
+    methods = TrainingMethodRegistry("training method")
+    register_training_method(
+        methods, supervised_gradient, callable_declaration(supervised_gradient),
         key="feedbax.supervised_gradient", source=DistributionSource("feedbax", "feedbax", "0.2.0"),
     )
     method = methods.resolve("feedbax.supervised_gradient")
@@ -122,7 +120,7 @@ def test_bounded_train_and_evaluate_share_trial_objective(authored):
 def test_plan_round_trips_the_authored_task_and_objective(authored):
     _, model, task, objective = authored
     raw = document_project(authored)
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert not plan.diagnostics, plan.diagnostics
     assert plan.runs[0].admission_problem is None
     request_id, data = next(iter(plan.requests.items()))
@@ -156,7 +154,7 @@ def test_plan_refuses_each_row_with_an_unwired_linear_input(authored, prepared_t
         "renamed": {"patches": {name: {"value": "Renamed readout"}}},
     }}
     two_optimizer_rates(raw)
-    plan = compile_project(Project.model_validate(raw), memo=ProjectPlanMemo())
+    plan = compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
     assert plan.runs and all(run.admission_problem is not None for run in plan.runs)
     assert len(prepared_trials) == 2
     original = controller["interior"]["components"]["readout"]["label"]
@@ -178,7 +176,7 @@ def test_plan_reports_every_component_with_invalid_parameters(authored):
         interior["components"][name] = {
             "kind": "leaf", "label": name.title(), "type": "feedbax.equinox.Linear", "fields": {},
         }
-    plan = compile_project(Project.model_validate(raw), memo=ProjectPlanMemo())
+    plan = compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
     assert sorted(
         issue.model_address.element.id for run in plan.runs for issue in run.problems
         if issue.model_address is not None and issue.model_address.element.kind == "component"
@@ -191,7 +189,7 @@ def test_plan_reports_every_unwired_required_input(authored):
     controller = model["interior"]["components"]["wrapper"]["interior"]["components"]["controller"]
     del controller["interior"]["wires"]["decode"]
     del controller["interior"]["wires"]["target"]
-    plan = compile_project(Project.model_validate(raw), memo=ProjectPlanMemo())
+    plan = compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
     assert sorted(issue.path.rsplit("/", 1)[-1] for run in plan.runs for issue in run.problems) == ["cell", "readout"]
 
 
@@ -207,7 +205,7 @@ def test_trial_refusals_keep_the_model_address_for_each_step(authored, prepared_
     )
     raw["steps"]["other"] = other
 
-    plan = compile_project(Project.model_validate(raw), memo=ProjectPlanMemo())
+    plan = compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
     assert plan.runs and all(run.admission_problem is not None for run in plan.runs)
     assert len(prepared_trials) == 1
     assert not plan.diagnostics
@@ -234,7 +232,7 @@ def test_variant_model_field_edit_asks_before_reaching_inheriting_variants(tmp_p
 
     raw = document_project(authored)
     raw["sweep"] = {"rows": {"base": {}, "compare": {"from": "base"}, "follow": {"from": "compare"}}}
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "variant", Project.model_validate(raw))
     owner = {"composites": [], "element": {"kind": "component", "id": "plant"}}
     revision = folders.read("variant").revision
@@ -264,12 +262,12 @@ def test_document_learning_rate_sweep_projects_only_after_expansion(authored, pr
         "range": {"start": 1e-4, "stop": 1e-2, "count": 3, "scale": "log"},
     }}}
     memo = ProjectPlanMemo()
-    plan = compile_project(Project.model_validate(raw), memo=memo)
+    plan = compile_project(Project.model_validate(raw), application_registries(), memo=memo)
     assert not plan.diagnostics, plan.diagnostics
     assert len(plan.requests) == len(plan.runs) == 3
     assert len(prepared_trials) == 1
     reviewed = PlanRequests.from_plan(plan)
-    restored, _ = load_plan_requests(dump_plan_requests(reviewed, None), load_application().bundle)
+    restored, _ = load_plan_requests(dump_plan_requests(reviewed, None), application_registries())
     assert restored.requests == reviewed.requests
     assert restored.documents == reviewed.documents
 
@@ -290,7 +288,7 @@ def test_document_learning_rate_sweep_projects_only_after_expansion(authored, pr
     raw["steps"]["train"]["base"]["inline"]["training_config"]["learning_rate"] = 0.004
     first_compile()
     before = len(prepared_trials)
-    refused = compile_project(Project.model_validate(raw), memo=memo)
+    refused = compile_project(Project.model_validate(raw), application_registries(), memo=memo)
     assert not refused.runs
     assert len(prepared_trials) == before + 1
     assert len(refused.diagnostics) == 3
@@ -315,8 +313,8 @@ def test_shared_trial_resolution_tracks_document_aliases_and_row_edits(authored)
 
     def compile_both():
         project = Project.model_validate(raw)
-        fast = compile_project(project, memo=memo)
-        tracked = compile_project(project, source_runs=(low, high))
+        fast = compile_project(project, application_registries(), memo=memo)
+        tracked = compile_project(project, application_registries(), source_runs=(low, high))
         assert fast == replace(tracked, selected_definitions={})
         return fast, tracked
 
@@ -349,8 +347,8 @@ def test_shared_trial_resolution_tracks_document_aliases_and_row_edits(authored)
 def test_saved_window_reuses_encoded_document_conditions(authored, tmp_path, monkeypatch):
     raw = document_project(authored)
     two_optimizer_rates(raw)
-    folders = ProjectFolderService(tmp_path)
-    evaluation_tasks = application_python_tasks()
+    folders = ProjectFolderService(tmp_path, application_registries())
+    evaluation_tasks = application_registries().python_tasks
 
     def projected(view):
         plan = view.settled.plan
@@ -411,7 +409,7 @@ def test_trial_preparation_distinguishes_effective_scientific_inputs(authored, p
         "bad-binding": {"patches": {binding: {"value": "missing-signal"}}},
     }}
     two_optimizer_rates(raw)
-    plan = compile_project(Project.model_validate(raw), memo=ProjectPlanMemo())
+    plan = compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
     original_mass = authored[1].interior.components["plant"].fields["mass"]
     assert len(prepared_trials) == 5
     assert {
@@ -435,13 +433,13 @@ def test_trial_preparation_distinguishes_effective_scientific_inputs(authored, p
 
 
 def test_managed_train_stores_only_scientific_model_names(authored):
-    from feedbax.application.bundle import new_application_registry_bundle
+    from tests.support.application_registry import new_application_registry_bundle
     from feedbax.compiler.model_document import complete_model_fields
     from feedbax.contracts.canonical_json import canonical_json_v2_bytes
     from feedbax.contracts.request_identity import request_id
 
     components = new_application_registry_bundle().components
-    plan = compile_project(Project.model_validate(document_project(authored)), components=components)
+    plan = compile_project(Project.model_validate(document_project(authored)), application_registries(components=components))
     identity, data = next(iter(plan.requests.items()))
     stored = json.loads(data)
     assert stored["schema"] == "feedbax.request.train.documents.v4"
@@ -489,7 +487,7 @@ def test_cold_plan_reuses_requests_when_authored_expressions_are_respelled(tmp_p
     save_project(tmp_path, Project.model_validate(project), name="fixture")
 
     def read_plan():
-        plan = compile_project(load_text_project(tmp_path).project)
+        plan = compile_project(load_text_project(tmp_path).project, application_registries())
         assert not plan.diagnostics, plan.diagnostics
         assert {run.key.step for run in plan.runs} == {"train", "baseline", "initial"}
         assert all(not row.problems for row in plan.rows)
@@ -533,13 +531,12 @@ def test_cold_plan_reuses_requests_when_authored_expressions_are_respelled(tmp_p
 def test_managed_admission_carries_authored_settings_and_runs_evaluate_on_cpu(host, tmp_path, authored, monkeypatch):
     from feedbax.planner.project_plan import RunKey
     from feedbax.jobs import JobService
-    from feedbax.application.composition import load_application
     from feedbax.web.services.project_folder import ProjectFolderService
     from tests.support.host import token
 
-    registry = load_application().bundle
+    registry = application_registries()
     jobs = JobService(host, registry)
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "document-pair"
     raw = document_project(authored, evaluation=True)
     payload = raw["steps"]["train"]["base"]["inline"]["settings"]
@@ -585,7 +582,7 @@ def _training_document(raw, *steps):
 
 
 def _requests(raw, step):
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert not plan.diagnostics, plan.diagnostics
     return {run.key.row: run.request_id for run in plan.runs if run.key.step == step}
 
@@ -606,7 +603,7 @@ def test_training_document_sweep_compiles_as_inline_settings(authored):
     assert shared["documents"]["training"] == stored
 
     keys = [RunKey("default", "train", f"rate={name}") for name in ("low", "high")]
-    tracked = compile_project(Project.model_validate(shared), source_runs=tuple(keys))
+    tracked = compile_project(Project.model_validate(shared), application_registries(), source_runs=tuple(keys))
     rate = "/payload/settings/optimizer/learning_rate/value"
     for key in keys:
         definition = tracked.selected_definitions[key]
@@ -620,7 +617,7 @@ def test_variant_write_through_a_step_reference_names_the_document_form(authored
     raw["sweep"] = {"rows": {"base": {}, "fast": {"patches": {
         "steps.train.base.inline.settings.optimizer.learning_rate.value": {"value": 0.01},
     }}}}
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     (problem,) = plan.diagnostics
     assert (problem.variant, problem.step) == ("fast", "train")
     assert "documents.training.payload.settings.optimizer.learning_rate.value" in problem.detail
@@ -628,7 +625,7 @@ def test_variant_write_through_a_step_reference_names_the_document_form(authored
     raw["sweep"]["rows"]["fast"]["patches"] = {
         "documents.training.payload.settings.optimizer.learning_rate.value": {"value": 0.01},
     }
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert not plan.diagnostics, plan.diagnostics
     assert len({run.request_id for run in plan.runs}) == 2
 
@@ -643,7 +640,7 @@ def test_training_document_problem_is_placed_in_the_document(authored, key, valu
 
     raw = _training_document(document_project(authored), "train")
     raw["documents"]["training"]["payload"][key] = value
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert plan.diagnostics
     for problem in plan.diagnostics:
         assert problem.document == "training"
@@ -668,7 +665,7 @@ def test_a_sweep_on_a_term_follows_the_term_when_the_terms_are_reordered(authore
         raw["steps"]["train"]["sweep"] = {"axes": {"speed_weight": {
             "path": "trial_documents.objective.terms.speed.weight.value", "values": [2, 3],
         }}}
-        plan = compile_project(Project.model_validate(raw), memo=ProjectPlanMemo())
+        plan = compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
         assert not plan.diagnostics
         weights = {
             tuple(sorted((term.id, term.weight.value) for term in kwargs["objective"].terms))
@@ -683,7 +680,7 @@ def test_a_term_is_addressed_only_by_an_id_it_has(authored, segment):
     raw["steps"]["train"]["sweep"] = {"axes": {"enabled": {
         "path": f"trial_documents.objective.terms.{segment}.enabled", "values": [True, False],
     }}}
-    plan = compile_project(Project.model_validate(raw), memo=ProjectPlanMemo())
+    plan = compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
     assert not plan.runs
     assert plan.diagnostics
     assert all(issue.step == "train" for issue in plan.diagnostics)

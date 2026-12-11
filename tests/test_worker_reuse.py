@@ -15,6 +15,7 @@ from feedbax.host.protocol import MAX_RPC_BYTES
 from tests.support import minimal_worker
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import admit, job_row, wait_until
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 
 
 def _run(host, control: Path, name: str, **modes) -> dict:
@@ -81,7 +82,6 @@ def test_worker_retires_after_a_failure_a_left_thread_or_a_changed_source(local_
 )
 def test_reused_worker_trains_the_same_checkpoints_as_a_fresh_one(private_host, tmp_path, monkeypatch, private_hosts):
     from feedbax.jobs import JobService
-    from feedbax.application.bundle import new_application_registry_bundle
     from feedbax.web.services.project_folder import ProjectFolderService
     from tests.support.desktop_background_activity import _project
 
@@ -93,7 +93,7 @@ def test_reused_worker_trains_the_same_checkpoints_as_a_fresh_one(private_host, 
     registries = new_application_registry_bundle()
 
     def train(host: HostClient, name: str) -> dict:
-        folders = ProjectFolderService(projects[name])
+        folders = ProjectFolderService(projects[name], application_registries())
         plan = folders.read_plan("reach", revision=None)
         (run,) = plan.plan.runs
         (item,) = JobService(host, registries).admit_plan(folders, plan, run_keys=(run.key,), token=name).items

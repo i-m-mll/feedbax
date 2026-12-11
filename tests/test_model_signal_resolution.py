@@ -6,7 +6,6 @@ from importlib.resources import files
 import jax
 import numpy as np
 
-from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler.model_document import lower_model_document
 from feedbax.compiler.model_signals import boundary_signal_port, resolve_model_signals
 from feedbax.compiler.resolution import resolve_graph_parameters
@@ -14,6 +13,7 @@ from feedbax.contracts.expression_units import UNITS
 from feedbax.contracts.expression_values import LENGTH, TIME, ValueBase, ValueType
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.stored_model import StoredModelDocument
+from tests.support.application_registry import installed_component_registry
 
 
 def _example():
@@ -23,7 +23,7 @@ def _example():
 
 
 def _resolve(payload):
-    components = ComponentRegistry()
+    components = installed_component_registry()
     model = StoredModelDocument.model_validate(payload).lower()
     lowered = lower_model_document(model, components)
     prototypes = {lowered.graph.input_bindings["target_pos"]: jax.ShapeDtypeStruct((2,), np.float32)}

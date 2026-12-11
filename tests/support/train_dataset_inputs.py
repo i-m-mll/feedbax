@@ -53,11 +53,7 @@ def budget_project(*, bound: bool = True, arms: dict[str, str] = ARMS) -> dict:
 
 
 def compile_budget(bundle, raw):
-    return compile_project(
-        Project.model_validate(raw), components=bundle.components, functions=bundle.expression_functions,
-        python_tasks=bundle.python_tasks, operations=bundle.operations, synthesis_methods=bundle.synthesis_methods,
-        training_methods=bundle.training_methods,
-    )
+    return compile_project(Project.model_validate(raw), bundle)
 
 
 def run_budgets(host, folders, review, *steps: str, again: bool = False) -> list[dict]:

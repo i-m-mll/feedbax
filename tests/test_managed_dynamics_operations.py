@@ -20,6 +20,7 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.planner.project_plan import RunKey
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.application_registry import application_registries
 from tests.support.checked_runs import whole_train_runs
 from tests.support.host import job_row, token, wait_until
 from tests.support.saved_project import save_project
@@ -38,7 +39,7 @@ def test_pca_authoring_offers_only_the_bound_rollout_clock(host, tmp_path, monke
     project["steps"]["rollout"]["inputs"]["subject"]["checkpoint"] = checkpoint
     layer = project["documents"]["dynamics-analysis"]["payload"]["views"]["pc-plane"]["figure"]["layers"]["pc-plane"]
     layer["select"] = {axis: {"index": 0}, "condition": {"index": 0}}
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     save_project(folders.root / "dynamics", Project.model_validate(project))
     with TestClient(create_app(projects_dir=folders.root, automatic_run="off")) as client:
         key = {"variant": "default", "step": "analyze", "row": "default"}
@@ -58,7 +59,7 @@ def test_analyze_saved_activity_and_fixed_points_of_trained_example(host, tmp_pa
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1, light=1)
     project = dynamics_project()
-    save_project(ProjectFolderService(tmp_path).root / "dynamics", Project.model_validate(project))
+    save_project(ProjectFolderService(tmp_path, application_registries()).root / "dynamics", Project.model_validate(project))
     url = "/api/projects/dynamics"
 
     def expect(response, code=200):
@@ -162,7 +163,7 @@ def test_pca_accepts_a_delayed_state_and_offers_only_vector_states(host, tmp_pat
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1, light=1)
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     name = "delayed-pca"
     save_project(folders.root / name, Project.model_validate(_delay_pca_project()))
     url = f"/api/projects/{name}"

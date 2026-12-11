@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 from pydantic import BaseModel
 
-from feedbax.application.composition import load_application
 from feedbax.compiler.model_document import lower_model_document
 from feedbax.compiler.set_fields import lower_trial_sets
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID, ImportedModelSource, encode_imported_model_document
@@ -39,7 +38,8 @@ from feedbax.planner.project_plan import compile_project
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
 from feedbax.tasks.document import TaskParameters
 from feedbax.training.evaluation_variant import resolve_evaluation_variant
-from feedbax.training.methods import TrainingMethodRegistry, TrainingState, training_method
+from feedbax.training.methods import TrainingMethodRegistry, TrainingState, register_training_method, training_method
+from tests.support.application_registry import application_registries
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_stored_train_payload, managed_train_project
 from tests.support.model_input_defaults import _model
 
@@ -47,7 +47,7 @@ from tests.support.model_input_defaults import _model
 @pytest.mark.parametrize(("driven", "expected"), [(False, 4.0), (True, 6.25)])
 @pytest.mark.parametrize("bits", [32, 64])
 def test_model_defaults_feed_an_unwired_composite_port_and_respect_an_existing_driver(driven, expected, bits):
-    bundle = load_application().bundle
+    bundle = application_registries()
     task = TaskDocument.model_validate({
         "id": "hold", "variables": [], "signals": [], "epochs": [{"id": "hold", "name": "Hold", "end": {
             "kind": "length", "length": {"kind": "literal", "value": 2, "unit": "st"},
@@ -85,7 +85,7 @@ def test_named_model_default_is_admitted_for_train_synthesize_and_evaluate(train
     raw["steps"]["check"] = managed_evaluation_step("train")
     raw["steps"]["switch"] = managed_evaluation_step("train")
     raw["steps"]["switch"]["base"]["inline"]["trial_documents"] = {"task": {"document": "check-task"}}
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
 
     assert not plan.diagnostics, plan.diagnostics
     assert {run.kind for run in plan.runs} == {"train", "synthesize", "evaluate"}
@@ -112,12 +112,12 @@ def _drive_input(state, context):
 
 @pytest.fixture
 def driven_port_project():
-    methods = TrainingMethodRegistry()
-    methods.register_declaration(
-        _drive_input, callable_declaration(_drive_input), key="test.input_driver",
+    methods = TrainingMethodRegistry("training method")
+    register_training_method(
+        methods, _drive_input, callable_declaration(_drive_input), key="test.input_driver",
         source=DistributionSource("test", "test", "0"),
     )
-    registry = replace(load_application().bundle, training_methods=methods)
+    registry = replace(application_registries(), training_methods=methods)
     raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     train = raw["steps"]["train"]["base"]["inline"]
     train.update(method="test.input_driver", settings={})
@@ -145,7 +145,7 @@ def test_input_driver_refusals_appear_on_the_train_method(driven_port_project, f
         del port["default"]
     else:
         task["signals"]["target_pos"] = signal
-    plan = compile_project(Project.model_validate(raw), training_methods=registry.training_methods)
+    plan = compile_project(Project.model_validate(raw), registry)
     (run,) = plan.runs
     assert run.admission_problem.path == "/method" and reason in run.admission_problem.detail
     with pytest.raises(ValueError, match=r"^/method: Input driver"):
@@ -158,7 +158,7 @@ def test_input_driver_refusals_appear_on_the_train_method(driven_port_project, f
 def test_method_driven_input_defaults_overrides_and_native_evaluate(driven_port_project, tmp_path):
     registry, raw, _, task_payload, _, signal = driven_port_project
     raw["steps"]["check"] = managed_evaluation_step("train")
-    plan = compile_project(Project.model_validate(raw), training_methods=registry.training_methods)
+    plan = compile_project(Project.model_validate(raw), registry)
     assert not plan.diagnostics and not any(run.admission_problem for run in plan.runs), plan.diagnostics
     train = next(run for run in plan.runs if run.key.step == "train")
     store = ImmutableArtifactBlobProvider(tmp_path)
@@ -238,7 +238,7 @@ def test_method_driven_input_defaults_overrides_and_native_evaluate(driven_port_
 def test_placed_evaluate_uses_its_tasks_binding_of_a_defaulted_input(driven_port_project, source_binding, tmp_path):
     registry, raw, train, train_task, _, signal = driven_port_project
     if source_binding != "method":
-        registry = load_application().bundle
+        registry = application_registries()
         train["method"] = "feedbax.supervised_gradient"
     signal["cells"]["move"]["value"] = "[0.4, 0.15]"
     check_task = deepcopy(train_task)
@@ -252,7 +252,7 @@ def test_placed_evaluate_uses_its_tasks_binding_of_a_defaulted_input(driven_port
 
     def plan_project():
         return compile_project(
-            Project.model_validate(raw), training_methods=registry.training_methods,
+            Project.model_validate(raw), registry,
             readers=BaseReaders(imported_model=imported_model_reader(store.root)),
         )
 
@@ -358,7 +358,7 @@ def test_placed_evaluate_uses_its_tasks_binding_of_a_defaulted_input(driven_port
 
 
 def test_evaluate_variation_refuses_removing_a_required_public_input():
-    registry = load_application().bundle
+    registry = application_registries()
     documents = lower_stored_trial_documents(managed_stored_train_payload()["trial_documents"])
     source = lower_model_document(documents.model.with_keyed_root_ports(), registry.components).graph
     patch = OverridePatch(path="graph.input_ports", op="replace", value=[])

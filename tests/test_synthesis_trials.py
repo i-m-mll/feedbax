@@ -9,8 +9,6 @@ import numpy as np
 import pytest
 
 from feedbax.analysis.operations import DatasetOutput, operation
-from feedbax.application.bundle import new_application_registry_bundle
-from feedbax.application.composition import load_application
 from feedbax.builtins.linear_synthesis import LqgSettings, lqg
 from feedbax.builtins.synthesis import ConstantParametersSettings, constant_parameters
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
@@ -33,8 +31,9 @@ from feedbax.persistence.effective_success import SuccessView, store_request
 from feedbax.planner.project_plan import PlannedRun, RunKey, compile_project
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
 from feedbax.synthesis.linear_methods import ObserverGains, SampledTrials, linear_synthesis_method
-from feedbax.synthesis.methods import SynthesisMethodRegistry, synthesis_method
+from feedbax.synthesis.methods import SynthesisMethodRegistry, register_synthesis_method, synthesis_method
 from feedbax.tasks.document import TaskParameters
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 
 _STEP = RunKey("default", "synthesize-controller", "default")
 _METHOD = "feedbax.test_zero_with_trials"
@@ -57,13 +56,13 @@ def _zero_with_trials(problem, settings, *, trials):
 
 @pytest.fixture(scope="module")
 def registry():
-    methods = SynthesisMethodRegistry()
-    methods.register_declaration(
-        _zero_with_trials, callable_declaration(_zero_with_trials), key=_METHOD,
+    methods = SynthesisMethodRegistry("synthesis method")
+    register_synthesis_method(
+        methods, _zero_with_trials, callable_declaration(_zero_with_trials), key=_METHOD,
         source=DistributionSource("feedbax", "feedbax", "test"),
     )
     methods.seal()
-    return replace(load_application().bundle, synthesis_methods=methods)
+    return application_registries(synthesis_methods=methods)
 
 
 def _port(component, port):
@@ -115,11 +114,7 @@ def _request(registry, entries) -> SynthesisRequestSpec:
     step = raw["steps"]["synthesize-controller"]
     step["base"]["inline"]["method"] = _METHOD
     step["set_fields"] = {"bank": {"axis": {"set": "bank"}, "sampling": {"kind": "weighted"}}}
-    plan = compile_project(
-        Project.model_validate(raw), source_runs=(_STEP,), components=registry.components,
-        functions=registry.expression_functions, python_tasks=registry.python_tasks,
-        synthesis_methods=registry.synthesis_methods,
-    )
+    plan = compile_project(Project.model_validate(raw), registry, source_runs=(_STEP,))
     run = plan.row(_STEP)
     assert isinstance(run, PlannedRun) and not run.problems, run
     spec = decode_request(plan.requests[run.request_id], plan.documents.__getitem__).spec
@@ -237,11 +232,13 @@ def test_a_synthesize_step_reads_an_upstream_analyze_dataset_its_method_declares
     bundle.operations.register_declaration(
         _measured_moments, callable_declaration(_measured_moments), key="feedbax.test_moments", source=source,
     )
-    bundle.synthesis_methods.register_declaration(
-        _with_diagnostic, callable_declaration(_with_diagnostic), key="feedbax.test_with_diagnostic", source=source,
+    register_synthesis_method(
+        bundle.synthesis_methods, _with_diagnostic, callable_declaration(_with_diagnostic),
+        key="feedbax.test_with_diagnostic", source=source,
     )
-    bundle.synthesis_methods.register_declaration(
-        _echo_moments, callable_declaration(_echo_moments), key="feedbax.test_echo_moments", source=source,
+    register_synthesis_method(
+        bundle.synthesis_methods, _echo_moments, callable_declaration(_echo_moments),
+        key="feedbax.test_echo_moments", source=source,
     )
     bundle.seal()
     monkeypatch.setattr(light_worker, "operation_application", lambda: bundle)
@@ -264,10 +261,7 @@ def test_a_synthesize_step_reads_an_upstream_analyze_dataset_its_method_declares
     step = raw["steps"]["synthesize-controller"]
     step["base"]["inline"]["method"] = "feedbax.test_echo_moments"
     step["inputs"] = {"moments": {"step": "measure", "element": "moments", "product": "moments"}}
-    plan = compile_project(
-        Project.model_validate(raw), components=bundle.components, functions=bundle.expression_functions,
-        python_tasks=bundle.python_tasks, synthesis_methods=bundle.synthesis_methods, operations=bundle.operations,
-    )
+    plan = compile_project(Project.model_validate(raw), bundle)
     assert not [problem for problem in plan.diagnostics if problem.step in {"source", "measure", "synthesize-controller"}]
     run = plan.row(_STEP)
     assert isinstance(run, PlannedRun) and not run.problems, run

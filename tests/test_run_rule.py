@@ -20,6 +20,7 @@ from feedbax.contracts.expression_text import (
     RuleBest, RuleChoice, RuleCondition, RuleInterval, RuleWithout, parse, parse_rule,
 )
 from tests.support.saved_update_series import definition
+from tests.support.application_registry import application_registries
 
 
 def test_rule_forms_parse_into_separate_terms() -> None:
@@ -87,7 +88,7 @@ def _swept(seeds: range, rule: str) -> dict:
 
 
 def _evaluations(raw: dict) -> list:
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert not plan.diagnostics, plan.diagnostics
     return [run for run in plan.runs if run.kind == "evaluate"]
 
@@ -110,7 +111,7 @@ def test_best_per_axis_plans_one_ranked_row_per_group() -> None:
 @pytest.mark.parametrize("rule", ["sed=0", "lost<0.1", "seed=9", "seed>9"])
 def test_a_rule_is_refused_on_its_field(rule: str) -> None:
     """A mistyped axis, an unknown final metric, an absent axis value and an empty choice are refused at ``where.rule``."""
-    plan = compile_project(Project.model_validate(_swept(range(2), rule)))
+    plan = compile_project(Project.model_validate(_swept(range(2), rule)), application_registries())
     [problem] = [problem for problem in plan.diagnostics if problem.step == "baseline"]
     assert problem.path == "inputs.subject.where.rule"
 
@@ -121,7 +122,7 @@ def test_metric_conditions_plan_one_fixed_row_per_candidate():
     # The reader need not author a sweep to get one row per candidate.
     del raw["steps"]["baseline"]["sweep"]
     raw["steps"]["train"]["base"]["inline"]["training_config"]["replicates"] = 2
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert not plan.diagnostics, plan.diagnostics
     assert all("train_loss" in run.metric_names for run in plan.runs if run.kind == "train")
     candidates = [run for run in plan.runs if run.kind == "evaluate"]
@@ -167,7 +168,7 @@ def test_without_chooses_the_runs_an_optional_axis_keeps_and_none_it_adds() -> N
 
 def test_without_an_axis_the_producer_does_not_sweep_is_refused_naming_it() -> None:
     """A renamed or removed axis is refused at the rule, not read as choosing every run."""
-    plan = compile_project(Project.model_validate(_swept(range(2), "without dose")))
+    plan = compile_project(Project.model_validate(_swept(range(2), "without dose")), application_registries())
     [problem] = [problem for problem in plan.diagnostics if problem.step == "baseline"]
     assert problem.path == "inputs.subject.where.rule" and "dose is not swept" in problem.detail
 

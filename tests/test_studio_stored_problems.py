@@ -16,6 +16,7 @@ from tests.support.managed_train_fixture import managed_evaluation_step
 from tests.support.saved_project import save_project
 from tests.support.evaluate_documents import MASS, _based, _data, _model, _reads, with_mass
 from tests.support.saved_update_series import definition
+from tests.support.application_registry import application_registries
 
 
 _PROJECT = "stored-problems"
@@ -374,7 +375,7 @@ def test_model_projection_refuses_a_wrong_trial_document_kind(tmp_path, binding,
 ])
 def test_studio_edit_is_written_and_reopened_at_its_authored_place(tmp_path, monkeypatch, seed, witness):
     """Catch a command that refuses an editable value, reports only a preview Problem, or loses its place on reopen."""
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / _PROJECT, Project.model_validate(seed()))
     app = create_app(projects_dir=tmp_path, automatic_run="off")
     with TestClient(app) as client:

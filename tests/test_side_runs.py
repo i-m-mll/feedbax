@@ -4,8 +4,6 @@ import json
 from datetime import UTC, datetime
 
 import pytest
-
-from feedbax.application.composition import load_application
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_sweep import SetValue
 from feedbax.contracts.side_run import side_run_scope
@@ -23,6 +21,7 @@ from feedbax.web.services.set_authoring import set_edit
 from feedbax.web.services.side_runs import SideRunRefused, SideRuns, side_run_address
 from tests.support.host import job_row, token, wait_until
 from tests.support.managed_train_fixture import managed_stored_train_payload
+from tests.support.application_registry import application_registries
 
 _RATE = "settings.optimizer.learning_rate.value"
 _SLOW = RunKey("default", "train", "rate=slow")
@@ -43,11 +42,8 @@ def _train_step() -> dict:
 @pytest.fixture
 def setup(inline_host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    registries = load_application().bundle
-    folders = ProjectFolderService(
-        tmp_path / "projects", components=registries.components, functions=registries.expression_functions,
-        python_tasks=registries.python_tasks, training_methods=registries.training_methods,
-    )
+    registries = application_registries()
+    folders = ProjectFolderService(tmp_path / "projects", registries)
     snapshot = folders.new("sides").snapshot
     snapshot = folders.create_files(snapshot.project_id, StudioProjectCreateFiles.model_validate({
         "revision": snapshot.revision, "files": [{"kind": "step", "id": "train", "step": _train_step()}],
@@ -91,12 +87,17 @@ def test_a_copy_has_one_request_under_any_value_id_and_as_an_exception():
         for value in ("run", "run-3")
     ]
     requests = [
-        compile_project(edited).row(RunKey("default", "train", f"rate=slow--run={value}")).request_id
+        compile_project(
+            edited, application_registries(),
+        ).row(RunKey("default", "train", f"rate=slow--run={value}")).request_id
         for edited, value in zip(under, ("run", "run-3"), strict=True)
     ]
-    exception = compile_project(project({"exceptions": {"changed": {"where": {"rows": ["rate=slow"]}, "patches": patch}}}))
+    exception = compile_project(
+        project({"exceptions": {"changed": {"where": {"rows": ["rate=slow"]}, "patches": patch}}}),
+        application_registries(),
+    )
     assert requests[0] == requests[1] == exception.row(_SLOW).request_id
-    assert requests[0] != compile_project(project({})).row(_SLOW).request_id
+    assert requests[0] != compile_project(project({}), application_registries()).row(_SLOW).request_id
 
 
 def test_a_side_run_changes_nothing_in_the_project_and_promotes_to_a_copy_with_its_result(setup):

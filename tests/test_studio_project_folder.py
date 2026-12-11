@@ -28,7 +28,9 @@ from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project_sweep import model_field_path
 from feedbax.contracts.project import InlineBase, Project, StepBase, member_name
 from feedbax.builtins.training import StandardTrainingSettings, supervised_gradient
-from feedbax.application.project_writer import dump_text_project
+from feedbax.contracts.project_io import dump_text_project
+from feedbax.contracts.stored_regions import DECLARED_REGIONS
+from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.contracts.project_io import ProjectConfiguration, load_text_project
 from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.contracts.studio_place import definition_place, path_parts
@@ -37,9 +39,9 @@ from feedbax.contracts.studio_authoring import StudioAuthoringChange
 from feedbax.contracts.studio_project import PresentationDocument
 from feedbax.contracts.task_document import BLANK_STORED_TASK, STORED_TASK_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.training_document import TRAINING_DOCUMENT_KEYS, TRAINING_DOCUMENT_SCHEMA_ID
-from feedbax.application.bundle import new_application_registry_bundle
+from feedbax.application.bundle import ApplicationRegistryBundle
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
-from feedbax.training.methods import TrainingMethodDeclaration, TrainingMethodRegistry
+from feedbax.training.methods import TrainingMethodDeclaration, TrainingMethodRegistry, register_training_method
 from feedbax.studio.authoring import project_train_fields
 from feedbax.studio.selection import StoredEdit, TrainSelection
 from feedbax.contracts.matrix_core import apply_override_patches
@@ -51,6 +53,7 @@ from tests.support.managed_train_fixture import managed_train_project
 from tests.support.event_stream import frames_until
 from tests.support.hang import HANG_SECONDS
 from tests.support.saved_project import save_project
+from tests.support.application_registry import application_registries
 
 
 _URL = "/api/projects/reach"
@@ -65,7 +68,14 @@ _SEED = "seed"
 
 
 @pytest.fixture
-def study(tmp_path: Path):
+def serve():
+    """Open a client of a Studio over a projects folder, started as Studio starts and stopped when the test ends."""
+    with ExitStack() as served:
+        yield lambda projects: served.enter_context(TestClient(create_app(projects_dir=projects)))
+
+
+@pytest.fixture
+def study(tmp_path: Path, serve):
     raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     fit = raw["steps"]["fit"] = raw["steps"].pop("train")
     fit["base"]["inline"]["seed"] = 0
@@ -83,7 +93,7 @@ def study(tmp_path: Path):
     project = Project.model_validate(raw)
     root = tmp_path / "reach"
     save_project(root, project, name="reach")
-    return root, TestClient(create_app(projects_dir=tmp_path))
+    return root, serve(tmp_path)
 
 
 def _read(client: TestClient):
@@ -252,41 +262,40 @@ def test_plan_reads_an_incomplete_named_train_at_each_settled_revision(tmp_path)
 
 def test_train_authoring_keeps_composed_steps_and_incompatible_documents_intact(study):
     root, client = study
-    with client:
-        snapshot = _read(client)
-        original = _folder_state(root)
-        composed = client.post(
-            f"{_URL}/authoring/train/fit", json={"revision": snapshot["revision"]},
-        )
-        assert composed.status_code == 200, composed.text
-        assert _folder_state(root) == original
-        response = client.post(
-            f"{_URL}/files",
-            json={
-                "revision": snapshot["revision"],
-                "files": [{
-                    "kind": "step", "id": "train",
-                    "step": {"label": "Step", "kind": "train", "base": {"inline": {}}},
-                }],
-            },
-        )
-        assert response.status_code == 201, response.text
-        revision = response.json()["snapshot"]["revision"]
-        original = _folder_state(root)
-        url = f"{_URL}/authoring/train/train"
-        projection = client.post(url, json={"revision": revision})
-        assert projection.status_code == 200, projection.text
-        assert projection.headers["Cache-Control"] == "no-store"
-        fields = {field["id"]: field for field in projection.json()["fields"]}
-        assert "feedbax.supervised_gradient" in {
-            option["value"] for option in fields["/method"]["control"]["options"]
-        }
-        assert "/graph" not in fields and "/task" not in fields
-        invalid = client.post(url, json={
-            "revision": revision, "change": {"field": "/task", "value": "model"},
-        })
-        assert invalid.status_code == 422
-        assert _folder_state(root) == original
+    snapshot = _read(client)
+    original = _folder_state(root)
+    composed = client.post(
+        f"{_URL}/authoring/train/fit", json={"revision": snapshot["revision"]},
+    )
+    assert composed.status_code == 200, composed.text
+    assert _folder_state(root) == original
+    response = client.post(
+        f"{_URL}/files",
+        json={
+            "revision": snapshot["revision"],
+            "files": [{
+                "kind": "step", "id": "train",
+                "step": {"label": "Step", "kind": "train", "base": {"inline": {}}},
+            }],
+        },
+    )
+    assert response.status_code == 201, response.text
+    revision = response.json()["snapshot"]["revision"]
+    original = _folder_state(root)
+    url = f"{_URL}/authoring/train/train"
+    projection = client.post(url, json={"revision": revision})
+    assert projection.status_code == 200, projection.text
+    assert projection.headers["Cache-Control"] == "no-store"
+    fields = {field["id"]: field for field in projection.json()["fields"]}
+    assert "feedbax.supervised_gradient" in {
+        option["value"] for option in fields["/method"]["control"]["options"]
+    }
+    assert "/graph" not in fields and "/task" not in fields
+    invalid = client.post(url, json={
+        "revision": revision, "change": {"field": "/task", "value": "model"},
+    })
+    assert invalid.status_code == 422
+    assert _folder_state(root) == original
 
 
 _WHOLE_STEP = TrainSelection((), None, None, False, StoredEdit)
@@ -298,33 +307,33 @@ def _written(project, writes):
     return apply_override_patches(project.steps["train"].base.inline, writes)
 
 
-def _train_fields(project, registry, change=None):
-    projection = project_train_fields(project, "train", registry, change, _WHOLE_STEP)
+def _train_fields(project, registries, change=None):
+    projection = project_train_fields(project, "train", registries, change, _WHOLE_STEP)
     return projection.fields, projection.settings, projection.stored.files, projection.documents
 
 
 def test_an_invalid_training_setting_keeps_every_training_field_in_place():
-    registry = new_application_registry_bundle().training_methods
+    registries = application_registries()
     raw = managed_train_project(batches=25).model_dump(mode="json", by_alias=True, exclude_unset=True)
     raw["steps"]["train"]["base"]["inline"]["training_config"]["batch_size"] = -3
-    fields, _, _, _ = _train_fields(Project.model_validate(raw), registry)
+    fields, _, _, _ = _train_fields(Project.model_validate(raw), registries)
     values = {field.id: field.value for field in fields}
     assert values["/training_config/batch_size"] == -3
     assert values["/training_config/n_batches"] == 25
 
 
 def test_initial_training_settings_retain_the_authored_method_rate_and_batch_count():
-    registry = new_application_registry_bundle().training_methods
+    registries = application_registries()
     project = managed_train_project(batches=25)
     _, _, patches, _ = _train_fields(
-        project, registry,
+        project, registries,
         StudioAuthoringChange(field="/training_config/batch_size", value=12),
     )
     patch, = patches
     assert patch.path == "training_config.batch_size"
     assert patch.value == 12
 
-    fields, _, patches, _ = _train_fields(project, registry)
+    fields, _, patches, _ = _train_fields(project, registries)
     values = {field.id: field.value for field in fields}
     assert values["/training_config/n_batches"] == 25
     assert values["/settings/optimizer/learning_rate/value"] == (
@@ -334,13 +343,13 @@ def test_initial_training_settings_retain_the_authored_method_rate_and_batch_cou
 
     raw = project.model_dump(mode="json", by_alias=True, exclude_unset=True)
     raw["steps"]["train"]["base"]["inline"]["settings"] = {}
-    _, _, (patch,), _ = _train_fields(Project.model_validate(raw), registry, StudioAuthoringChange(field="/settings/optimizer/b1", value=0.8),
+    _, _, (patch,), _ = _train_fields(Project.model_validate(raw), registries, StudioAuthoringChange(field="/settings/optimizer/b1", value=0.8),
     )
     assert patch.path == "settings.optimizer"
     assert StandardTrainingSettings.model_validate({"optimizer": patch.value}).optimizer.b1 == 0.8
 
     _, _, patches, _ = _train_fields(
-        project, registry,
+        project, registries,
         StudioAuthoringChange(field="/seed", value=7.0),
     )
     seed, = patches
@@ -349,7 +358,7 @@ def test_initial_training_settings_retain_the_authored_method_rate_and_batch_cou
 
 
 def test_a_swept_train_with_an_exception_projects_and_writes_its_settings():
-    registry = new_application_registry_bundle().training_methods
+    registries = application_registries()
     raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     raw["steps"]["train"]["sweep"] = {
         "axes": {"seed": {"values": {"a": {"patches": {"seed": {"value": 1}}}, "b": {"patches": {"seed": {"value": 2}}}}}},
@@ -359,19 +368,19 @@ def test_a_swept_train_with_an_exception_projects_and_writes_its_settings():
         }},
     }
     project = Project.model_validate(raw)
-    fields, settings, _, _ = _train_fields(project, registry)
+    fields, settings, _, _ = _train_fields(project, registries)
     assert {field.id for field in fields} >= {"/method", "/training_config/batch_size"}
     assert settings["optimizer"]["type"] == "adam"
 
     for field in ("/settings/optimizer", "/settings/optimizer/type"):
-        _, _, patches, _ = _train_fields(project, registry, StudioAuthoringChange(field=field, value="sgd"))
+        _, _, patches, _ = _train_fields(project, registries, StudioAuthoringChange(field=field, value="sgd"))
         assert _written(project, patches)["settings"]["optimizer"]["type"] == "sgd"
         with pytest.raises(ValueError):
-            _train_fields(project, registry, StudioAuthoringChange(field=field, value=3))
+            _train_fields(project, registries, StudioAuthoringChange(field=field, value=3))
 
 
 def test_a_class_change_is_written_even_when_it_lacks_a_swept_parameter():
-    registry = new_application_registry_bundle().training_methods
+    registries = application_registries()
     raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     raw["steps"]["train"]["base"]["inline"]["settings"]["optimizer"]["learning_rate"] = {
         "type": "warmup_cosine_decay_schedule", "peak_value": 0.001,
@@ -383,7 +392,7 @@ def test_a_class_change_is_written_even_when_it_lacks_a_swept_parameter():
     project = Project.model_validate(raw)
 
     def choose(schedule: str):
-        _, _, patches, _ = _train_fields(project, registry, StudioAuthoringChange(
+        _, _, patches, _ = _train_fields(project, registries, StudioAuthoringChange(
             field="/settings/optimizer/learning_rate", value=schedule,
         ))
         return patches
@@ -403,22 +412,24 @@ def _penalized(state, ctx):
     return supervised_gradient(state, ctx)
 
 
-def _three_methods() -> TrainingMethodRegistry:
+def _three_methods() -> ApplicationRegistryBundle:
     """The standard method, one that shares its optimizer, and one whose settings have no optimizer."""
-    registry = TrainingMethodRegistry()
+    methods = TrainingMethodRegistry("training method")
     source = DistributionSource("probe", "probe", "0")
-    registry.register_declaration(
-        supervised_gradient, callable_declaration(supervised_gradient), key="feedbax.supervised_gradient", source=source,
+    register_training_method(
+        methods, supervised_gradient, callable_declaration(supervised_gradient), key="feedbax.supervised_gradient",
+        source=source,
     )
-    registry.register_declaration(
-        _penalized, TrainingMethodDeclaration(settings_model=_PenalizedSettings, init=lambda *_: None, label="Penalized"),
+    register_training_method(
+        methods, _penalized,
+        TrainingMethodDeclaration(settings_model=_PenalizedSettings, init=lambda *_: None, label="Penalized"),
         key="probe.penalized", source=source,
     )
-    registry.register_declaration(
-        external_method_witness.adversarial, callable_declaration(external_method_witness.adversarial),
+    register_training_method(
+        methods, external_method_witness.adversarial, callable_declaration(external_method_witness.adversarial),
         key="probe.adversarial", source=source,
     )
-    return registry
+    return application_registries(training_methods=methods)
 
 
 def test_an_inherited_train_reads_based_defaults_from_its_supplied_method_registry():
@@ -441,14 +452,14 @@ def test_an_inherited_train_reads_based_defaults_from_its_supplied_method_regist
 
 
 def test_a_method_change_keeps_shared_settings_and_stores_a_method_without_a_swept_parameter():
-    registry = _three_methods()
+    registries = _three_methods()
     raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     settings = raw["steps"]["train"]["base"]["inline"]["settings"]
     settings["optimizer"]["learning_rate"]["value"] = 0.003
     settings["grad_clip"] = 2.0
 
     def choose(project: Project, method: str):
-        return _train_fields(project, registry, StudioAuthoringChange(field="/method", value=method))[2]
+        return _train_fields(project, registries, StudioAuthoringChange(field="/method", value=method))[2]
 
     written = _written(project := Project.model_validate(raw), choose(project, "probe.penalized"))
     assert written["method"] == "probe.penalized"
@@ -460,7 +471,7 @@ def test_a_method_change_keeps_shared_settings_and_stores_a_method_without_a_swe
         "slow": {"patches": {rate: {"value": 0.001}}}, "fast": {"patches": {rate: {"value": 0.01}}},
     }}}}
     swept = Project.model_validate(raw)
-    fields, _, _, _ = _train_fields(swept, registry)
+    fields, _, _, _ = _train_fields(swept, registries)
     assert next(field for field in fields if field.id == "/method").control is not None
     assert _written(swept, choose(swept, "probe.penalized"))["settings"]["optimizer"] == settings["optimizer"]
     changed = _written(swept, choose(swept, "probe.adversarial"))
@@ -468,17 +479,17 @@ def test_a_method_change_keeps_shared_settings_and_stores_a_method_without_a_swe
 
 
 def test_each_required_setting_of_a_method_saves_alone_and_the_plan_names_the_ones_still_missing():
-    registry = _three_methods()
+    registries = _three_methods()
     raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
 
     def edit(field, value):
         """The settings the plan names as problems after ``field`` is set to ``value``."""
         project = Project.model_validate(raw)
-        writes = _train_fields(project, registry, StudioAuthoringChange(field=field, value=value))[2]
+        writes = _train_fields(project, registries, StudioAuthoringChange(field=field, value=value))[2]
         raw["steps"]["train"]["base"]["inline"] = _written(project, writes)
         return {
             definition_place(path_parts(problem.path), lambda _slot: None).setting
-            for problem in compile_project(Project.model_validate(raw), training_methods=registry).diagnostics
+            for problem in compile_project(Project.model_validate(raw), registries).diagnostics
             if problem.step == "train"
         }
 
@@ -492,11 +503,11 @@ def test_each_required_setting_of_a_method_saves_alone_and_the_plan_names_the_on
 
 
 def test_choosing_another_optimizer_keeps_the_learning_rate():
-    registry = new_application_registry_bundle().training_methods
+    registries = application_registries()
     raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     raw["steps"]["train"]["base"]["inline"]["settings"]["optimizer"]["learning_rate"]["value"] = 0.003
     project = Project.model_validate(raw)
-    _, _, patches, _ = _train_fields(project, registry, StudioAuthoringChange(field="/settings/optimizer", value="adamw"))
+    _, _, patches, _ = _train_fields(project, registries, StudioAuthoringChange(field="/settings/optimizer", value="adamw"))
     optimizer = _written(project, patches)["settings"]["optimizer"]
     assert optimizer["type"] == "adamw"
     assert optimizer["learning_rate"] == {"type": "constant_schedule", "value": 0.003}
@@ -602,7 +613,8 @@ def test_variant_model_authoring_preserves_sweeps_and_request_scope(study):
         "exceptions": {"keep": {"where": {"rows": []}}},
     }
     project = Project.model_validate(authored)
-    for relative, data in dump_text_project(project, original.configuration).items():
+    regions = StoredRegionRegistries(application_registries())
+    for relative, data in dump_text_project(project, original.configuration, registries=regions).items():
         path = root / relative
         path.parent.mkdir(exist_ok=True)
         path.write_bytes(data)
@@ -622,53 +634,52 @@ def test_variant_model_authoring_preserves_sweeps_and_request_scope(study):
     def review(**updates):
         return client.post(f"{_URL}/model/fields", json={**body, **updates})
 
-    with client:
-        inspection = review()
-        assert inspection.status_code == 200, inspection.text
-        mass = next(item for item in inspection.json()["fields"] if item["label"] == "Mass")
-        assert ModelAddress.model_validate(mass["address"]) == field
-        narrowed = review(**(change | {"chosen_steps": ["fit"]}))
-        assert narrowed.status_code == 200, narrowed.text
-        assert narrowed.json()["files"] == []
-        choices = {item["kind"]: item for item in narrowed.json()["store_choices"]}
-        assert set(choices["variant"]["steps"]) == {"fit", "other"}
-        assert choices["selected_readers"]["steps"] == ["fit"]
-        parent = review(**(change | {"run": {**key, "variant": "parent"}}))
-        assert parent.status_code == 200, parent.text
-        assert parent.json()["files"] == []
-        assert {run["variant"] for run in parent.json()["store_choices"][0]["runs"]} == {"parent", "compare"}
-        reviewed = review(**change)
-        assert reviewed.status_code == 200, reviewed.text
-        recipe, = reviewed.json()["files"]
-        assert recipe["address"] == {"kind": "variant", "id": "compare"}
-        target = model_field_path(field, ("documents", _MODEL))
-        assert recipe["patches"][0]["value"][target] == {"op": "replace", "value": 3}
-        snapshot = client.patch(_URL, json={"revision": before["revision"], **recipe})
-        assert snapshot.status_code == 200, snapshot.text
-        after = snapshot.json()
-        assert after["project"]["documents"] == before["project"]["documents"]
-        assert after["project"]["steps"] == before["project"]["steps"]
-        sweep = before["project"]["sweep"]
-        sweep["rows"]["compare"]["patches"][target] = {"value": 3}
-        assert after["project"]["sweep"] == sweep
-        stale = review(**change)
-        assert stale.status_code == 409, stale.text
-        again = review(revision=after["revision"], **change)
-        assert again.status_code == 200, again.text
-        inspected = review(revision=after["revision"])
-        assert inspected.status_code == 200, inspected.text
-        mass = next(item for item in inspected.json()["fields"] if item["label"] == "Mass")
-        assert mass["text"] == "3"
+    inspection = review()
+    assert inspection.status_code == 200, inspection.text
+    mass = next(item for item in inspection.json()["fields"] if item["label"] == "Mass")
+    assert ModelAddress.model_validate(mass["address"]) == field
+    narrowed = review(**(change | {"chosen_steps": ["fit"]}))
+    assert narrowed.status_code == 200, narrowed.text
+    assert narrowed.json()["files"] == []
+    choices = {item["kind"]: item for item in narrowed.json()["store_choices"]}
+    assert set(choices["variant"]["steps"]) == {"fit", "other"}
+    assert choices["selected_readers"]["steps"] == ["fit"]
+    parent = review(**(change | {"run": {**key, "variant": "parent"}}))
+    assert parent.status_code == 200, parent.text
+    assert parent.json()["files"] == []
+    assert {run["variant"] for run in parent.json()["store_choices"][0]["runs"]} == {"parent", "compare"}
+    reviewed = review(**change)
+    assert reviewed.status_code == 200, reviewed.text
+    recipe, = reviewed.json()["files"]
+    assert recipe["address"] == {"kind": "variant", "id": "compare"}
+    target = model_field_path(field, ("documents", _MODEL))
+    assert recipe["patches"][0]["value"][target] == {"op": "replace", "value": 3}
+    snapshot = client.patch(_URL, json={"revision": before["revision"], **recipe})
+    assert snapshot.status_code == 200, snapshot.text
+    after = snapshot.json()
+    assert after["project"]["documents"] == before["project"]["documents"]
+    assert after["project"]["steps"] == before["project"]["steps"]
+    sweep = before["project"]["sweep"]
+    sweep["rows"]["compare"]["patches"][target] = {"value": 3}
+    assert after["project"]["sweep"] == sweep
+    stale = review(**change)
+    assert stale.status_code == 409, stale.text
+    again = review(revision=after["revision"], **change)
+    assert again.status_code == 200, again.text
+    inspected = review(revision=after["revision"])
+    assert inspected.status_code == 200, inspected.text
+    mass = next(item for item in inspected.json()["fields"] if item["label"] == "Mass")
+    assert mass["text"] == "3"
 
-        old_plan = compile_project(project)
-        new_plan = _read_plan(client, root, after)
-        old_requests = {run.key: run.request_id for run in old_plan.runs}
-        new_requests = {run.key: run.request_id for run in new_plan.runs}
-        assert new_requests.keys() == old_requests.keys()
-        assert len(new_requests) == 16
-        assert {key for key in new_requests if new_requests[key] != old_requests[key]} == {
-            RunKey("compare", step, row) for step in ("fit", "other") for row in ("seed=10", "seed=2")
-        }
+    old_plan = compile_project(project, application_registries())
+    new_plan = _read_plan(client, root, after)
+    old_requests = {run.key: run.request_id for run in old_plan.runs}
+    new_requests = {run.key: run.request_id for run in new_plan.runs}
+    assert new_requests.keys() == old_requests.keys()
+    assert len(new_requests) == 16
+    assert {key for key in new_requests if new_requests[key] != old_requests[key]} == {
+        RunKey("compare", step, row) for step in ("fit", "other") for row in ("seed=10", "seed=2")
+    }
 
 
 def test_plan_preserves_full_variant_lineage_and_named_subset_after_edit(study):
@@ -688,7 +699,8 @@ def test_plan_preserves_full_variant_lineage_and_named_subset_after_edit(study):
     }
     authored["sweep"] = {"rows": {"base": {}, "compare": {}}}
     project = Project.model_validate(authored)
-    for relative, data in dump_text_project(project, original.configuration).items():
+    regions = StoredRegionRegistries(application_registries())
+    for relative, data in dump_text_project(project, original.configuration, registries=regions).items():
         path = root / relative
         path.parent.mkdir(exist_ok=True)
         path.write_bytes(data)
@@ -760,45 +772,44 @@ def test_plan_preserves_full_variant_lineage_and_named_subset_after_edit(study):
 
 def test_in_flight_plan_keeps_the_revision_it_loaded(study, monkeypatch):
     root, client = study
-    with client:
-        opened = _read(client)
-        opened = _edit_mass(client, _URL, opened, 1.5)
-        service = client.app.state.project_folders
-        selected = RunKey("default", "fit", "seed=10")
-        entered = Event()
-        release = Event()
+    opened = _read(client)
+    opened = _edit_mass(client, _URL, opened, 1.5)
+    service = client.app.state.project_folders
+    selected = RunKey("default", "fit", "seed=10")
+    entered = Event()
+    release = Event()
 
-        open_compiler = project_folder.open_compiler
+    open_compiler = project_folder.open_compiler
 
-        def pause_old_compile(project, *args, **kwargs):
-            if project.documents[_MODEL].payload["interior"]["components"]["plant"]["fields"]["mass"] == 1.5:
-                entered.set()
-                assert release.wait(HANG_SECONDS)
-            return open_compiler(project, *args, **kwargs)
+    def pause_old_compile(project, *args, **kwargs):
+        if project.documents[_MODEL].payload["interior"]["components"]["plant"]["fields"]["mass"] == 1.5:
+            entered.set()
+            assert release.wait(HANG_SECONDS)
+        return open_compiler(project, *args, **kwargs)
 
-        monkeypatch.setattr(project_folder, "open_compiler", pause_old_compile)
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            previous = pool.submit(
-                service.read_plan, "reach", revision=opened["revision"], source_runs=(selected,)
-            )
-            try:
-                assert entered.wait(HANG_SECONDS)
-                changed = _edit_mass(client, _URL, opened, 4)
-                current = _read_plan(client, root, changed, selected)
-            finally:
-                release.set()
-            old = previous.result(timeout=HANG_SECONDS)
-
-        assert (old.revision, old.semantic_root) == (opened["revision"], opened["semantic_root"])
-        assert (
-            old.plan.selected_definitions[selected].payload["trial_documents"]["model"]["interior"]["components"]["plant"]["fields"]["mass"]
-            == 1.5
+    monkeypatch.setattr(project_folder, "open_compiler", pause_old_compile)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        previous = pool.submit(
+            service.read_plan, "reach", revision=opened["revision"], source_runs=(selected,)
         )
-        assert (
-            current.selected_definitions[selected].payload["trial_documents"]["model"]["interior"]["components"]["plant"]["fields"]["mass"]
-            == 4
-        )
-        assert _read_plan(client, root, changed, selected) == current
+        try:
+            assert entered.wait(HANG_SECONDS)
+            changed = _edit_mass(client, _URL, opened, 4)
+            current = _read_plan(client, root, changed, selected)
+        finally:
+            release.set()
+        old = previous.result(timeout=HANG_SECONDS)
+
+    assert (old.revision, old.semantic_root) == (opened["revision"], opened["semantic_root"])
+    assert (
+        old.plan.selected_definitions[selected].payload["trial_documents"]["model"]["interior"]["components"]["plant"]["fields"]["mass"]
+        == 1.5
+    )
+    assert (
+        current.selected_definitions[selected].payload["trial_documents"]["model"]["interior"]["components"]["plant"]["fields"]["mass"]
+        == 4
+    )
+    assert _read_plan(client, root, changed, selected) == current
 
 
 @pytest.mark.parametrize("source_first", [False, True])
@@ -810,14 +821,14 @@ def test_in_place_plan_reuses_both_read_modes_and_checks_external_pins(tmp_path,
     name = "inputs/train.json"
     train["base"] = {"path": name, "sha256": sha256_bytes(pinned)}
     root = tmp_path / "outside"
+    folders = ProjectFolderService(tmp_path / "studio", application_registries())
     project_folder.write_new_project_folder(
         root, Project.model_validate(raw), ProjectConfiguration(project="reach", store="results"),
-        PresentationDocument(),
+        PresentationDocument(), registries=folders.regions,
     )
     external = root / name
     external.parent.mkdir()
     external.write_bytes(pinned)
-    folders = ProjectFolderService(tmp_path / "studio")
     snapshot = folders.open_native_folder(root)[0].snapshot
 
     compiles = 0
@@ -927,7 +938,7 @@ def test_incremental_plan_matches_fresh_compilation_and_skips_unchanged_work(tmp
         """Read the plan; the work counted is the read's and that of the edit since the last read."""
         plan = _read_plan(client, root, snapshot, *keys)
         observed = work.copy()
-        fresh = compile_project(load_text_project(root).project, source_runs=keys)
+        fresh = compile_project(load_text_project(root).project, application_registries(), source_runs=keys)
         assert plan == fresh
         work.clear()
         return plan, observed
@@ -1029,7 +1040,7 @@ def test_incremental_plan_matches_fresh_compilation_and_skips_unchanged_work(tmp
     assert updated_authority == reordered
 
 
-def test_new_projects_are_durable_openable_and_distinct(tmp_path):
+def test_new_projects_are_durable_openable_and_distinct(tmp_path, serve):
     projects = tmp_path / "projects"
     app = create_app(projects_dir=projects)
 
@@ -1060,7 +1071,7 @@ def test_new_projects_are_durable_openable_and_distinct(tmp_path):
     names = {document["configuration"]["project"] for document in documents}
     assert len(names) == 2
     assert {entry.name for entry in projects.iterdir()} == names
-    reopened = TestClient(create_app(projects_dir=projects))
+    reopened = serve(projects)
     assert reopened.post("/api/projects", json={"name": "control"}).status_code == 409
     for document in documents:
         snapshot = document["snapshot"]
@@ -1080,16 +1091,16 @@ def test_new_projects_are_durable_openable_and_distinct(tmp_path):
         assert reopened.get(f"/api/projects/{project_id}").json() == snapshot
 
 
-def test_list_projects_reads_authored_folders_without_opening_or_creating_them(tmp_path):
+def test_list_projects_reads_authored_folders_without_opening_or_creating_them(tmp_path, serve):
     projects = tmp_path / "projects"
-    client = TestClient(create_app(projects_dir=projects))
+    client = serve(projects)
     assert client.get("/api/projects").json()["projects"] == []
     assert not projects.exists()
 
     folder = projects / "original-folder-name"
     folder.mkdir(parents=True)
     for name, content in dump_text_project(
-        Project(), ProjectConfiguration(project="current-project-name", store="results")
+        Project(), ProjectConfiguration(project="current-project-name", store="results"), registries=DECLARED_REGIONS,
     ).items():
         declaration = folder / name
         declaration.write_bytes(content)
@@ -1156,9 +1167,9 @@ def test_delete_project_requires_the_listed_home_identity(tmp_path):
         assert load_text_project(external).configuration.project == "keep"
 
 
-def test_delete_project_does_not_remove_a_folder_replaced_after_verification(tmp_path, monkeypatch):
+def test_delete_project_does_not_remove_a_folder_replaced_after_verification(tmp_path, monkeypatch, serve):
     root = tmp_path / "projects"
-    client = TestClient(create_app(projects_dir=root))
+    client = serve(root)
     created = client.post("/api/projects", json={"name": "target"})
     project_id = created.json()["snapshot"]["project_id"]
     target = root / "target"
@@ -1179,7 +1190,7 @@ def test_delete_project_does_not_remove_a_folder_replaced_after_verification(tmp
     assert set(root.iterdir()) == {target, original}
 
 
-def test_rename_changes_only_the_declaration_and_checks_authored_revision(study):
+def test_rename_changes_only_the_declaration_and_checks_authored_revision(study, serve):
     root, client = study
     initial = client.get(f"{_URL}/open").json()
     presentation = {"documents": {_MODEL: {"camera": {"x": 1, "y": 2, "zoom": 1.5}}}}
@@ -1193,7 +1204,7 @@ def test_rename_changes_only_the_declaration_and_checks_authored_revision(study)
     store.mkdir()
     (store / "retained").write_bytes(b"existing store contents")
     before = load_text_project(root)
-    plan = compile_project(before.project)
+    plan = compile_project(before.project, application_registries())
     assert not plan.diagnostics
     declaration = root / before.declaration
     original_declaration = declaration.read_bytes()
@@ -1217,7 +1228,7 @@ def test_rename_changes_only_the_declaration_and_checks_authored_revision(study)
     assert all(path.read_bytes() == data for path, data in untouched.items())
     after = load_text_project(root)
     assert after.store_path == before.store_path
-    assert compile_project(after.project) == plan
+    assert compile_project(after.project, application_registries()) == plan
 
     stale = client.post(f"{_URL}/rename", json={"revision": saved["revision"], "name": "stale"})
     assert stale.status_code == 409
@@ -1226,27 +1237,27 @@ def test_rename_changes_only_the_declaration_and_checks_authored_revision(study)
     assert client.post(
         f"{_URL}/rename", json={"revision": current["revision"], "name": "renamed"}
     ).json() == renamed
-    reopened = TestClient(create_app(projects_dir=root.parent))
+    reopened = serve(root.parent)
     assert reopened.get(f"{_URL}/open").json() == renamed
     assert reopened.get("/api/projects/renamed/open").status_code == 404
 
 
-def test_open_uses_managed_folder_ids_and_refuses_directory_symlinks(tmp_path):
+def test_open_uses_managed_folder_ids_and_refuses_directory_symlinks(tmp_path, serve):
     projects = tmp_path / "projects"
     projects.mkdir()
     external = tmp_path / "external"
     external.mkdir()
     save_project(external, Project(), name="external")
     (projects / "alias").symlink_to(external, target_is_directory=True)
-    client = TestClient(create_app(projects_dir=projects))
+    client = serve(projects)
     assert client.get("/api/projects/alias/open").status_code == 422
     assert client.get("/api/projects/external/open").status_code == 404
     assert client.get("/api/projects/external.json/open").status_code == 422
 
 
-def test_create_named_file_uses_project_cas_and_never_replaces_an_entry(tmp_path):
+def test_create_named_file_uses_project_cas_and_never_replaces_an_entry(tmp_path, serve):
     projects = tmp_path / "projects"
-    client = TestClient(create_app(projects_dir=projects))
+    client = serve(projects)
     document = client.post("/api/projects", json={"name": "named-files"}).json()
     created = document["snapshot"]
     project_id = created["project_id"]
@@ -1281,7 +1292,7 @@ def test_create_named_file_uses_project_cas_and_never_replaces_an_entry(tmp_path
     })
     assert duplicate_batch.status_code == 409
     assert not (root / "documents/new-task.json").exists()
-    assert TestClient(create_app(projects_dir=projects)).get(f"/api/projects/{project_id}/open").json() == document
+    assert serve(projects).get(f"/api/projects/{project_id}/open").json() == document
 
 
 def test_rename_and_patch_from_one_revision_have_one_winner(study):
@@ -1316,15 +1327,14 @@ def test_rename_and_patch_from_one_revision_have_one_winner(study):
         assert _settings(root) == 3
 
 
-def test_named_document_edit_reopens_and_presentation_leaves_authored_identity(study):
+def test_named_document_edit_reopens_and_presentation_leaves_authored_identity(study, serve):
     root, client = study
     before = _read(client)
     assert "note" not in before["project"]["steps"]["fit"]
     file_revisions = {entry["address"]["id"]: entry["revision"] for entry in before["file_revisions"]}
     authored_file = root / "documents/point-mass.json"
     authored_file.chmod(0o644)
-    with client:
-        saved = _edit_mass(client, _URL, before, 3)
+    saved = _edit_mass(client, _URL, before, 3)
     assert saved["revision"] != before["revision"]
     assert saved["semantic_root"] != before["semantic_root"]
     current_files = {entry["address"]["id"]: entry["revision"] for entry in saved["file_revisions"]}
@@ -1332,8 +1342,8 @@ def test_named_document_edit_reopens_and_presentation_leaves_authored_identity(s
     assert current_files[_MODEL] != file_revisions[_MODEL]
     assert _mass(root) == 3
     assert authored_file.stat().st_mode & 0o777 == 0o644
-    assert _read(TestClient(create_app(projects_dir=root.parent))) == saved
-    plan_before = compile_project(load_text_project(root).project)
+    assert _read(serve(root.parent)) == saved
+    plan_before = compile_project(load_text_project(root).project, application_registries())
     assert len(plan_before.runs) == 2 and not plan_before.diagnostics
     authored_bytes = authored_file.read_bytes()
 
@@ -1361,8 +1371,8 @@ def test_named_document_edit_reopens_and_presentation_leaves_authored_identity(s
     assert placed["revision"] == saved["revision"]
     assert placed["semantic_root"] == saved["semantic_root"]
     assert authored_file.read_bytes() == authored_bytes
-    assert compile_project(load_text_project(root).project) == plan_before
-    assert _read(TestClient(create_app(projects_dir=root.parent))) == placed
+    assert compile_project(load_text_project(root).project, application_registries()) == plan_before
+    assert _read(serve(root.parent)) == placed
 
     presentation_bytes = (root / "presentation.json").read_bytes()
     invalid = client.put(
@@ -1393,7 +1403,7 @@ def test_named_document_edit_reopens_and_presentation_leaves_authored_identity(s
 def test_named_sweep_edit_preserves_value_ids_order_and_other_request(study):
     root, client = study
     before = _read(client)
-    previous = compile_project(load_text_project(root).project)
+    previous = compile_project(load_text_project(root).project, application_registries())
     response = _patch(
         client,
         before["revision"],
@@ -1407,20 +1417,20 @@ def test_named_sweep_edit_preserves_value_ids_order_and_other_request(study):
     sweep = reopened.project.steps["fit"].sweep
     assert list(sweep.axes["seed"].values) == ["10", "2"]
     assert list(sweep.exceptions) == ["z_first", "a_second"]
-    current = compile_project(reopened.project)
+    current = compile_project(reopened.project, application_registries())
     assert [run.key for run in current.runs] == [run.key for run in previous.runs]
     assert [run.coordinates["seed"].value_id for run in current.runs] == ["10", "2"]
     assert current.runs[0].request_id != previous.runs[0].request_id
     assert current.runs[1].request_id == previous.runs[1].request_id
 
 
-def test_competing_writers_from_one_revision_have_one_winner(study):
+def test_competing_writers_from_one_revision_have_one_winner(study, serve):
     root, client = study
     revision = _read(client)["revision"]
     start = Barrier(2, timeout=HANG_SECONDS)
 
     def save(value):
-        writer = TestClient(create_app(projects_dir=root.parent))
+        writer = serve(root.parent)
         start.wait()
         return value, _patch(writer, revision, value)
 
@@ -1590,7 +1600,7 @@ def test_existing_event_stream_observes_an_external_edit(study, monkeypatch, thr
         if through_core:
             from feedbax.contracts.studio_project import StudioProjectPatch
 
-            project_folder.ProjectFolder(root.parent).patch(root.name, StudioProjectPatch.model_validate({
+            project_folder.ProjectFolder(root.parent, application_registries()).patch(root.name, StudioProjectPatch.model_validate({
                 "revision": before,
                 "address": {"kind": "document", "id": _SETTINGS},
                 "patches": [{"op": "replace", "path": _VALUE, "value": 11}],
@@ -1993,7 +2003,7 @@ def test_the_write_refuses_a_change_to_a_step_it_does_not_reach(tmp_path):
         project = load_text_project(root).project
         edited = project.model_copy(deep=True)
         edited.documents["training"].payload["training_config"]["n_batches"] = 3
-        candidate = compile_project(edited, readers=settled.readers)
+        candidate = compile_project(edited, application_registries(), readers=settled.readers)
         reach = {row.key for row in settled.plan.rows if row.key.step == "train"}
         with pytest.raises(ProjectFolderInvalid, match="outside the selected scope"):
             refuse_unreached(settled.plan, candidate, reach)

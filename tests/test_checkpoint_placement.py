@@ -8,9 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from feedbax.application.bundle import new_application_registry_bundle
-from feedbax.application.composition import application_python_tasks
-from feedbax.component_registry import ComponentRegistry
+from tests.support.application_registry import application_registries, installed_component_registry, new_application_registry_bundle
 from feedbax.compiler.checkpoint_fit import Misfit, checkpoint_transfer, checkpoint_projection
 from feedbax.compiler.set_fields import lower_trial_sets
 from feedbax.contracts.project import Project, RootDocument
@@ -65,7 +63,7 @@ def _curl_bank():
 def _curl_trial_documents():
     authored = authored_documents()
     functions, _, task, objective = authored
-    components = ComponentRegistry()
+    components = installed_component_registry()
     raw = document_project(authored)
     model = StoredModelDocument.model_validate(raw["documents"]["reach-model"]["payload"]).lower(components)
     placement = TrialSetField.model_validate({"axis": {"set": "bank"}, "sampling": {"kind": "weighted"}})
@@ -75,7 +73,7 @@ def _curl_trial_documents():
 
     def prepare(model, task):
         paired = compile_trial_execution(
-            model, task, components, functions, python_tasks=application_python_tasks(),
+            model, task, components, functions, python_tasks=application_registries().python_tasks,
             objective=objective, input_bindings={"task-input": "target_pos"},
             initialization_key=model_initialization_key(3),
         )
@@ -208,7 +206,7 @@ def _curl_evaluation_project(authored, bank, trial, placement):
 def test_saved_evaluates_use_their_own_trials_and_the_placing_trains_weights(host, tmp_path):
     registry = new_application_registry_bundle()
     jobs = JobService(host, registry)
-    folders = ProjectFolderService(tmp_path / "projects", components=registry.components, functions=registry.expression_functions)
+    folders = ProjectFolderService(tmp_path / "projects", registry)
     authored = authored_documents()
     functions, model, task, objective = authored
     bank = _curl_bank()

@@ -8,7 +8,7 @@ attempts and a twice-resumed chain, and its Evaluate was run again on the chain'
 from copy import deepcopy
 from pathlib import Path
 
-from feedbax.application.bundle import new_application_registry_bundle
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from feedbax.contracts.project import Project
 from feedbax.host import HostClient
 from feedbax.jobs import JobService
@@ -51,7 +51,7 @@ def trained_pairs(
     """Write the project of ``pairs`` pairs, each Train of ``updates`` updates with a checkpoint each ``every``, in
     ``root / project`` and run every row on ``host``."""
     write_pairs(root / project, pairs, updates=updates, every=every)
-    folders = ProjectFolderService(root)
+    folders = ProjectFolderService(root, application_registries())
     plan = folders.read_plan(project, revision=None)
     assert not plan.plan.diagnostics, [(problem.path, problem.detail) for problem in plan.plan.diagnostics]
     keys: dict[str, RunKey] = {run.key.step: run.key for run in plan.plan.runs}

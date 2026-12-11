@@ -31,9 +31,9 @@ from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.ssh_store import SSHStoreConnection
 from feedbax.persistence.train_job import held_train_job_ref, read_held_lineage, read_train_job
 from feedbax.persistence.train_metrics import metric_segments, read_metric_prefix, train_metrics_ref
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.remote_runs import ProjectRemoteRuns, StudioRemoteRuns, StudioVenue, StudioVenueQuote
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.host import private_host as host_fixture, restart, wait_until
 from tests.support.publication_gate import publication_gate
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, evidence, verify_authorization
@@ -53,7 +53,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     registries = new_application_registry_bundle()
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     reviewed, prefix, child = saved_chain(folders, updates=64, every=16)
     project = reviewed.project_id
     destination = ImmutableArtifactBlobProvider(reviewed.store_path)

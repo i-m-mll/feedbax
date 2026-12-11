@@ -8,7 +8,6 @@ import pytest
 from feedbax.contracts.artifact_custody import PortableContentObjectRef
 from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.compiler.serialization import graph_to_spec
-from feedbax.component_registry import ComponentRegistry
 from tests.support.component_owners import register_owners
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.component import PortType
@@ -17,6 +16,7 @@ from feedbax.contracts.portable import Ports
 from feedbax.mechanics.muscle_law import MuscleStage
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.runtime.graph import Component
+from tests.support.application_registry import installed_component_registry
 
 
 pytestmark = [pytest.mark.optional_mjx, pytest.mark.usefixtures("enable_jax_x64")]
@@ -108,7 +108,7 @@ def test_authored_laws_roundtrip_and_couple_at_the_same_stage(tmp_path):
         </worldbody>
       </mujoco>
     """)
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     register_owners(registry, "test", InstantTension)
     document = _document(asset)
     key = jax.random.PRNGKey(0)

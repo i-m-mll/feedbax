@@ -11,6 +11,7 @@ from feedbax.planner.project_plan import PlannedAnalyzeRun, compile_project
 from tests.support.project_analyze_plan import _operations
 from tests.support.project_report_plan import report_project
 from tests.support.document_subjects import _evaluate, _project
+from tests.support.application_registry import application_registries
 
 
 def _subject(document: str) -> dict:
@@ -25,7 +26,7 @@ _PATCHED = {"axes": {"ensemble": {"label": "Ensemble", "values": {
 
 
 def _plan(raw: dict):
-    return compile_project(Project.model_validate(raw), operations=_operations())
+    return compile_project(Project.model_validate(raw), application_registries(operations=_operations()))
 
 
 def _requests(plan, step: str) -> dict[str, str]:

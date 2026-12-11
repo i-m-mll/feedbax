@@ -19,7 +19,8 @@ from fastapi.testclient import TestClient
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.execution_target import SessionTargetProfile
 from feedbax.contracts.project import Project
-from feedbax.application.project_writer import dump_text_project
+from feedbax.contracts.project_io import dump_text_project
+from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.contracts.project_io import ProjectConfiguration, project_declaration_name
 from feedbax.host import HostClient, HostError
 from feedbax.host.session import initialize_session
@@ -29,7 +30,6 @@ from feedbax.orchestration.session_jobs import CollectedAttempt, SessionJobs
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
@@ -40,6 +40,7 @@ from tests.support.host import HELD_UNTIL_STOPPED, admit, run_job, until_exists,
 from tests.support.inline_host import inline_host_at
 from tests.support.hang import HANG_SECONDS
 from tests.support.session_rehearsal import EVALUATE, PROJECT, TRAIN, _authorization, _driver, _jobs, _request, terminal_without_rpc
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 
 
 TOKEN = "save-train-and-evaluate"
@@ -111,7 +112,7 @@ def _controller(root: Path, provider_root: Path, projects: Path, gate: Path, ses
         return service
 
     session = SessionJobs(_driver(root, LocalVenueProvider(provider_root)), session_id, make_jobs)
-    folders = ProjectFolderService(projects)
+    folders = ProjectFolderService(projects, application_registries())
     reviewed = folders.read_plan(PROJECT, revision=None)
     try:
         session.delegate(folders, reviewed, run_keys=(TRAIN, EVALUATE), token=TOKEN)
@@ -255,11 +256,12 @@ def test_session_rehearses_saved_train_and_evaluate_after_controller_exit(host, 
         other = ProviderResource(id="other-session", intent="feedbax-session-" + "f" * 64, kind="venue")
         provider._write_resource(other)
 
-        folders = ProjectFolderService(tmp_path / "projects")
+        folders = ProjectFolderService(tmp_path / "projects", application_registries())
         project_root = folders.root / PROJECT
         authored = Project.model_validate(managed_evaluation_definition())
         configuration = ProjectConfiguration(project=PROJECT, store=str(venue / "results"))
-        for name, data in dump_text_project(authored, configuration).items():
+        regions = StoredRegionRegistries(application_registries())
+        for name, data in dump_text_project(authored, configuration, registries=regions).items():
             path = project_root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
@@ -418,7 +420,10 @@ TrainingLoop.run_block = execute
         assert {key: destination.get_object(ref) for key, ref in receipts.items()} == original
         declaration = project_declaration_name(PROJECT)
         local_configuration = configuration.model_copy(update={"store": str(destination_store)})
-        (project_root / declaration).write_bytes(dump_text_project(authored, local_configuration)[declaration])
+        regions = StoredRegionRegistries(application_registries())
+        (project_root / declaration).write_bytes(
+            dump_text_project(authored, local_configuration, registries=regions)[declaration],
+        )
         collected_plan = folders.read_plan(project_id, revision=None)
         assert {run.key: run.request_id for run in collected_plan.plan.runs} == request_ids
         plan = ProjectPlanService(folders, local_jobs).read(project_id, revision=collected_plan.revision)

@@ -5,7 +5,6 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from feedbax.application.project_writer import dump_text_project
 from feedbax.bin.project_commands import PROJECT_COMMANDS
 from feedbax.cli import main
 from feedbax.contracts.jobs import (
@@ -17,6 +16,7 @@ from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEM
 from feedbax.contracts.project import Project, step_text
 from feedbax.contracts.project_io import (
     ProjectConfiguration,
+    dump_text_project,
     read_text_project_snapshot,
 )
 from feedbax.contracts.project_sweep import Sweep
@@ -30,6 +30,7 @@ from feedbax.project_folder import ProjectRevisionConflict, resave_project_decla
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.app import create_app
 from feedbax.host import HostClient
+from tests.support.application_registry import application_regions, application_registries
 from tests.support.checked_runs import whole_train_runs
 from tests.support.commands import command
 from tests.support.managed_train_fixture import managed_train_project
@@ -50,7 +51,7 @@ def host(inline_host):
 
 def _write_advice_project(root, documents, *, initialize_store=True):
     project = Project.model_validate({"documents": documents})
-    files = dump_text_project(project, ProjectConfiguration(project="study", store="results"))
+    files = dump_text_project(project, ProjectConfiguration(project="study", store="results"), registries=application_regions())
     for name, data in files.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -183,7 +184,7 @@ def test_check_reports_individual_restatements_in_saved_project_files(tmp_path, 
         },
         "steps": {"train": {"kind": "train", "label": "Train", "base": {"inline": {}}}},
     })
-    files = dump_text_project(project, ProjectConfiguration(project="study", store="results"))
+    files = dump_text_project(project, ProjectConfiguration(project="study", store="results"), registries=application_regions())
     legacy = {name: json.loads(data) for name, data in files.items()}
     legacy["study.feedbax"].update(sweep=None, variants=[])
     legacy["steps/train.json"]["sweep"] = {"axes": {}}
@@ -222,7 +223,7 @@ def test_check_can_resave_a_declaration_without_changing_its_project(tmp_path, c
     configuration = ProjectConfiguration(
         project="study", store="study-results", settings={"example_label": "Study", "custom": {"sample": 6}},
     )
-    original = dump_text_project(project, configuration)
+    original = dump_text_project(project, configuration, registries=application_regions())
     name = "study.feedbax"
     path = tmp_path / name
     declaration = json.loads(original[name])
@@ -235,7 +236,7 @@ def test_check_can_resave_a_declaration_without_changing_its_project(tmp_path, c
         target.write_bytes(data)
 
     before = read_text_project_snapshot(tmp_path)
-    plan = compile_project(before.project)
+    plan = compile_project(before.project, application_registries())
     requests = {run.key: run.request_id for run in plan.runs}
     assert len(requests) == (2 if with_variants else 1) and not plan.diagnostics
 
@@ -252,7 +253,7 @@ def test_check_can_resave_a_declaration_without_changing_its_project(tmp_path, c
     assert after.files == original
     assert after.configuration == before.configuration
     assert after.manifest == before.manifest
-    assert {run.key: run.request_id for run in compile_project(after.project).runs} == requests
+    assert {run.key: run.request_id for run in compile_project(after.project, application_registries()).runs} == requests
     assert resave_project_declaration(after) is after
     with pytest.raises(ProjectRevisionConflict):
         resave_project_declaration(before)
@@ -469,7 +470,7 @@ def test_check_advises_on_sibling_steps_that_differ_in_one_place(tmp_path, capsy
         "slow-states": analyze("Slow states", "slow-ensemble", "slow"),
         "crossed-states": analyze("Crossed states", "other-ensemble", "noisy"),
     }})
-    files = dump_text_project(project, ProjectConfiguration(project="study", store="results"))
+    files = dump_text_project(project, ProjectConfiguration(project="study", store="results"), registries=application_regions())
     for name, data in files.items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_bytes(data)
@@ -628,7 +629,7 @@ def test_results_are_kept_stopped_recomputed_and_listed_from_the_command_line(
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     projects = tmp_path / "projects"
-    save_project(ProjectFolderService(projects).root / "held", Project.model_validate(_definition(False)))
+    save_project(ProjectFolderService(projects, application_registries()).root / "held", Project.model_validate(_definition(False)))
     project = projects / "held"
     state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
 

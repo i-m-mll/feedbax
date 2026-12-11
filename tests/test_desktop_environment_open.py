@@ -37,6 +37,7 @@ from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
 from tests.support.uvicorn_thread import serving
 from tests.support.run_project_runtime import _fake_uv, install_package, _interpreter, uv_project
+from tests.support.application_registry import application_registries
 
 
 @pytest.fixture
@@ -128,7 +129,7 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
     monkeypatch.setattr(backends, "call_ticket", respond)
     supervisor = Backends(paths, release)
     app = FastAPI()
-    app.state.project_folders = ProjectFolderService(tmp_path / "projects")
+    app.state.project_folders = ProjectFolderService(tmp_path / "projects", application_registries())
     endpoint = Endpoint.create(32111)
     transport = DesktopTransport(app, endpoint)
     transport.register_ticket_route(lambda: False, backends=supervisor)
@@ -278,7 +279,7 @@ def test_opening_streams_before_backend_ready_and_syncs_only_after_an_edit(tmp_p
     monkeypatch.setattr(backends, "call_ticket", respond)
     supervisor = Backends(paths, release)
     app = FastAPI()
-    app.state.project_folders = ProjectFolderService(tmp_path / "projects")
+    app.state.project_folders = ProjectFolderService(tmp_path / "projects", application_registries())
     transport = DesktopTransport(app, Endpoint.create(32111))
     transport.register_ticket_route(lambda: False, backends=supervisor)
     address = paths.control / "service.sock"

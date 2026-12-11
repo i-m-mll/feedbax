@@ -8,6 +8,7 @@ import pytest
 from feedbax.contracts.project import Project, diff
 from feedbax.planner.project_plan import compile_project
 from tests.support.managed_train_fixture import managed_train_project
+from tests.support.application_registry import application_registries
 
 
 def _data(**inline):
@@ -40,7 +41,7 @@ def _variant(data, edit):
 
 
 def _problem(data):
-    plan = compile_project(Project.model_validate(data))
+    plan = compile_project(Project.model_validate(data), application_registries())
     assert not plan.diagnostics
     return next(run for run in plan.runs if run.key.step == "cont").admission_problem
 

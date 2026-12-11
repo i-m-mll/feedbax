@@ -2,7 +2,7 @@
 
 from functools import cache
 
-from feedbax.application.bundle import new_application_registry_bundle
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import PlannedAnalyzeRun, compile_project
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
@@ -26,7 +26,7 @@ def _operations():
 
 
 def _compile(definition):
-    return compile_project(Project.model_validate(definition), operations=_operations())
+    return compile_project(Project.model_validate(definition), application_registries(operations=_operations()))
 
 
 def _plan(definition):

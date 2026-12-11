@@ -59,6 +59,8 @@ from tests.support.populated_project import NAME, SMALL
 from tests.support.studio_costs import URL, _plan, studio
 from tests.support.studio_costs import absent_host  # noqa: F401 -- autouse pytest fixture
 from tests.support.saved_project import save_project
+from feedbax.application.stored_regions import StoredRegionRegistries
+from tests.support.application_registry import application_registries
 
 LARGE = 2 * SMALL
 """The larger size compared: a cost that grows with the project doubles between the two."""
@@ -299,7 +301,7 @@ def _model_work(first_compile, entries: int, rows: int) -> dict[str, int]:
     project = set_entries(entries, rows)
     first_compile()
     with counting(*_MODEL_WORK) as counts:
-        plan = compile_project(project)
+        plan = compile_project(project, application_registries())
     assert not plan.diagnostics, plan.diagnostics
     return {name.rsplit(".", 1)[-1]: count.calls for name, count in counts.derivations.items()}
 
@@ -328,7 +330,7 @@ def test_runs_that_put_a_set_in_trials_share_its_lowering_and_the_others_do_no_s
         project = patched_set_entries(2, rows)
         first_compile()
         with counting(*_MODEL_WORK) as counts:
-            plan = compile_project(project)
+            plan = compile_project(project, application_registries())
         assert not plan.diagnostics, plan.diagnostics
         return {name.rsplit(".", 1)[-1]: count.calls for name, count in counts.derivations.items()}
 
@@ -348,7 +350,7 @@ def test_listed_model_documents_are_lowered_once_each_whatever_the_runs_that_rea
         project = listed_subjects(rows)
         first_compile()
         with counting(*_MODEL_WORK, _STEP_COMPILES) as counts:
-            plan = compile_project(project)
+            plan = compile_project(project, application_registries())
         assert not plan.diagnostics, plan.diagnostics
         assert len(plan.runs) == 2 * rows
         return {name.rsplit(".", 1)[-1]: count.calls for name, count in counts.derivations.items()}
@@ -371,7 +373,7 @@ _EXPRESSION_WORK = (
 def test_a_compile_parses_checks_and_compiles_each_expression_once_whatever_its_rows():
     """Caught: rows that share a Task and Objective parse, check or compile the same expression again, or a parse is
     copied for each use."""
-    compile_project(shared_rows(1))
+    compile_project(shared_rows(1), application_registries())
     work = {}
     for rows in (2, 5):
         _parsed_stored_text.cache_clear()
@@ -379,7 +381,7 @@ def test_a_compile_parses_checks_and_compiles_each_expression_once_whatever_its_
         COMPILED.clear()
         PAIRS.clear()
         with counting(*_EXPRESSION_WORK) as counts:
-            compile_project(shared_rows(rows))
+            compile_project(shared_rows(rows), application_registries())
         work[rows] = {name: count.calls for name, count in counts.derivations.items()}
     assert work[2] == work[5] and all(work[2].values()), work
     assert parse_stored_expression("a + 1").value is parse_stored_expression("a + 1").value
@@ -394,14 +396,14 @@ def test_rows_that_share_a_model_walk_it_for_its_identity_once_whatever_their_nu
             name: step for name, step in project.steps.items() if name in ("train", "conditions")
         }})
 
-    compile_project(project(1))
+    compile_project(project(1), application_registries())
     walks = {}
     for rows in (2, 5):
         COMPLETED.clear()
         PAIRS.clear()
         model_walks = Derivation("feedbax.contracts.identity:_intern", key=lambda arguments: arguments["content"][0])
         with counting(model_walks) as counts:
-            compile_project(project(rows))
+            compile_project(project(rows), application_registries())
         walks[rows] = counts["_intern"].inputs[ModelDocument]
     assert walks[2] == walks[5], walks
 
@@ -416,7 +418,8 @@ def test_rows_that_share_their_documents_walk_them_and_their_scopes_for_keys_onc
     def kind(arguments) -> str:
         return arguments["content"][0].__name__ if isinstance(arguments["content"][0], type) else ""
 
-    compile_project(shared_rows(1))  # Builds the application's registries, which a compile does not repeat.
+    # Builds the application's registries, which a compile does not repeat.
+    compile_project(shared_rows(1), application_registries())
     walks = {
         rows: _compile_cold(shared_rows(rows), first_compile, Derivation("feedbax.contracts.identity:_intern", key=kind))
         ["_intern"].inputs
@@ -496,7 +499,7 @@ def test_a_repeated_report_block_is_one_request_however_many_runs_it_draws(first
             project, first_compile, _STEP_COMPILES, Derivation(encode_request, key=report),
             Derivation("feedbax.planner.project_plan:_Compiler.select_input", key=lambda arguments: arguments["name"]),
         )
-        plan = compile_project(project)
+        plan = compile_project(project, application_registries())
         (run,) = (run for run in plan.runs if run.kind == "report")
         assert len(run.repeated["velocity_summary"]) == rows
         return Counter({
@@ -522,10 +525,11 @@ def test_step_family_advice_composes_each_step_once_and_compares_only_steps_that
         _member(raw, name, {"kind": "loaded_model", "source": {"document": f"model-{name}"}}, "calibration-low")
         del raw["steps"][name]["inputs"]["budget"]
     project = Project.model_validate(raw)
+    regions = StoredRegionRegistries(application_registries())
     by_step = Derivation(compose_step, key=lambda arguments: arguments["step"])
     by_pair = Derivation(_related, key=lambda arguments: frozenset((arguments["a"], arguments["b"])))
     with counting(by_step, by_pair) as counts:
-        step_family_advice(project)
+        step_family_advice(project, regions)
         redundant_label_advice(project)
     assert dict(counts["compose_step"].inputs) == dict.fromkeys(project.steps, 1)
     assert set(counts["_related"].inputs) == {
@@ -538,7 +542,7 @@ def _branching_folder(root: Path) -> tuple[ProjectFolder, str]:
     from tests.support.compile_projects import branching
 
     save_project(root / "branching", branching())
-    return ProjectFolder(root), "branching"
+    return ProjectFolder(root, application_registries()), "branching"
 
 
 def test_asking_for_one_step_compiles_the_steps_it_reads_and_then_each_step_once(tmp_path):
@@ -710,7 +714,7 @@ def test_moving_a_group_composes_no_step(tmp_path):
     for name in beneath:
         grouped.steps[name].group = ["Study", "Test bank", "Responses"]
     save_project(tmp_path / "branching", grouped)
-    folders, project = ProjectFolder(tmp_path), "branching"
+    folders, project = ProjectFolder(tmp_path, application_registries()), "branching"
     folders.read_plan(project, revision=folders.read(project).revision)
     for name in beneath:
         grouped.steps[name].group = ["Other study", "Responses"]
@@ -741,7 +745,7 @@ def test_a_save_composes_no_step_and_a_commands_save_builds_no_snapshot(written,
     for number in range(analyzes - 2):
         grown.steps[f"analysis-{number}"] = grown.steps["wide"].model_copy(update={"label": f"Analysis {number}"})
     save_project(tmp_path / "branching", grown)
-    folders, project = ProjectFolder(tmp_path), "branching"
+    folders, project = ProjectFolder(tmp_path, application_registries()), "branching"
     documents = ["velocity-analysis", "wide-analysis", "simple-reaches-task"][:written]
     revision = folders.read(project).revision
     for number in range(saved):
@@ -871,7 +875,7 @@ _SHARED_DOCUMENT_WORK = (
 def _compile_cold(project: Project, forget: Callable[[], None], *derivations: Target):
     forget()
     with counting(*derivations) as counts:
-        assert not compile_project(project).diagnostics
+        assert not compile_project(project, application_registries()).diagnostics
     return counts
 
 
@@ -916,7 +920,8 @@ def test_a_swept_evaluate_and_its_analysis_derive_each_distinct_input_once_whate
             for name, count in counts.derivations.items()
         }
 
-    compile_project(swept_evaluate(1, 1, 1))  # Builds the application's registries, which a compile does not repeat.
+    # Builds the application's registries, which a compile does not repeat.
+    compile_project(swept_evaluate(1, 1, 1), application_registries())
     sizes = {size: work(*size) for size in ((2, 2, 2), (4, 2, 2), (2, 4, 2), (2, 2, 4))}
     for size, counted in sizes.items():
         repeated = {
@@ -932,7 +937,8 @@ def test_a_swept_evaluate_and_its_analysis_derive_each_distinct_input_once_whate
 
 def test_a_compile_deep_copies_nothing(first_compile):
     """Caught: a compile protecting a shared value by copying it, rather than never changing it."""
-    compile_project(shared_rows(1))  # Builds the application's registries, which a compile does not repeat.
+    # Builds the application's registries, which a compile does not repeat.
+    compile_project(shared_rows(1), application_registries())
     counts = _compile_cold(shared_rows(2), first_compile)
     assert (counts.deepcopies, counts.deep_model_copies) == (0, 0)
 
@@ -978,7 +984,7 @@ def test_analyze_rows_encode_an_input_document_once_and_a_recompile_encodes_none
         "gain": operations["gain"] | {"label": "Gain, renamed"},
     }}})
     with counting(_ENCODED_INPUTS) as counts:
-        assert not compile_project(edited).diagnostics
+        assert not compile_project(edited, application_registries()).diagnostics
     assert once == many > 0 and counts["_encode_document_input"].calls == 0, (once, many, counts)
 
 
@@ -996,13 +1002,14 @@ def test_keep_adds_no_derivation_and_no_encode_and_changes_no_request(first_comp
         return project.model_copy(update={"documents": documents, "steps": steps})
 
     work = (*_COMPILE_WORK, *_SHARED_DOCUMENT_WORK, encode)
-    compile_project(kept(True, None))  # Builds the application's registries, which a compile does not repeat.
+    # Builds the application's registries, which a compile does not repeat.
+    compile_project(kept(True, None), application_registries())
     plans, counts = {}, {}
     for setting in ((True, None), (False, None), (False, True), (True, False)):
         project = kept(*setting)
         first_compile()
         with counting(*work) as counted:
-            plans[setting] = compile_project(project)
+            plans[setting] = compile_project(project, application_registries())
         assert not plans[setting].diagnostics
         counts[setting] = {name: count.calls for name, count in counted.derivations.items()}
     assert all(count == counts[True, None] for count in counts.values()), {
@@ -1120,7 +1127,7 @@ def test_a_light_submission_calls_the_host_as_often_as_before_outputs_could_be_n
 def test_producers_with_equal_models_decode_to_one_model(first_compile):
     """Caught: each decoded Train request holding its own copy of a Model that other requests also hold, so every reader
     keys and lowers it again."""
-    plan = compile_project(shared_rows(2))
+    plan = compile_project(shared_rows(2), application_registries())
     first_compile()
     trains = [decode_request(data, plan.documents.__getitem__) for request, data in plan.requests.items()
               if request.startswith("train:")]
@@ -1566,7 +1573,7 @@ def kept_code(tmp_path, monkeypatch) -> Path:
 
 def _kept_read(projects: Path, cache: Path) -> tuple[frozenset[str], Counter[str]]:
     """In a new folder service, as in a new process, the whole plan's request ids, and the steps composed for it."""
-    folders = ProjectFolder(projects, compile_cache=cache)
+    folders = ProjectFolder(projects, application_registries(), compile_cache=cache)
     by_step = Derivation(compose_step, key=lambda arguments: arguments["step"])
     with counting(by_step) as counts:
         plan = folders.read_plan("branching", revision=None).plan
@@ -1578,11 +1585,10 @@ def _kept_read(projects: Path, cache: Path) -> tuple[frozenset[str], Counter[str
 def test_a_new_process_over_unchanged_project_and_code_misses_no_kept_entry(kept_code, tmp_path):
     """Caught: a backend restart compiles the whole project again although nothing it read changed, or some of its
     entries, because the first compile kept one whose stamp holds a composition it then composed again."""
-    from feedbax.application.composition import load_application
 
     first, composed = _kept_read(kept_code, tmp_path / "cache")
     assert composed
-    again, missed = _kept_misses(kept_code, tmp_path / "cache", load_application().bundle, "branching")
+    again, missed = _kept_misses(kept_code, tmp_path / "cache", application_registries(), "branching")
     assert (again, missed) == (first, Counter())
 
 
@@ -1641,10 +1647,10 @@ def test_a_damaged_kept_step_is_compiled_again_and_written_again(kept_code, tmp_
 def test_kept_work_is_not_used_once_a_store_object_it_read_reads_differently(kept_code, tmp_path):
     """Caught: a new process uses work that relied on a Store object which has since changed."""
     from feedbax.planner.kept_compile import KeptCompiles
-    from feedbax.planner.project_plan import BaseReaders, CompilerRegistries, _PlanWork, open_compiler
+    from feedbax.planner.project_plan import BaseReaders, _PlanWork, open_compiler
 
-    project = ProjectFolder(kept_code).read("branching").project
-    registries = CompilerRegistries.of(project)
+    registries = application_registries()
+    project = ProjectFolder(kept_code, registries).read("branching").project
     compiles = KeptCompiles(tmp_path / "cache", lambda _root: "code")
     kept = compiles.project("branching")
     kept.bind(kept_code / "branching", registries)
@@ -1678,11 +1684,7 @@ def _recorded_project(rows: int, others: int) -> Project:
 def _kept_misses(projects: Path, cache: Path, registries, project: str = "recorded") -> tuple[frozenset[str], Counter[str]]:
     """In a new folder service, as in a new process, the whole plan's request ids, and its work entries computed rather
     than reused, by step."""
-    folders = ProjectFolder(
-        projects, components=registries.components, python_tasks=registries.python_tasks,
-        operations=registries.operations, functions=registries.expression_functions,
-        training_methods=registries.training_methods, compile_cache=cache,
-    )
+    folders = ProjectFolder(projects, registries, compile_cache=cache)
     settled = folders.read_plan(project, revision=None)
     plan = settled.plan
     misses = Counter({step: count for (_, step), count in settled.computed.items() if count})
@@ -1712,11 +1714,7 @@ def test_a_read_of_one_step_reports_computed_entries_of_its_closure_only(kept_co
     so a count test over a step reads the rest of the project's work or nothing."""
     save_project(kept_code / "recorded", _recorded_project(1, 2))
     registries = array_metric_bundle
-    folders = ProjectFolder(
-        kept_code, components=registries.components, python_tasks=registries.python_tasks,
-        operations=registries.operations, functions=registries.expression_functions,
-        training_methods=registries.training_methods, compile_cache=tmp_path / "cache",
-    )
+    folders = ProjectFolder(kept_code, registries, compile_cache=tmp_path / "cache")
     settled = folders.read_plan("recorded", revision=None, steps=[("default", "plain-0")])
     folders.close()
     assert settled.computed.keys() == {("default", "plain-0")}
@@ -1750,18 +1748,13 @@ def test_a_step_that_cannot_be_kept_is_a_logged_error_and_loses_no_other_step(
 def test_a_trains_progress_events_are_at_most_one_each_report_interval(tmp_path, inline_host):
     """Caught: a running job appends a progress event for each block of work, not at most one each interval, so the
     Host, the event stream and every page showing the run do work that grows with the run's blocks."""
-    from feedbax.application.composition import load_application
     from feedbax.host.progress import INTERVAL
     from feedbax.jobs import JobService
     from tests.support.host import wait_until
 
     updates = 320
-    registries = load_application().bundle
-    folders = ProjectFolder(
-        tmp_path / "projects", components=registries.components, python_tasks=registries.python_tasks,
-        operations=registries.operations, functions=registries.expression_functions,
-        training_methods=registries.training_methods,
-    )
+    registries = application_registries()
+    folders = ProjectFolder(tmp_path / "projects", registries)
     raw = managed_train_project(batches=updates).model_dump(mode="json", by_alias=True, exclude_unset=True)
     raw["steps"]["train"]["base"]["inline"]["training_config"].update(batch_size=2)
     save_project(folders.root / "paced", Project.model_validate(raw), store=str(tmp_path / "results"))
@@ -2175,7 +2168,7 @@ def _first_build(tmp_path: Path, host, *, arms: int, others: int, earlier: int) 
         raw["steps"][f"other-{index}"] = deepcopy(raw["steps"]["calibration-low"]) | {"label": f"Other {index}"}
         raw["steps"][f"other-{index}"]["deltas"][0]["patches"][0]["value"] = 10.0 + index
     root = tmp_path / f"{arms}-{others}-{earlier}"
-    save_project(ProjectFolderService(root).root / "budgets", Project.model_validate(raw))
+    save_project(ProjectFolderService(root, application_registries()).root / "budgets", Project.model_validate(raw))
     store = ImmutableArtifactBlobProvider(root / "budgets" / "results")
     for index in range(earlier):
         store.store_rooted_object(f"earlier {index}".encode(), namespace="studio-train-request")
@@ -2299,7 +2292,7 @@ def _lone_analysis(root: Path, steps: int, monkeypatch, *, keep: bool | None = N
         "label": "Lone analysis", "base": {"document": "lone-analysis"}, **({} if keep is None else {"keep": keep}),
     }
     save_project(root / "edited", Project.model_validate(raw))
-    return ProjectFolderService(root)
+    return ProjectFolderService(root, application_registries())
 
 
 def _kept_history(folders: ProjectFolderService, attempts: int) -> dict[str, list[str]]:
@@ -2365,7 +2358,7 @@ def test_stop_keeping_result_compiles_and_reads_only_the_steps_it_reaches(tmp_pa
     from feedbax.web.services.result_keeping import ResultKeeping
 
     receipts = _kept_history(_lone_analysis(tmp_path / "projects", steps, monkeypatch), history)
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     keeping = ResultKeeping(folders, None, None)
     revision = folders.read("edited").revision
     store = tmp_path / "projects" / "edited" / "results"
@@ -2749,7 +2742,8 @@ def test_a_cold_check_of_trains_reads_none_of_their_objects_until_the_store_reco
 
     before, _ = _cold_status(short, None, monkeypatch)
     (train,) = (
-        run.request_id for run in ProjectFolderService(short).read_plan(PAIRS, revision=None).plan.runs
+        run.request_id
+        for run in ProjectFolderService(short, application_registries()).read_plan(PAIRS, revision=None).plan.runs
         if run.key.step == "train-0"
     )
     store = ImmutableArtifactBlobProvider(short / PAIRS / "results")
@@ -2879,7 +2873,7 @@ def test_a_status_of_steps_compiles_and_reads_the_receipts_of_their_closure_what
     for name, (root, asked) in variants.items():
         store = root / PAIRS / "results"
         closure = {f"{kind}-{index}" for index in asked for kind in ("train", "evaluate")}
-        plan = ProjectFolderService(root).read_plan(PAIRS, revision=None).plan
+        plan = ProjectFolderService(root, application_registries()).read_plan(PAIRS, revision=None).plan
         requests = {run.request_id for run in plan.runs if run.key.step in closure}
         view = SuccessView(ImmutableArtifactBlobProvider(store))
         attempts = view._index.attempts.values()

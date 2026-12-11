@@ -6,7 +6,8 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from feedbax.application.project_writer import dump_text_project
+from feedbax.contracts.project_io import dump_text_project
+from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import ProjectConfiguration, parse_text_project_files
 from feedbax.planner.project_plan import RunKey, compile_project
@@ -15,6 +16,7 @@ from feedbax.contracts.set_document import (
     SET_DOCUMENT_SCHEMA_ID, SetDocument, axis_from_set, set_from_axis, sets_offered, step_model,
 )
 from tests.support.set_document_plan import _entries, _plan, _project
+from tests.support.application_registry import application_registries
 
 
 def _requests(plan):
@@ -103,7 +105,10 @@ def test_sets_and_based_models_do_not_change_the_bytes_of_their_base(tmp_path):
     model["payload"]["interior"]["components"]["plant"]["fields"] = {}
     model["payload"]["interior"]["wires"]["plant-wire"]["attachments"] = {}
     configuration = ProjectConfiguration(project="study", store="results")
-    base_files = dump_text_project(Project.model_validate({"documents": {"reach-model": model}}), configuration)
+    regions = StoredRegionRegistries(application_registries())
+    base_files = dump_text_project(
+        Project.model_validate({"documents": {"reach-model": model}}), configuration, registries=regions,
+    )
 
     raw["documents"]["derived"] = {
         "schema": model["schema"], "label": "Derived", "base": {"document": "reach-model"},
@@ -124,7 +129,7 @@ def test_sets_and_based_models_do_not_change_the_bytes_of_their_base(tmp_path):
     train["sweep"] = {"axes": {}}
     raw["sweep"] = None
 
-    files = dump_text_project(Project.model_validate(raw), configuration)
+    files = dump_text_project(Project.model_validate(raw), configuration, registries=regions)
     saved_base = files["documents/reach-model.json"]
     assert saved_base == base_files["documents/reach-model.json"]
     graph = json.loads(saved_base)["payload"]["interior"]
@@ -143,7 +148,7 @@ def test_sets_and_based_models_do_not_change_the_bytes_of_their_base(tmp_path):
     assert _requests(after) == _requests(before)
 
     key = RunKey("default", "train", "alteration=scaled")
-    selected = compile_project(saved, source_runs=(key,))
+    selected = compile_project(saved, application_registries(), source_runs=(key,))
     assert _requests(selected) == _requests(before)
     definition = selected.selected_definitions[key]
     model_path = "/payload/trial_documents/model"

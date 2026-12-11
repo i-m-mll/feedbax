@@ -7,7 +7,6 @@ import pytest
 from feedbax.analysis.operations import computed
 from feedbax.analysis.linear_dataset import linearization_dataset
 from feedbax.analysis.operation_inputs import sample_operation_task
-from feedbax.application.composition import load_application
 from feedbax.builtins.dynamics_operations import FixedPointParameters, fixed_points
 from feedbax.builtins.linear_operations import (
     InducedGainParameters, LinearizeFixedPointsParameters, LinearizeParameters, SpectrumParameters,
@@ -23,6 +22,7 @@ from tests.support.checked_runs import whole_train_runs
 from tests.support.linearize import _port
 from tests.support.saved_project import save_project
 from tests.support.stability_operations import _model, _pair, _task, _validation_task
+from tests.support.application_registry import application_registries
 
 
 @pytest.fixture
@@ -154,7 +154,7 @@ def test_loaded_replicas_keep_finite_candidates_with_different_acceptance(host, 
         weight = graph.nodes["drive"].layer.weight
         return eqx.tree_at(lambda model: model.nodes["drive"].layer.weight, graph, jnp.full_like(weight, 2.0))
 
-    registry = load_application().bundle
+    registry = application_registries()
     _, _, archive, _ = publish_model_archive(
         StoredModelDocument.model_validate(model).lower(registry.components),
         StoredTaskDocument.model_validate(task).lower(),
@@ -203,7 +203,7 @@ def test_loaded_replicas_keep_finite_candidates_with_different_acceptance(host, 
             "task": {"kind": "task", "source": {"document": "drive"}},
         },
     }}})
-    save_project(ProjectFolderService(tmp_path / "projects").root / "stability", project)
+    save_project(ProjectFolderService(tmp_path / "projects", application_registries()).root / "stability", project)
     url = "/api/projects/stability"
 
     def expect(response, status=200):
@@ -279,7 +279,8 @@ def _plan_stability(model, *, states=None):
             "inputs": {"linearisation": {"element": "trajectory", "product": "linearisation"}},
             "params": {"states": states},
         }
-    return compile_project(Project.model_validate({
+    return compile_project(
+        Project.model_validate({
         "documents": {
             "model": {"label": "Model", "schema": STORED_MODEL_DOCUMENT_SCHEMA_ID, "payload": model},
             "task": {"label": "Task", "schema": STORED_TASK_DOCUMENT_SCHEMA_ID, "payload": _task()},
@@ -294,7 +295,8 @@ def _plan_stability(model, *, states=None):
                 "task": {"kind": "task", "source": {"document": "task"}},
             },
         }},
-    }))
+    }), application_registries(),
+    )
 
 
 def test_plan_exposes_state_components_and_refuses_unknown_spectrum_settings():

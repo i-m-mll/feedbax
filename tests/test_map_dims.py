@@ -5,6 +5,7 @@ from copy import deepcopy
 from fastapi.testclient import TestClient
 import numpy as np
 
+from tests.support.application_registry import application_regions, application_registries
 from tests.support.commands import command_on
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.project import Project
@@ -139,11 +140,11 @@ def test_outputs_of_two_cards_listed_on_a_role_stack_flat_and_split_and_merge_ch
     split, presentation = split_card(
         definition, {}, "pair", {"align_b"},
         StudioMemberName(id="pair-b-analysis", label="Pair analysis 2"),
-        StudioMemberName(id="pair_b", label="Pair 2"),
+        StudioMemberName(id="pair_b", label="Pair 2"), application_regions(),
     )
     assert split["steps"]["analyze"]["inputs"]["states"][1]["step"] == "pair_b"
     assert _listed(split) == (labels, requests)
-    merged, _ = merge_cards(split, presentation, "pair", ["pair_b"])
+    merged, _ = merge_cards(split, presentation, "pair", ["pair_b"], application_regions())
     assert _listed(merged) == (labels, requests)
 
 
@@ -196,7 +197,7 @@ def test_mapped_and_listed_outputs_stack_by_their_labels_when_run(inline_host, p
     for train in ("train", "train_b"):
         definition["steps"][train]["base"]["inline"]["training_config"]["n_batches"] = 1
     projects = tmp_path / "projects"
-    folders = ProjectFolderService(projects, operations=probe_operations)
+    folders = ProjectFolderService(projects, application_registries(operations=probe_operations))
     save_project(folders.root / "mapped", Project.model_validate(definition))
     review = folders.read_plan("mapped", revision=None)
     plan = review.plan

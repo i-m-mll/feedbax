@@ -17,6 +17,7 @@ from feedbax.contracts.time_units import TimeValue
 from feedbax.contracts.window import StoredWindow, WindowInterval, WindowMoment
 from feedbax.examples import load_shipped_projects
 from feedbax.planner.project_plan import compile_project
+from tests.support.application_registry import application_registries
 
 
 def _task():
@@ -210,7 +211,7 @@ def test_invalid_until_limit_stays_in_the_saved_task_until_lowering():
 
 def test_label_changes_keep_the_shipped_train_request_identity():
     project = load_shipped_projects()["point-mass-reaching"]
-    before = compile_project(project)
+    before = compile_project(project, application_registries())
     assert not before.diagnostics
     assert all(row.admission_problem is None for row in before.runs)
     edited = deepcopy(project)
@@ -218,6 +219,6 @@ def test_label_changes_keep_the_shipped_train_request_identity():
     for family, key in (("variables", "start"), ("epochs", "move"), ("signals", "target_pos")):
         payload[family][key]["label"] += " renamed"
 
-    after = compile_project(edited)
+    after = compile_project(edited, application_registries())
     assert not after.diagnostics
     assert {row.key: row.request_id for row in after.runs} == {row.key: row.request_id for row in before.runs}

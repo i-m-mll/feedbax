@@ -7,9 +7,9 @@ import sys
 
 import pytest
 
-from feedbax.application.composition import load_application
 from feedbax.tasks.registry import PythonTaskRegistry
 from tests.support.plugins.reaching_task import REACHING_TASK as REACHING_TASK
+from tests.support.application_registry import application_registries
 
 PLUGINS = Path(__file__).parent / "plugins"
 """A folder of installed distributions: the reaching task's package beside its metadata. The e2e Python processes
@@ -24,6 +24,6 @@ def reaching_python_task(monkeypatch) -> Iterator[PythonTaskRegistry]:
     """
     monkeypatch.syspath_prepend(str(PLUGINS))
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, (str(PLUGINS), os.environ.get("PYTHONPATH")))))
-    yield load_application().bundle.python_tasks
+    yield application_registries().python_tasks
     for name in [name for name in sys.modules if name == "reaching_task" or name.startswith("reaching_task.")]:
         del sys.modules[name]

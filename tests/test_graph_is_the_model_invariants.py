@@ -34,6 +34,7 @@ from feedbax.compiler import GraphCompilationError
 from feedbax.component_registry import ComponentRegistry, required_interior_domain
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
 from feedbax.compiler.serialization import graph_to_spec
+from tests.support.application_registry import installed_component_registry
 from tests.support.graph_compiler_test_support import spec_to_graph
 from feedbax.builtins.templates.templates import network_template_graph
 from feedbax.runtime.graph import Graph
@@ -45,7 +46,7 @@ REFUSALS = (ValueError, TypeError, KeyError, GraphCompilationError)
 
 def _registry() -> ComponentRegistry:
     """A fresh registry per test; nothing process-global is mutated."""
-    return ComponentRegistry()
+    return installed_component_registry()
 
 
 def _gain_interior(gain: float, *, in_port: str, out_port: str) -> GraphSpec:
@@ -349,7 +350,7 @@ def test_linear_zero_initialization_is_compiled_executed_and_serialized() -> Non
     )
     assert jnp.array_equal(outputs["output"], jnp.zeros((2,), dtype=jnp.float32))
 
-    serialized = graph_to_spec(graph).nodes["linear"]
+    serialized = graph_to_spec(graph, _registry()).nodes["linear"]
     assert serialized.revision == 2
     assert serialized.params["initialization"] == "zeros"
 
@@ -369,7 +370,7 @@ def test_linear_zero_initialization_is_compiled_executed_and_serialized() -> Non
 def test_round_trip_preserves_node_types_and_topology() -> None:
     graph = spec_to_graph(_two_node_spec(), _registry())
 
-    round_tripped = graph_to_spec(graph)
+    round_tripped = graph_to_spec(graph, _registry())
 
     assert {name: node.type for name, node in round_tripped.nodes.items()} == {
         "gain": "feedbax.Gain",
@@ -539,7 +540,7 @@ def test_leaky_rnn_cell_vocabulary_builds_a_leaky_cell() -> None:
         }
     )
     first = spec_to_graph(spec, _registry())
-    second = spec_to_graph(graph_to_spec(first), _registry())
+    second = spec_to_graph(graph_to_spec(first, _registry()), _registry())
 
     values = jnp.array([-2.0, 0.0, 3.0])
     for graph in (first, second):

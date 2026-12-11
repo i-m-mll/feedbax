@@ -5,6 +5,7 @@ from feedbax.contracts.studio_place import StudioSetPlace
 from feedbax.web.services.project_plan import row_problems
 from tests.support.set_document_plan import _entries, _plan, _project
 from tests.support.saved_project import save_project
+from tests.support.application_registry import application_registries
 
 
 def test_an_entry_that_does_not_fit_the_model_is_placed_on_that_entry_of_the_set_used_across_runs():
@@ -40,7 +41,7 @@ def test_an_entry_variable_linked_to_a_model_field_it_does_not_fit_is_placed_on_
         "task_variables": {"wide": {"label": "Wide", "type": {"base": "real", "shape": [4]}, "value": "[0, 0, 0, 0]"}},
         "task_links": {'component.plant.state."effector/velocity"': "wide"},
     }
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / PROJECT, Project.model_validate(raw))
     problems = [problem for problem in row_problems(folders.read_plan(PROJECT, revision=None).plan) if problem.step == "train"]
     assert [problem.place for problem in problems] == [StudioSetPlace(part="set", set="bank", entry="nominal")]

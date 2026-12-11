@@ -5,7 +5,6 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler.serialization import graph_to_spec
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from feedbax.mechanics.geometry import PointMassRadialGeometry, TwoLinkArmMuscleGeometry
@@ -13,12 +12,13 @@ from feedbax.builtins.mechanics.muscles.relu_muscle import ReluMuscle
 from feedbax.builtins.mechanics.muscles.thelen_muscle import RigidTendonHillMuscleThelen
 from feedbax.mechanics.templates import Arm6MuscleRigidTendon, PointMass8MuscleRelu
 from feedbax.runtime.graph import Graph, init_state_from_component
+from tests.support.application_registry import installed_component_registry
 from tests.support.graph_compiler_test_support import spec_to_graph
 
 
 @pytest.fixture(scope="module")
 def registry():
-    return ComponentRegistry()
+    return installed_component_registry()
 
 
 @pytest.mark.parametrize("custom", [False, True])

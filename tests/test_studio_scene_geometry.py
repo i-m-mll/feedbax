@@ -10,7 +10,6 @@ import pytest
 
 from feedbax.builtins.mechanics.direct_force_components import TwoLinkArm
 from feedbax.compiler.model_document import lower_planar_scene_interior
-from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.stored_model import StoredModelDocument
 from feedbax.contracts.project import Project
@@ -22,6 +21,7 @@ from feedbax.web.app import create_app
 from tests.fixtures.scene_geometry import scene_files, seed_scene_project
 from tests.support.saved_project import save_project
 from tests.support.document_train_pair import authored_documents, document_project
+from tests.support.application_registry import installed_component_registry
 
 
 _PROJECT = "/api/projects/scene"
@@ -81,7 +81,7 @@ def test_scene_batches_native_poses_at_one_revision(project, monkeypatch):
     root, client = project
     saved = load_text_project(root)
     model = StoredModelDocument.model_validate(saved.project.documents["chain"].payload).lower()
-    topology = lower_planar_scene_interior(model, ("mechanics",), ComponentRegistry())
+    topology = lower_planar_scene_interior(model, ("mechanics",), installed_component_registry())
     compiled = compile_planar_model(topology)
     data = mujoco.MjData(compiled.model)
     effector = compiled.site_ids[compiled.effector_site]

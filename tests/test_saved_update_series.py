@@ -17,7 +17,6 @@ from feedbax.contracts.jobs import StudioSavedEvaluationRead
 from feedbax.contracts.request_identity import decode_request, encode_request
 from feedbax.contracts.request_refs import UpdateSeriesMember
 from feedbax.jobs import JobNotFound, JobService
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.saved_project import save_project
@@ -25,6 +24,7 @@ from tests.support.host import admit, held_until_released, inline_job, job_row, 
 from tests.support.finite_train import install_inline_finite_gate
 from tests.support.host import no_guards
 from tests.support.saved_update_series import definition
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 
 
 @pytest.fixture
@@ -54,7 +54,7 @@ def trained(module_inline_host, tmp_path_factory):
     """The module's Store, holding one succeeded Train of `_ruled`; each test saves its own project that reads it."""
     host = module_inline_host
     root = tmp_path_factory.mktemp("trained-series")
-    folders = ProjectFolderService(root / "projects")
+    folders = ProjectFolderService(root / "projects", application_registries())
     _save_reader(folders, "series", _ruled([{"every": 2}]), root / "results")
     plan = folders.read_plan("series", revision=None)
     run = next(run for run in plan.plan.runs if run.kind == "train")
@@ -66,7 +66,7 @@ def trained(module_inline_host, tmp_path_factory):
 
 
 def test_update_series_expands_per_train_definition_without_store(tmp_path):
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     raw = definition([{"every": 2}])
     raw["steps"]["explicit"] = deepcopy(raw["steps"]["baseline"])
     raw["steps"]["explicit"]["inputs"]["subject"]["checkpoint"] = [{"at": 4}, {"at": 1}]
@@ -105,7 +105,7 @@ def test_evaluate_series_reads_current_family_label_without_renaming_the_request
     from feedbax.contracts.jobs import JobReceipt, StudioEvaluationCheckpoint, StudioEvaluationObjectiveSeries
     from feedbax.persistence.canonical_evaluate import EvaluationResult
 
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     raw = definition([{"at": 2}])
     family = raw["documents"]["objective"]["payload"]["terms"]["effort"]
     family["over"] = {"k": "0..1"}
@@ -151,7 +151,7 @@ def test_evaluate_series_reads_current_family_label_without_renaming_the_request
 def test_saved_series_settles_late_partial_and_all_gap_results(host, trained, tmp_path, monkeypatch):
     store_path, first, producer, finished = trained
     registry = new_application_registry_bundle()
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "series"
     jobs = JobService(host, registry)
     train = next(run for run in first.plan.runs if run.kind == "train")
@@ -287,7 +287,7 @@ def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(host, 
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     jobs = JobService(host, new_application_registry_bundle())
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "resumed-series"
     save_project(folders.root / project, Project.model_validate(definition([{"at": 1}, {"at": 2}, {"at": 4}])))
     plan = folders.read_plan(project, revision=None)
@@ -377,7 +377,7 @@ def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(host, 
 def test_a_train_saves_exactly_the_updates_its_rule_states_and_its_last(host, trained, tmp_path):
     store_path = trained[0]
     jobs = JobService(host, new_application_registry_bundle())
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     _save_reader(folders, "rule", _ruled([{"every": 1}]), store_path)
     plan = folders.read_plan("rule", revision=None)
     assert not plan.plan.diagnostics
@@ -411,7 +411,7 @@ def test_plan_states_the_updates_each_train_saves_on_the_absolute_clock():
             {"path": "training_config.n_batches", "op": "replace", "value": 270},
         ]}],
     }
-    plan = compile_project(Project.model_validate(raw), memo=ProjectPlanMemo())
+    plan = compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
     saved = {row.key.step: row.train.saved_updates for row in plan.rows if row.train is not None}
     assert saved == {"train": (0, 100, 200, 250), "successor": (300, 400, 500, 520)}
 
@@ -425,7 +425,7 @@ def test_each_train_saves_its_starting_state_as_update_zero(host, tmp_path, monk
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     jobs = JobService(host, new_application_registry_bundle())
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     raw = definition([{"at": 0}, {"at": 4}])
     train = raw["steps"]["train"]
     del train["base"]["inline"]["training_config"]["checkpoints"]

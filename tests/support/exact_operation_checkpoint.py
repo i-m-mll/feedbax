@@ -4,11 +4,11 @@ import json
 
 import pytest
 
-from feedbax.application.composition import load_application
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.project import Project
 from feedbax.jobs import JobService
 from feedbax.project_folder import ProjectFolder
+from tests.support.application_registry import application_registries
 from tests.support.host import job_row, wait_until
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.saved_project import save_project
@@ -79,12 +79,8 @@ class Probe:
     def __init__(self, request, tmp_path):
         self.host = request.getfixturevalue("host")
         self.host.policy(compute=1)
-        registries = load_application().bundle
-        self.folders = ProjectFolder(
-            tmp_path / "projects", components=registries.components, python_tasks=registries.python_tasks,
-            operations=registries.operations, functions=registries.expression_functions,
-            training_methods=registries.training_methods,
-        )
+        registries = application_registries()
+        self.folders = ProjectFolder(tmp_path / "projects", registries)
         self.jobs = JobService(self.host, registries)
         self.raw = managed_train_project(batches=3).model_dump(mode="json", by_alias=True, exclude_unset=True)
         authored = self.raw["steps"]["train"]["base"]["inline"]

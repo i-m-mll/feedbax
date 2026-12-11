@@ -19,10 +19,10 @@ from feedbax.host.operation_runtime import run_operation
 from feedbax.dataset import Dataset, Variable
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_dataset, publish_dataset
-from feedbax.application.composition import load_application
 from feedbax.persistence.canonical_evaluate import RAW_STATES_SCHEMA
 from feedbax.plugins.declarations import DistributionSource
 from tests.support.builtin_operations import PARAMETERS, POSITION, TARGET, VELOCITY, _states
+from tests.support.application_registry import application_registries
 
 
 def test_registering_an_operation_refuses_an_unlabelled_dataset_input():
@@ -45,7 +45,7 @@ def test_registered_operations_publish_typed_products_from_saved_states(tmp_path
     states, parallel, lateral = _states()
     store = ImmutableArtifactBlobProvider(tmp_path)
     states_ref = publish_dataset(store, states)
-    operations = load_application().bundle.operations
+    operations = application_registries().operations
     run = operations.resolve("feedbax.aligned_velocity")
     with (
         store.open_owned_object(states_ref.object_ref) as path,
@@ -115,7 +115,7 @@ def test_peak_at_preserves_the_stored_text_member():
 
 
 def test_registered_summary_resolves_each_producers_dimensions_and_units(tmp_path):
-    application = load_application().bundle
+    application = application_registries()
     operation = application.operations.resolve("feedbax.summarize")
     for schema, field, dims, units, values, over, result_dims, means in (
         ("tests.speed", "velocity", ("time", "trial"), "m/s", [[2., 4.], [6., 10.]], "trial", ("time",), [3., 8.]),
@@ -145,7 +145,7 @@ def test_summary_pools_replicates_with_trials_and_preserves_empty_group_cells(tm
         },
         schema_id="tests.grouped",
     )
-    application = load_application().bundle
+    application = application_registries()
     operation = application.operations.resolve("feedbax.summarize")
     params = SummaryParameters(variable="speed", over=("trial", "replicate"), by=("level", "kind"), ddof=1)
     source = dataset_port(data)
@@ -176,7 +176,7 @@ def test_summary_maximum_ignores_missing_samples_and_preserves_negative_values()
         {"signal": Variable(np.array([[-3., np.nan, -2.], [np.nan, np.nan, np.nan]]), ("model", "trial"))},
         schema_id="tests.missing_samples",
     )
-    operation = load_application().bundle.operations.resolve("feedbax.summarize")
+    operation = application_registries().operations.resolve("feedbax.summarize")
     params = SummaryParameters(variable="signal", over=("trial",), ddof=1)
     result = operation.defining_object(dataset, params)
     np.testing.assert_allclose(result.data("maximum"), [-2., np.nan])
@@ -188,7 +188,7 @@ def test_summary_refuses_a_group_coordinate_that_varies_on_a_retained_axis():
         coords={"level": Variable(np.array([[1, 2], [3, 4]]), ("model", "trial"), label="Level")},
         schema_id="tests.varying_groups",
     )
-    entry = load_application().bundle.operations.resolve("feedbax.summarize")
+    entry = application_registries().operations.resolve("feedbax.summarize")
     params = SummaryParameters(variable="speed", over=("trial",), by=("level",), ddof=0)
     with pytest.raises(OperationParametersInvalid, match=r"params\.by.*Level.*model"):
         entry.defining_object(dataset, params)
@@ -239,7 +239,7 @@ def test_summary_distinguishes_missing_observations_from_estimated_variation():
         {"value": Variable(np.array([[np.nan, 3.], [np.nan, np.nan]]), ("condition", "trial"))},
         schema_id="tests.missing",
     )
-    entry = load_application().bundle.operations.resolve("feedbax.summarize")
+    entry = application_registries().operations.resolve("feedbax.summarize")
     settings = {"variable": "value", "over": ["trial"]}
     with pytest.raises(ValidationError, match="ddof"):
         SummaryParameters.model_validate(settings)

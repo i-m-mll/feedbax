@@ -8,17 +8,16 @@ import pytest
 
 from feedbax.cli import main
 from feedbax.contracts.jobs import JobStatus, StudioJobSubmission
-from feedbax.application.project_writer import dump_text_project
+from feedbax.contracts.project_io import dump_text_project
+from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.contracts.project_io import STUDIO_WRITE_LOCK_FILENAME, read_text_project_snapshot
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.planner.project_plan import RunKey
-from feedbax.application.composition import load_application
 from feedbax.planner.project_plan_io import load_plan_requests
 from feedbax.contracts.studio_place import StudioAnalysisPlace, StudioStepPlace
 from feedbax.host import HostClient
 from feedbax.jobs import JobService, plan_attempt_key
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
@@ -29,6 +28,7 @@ from tests.support.store_damage import writable_store_object
 from tests.support.portable_loaded_model import check_plan, expect, load, _loaded, seed
 from tests.support.text_project_plan_cli import _edit, _files as _all_files, write_walkthrough
 from tests.support.model_archive import native_archive  # noqa: F401 -- pytest fixture
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 
 
 @pytest.fixture
@@ -90,7 +90,7 @@ def test_cli_reads_and_plans_a_portable_loaded_model(tmp_path, monkeypatch, caps
     review = tmp_path / "review.json"
     assert main(["plan", str(root), "--out", str(review)]) == 0
     assert not capsys.readouterr().err
-    exported, _ = load_plan_requests(review.read_bytes(), load_application().bundle)
+    exported, _ = load_plan_requests(review.read_bytes(), application_registries())
     assert exported.requests == expected.plan.requests
     asset = root / loaded.archive_path("portable")
     assert main(["plan", str(root), "--out", str(asset)]) == 2
@@ -118,13 +118,14 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path,
     project.steps["train"] = managed.steps["train"]
     project.documents.update(managed.documents)
     configuration = read_text_project_snapshot(root).configuration
-    for relative, data in dump_text_project(project, configuration).items():
+    regions = StoredRegionRegistries(application_registries())
+    for relative, data in dump_text_project(project, configuration, registries=regions).items():
         path = root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
     registries = new_application_registry_bundle()
     registries.seal()
-    folders = ProjectFolderService(root.parent, operations=registries.operations)
+    folders = ProjectFolderService(root.parent, registries)
     reviewed = folders.read_plan(root.name, revision=None)
     key = RunKey("default", "train", "default")
     snapshot = _retain_train(host, folders, reviewed, registries, key)
@@ -274,7 +275,7 @@ def test_status_displays_failed_element_with_valid_siblings(tmp_path, monkeypatc
     registries = new_application_registry_bundle()
     registries.seal()
     service = ProjectPlanService(
-        ProjectFolderService(root.parent, operations=registries.operations), JobService(HostClient(interpreter=None), registries)
+        ProjectFolderService(root.parent, registries), JobService(HostClient(interpreter=None), registries)
     )
     mounted = service.read(root.name, revision=read_text_project_snapshot(root).revision).window_map()
     (analyze,) = (row for row in mounted.rows if row.key.step == "analyze")

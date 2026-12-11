@@ -29,6 +29,7 @@ from tests.support.evaluate_condition_coordinates import DISTANCE, _project as l
 from tests.support.documents import editing
 from tests.support.project_report_plan import _compile, report_project
 from tests.support.project_analyze_plan import _operations
+from tests.support.application_registry import application_registries
 
 
 @pytest.fixture
@@ -158,7 +159,7 @@ def test_table_and_report_use_current_set_names_without_rerunning_table(host, tm
 
     project = "listed-table"
     url = f"/api/projects/{project}"
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / project, Project.model_validate(definition))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         revision = client.get(url).raise_for_status().json()["revision"]
@@ -294,7 +295,7 @@ def test_a_repeated_report_writes_one_figure_and_one_table_per_run(host, tmp_pat
     }
     project = "repeated-report"
     url = f"/api/projects/{project}"
-    save_project(ProjectFolderService(tmp_path).root / project, Project.model_validate(definition))
+    save_project(tmp_path / project, Project.model_validate(definition))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         revision = client.get(url).raise_for_status().json()["revision"]
         response = client.post(f"{url}/train-runs", json={

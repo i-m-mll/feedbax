@@ -22,6 +22,7 @@ import pytest
 
 from feedbax.host import AdmissionItem, Edge, HostClient, HostError, Job, Launch
 from tests.support import minimal_worker
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import (
     HELD_UNTIL_STOPPED, admit, held_until_released, job_row, restart, run_job, until_exists, wait_until,
@@ -176,7 +177,6 @@ def test_warm_entrypoint_reports_checkpoint_stop_and_typed_error(local_host, tmp
 
 def test_studio_resume_retires_only_the_continued_attempt(local_host):
     from feedbax.jobs import JobService
-    from feedbax.application.bundle import new_application_registry_bundle
 
     worker = "import os\n" + until_exists('os.environ["FEEDBAX_HOST_STOP_FILE"]') + """
 import json
@@ -681,7 +681,6 @@ def test_real_studio_worker_resume_binds_completion_after_daemon_restart(
     from feedbax.persistence.completion import read_completion_bindings
     from feedbax.host.job_completion import verify_bound_training_completion
     from feedbax.jobs import JobService
-    from feedbax.application.bundle import new_application_registry_bundle
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.effective_success import SuccessView
     from feedbax.persistence.method_checkpoint import LATEST_NAME, retain_checkpoint_evidence
@@ -744,7 +743,7 @@ TrainingLoop.run_block = pause_first_update
 
     request.addfinalizer(close_studio)
     app.state.remote_runs = None
-    app.state.project_folders = ProjectFolderService(tmp_path / "projects")
+    app.state.project_folders = ProjectFolderService(tmp_path / "projects", application_registries())
     app.state.project_plan = ProjectPlanService(app.state.project_folders, service)
     client = TestClient(app)
     raw = document_project(authored_documents())

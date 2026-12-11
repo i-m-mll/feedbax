@@ -3,7 +3,7 @@
 
 import pytest
 
-from feedbax.application.bundle import new_application_registry_bundle
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from feedbax.contracts.project import Project
 from feedbax.jobs import JobService, take_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -69,7 +69,7 @@ def _collected(host, tmp_path, monkeypatch, checkpoint, *, resumed):
     Resumed, the first attempt stops at update 3 and a second machine, holding it collected, runs its Resume.
     """
     registries = new_application_registry_bundle()
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     venue = _save(folders, _raw(checkpoint), tmp_path / "venue-results")
     with inline_host_at(tmp_path / "venue-host") as client:
         attempts = [_first(client, JobService(client, registries), folders, venue, tmp_path, monkeypatch, stop=resumed)]
@@ -127,7 +127,7 @@ def test_a_collected_chain_is_read_at_exact_updates_from_the_store(host, tmp_pat
 
 # Catches a Host-run resumed chain that loses its authenticated edge on the root.
 def test_a_host_run_resumed_chain_keeps_its_edge_on_the_root(host, tmp_path, monkeypatch):
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     plan = _save(folders, _raw("last"), tmp_path / "results")
     jobs = JobService(host, new_application_registry_bundle())
     root = _first(host, jobs, folders, plan, tmp_path, monkeypatch, stop=True)
@@ -140,7 +140,7 @@ def test_a_host_run_resumed_chain_keeps_its_edge_on_the_root(host, tmp_path, mon
 # Catches a standing Host read that leaves out a resumed chain's root, so a new backend cannot read the chain's terminal
 # receipt and starts its Evaluate again (2839b77).
 def test_a_new_backend_reuses_the_evaluate_of_a_resumed_chain(host, tmp_path, monkeypatch):
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     plan = _save(folders, _raw("last"), tmp_path / "results")
     jobs = JobService(host, new_application_registry_bundle())
     root = _first(host, jobs, folders, plan, tmp_path, monkeypatch, stop=True)
@@ -161,7 +161,7 @@ def test_a_defect_in_admission_names_the_run_and_not_the_exception(host, tmp_pat
     def defect(self, job):
         raise TypeError("'Defect' object is not subscriptable")
 
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     plan = _save(folders, _raw("last"), tmp_path / "results")
     train = next(run for run in plan.plan.runs if run.kind == "train")
     monkeypatch.setattr(Store, "_validate_job", defect)

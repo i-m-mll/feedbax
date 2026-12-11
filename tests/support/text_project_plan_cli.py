@@ -3,14 +3,14 @@
 import json
 from pathlib import Path
 
-from feedbax.application.project_writer import dump_text_project
-from feedbax.contracts.project_io import ProjectConfiguration
+from feedbax.contracts.project_io import ProjectConfiguration, dump_text_project
+from tests.support.application_registry import application_regions
 from tests.support.project_report_plan import report_project
 
 
 def write_walkthrough(root):
     project = report_project()
-    files = dump_text_project(project, ProjectConfiguration(project="reaching", store="results"))
+    files = dump_text_project(project, ProjectConfiguration(project="reaching", store="results"), registries=application_regions())
     for relative, data in files.items():
         path = root / relative
         path.parent.mkdir(parents=True, exist_ok=True)

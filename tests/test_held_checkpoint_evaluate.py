@@ -15,10 +15,9 @@ from uuid import uuid4
 import numpy as np
 import pytest
 
-from feedbax.application.bundle import new_application_registry_bundle
-from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.execution_target import SessionTargetProfile
 from feedbax.contracts.project import Project
+from feedbax.contracts.project_io import dump_text_project
 from feedbax.contracts.project_io import read_text_project_snapshot
 from feedbax.host import HostClient
 from feedbax.host.current_checkpoints import CurrentCheckpoints
@@ -39,6 +38,7 @@ from feedbax.web.services.remote_runs import (
     StudioVenue,
     StudioVenueQuote,
 )
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.finite_train import install_finite_gate
 from tests.support.host import private_host as host_fixture
 from tests.support.host import token, wait_until
@@ -77,7 +77,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_collected_train(host, tmp_path, m
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     registries = new_application_registry_bundle()
     venue = HostClient(tmp_path / "venue-host", interpreter=Path(sys.executable))
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "held"
     save_project(folders.root / project, _project())
     reviewed = folders.read_plan(project, revision=None)
@@ -132,7 +132,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_collected_train(host, tmp_path, m
         _, location = folders.open_native_id(reviewed.project_id)
         saved = read_text_project_snapshot(location.path)
         configuration = saved.configuration.model_copy(update={"store": str(destination)})
-        (location.path / saved.declaration).write_bytes(dump_text_project(saved.project, configuration)[saved.declaration])
+        (location.path / saved.declaration).write_bytes(dump_text_project(saved.project, configuration, registries=folders.regions)[saved.declaration])
         local = folders.read_plan(reviewed.project_id, revision=None)
         take_custody(source, stopped, project=local.project_id, store=local.store_path)
         local_jobs.mirror_session_attempt(
@@ -190,13 +190,12 @@ def settled_state(service, project, plan, run):
 
 @pytest.mark.real_process("A collected Train's held checkpoint is the model an Analyze reads on another Host.")
 def test_analyze_reads_a_held_checkpoint_of_a_collected_train(probe, tmp_path):
-    from feedbax.application.composition import load_application
     from feedbax.contracts.artifact_custody import ContentObjectRef
     from feedbax.host.light_jobs import dataset_member
     from feedbax.persistence.dataset import open_stored_dataset
     from feedbax.web.services.project_plan import read_settled_project_plan
 
-    registries = load_application().bundle
+    registries = application_registries()
     venue = HostClient(tmp_path / "venue-host", interpreter=Path(sys.executable))
     probe.raw["steps"]["train"]["base"]["inline"]["training_config"]["n_batches"] = 6
     probe.document("read-model", "read_weight")
@@ -326,7 +325,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(host, 
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     registries = new_application_registry_bundle()
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     local_jobs = JobService(host, registries)
     plans = {}
     for name in ("control", "finish", "lost"):
@@ -515,7 +514,7 @@ def test_run_with_a_collected_succeeded_train_evaluates_its_last_checkpoint(host
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     registries = new_application_registry_bundle()
     venue = HostClient(tmp_path / "venue-host", interpreter=Path(sys.executable))
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "collected"
     save_project(folders.root / project, Project.model_validate(document_project(authored_documents(), evaluation=True)))
     reviewed = folders.read_plan(project, revision=None)
@@ -541,7 +540,7 @@ def test_run_with_a_collected_succeeded_train_evaluates_its_last_checkpoint(host
         _, location = folders.open_native_id(reviewed.project_id)
         saved = read_text_project_snapshot(location.path)
         configuration = saved.configuration.model_copy(update={"store": str(tmp_path / "collected-results")})
-        (location.path / saved.declaration).write_bytes(dump_text_project(saved.project, configuration)[saved.declaration])
+        (location.path / saved.declaration).write_bytes(dump_text_project(saved.project, configuration, registries=folders.regions)[saved.declaration])
         local = folders.read_plan(reviewed.project_id, revision=None)
         take_custody(ImmutableArtifactBlobProvider(reviewed.store_path), trained, project=local.project_id, store=local.store_path)
         local_jobs.mirror_session_attempt(
@@ -568,13 +567,12 @@ def test_run_with_a_collected_succeeded_train_evaluates_its_last_checkpoint(host
     "A Train that succeeded on another Host is collected here, and a Run that reuses it reads its saved updates."
 )
 def test_run_that_reuses_a_collected_train_reads_its_held_updates(probe, tmp_path):
-    from feedbax.application.composition import load_application
     from feedbax.contracts.artifact_custody import ContentObjectRef
     from feedbax.host.light_jobs import dataset_member
     from feedbax.persistence.dataset import open_stored_dataset
     from tests.support.managed_train_fixture import managed_evaluation_step
 
-    registries = load_application().bundle
+    registries = application_registries()
     venue = HostClient(tmp_path / "venue-host", interpreter=Path(sys.executable))
     probe.raw["steps"]["train"]["base"]["inline"]["training_config"]["n_batches"] = 6
     probe.document("read-model", "read_weight")

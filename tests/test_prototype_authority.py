@@ -1,12 +1,12 @@
 from __future__ import annotations
 
+from tests.support.application_registry import installed_component_registry
 from tests.support.component_owners import register_owners
 
 import jax
 import jax.numpy as jnp
 import pytest
 
-from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from feedbax.runtime.graph import Component
@@ -18,7 +18,7 @@ from feedbax.compiler.graph_schema import _enumerate_graph_ports, validate_graph
 
 @pytest.mark.parametrize("declared_size", [None, 4])
 def test_custom_nested_prototype_drives_compiler_and_studio_dimensions(declared_size) -> None:
-    components = ComponentRegistry()
+    components = installed_component_registry()
 
     class VectorSource(Component):
         ports = Ports({}, {"output": PortType(label="Output", dtype="any")})
@@ -95,7 +95,7 @@ def test_stateful_dtype_survives_scan_and_serialization(component_type, nested) 
     from feedbax.compiler.serialization import graph_to_spec
     from feedbax.runtime.graph import init_state_from_component
 
-    components = ComponentRegistry()
+    components = installed_component_registry()
     leaf = GraphSpec(
         nodes={
             "sum": ComponentSpec(
@@ -183,7 +183,7 @@ def test_stateful_prototype_declarations_and_schema_migration() -> None:
     from feedbax.compiler.prototypes import infer_node_input_prototypes, validate_or_add_input_shape
     from feedbax.builtins.runtime.components import DelayLine
 
-    components = ComponentRegistry()
+    components = installed_component_registry()
     for kind in ("feedbax.DelayLine", "feedbax.Channel", "feedbax.FirstOrderFilter"):
         old = {**components.get(kind).default_params, "input_shape": [3]}
         old.pop("input_dtype", None)
@@ -279,7 +279,7 @@ def test_direct_filter_preserves_structured_signal_dtypes() -> None:
 def test_filter_rejects_non_real_floating_state_leaves(dtype) -> None:
     from feedbax.builtins.runtime.filters import LowPassFilter
 
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     invalid = jnp.zeros(2, dtype=dtype)
     for prototype in (invalid, {"valid": jnp.zeros(2), "invalid": (invalid,)}):
         with pytest.raises(
@@ -295,7 +295,7 @@ def test_filter_rejects_non_real_floating_state_leaves(dtype) -> None:
 def test_integer_source_filter_is_rejected_during_compilation() -> None:
     from feedbax.compiler import GraphCompilationError
 
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     spec = GraphSpec(
         nodes={
             "source": ComponentSpec(
@@ -351,7 +351,7 @@ def test_final_parameter_meaning_drives_derived_state_and_studio(nested) -> None
             calls["relay"] += 1
             return value
 
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
 
     class NormalizedSource(Component):
         config = SourceParams
@@ -475,7 +475,7 @@ def test_parameter_normalizer_cannot_contradict_derived_dimension() -> None:
         def normalize_width(cls, value):
             return max(value, 4)
 
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
 
     class ContradictoryRelay(Component):
         config = ContradictoryParams
@@ -533,7 +533,7 @@ def test_recurrent_constant_initializer_seeds_final_state_dtype_and_shape() -> N
             )
         ],
     )
-    compiled = compile_graph(GraphDocument(graph=graph), ComponentRegistry())
+    compiled = compile_graph(GraphDocument(graph=graph), installed_component_registry())
     params = compiled.resolved.graph.nodes["delay"].params
     assert params["input_shape"] == [3]
     assert params["input_dtype"] == "float16"
@@ -547,7 +547,7 @@ def test_prototype_dependencies_defer_without_reinterpreting_parameters() -> Non
         ConstantArrayValueSpec,
     )
 
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     value = ConstantArrayValueSpec(
         schema_id=ARRAY_VALUE_SCHEMA_ID,
         schema_version=ARRAY_VALUE_SCHEMA_VERSION,
@@ -644,7 +644,7 @@ def test_parameter_determined_prototypes_are_equivalent_across_subgraph_boundari
             output_ports=["output"],
             output_bindings={"output": ("delay", "output")},
         )
-        compiled = compile_graph(GraphDocument(graph=spec), ComponentRegistry())
+        compiled = compile_graph(GraphDocument(graph=spec), installed_component_registry())
         assert compiled.resolved.graph.nodes["delay"].params["input_shape"] == [3]
         graph = compiled.graph
 
@@ -689,7 +689,7 @@ def test_invalid_derived_rules_reject_in_compilation_and_studio(rule_patch, shap
         input_bindings={"input": ("linear", "input")},
     )
     prototypes = {} if shape is None else {("__graph__", "input"): jnp.zeros(shape)}
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     with pytest.raises(GraphCompilationError) as caught:
         compile_graph(GraphDocument(graph=graph), registry, prototypes)
     assert reason in caught.value.record.diagnostics[0].observed_condition
@@ -758,7 +758,7 @@ def test_resolving_a_chain_visits_each_node_a_bounded_number_of_times():
             derived_dimensions=[{"node": name, "param": "input_size", "port": "input"} for name in names],
         )
         with counting("feedbax.compiler.resolution:_Completion.complete") as counts:
-            resolution = resolve_graph_parameters(graph, {("__graph__", "input"): jnp.zeros(3)}, ComponentRegistry())
+            resolution = resolve_graph_parameters(graph, {("__graph__", "input"): jnp.zeros(3)}, installed_component_registry())
         assert resolution.graph_outputs["output"].shape == (2,)
         return counts["_Completion.complete"].calls
 

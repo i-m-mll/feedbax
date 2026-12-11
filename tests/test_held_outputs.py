@@ -17,6 +17,7 @@ from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.application_registry import application_registries
 from tests.support.host import admit, job_row, run_job, token, wait_until
 from tests.support.inline_host import deliveries_held, inline_host_at, serving_at
 from tests.support.saved_project import save_project
@@ -51,7 +52,7 @@ def test_a_released_output_is_not_run_once_its_node_is_kept(inline_host, tmp_pat
         shown, _ = session.shown(PRODUCER)
         assert shown["status"] == "succeeded" and shown["result"]["not_kept"] is True
 
-        save_project(ProjectFolderService(tmp_path).root / session.project, Project.model_validate(_definition(True)))
+        save_project(ProjectFolderService(tmp_path, application_registries()).root / session.project, Project.model_validate(_definition(True)))
         shown, _ = session.shown(PRODUCER)
         assert shown["status"] == "not_run" and shown.get("result") is None
         assert session.shown(READER)[0]["status"] == "succeeded"

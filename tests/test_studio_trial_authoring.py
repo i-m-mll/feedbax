@@ -22,9 +22,8 @@ from feedbax.contracts.project_storage import stored_project_value
 from feedbax.planner.project_plan import ProjectPlanMemo, RunKey, compile_project
 from feedbax.contracts.studio_trials import StudioDocumentChoice, StudioTrialAuthoring
 from feedbax.contracts.request_identity import decode_request
-from feedbax.application.composition import application_python_tasks
 from feedbax.examples import load_shipped_projects
-from feedbax.tasks.registry import PythonTaskRegistry
+from feedbax.tasks.registry import PythonTaskRegistry, register_python_task
 from feedbax.web.app import create_app
 from feedbax.web.services import project_plan as window_service
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -36,6 +35,7 @@ from tests.support.host import job_row, token, wait_until
 from tests.support.python_task import reaching_python_task  # noqa: F401
 from tests.support.plugins.reaching_task import REACHING_TASK, ReachingParameters, reaching_document
 from tests.support.studio_trial_authoring import python_project
+from tests.support.application_registry import application_registries
 
 pytestmark = pytest.mark.usefixtures("reaching_python_task")
 
@@ -54,7 +54,7 @@ def _install_python_model(raw):
 @pytest.mark.parametrize("competing_label", [False, True])
 def test_task_pairing_prefers_the_matching_signal_id(tmp_path, competing_label):
     project = load_shipped_projects()["point-mass-reaching"]
-    original = compile_project(project)
+    original = compile_project(project, application_registries())
     raw = project.model_dump(mode="json", by_alias=True, exclude_unset=True)
     signals = raw["documents"]["simple-reaches-task"]["payload"]["signals"]
     signals["target_pos"]["label"] = "target position"
@@ -80,7 +80,7 @@ def test_task_pairing_prefers_the_matching_signal_id(tmp_path, competing_label):
 
 def test_evaluate_of_a_synthesized_controller_shows_its_authored_task_names(tmp_path):
     project = load_shipped_projects()["point-mass-reaching"]
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "reaching", project)
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         response = client.post("/api/projects/reaching/authoring/trials", json={
@@ -498,7 +498,7 @@ def test_task_saves_unknown_references_as_keys(tmp_path):
     terms = raw["documents"]["objective"]["payload"]["terms"]
     terms["disabled"] = terms["effort"] | {"enabled": False}
     project = "held-expression"
-    folders = app.state.project_folders
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     save_project(folders.root / project, Project.model_validate(raw))
     revision = folders.read(project).revision
     run = {"variant": "default", "step": "train", "row": "default"}
@@ -576,7 +576,7 @@ def test_python_task_integer_sweep_uses_registered_site():
         "path": "trial_documents.python_task.params.n_steps",
         "range": {"start": 11, "stop": 15, "count": 3},
     }}}
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert not plan.diagnostics, plan.diagnostics
     selected = [
         decode_request(plan.requests[run.request_id], plan.documents.__getitem__).spec
@@ -589,19 +589,19 @@ def test_memoized_plan_uses_supplied_python_tasks():
     raw = python_project()
     _install_python_model(raw)
     raw["steps"].pop("baseline")
-    reaching = application_python_tasks().declaration_record(REACHING_TASK)
-    registry = PythonTaskRegistry()
-    registry.register_declaration(reaching.defining_object, key="test.reaching", source=reaching.source)
+    reaching = application_registries().python_tasks.record(REACHING_TASK)
+    registry = PythonTaskRegistry("Python task")
+    register_python_task(registry, reaching.defining_object, key="test.reaching", source=reaching.source)
     registry.seal()
     raw["documents"]["task"]["payload"]["type"] = "test.reaching"
     project = Project.model_validate(raw)
     memo = ProjectPlanMemo()
-    expected = compile_project(project, python_tasks=registry)
-    actual = compile_project(project, memo=memo, python_tasks=registry)
+    expected = compile_project(project, application_registries(python_tasks=registry))
+    actual = compile_project(project, application_registries(python_tasks=registry), memo=memo)
     assert not actual.diagnostics
     assert len(actual.runs) == 1
     assert actual == expected
-    (unresolved,) = compile_project(project, memo=memo).runs
+    (unresolved,) = compile_project(project, application_registries(), memo=memo).runs
     assert unresolved.admission_problem is not None
     assert unresolved.admission_problem.path == "/trial_documents/python_task/type"
 
@@ -610,7 +610,7 @@ def test_saved_window_applies_current_registry_to_canonical_python_selection(tmp
     class Parameters(ReachingParameters):
         scale: StrictInt | StrictFloat = Field(default=1.0, validation_alias=AliasChoices("gain", "scale"))
 
-    reaching = application_python_tasks().declaration_record(REACHING_TASK)
+    reaching = application_registries().python_tasks.record(REACHING_TASK)
 
     def registry(prefix):
         class Scaled(reaching.defining_object):
@@ -626,8 +626,8 @@ def test_saved_window_applies_current_registry_to_canonical_python_selection(tmp
 
                 return replace(base, prepare=prepare, condition_ids=conditions)
 
-        tasks = PythonTaskRegistry()
-        tasks.register_declaration(Scaled, key="test.reaching", source=reaching.source)
+        tasks = PythonTaskRegistry("Python task")
+        register_python_task(tasks, Scaled, key="test.reaching", source=reaching.source)
         tasks.seal()
         return tasks
 
@@ -639,7 +639,7 @@ def test_saved_window_applies_current_registry_to_canonical_python_selection(tmp
         "command": {"measure": 1},
     }
     raw["documents"]["task"]["payload"]["type"] = "test.reaching"
-    folders = ProjectFolderService(tmp_path, python_tasks=compiler_tasks)
+    folders = ProjectFolderService(tmp_path, application_registries(python_tasks=compiler_tasks))
 
     def read(expected):
         save_project(folders.root / "cohort", Project.model_validate(raw))
@@ -658,7 +658,7 @@ def test_saved_window_applies_current_registry_to_canonical_python_selection(tmp
         assert row.evaluation_conditions == 1
         stated = window_service.step_trials(view.settled.plan, view.settled.plan.rows, None, window_tasks)
         assert [trial.model_dump() for trial in stated.conditions] == [{"id": expected, "name": "Trial 1"}]
-        (row,) = view.window_map(evaluation_tasks=PythonTaskRegistry()).rows
+        (row,) = view.window_map(evaluation_tasks=PythonTaskRegistry("Python task")).rows
         assert row.evaluation_conditions is None
 
 
@@ -666,8 +666,8 @@ def test_window_gives_unadmitted_train_runs_their_task_conditions(tmp_path):
     raw = python_project()
     _install_python_model(raw)
     raw["steps"].pop("baseline")
-    tasks = application_python_tasks()
-    folders = ProjectFolderService(tmp_path, python_tasks=tasks)
+    tasks = application_registries().python_tasks
+    folders = ProjectFolderService(tmp_path, application_registries(python_tasks=tasks))
 
     def row(terms):
         raw["documents"]["objective"]["payload"]["terms"] = terms
@@ -707,7 +707,7 @@ def test_scoped_objective_writes_preserve_other_requests(tmp_path, kind):
         }}}}
         selected, other = RunKey("default", "train", "length=short"), RunKey("default", "train", "length=long")
         scope.update({"axis": "length", "value": "short"} if kind == "axis_value" else {"rows": [selected.row]})
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     project = "scoped-objective"
     save_project(folders.root / project, Project.model_validate(raw))
     before = folders.read_plan(project, revision=None)
@@ -820,7 +820,7 @@ def test_trial_authoring_preserves_field_presence_when_editing_objective_terms(t
     term = objective["terms"]["effort"]
     for field in ("enabled", "reduction", "window"):
         del term[field]
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     project = "term-defaults"
     save_project(folders.root / project, Project.model_validate(raw))
     route = f"/api/projects/{project}"
@@ -866,7 +866,7 @@ def test_trial_authoring_preserves_field_presence_when_editing_objective_terms(t
 
 def test_studio_saves_an_objective_ramp_weighted_by_a_delayed_signal(tmp_path):
     project = "objective-ramp"
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / project, Project.model_validate(document_project(authored_documents())))
     route = f"/api/projects/{project}"
     body = {
@@ -924,7 +924,7 @@ def test_two_set_entries_at_one_intervention_are_recorded_apart(tmp_path):
         "axis": {"set": "pulses"}, "sampling": {"kind": "weighted", "none": 0, "weights": {"early": 1, "late": 1}},
     }}
     project = _seed(str(tmp_path), "two-pulses", raw)
-    folders = ProjectFolderService(AppPaths.resolve(instance_root=tmp_path).web / "projects")
+    folders = ProjectFolderService(AppPaths.resolve(instance_root=tmp_path).web / "projects", application_registries())
     snapshot = folders.read(project)
     (row,) = folders.read_plan(project, revision=snapshot.revision).plan.rows
     body = {
@@ -949,7 +949,7 @@ def test_trial_authoring_shows_authored_fields_for_a_windowed_set_entry(tmp_path
     from web.e2e.studio.fixtures.set_authoring import seed_window
 
     project = seed_window(str(tmp_path), "windowed-set", weighted=weighted)
-    folders = ProjectFolderService(AppPaths.resolve(instance_root=tmp_path).web / "projects")
+    folders = ProjectFolderService(AppPaths.resolve(instance_root=tmp_path).web / "projects", application_registries())
     snapshot = folders.read(project)
     plan = folders.read_plan(project, revision=snapshot.revision).plan
     assert not plan.diagnostics, plan.diagnostics
@@ -994,7 +994,7 @@ def test_objective_offsets_project_paired_editable_fields(tmp_path):
         "label": "onset", "type": {"base": "real", "dimensions": {"time": 1}},
         "value": "0.1 s",
     }
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "window", Project.model_validate(raw))
     route = "/api/projects/window"
     body = {
@@ -1063,7 +1063,7 @@ def test_shared_objective_rename_asks_before_writing_and_can_copy_for_one_reader
     raw["documents"]["objective"]["payload"]["terms"] = {
         "base": {"label": "Before", "measure": 1},
     }
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     project = "inherited-objective"
     save_project(folders.root / project, Project.model_validate(raw))
     route = f"/api/projects/{project}"
@@ -1127,7 +1127,7 @@ def test_whole_step_weight_sweep_writes_without_asking_about_its_new_rows(tmp_pa
     raw["documents"]["objective"]["payload"]["terms"] = {
         "effort": {"label": "Effort", "measure": 1},
     }
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "weight", Project.model_validate(raw))
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         route = "/api/projects/weight"
@@ -1166,7 +1166,7 @@ def test_scoped_rename_asks_before_changing_an_unselected_inheritor(tmp_path):
         "short": {"patches": {"trial_documents.python_task.params.n_steps": {"op": "add", "value": 11}}},
         "long": {"patches": {"trial_documents.python_task.params.n_steps": {"op": "add", "value": 13}}},
     }}}}
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "scoped-name", Project.model_validate(raw))
     revision = folders.read("scoped-name").revision
     with TestClient(create_app(projects_dir=tmp_path)) as client:
@@ -1194,7 +1194,7 @@ def test_an_evaluate_task_choice_in_a_variant_is_its_row_s_task_reference(tmp_pa
         "schema": "feedbax.spec.python_task", "payload": {"type": REACHING_TASK, "params": {"n_steps": 12, "x": 0.31}},
     }
     raw["sweep"] = {"rows": {"control": {}, "treated": {}}}
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "variants", Project.model_validate(raw))
     saved_steps = folders.read("variants").project.steps
     before = folders.read_plan("variants", revision=None)
@@ -1233,7 +1233,7 @@ def test_a_whole_step_task_edit_of_a_plain_evaluate_is_its_own_document(tmp_path
     }}}, "inputs": {"subject": {"step": "train", "checkpoint": "last"}}}
     if variant != "default":
         raw["sweep"] = {"rows": {"control": {}, "treated": {}}}
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "check", Project.model_validate(raw))
     saved_steps = folders.read("check").project.steps
     before = folders.read_plan("check", revision=None)
@@ -1471,7 +1471,7 @@ def test_until_authoring_switches_and_refuses_a_limit_that_rounds_to_zero(tmp_pa
     app = create_app(projects_dir=tmp_path / "projects")
     raw = document_project(authored_documents())
     project = "until-expression"
-    folders = app.state.project_folders
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     save_project(folders.root / project, Project.model_validate(raw))
     revision = folders.read(project).revision
     run = {"variant": "default", "step": "train", "row": "default"}
@@ -1607,7 +1607,7 @@ def test_a_missing_loaded_model_is_named_by_its_use_and_not_its_key(tmp_path):
     raw = {kind + "s": {file["id"]: file[kind] for file in files if file["kind"] == kind} for kind in ("document", "step")}
     missing = raw["steps"]["loaded-check"]["inputs"]["subject"]["source"]["document"]
     assert missing not in raw["documents"]
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "gone", Project.model_validate(raw))
     plan = folders.read_plan("gone", revision=None).plan
     [problem] = [item for item in plan.diagnostics if (item.step, item.path) == ("loaded-check", "inputs.subject")]
@@ -1672,7 +1672,7 @@ def test_expression_menu_reuses_the_exact_projected_pairing(tmp_path, monkeypatc
 
     app = create_app(projects_dir=tmp_path)
     project = "expression-menu"
-    save_project(app.state.project_folders.root / project, Project.model_validate(document_project(authored_documents())))
+    save_project(tmp_path / project, Project.model_validate(document_project(authored_documents())))
     url = f"/api/projects/{project}/authoring/trials"
     run = {"variant": "default", "step": "train", "row": "default"}
     pointer = "/task/variables/target/value"

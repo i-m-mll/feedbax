@@ -7,11 +7,12 @@ import json
 import os
 from pathlib import Path
 
-from feedbax.application.project_writer import dump_text_project
+from feedbax.contracts.project_io import dump_text_project
 from feedbax.contracts.project_io import load_text_project
 from tests.support.browser_seed_actions import FolderSeed, NonSeed
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.saved_project import save_project
+from tests.support.application_registry import application_regions
 
 
 def seed(root: Path) -> None:
@@ -31,7 +32,7 @@ def write_batch(root: Path, batch: str) -> None:
     text = load_text_project(root)
     text.project.steps["train"].base.inline["training_config"]["batch_size"] = int(batch)
     path = root / "steps" / "train.json"
-    written = dump_text_project(text.project, text.configuration)[str(path.relative_to(root))]
+    written = dump_text_project(text.project, text.configuration, registries=application_regions())[str(path.relative_to(root))]
     staging = path.with_name(path.name + ".outside")
     staging.write_bytes(written)
     os.replace(staging, path)
