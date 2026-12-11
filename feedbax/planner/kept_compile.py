@@ -1,9 +1,8 @@
 """Compile work kept in Studio's cache folder, so that a compile session in a new process starts from it.
 
-A project's kept work is in ``<cache>/<project id>/<code key>/``: one file per step with that step's work entries, and
-``reads``, the external reads (Store objects and other non-document inputs) those entries rely on. A session starts
-from the kept work only while every one of those reads reads the same, and then uses an entry only by the rule of
-`_work`: its stamp and every document it read are unchanged.
+A project's kept work is in ``<cache>/<project id>/<code key>/``: one file per step with that step's work entries, each
+with what it read. A session uses an entry only by the rule of `_work`: its stamp, every document it read, and every
+file and Store read it made are unchanged.
 
 The code key, which the caller gives, names the code that wrote the files: only the same code reads an entry, so
 entries are pickles with no format to keep stable. A value a registry holds (a plug-in's method, operation or component)
@@ -40,7 +39,6 @@ from feedbax.planner.project_plan import _PlanWork, _StepWork, _WorkEntry
 
 type StepAt = tuple[str, str]
 
-_READS = "reads"
 _SUFFIX = ".pickle"
 _LOG = logging.getLogger(__name__)
 
@@ -129,7 +127,6 @@ class KeptProject:
         self._sent: dict[StepAt, tuple[_WorkEntry, ...]] = {}
         """Each step's entries as read from its file or last given to the writer, for the folder this process writes;
         the writer leaves no file for a step it could not write. Holding them keeps their ``id`` theirs."""
-        self._reads: Mapping[str, Mapping[object, object]] | None = None
 
     def bind(self, root: Path, registries: ApplicationRegistryBundle) -> None:
         """Name the folder for the code that compiles the project at ``root``, with ``registries``."""
@@ -137,20 +134,16 @@ class KeptProject:
         if folder != self._folder:
             self._folder = folder
             self._sent = {}
-            self._reads = None
         if self._registries != registries:
             self._registries = registries
             self._registered = _Registered(registries)
 
-    def read(self) -> _PlanWork | None:
-        """The kept work, whose entries are read from disk a step at a time; None when there is none or it is damaged,
-        in which case the folder is cleared before anything else is written to it."""
+    def read(self) -> _PlanWork:
+        """The kept work, whose entries are read from disk a step at a time; a step with no file, or a damaged one, has
+        none."""
         folder, registered = self._folder, self._registered
         assert folder is not None and registered is not None
-        reads = _read(folder / f"{_READS}{_SUFFIX}", registered)
-        if not isinstance(reads, dict):
-            self.restart()
-            return None
+
         def load(at: StepAt) -> _StepWork | None:
             kept = _read(folder / _step_file(at), registered)
             if not isinstance(kept, dict):
@@ -160,20 +153,10 @@ class KeptProject:
                 self._sent[at] = group.entries()
             return group
 
-        self._reads = reads
-        return _PlanWork(_KeptGroups(load), external_reads=reads)
-
-    def restart(self) -> None:
-        """Forget the kept work: the next session starts without it, so what it writes replaces all of it."""
-        folder = self._folder
-        assert folder is not None
-        self._sent = {}
-        self._reads = None
-        self._compiles.submit(lambda: shutil.rmtree(folder, ignore_errors=True))
+        return _PlanWork(_KeptGroups(load))
 
     def keep(self, work: _PlanWork, steps: tuple[StepAt, ...], complete: bool) -> None:
-        """Write each of ``steps``, just compiled, whose entries in ``work`` differ from its file, after the reads they
-        rely on. With ``complete`` (the session has compiled every step), drop the files of steps ``work`` does not
+        """Write each of ``steps``, just compiled, whose entries in ``work`` differ from its file. With ``complete`` (the session has compiled every step), drop the files of steps ``work`` does not
         hold and the work kept for other code."""
         folder, registered = self._folder, self._registered
         if folder is None:
@@ -187,22 +170,17 @@ class KeptProject:
             if sent is None or len(sent) != len(held) or {*map(id, sent)} != {*map(id, held)}:
                 changed[at] = group.kept()
                 self._sent[at] = held
-        reads = work.external_reads if work.external_reads != self._reads else None
-        if reads is not None:
-            self._reads = {kind: dict(found) for kind, found in reads.items()}
-        if not changed and reads is None and not complete:
+        if not changed and not complete:
             return
         held_steps = frozenset(work.groups) if complete else None
-        self._compiles.submit(lambda: _write_steps(folder, registered, reads, changed, held_steps))
+        self._compiles.submit(lambda: _write_steps(folder, registered, changed, held_steps))
 
 
 def _write_steps(
-    folder: Path, registered: _Registered, reads: Mapping[str, Mapping[object, object]] | None,
+    folder: Path, registered: _Registered,
     changed: Mapping[StepAt, Mapping[str, Mapping[Hashable, _WorkEntry]]], steps: frozenset[StepAt] | None,
 ) -> None:
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if reads is not None:
-        _write(folder / f"{_READS}{_SUFFIX}", reads, registered)
     for at, kept in changed.items():
         path = folder / _step_file(at)
         try:
@@ -211,7 +189,7 @@ def _write_steps(
             path.unlink(missing_ok=True)
             _LOG.error("The compile of step %r of variant %r could not be kept", at[1], at[0], exc_info=True)
     if steps is not None:
-        names = {_step_file(at) for at in steps} | {f"{_READS}{_SUFFIX}"}
+        names = {_step_file(at) for at in steps}
         for path in folder.iterdir():
             if path.name not in names:
                 path.unlink(missing_ok=True)
