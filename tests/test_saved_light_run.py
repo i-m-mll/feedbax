@@ -1291,7 +1291,6 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(inline_h
             assert replay(restored_revision, evaluate["job_id"], row["key"]["step"]) == replayed
 
 
-@pytest.mark.real_process("One Train and five distinct rollout requests exercise real Store-backed Analyze and Report jobs.")
 def test_kicks_with_different_set_signals_finish_one_analysis_and_report(inline_host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
@@ -1583,9 +1582,6 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(inline_host, tmp_
         assert reopened.get(f"{report_url.removesuffix('report.html')}{asset}").content == figure.content
 
 
-@pytest.mark.real_process(
-    "A real Train step and two saved Evaluate runs are authored as one Analyze input that names the step without a row."
-)
 def test_a_states_input_without_a_row_reads_every_saved_run_of_its_step(inline_host, tmp_path, monkeypatch):
     """A hand-written `states: {step: conditions}` is authored over both saved mass rows, not refused as empty."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))

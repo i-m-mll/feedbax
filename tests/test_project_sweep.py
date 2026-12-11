@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from time import perf_counter
+from time import process_time
 
 import pytest
 
 from feedbax.contracts.matrix_core import apply_override_patches
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_resolution import ResolvedStep, resolve_step
+from feedbax.planner.compile_counts import counting
 from feedbax.contracts.project_sweep import (
     ManualCombination,
     NamedAxis,
@@ -549,22 +550,42 @@ def test_to_rows_can_pin_empty_fanout_without_inventing_an_implicit_row():
     assert expand_sweep(manual, inputs={"subject": [SweepInputMember("new")]}) == ()
 
 
-@pytest.mark.timed("Counting and expanding a sweep of 100 and 10 000 rows takes under 0.2 s and 2 s of real time.")
-def test_sweep_editor_expansion_budget():
-    # Floors 0.0013 s and 0.17 s, measured alone on ed8af630f, 10 December 2026.
-    for width, seconds in ((10, 0.2), (100, 2.0)):
-        sweep = Sweep.model_validate(
-            {
-                "axes": {
-                    "a": {"path": "params.a", "values": list(range(width))},
-                    "b": {"path": "params.b", "values": list(range(width))},
-                }
-            }
-        )
-        start = perf_counter()
-        assert count_sweep(sweep) == len(expand_sweep(sweep)) == width**2
-        elapsed = perf_counter() - start
-        assert elapsed < seconds, f"{width**2} rows expanded in {elapsed:.3f}s"  # real clock: the expansion budget
+def test_counting_and_expanding_a_sweep_calls_its_functions_in_proportion_to_the_rows_not_their_square():
+    """Caught: each row of an expansion does work over every other row, so a sweep of 10 000 rows takes minutes."""
+    import inspect
+
+    from feedbax.contracts import project_sweep
+
+    functions = [
+        function for _, function in inspect.getmembers(project_sweep, inspect.isfunction)
+        if function.__module__ == project_sweep.__name__
+    ]
+    calls = {}
+    for width in (10, 100):
+        sweep = Sweep.model_validate({"axes": {
+            name: {"path": f"params.{name}", "values": list(range(width))} for name in ("a", "b")
+        }})
+        with counting(*functions) as counts:
+            assert count_sweep(sweep) == len(expand_sweep(sweep)) == width**2
+        calls[width**2] = sum(count.calls for count in counts.derivations.values())
+    assert calls[10_000] <= 100 * calls[100], calls
+
+
+SWEEP_SECONDS = 0.17  # 1.5 times the floor, 0.114 s: 60 runs alone, in three sessions, on b7d22a919
+
+
+@pytest.mark.timed("Counting and expanding a sweep of 10 000 rows takes real processor time.")
+def test_a_sweep_of_10000_rows_is_counted_and_expanded_within_budget():
+    """Caught: a sweep editor of 10 000 rows waits longer for its count and its rows."""
+    sweep = Sweep.model_validate({"axes": {
+        name: {"path": f"params.{name}", "values": list(range(100))} for name in ("a", "b")
+    }})
+    times = []
+    for _ in range(5):
+        start = process_time()
+        assert count_sweep(sweep) == len(expand_sweep(sweep)) == 10_000
+        times.append(process_time() - start)
+    assert min(times) <= SWEEP_SECONDS, times
 
 
 @pytest.mark.parametrize("conditions", [
