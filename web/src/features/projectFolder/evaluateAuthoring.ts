@@ -3,7 +3,7 @@ import type { ShownPlan } from './shownPlan';
 import { studioFormat, studioName, studioReason } from '@/components/activity/studioVocabulary';
 import type { PlanRunView, PlanView } from '@/features/pipeline/planView';
 import {
-  BatchCheckpointSchema, StepReferenceSchema, UnresolvedValueSchema, UpdateRuleSchema,
+  BatchCheckpointSchema, StepReferenceSchema, UnresolvedValueSchema, UpdateRuleSchema, stepKinds,
   type BatchCheckpoint, type CheckpointRule, type JsonValue, type ProjectValueEdit, type Step, type StepReference,
   type StoredCheckpointRule, type StudioTrialName,
   type SubsetTerms, type UnresolvedValue, type UpdateCadence, type UpdateCheckpoint, type UpdateRule,
@@ -313,8 +313,8 @@ export async function createEvaluation(
 ) {
   const { saved } = editor.getSnapshot();
   if (saved.revision !== projection.revision || stopped && saved.project.sweep) throw new ProjectEditConflictError();
-  const { step, members, where } = modelSourceSubset(source, plan, projection, ['train', 'synthesize']);
-  const checkpoint = step.kind === 'train' && { checkpoint: stopped ? { at: stopped.at } : 'last' as const };
+  const { step, members, where } = modelSourceSubset(source, plan, projection, 'produces_model');
+  const checkpoint = stepKinds[step.kind].checkpoints && { checkpoint: stopped ? { at: stopped.at } : 'last' as const };
   if (stopped && (
     members.length !== 1 || members[0].id !== stopped.runId ||
     !projection.rows.find(({ key }) => savedRunId(key) === stopped.runId)?.attempts?.some(

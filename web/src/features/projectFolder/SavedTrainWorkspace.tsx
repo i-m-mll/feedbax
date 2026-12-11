@@ -399,11 +399,11 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       ...owner && stepKinds[owner.kind].checkpoints && runUntilCommand ? [runUntilCommand] : [],
       ...owner && stepKinds[owner.kind].checkpoints && resumeUntilCommand ? [resumeUntilCommand] : [],
       ...owner ? [sets.duplicateRun(owner, runs)] : [],
-      ...owner?.kind === 'train' && runs.length === 1 ? [exportModel(runs[0])] : [],
+      ...owner && stepKinds[owner.kind].checkpoints && runs.length === 1 ? [exportModel(runs[0])] : [],
       ...owner?.id === step?.id ? sideRuns.runMenu(runs) : [],
     ];
   };
-  /** Export: the Model and weights of a Train run's latest successful result, as a model file. */
+  /** Export: the Model and weights of a checkpointing run's latest successful update, as a model file. */
   function exportModel(run: PlanRunView) {
     const row = shown?.rows.find(({ key }) => savedRunId(key) === run.id);
     const result = row?.result;
@@ -660,7 +660,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
           : field === 'analysis' ? ids?.payload : trainingDocumentId(ids);
     const evaluating = step?.kind === 'evaluate' && (field === 'graph' || field === 'task');
     const analyzing = step?.kind === 'analyze' && field === 'analysis';
-    const producing = step?.kind === 'train' || step?.kind === 'synthesize' && field !== 'training';
+    const producing = !!step && stepKinds[step.kind].produces_model;
     if (!document || !step || !singleStep || !shown || !producing && !evaluating && !analyzing) return undefined;
     const localVariant = Boolean(saved.project.sweep && !primaryVariant && field === 'graph');
     if (!localVariant && !wholeStep) return undefined;
