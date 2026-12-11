@@ -63,9 +63,18 @@ def runs_process_tests_only(config: pytest.Config) -> bool:
     return any(selects(marks) for marks in marked) and not selects(unmarked)
 
 
+def names_only_files(config: pytest.Config) -> bool:
+    """Whether the session's arguments are all test files: a targeted run, not the suite or a directory of it."""
+    here = config.invocation_params.dir
+    return bool(config.args) and all((here / arg.split("::", 1)[0]).is_file() for arg in config.args)
+
+
 @pytest.hookimpl(optionalhook=True)
 def pytest_admit_cost(config: pytest.Config) -> dict | None:
-    return REAL_PROCESS_COST if runs_process_tests_only(config) else None
+    """A run of named files accepts one worker; the suite waits for admit.toml's minimum."""
+    if runs_process_tests_only(config):
+        return REAL_PROCESS_COST
+    return {"min": 1} if names_only_files(config) else None
 
 
 @pytest.hookimpl(optionalhook=True)
