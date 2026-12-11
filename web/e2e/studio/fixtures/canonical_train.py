@@ -269,7 +269,7 @@ def observe(
     predecessor = completion_checkpoint(store.root, completion["checkpoint"])
     stopped_checkpoint = PublishedTrainingCheckpoint.model_validate(stopped["checkpoint"])
     assert child_binding.spec.checkpoint_initialization == "initialize_from"
-    assert child_binding.canonical_request.start is not None and child_binding.checkpoint_input is None
+    assert child_binding.canonical_request.start is not None
     assert child_binding.canonical_request.start.pointer == predecessor.pointer
     assert child_binding.resume == stopped_checkpoint
     _, child_receipt = train_success(child_job, store)

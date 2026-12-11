@@ -72,10 +72,7 @@ def _publish(
         root, attempt=attempt, request_id=request_id, receipt=worker_receipt, binding=binding,
         manifest_object=manifest_object,
     )
-    if (
-        manifest.request != launch.canonical_request.request
-        or subject != launch.canonical_request.subject
-    ):
+    if manifest.request != launch.canonical_request.request:
         raise ValueError("Evaluate receipt differs from its admitted canonical request")
     request = RequestObject(id=request_id, object=launch.canonical_request.request, documents=())
     states = states_ref(manifest)

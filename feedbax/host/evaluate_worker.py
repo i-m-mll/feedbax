@@ -869,8 +869,6 @@ def main(argv: Sequence[str]) -> int:
         raw_request = store.get_object(request.canonical_request.request)
         _, params, subject = decode_rollout_request(request.request_id, raw_request)
         decoded = decode_evaluation_request(raw_request)
-        if subject != request.canonical_request.subject:
-            raise ValueError("Launch subject differs from the canonical Evaluate request.")
         events.phase("restoring")
         launch = request.canonical_request
         registry = load_application().bundle

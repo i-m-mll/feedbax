@@ -80,11 +80,9 @@ class _PinnedTrainProducer(StrictModel):
     receipt: dict[str, str]
 
 
-class PinnedTrainCheckpoint(_PinnedTrainProducer):
-    checkpoint: PublishedTrainingCheckpoint
-
-
 class _StoredTrainPredecessor(_PinnedTrainProducer):
+    """The predecessor a Train started from, as bindings recorded before a start named its receipt."""
+
     checkpoint: CheckpointLatestPointer
 
 
@@ -101,6 +99,12 @@ class _TrainBinding(StrictModel):
             id=self.request_id, object=self.canonical_request.request, documents=self.canonical_request.documents,
         )
 
+    def stored_spec(self, store: ImmutableArtifactBlobProvider) -> DocumentTrainingRequestSpec:
+        """The Train's request, as ``store`` holds it."""
+        from feedbax.persistence.stored_request import read_stored_request
+
+        return _train_inputs(self.request_id, read_stored_request(store, self.request))[0]
+
 
 def _updates(value):
     return finite_coordinates(value) if value else ()
@@ -109,35 +113,30 @@ def _updates(value):
 class ResolvedTrainBinding(_TrainBinding):
     """A Train's request and checkpoint inputs resolved in the current Store."""
 
-    produces: tuple[int, ...] = Field(default=(), exclude_if=lambda value: not value)
-    """The updates this attempt saves because a reader names them, beside those its request saves by its rule."""
+    demanded: tuple[int, ...] = Field(default=(), exclude_if=lambda value: not value)
+    """The updates readers named, which this attempt saves beside those its request saves by its rule."""
     manifest_root: Path
     resume: PublishedTrainingCheckpoint | None = None
-    checkpoint_input: PinnedTrainCheckpoint | None = None
     attempt: TrainAttempt = Field(default=NO_ATTEMPT_POLICY, exclude_if=lambda value: value == NO_ATTEMPT_POLICY)
     """How this attempt runs; it is no part of the request, so no comparison of bound inputs reads it."""
 
-    _produces = field_validator("produces", mode="before")(_updates)
+    _demanded = field_validator("demanded", mode="before")(_updates)
 
     @model_validator(mode="after")
     def _one_resume_authority(self) -> ResolvedTrainBinding:
-        if self.collected_resume is not None and (self.resume is not None or self.checkpoint_input is not None):
+        if self.collected_resume is not None and self.resume is not None:
             raise ValueError("Collected Train Resume requires the Store job entry as its recovery authority.")
         return self
 
     @cached_property
     def spec(self) -> DocumentTrainingRequestSpec:
         """The Train's request, as the Store holds it."""
-        from feedbax.persistence.stored_request import read_stored_request
-
-        return _train_inputs(
-            self.request_id, read_stored_request(ImmutableArtifactBlobProvider(self.manifest_root), self.request),
-        )[0]
+        return self.stored_spec(ImmutableArtifactBlobProvider(self.manifest_root))
 
     @property
     def saved_updates(self) -> tuple[int, ...]:
         """Every update this attempt's request and readers save, in order."""
-        return self.spec.saved_updates(self.produces)
+        return self.spec.saved_updates(self.demanded)
 
 
 class BoundStudioTrainingJobInput(ResolvedTrainBinding):
@@ -155,6 +154,10 @@ class StoredTrainBinding(_TrainBinding):
 
     _catalog = field_validator("checkpoint_catalog", mode="before")(_updates)
 
+    def saved_updates(self, store: ImmutableArtifactBlobProvider) -> tuple[int, ...]:
+        """Every update the attempt's request and readers save, in order."""
+        return self.stored_spec(store).saved_updates(self.checkpoint_catalog)
+
     @classmethod
     def from_launch(cls, launch: ResolvedTrainBinding) -> StoredTrainBinding:
         def pointer(source: PublishedTrainingCheckpoint) -> CheckpointLatestPointer:
@@ -166,36 +169,43 @@ class StoredTrainBinding(_TrainBinding):
                 raise ValueError("Train checkpoint coordinates differ from their Store custody.")
             return pointer
 
-        checkpoint_input = launch.checkpoint_input
         return cls(
             request_id=launch.request_id, canonical_request=launch.canonical_request,
-            checkpoint_catalog=launch.produces, collected_resume=launch.collected_resume,
+            checkpoint_catalog=launch.demanded, collected_resume=launch.collected_resume,
             dataset_inputs=launch.dataset_inputs,
             resume=pointer(launch.resume) if launch.resume is not None else None,
-            checkpoint_input=_StoredTrainPredecessor(
-                producer_job_id=checkpoint_input.producer_job_id, receipt=checkpoint_input.receipt,
-                checkpoint=pointer(checkpoint_input.checkpoint),
-            ) if checkpoint_input is not None else None,
         )
 
     def launch(self, store: ImmutableArtifactBlobProvider) -> ResolvedTrainBinding:
-        def published(pointer: CheckpointLatestPointer) -> PublishedTrainingCheckpoint:
-            return PublishedTrainingCheckpoint(
-                checkpoint_root=train_attempt_path(store.root, pointer.run_id),
-                completed_updates=pointer.completed_updates, pointer=pointer,
-            )
-
-        checkpoint_input = self.checkpoint_input
+        """The launch this binding records. A predecessor recorded by its job is stated as the start its receipt in
+        the Store names."""
+        resume = self.resume
         return ResolvedTrainBinding(
-            request_id=self.request_id, canonical_request=self.canonical_request,
-            produces=self.checkpoint_catalog, collected_resume=self.collected_resume,
-            dataset_inputs=self.dataset_inputs, manifest_root=store.root,
-            resume=published(self.resume) if self.resume is not None else None,
-            checkpoint_input=PinnedTrainCheckpoint(
-                producer_job_id=checkpoint_input.producer_job_id, receipt=checkpoint_input.receipt,
-                checkpoint=published(checkpoint_input.checkpoint),
-            ) if checkpoint_input is not None else None,
+            request_id=self.request_id, canonical_request=self._start(store), demanded=self.checkpoint_catalog,
+            collected_resume=self.collected_resume, dataset_inputs=self.dataset_inputs, manifest_root=store.root,
+            resume=PublishedTrainingCheckpoint(
+                checkpoint_root=train_attempt_path(store.root, resume.run_id),
+                completed_updates=resume.completed_updates, pointer=resume,
+            ) if resume is not None else None,
         )
+
+    def _start(self, store: ImmutableArtifactBlobProvider) -> CanonicalTrainRequestBinding:
+        predecessor = self.checkpoint_input
+        if predecessor is None:
+            return self.canonical_request
+        from feedbax.persistence.effective_success import SuccessView
+        from feedbax.persistence.evaluation_subject import terminal_train_subject_at
+        from feedbax.persistence.train_start import store_train_start
+
+        reference = self.canonical_request.checkpoint
+        view = SuccessView(store)
+        receipt = view.attempt_ref(predecessor.producer_job_id)
+        if not isinstance(reference, ProductRef) or receipt is None:
+            raise ValueError("The predecessor the Train attempt started from has no receipt in the Store.")
+        start = store_train_start(view, terminal_train_subject_at(store, receipt, reference.request_id), reference)
+        if start.pointer != predecessor.checkpoint:
+            raise ValueError("The predecessor's receipt names a different checkpoint than the attempt started from.")
+        return self.canonical_request.model_copy(update={"start": start})
 
 
 def train_attempt_path(root: Path, run_id: str) -> Path:
@@ -374,12 +384,7 @@ def _verify_train_request(
         used.add(digest)
         return read_object(documents[digest])
 
-    decoded = decode_request(read_object(binding.request), read_document)
-    request, checkpoint, imported_model, model = _train_inputs(request_id, decoded)
-    if (checkpoint, imported_model, model) != (binding.checkpoint, binding.imported_model, binding.model):
-        raise ValueError("Canonical Train binding does not match its checkpoint input.")
-    if train_dataset_inputs(decoded) != binding.datasets:
-        raise ValueError("Canonical Train binding does not match its dataset inputs.")
+    request = _train_inputs(request_id, decode_request(read_object(binding.request), read_document))[0]
     if used != documents.keys():
         raise ValueError("Canonical Train binding does not name its exact document closure.")
     return request

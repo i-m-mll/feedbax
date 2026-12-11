@@ -72,8 +72,9 @@ class CurrentCheckpoints:
                 ):
                     resumable.add(request)
                 if row["state"] in LIVE_STATES:
-                    payload = json.loads(row["launch"])["payload"]
-                    produces = tuple(payload.get("produces", ())) if request.startswith("train:") else None
+                    from feedbax.host.store import _train_launch
+
+                    produces = _train_launch(row).saved_updates if request.startswith("train:") else None
                     jobs[request] = HostJob(row["id"], produces)
                 break
             self.facts[request] = HostFacts(jobs=jobs, attempts=attempts, resumable=frozenset(resumable))

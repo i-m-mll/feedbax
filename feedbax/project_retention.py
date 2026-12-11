@@ -44,7 +44,7 @@ from feedbax.persistence.reachability import (
 )
 from feedbax.persistence.canonical_evaluate import BoundEvaluationJobInput
 from feedbax.contracts.rollout_request import evaluation_objective_reference, initial_evaluation_references
-from feedbax.persistence.canonical_train import CanonicalTrainRequestBinding, PinnedTrainCheckpoint
+from feedbax.persistence.canonical_train import CanonicalTrainRequestBinding
 from feedbax.persistence.method_checkpoint import method_checkpoint_files
 from feedbax.persistence.retirement import retired_attempts
 from feedbax.persistence.checkpoint_errors import CheckpointCustodyError
@@ -197,8 +197,6 @@ def _job_roots(
         refs.extend(ref for _, ref in model_asset_refs(graph))
         if (resume := payload.get("resume")) is not None:
             pointers.append(PublishedTrainingCheckpoint.model_validate(resume))
-        if (checkpoint_input := payload.get("checkpoint_input")) is not None:
-            pointers.append(PinnedTrainCheckpoint.model_validate(checkpoint_input).checkpoint)
     elif payload.get("canonical_request") is not None and request.startswith("evaluate:"):
         binding = BoundEvaluationJobInput.model_validate(payload)
         if (binding.manifest_root, binding.project_id, binding.request_id) != (

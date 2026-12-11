@@ -34,6 +34,7 @@ from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.store_sync import sync_store
 from feedbax.persistence.train_metrics import manifest_metric_history, metric_segments, read_final_train_metrics, read_metric_prefix, train_metrics_ref
 from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput, StoredTrainBinding
+from feedbax.persistence.train_job import read_named_train_job
 from feedbax.persistence.evidence import receipt_evidence_objects
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -491,6 +492,16 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(inline_host
     (bound_input,) = child_success.receipt.inputs["checkpoint"]
     assert bound_input.selection.receipt == parent_success.ref
     assert bound_input.content == parent_success.receipt.products["checkpoint"][0].content
+    # A binding recorded before a start named its receipt states its predecessor by job; it reads as the same start.
+    recorded = StoredTrainBinding.model_validate_json(
+        store.store.get_object(read_named_train_job(store.store, child_id).binding),
+    )
+    start = recorded.canonical_request.start
+    assert start is not None and start.receipt == parent_success.ref
+    earlier = StoredTrainBinding.model_validate(recorded.model_dump(mode="json", exclude={"canonical_request": {"start"}}) | {
+        "checkpoint_input": {"producer_job_id": prefix_resume.job_id, "receipt": {}, "checkpoint": start.pointer},
+    })
+    assert earlier.launch(store.store).canonical_request == recorded.canonical_request
     (bound,) = [
         event
         for event in inline_host.events(stream_start(inline_host), projects=(project,))["events"]

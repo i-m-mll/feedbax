@@ -396,6 +396,8 @@ class PlanJobAttempts:
     """Whether a Host answered; without one, only results the Store holds are known."""
     checkpoint_producers: frozenset[RequestId] = frozenset()
     checkpoint_catalogs: Mapping[RequestId, tuple[int, ...]] = field(default_factory=dict)
+    """The updates each Train saves, by its rule and its readers' demand: its live job's, or else its newest
+    attempt's."""
     finished_checkpoints: Mapping[RequestId, tuple[int, ...]] = field(default_factory=dict)
     """The checkpoint coordinates each Train producer published on its way to success, once no attempt of it is live."""
     retained_checkpoints: Mapping[RequestId, tuple[int, ...]] = field(default_factory=dict)
@@ -771,7 +773,7 @@ class JobService(PlanJobReader):
         *,
         run_keys: Sequence[RunKey],
         token: str,
-        checkpoint_catalog: tuple[int, ...] = (),
+        demanded: tuple[int, ...] = (),
         actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
         again: Collection[RunKey | ElementKey] = (),
         placement: AttemptTarget = LOCAL_TARGET,
@@ -788,7 +790,7 @@ class JobService(PlanJobReader):
 
         With ``steps``, ``reviewed`` is compiled for those steps and the steps they read, which hold every selected row.
         A Train that may launch also waits for the steps that read it and what those read, whose fixed updates its
-        checkpoint catalogue holds; the plan under the lock is compiled for the same steps.
+        demand holds; the plan under the lock is compiled for the same steps.
 
         With ``side_run``, ``reviewed`` is the plan of its edit, compiled again under the lock, and its row is admitted
         at its own address, beside the rows.
@@ -833,11 +835,11 @@ class JobService(PlanJobReader):
             command["named"] = sorted(plan_attempt_key(key) for key in expanded.named)
         if light:
             command["selected_runs"] = list(selected)
-        if checkpoint_catalog:
+        if demanded:
             if evaluate and not train:
-                raise JobConflict("/inputs/subject/checkpoint: checkpoint catalogue belongs to Train.")
-            checkpoint_catalog = finite_coordinates(checkpoint_catalog)
-            command["checkpoint_catalog"] = list(checkpoint_catalog)
+                raise JobConflict("/inputs/subject/checkpoint: a demand of updates belongs to Train.")
+            demanded = finite_coordinates(demanded)
+            command["demanded"] = list(demanded)
         previous = self._retry(token, project=project, continues=None, command=command, placement=placement)
         phases.mark("earlier submission")
         if previous:
@@ -981,9 +983,9 @@ class JobService(PlanJobReader):
                     path = _changed_request_path(reviewed.plan, old.request_id, current.plan, run.request_id)
                     items[name] = _rejected(name, f"The selected Train request changed at {path}.")
                     continue
-                requested = _planned_checkpoint_catalog(current.plan, run.request_id)
-                if requested != _planned_checkpoint_catalog(reviewed.plan, old.request_id):
-                    items[name] = _rejected(name, "/checkpoint_catalog: the reviewed publication demand changed.")
+                requested = _planned_demand(current.plan, run.request_id)
+                if requested != _planned_demand(reviewed.plan, old.request_id):
+                    items[name] = _rejected(name, "/demanded: the reviewed publication demand changed.")
                     continue
                 data = _plan_run_data(name, current.plan, run)
                 predecessor = run.inputs.get("checkpoint")
@@ -996,7 +998,7 @@ class JobService(PlanJobReader):
                 candidate = _Candidate(
                     name, uuid4().hex, run.request_id, data, partial(
                         self._train_job, project, current.plan, run, build, guards=current.plan.steps[key.variant, key.step].guards,
-                        until=until, catalog=checkpoint_catalog, requested=requested,
+                        until=until, demanded=demanded, requested=requested,
                     ),
                     checkpoint=checkpoint,
                 )
@@ -1390,7 +1392,7 @@ class JobService(PlanJobReader):
 
     def _train_job(
         self, project: str, plan: ProjectPlan, run: PlannedRun, build: SharedBuild,
-        candidate: _Candidate, *, guards: Sequence[Guard], until: int | None, catalog: tuple[int, ...],
+        candidate: _Candidate, *, guards: Sequence[Guard], until: int | None, demanded: tuple[int, ...],
         requested: Collection[int] | None,
     ) -> Job:
         """The job of a Train row that starts; raises `_CannotStart`."""
@@ -1407,13 +1409,13 @@ class JobService(PlanJobReader):
             raise _CannotStart(attempt)
         if requested:
             try:
-                catalog = finite_coordinates(tuple(sorted(set(catalog) | set(requested))))
+                demanded = finite_coordinates(tuple(sorted(set(demanded) | set(requested))))
             except ValueError as error:
-                raise _CannotStart(f"/checkpoint_catalog: {error}") from error
+                raise _CannotStart(f"/demanded: {error}") from error
         binding = binding.model_copy(update={"start": candidate.start, "dataset_receipts": dict(candidate.dataset_receipts)})
         item = self._training_item(
             project, run.request_id, {"run_key": candidate.run_key}, build.store.root,
-            canonical_request=binding, produces=catalog, attempt=attempt,
+            canonical_request=binding, demanded=demanded, attempt=attempt,
         )
         assert item.job is not None
         return replace(item.job, id=candidate.id)
@@ -1551,7 +1553,7 @@ class JobService(PlanJobReader):
         root: Path,
         *,
         canonical_request: CanonicalTrainRequestBinding,
-        produces: tuple[int, ...] = (),
+        demanded: tuple[int, ...] = (),
         attempt: TrainAttempt = NO_ATTEMPT_POLICY,
     ) -> AdmissionItem:
         payload = BoundStudioTrainingJobInput(
@@ -1559,7 +1561,7 @@ class JobService(PlanJobReader):
             request_id=request_id,
             manifest_root=root,
             canonical_request=canonical_request,
-            produces=produces,
+            demanded=demanded,
             attempt=attempt,
         ).model_dump(mode="json", exclude_none=True)
         launch = replace(self._training_worker, payload=payload)
@@ -2250,7 +2252,7 @@ class JobService(PlanJobReader):
         attempt_id, request_id, state = attempt["id"], attempt["request"], attempt["state"]
         data = attempt["data"]
         placement = attempt_target(data.get("target"))
-        produces: tuple[int, ...] = ()
+        demanded: tuple[int, ...] = ()
         if state == "succeeded":
             success = SuccessView(destination).read_owned_success(ref).receipt
             _require_train_continuation(success)
@@ -2258,7 +2260,7 @@ class JobService(PlanJobReader):
         else:
             entry = read_train_job(destination, attempt_id, expected=ref)
             request = entry.request
-            produces = StoredTrainBinding.model_validate_json(destination.get_object(entry.binding)).checkpoint_catalog
+            demanded = StoredTrainBinding.model_validate_json(destination.get_object(entry.binding)).checkpoint_catalog
         build = SharedBuild(
             destination, {document.sha256: destination.get_object(document) for document in request.documents},
             planned=False,
@@ -2272,7 +2274,7 @@ class JobService(PlanJobReader):
             {key: data[key] for key in ("run_key", "stage_id", "scenario_id", "label", "coordinates")}
             | ({"revision": data["revision"]} if "revision" in data else {})
             | {"collected_train": True, "target": placement.model_dump(mode="json")}, Path(destination.root),
-            canonical_request=binding, produces=produces,
+            canonical_request=binding, demanded=demanded,
         )
         item = _with_project_root(item, project_root)
         assert item.job is not None
@@ -2372,7 +2374,7 @@ class JobService(PlanJobReader):
         portable = row["data"].get("collected_train") or stored.collected_resume is not None
         return BoundStudioTrainingJobInput(
             project_id=payload["project_id"], request_id=row["request"], manifest_root=root,
-            canonical_request=payload["canonical_request"], produces=stored.checkpoint_catalog,
+            canonical_request=payload["canonical_request"], demanded=stored.checkpoint_catalog,
             **({"collected_resume": job_id} if portable else {"resume": row.get("checkpoint")}),
         )
 
@@ -3136,7 +3138,7 @@ def admission_steps(
     return frozenset(at for step in (*asked, *readers) for at in plan.closure(step))
 
 
-def _planned_checkpoint_catalog(plan: ProjectPlan, request: RequestId) -> set[int] | None:
+def _planned_demand(plan: ProjectPlan, request: RequestId) -> set[int] | None:
     """The updates of Train ``request`` that the rows and elements reading it select by number; None for none."""
     catalog: set[int] = set()
     found = False
