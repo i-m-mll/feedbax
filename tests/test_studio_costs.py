@@ -745,9 +745,12 @@ def test_a_new_revision_compiles_only_the_step_it_changed(tmp_path):
     assert dict(counts["compose_step"].inputs) == {"alone": 1}
 
 
-def test_the_compile_sessions_alive_stay_within_the_memos_bound_however_many_revisions_are_saved(tmp_path):
-    """Caught: each session held the one before it, so every session a backend made stayed alive."""
-    from feedbax.planner.compile_session import CompileSession
+def test_one_session_compiles_a_project_and_its_states_alive_stay_within_the_memos_bound_however_many_revisions_are_saved(
+    tmp_path,
+):
+    """Caught: a state keeps the state it advanced from, or each revision starts a session, so a backend's memory grows
+    with every revision saved."""
+    from feedbax.planner.compile_session import CompileState
     from tests.support.compile_projects import branching
 
     folders, project = _branching_folder(tmp_path)
@@ -761,7 +764,9 @@ def test_the_compile_sessions_alive_stay_within_the_memos_bound_however_many_rev
         if thread.name == "compile-session":
             thread.join(HANG_SECONDS)
     gc.collect()
-    assert sum(isinstance(item, CompileSession) for item in gc.get_objects()) <= _SAVED_PLAN_CACHE_SIZE
+    (session,) = folders._sessions._open
+    alive = [item for item in gc.get_objects() if isinstance(item, CompileState) and item._session is session]
+    assert len(alive) <= _SAVED_PLAN_CACHE_SIZE
 
 
 def test_the_identity_table_follows_the_models_alive_however_many_revisions_are_saved(tmp_path):

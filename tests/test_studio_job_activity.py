@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import signal
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from threading import Event
@@ -32,6 +31,7 @@ class _ReplacedJobs:
     def __init__(self, path, *jobs: str):
         self.path = path
         self.lock = threading.Lock()
+        self.replaced = Event()
         self.replace(*jobs)
 
     def replace(self, *jobs: str) -> None:
@@ -48,6 +48,7 @@ class _ReplacedJobs:
                         "INSERT INTO events(job, project, kind, data, time) VALUES (?, 'p', 'queued', '{}', 0)", (job,),
                     )
             store.db.close()
+        self.replaced.set()
 
     def _read(self, read):
         with self.lock:
@@ -68,11 +69,12 @@ class _ReplacedJobs:
         ))
 
     def activity_page(self, *, after, projects=(), wait) -> ActivityPage | ReadAgain:
+        self.replaced.clear()
         page = self._read(lambda store: store.events(wire_cursor(after), [], 256))
         if "read_again" in page:
             return ReadAgain(host_cursor(page["cursor"]))
         if not page["events"]:
-            time.sleep(min(wait, 0.01))
+            self.replaced.wait(wait)
         return ActivityPage(
             host_cursor(page["cursor"]), frozenset(event["request"] for event in page["events"]),
             tuple(ActivityEntry(event, self._row(event["job_id"])) for event in page["events"]),

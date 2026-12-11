@@ -19,6 +19,7 @@ from feedbax.orchestration import venue_history
 from feedbax.orchestration.session_jobs import SessionJobs
 from feedbax.orchestration.venue_history import VenueHistory
 from feedbax.web.api import jobs
+from tests.support.hang import HANG_SECONDS
 
 SESSION = "6d1c2b8e-0000-4000-8000-000000000001"
 TRAIN, EVALUATE, OLD = "train", "evaluate", "old"
@@ -165,10 +166,10 @@ def test_a_machines_job_is_read_from_its_kept_log_and_a_waiting_read_returns_whe
     with TestClient(app) as client, ThreadPoolExecutor(1) as pool:
         assert client.get(f"/api/jobs/{TRAIN}/log").json() == {"text": "epoch 1\n", "start": 0, "end": 8}
         waiting = pool.submit(client.get, f"/api/jobs/{TRAIN}/log", params={"start": 8, "wait": 10})
-        assert waits.waiting.wait(10)
+        assert waits.waiting.wait(HANG_SECONDS)
         host.print(TRAIN, b"epoch 2\n")
         session.poll()
-        assert waiting.result(10).json() == {"text": "epoch 2\n", "start": 8, "end": 16}
+        assert waiting.result(HANG_SECONDS).json() == {"text": "epoch 2\n", "start": 8, "end": 16}
 
         # More printed between polls than one read returns: the kept log is the machine's last lines, not a lagging part.
         lines = b"".join(b"line %06d\n" % n for n in range(20_000))
