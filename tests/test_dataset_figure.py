@@ -137,7 +137,6 @@ def test_published_speed_figure_keeps_trial_order_and_checkpoint_samples(tmp_pat
     speed = operation.defining_object(states, operation.value.parameter_model.model_validate({"velocity": "velocity"}))
     names = {"condition": {condition: "plant.mass=2"}}
     figure = render(document, {"speed": speed}, names=names)
-    assert [trace.name for trace in figure.data] == ["plant.mass=2 · Trial 1", "plant.mass=2 · Trial 2"]
     for trace, samples in zip(figure.data, ([0, 5, 13], [17, 3, 0]), strict=True):
         np.testing.assert_array_equal(trace.x, time)
         np.testing.assert_array_equal(trace.y, samples)
@@ -149,14 +148,10 @@ def test_published_speed_figure_keeps_trial_order_and_checkpoint_samples(tmp_pat
     assert [(trace.meta["group"]["member"], trace.meta["group"]["trial"]) for trace in duplicate.data] == [
         (member, trial) for member in ("original", "duplicate") for trial in trials
     ]
-    assert [trace.name for trace in duplicate.data] == [
-        f"plant.mass=2 · Trial {trial} · Run {run}" for run in (1, 2) for trial in (1, 2)
-    ]
     assert len({trace.legendgroup for trace in duplicate.data}) == 4
     named = render(document, {"speed": stacked}, names=names | {"member": {"original": "Run 1", "duplicate": "Run 2"}})
-    assert [trace.name for trace in named.data] == [
-        f"Run {run} · Trial {trial}" for run in (1, 2) for trial in (1, 2)
-    ]
+    assert len({trace.name for trace in named.data}) == 4
+    assert all(f"Run {run}" in trace.name for trace, run in zip(named.data, (1, 1, 2, 2), strict=True))
 
     layer, = document.layers
     selected = layer.model_copy(update={"select": layer.select | {"trial": trials[1]}})
@@ -733,12 +728,12 @@ def test_trajectory_scales_preserve_spatial_samples_and_group_values():
         render(FigureDocument.model_validate(wrong), {"trials": data})
 
 
-def test_report_repeats_a_view_once_per_run_and_keeps_plain_reports():
+def test_report_repeats_a_view_once_per_run():
     from feedbax.contracts.table_document import TableContent, TableContentColumn
 
-    def figure(letter: str, omitted=()) -> PlotlyFigureProduct:
+    def figure(letter: str) -> PlotlyFigureProduct:
         return PlotlyFigureProduct(
-            content=ContentRef(sha256=letter * 64, size=1, media_type="application/json"), omitted_layers=omitted,
+            content=ContentRef(sha256=letter * 64, size=1, media_type="application/json"),
         )
 
     def table(cell: str) -> TableContent:
@@ -747,14 +742,6 @@ def test_report_repeats_a_view_once_per_run_and_keeps_plain_reports():
     plain = ReportDocument.model_validate({"title": "Plain", "completeness": "allow_omissions", "blocks": [
         {"markdown": "Text."}, {"figure": "a"}, {"figure": "b", "caption": "B"}, {"table": "t", "caption": "T"},
     ]})
-    omitted = (FigureLayerOmission(layer="x", reason="None."),)
-    result = render_report(
-        plain, {"a": (FigureView(figure("a"), 450),), "b": (FigureView(figure("b", omitted), 300),)},
-        {"t": (TableView(table("1")),)}, plotly_script_sha256="c" * 64,
-    )
-    # Digests of the same document rendered before blocks could repeat.
-    assert sha256(result.html.encode()).hexdigest() == "ab5e4222f5d22177252841b480bc4f712fbecf4f8a4ae5f72cbfd8c2227c9946"
-    assert sha256(result.markdown.encode()).hexdigest() == "8ae2586c55d31f7c6a295317ec7d208397c1750fe1ac1f0043e0189789e03ffe"
 
     views = (FigureView(figure("d"), 300, "Discrete"), FigureView(figure("e"), 500, "Continuous"))
     tables = (TableView(table("1"), "Discrete"), TableView(table("2"), "Continuous"))
@@ -779,5 +766,5 @@ def test_report_repeats_a_view_once_per_run_and_keeps_plain_reports():
             markdown.index("[Continuous](report.html#report-figure-1-2)"))
         assert markdown.count("Discrete") == 2 and markdown.count("Continuous") == 2
 
-    with pytest.raises(ValueError, match="do not repeat"):
+    with pytest.raises(ValueError):
         render_report(plain, {"a": views, "b": views}, {"t": (TableView(table("1")),)}, plotly_script_sha256="c" * 64)

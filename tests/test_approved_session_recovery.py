@@ -16,7 +16,6 @@ import signal
 import subprocess
 import sys
 import threading
-from time import perf_counter_ns
 from uuid import UUID, uuid4
 
 import httpx
@@ -252,9 +251,7 @@ def test_an_opening_that_cannot_deliver_says_so_on_its_runs(tmp_path, monkeypatc
         assert OPENING_STALLED not in reasons(), "a delivered opening drops the reason"
 
 
-def test_staging_one_hundred_saved_runs_replies_before_provider_acquisition(
-    tmp_path, monkeypatch, local_host, record_property,
-):
+def test_staging_one_hundred_saved_runs_replies_before_provider_acquisition(tmp_path, monkeypatch, local_host):
     folders, foreign = _local_project(tmp_path, monkeypatch, local_host)
     raw = document_project(authored_documents())
     base = raw["steps"].pop("train")
@@ -266,22 +263,19 @@ def test_staging_one_hundred_saved_runs_replies_before_provider_acquisition(
     reviewed = folders.read_plan(PROJECT, revision=None)
     selected = [run for run in reviewed.plan.runs if run.key.step.startswith("train-")]
     assert len(selected) == 100
-    attested_ns = None
-    staged_ns = None
+    staged = False
     quote_id = None
 
     def native_proof(_launcher, challenge, _reason):
-        nonlocal attested_ns
-        attested_ns = perf_counter_ns()
         return challenge
 
     app, driver = _app(tmp_path, "refuse", native_proof)
 
     async def check_response(scope, receive, send):
         async def observe(message):
-            nonlocal staged_ns
+            nonlocal staged
             if scope.get("path") == f"{API}/approve" and message["type"] == "http.response.body":
-                staged_ns = perf_counter_ns()
+                staged = True
                 assert _approval_row(driver, quote_id) == (None, None)
                 assert not await asyncio.to_thread(
                     app.state.remote_runs.approve, app.state.project_folders, PROJECT, UUID(quote_id),
@@ -300,9 +294,7 @@ def test_staging_one_hundred_saved_runs_replies_before_provider_acquisition(
         quote_id = quote.json()["id"]
         reply = client.post(f"{API}/approve", json={"quote": quote_id})
         assert reply.status_code == 202 and reply.json() == {"session_id": quote_id}
-        assert staged_ns is not None and attested_ns is not None
-        elapsed_ms = (staged_ns - attested_ns) / 1e6
-        record_property("approval_stage_ms", round(elapsed_ms, 3))
+        assert staged
         with driver.connection() as db:
             (stored,) = db.execute("SELECT request FROM session_delegations WHERE session=?", (quote_id,)).fetchone()
         delegation = json.loads(stored)

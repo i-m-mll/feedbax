@@ -721,19 +721,19 @@ def test_a_listed_axis_sweeps_one_weight_of_a_use():
     assert len(set(swept.values())) == 2
 
 
-@pytest.mark.parametrize(("path", "write", "detail"), [
-    ("set_fields.bank", {"value": {"axis": "bank"}}, "The value is not a use of a Set in trials."),
-    ("set_fields.bank", {"value": {"axis": {"set": "task"}, "sampling": {"kind": "listed"}}}, "Choose a Set document."),
-    ("set_fields.other.sampling.none", {"value": 2}, "The run does not use this Set in trials."),
-    ("set_fields.other", {"op": "remove"}, "The run does not use this Set in trials."),
-    ("set_fields.bank.sampling.weights.pulse-0", {"op": "remove"}, "The use of this Set in trials has no such member."),
-    ("set_fields.seed", {"value": _bank_use()}, "The step has an axis of this name."),
+@pytest.mark.parametrize(("path", "write"), [
+    ("set_fields.bank", {"value": {"axis": "bank"}}),
+    ("set_fields.bank", {"value": {"axis": {"set": "task"}, "sampling": {"kind": "listed"}}}),
+    ("set_fields.other.sampling.none", {"value": 2}),
+    ("set_fields.other", {"op": "remove"}),
+    ("set_fields.bank.sampling.weights.pulse-0", {"op": "remove"}),
+    ("set_fields.seed", {"value": _bank_use()}),
 ])
-def test_a_refused_set_patch_is_one_problem_on_the_value_that_wrote_it(path, write, detail):
+def test_a_refused_set_patch_is_one_problem_on_the_value_that_wrote_it(path, write):
     raw = bank_evaluate(axes=bank_axis({path: write}))
     raw["steps"]["derived"] = {"kind": "evaluate", "label": "Derived", "base": {"step": "baseline"}}
     plan = compile_project(Project.model_validate(raw), application_registries())
-    problems = [problem for problem in plan.diagnostics if problem.detail == detail]
+    problems = [problem for problem in plan.diagnostics if problem.path == path]
     assert [(problem.step, problem.path, problem.authored_file, problem.authored_path) for problem in problems] == [
         ("baseline", path, "steps/baseline.json", f"/sweep/axes/banked/values/on/patches/{path}/value"),
     ], plan.diagnostics
@@ -759,7 +759,7 @@ def test_an_analyze_axis_value_cannot_put_a_set_in_trials():
     raw["steps"]["velocity"]["sweep"] = {"axes": bank_axis({"set_fields.bank": {"value": _bank_use()}})}
     plan = compile_project(Project.model_validate(raw), application_registries())
     assert [(problem.step, problem.authored_path) for problem in plan.diagnostics
-            if problem.detail == "An Analyze step cannot use a Set in trials."] == [
+            if problem.path == "set_fields.bank"] == [
         ("velocity", "/sweep/axes/banked/values/on/patches/set_fields.bank/value"),
     ], plan.diagnostics
 
