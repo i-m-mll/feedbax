@@ -22,7 +22,7 @@ from feedbax.runtime.where_selectors import (
 from feedbax.builtins.models.networks import LeakyRNNCell
 from feedbax.models.controllers import recurrent_controller
 from feedbax.models.feedback import SimpleFeedback
-from tests.support.application_registry import installed_component_registry
+from tests.support.application_registry import application_registries, installed_component_registry
 
 
 def test_generated_convolution_restores_checkpoint_from_exported_graph(tmp_path):
@@ -330,7 +330,7 @@ def test_runtime_linear_accepts_custom_activation_callable():
 @pytest.mark.parametrize("out_size", [None, 1])
 def test_recurrent_controller_activates_output(out_size):
     net = recurrent_controller(
-        2, 3, out_size=out_size, out_nonlinearity="sigmoid", key=jax.random.key(0)
+        2, 3, out_size=out_size, out_nonlinearity="sigmoid", key=jax.random.key(0), components=application_registries().components
     )
     outputs, _ = net(
         {"input": jnp.array([[1.0, -2.0]])},
@@ -355,6 +355,7 @@ def test_recurrent_controller_preserves_dtype_with_noisy_carry(dtype):
             hidden_nonlinearity="relu",
             dtype=dtype,
             key=jax.random.key(0),
+            components=application_registries().components,
         )
         hidden = jnp.arange(1, 4, dtype=dtype)
         state = net.nodes["cell"].replace_state_value(
@@ -375,7 +376,7 @@ def test_recurrent_controller_preserves_dtype_with_noisy_carry(dtype):
 
 def test_recurrent_controller_rejects_unregistered_hidden_factory():
     with pytest.raises(TypeError, match="built-in recurrent cell"):
-        recurrent_controller(2, 3, hidden_type=eqx.nn.Lambda, key=jax.random.key(0))
+        recurrent_controller(2, 3, hidden_type=eqx.nn.Lambda, key=jax.random.key(0), components=application_registries().components)
 
 
 def test_recurrent_controller_threads_key_to_stochastic_hidden_cell():
@@ -386,6 +387,7 @@ def test_recurrent_controller_threads_key_to_stochastic_hidden_cell():
         hidden_type=LeakyRNNCell,
         cell_params={"use_noise": True, "noise_strength": 0.1},
         key=jax.random.key(0),
+        components=application_registries().components,
     )
     state = init_state_from_component(net)
     inputs = {"input": jnp.ones((2, 2), dtype=jnp.float32)}
@@ -408,6 +410,7 @@ def test_recurrent_controller_lstm_matches_seeded_cell_encoder_and_readout():
         hidden_type=eqx.nn.LSTMCell,
         use_bias=False,
         key=key,
+        components=application_registries().components,
     )
     cell = eqx.nn.LSTMCell(4, 3, use_bias=False, key=key_cell)
     encoder = eqx.nn.Linear(2, 4, key=key_encoder)
@@ -432,7 +435,7 @@ def test_recurrent_controller_lstm_matches_seeded_cell_encoder_and_readout():
 
 
 def test_recurrent_controller_steps_with_post_activation_carry():
-    graph = recurrent_controller(2, 3, hidden_nonlinearity="relu", key=jax.random.key(0))
+    graph = recurrent_controller(2, 3, hidden_nonlinearity="relu", key=jax.random.key(0), components=application_registries().components)
     initial = jnp.arange(1, 4, dtype=jnp.float32)
     state = graph.nodes["cell"].replace_state_value(
         init_state_from_component(graph), ("hidden",), initial
@@ -629,6 +632,7 @@ def _make_simplefeedback(key):
         hidden_size=4,
         out_size=2,
         key=key,
+        components=application_registries().components,
     )
 
     model = SimpleFeedback(
@@ -638,6 +642,7 @@ def _make_simplefeedback(key):
         motor_delay=0,
         tau_rise=0.0,
         tau_decay=0.0,
+        components=application_registries().components,
     )
 
     return model
@@ -659,6 +664,7 @@ def test_simplefeedback_model_net_update_replaces_executable_graph_node():
         hidden_size=4,
         out_size=2,
         key=jax.random.PRNGKey(1),
+        components=application_registries().components,
     )
 
     updated = eqx.tree_at(lambda item: item.net, model, replacement)

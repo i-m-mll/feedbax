@@ -448,6 +448,7 @@ def test_programmatic_recurrent_controller_graph_round_trips() -> None:
         population_structure=population,
         dtype=jnp.float16,
         key=jax.random.PRNGKey(0),
+        components=application_registries().components,
     )
     spec = graph_to_spec(network, application_registries().components)
     roundtrip = graph_to_spec(spec_to_graph(spec, installed_component_registry()), application_registries().components)

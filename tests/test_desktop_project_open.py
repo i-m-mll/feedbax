@@ -1,13 +1,14 @@
 """Exercise native project tickets through the private and browser transports."""
 
 from base64 import b64encode
-from contextlib import chdir, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, chdir, redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 import subprocess
 from types import SimpleNamespace
 
 import pytest
+from fastapi.testclient import TestClient
 
 from feedbax.cli import main
 from feedbax.contracts.base import sha256_bytes
@@ -23,9 +24,19 @@ from tests.support.hang import HANG_SECONDS
 from tests.support.desktop_project_open import desktop_clients, ticket_result, write_train
 
 
-def test_native_entry_opens_start_and_project_windows(tmp_path, monkeypatch):
+@pytest.fixture
+def served():
+    """Run a Studio app's startup, as the desktop backend serves it, and stop it when the test ends."""
+    with ExitStack() as stack:
+        def started(app):
+            stack.enter_context(TestClient(app))
+            return app
+        yield started
+
+
+def test_native_entry_opens_start_and_project_windows(tmp_path, monkeypatch, served):
     projects = tmp_path / "projects"
-    app = create_app(projects_dir=projects)
+    app = served(create_app(projects_dir=projects))
     folders = app.state.project_folders
     first = folders.new("first").snapshot
     second = folders.new("second").snapshot
@@ -116,7 +127,7 @@ def _cli_request_id(root: Path) -> str:
     return request_id
 
 
-def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeypatch):
+def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeypatch, served):
     projects = tmp_path / "projects"
     repo = tmp_path / "agent checkout"
     write_train(repo)
@@ -124,7 +135,7 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
     subprocess.run(["git", "add", "."], cwd=repo, check=True, timeout=HANG_SECONDS)
     monkeypatch.setenv("FEEDBAX_ORCHESTRATION_ROOT", str(tmp_path / "orchestration"))
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "controller.jsonl"))
-    app = create_app(projects_dir=projects)
+    app = served(create_app(projects_dir=projects))
     transport, control, browser = desktop_clients(app)
     origin = {"Origin": transport.endpoint.origin}
     ticket_url = "/_desktop/ticket"
@@ -218,8 +229,8 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
         assert read_text_project_snapshot(moved).revision == new_revision
 
 
-def test_external_pin_authority(tmp_path):
-    app = create_app(projects_dir=tmp_path / "projects")
+def test_external_pin_authority(tmp_path, served):
+    app = served(create_app(projects_dir=tmp_path / "projects"))
     folders = app.state.project_folders
     repo = tmp_path / "agent checkout"
     write_train(repo, pinned_base=Path("pinned-train.json"))
@@ -234,8 +245,8 @@ def test_external_pin_authority(tmp_path):
     assert any("outside the authorized directory" in problem.detail for problem in refused.diagnostics)
 
 
-def test_replacement_after_grant_lookup_cannot_receive_a_write(tmp_path, monkeypatch):
-    app = create_app(projects_dir=tmp_path / "projects")
+def test_replacement_after_grant_lookup_cannot_receive_a_write(tmp_path, monkeypatch, served):
+    app = served(create_app(projects_dir=tmp_path / "projects"))
     folders = app.state.project_folders
     repo = tmp_path / "selected"
     write_train(repo)
@@ -264,8 +275,8 @@ def test_replacement_after_grant_lookup_cannot_receive_a_write(tmp_path, monkeyp
     assert read_text_project_snapshot(repo).revision == read_text_project_snapshot(moved).revision == before.revision
 
 
-def test_replacement_during_publish_cannot_receive_a_write(tmp_path, monkeypatch):
-    folders = create_app(projects_dir=tmp_path / "projects").state.project_folders
+def test_replacement_during_publish_cannot_receive_a_write(tmp_path, monkeypatch, served):
+    folders = served(create_app(projects_dir=tmp_path / "projects")).state.project_folders
     repo = tmp_path / "selected"
     moved = tmp_path / "moved"
     write_train(repo)
@@ -284,10 +295,10 @@ def test_replacement_during_publish_cannot_receive_a_write(tmp_path, monkeypatch
     assert read_text_project_snapshot(moved).configuration.project == "changed"
 
 
-def test_external_replay_restores_exact_git_bytes(tmp_path):
+def test_external_replay_restores_exact_git_bytes(tmp_path, served):
     repo = tmp_path / "external checkout"
     write_train(repo)
-    app = create_app(projects_dir=tmp_path / "projects")
+    app = served(create_app(projects_dir=tmp_path / "projects"))
     transport, control, browser = desktop_clients(app)
     selected = ticket_result(control.post("/_desktop/ticket", json={"project_folder": str(repo)}))
     origin = {"Origin": transport.endpoint.origin}
@@ -318,7 +329,7 @@ def test_external_replay_restores_exact_git_bytes(tmp_path):
         after = replay.json()
 
 
-def test_restore_revalidates_both_windows_after_a_service_restart(tmp_path):
+def test_restore_revalidates_both_windows_after_a_service_restart(tmp_path, served):
     projects = tmp_path / "managed"
     repo = tmp_path / "outside checkout"
     write_train(repo)
@@ -327,6 +338,7 @@ def test_restore_revalidates_both_windows_after_a_service_restart(tmp_path):
     def desktop():
         app = create_app(projects_dir=projects)
         register_preferences(app, settings)
+        served(app)
         transport, control, browser = desktop_clients(app)
         return control, browser, {"Origin": transport.endpoint.origin}
 
@@ -401,9 +413,9 @@ def test_restore_revalidates_both_windows_after_a_service_restart(tmp_path):
     unknown = control.post("/_desktop/ticket", json={"project_id": external_id})
     assert ticket_result(unknown, state="refused")["fault"] == "not_found"
 
-def test_recent_ticket_returns_the_latest_acknowledged_title(tmp_path):
+def test_recent_ticket_returns_the_latest_acknowledged_title(tmp_path, served):
     projects = tmp_path / "projects"
-    transport, control, browser = desktop_clients(create_app(projects_dir=projects))
+    transport, control, browser = desktop_clients(served(create_app(projects_dir=projects)))
     origin = {"Origin": transport.endpoint.origin}
     start = ticket_result(control.post("/_desktop/ticket", json={}))
     assert browser.post(
@@ -437,12 +449,12 @@ def test_recent_ticket_returns_the_latest_acknowledged_title(tmp_path):
     {"first.feedbax": b"one", "second.feedbax": b"two"},
     {"broken.feedbax": b"not a declaration"},
 ])
-def test_native_open_refuses_without_writing_to_selected_folder(tmp_path, entries):
+def test_native_open_refuses_without_writing_to_selected_folder(tmp_path, entries, served):
     repo = tmp_path / "checkout"
     repo.mkdir()
     for name, content in entries.items():
         (repo / name).write_bytes(content)
-    _, control, _ = desktop_clients(create_app(projects_dir=tmp_path / "projects"))
+    _, control, _ = desktop_clients(served(create_app(projects_dir=tmp_path / "projects")))
 
     refused = control.post("/_desktop/ticket", json={"project_folder": str(repo)})
 
@@ -450,11 +462,11 @@ def test_native_open_refuses_without_writing_to_selected_folder(tmp_path, entrie
     assert {path.name: path.read_bytes() for path in repo.iterdir()} == entries
 
 
-def test_native_declaration_entry_and_rename_preserve_folder_and_plan(tmp_path):
+def test_native_declaration_entry_and_rename_preserve_folder_and_plan(tmp_path, served):
     projects = tmp_path / "projects"
     repo = tmp_path / "checkout"
     write_train(repo)
-    app = create_app(projects_dir=projects)
+    app = served(create_app(projects_dir=projects))
     transport, control, browser = desktop_clients(app)
     origin = {"Origin": transport.endpoint.origin}
     declaration = repo / "same_title.feedbax"
@@ -506,11 +518,11 @@ def test_native_declaration_entry_and_rename_preserve_folder_and_plan(tmp_path):
     }
 
 
-def test_represented_declaration_uses_the_private_window_binding(tmp_path):
+def test_represented_declaration_uses_the_private_window_binding(tmp_path, served):
     projects = tmp_path / "projects"
     repo = projects / "checkout"
     write_train(repo)
-    transport, control, browser = desktop_clients(create_app(projects_dir=projects))
+    transport, control, browser = desktop_clients(served(create_app(projects_dir=projects)))
     origin = {"Origin": transport.endpoint.origin}
     original = repo / "same_title.feedbax"
     ticket = ticket_result(control.post("/_desktop/ticket", json={"project_file": str(original)}))
