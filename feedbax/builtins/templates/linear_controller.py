@@ -5,7 +5,7 @@ from pydantic import PositiveInt
 from feedbax.builtins.templates.templates import recurrent_node_output_initializer
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
-from feedbax.contracts.portable import ComponentOptions, GraphTemplate
+from feedbax.contracts.portable import GraphTemplate
 
 
 class LinearControllerSettings(StrictModel):
@@ -36,11 +36,7 @@ class LinearController(GraphTemplate):
     model_input_defaults = {"reference": [0.0]}
     input_port_labels = {"measurement": "Measurement", "reference": "Reference"}
     output_port_labels = {"command": "Command", "estimate": "Estimate"}
-    component_options = ComponentOptions(
-        is_composite=True,
-        template_id="feedbax.templates.linear_controller",
-        template_kind="executable",
-    )
+    template_id = "feedbax.templates.linear_controller"
 
     @classmethod
     def expand(cls, config: LinearControllerSettings) -> GraphSpec:

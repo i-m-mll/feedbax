@@ -12,7 +12,7 @@ from feedbax.contracts.graph import (
     GraphSpec,
     WireSpec,
 )
-from feedbax.contracts.portable import ComponentOptions, GraphTemplate, expansion_configuration
+from feedbax.contracts.portable import GraphTemplate, expansion_configuration
 
 
 def _node(type_: str, inputs: list[str], outputs: list[str], **params) -> ComponentSpec:
@@ -240,9 +240,7 @@ class CDEStandard(GraphTemplate):
     }
     output_port_labels = {"h_new": "Hidden state", "action": "Action"}
     config = _CDEConfig
-    component_options = ComponentOptions(
-        is_composite=True, template_id="feedbax.templates.cde_standard", template_kind="executable"
-    )
+    template_id = "feedbax.templates.cde_standard"
 
     @classmethod
     def expand(cls, config):
@@ -253,26 +251,18 @@ class CDEDecay(CDEStandard):
     """CDE with fixed hidden-state decay."""
 
     config = _DecayConfig
-    component_options = ComponentOptions(
-        is_composite=True, template_id="feedbax.templates.cde_decay", template_kind="executable"
-    )
+    template_id = "feedbax.templates.cde_decay"
 
 
 class CDEAntiNF(CDEStandard):
     """CDE with GRU-gated negative feedback."""
 
     config = _AntiNFConfig
-    component_options = ComponentOptions(
-        is_composite=True, template_id="feedbax.templates.cde_anti_nf", template_kind="executable"
-    )
+    template_id = "feedbax.templates.cde_anti_nf"
 
 
 class CDEHybridV9b(CDEStandard):
     """CDE with fixed decay and GRU-gated negative feedback."""
 
     config = _HybridConfig
-    component_options = ComponentOptions(
-        is_composite=True,
-        template_id="feedbax.templates.cde_hybrid_v9b",
-        template_kind="executable",
-    )
+    template_id = "feedbax.templates.cde_hybrid_v9b"

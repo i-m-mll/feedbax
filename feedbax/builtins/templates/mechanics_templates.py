@@ -217,13 +217,8 @@ class MassSpringDamper(GraphTemplate):
 
     output_port_labels = {"position": "Position", "velocity": "Velocity"}
     config = MassSpringDamperConfig
-    component_options = ComponentOptions(
-        domain=MECHANICS_DOMAIN_ID,
-        interior_domain=MECHANICS_DOMAIN_ID,
-        is_composite=True,
-        template_id="feedbax.templates.mechanics.mass_spring_damper",
-        template_kind="executable",
-    )
+    template_id = "feedbax.templates.mechanics.mass_spring_damper"
+    component_options = ComponentOptions(domain=MECHANICS_DOMAIN_ID)
 
     @classmethod
     def expand(cls, config):
@@ -236,13 +231,8 @@ class PointMassWithMuscles(GraphTemplate):
     input_port_labels = {"flexor": "Flexor activation", "extensor": "Extensor activation"}
     output_port_labels = {"position": "Position", "velocity": "Velocity"}
     config = PointMassWithMusclesConfig
-    component_options = ComponentOptions(
-        domain=MECHANICS_DOMAIN_ID,
-        interior_domain=MECHANICS_DOMAIN_ID,
-        is_composite=True,
-        template_id="feedbax.templates.mechanics.point_mass_with_muscles",
-        template_kind="executable",
-    )
+    template_id = "feedbax.templates.mechanics.point_mass_with_muscles"
+    component_options = ComponentOptions(domain=MECHANICS_DOMAIN_ID)
 
     @classmethod
     def expand(cls, config):
@@ -255,13 +245,8 @@ class TwoLinkArm6Muscle(GraphTemplate):
     input_port_labels = {"excitation": "Excitation"}
     output_port_labels = {"effector": "Effector", "state": "State"}
     config = TwoLinkArm6MuscleConfig
-    component_options = ComponentOptions(
-        domain=MECHANICS_DOMAIN_ID,
-        interior_domain=MECHANICS_DOMAIN_ID,
-        is_composite=True,
-        template_id="feedbax.templates.mechanics.two_link_arm_6muscle",
-        template_kind="executable",
-    )
+    template_id = "feedbax.templates.mechanics.two_link_arm_6muscle"
+    component_options = ComponentOptions(domain=MECHANICS_DOMAIN_ID)
 
     @classmethod
     def expand(cls, config):
