@@ -22,8 +22,9 @@ from uuid import UUID, uuid4
 from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
 from feedbax.contracts.execution_target import (
     LOCAL_PROFILE, LOCAL_RUN_KINDS, LOCAL_TARGET_ID, SESSION_RUN_KINDS, CloseWhenIdle, ExecutionTargets, ReadyTarget,
-    SessionTargetProfile, TargetOption, TargetRunKind,
+    SessionTargetProfile, TargetOption,
 )
+from feedbax.contracts.request_refs import RequestKind
 from feedbax.contracts.jobs import (
     JobStatus, RemoteHeldAttempt, RemoteMachine, RemoteOpening, RemoteOpeningRow, RemoteQuoteRequest, RemoteRunsState,
     StopMode, StudioActivityJob, StudioJobEventHistory, StudioJobSnapshot, StudioJobStopItem,
@@ -208,7 +209,7 @@ class RemoteRunsOwner(Protocol):
         ...
 
 
-def remote_catalog(state: RemoteRunsState, kinds: Sequence[TargetRunKind]) -> ExecutionTargets:
+def remote_catalog(state: RemoteRunsState, kinds: Sequence[RequestKind]) -> ExecutionTargets:
     if set(kinds) - SESSION_RUN_KINDS:
         return ExecutionTargets(default=LOCAL_TARGET_ID, targets=(TargetOption(
             profile=LOCAL_PROFILE, run_kinds=LOCAL_RUN_KINDS, availability=ReadyTarget(state="ready"),
@@ -1249,7 +1250,7 @@ class ProjectRemoteRuns:
     def version(self) -> int:
         return self._read().version
 
-    def catalog(self, kinds: Sequence[TargetRunKind]) -> ExecutionTargets:
+    def catalog(self, kinds: Sequence[RequestKind]) -> ExecutionTargets:
         return remote_catalog(self._read(), kinds)
 
     def snapshot(self, local: StudioJobSnapshot, *, project: str | None = None) -> StudioJobSnapshot:

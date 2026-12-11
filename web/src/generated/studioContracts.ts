@@ -119,7 +119,7 @@ export interface NoAccountTarget {
 
 export interface TargetOption {
   profile: LocalTargetProfile | SessionTargetProfile;
-  run_kinds: Array<"train" | "evaluate" | "analyze" | "render" | "report" | "synthesize">;
+  run_kinds: Array<"train" | "synthesize" | "evaluate" | "analyze" | "render" | "report">;
   availability: ReadyTarget | OffTarget | UnreachableTarget | NoAccountTarget;
 }
 
@@ -8014,7 +8014,7 @@ export const TargetOptionSchema: z.ZodType<TargetOption> = z.lazy(() =>
   z
     .object({
       "profile": z.union([LocalTargetProfileSchema, SessionTargetProfileSchema]),
-      "run_kinds": z.array(z.union([z.literal("train"), z.literal("evaluate"), z.literal("analyze"), z.literal("render"), z.literal("report"), z.literal("synthesize")])),
+      "run_kinds": z.array(z.union([z.literal("train"), z.literal("synthesize"), z.literal("evaluate"), z.literal("analyze"), z.literal("render"), z.literal("report")])),
       "availability": z.union([ReadyTargetSchema, OffTargetSchema, UnreachableTargetSchema, NoAccountTargetSchema]),
     })
     .strict()

@@ -14,9 +14,9 @@ from feedbax.contracts.execution_target import (
     ReadyTarget,
     SessionTargetProfile,
     TargetOption,
-    TargetRunKind,
     UnreachableTarget,
 )
+from feedbax.contracts.request_refs import RequestKind
 from feedbax.orchestration.project_lock import ProjectLock
 from feedbax.orchestration.session import SessionError, SessionProvider, SessionRequest, session_capability_problem
 
@@ -37,7 +37,7 @@ class TargetRegistry:
             indexed[key] = entry
         return indexed
 
-    def _unavailable(self, profile: SessionTargetProfile, kinds: Iterable[TargetRunKind]) -> str | None:
+    def _unavailable(self, profile: SessionTargetProfile, kinds: Iterable[RequestKind]) -> str | None:
         provider = self._providers.get(profile.driver)
         if provider is None:
             return f"Machine driver {profile.driver!r} is not registered."
@@ -48,7 +48,7 @@ class TargetRegistry:
         return None
 
     def catalog(
-        self, *, kinds: Iterable[TargetRunKind] = (), session_submission: bool,
+        self, *, kinds: Iterable[RequestKind] = (), session_submission: bool,
         unreachable: Mapping[str, str] | None = None, accountless: Collection[str] = (),
     ) -> ExecutionTargets:
         """``accountless`` names the drivers whose account is not connected; their profiles point to it."""
@@ -78,7 +78,7 @@ class TargetRegistry:
         return ExecutionTargets(default=LOCAL_TARGET_ID, targets=tuple(options))
 
     def require_session(
-        self, target: str, *, kinds: Iterable[TargetRunKind] = (),
+        self, target: str, *, kinds: Iterable[RequestKind] = (),
     ) -> SessionTargetProfile:
         if (profile := self._profiles.get(target)) is None:
             raise SessionError(f"Unknown execution target {target!r}.")

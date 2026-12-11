@@ -17,7 +17,8 @@ from starlette.concurrency import run_in_threadpool
 
 from feedbax.contracts.base import sent_json
 from feedbax.contracts.dataset import DatasetDescriptor
-from feedbax.contracts.execution_target import ExecutionTargets, LOCAL_TARGET_ID, RunMemory, RunMemoryChange, TargetRunKind
+from feedbax.contracts.execution_target import ExecutionTargets, LOCAL_TARGET_ID, RunMemory, RunMemoryChange
+from feedbax.contracts.request_refs import RequestKind
 from feedbax.contracts.jobs import (
     MAX_TRAIN_METRIC_INTERVALS,
     StudioActivityJob,
@@ -748,7 +749,7 @@ def add_runpod_machine(body: RunPodMachine, request: Request) -> RunPodMachineAd
 
 @router.get("/orchestration/targets")
 def list_targets(
-    request: Request, kind: Annotated[list[TargetRunKind] | None, Query()] = None,
+    request: Request, kind: Annotated[list[RequestKind] | None, Query()] = None,
 ) -> ExecutionTargets:
     jobs = _jobs(request)
     if request.app.state.remote_runs is not None:
