@@ -740,30 +740,6 @@ export type DocumentReference = {
 
 export type DocumentSubject = InitialModelReference_DocumentReference_ | LoadedModelReference;
 
-export type DomainCompileReport = {
-  "schema_id"?: "feedbax.spec.domain_compile_report";
-  "schema_version"?: "feedbax.spec.domain_compile_report.v1";
-  "status": "ok" | "ok_with_warnings" | "error";
-  "interior_content_hash": string;
-  "diagnostics"?: Array<DomainDiagnostic>;
-  "derived_interface"?: Record<string, JsonValue> | null;
-  "summary"?: Record<string, number>;
-};
-
-export type DomainDiagnostic = {
-  "schema_id"?: "feedbax.diagnostic.domain";
-  "schema_version"?: "feedbax.diagnostic.domain.v1";
-  "severity"?: "error" | "warning" | "info";
-  "code": string;
-  "message": string;
-  "node_ids"?: Array<string>;
-  "ports"?: Array<[string, string]>;
-  "variables"?: Array<string>;
-  "counts"?: Record<string, number> | null;
-  "location"?: Record<string, JsonValue> | null;
-  "details"?: Record<string, JsonValue>;
-};
-
 export type DrawCadence = "run" | "trial";
 
 export type DrawValue = {
@@ -2051,39 +2027,6 @@ export type PatchValue = SetValue | RemoveValue;
 export type Payload = Record<string, JsonValue>;
 
 export type PayloadPath = string;
-
-export type PenzaiBuilderInfo = {
-  "schema_id"?: "feedbax.spec.studio.api_transport";
-  "schema_version"?: "feedbax.spec.studio.api_transport.v3";
-  "name": string;
-  "description": string;
-  "default_params"?: Record<string, JsonValue>;
-  "input_shape"?: Array<string> | null;
-  "output_shape"?: Array<string> | null;
-  "metadata"?: Record<string, JsonValue>;
-};
-
-export type PenzaiBuilderListPayload = {
-  "schema_id"?: "feedbax.spec.studio.api_transport";
-  "schema_version"?: "feedbax.spec.studio.api_transport.v3";
-  "builders": Array<PenzaiBuilderInfo>;
-};
-
-export type PenzaiBuilderListResponse = {
-  "schema_id"?: "feedbax.spec.studio.api_transport";
-  "schema_version"?: "feedbax.spec.studio.api_transport.v3";
-  "data": PenzaiBuilderListPayload;
-};
-
-export type PenzaiNodeRequest = {
-  "schema_id"?: "feedbax.spec.studio.api_transport";
-  "schema_version"?: "feedbax.spec.studio.api_transport.v3";
-  "node_path"?: Array<string>;
-  "builder_name": string;
-  "params"?: Record<string, JsonValue>;
-  "input_port"?: string;
-  "output_port"?: string;
-};
 
 export type PhysicalBoundaryEnd = {
   "owner": "boundary";
@@ -8724,34 +8667,6 @@ export const DocumentSubjectSchema: z.ZodType<DocumentSubject> = z.lazy(() =>
   z.union([InitialModelReference_DocumentReference_Schema, LoadedModelReferenceSchema])
 );
 
-export const DomainCompileReportSchema: z.ZodType<DomainCompileReport> = z.lazy(() =>
-  z.object({
-    "schema_id": z.literal("feedbax.spec.domain_compile_report").optional(),
-    "schema_version": z.literal("feedbax.spec.domain_compile_report.v1").optional(),
-    "status": z.union([z.literal("ok"), z.literal("ok_with_warnings"), z.literal("error")]),
-    "interior_content_hash": z.string(),
-    "diagnostics": z.array(DomainDiagnosticSchema).optional(),
-    "derived_interface": z.union([z.record(z.string(), jsonValueSchema), z.null()]).optional(),
-    "summary": z.record(z.string(), z.number().int().safe()).optional(),
-  }).strict().superRefine((input, ctx) => { const value = { ...{"schema_id": "feedbax.spec.domain_compile_report", "schema_version": "feedbax.spec.domain_compile_report.v1", "diagnostics": [], "summary": {}}, ...input }; if ((value.status === 'ok' && value.diagnostics.some((diagnostic) => diagnostic.severity === 'error' || diagnostic.severity === 'warning')) || (value.status === 'ok_with_warnings' && value.diagnostics.some((diagnostic) => diagnostic.severity === 'error')) || (value.status === 'error' && !value.diagnostics.some((diagnostic) => diagnostic.severity === 'error'))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "domain report status must match diagnostic severities" }); })
-);
-
-export const DomainDiagnosticSchema: z.ZodType<DomainDiagnostic> = z.lazy(() =>
-  z.object({
-    "schema_id": z.literal("feedbax.diagnostic.domain").optional(),
-    "schema_version": z.literal("feedbax.diagnostic.domain.v1").optional(),
-    "severity": z.union([z.literal("error"), z.literal("warning"), z.literal("info")]).optional(),
-    "code": z.string(),
-    "message": z.string(),
-    "node_ids": z.array(z.string()).optional(),
-    "ports": z.array(z.tuple([z.string(), z.string()])).optional(),
-    "variables": z.array(z.string()).optional(),
-    "counts": z.union([z.record(z.string(), z.number().int().safe()), z.null()]).optional(),
-    "location": z.union([z.record(z.string(), jsonValueSchema), z.null()]).optional(),
-    "details": z.record(z.string(), jsonValueSchema).optional(),
-  }).strict()
-);
-
 export const DrawCadenceSchema: z.ZodType<DrawCadence> = z.lazy(() =>
   z.union([z.literal("run"), z.literal("trial")])
 );
@@ -10466,47 +10381,6 @@ export const PayloadSchema: z.ZodType<Payload> = z.lazy(() =>
 
 export const PayloadPathSchema: z.ZodType<PayloadPath> = z.lazy(() =>
   z.string().regex(new RegExp("^[^.]+(?:\\.[^.]+)*$"))
-);
-
-export const PenzaiBuilderInfoSchema: z.ZodType<PenzaiBuilderInfo> = z.lazy(() =>
-  z.object({
-    "schema_id": z.literal("feedbax.spec.studio.api_transport").optional(),
-    "schema_version": z.literal("feedbax.spec.studio.api_transport.v3").optional(),
-    "name": z.string(),
-    "description": z.string(),
-    "default_params": z.record(z.string(), jsonValueSchema).optional(),
-    "input_shape": z.union([z.array(z.string()), z.null()]).optional(),
-    "output_shape": z.union([z.array(z.string()), z.null()]).optional(),
-    "metadata": z.record(z.string(), jsonValueSchema).optional(),
-  }).strict()
-);
-
-export const PenzaiBuilderListPayloadSchema: z.ZodType<PenzaiBuilderListPayload> = z.lazy(() =>
-  z.object({
-    "schema_id": z.literal("feedbax.spec.studio.api_transport").optional(),
-    "schema_version": z.literal("feedbax.spec.studio.api_transport.v3").optional(),
-    "builders": z.array(PenzaiBuilderInfoSchema),
-  }).strict()
-);
-
-export const PenzaiBuilderListResponseSchema: z.ZodType<PenzaiBuilderListResponse> = z.lazy(() =>
-  z.object({
-    "schema_id": z.literal("feedbax.spec.studio.api_transport").optional(),
-    "schema_version": z.literal("feedbax.spec.studio.api_transport.v3").optional(),
-    "data": PenzaiBuilderListPayloadSchema,
-  }).strict()
-);
-
-export const PenzaiNodeRequestSchema: z.ZodType<PenzaiNodeRequest> = z.lazy(() =>
-  z.object({
-    "schema_id": z.literal("feedbax.spec.studio.api_transport").optional(),
-    "schema_version": z.literal("feedbax.spec.studio.api_transport.v3").optional(),
-    "node_path": z.array(z.string()).optional(),
-    "builder_name": z.string(),
-    "params": z.record(z.string(), jsonValueSchema).optional(),
-    "input_port": z.string().optional(),
-    "output_port": z.string().optional(),
-  }).strict()
 );
 
 export const PhysicalBoundaryEndSchema: z.ZodType<PhysicalBoundaryEnd> = z.lazy(() =>
@@ -17328,8 +17202,6 @@ export interface ContractTypeMap {
   DocumentPresentation: DocumentPresentation;
   DocumentReference: DocumentReference;
   DocumentSubject: DocumentSubject;
-  DomainCompileReport: DomainCompileReport;
-  DomainDiagnostic: DomainDiagnostic;
   DrawCadence: DrawCadence;
   DrawValue: DrawValue;
   DuplicateComponents: DuplicateComponents;
@@ -17540,10 +17412,6 @@ export interface ContractTypeMap {
   PatchValue: PatchValue;
   Payload: Payload;
   PayloadPath: PayloadPath;
-  PenzaiBuilderInfo: PenzaiBuilderInfo;
-  PenzaiBuilderListPayload: PenzaiBuilderListPayload;
-  PenzaiBuilderListResponse: PenzaiBuilderListResponse;
-  PenzaiNodeRequest: PenzaiNodeRequest;
   PhysicalBoundaryEnd: PhysicalBoundaryEnd;
   PhysicalConnectionElement: PhysicalConnectionElement;
   PhysicalInterior: PhysicalInterior;
@@ -18442,8 +18310,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   DocumentPresentation: DocumentPresentationSchema,
   DocumentReference: DocumentReferenceSchema,
   DocumentSubject: DocumentSubjectSchema,
-  DomainCompileReport: DomainCompileReportSchema,
-  DomainDiagnostic: DomainDiagnosticSchema,
   DrawCadence: DrawCadenceSchema,
   DrawValue: DrawValueSchema,
   DuplicateComponents: DuplicateComponentsSchema,
@@ -18654,10 +18520,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   PatchValue: PatchValueSchema,
   Payload: PayloadSchema,
   PayloadPath: PayloadPathSchema,
-  PenzaiBuilderInfo: PenzaiBuilderInfoSchema,
-  PenzaiBuilderListPayload: PenzaiBuilderListPayloadSchema,
-  PenzaiBuilderListResponse: PenzaiBuilderListResponseSchema,
-  PenzaiNodeRequest: PenzaiNodeRequestSchema,
   PhysicalBoundaryEnd: PhysicalBoundaryEndSchema,
   PhysicalConnectionElement: PhysicalConnectionElementSchema,
   PhysicalInterior: PhysicalInteriorSchema,

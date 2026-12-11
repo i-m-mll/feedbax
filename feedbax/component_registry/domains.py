@@ -9,7 +9,6 @@ from feedbax.contracts.domain import (
     CAUSAL_DOMAIN_ID,
     ACAUSAL_DOMAIN_ID,
     MECHANICS_DOMAIN_ID,
-    PENZAI_DOMAIN_ID,
     DomainMeta,
     EditorCapability,
     DomainTheme,
@@ -47,8 +46,6 @@ class DomainRegistry:
 def builtin_domain_registry() -> DomainRegistry:
     """Build the Feedbax builtin domain registry."""
 
-    from feedbax.contracts.domain import PENZAI_COMPILER_ID
-
     registry = DomainRegistry()
     registry.register(
         DomainMeta(
@@ -61,7 +58,6 @@ def builtin_domain_registry() -> DomainRegistry:
                 CAUSAL_DOMAIN_ID,
                 ACAUSAL_DOMAIN_ID,
                 MECHANICS_DOMAIN_ID,
-                PENZAI_DOMAIN_ID,
             ],
             editor=EditorCapability(kind="canvas", editable=True),
             theme=DomainTheme(color="causal", icon="Layers", edge_style="directed"),
@@ -92,19 +88,6 @@ def builtin_domain_registry() -> DomainRegistry:
             editor=EditorCapability(kind="tree", editable=True),
             theme=DomainTheme(color="mechanics", icon="Cog", edge_style="undirected"),
             compiler_id="feedbax.compiler.acausal",
-        )
-    )
-    registry.register(
-        DomainMeta(
-            id=PENZAI_DOMAIN_ID,
-            display_name="Penzai",
-            interior_schema_id=None,
-            edge_semantics="directed",
-            allows_multi_edge_per_port=False,
-            nestable_domains=[],
-            editor=EditorCapability(kind="inspector", editable=False),
-            theme=DomainTheme(color="penzai", icon="Hexagon", edge_style="directed"),
-            compiler_id=PENZAI_COMPILER_ID,
         )
     )
     return registry

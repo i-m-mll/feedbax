@@ -90,15 +90,8 @@ def build_component(
         raise refusal
     meta = component_registry.get(node_type)
     assert meta is not None
-    try:
-        return (
-            meta.params.build_resolved(params, config=config)
-            if params_resolved
-            else meta.builder(thaw_json(params))
-        )
-    except ValueError as exc:
-        if node_type == "feedbax.PenzaiAdapter" and "builder_name" in str(exc):
-            raise ValueError(
-                f"PenzaiAdapter node {node_name!r} requires 'builder_name' parameter"
-            ) from exc
-        raise
+    return (
+        meta.params.build_resolved(params, config=config)
+        if params_resolved
+        else meta.builder(thaw_json(params))
+    )

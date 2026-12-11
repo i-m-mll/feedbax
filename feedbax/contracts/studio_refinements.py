@@ -529,13 +529,6 @@ CROSS_FIELD_REFINEMENTS.update(
                 "hasDuplicate(value.anchors.map((anchor) => anchor.id)) || hasDuplicate(value.elements.map((element) => element.id)) || (value.reachability != null && !value.anchors.some((anchor) => anchor.id === value.reachability?.origin_anchor)) || value.elements.some((element) => (element.anchors ?? []).some((anchor) => !value.anchors.some((candidate) => candidate.id === anchor)))",
             ),
         ),
-        "DomainCompileReport": (
-            _typescript_refinement(
-                "domain-report.status",
-                "domain report status must match diagnostic severities",
-                "(value.status === 'ok' && value.diagnostics.some((diagnostic) => diagnostic.severity === 'error' || diagnostic.severity === 'warning')) || (value.status === 'ok_with_warnings' && value.diagnostics.some((diagnostic) => diagnostic.severity === 'error')) || (value.status === 'error' && !value.diagnostics.some((diagnostic) => diagnostic.severity === 'error'))",
-            ),
-        ),
         "StudioTrajectorySampleAxis": (
             _typescript_refinement(
                 "workspace-replay.axis-length",
