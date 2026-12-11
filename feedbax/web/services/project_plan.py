@@ -6,7 +6,7 @@ from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
-from functools import cache, cached_property
+from functools import cache, cached_property, partial
 from itertools import chain, count
 import logging
 from math import isfinite, prod
@@ -197,7 +197,7 @@ from feedbax.project_folder import KEPT_COMPILE_SESSIONS, PlanProgress, SavedPro
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.store_damage import inspect_without_recording
-from feedbax.result_accounts import EvaluationDetail, ResultView
+from feedbax.result_accounts import EvaluationDetail, ResultView, store_followed
 from feedbax.persistence.canonical_evaluate import (
     EvaluationResult, decode_evaluation_request, decode_rollout_request, read_evaluation_objective,
 )
@@ -1565,8 +1565,35 @@ class ProjectPlanService:
         self._shown: dict[str, _SessionStructure] = {}
         """By project, the session whose statuses were asked for last: the saved revision's, as a window shows it."""
         folders.on_steps_compiled(self._steps_compiled)
-        self._files_followed = ExitStack()
-        self._files_followed.enter_context(jobs.kept_validity.subscribed(self._files_changed))
+        self._followed = ExitStack()
+        self._followed.enter_context(jobs.kept_validity.subscribed(self._files_changed))
+        self._stores_followed: set[Path] = set()
+
+    def _follow_store(self, store: Path) -> None:
+        """Follow the Store of a shown revision, from the first such revision on."""
+        with self._structures_lock:
+            if store not in self._stores_followed and not self._closing.is_set():
+                self._stores_followed.add(store)
+                self._followed.enter_context(store_followed(store, partial(self._store_changed, store)))
+
+    def _store_changed(self, store: Path, requests: frozenset[RequestId] | None) -> None:
+        """Check again the shown steps whose statuses read what changed in ``store``, and the steps that read those;
+        every shown step of its projects when the Store cannot say what changed."""
+        with self._structures_lock:
+            shown = [
+                (project, kept) for project, kept in self._shown.items()
+                if kept.settled is not None and kept.settled.store_path == store
+            ]
+        for project, kept in shown:
+            if requests is not None:
+                self.recheck(project, dict.fromkeys(requests), readers=True)
+                continue
+            with kept.lock:
+                if (check := kept.check) is None or not kept.steps:
+                    continue
+                start = self._queue(check, kept.steps)
+            if start:
+                self._start_drain(kept, check)
 
     def _files_changed(self, dropped: Mapping[Path, frozenset[RequestId]]) -> None:
         """Check again the shown steps whose results' kept statuses a changed file dropped, and the steps that read
@@ -1587,8 +1614,9 @@ class ProjectPlanService:
     def close(self) -> None:
         """Stop every check between batches, and wait for its thread to end. Close the Host client between `stop` and
         this, so that a batch waiting on the Host ends."""
-        self._closing.set()
-        self._files_followed.close()
+        with self._structures_lock:
+            self._closing.set()
+        self._followed.close()
         with self._checks_lock:
             threads = tuple(self._checks)
         for thread in threads:
@@ -1633,6 +1661,7 @@ class ProjectPlanService:
                 project_id=settled.project_id, step=StudioPlanStepAddress(variant=at[0], step_id=at[1]),
                 structure=part,
             ))
+        self._follow_store(settled.store_path)
         with kept.lock:
             kept.settled = settled
             kept.published.extend(compiled.steps)

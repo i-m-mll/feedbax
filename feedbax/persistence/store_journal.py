@@ -16,9 +16,10 @@ import os
 import re
 import stat
 import uuid
-from collections.abc import Callable, Iterable
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
+from threading import Lock
 
 from feedbax._atomic import write_bytes_atomic
 from feedbax.feeds import Answer, Changed, Cursor, ReadAgain
@@ -29,6 +30,26 @@ _PREFIX = "feedbax-journal 1 "
 _HEADER = re.compile(rf"{_PREFIX}([0-9a-f]{{32}})\n")
 _HEADER_SIZE = len(_PREFIX) + 32 + 1
 _NONE = Cursor("", 0)
+
+
+_listeners: dict[Path, dict[int, Callable[[], None]]] = {}
+_listeners_lock = Lock()
+
+
+@contextmanager
+def appended(root: Path, callback: Callable[[], None]) -> Iterator[None]:
+    """While entered, ``callback`` is called after each append this process makes to the journal of ``root``, as the
+    Store's root names it. The writer still holds the Store's lock: the callback only wakes a reader."""
+    key = object()
+    with _listeners_lock:
+        _listeners.setdefault(root, {})[id(key)] = callback
+    try:
+        yield
+    finally:
+        with _listeners_lock:
+            del _listeners[root][id(key)]
+            if not _listeners[root]:
+                del _listeners[root]
 
 
 class JournalError(Exception):
@@ -77,6 +98,10 @@ def append(root: Path, names: Iterable[str]) -> None:
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
+    with _listeners_lock:
+        woken = list(_listeners.get(root, {}).values())
+    for callback in woken:
+        callback()
 
 
 def _head(root: Path) -> tuple[Cursor, int] | None:

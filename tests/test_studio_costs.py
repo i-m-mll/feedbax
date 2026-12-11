@@ -1783,6 +1783,80 @@ def test_a_replaced_data_file_turns_its_row_stale_and_its_content_restored_turns
                 assert wait_until(lambda: (found := state()) is not None and found) == expected
 
 
+def _retire_in_process(store: Path, requests: list[str]) -> None:
+    from feedbax.persistence.retirement import apply_retirement, plan_retirement, select_attempts
+
+    provider = ImmutableArtifactBlobProvider(store)
+    held = [request for request in requests if SuccessView(provider).authored_ref(request) is not None]
+    planned = plan_retirement(provider, select_attempts(provider, requests=held, selectors=("test",)))
+    apply_retirement(planned, planned.plan.id, reason="test", source="test")
+
+
+def _retire_in_another_process(store: Path, requests: list[str]) -> None:
+    import subprocess
+
+    script = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from tests.test_studio_costs import _retire_in_process\n"
+        "_retire_in_process(Path(sys.argv[1]), sys.argv[2:])\n"
+    )
+    subprocess.run([sys.executable, "-c", script, str(store), *requests], check=True, cwd=Path(__file__).parents[1])
+
+
+def _retired_rows(
+    root: Path, steps: int, monkeypatch, retire: Callable[[Path, list[str]], None],
+) -> tuple[set[tuple[str, str]], set[tuple[str, str]], bool]:
+    """Retire with ``retire``, once every shown step is checked, the results of ``evaluate-0`` and of the steps that
+    read it, as a retirement keeps no result that reaches one it retires: the steps checked again, the steps retired,
+    and whether the share of ``evaluate-0``'s row shows no result."""
+    from feedbax.contracts.jobs import StudioPlanStepChecked
+    from tests.support.checked_runs import requested_train_runs
+
+    with studio(root, steps) as (client, store, revision):
+        project = client.get(URL).json()["project_id"]
+        plan = client.app.state.project_folders.read_plan(project, revision=revision).plan
+        readers = {at for at in plan.steps if ("default", "evaluate-0") in plan.closure(at)}
+        requests = [
+            *(run.request_id for run in plan.runs_of(readers)), *(element.request_id for element in plan.light_requests_of(readers).values()),
+        ]
+        requested_train_runs(client, project, revision)
+        wait_until(lambda: _drained(client))
+        with subscribed_steps(client.app.state.project_folders.step_events, [project]) as shares:
+            retire(store, requests)
+            checked: list[StudioPlanStepChecked] = []
+            wait_until(lambda: (
+                checked.extend(event for event in shares() if isinstance(event, StudioPlanStepChecked)),
+                any(event.step.step_id == "evaluate-0" for event in checked) and _drained(client),
+            )[1])
+            checked.extend(event for event in shares() if isinstance(event, StudioPlanStepChecked))
+        (row,) = (
+            row for event in checked if event.step.step_id == "evaluate-0"
+            for row in event.runs.window_map.evaluations if row.key.step == "evaluate-0"
+        )
+        return {(event.step.variant, event.step.step_id) for event in checked}, readers, row.result is None
+
+
+def test_a_result_retired_checks_again_its_row_and_its_readers_and_no_other_whatever_the_project(
+    tmp_path, monkeypatch,
+):
+    """Caught: a result retired while no Host event happens, which leaves the statuses of its row and of the rows that
+    read it as they were until something else checks them; or a Store change that checks again rows whose statuses
+    did not read it, or rows in proportion to the project."""
+    for steps in (SMALL, LARGE):
+        with silent_backend_files(monkeypatch):
+            checked, readers, retired = _retired_rows(tmp_path / str(steps), steps, monkeypatch, _retire_in_process)
+        assert checked == readers and retired, (steps, checked, readers)
+
+
+@pytest.mark.real_process("Another process must really write the Store, so the backend learns of it from the journal file.")
+def test_a_result_retired_by_another_process_checks_again_its_row_and_its_readers(tmp_path, monkeypatch):
+    """Caught: a result retired by a command or script outside the backend, which leaves the window's statuses of its
+    row and of the rows that read it as they were."""
+    checked, readers, retired = _retired_rows(tmp_path, SMALL, monkeypatch, _retire_in_another_process)
+    assert checked == readers and retired, (checked, readers)
+
+
 @pytest.mark.parametrize("reports", [1, 16])
 def test_a_whole_check_sends_every_step_and_admits_while_reports_arrive_faster_than_it_reads(
     tmp_path, monkeypatch, reports,

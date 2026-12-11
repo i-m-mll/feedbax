@@ -233,7 +233,7 @@ def test_a_process_that_has_read_before_replies_like_a_new_one_after_a_change(re
     assert warm == reports.shown()
     assert warm != before
     if expected is None:
-        assert request not in warm
+        assert warm[request] == ((), [])
         return
     (row,), _ = warm[request]
     assert (row.job_id, row.status, row.validity and row.validity.state) == expected
