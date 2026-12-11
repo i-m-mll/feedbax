@@ -109,7 +109,7 @@ class CommandBackend:
         }
         if not selectors and variants is None:
             status(f"Compiling every step ({len({name for authored in authored_variants.values() for name in authored.steps})})")
-            return self.state.project_plan.read(project, revision=before.revision, status=status)
+            return self.state.project_plan.read(project, revision=before.revision, exact=True, status=status)
         steps = set() if selectors else {
             (variant, name) for variant, authored in authored_variants.items() for name in authored.steps
         }
@@ -130,7 +130,9 @@ class CommandBackend:
             read = len({name for at in steps for _, name in before.plan.closure(at)} - set(asked))
             reads = f" and the {counted(read, 'step')} {'it reads' if len(asked) == 1 else 'they read'}" if read else ""
             status(f"Compiling {listed(asked)}{reads}")
-        return self.state.project_plan.read(project, revision=before.revision, steps=steps, status=status)
+        return self.state.project_plan.read(
+            project, revision=before.revision, steps=steps, exact=True, status=status,
+        )
 
     def open_project(self, project_dir: Path) -> str:
         """The id of the project at or above ``project_dir``, opened in this backend."""

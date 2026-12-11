@@ -451,10 +451,13 @@ def host_absent(error: HostError) -> bool:
 
 @dataclass(frozen=True)
 class StoreReads:
-    """One request's view of a Store and of the project its results are checked against."""
+    """One request's view of a Store and of the project its results are checked against. An ``exact`` request stats
+    the files a kept status read, so it answers for the files as they are; otherwise a kept status stands until the
+    file feed names one of its files."""
 
     view: ResultView
     validity: ProjectValidity | None
+    exact: bool = False
 
 
 @dataclass(frozen=True)
@@ -498,12 +501,14 @@ class PlanJobReader:
                 raise CannotRun("/inputs/subject", "Managed Evaluate needs a model product from resolved trial documents.")
         return params, checkpoint
 
-    def open_store(self, store: Path, project_root: Path | None = None, plan: ProjectPlan | None = None) -> StoreReads:
+    def open_store(
+        self, store: Path, project_root: Path | None = None, plan: ProjectPlan | None = None, *, exact: bool = False,
+    ) -> StoreReads:
         """A view of ``store`` for one request; with ``plan``, the requests it holds are read from it."""
         return StoreReads(ResultView(store, plan), (
             self._validity_observer(project_root)
             if project_root is not None and self._validity_registries is not None else None
-        ))
+        ), exact)
 
     @inspect_without_recording()
     def read_plan_attempts(
@@ -587,6 +592,7 @@ class PlanJobReader:
                         try:
                             validity = observer.inspect(
                                 view, published, checkpoint_differences=_checkpoint_differences(snapshot, job["id"]),
+                                exact=reads.exact,
                             )
                             notice = ResultNotice(observer, view, published)
                             provenance = standing.provenance
@@ -650,7 +656,7 @@ class PlanJobReader:
             ):
                 continue
             with reading:
-                current = _retained_plan_attempt(view, request, ref, observer)
+                current = _retained_plan_attempt(view, request, ref, observer, exact=reads.exact)
             if current is None:
                 history[:] = [row for row in history if row.status not in {JobStatus.SUCCEEDED, JobStatus.CORRUPT}]
                 continue
@@ -3318,7 +3324,7 @@ def _evaluation_result(view: ResultView, standing: ResultStanding | str) -> Eval
 
 
 def _retained_plan_attempt(
-    view: ResultView, request: RequestId, ref: ContentObjectRef, observer: ProjectValidity | None,
+    view: ResultView, request: RequestId, ref: ContentObjectRef, observer: ProjectValidity | None, *, exact: bool,
 ) -> PlanJobAttempt | None:
     """Project the Store's current result, or None when its receipt is not valid for the request."""
     from feedbax.persistence.effective_success import PublishedSuccess
@@ -3339,7 +3345,7 @@ def _retained_plan_attempt(
     ) if clock is not None else None
     published = PublishedSuccess(ref, success)
     try:
-        validity = observer.inspect(view, published) if observer is not None else None
+        validity = observer.inspect(view, published, exact=exact) if observer is not None else None
     except (OSError, KeyError, ValueError) as error:
         return corrupt(success.attempt, f"Cannot assess the committed result: {error}")
     evaluated = success.evaluation_manifest is not None

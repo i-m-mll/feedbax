@@ -63,6 +63,8 @@ from tests.support.saved_project import save_project
 from feedbax.application.stored_regions import StoredRegionRegistries
 from tests.support.application_registry import application_registries
 from tests.support.refusals import placed
+from tests.support.commands import command
+from tests.support.silent_files import silent_backend_files
 
 LARGE = 2 * SMALL
 """The larger size compared: a cost that grows with the project doubles between the two."""
@@ -1525,6 +1527,26 @@ def test_a_changed_data_file_checks_again_only_the_rows_that_read_it_and_a_warm_
             rechecked |= checked()
             assert rechecked == {at for at in plan.steps if ("default", "evaluate-0") in plan.closure(at)}, name
             assert _evaluate_state(client, project, revision) == "stale", name
+
+
+def test_a_commands_status_answers_for_a_replaced_data_file_before_the_watcher_tells(tmp_path, monkeypatch):
+    """Caught: a command's status that answers by a row's kept status while the file source has not told that a data
+    file its result read was replaced (its event not yet delivered, or dropped by the kernel), so a script that
+    replaces the file and asks is told the row is current; or a command that finds the change and leaves a window's
+    status as it was. The source's watcher reports nothing here."""
+    with silent_backend_files(monkeypatch), studio(tmp_path, SMALL) as (client, _, revision), _recorded_files(
+        client, monkeypatch, others=0,
+    ) as (project, recorded, _, _):
+        assert _evaluate_state(client, project, revision) == "current"
+        wait_until(lambda: _drained(client))
+        recorded.write_bytes(b"replaced")
+        code, out, err = command(client.app.state, "status", tmp_path / NAME, "evaluate-0", "--json")
+        assert code == 0, err
+        (row,) = (
+            row for row in json.loads(out)["window_map"]["evaluations"] if row["key"]["step"] == "evaluate-0"
+        )
+        assert row["result"]["validity"]["state"] == "stale"
+        assert _evaluate_state(client, project, revision) == "stale"
 
 
 @pytest.mark.real_process("The operating system must really deliver the replaced file's event to the backend's watcher.")

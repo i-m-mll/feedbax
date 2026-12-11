@@ -117,7 +117,7 @@ class ProjectValidity:
         """Whether ``published`` is current, and the evidence when it is not: its inputs against ``origins`` (by
         default, the authored results) and the files outside Feedbax its traces read. Compares digests only; what
         made it differently is its `notice`. An ``exact`` answer stats the files a kept answer read, for a decision
-        to reuse the result; otherwise a kept answer stands until the file feed names one of its files."""
+        to reuse the result or a command's status; otherwise a kept answer stands until the file feed names one of its files."""
 
         def decide(catalog: SourceCatalog) -> ReceiptValidity:
             inputs = (*checkpoint_differences, *current_input_differences(view, published.receipt, origins=origins))
