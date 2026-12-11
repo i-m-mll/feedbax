@@ -229,3 +229,18 @@ def test_resident(tmp_path):
     assert set(memory["worker_peak_memory_bytes"]) == {worker}
     assert memory["worker_peak_memory_bytes"][worker] > 200 * 2**20
     assert memory["session_peak_memory_bytes"] >= memory["worker_peak_memory_bytes"][worker]
+
+
+def test_waiting_ratio_counts_in_process_tests_only():
+    from scripts.suite_record import MAX_WAITING_RATIO, waiting_ratio
+
+    profile = {
+        "tests": {
+            "a": {"seconds": 3.0, "cpu_seconds": 1.0},
+            "b": {"seconds": 1.0, "cpu_seconds": 1.0},
+            "host": {"seconds": 50.0, "cpu_seconds": 1.0, "real_process": True},
+        }
+    }
+    assert waiting_ratio(profile) == 2.0
+    assert waiting_ratio(profile) > MAX_WAITING_RATIO
+    assert waiting_ratio({"tests": {"host": {"seconds": 5.0, "cpu_seconds": 1.0, "real_process": True}}}) is None
