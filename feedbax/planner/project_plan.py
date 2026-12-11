@@ -4134,18 +4134,31 @@ class _Compiler:
         self.plan_reads.authored(AuthoredRead(variant, "step", EVERY))
         if variant not in self.element_holders:
             project = self.variants[variant]
+            learned: dict[str, tuple[frozenset[str], tuple[tuple[_FrameRead, _Observed], ...]]] = {}
 
             def elements_of(card: str) -> frozenset[str]:
-                composition = self.compose(variant, card)
-                if isinstance(composition, ProjectDiagnostic):
-                    return frozenset()
-                try:
-                    return payload_elements(composition.bind(project).authored_payload())
-                except ValueError:
-                    return frozenset()
+                if (known := learned.get(card)) is None:
+                    with self.plan_reads.frame() as reads:
+                        elements = self.card_elements(variant, project, card)
+                    known = learned[card] = elements, tuple(reads.items())
+                self.plan_reads.record(known[1])
+                return known[0]
 
             self.element_holders[variant] = ElementHolders(analyze_cards(project), elements_of)
         return self.element_holders[variant]
+
+    def card_elements(self, variant: str, project: Project, card: str) -> frozenset[str]:
+        """The elements Analyze card ``card`` holds, its composition's documents read as the open frames' own."""
+        composition = self.compose(variant, card)
+        if self.previous is not None:
+            for name, _ in self.work.group((variant, card)).compositions[variant, card].documents:
+                self.plan_reads.authored(AuthoredRead(variant, "document", name))
+        if isinstance(composition, ProjectDiagnostic):
+            return frozenset()
+        try:
+            return payload_elements(composition.bind(project).authored_payload())
+        except ValueError:
+            return frozenset()
 
     def shared_key_diagnostics(self) -> list[ProjectDiagnostic]:
         """A diagnostic on each Analysis document holding a key an unrelated document holds, once for every variant

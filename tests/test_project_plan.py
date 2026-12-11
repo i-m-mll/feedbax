@@ -660,3 +660,42 @@ def test_source_projection_uses_last_writer_and_only_the_requested_run_keys():
     )
     without_sources = compile_project(project, application_registries())
     assert plan.runs == without_sources.runs and plan.requests == without_sources.requests
+
+
+def _searched_extra(held_by_third: bool) -> Project:
+    """`branching()` with an element `extra` that `wide` holds, Analyze card `third` that holds it when
+    ``held_by_third``, and two Reports that each find it by searching the cards."""
+    from tests.support.compile_projects import branching
+
+    data = branching().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    extra = data["documents"]["velocity-analysis"]["payload"]["views"]["profile"] | {"label": "Extra"}
+    wide = data["documents"]["wide-analysis"]
+    wide["differences"]["/views/extra"] = {"value": extra}
+    data["documents"]["third-analysis"] = wide | {
+        "label": "Third", "differences": {"/views/extra": {"value": extra}} if held_by_third else {},
+    }
+    data["steps"]["third"] = data["steps"]["wide"] | {"label": "Third", "base": {"document": "third-analysis"}}
+    searched = {"velocity_summary": {"step": "evaluate", "element": "extra", "product": "figure"}}
+    data["steps"]["report"] |= {"inputs": searched}
+    data["steps"]["report-2"] = data["steps"]["report"] | {"label": "Report 2"}
+    return Project.model_validate(data)
+
+
+def test_a_save_that_puts_a_searched_element_in_a_second_card_gives_each_searching_step_the_problem(tmp_path):
+    """Caught: a step that found an element by searching the Analyze cards is carried past a save that puts the
+    element in a second card, keeping its old card where a fresh compile states that two cards hold it."""
+    from feedbax.project_folder import ProjectFolder
+    from tests.support.saved_project import save_project
+
+    def problems() -> set[str | None]:
+        plan = folders.read_plan("searched", revision=folders.read("searched").revision).plan
+        return {problem.step for problem in plan.diagnostics if problem.path == "inputs.velocity_summary.element"}
+
+    save_project(tmp_path / "searched", _searched_extra(False))
+    folders = ProjectFolder(tmp_path, application_registries())
+    try:
+        assert problems() == set()
+        save_project(tmp_path / "searched", _searched_extra(True))
+        assert problems() == {"report", "report-2"}
+    finally:
+        folders.close()
