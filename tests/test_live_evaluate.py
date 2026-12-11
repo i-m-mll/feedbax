@@ -269,19 +269,14 @@ _Events.append = append
     assert second_evidence.trace.prefixes == ()
     from feedbax.contracts.live_evaluate import BoundLiveEvaluationPoint
     from feedbax.contracts.receipt_validity import ResultReplay
-    from feedbax.persistence.content_retention import require_active_root
     from feedbax.persistence.live_evaluate import read_live_evaluation_evidence
     from feedbax.host.evaluate_worker import check_evaluate
-    from feedbax.persistence.evidence import StagedEvidenceMissing, read_staged_evidence
 
+    assert not [path.name for path in (store.root / "refs" / "execution" / "staged").glob(f"*{evaluation}*")]
     for raw in accepted_points:
         accepted = BoundLiveEvaluationPoint.model_validate(raw)
         assert isinstance(accepted.result, ScoredEvaluationPoint)
-        with pytest.raises(StagedEvidenceMissing):
-            read_staged_evidence(store, evaluation, accepted.result.evidence, scope=accepted.root_id)
-        previous_view = require_active_root(store, accepted.root_id)
-        adopted = read_live_evaluation_evidence(store, accepted, active_root=previous_view)
-        assert adopted.attempt == evaluation
+        assert read_live_evaluation_evidence(store, accepted).attempt == evaluation
 
     checked = check_evaluate(ResultReplay(
         store_root=plan.store_path,
@@ -308,7 +303,10 @@ def test_lost_pinned_continuation_does_not_wait_for_a_sibling(tmp_path, monkeypa
     selector = {"kind": "update_series", "rule": [{"every": 4}], "updates": [4]}
     reference = {"request_id": f"train:{'a' * 64}", "role": "checkpoint", "select": selector}
     evaluate_launch = {
-        "payload": {"canonical_request": {"request": ["0" * 64, 1], "checkpoint": reference}},
+        "payload": {
+            "canonical_request": {"request": ["0" * 64, 1], "checkpoint": reference},
+            "manifest_root": str(tmp_path / "store"),
+        },
         "warm_entrypoint": EVALUATE_ENTRYPOINT,
     }
     with store.db:

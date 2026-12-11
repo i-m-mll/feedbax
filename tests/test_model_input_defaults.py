@@ -220,7 +220,7 @@ def test_method_driven_input_defaults_overrides_and_native_evaluate(driven_port_
     writer = SemanticModelWriter.for_graph(driven.executable.resolved.graph, store, registry.components)
     assert writer is not None
     published = writer.publish_to(
-        store, (trained,), templates=(driven.executable.graph,), replica_ids=("0",), root_id="learned", root_kind="logical-ref",
+        store, (trained,), templates=(driven.executable.graph,), replica_ids=("0",),
     )
     descriptor = published.tree.descriptor
     product = Product(name="model", content=ContentRef(
@@ -284,7 +284,7 @@ def test_placed_evaluate_uses_its_tasks_binding_of_a_defaulted_input(driven_port
     assert writer is not None
     weights = writer.publish_to(
         store, (use_weights(trained.graph, values),), templates=(trained.graph,),
-        replica_ids=("0",), root_id="learned", root_kind="logical-ref",
+        replica_ids=("0",),
     )
 
     names = {role: pin["document"] for role, pin in train["trial_documents"].items()}

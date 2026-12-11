@@ -246,7 +246,6 @@ def write_method_checkpoint(
             models = tuple(replica_value(state.model, index) for index in range(len(replica_ids)))
             model = model_writer.publish_to(
                 store, models, templates=model_templates, replica_ids=replica_ids,
-                root_id=transaction_id if local else None, root_kind="logical-ref",
             )
             write_bytes_atomic(staged / method_checkpoint_extra_path(extra), encoded.data)
             manifest = MethodCheckpointManifest(

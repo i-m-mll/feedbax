@@ -9,9 +9,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from feedbax.host.delivery import current_delivery
-from feedbax.contracts.artifact_custody import ContentRetentionTarget, ContentRootRecord
 from feedbax.contracts.live_evaluate import (
-    LIVE_EVALUATE_POINT, FailedEvaluationPoint, LiveEvaluationPoint, ScoredEvaluationPoint, live_point_root_id,
+    LIVE_EVALUATE_POINT, FailedEvaluationPoint, LiveEvaluationPoint, ScoredEvaluationPoint, live_point_scope,
 )
 from feedbax.contracts.request_refs import ProductRef
 from feedbax.contracts.strict_json import strict_json_loads
@@ -27,7 +26,7 @@ from feedbax.host.model_checkpoint import ModelRestoreTarget
 from feedbax.host.evaluate_computation import EvaluationComputation, RolloutExecutables
 from feedbax.host.evaluate_worker import _prepare_model_rollout, _rollouts
 from feedbax.host.training_worker import _Events, _error
-from feedbax.persistence.evidence import release_staged_evidence, stage_evidence
+from feedbax.persistence.evidence import stage_evidence, stage_outputs
 from feedbax.validity.recording import (
     execution_dependencies, inherit_execution_dependencies, nested_execution, numerical_work, record_computation,
     snapshot_execution,
@@ -144,7 +143,8 @@ def live_evaluation_callback(
             evidence = snapshot_execution(store)
             if evidence is None:
                 raise ValueError("Live Evaluate completed outside managed execution.")
-            scope = live_point_root_id(evaluation_job_id, checkpoint.pointer.transaction_id)
+            scope = live_point_scope(evaluation_job_id, checkpoint.pointer.transaction_id)
+            stage_outputs(store, scope, states.object_ref)
             evidence_ref = stage_evidence(store, evidence, scope=scope)
             point = LiveEvaluationPoint(
                 evaluation_job_id=evaluation_job_id, checkpoint=checkpoint.pointer,
@@ -152,14 +152,6 @@ def live_evaluation_callback(
                     states=states, member=member, objective=objective, total=total, evidence=evidence_ref,
                 ),
             )
-            try:
-                store.register_root(ContentRootRecord(
-                    root_id=point.root_id, root_kind="run",
-                    targets=(ContentRetentionTarget(ref_kind="object", object=states.object_ref),),
-                ))
-            except Exception:
-                release_staged_evidence(store, evaluation_job_id, scope=scope)
-                raise
         prepared, dependencies, kernel = initial, execution_dependencies(), scoring_kernel
         return point
 

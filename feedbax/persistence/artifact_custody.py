@@ -18,7 +18,7 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import Any, Iterator, Literal
+from typing import Any, Iterator
 
 from pydantic import JsonValue
 
@@ -1344,29 +1344,6 @@ class ImmutableArtifactBlobProvider:
         """Store a canonical descriptor whose members already have exact content references."""
         descriptor = self.store_object(canonical_json_v1_bytes(tree.model_dump(mode="json")))
         return ContentTreeRef(descriptor=descriptor)
-
-    def publish_rooted_tree(
-        self,
-        members: Mapping[str, Path | ContentObjectRef],
-        *,
-        root_id: str,
-        root_kind: Literal["logical-ref", "run", "export", "import", "migration"],
-        nonterminal: bool = False,
-        restartable: bool = False,
-        additional_targets: tuple[ContentRetentionTarget, ...] = (),
-    ) -> tuple[ContentTreeRef, ContentRootRecord]:
-        """Store or reuse exact members, then publish and root their complete tree."""
-        with self._exclusive_lock():
-            tree_ref = self.store_tree_members(members)
-            root = ContentRootRecord(
-                root_id=root_id,
-                root_kind=root_kind,
-                targets=(ContentRetentionTarget(ref_kind="tree", tree=tree_ref), *additional_targets),
-                nonterminal=nonterminal,
-                restartable=restartable,
-            )
-            self.register_root(root)
-            return tree_ref, root
 
     def store_tree_members(self, members: Mapping[str, Path | ContentObjectRef]) -> ContentTreeRef:
         """Store an exact tree for the caller to retain in its publication transaction."""

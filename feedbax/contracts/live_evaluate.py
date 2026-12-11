@@ -120,7 +120,9 @@ def require_evaluation_coverage(
     raise ValueError("Evaluate computation does not cover its exact checkpoint, replicate and trial slots")
 
 
-def live_point_root_id(evaluation_job_id: str, transaction_id: str) -> str:
+def live_point_scope(evaluation_job_id: str, transaction_id: str) -> str:
+    """The scope of a live Evaluate point's staged ref: its states and evidence are named there until the Evaluate job
+    ends."""
     return f"evaluate-point:{evaluation_job_id}:{transaction_id}"
 
 
@@ -144,8 +146,8 @@ class LiveEvaluationPoint(StrictModel):
     result: Annotated[ScoredEvaluationPoint | FailedEvaluationPoint, Field(discriminator="status")]
 
     @property
-    def root_id(self) -> str:
-        return live_point_root_id(self.evaluation_job_id, self.checkpoint.transaction_id)
+    def scope(self) -> str:
+        return live_point_scope(self.evaluation_job_id, self.checkpoint.transaction_id)
 
 
 

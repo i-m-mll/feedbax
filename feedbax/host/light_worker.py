@@ -19,7 +19,6 @@ from feedbax.host.operation_runtime import OperationRefused, OperationStopped, r
 from feedbax.mapped_call import Admission
 from feedbax.analysis.operation_inputs import OperationParametersInvalid
 from feedbax.analysis.table_document import evaluate_table
-from feedbax.contracts.artifact_custody import ContentRootRecord
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef
 from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, OmittedDatasetField, OperationReads
@@ -60,12 +59,11 @@ from feedbax.host.light_jobs import (
     bound_checkpoints,
     LightDelivery,
     dataset_member,
-    light_staging_target,
     report_artifacts,
     validate_light_request,
 )
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.content_retention import light_staging_id
+from feedbax.persistence.evidence import release_staged, stage_outputs
 from feedbax.persistence.dataset import encode_dataset, open_stored_dataset, publish_dataset, publish_encoded
 from feedbax.persistence.train_metric_dataset import open_metric_dataset
 from feedbax.persistence.effective_success import SuccessView
@@ -234,18 +232,6 @@ def render_saved_figure(
         return project_figure_task_labels(document.encode(), spec.document, task_names, base_names=spec.names)
 
 
-def _retain_staged_object(
-    store: ImmutableArtifactBlobProvider, content: ContentRef, attempt: str
-) -> None:
-    store.register_root(
-        ContentRootRecord(
-            root_id=light_staging_id(attempt),
-            root_kind="run",
-            targets=(light_staging_target(success_content_ref(content)),),
-        )
-    )
-
-
 def figure_source_runs(
     view: SuccessView, bindings: Bindings,
 ) -> dict[str, tuple[FigureRun, ...]]:
@@ -336,7 +322,7 @@ def _compute(
             with store._exclusive_lock():
                 ref = publish_dataset(store, dataset)
                 content = ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE})
-                _retain_staged_object(store, content, attempt)
+                stage_outputs(store, attempt, ref.object_ref)
         return Product(
             name=role, content=content, descriptor={"descriptor_sha256": ref.descriptor_sha256}
         )
@@ -357,15 +343,14 @@ def _compute(
             content = ContentRef(
                 sha256=ref.sha256, size=ref.size_bytes, media_type=media_type
             )
-            _retain_staged_object(store, content, attempt)
+            stage_outputs(store, attempt, ref)
         return Product(name=role, content=content)
     if isinstance(spec, ReportRequestSpec):
         documents, members = report_artifacts(store, spec, bindings)
         with store._exclusive_lock():
             members.update({path: store.store_object(raw) for path, raw in documents.items()})
-            tree, _ = store.publish_rooted_tree(
-                members, root_id=light_staging_id(attempt), root_kind="run"
-            )
+            tree = store.store_tree_members(members)
+            stage_outputs(store, attempt, tree)
         return Product(
             name=role,
             content=ContentRef(
@@ -384,9 +369,7 @@ def _publish_not_kept(
     ref = publish_encoded(output, encoded)
     with store._exclusive_lock():
         descriptor = store.store_object(encoded.descriptor)
-        store.register_root(ContentRootRecord(
-            root_id=light_staging_id(attempt), root_kind="run", targets=(light_staging_target(descriptor),),
-        ))
+        stage_outputs(store, attempt, descriptor)
     return NotKeptProduct(
         name=role, content=ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
         descriptor={"descriptor_sha256": ref.descriptor_sha256}, descriptor_object=descriptor, kept=False,
@@ -411,7 +394,7 @@ def check_light_environment(
             for name, items in candidate.items()
         )
     finally:
-        store.release_root(light_staging_id(attempt))
+        release_staged(store, attempt)
 
 
 def _compute_products(
@@ -450,9 +433,9 @@ def _compute_products(
             ),)
         model = prepared.writer.publish_to(
             store, (prepared.model,), templates=(prepared.template,), replica_ids=("0",),
-            root_id=light_staging_id(attempt), root_kind="run", additional_targets=tuple(
-                light_staging_target(success_content_ref(items[0].content)) for items in products.values()
-            ),
+        )
+        stage_outputs(
+            store, attempt, model.tree, *(success_content_ref(items[0].content) for items in products.values()),
         )
         products[role] = (Product(
             name=role, content=ContentRef(

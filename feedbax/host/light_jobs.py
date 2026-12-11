@@ -12,11 +12,7 @@ from pydantic import Field, TypeAdapter, field_validator
 from feedbax.analysis.report_document import (
     PLOTLY_SCRIPT_NAME, REPORT_HTML_NAME, FigureView, TableView, figure_height, render as render_report,
 )
-from feedbax.contracts.artifact_custody import (
-    ContentObjectRef,
-    ContentRetentionTarget,
-    ContentTreeRef,
-)
+from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef
 from feedbax.contracts.dataset_readers import DatasetInputNames
@@ -55,8 +51,8 @@ from feedbax.contracts.synthesis import SynthesisMethodExecution
 from feedbax.contracts.studio_figure import FigureNames
 from feedbax.contracts.table_document import TABLE_ROLE, StoredTableContent, TableDocument, TableProduct
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.content_retention import light_staging_id, read_active_roots
 from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.evidence import staged_outputs
 from feedbax.plugins.declarations import DistributionSource, ResolvedDeclaration, missing_declaration
 
 if TYPE_CHECKING:
@@ -383,18 +379,12 @@ def report_artifacts(
     return documents, assets
 
 
-def light_staging_target(ref: ContentObjectRef | ContentTreeRef) -> ContentRetentionTarget:
-    if isinstance(ref, ContentTreeRef):
-        return ContentRetentionTarget(ref_kind="tree", tree=ref)
-    return ContentRetentionTarget(ref_kind="object", object=ref)
-
-
-def staged_product_target(product: ReceiptProduct) -> ContentRetentionTarget:
-    """What a worker retains in the Store for `product` until its receipt does: its content, or the descriptor object
-    of a product the Store does not keep."""
+def staged_product(product: ReceiptProduct) -> ContentObjectRef | ContentTreeRef:
+    """What a worker stages in the Store for `product` until its receipt names it: its content, or the descriptor
+    object of a product the Store does not keep."""
     if isinstance(product, NotKeptProduct):
-        return light_staging_target(product.descriptor_object)
-    return light_staging_target(success_content_ref(product.content))
+        return product.descriptor_object
+    return success_content_ref(product.content)
 
 
 def not_kept_contents(products: object) -> tuple[ContentRef, ...]:
@@ -543,7 +533,6 @@ def publish_light_success(
     store = ImmutableArtifactBlobProvider(delivery.manifest_root)
     result = _PRODUCTS.validate_python(products)
     exact_origins = _ORIGINS.validate_python(origins)
-    root_id = light_staging_id(job_id)
     with store._exclusive_lock():
         view = SuccessView(store)
         request = view.read_request(delivery.request)
@@ -567,8 +556,8 @@ def publish_light_success(
             view, delivery.request, origins=exact_origins, checkpoints=checkpoints, closure=closure,
         ) as (_, bindings, excluded):
             if view.attempt_ref(job_id) is None:
-                (root,) = read_active_roots(store, (root_id,))
-                if root.targets != tuple(staged_product_target(product) for product in ordered):
+                staged = staged_outputs(store, job_id)
+                if any(staged_product(product) not in staged for product in ordered):
                     raise ValueError("Managed product differs from the exact staged attempt output")
                 for product in ordered:
                     _verify_staged_product(
@@ -580,5 +569,4 @@ def publish_light_success(
                 provider=provider_trace, target=target,
                 execution_evidence=execution_evidence, excluded=excluded,
             )
-        store.release_root(root_id)
     return success.ref.model_dump(mode="json")

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 from feedbax._secure_fs import directory_operation
 from feedbax.host.delivery import current_delivery
-from feedbax.contracts.artifact_custody import ContentRetentionTarget, ContentRootRecord, ContentTreeRef
+from feedbax.contracts.artifact_custody import ContentTreeRef
 from feedbax.contracts.base import ArtifactRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import ComputationUnavailable
@@ -42,6 +42,7 @@ from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.persistence.completion import read_completion_bindings
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset, publish_dataset
+from feedbax.persistence.evidence import stage_outputs
 from feedbax.persistence.evaluation_subject import read_terminal_train_subject, terminal_train_provenance
 from feedbax.application.composition import load_application
 from feedbax.host.model_input import ImportedModelWeights, prepare_model_task, reconstruct_model
@@ -944,15 +945,9 @@ def main(argv: Sequence[str]) -> int:
                 manifest_ref = store.bind_manifest(
                     manifest.kind, manifest.id, manifest.model_dump_json(exclude_none=True).encode(),
                 )
-                store.register_root(ContentRootRecord(
-                    root_id=manifest.id,
-                    root_kind="run",
-                    targets=(
-                        ContentRetentionTarget(ref_kind="manifest", manifest=manifest_ref),
-                        ContentRetentionTarget(ref_kind="object", object=ref.object_ref),
-                        *((ContentRetentionTarget(ref_kind="object", object=resolved),) if resolved is not None else ()),
-                    ),
-                ))
+                stage_outputs(
+                    store, job_id, manifest_ref.object, ref.object_ref, *((resolved,) if resolved is not None else ()),
+                )
         receipt = JobReceipt(manifest_id=manifest.id, manifest_sha256=manifest_ref.object.sha256)
         return events.result(_Result("succeeded", receipt=receipt.model_dump(mode="json")))
     except CannotRun as error:
