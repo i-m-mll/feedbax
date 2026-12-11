@@ -12,6 +12,7 @@ import { outlineRow } from './fixtures/controls';
 import { thirdModel } from './fixtures/seeds/projectWindowKeyboard';
 import { documentKeys, mappedStep, payloadOf, stepDocuments, stepKeys, submittedFor, trainPlan } from './fixtures/stored';
 import { metricPlot } from './fixtures/metricPlot';
+import { activityJob } from './fixtures/members';
 import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 
 /** A Task payload without its links, as a new step seeds it. */
@@ -195,7 +196,7 @@ test('authors, checkpoint-resumes and evaluates a subset from one fresh managed 
   await page.getByRole('button', { name: /^Activity( \d+)?$/ }).click();
   const activity = page.getByRole('region', { name: studioName('activity'), exact: true });
   const resumed = post(page, `/api/projects/${saved.project_id}/jobs/${initial.job_id}/resume`);
-  await activity.getByRole('button', { name: studioName('resume'), exact: true }).click();
+  await activityJob(activity, initial.job_id!).getByRole('button', { name: studioName('resume'), exact: true }).click();
   const response = await resumed;
   expect(response.status(), await response.text()).toBe(202);
   const continued: StudioActivityJob = await response.json();
