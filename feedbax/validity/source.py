@@ -24,7 +24,8 @@ from packaging.utils import canonicalize_name
 
 from feedbax._real_path import real_path, within
 from feedbax.contracts.code_validity import SourceDifference, SourcePath
-from feedbax.validity.occurrence import FileStamp, file_stamp, stamped_sha256
+from feedbax.file_feed import FileStamp, file_stamp
+from feedbax.validity.occurrence import stamped_sha256
 
 
 @dataclass(frozen=True)

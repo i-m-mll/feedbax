@@ -15,7 +15,8 @@ import tomllib
 from packaging.markers import Marker
 from packaging.utils import canonicalize_name
 
-from feedbax.validity.occurrence import FileStamp, occurrence
+from feedbax.file_feed import FileStamp
+from feedbax.validity.occurrence import occurrence
 
 
 @dataclass(frozen=True)
