@@ -2936,13 +2936,15 @@ def test_a_trains_progress_events_are_at_most_one_each_report_interval(tmp_path,
     folders = ProjectFolder(tmp_path / "projects", registries)
     raw = managed_train_project(batches=updates).model_dump(mode="json", by_alias=True, exclude_unset=True)
     raw["steps"]["train"]["base"]["inline"]["training_config"].update(batch_size=2)
+    # A succeeded Train's progress events are deleted; a guard that fails at its last update keeps them.
+    raw["steps"]["train"]["guards"] = [{"holds": "train_loss < 0", "from": updates}]
     save_project(folders.root / "paced", Project.model_validate(raw), store=str(tmp_path / "results"))
     plan = folders.read_plan("paced", revision=None)
     (run,) = plan.plan.runs
     (item,) = JobService(inline_host, registries).admit_plan(folders, plan, run_keys=(run.key,), token="paced").items
     assert item.disposition == "admitted", item.reason
     (row,) = wait_until(lambda: (rows := inline_host.jobs(job_id=item.job_id)) and rows[0]["outcome"] and rows)
-    assert row["state"] == "succeeded", row["outcome"]
+    assert row["state"] == "failed" and row["outcome"]["completed_updates"] == updates, row["outcome"]
 
     events = [
         event for event in inline_host.events(stream_start(inline_host), projects=(plan.project_id,), limit=1000)["events"]

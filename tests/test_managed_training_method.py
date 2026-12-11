@@ -28,7 +28,7 @@ from tests.support.application_registry import application_registries
 from tests.support.hang import HANG_SECONDS
 from tests.support.installed_package import install_test_package
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
-from tests.support.host import job_row, wait_until, stream_start
+from tests.support.host import job_row, wait_until
 from tests.support.host import no_guards, resume
 from tests.support.saved_project import save_project
 
@@ -235,21 +235,14 @@ def test_external_adversarial_method_resumes_and_supplies_its_model(request, tmp
     assert narrow.dtype == np.dtype("float32")
     np.testing.assert_array_equal(narrow, prices.astype("bfloat16").astype(np.float32))
 
-    events = local.events(stream_start(local), projects=(local_plan.project_id,))["events"]
-    live = [
-        event
-        for event in events
-        if event["job_id"] == attempt.job_id and event["kind"] == "progress"
-        and "losses" in event["data"].get("metrics", {})
-    ]
-    assert live
-    last_live = live[-1]["data"]
+    # The Train's progress events are deleted when it succeeds; its row keeps the last one.
+    last_live = resumed["progress"]
     losses = np.asarray(last_live["metrics"]["losses"])
     assert losses.shape == (_REPLICATES, 2)
     np.testing.assert_array_equal(losses, uninterrupted_metrics[("losses",)][last_live["completed"] - 1])
     assert np.any(losses[:, 1] > losses[:, 0])
-    terminal = next(event for event in events if event["job_id"] == attempt.job_id and event["kind"] == "terminal")
-    assert live[-1]["cursor"] < terminal["cursor"]
+    chart = local_jobs.read_train_metric_history(store=local_plan.store_path, job_id=attempt.job_id, intervals=2)
+    assert chart["attempt_start"] == stopped["outcome"]["checkpoint"]["completed_updates"]
 
     model_only.touch()
     evaluation_plan = _write_project(folders, project, local_plan.store_path, evaluate_request=resumed["request"])
