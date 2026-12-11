@@ -324,10 +324,15 @@ class CutResult:
     k: int | None = None
     first_sync: Check | None = None
     before: dict[int, Checkpoint] | None = None
+    second_start: int | None = None
+    """The update machine 2's Resume starts from: the first attempt's held entry when it was asked for, which a sync
+    landing after the cut can carry past ``k``."""
     k2: int | None = None
     second_sync: Check | None = None
     second_held: tuple[int, ...] | None = None
     continuation: dict[int, Checkpoint] | None = None
+    third_start: int | None = None
+    """The update This Mac's Resume starts from, read as ``second_start`` is."""
     third_held: tuple[int, ...] | None = None
     here: dict[int, Checkpoint] | None = None
     lost: list[Lost] = field(default_factory=list)
@@ -549,12 +554,13 @@ class Smoke:
         result.k, result.first_sync = self._cut("cut 1", project, store, first, session, origin=0, after=2 * self.interval)
         self.studio.close(project, session)
         result.before = self.checkpoints(store, first)
-        k = result.k
+        k = result.second_start = max(self.held(store, first))
         session, second = self._acquire("machine 2", project, continues=first)
         result.k2, result.second_sync = self._cut("cut 2", project, store, second, session, origin=k, after=k + 2 * self.interval)
         self.studio.close(project, session)
         result.second_held = self.held(store, second)
         result.continuation = self.checkpoints(store, second)
+        result.third_start = max(self.held(store, second))
         third = self.studio.resume_here(project, self.step, second, "remote-resume-smoke-here")
         rate = Rate()
         until = now_ms() + int(self.timing.this_mac_seconds * 1000)
@@ -616,25 +622,25 @@ class Smoke:
             cut.first_sync or Check.unavailable("cut 1: checkpoints held at the cut", no_cut),
             cut.second_sync or Check.unavailable("cut 2: checkpoints held at the cut", no_cut),
         ]
-        if cut.second_held is None or cut.continuation is None or cut.k is None:
+        if cut.second_held is None or cut.continuation is None or cut.second_start is None:
             checks.append(Check.unavailable("new machine: resume", no_cut))
         else:
-            new = [first_publication(cut.second_held, at=cut.k, interval=self.interval)]
+            new = [first_publication(cut.second_held, at=cut.second_start, interval=self.interval)]
             if reference is None:
                 new.append(Check.unavailable("new machine: agreement with control", no_control))
             else:
-                new += resume_checks("new machine", reference, cut.continuation, at=cut.k, interval=self.interval,
+                new += resume_checks("new machine", reference, cut.continuation, at=cut.second_start, interval=self.interval,
                                      bound=self.bounds.same_gpu, judged=agrees)
             agrees = agrees and all(check.verdict == "pass" for check in new)
             checks += new
-        if cut.third_held is None or cut.here is None or cut.k2 is None:
+        if cut.third_held is None or cut.here is None or cut.third_start is None:
             checks.append(Check.unavailable("This Mac: resume", no_cut))
             return baseline, tuple(checks)
-        checks.append(first_publication(cut.third_held, at=cut.k2, interval=self.interval))
+        checks.append(first_publication(cut.third_held, at=cut.third_start, interval=self.interval))
         if reference is None:
             checks.append(Check.unavailable("This Mac: agreement with control", no_control))
             return baseline, tuple(checks)
-        here, end, k2, bound = cut.here, max(reference), cut.k2, self.bounds.first_loss
+        here, end, k2, bound = cut.here, max(reference), cut.third_start, self.bounds.first_loss
         final = here.get(end)
         restored = cut.continuation.get(k2) if cut.continuation is not None else None
         gated = restored is not None and k2 in reference and parameter_difference(
