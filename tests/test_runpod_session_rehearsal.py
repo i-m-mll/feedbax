@@ -51,6 +51,7 @@ from tests.support.session_rehearsal import EVALUATE, ISSUER_KEY, PROJECT, TRAIN
 from tests.support.host import wait_until
 from tests.support.hang import HANG_SECONDS
 from tests.support.saved_project import save_project
+from tests.support.project_files import changing
 from tests.support.application_registry import application_registries
 
 
@@ -482,7 +483,8 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
     assert session.host.policy()["compute"] == 6
     assert opened.realization.probe["placement"]["compute_slots"] == 6
     changed_file = next(name for name in approved_files if name.endswith(".json"))
-    (project_root / changed_file).write_bytes(approved_files[changed_file] + b"\n")
+    with changing(project_root / changed_file):
+        (project_root / changed_file).write_bytes(approved_files[changed_file] + b"\n")
     assert local_folders.read_plan(project_id, revision=None).revision != approved.revision
     gate.touch()
     rows = wait_until(lambda: terminal_without_rpc(venue / "host" / "host.sqlite"))
