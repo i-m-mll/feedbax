@@ -32,7 +32,8 @@ from scripts.remote_studio import (
 )
 from tests.support.desktop_service import desktop_service
 from tests.support.host import wait_until
-from tests.support.remote_resume_smoke import CEILING_MICROUSD, loopback_owner
+from tests.support.publication_gate import publication_gate
+from tests.support.remote_resume_smoke import CEILING_MICROUSD, VenueGate, loopback_owner
 
 INTERVAL = DEFAULT_INTERVAL
 CUT = 2 * INTERVAL
@@ -158,7 +159,8 @@ def test_smoke_rehearsal_on_loopback_machines(host, tmp_path, monkeypatch):
 
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    owner, provider, profile, approval, prompts = loopback_owner(tmp_path)
+    gate = VenueGate(tmp_path / "gate")
+    owner, provider, profile, approval, prompts = loopback_owner(tmp_path, host_environment=publication_gate(gate.directory))
     owner.change_spending(StudioSpendingBudget(
         mode="budget", budget_microusd=3 * CEILING_MICROUSD, expires_at_ms=int(time.time() * 1000) + 3_600_000,
     ))
@@ -176,7 +178,7 @@ def test_smoke_rehearsal_on_loopback_machines(host, tmp_path, monkeypatch):
                     partial(driver_publications, tmp_path / "controller"),
                 ),
                 projects, profile.id, subject, SUBJECT_STEP, INTERVAL, spend_limit_microusd=3 * CEILING_MICROUSD,
-                log=lines.append,
+                log=lines.append, gate=gate,
             )
             started = time.monotonic()
             report = smoke.run()
