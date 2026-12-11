@@ -297,12 +297,6 @@ class DeferredAdmissions:
                 pin = TerminalTrainSubject.model_validate(binding["terminal"])
                 predecessor = launch["payload"]["canonical_request"]["checkpoint"]["request_id"]
                 origins[predecessor] = pin.receipt
-            elif row["request"].startswith("train:"):
-                completion = binding["completion"]
-                source = self.store.get(completion["producer_job_id"])
-                if source is None:
-                    raise ValueError("The pinned Train producer is unavailable.")
-                origins[source["request"]] = ContentObjectRef.model_validate(self.store._light_receipt(view, source))
         return origins, bindings
 
     @staticmethod
