@@ -2201,7 +2201,7 @@ def test_a_changed_external_file_compiles_only_the_steps_that_read_it_and_a_warm
     from feedbax.contracts.project_io import TextProjectExternalInputs
     from feedbax.file_feed import FileFeed
     from tests.support.project_analyze_plan import _operations
-    from tests.support.project_files import changed
+    from tests.support.project_files import changing
 
     projects = tmp_path / "projects"
     file = _figure_pins(projects, steps, readers, others)
@@ -2231,11 +2231,11 @@ def test_a_changed_external_file_compiles_only_the_steps_that_read_it_and_a_warm
     folders.read_plan("pins", revision=None)
     assert reads == Counter()
 
-    file.write_bytes(file.read_bytes())
-    changed(file)
+    with changing(file):
+        file.write_bytes(file.read_bytes())
     assert computed() == set()
-    file.write_bytes(b"{}")
-    changed(file)
+    with changing(file):
+        file.write_bytes(b"{}")
     assert computed() == reading
     folders.close()
     (kept,) = cache.glob("*/*")
