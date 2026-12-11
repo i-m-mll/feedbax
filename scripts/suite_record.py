@@ -124,7 +124,7 @@ def main(argv=None) -> int:
         for name, roles in sorted(servers.items()):
             print(f"  {name}: {', '.join(roles)}", file=sys.stderr)
         failed = True
-    over = overbooked(data, {group: booked_worker_memory(group, repo_root) for group in GROUPS})
+    over = overbooked(data, {group: booked_worker_memory(group) for group in GROUPS})
     if over:
         print("Workers exceeded the memory admit books for them:", file=sys.stderr)
         for worker, (peak, booking) in sorted(over.items()):

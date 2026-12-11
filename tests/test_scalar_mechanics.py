@@ -12,7 +12,7 @@ from feedbax.acausal.base import AcausalConnection
 from feedbax.builtins.acausal.system import AcausalSystemState
 from feedbax.mechanics.dae import DAEState
 
-pytestmark = [pytest.mark.usefixtures("enable_jax_x64"), pytest.mark.feedbax_contract]
+pytestmark = pytest.mark.usefixtures("enable_jax_x64")
 
 DOMAINS = [
     (linear.Mass, linear.LinearSpring, linear.LinearDamper, linear.ForceSource,

@@ -40,7 +40,7 @@ from feedbax.acausal.base import (
 )
 from feedbax.mechanics.dae import DAEState
 
-pytestmark = [pytest.mark.usefixtures("enable_jax_x64"), pytest.mark.feedbax_contract]
+pytestmark = pytest.mark.usefixtures("enable_jax_x64")
 
 
 def test_through_equation_cycle_rejected() -> None:

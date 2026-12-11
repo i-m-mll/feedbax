@@ -30,7 +30,7 @@ from tests.support.graph_compiler_test_support import spec_to_graph
 from tests.support.application_registry import installed_component_registry
 
 
-pytestmark = [pytest.mark.usefixtures("enable_jax_x64"), pytest.mark.feedbax_contract]
+pytestmark = pytest.mark.usefixtures("enable_jax_x64")
 
 
 def _registry() -> ComponentRegistry:

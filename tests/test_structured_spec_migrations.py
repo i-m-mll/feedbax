@@ -24,8 +24,6 @@ from feedbax.contracts.representation import (
 )
 from feedbax.contracts.value_schema import ValueSchema
 
-pytestmark = [pytest.mark.feedbax_contract, pytest.mark.migration_contract]
-
 
 def _registry() -> SpecSchemaRegistry:
     registry = SpecSchemaRegistry()
@@ -235,7 +233,6 @@ def test_contract_value_schema_round_trips_without_payload_shape_change() -> Non
     assert dumped == payload
 
 
-
 def test_representation_v1_migrates_to_capability_aware_v2() -> None:
     result = default_spec_registry.migrate(
         "RepresentationSpec",
@@ -332,8 +329,6 @@ def test_representation_v4_migrates_to_reference_pose_aware_v5() -> None:
     assert representation.elements[0].planar_chain.reference_pose is None
 
 
-
-
 def test_studio_task_binding_entrypoint_migrates_v1_payload() -> None:
     result = migrate_studio_task_binding_spec(
         {
@@ -415,6 +410,5 @@ def test_v2_task_binding_migrates_only_direct_input_routes(temporality, binding_
     assert binding["role"] == data["role"] == "graph_input"
     assert (binding["target_node_id"], binding["target_port"]) == ("visible", "gain")
     assert binding["metadata"] == {}
-
 
 

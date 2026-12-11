@@ -33,9 +33,6 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-import pytest
-
-pytestmark = [pytest.mark.feedbax_contract, pytest.mark.strict_json_boundary_contract]
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BOUNDARY_PACKAGES = tuple(

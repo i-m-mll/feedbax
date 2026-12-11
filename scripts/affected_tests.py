@@ -47,19 +47,17 @@ class PythonGate(TestGate):
 
 @dataclass(frozen=True)
 class Sources:
-    """Reads a path as it was before and after the changes."""
+    """Reads a path as it was at the base and as it is in the working tree."""
 
     root: Path
     before: str
-    after: str | None
 
     def read(self, path: str, *, after: bool) -> str | None:
-        if after and self.after is None:
+        if after:
             file = self.root / path
             return file.read_text(encoding="utf-8") if file.is_file() else None
-        revision = self.after if after else self.before
         result = subprocess.run(
-            ["git", "-C", str(self.root), "show", f"{revision}:{path}"],
+            ["git", "-C", str(self.root), "show", f"{self.before}:{path}"],
             capture_output=True,
             check=False,
             timeout=10,
@@ -75,8 +73,6 @@ class GatePlan(TypedDict):
     contracts: bool
     clean_wheel: bool
     capabilities: list[str]
-    component_ids: list[str]
-    component_witnesses: list[str]
 
 
 def _git(root: Path, *args: str) -> bytes:
@@ -89,17 +85,12 @@ def _revision(root: Path, name: str) -> str:
     ).strip()
 
 
-def _changes(root: Path, ref: str, *, replay: bool) -> list[Change]:
-    args = ("diff", "--no-renames", "--name-status", "-z")
-    if replay:
-        raw = _git(root, *args, f"{ref}^", ref, "--")
-    else:
-        raw = _git(root, *args, ref, "--")
-    parts = os.fsdecode(raw).split("\0")[:-1]
+def _changes(root: Path, ref: str) -> list[Change]:
+    """The paths that differ between `ref` and the working tree, untracked files included."""
+    parts = os.fsdecode(_git(root, "diff", "--no-renames", "--name-status", "-z", ref, "--")).split("\0")[:-1]
     changes = [Change(path, status) for status, path in zip(parts[::2], parts[1::2], strict=True)]
-    if not replay:
-        raw = _git(root, "ls-files", "--others", "--exclude-standard", "-z")
-        changes.extend(Change(path, "?") for path in os.fsdecode(raw).split("\0")[:-1])
+    raw = _git(root, "ls-files", "--others", "--exclude-standard", "-z")
+    changes.extend(Change(path, "?") for path in os.fsdecode(raw).split("\0")[:-1])
     return sorted(set(changes))
 
 
@@ -282,51 +273,17 @@ def _component_projection(root: Path) -> dict[str, tuple[str, ...] | None] | Non
     return load_application().bundle.components.component_source_paths(root)
 
 
-def _component_literal_witnesses(root: Path, ids: set[str]) -> list[str]:
-    if not ids:
-        return []
-    witnesses: set[str] = set()
-    for path in (root / "tests").glob("test_*.py"):
-        syntax = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        if any(isinstance(node, ast.Constant) and node.value in ids for node in ast.walk(syntax)):
-            witnesses.add(path.relative_to(root).as_posix())
-    for path in (root / "web" / "src").rglob("*.test.ts*"):
-        contents = path.read_text(encoding="utf-8")
-        if any(re.search(rf"(['\"])({re.escape(type_id)})\1", contents) for type_id in ids):
-            witnesses.add(path.relative_to(root).as_posix())
-    for path in (root / "tests" / "fixtures").rglob("*.json"):
-        data = json.loads(path.read_text(encoding="utf-8"))
-        stack = [data]
-        while stack:
-            value = stack.pop()
-            if isinstance(value, dict):
-                if isinstance(value.get("type"), str) and value["type"] in ids:
-                    python, studio, _, _ = _fixture_consumers(
-                        root, path.relative_to(root).as_posix()
-                    )
-                    witnesses.update(python | studio)
-                    break
-                stack.extend(value.values())
-            elif isinstance(value, list):
-                stack.extend(value)
-    return sorted(witnesses)
-
-
-def _selection(root: Path, changes: list[Change], sources: Sources, *, external: bool) -> GatePlan:
+def _selection(root: Path, changes: list[Change], sources: Sources) -> GatePlan:
     """The Python gate follows `_python_gate`; the rules below decide Studio, browser, build and wheel checks."""
     studio: set[str] = set()
     fixtures: set[str] = set()
     studio_reason = ""
     browser = build = contracts = clean_wheel = False
-    component_ids: set[str] = set()
     projection = (
         _component_projection(root)
         if any(change.path.startswith("feedbax/") for change in changes)
         else {}
     )
-    if external:
-        studio_reason = "external project or plugin source changed"
-        browser = build = contracts = clean_wheel = True
     for path, status in ((change.path, change.status) for change in changes):
         if (
             status not in {"A", "M", "?"}
@@ -341,9 +298,7 @@ def _selection(root: Path, changes: list[Change], sources: Sources, *, external:
                 studio_reason = "component-source projection is incomplete"
                 browser = build = contracts = True
             else:
-                owners = {type_id for type_id, sources in projection.items() if path in sources}
-                if owners:
-                    component_ids.update(owners)
+                if any(path in sources for sources in projection.values()):
                     studio_reason = f"component source requires reference coverage: {path}"
                     browser = build = contracts = True
             if path.startswith(
@@ -388,13 +343,6 @@ def _selection(root: Path, changes: list[Change], sources: Sources, *, external:
         else:
             studio.update(studio_consumers)
     python = _python_gate(changes, sources)
-    if external:
-        python = {
-            **python,
-            "scope": "all",
-            "tests": [],
-            "reason": "external project or plugin source changed",
-        }
     studio_tests = _studio_related(root, studio) if studio and not studio_reason else []
     if studio and not studio_tests and not studio_reason:
         studio_reason = "changed Studio source has no known test witness"
@@ -414,64 +362,24 @@ def _selection(root: Path, changes: list[Change], sources: Sources, *, external:
             if python["scope"] == "all"
             else _capabilities(sources, python["tests"])
         ),
-        "component_ids": sorted(component_ids),
-        "component_witnesses": _component_literal_witnesses(root, component_ids),
     }
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument(
-        "--base", help="Compare this Git commit to the working tree, including untracked files."
-    )
-    mode.add_argument(
-        "--replay",
-        help="Read changed paths from a historical commit and select against the current tree.",
-    )
     parser.add_argument(
-        "--replay-repo", type=Path, help="Repository supplying historical changed paths."
-    )
-    parser.add_argument(
-        "--source-only", action="store_true", help="Omit changed tests from a historical replay."
+        "--base", required=True, help="Compare this Git commit to the working tree, including untracked files."
     )
     parser.add_argument(
         "--python-only", action="store_true", help="Report only the Python gate, which `make test` reads."
     )
     args = parser.parse_args()
-    if not args.replay and (args.replay_repo or args.source_only):
-        parser.error("--replay-repo and --source-only require --replay")
-    if args.python_only and args.replay_repo:
-        parser.error("--python-only cannot judge an external project's changes")
     root = Path(__file__).resolve().parents[1]
-    input_root = args.replay_repo.resolve() if args.replay_repo else root
-    revision = _revision(input_root, args.replay or args.base)
-    changes = _changes(input_root, revision, replay=bool(args.replay))
-    sources = (
-        Sources(input_root, f"{revision}^", revision)
-        if args.replay
-        else Sources(input_root, revision, None)
-    )
-    if args.source_only:
-        changes = [
-            change
-            for change in changes
-            if not (_python_test(change.path) or _studio_test(change.path))
-        ]
-    decision = (
-        {"python": _python_gate(changes, sources)}
-        if args.python_only
-        else _selection(root, changes, sources, external=input_root != root)
-    )
-    print(
-        json.dumps(
-            {
-                "changes": [vars(change) for change in changes],
-                **decision,
-            },
-            indent=2,
-        )
-    )
+    revision = _revision(root, args.base)
+    changes = _changes(root, revision)
+    sources = Sources(root, revision)
+    decision = {"python": _python_gate(changes, sources)} if args.python_only else _selection(root, changes, sources)
+    print(json.dumps({"changes": [vars(change) for change in changes], **decision}, indent=2))
     return 0
 
 
