@@ -354,13 +354,11 @@ def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(inline
         (tmp_path / "finish-train").touch()
     wait_until(lambda: job_row(inline_host, resumed.job_id, "succeeded"))
     result = wait_until(lambda: job_row(inline_host, evaluate.job_id, "succeeded"))
-    selection = result["edges"][0]["binding"]["checkpoint_selection"]
-    assert selection["lineage"] == [producer.job_id, resumed.job_id]
-    assert selection["closure"]["product"]["producer_job_id"] == resumed.job_id
-    assert selection["gaps"] == [
-        {"update": 1, "reason": "checkpoint_unavailable"},
-    ]
-    assert [member["producer_job_id"] for member in selection["members"]] == [producer.job_id, resumed.job_id]
+    held = result["edges"][0]["binding"]["held"]
+    assert held["closure"]["kind"] == "completion"
+    assert held["closure"]["checkpoint"]["pointer"]["run_id"] == resumed.job_id
+    assert [checkpoint["pointer"]["completed_updates"] for checkpoint in held["checkpoints"]] == [2, 4]
+    assert [checkpoint["pointer"]["run_id"] for checkpoint in held["checkpoints"]] == [producer.job_id, resumed.job_id]
     evaluation = saved_evaluation()
     assert evaluation.checkpoint_attempt.model_dump(mode="json") == {
         "job_id": evaluate.job_id, "placement": attempt["placement"],
@@ -368,12 +366,9 @@ def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(inline
     curve = service.evaluation_objective(project, StudioSavedEvaluationRead(
         revision=plan.revision, key=evaluation.key, job_id=evaluate.job_id,
     ))
-    assert curve.lineage == selection["lineage"]
-    assert [point.checkpoint.publication_cursor for point in curve.points] == [
-        member["publication_cursor"] for member in selection["members"]
-    ]
+    assert curve.lineage == [producer.job_id, resumed.job_id]
     assert [point.checkpoint.transaction_root_sha256 for point in curve.points] == [
-        member["checkpoint"]["transaction_root_sha256"] for member in selection["members"]
+        checkpoint["pointer"]["transaction_root_sha256"] for checkpoint in held["checkpoints"]
     ]
 
 
