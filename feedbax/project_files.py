@@ -11,7 +11,7 @@ authority, or in the Store) is observed as such, as the readers refuse it.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections import deque
 from contextlib import ExitStack
 from functools import cache
 import os
@@ -28,6 +28,10 @@ from feedbax.validity.occurrence import DigestTable, stamped_sha256
 from feedbax.validity.source import source_catalog
 
 
+_NEWS = 4096
+"""How many of the feed's answers a reader can ask what changed since."""
+
+
 class FileDigests:
     """Each file's digest, kept from the time it is first asked for until the file feed names the file."""
 
@@ -41,10 +45,12 @@ class FileDigests:
         self._position = 0
         self._everything = 0
         """The position at which the feed last said to read everything again."""
+        self._news: deque[frozenset[str]] = deque(maxlen=_NEWS)
+        """The names of each of the latest answers, the last at ``_position``."""
 
     @property
     def position(self) -> int:
-        """Where the feed's news stands: every change after it is named by `changed_since`."""
+        """Where the feed's news stands: every change after it is named by `changed_after`."""
         with self._lock:
             return self._position
 
@@ -53,17 +59,23 @@ class FileDigests:
         with self._lock:
             self._position += 1
             if isinstance(answer, Changed):
+                self._news.append(answer.names)
                 for name in answer.names:
                     self._changed[name] = self._position
                     self._digests.pop(name, None)
             else:
+                self._news.append(frozenset())
                 self._everything = self._position
                 self._digests.clear()
 
-    def changed_since(self, position: int, names: Iterable[str]) -> bool:
-        """Whether the feed has named any of ``names``, or said to read everything again, after ``position``."""
+    def changed_after(self, position: int) -> frozenset[str] | None:
+        """Every name the feed has named after ``position``; None when it said to read everything again since, or
+        when its news no longer reaches back that far."""
         with self._lock:
-            return self._everything > position or any(self._changed.get(name, 0) > position for name in names)
+            if self._everything > position or self._position - position > len(self._news):
+                return None
+            after = self._position - position
+            return frozenset().union(*(self._news[-index] for index in range(1, after + 1))) if after else frozenset()
 
     def watch(self, name: str) -> None:
         """Have the file feed watch the file at absolute path ``name`` from now on."""
@@ -148,6 +160,11 @@ class ProjectFiles:
             return FileFailure.OUTSIDE
         return self._digests.observe(name)
 
-    def changed_since(self, position: int, files: Iterable[FileRead]) -> bool:
-        """Whether the file feed has named any of ``files`` after ``position``."""
-        return self._digests.changed_since(position, (name for file in files if (name := self.name(file)) is not None))
+    def changed_after(self, position: int) -> frozenset[str] | None:
+        """Every file the file feed has named after ``position``, by its feed name; None when any may have changed."""
+        return self._digests.changed_after(position)
+
+    def file(self, name: str) -> FileRead:
+        """The file the feed names ``name``, as a recorded read names it."""
+        named = Path(name)
+        return self._catalog.locate(named) or named

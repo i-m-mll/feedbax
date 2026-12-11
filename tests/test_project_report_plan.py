@@ -409,8 +409,11 @@ def test_analyze_edit_only_lowers_the_edited_steps_rows(compile_forty_step_proje
     expected = compile_project(text.project, application_registries(operations=operations), source_runs=(key,))
     assert len(revised.steps) == 40
     assert not expected.diagnostics
-    compared = [name for name in PLAN_CONTENT if name not in ("requests", "documents")]
+    # A revision's plan holds the steps it carried before the steps it compiled again, so its rows are compared by key.
+    compared = [name for name in PLAN_CONTENT if name not in ("requests", "part_documents", "rows", "runs")]
     assert [getattr(revised, name) for name in compared] == [getattr(expected, name) for name in compared]
+    for name in ("rows", "runs"):
+        assert {row.key: row for row in getattr(revised, name)} == {row.key: row for row in getattr(expected, name)}
     assert revised.requests.keys() == expected.requests.keys()
 
 
