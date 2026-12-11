@@ -1433,7 +1433,8 @@ def _recorded_files(
     client: TestClient, monkeypatch, *, others: int,
 ) -> Iterator[tuple[str, Path, Callable[[], set[tuple[str, str]]], Any]]:
     """The populated project's saved results, as if the run of `evaluate-0` had read the data file `data/recorded.bin`
-    and every other run with a result `others` other data files; with the project's id, the recorded file, the steps
+    and every other run with a result `others` other data files; with the project's id, the recorded file by the name
+    its readers give it, the steps
     whose shares the event connection received since the last call, and the plan. Its runs read no data file, so
     their traces are given the files as they are read."""
     from hashlib import sha256
@@ -1473,7 +1474,7 @@ def _recorded_files(
                 (event.step.variant, event.step.step_id) for event in events() if isinstance(event, StudioPlanStepChecked)
             }
 
-        yield project, (root / "data" / "recorded.bin").resolve(), checked, folder.plan
+        yield project, root / "data" / "recorded.bin", checked, folder.plan
 
 
 def _evaluate_state(client: TestClient, project: str, revision: str) -> str:
@@ -1504,7 +1505,7 @@ def test_a_changed_data_file_checks_again_only_the_rows_that_read_it_and_a_warm_
     }
     for name, (steps, others, checks) in variants.items():
         root = tmp_path / name.replace(" ", "-")
-        with studio(root, steps) as (client, _, revision), _recorded_files(
+        with silent_backend_files(monkeypatch), studio(root, steps) as (client, _, revision), _recorded_files(
             client, monkeypatch, others=others,
         ) as (project, recorded, checked, plan):
             for _ in range(checks):
