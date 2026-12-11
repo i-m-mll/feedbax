@@ -1,15 +1,15 @@
 """The command route: a client's ``feedbax`` command line, run in this backend on the state it holds.
 
 The reply streams what the command writes as it writes it, one JSON object per line: ``{"stream": "stdout" |
-"stderr", "text": ...}`` for each line the command writes, then ``{"exit_code": n}``. A command that raises writes
-what it raised to stderr and ends with exit code 1, its traceback in Studio's log; a reply that ends without an exit
+"stderr", "text": ...}`` for each line the command writes, then ``{"exit_code": n}``. A command refused writes its
+refusals to stderr and ends with exit code 2 (`CommandOutput.refused`); anything else it raises is a defect, written
+as its ref and ending with exit code 2, its traceback in Studio's log under the ref. A reply that ends without an exit
 code is a backend that ended before the command did.
 
 The backend entries register it, since the commands sit above the web application.
 """
 
 import json
-import logging
 from collections.abc import Iterator
 from io import TextIOBase
 from pathlib import Path
@@ -18,14 +18,13 @@ from threading import Thread
 from typing import TYPE_CHECKING, Literal
 
 from feedbax.bin.client import COMMAND_ROUTE
-from feedbax.bin.project_commands import run_project_command
+from feedbax.bin.project_commands import CommandOutput, run_project_command, wants_json
 from feedbax.contracts.base import StrictModel
+from feedbax.contracts.refusal import Place, Refused, ValueNotValid
+from feedbax.web.boundary import defect_ref
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
-
-_LOG = logging.getLogger(__name__)
-
 
 class CommandRequest(StrictModel):
     argv: list[str]
@@ -65,13 +64,13 @@ class _LineStream(TextIOBase):
 
 
 def register_command_route(app: "FastAPI") -> None:
-    from fastapi import HTTPException, Request
+    from fastapi import Request
     from fastapi.responses import StreamingResponse
 
     @app.post(COMMAND_ROUTE)
     def run_command(body: CommandRequest, request: Request) -> StreamingResponse:
         if not body.cwd.is_absolute():
-            raise HTTPException(422, "The working directory must be absolute.")
+            raise Refused(ValueNotValid(at=Place(pointer="/cwd")))
         events: SimpleQueue[_Event] = SimpleQueue()
         stdout, stderr = _LineStream("stdout", events), _LineStream("stderr", events)
 
@@ -83,10 +82,8 @@ def register_command_route(app: "FastAPI") -> None:
                     stdout=stdout, stderr=stderr,
                 )
             except BaseException as error:
-                _LOG.exception("The command %s failed.", body.argv[:1])
-                stderr.write(
-                    f"feedbax {body.argv[0] if body.argv else ''}: the command failed in the project's backend: "
-                    f"{type(error).__name__}: {error}. Studio's log has its traceback.\n"
+                code = CommandOutput(body.argv[0] if body.argv else "", json=wants_json(body.argv[1:]), stderr=stderr).defect(
+                    defect_ref(error, f"the command {body.argv[:1]}"),
                 )
             finally:
                 stdout.close()

@@ -6,12 +6,13 @@ import argparse
 from collections.abc import Sequence
 from uuid import uuid4
 
-from .project_commands import CommandBackend, CommandOutput, project_failures
+from .project_commands import CommandBackend, CommandOutput, file_unavailable
 
 
-def select_runs(plan, selectors: Sequence[str], output: CommandOutput) -> tuple[list, set[str]] | int:
+def select_runs(plan, selectors: Sequence[str]) -> tuple[list, set[str]]:
     """The runnable rows ``selectors`` name, every one when there are none, and the steps named whose rows have
-    Problems; or 2 after reporting a selector that names nothing."""
+    Problems; refused when a selector names nothing."""
+    from feedbax.contracts.refusal import Place, Refused, UnknownRun
     from feedbax.contracts.result_address import ResultAddress, row_names, selects
     from feedbax.planner.project_plan import PlannedAnalyzeRun, PlannedRun
 
@@ -23,8 +24,7 @@ def select_runs(plan, selectors: Sequence[str], output: CommandOutput) -> tuple[
         try:
             address = ResultAddress.parse(selector)
         except ValueError as error:
-            output.error("unknown_run", str(error), path=selector, address=selector)
-            return 2
+            raise Refused(UnknownRun(detail=str(error), at=Place(path=selector))) from error
         matches = [
             key for key in keys
             if address.card is None and key.step == address.name
@@ -37,11 +37,7 @@ def select_runs(plan, selectors: Sequence[str], output: CommandOutput) -> tuple[
             refused_steps.add(address.name)
             continue
         if not matches:
-            output.error(
-                "unknown_run", f"No runnable saved rows match {selector!r}.",
-                path=selector, address=selector,
-            )
-            return 2
+            raise Refused(UnknownRun(detail=f"No runnable saved rows match {selector!r}.", at=Place(path=selector)))
         selected.update(dict.fromkeys(matches))
     return list(selected), refused_steps
 
@@ -71,33 +67,37 @@ def _submitted(submission, output: CommandOutput) -> None:
 
 
 def _rejections(submission, output: CommandOutput) -> None:
-    for item in submission.items:
-        if item.disposition == "rejected":
-            output.error(
-                "admission_rejected", item.reason or "Admission rejected.", path="/runs", address=item.run_key,
-            )
+    from feedbax.contracts.refusal import AdmissionRejected, Place
+
+    rejected = [
+        AdmissionRejected(run=item.run_key, detail=item.reason or "Admission rejected.", at=Place(path="/runs"))
+        for item in submission.items if item.disposition == "rejected"
+    ]
+    if rejected:
+        output.refused(*rejected)
 
 
 def launch_side_run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
     from pydantic import TypeAdapter, ValidationError
 
     from feedbax.contracts.jobs import StudioSubmissionActor
+    from feedbax.contracts.refusal import AmbiguousRun, Place, Refused, SideRunPath
     from feedbax.contracts.side_run import SideRunPatches, StudioSideRunLaunched
     from feedbax.jobs import RunsUnconfirmed
     from feedbax.web.services.side_runs import SideRunRefused
 
+    from .project_commands import runs_unconfirmed, side_run_refused
+
     if len(args.runs) != 1:
-        output.error(
-            "ambiguous_run", "--set changes one row; changes over several rows are a sweep.", path="/runs", address="/runs",
-        )
-        return 2
+        raise Refused(AmbiguousRun(
+            detail="--set changes one row; changes over several rows are a sweep.", at=Place(path="/runs"),
+        ))
     try:
         patches = TypeAdapter(SideRunPatches).validate_python({
             path: {"value": value} for path, value in map(stated_change, args.changes)
         })
     except (ValueError, ValidationError) as error:
-        output.error("side_run_path", str(error), path="--set", address="--set")
-        return 2
+        raise Refused(SideRunPath(detail=str(error), at=Place(path="--set"))) from error
     folders = backend.state.project_folders
     try:
         project = backend.open_project(args.project_dir)
@@ -105,16 +105,11 @@ def launch_side_run(args: argparse.Namespace, output: CommandOutput, backend: Co
         variant = folders.read_plan(project, revision=None, steps=()).plan.variants[0]
         step = args.runs[0].partition("@")[0].partition(":")[0].rpartition("/")[2]
         plan = folders.read_plan(project, revision=None, steps={(variant, step)}).plan
-        chosen = select_runs(plan, args.runs, output)
-        if isinstance(chosen, int):
-            return chosen
-        selected = [key for key in chosen[0] if key.variant == variant]
+        selected = [key for key in select_runs(plan, args.runs)[0] if key.variant == variant]
         if len(selected) != 1:
-            output.error(
-                "ambiguous_run", f"{args.runs[0]} selects {len(selected)} runs; --set changes one row.",
-                path=args.runs[0], address=args.runs[0],
-            )
-            return 2
+            raise Refused(AmbiguousRun(
+                detail=f"{args.runs[0]} selects {len(selected)} runs; --set changes one row.", at=Place(path=args.runs[0]),
+            ))
         key, = selected
         confirmed = [row.key for row in plan.runs] if args.start_long else []
         record, submission = backend.state.side_runs.launch(
@@ -124,14 +119,11 @@ def launch_side_run(args: argparse.Namespace, output: CommandOutput, backend: Co
             ),
         )
     except SideRunRefused as error:
-        output.error(error.code, error.detail, path=error.path, address=error.path)
-        return 2
+        raise side_run_refused(error) from error
     except RunsUnconfirmed as error:
-        output.error("runs_unconfirmed", f"{error}. Pass --start-long to start them.", path="/runs", address="/runs")
-        return 2
-    except project_failures() as error:
-        output.failure(error, path=args.project_dir)
-        return 2
+        raise runs_unconfirmed(error) from error
+    except OSError as error:
+        raise file_unavailable(error, args.project_dir) from error
     backend.state.job_activity.advance()
     if output.json:
         output.response(StudioSideRunLaunched(id=record.id, record=record, submission=submission))
@@ -143,12 +135,12 @@ def launch_side_run(args: argparse.Namespace, output: CommandOutput, backend: Co
 
 
 def run_saved_project(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
+    from feedbax.contracts.refusal import AgainWithoutRuns, NoteWithoutSet, Place, Refused
+
     if args.note is not None and not args.changes:
-        output.error("note_without_set", "--note notes a side run, which --set launches.", path="--note", address="--note")
-        return 2
+        raise Refused(NoteWithoutSet(at=Place(path="--note")))
     if args.again and not args.runs:
-        output.error("again_without_runs", "--again runs the selected rows again; select them.", path="--again", address="--again")
-        return 2
+        raise Refused(AgainWithoutRuns(at=Place(path="--again")))
     if args.changes:
         return launch_side_run(args, output, backend)
     from feedbax.contracts.jobs import StudioSubmissionActor
@@ -156,13 +148,12 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput, backend: 
     from feedbax.jobs import RunsUnconfirmed
     from feedbax.web.services.project_plan import admit_run_selection
 
+    from .project_commands import runs_unconfirmed
+
     try:
         view = backend.read_project(args.project_dir, args.runs, status=output.status)
         plan = view.settled.plan
-        chosen = select_runs(plan, args.runs, output)
-        if isinstance(chosen, int):
-            return chosen
-        selected, refused_steps = chosen
+        selected, refused_steps = select_runs(plan, args.runs)
         named = {key.step for key in selected} | refused_steps
         problems = [
             problem for problem in plan.diagnostics
@@ -182,11 +173,9 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput, backend: 
             status=output.status,
         )
     except RunsUnconfirmed as error:
-        output.error("runs_unconfirmed", f"{error}. Pass --start-long to start them.", path="/runs", address="/runs")
-        return 2
-    except project_failures() as error:
-        output.failure(error, path=args.project_dir)
-        return 2
+        raise runs_unconfirmed(error) from error
+    except OSError as error:
+        raise file_unavailable(error, args.project_dir) from error
     backend.state.job_activity.advance()
     if output.json:
         output.response(submission)

@@ -11,11 +11,11 @@ import argparse
 from importlib.resources import files
 import json
 
-from pydantic import ValidationError
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse, PlainTextResponse, Response
+from starlette.responses import PlainTextResponse, Response
 from starlette.routing import Route
 from starlette.types import ASGIApp
 
@@ -26,9 +26,9 @@ from feedbax.contracts.studio_trials import (
     StudioValidationMembersRefused, StudioValidationMembersRequest,
 )
 from feedbax.contracts.task_document import StoredTaskDocument
-from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.task_structure import AddMember, SetSpan
 from feedbax.tasks.structure import restructured_stored, shown_task
+from feedbax.web.boundary import RefusalBoundary
 from feedbax.web.origin import StudioOrigin
 
 STRUCTURE_ROUTE = "/structure"
@@ -69,10 +69,7 @@ def validation_members(body: StudioValidationMembersRequest) -> StudioValidation
 
 def _answer(contract, answer):
     async def respond(request: Request) -> Response:
-        try:
-            body = contract.model_validate_json(await request.body())
-        except ValidationError as error:
-            return JSONResponse({"detail": diagnostic_detail(error)}, status_code=422)
+        body = contract.model_validate_json(await request.body())
         return Response(answer(body).model_dump_json(by_alias=True), media_type="application/json")
     return respond
 
@@ -102,7 +99,7 @@ def create_rules_app(origins: frozenset[str]) -> ASGIApp:
         Route(STRUCTURE_ROUTE, _answer(StudioTrialStructureRequest, draw_structure), methods=["POST"]),
         Route(MEMBERS_ROUTE, _answer(StudioValidationMembersRequest, validation_members), methods=["POST"]),
         Route(_HEALTH_ROUTE, _health, methods=["GET"]),
-    ])
+    ], middleware=[Middleware(RefusalBoundary)])
     cors = CORSMiddleware(app, allow_origins=sorted(origins), allow_methods=["POST"], allow_headers=["content-type"])
     return StudioOrigin(cors, origins=origins)
 

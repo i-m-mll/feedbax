@@ -402,15 +402,13 @@ def test_each_structural_change_is_drawn_as_stored_and_leaves_a_document_that_co
         assert task["links"] == {LINKED.to_authored_text(): "target"}
 
 
-def test_the_rules_process_locates_invalid_change_without_echoing_the_input():
-    invalid_value = "the submitted value"
-    response = _RULES.post("/structure", headers={"Origin": _STUDIO}, json={"changes": invalid_value})
+def test_the_rules_process_answers_a_request_outside_its_contract_as_a_defect():
+    """Catches a body that fails its contract shown to the page as a refusal of the user's, or echoed back."""
+    response = _RULES.post("/structure", headers={"Origin": _STUDIO}, json={"changes": "the submitted value"})
 
-    assert response.status_code == 422
-    detail = response.json()["detail"]
-    assert {line.split(": ", 1)[0] for line in detail.splitlines()} == {"structure", "changes"}
-    assert invalid_value not in detail
-    assert "https://" not in detail
+    assert response.status_code == 500
+    assert response.json().keys() == {"defect"} and len(response.json()["defect"]) == 8
+    assert response.headers["access-control-allow-origin"] == _STUDIO
 
 
 def test_the_rules_process_refuses_a_page_of_another_site():

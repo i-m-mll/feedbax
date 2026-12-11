@@ -642,3 +642,247 @@ class ResultsUnread(Refusal, code="results_unread", text="Results unavailable", 
 
 class StatusUnavailable(Refusal, code="check_failed", text="Status unavailable", kind="unavailable"):
     """A step's check failed for another reason than the Host's."""
+
+
+# Families not yet converted: each passes its exception's sentence as ``detail`` (``feedbax.web.families``).
+
+
+class ProjectInvalid(Refusal, code="project_invalid", text="{detail}"):
+    """A project folder, file or edit that is not valid."""
+
+    detail: ServerText
+
+
+class InvalidProjectInput(Refusal, code="invalid_project_input", text="{detail}"):
+    """A project source that cannot be read as a project; ``at.file`` is the source."""
+
+    detail: ServerText
+
+
+class JobConflicted(Refusal, code="job_conflict", text="{detail}", kind="conflict"):
+    """A job request that the project's jobs do not allow now."""
+
+    detail: ServerText
+
+
+class RuleRefused(Refusal, code="rule_refused", text="{detail}"):
+    """A step's rule that cannot be applied."""
+
+    detail: ServerText
+
+
+class HostUnavailable(Refusal, code="host_unavailable", text="{detail}", kind="unavailable"):
+    """The Host did not answer, or answers another protocol."""
+
+    host_code: Key
+    detail: ServerText
+
+
+class HostRefused(Refusal, code="host_refused", text="{detail}", kind="conflict"):
+    """The Host refused the call."""
+
+    host_code: Key
+    detail: ServerText
+
+
+class ProjectFileUnavailable(
+    Refusal, code="project_file_unavailable", text="A project file could not be read or written.", kind="unavailable",
+):
+    """``at.file`` is the file, when it is known."""
+
+
+class RevisionChanged(
+    Refusal, code="revision_changed", text="The {resource} changed before this edit.", kind="conflict",
+):
+    current: Key
+    resource: Literal["project", "presentation"]
+
+
+class RunsUnconfirmed(Refusal, code="runs_unconfirmed", text="Confirm the long runs {runs} to start them."):
+    runs: tuple[ModelProductKey, ...]
+
+
+# A side run that cannot be launched or changed; ``at.path`` is what was refused.
+
+
+class UnknownRun(Refusal, code="unknown_run", text="{detail}"):
+    detail: ServerText
+
+
+class AmbiguousRun(Refusal, code="ambiguous_run", text="{detail}"):
+    detail: ServerText
+
+
+class SideRunKind(Refusal, code="side_run_kind", text="{detail}"):
+    detail: ServerText
+
+
+class SideRunPath(Refusal, code="side_run_path", text="{detail}"):
+    detail: ServerText
+
+
+class SideRunIsARow(Refusal, code="side_run_is_a_row", text="{detail}"):
+    detail: ServerText
+
+
+class StepChanged(Refusal, code="step_changed", text="{detail}"):
+    detail: ServerText
+
+
+class SideRunLive(Refusal, code="side_run_live", text="{detail}"):
+    detail: ServerText
+
+
+class UnknownSideRun(Refusal, code="unknown_side_run", text="{detail}"):
+    detail: ServerText
+
+
+# A keep setting that cannot be changed; ``at.path`` is the node or step refused.
+
+
+class UnknownResult(Refusal, code="unknown_result", text="{detail}"):
+    detail: ServerText
+
+
+class NotAnOperation(Refusal, code="not_an_operation", text="{detail}"):
+    detail: ServerText
+
+
+class ReadByHeavyStep(Refusal, code="read_by_heavy_step", text="{detail}"):
+    reader: Place
+    """The Train or Evaluate step that reads the output."""
+    detail: ServerText
+
+
+class ReleaseRefused(Refusal, code="release_refused", text="{detail}"):
+    detail: ServerText
+
+
+# What ``feedbax`` refuses itself.
+
+
+class UnknownCommand(Refusal, code="unknown_command", text="Unknown command {command}."):
+    command: Authored
+
+
+class InvalidArguments(Refusal, code="invalid_arguments", text="{detail}"):
+    """Arguments the command's parser refuses, as the parser words it; ``at.path`` is the argument."""
+
+    detail: ServerText
+
+
+class AdmissionRejected(Refusal, code="admission_rejected", text="{detail}"):
+    run: Key
+    detail: ServerText
+
+
+class NoteWithoutSet(Refusal, code="note_without_set", text="--note notes a side run, which --set launches."):
+    pass
+
+
+class AgainWithoutRuns(Refusal, code="again_without_runs", text="--again runs the selected rows again; select them."):
+    pass
+
+
+class UnknownAddress(Refusal, code="unknown_address", text="{detail}"):
+    """An address that does not parse or resolves to nothing; ``at.path`` is the address."""
+
+    detail: ServerText
+
+
+class AddressNamesNothing(Refusal, code="address_names_nothing", text="{address} names nothing."):
+    address: Authored
+
+
+class KeepOfRow(
+    Refusal, code="keep_of_row",
+    text="Whether a result is kept is set for an operation or a step, not for a row.",
+):
+    pass
+
+
+class NoAnalyzeOperation(Refusal, code="no_analyze_operation", text="The addresses name no Analyze operation."):
+    pass
+
+
+class NotATrainRun(Refusal, code="not_a_train_run", text="{run} is not a Train run."):
+    run: ModelProductKey
+
+
+class NoAttemptToResume(Refusal, code="no_attempt_to_resume", text="{run} has no Train attempt to resume."):
+    run: ModelProductKey
+
+
+class CannotResume(Refusal, code="cannot_resume", text="{run}: {detail}"):
+    run: ModelProductKey
+    detail: ServerText
+
+
+class RetirementRefused(Refusal, code="retirement_refused", text="{detail}"):
+    """A result the retirement leaves, as the plan words why; ``at.path`` is its subject."""
+
+    detail: ServerText
+
+
+class RetirementOfKept(
+    Refusal, code="retirement_of_kept",
+    text="{address} is marked kept; Stop Keeping Result first.",
+):
+    address: Authored
+
+
+class UnknownSelector(Refusal, code="unknown_selector", text="{detail}"):
+    detail: ServerText
+
+
+class PackagesUnloadable(Refusal, code="packages_unloadable", text="The installed packages could not be loaded: {detail}"):
+    detail: ServerText
+
+
+class StoreCheckRefused(Refusal, code="store_check_refused", text="{detail}"):
+    detail: ServerText
+
+
+class StoreRefused(Refusal, code="store_refused", text="{detail}"):
+    """What ``feedbax store`` refuses, as the Store's code words it."""
+
+    detail: ServerText
+
+
+class StudioNotRunning(Refusal, code="studio_not_running", text="{detail}", kind="unavailable"):
+    detail: ServerText
+
+
+class ServiceFailed(Refusal, code="service_failed", text="{detail}", kind="unavailable"):
+    detail: ServerText
+
+
+class ProjectTicketRefused(Refusal, code="ticket_refused", text="Studio refused the project: {detail}."):
+    fault: Key
+    detail: ServerText
+
+
+class StudioUnreachable(Refusal, code="studio_unreachable", text="Studio did not answer: {detail}", kind="unavailable"):
+    detail: ServerText
+
+
+class TicketWaiting(
+    Refusal, code="ticket_waiting", kind="unavailable",
+    text="Studio was still {state} the project's backend after {seconds} s without a word.",
+):
+    state: Name
+    seconds: int
+
+
+class ProtocolDiffers(
+    Refusal, code="protocol_differs", kind="unavailable",
+    text="The Studio Service speaks protocol {service}; this command speaks {client}.",
+):
+    service: int
+    client: int
+
+
+class CommandFailed(Refusal, code="command_failed", text="{detail}", kind="unavailable"):
+    """The project's backend gave no exit code for the command."""
+
+    detail: ServerText

@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from starlette.datastructures import State
 
     from feedbax.contracts.project_resolution import ProjectDiagnostic
-    from feedbax.contracts.refusal import Refusal
+    from feedbax.contracts.refusal import Refusal, Refused
     from feedbax.web.services.project_plan import ProjectPlanRead
 
 EXIT_CODES = (
@@ -143,14 +143,55 @@ class CommandBackend:
         return location.project_id
 
 
-def project_failures() -> tuple[type[Exception], ...]:
-    """What a command that reads a project and submits to its Host reports with `CommandOutput.failure`."""
-    from feedbax.contracts.project_io import ProjectReadError
-    from feedbax.host import HostError
-    from feedbax.jobs import JobConflict
-    from feedbax.project_folder import ProjectFolderInvalid
+def file_unavailable(error: OSError, path: str | Path) -> Refused:
+    """A command's read of its project that could not use a file, as the refusal it is."""
+    from feedbax.contracts.refusal import Place, ProjectFileUnavailable, Refused
 
-    return HostError, JobConflict, OSError, ProjectFolderInvalid, ProjectReadError
+    return Refused(ProjectFileUnavailable(at=Place(file=error.filename or str(path))))
+
+
+def runs_unconfirmed(error) -> Refused:
+    """A ``RunsUnconfirmed`` as its record, until R4a raises the record where it is found."""
+    from feedbax.contracts.model_origin import ModelProductKey
+    from feedbax.contracts.refusal import Place, Refused, RunsUnconfirmed
+
+    return Refused(RunsUnconfirmed(
+        runs=tuple(ModelProductKey.model_validate(key, from_attributes=True) for key in error.refusal.run_keys),
+        at=Place(path="/runs"),
+    ))
+
+
+def side_run_refused(error) -> Refused:
+    """A ``SideRunRefused`` as its record, until R4a raises the record where it is found."""
+    from feedbax.contracts import refusal
+
+    return refusal.Refused(refusal.declared_refusals()[error.code](detail=error.detail, at=refusal.Place(path=error.path)))
+
+
+def result_keeping_refused(error) -> Refused:
+    """A ``ResultKeepingRefused`` as its record, until R4a raises the record where it is found."""
+    from feedbax.contracts.refusal import Place, ReadByHeavyStep, Refused, declared_refusals
+
+    at = Place(path=error.path)
+    if error.code == "read_by_heavy_step":
+        return Refused(ReadByHeavyStep(reader=Place(step=error.reader), detail=error.detail, at=at))
+    return Refused(declared_refusals()[error.code](detail=error.detail, at=at))
+
+
+def answered(output: CommandOutput, command: Callable[[], int]) -> int:
+    """``command``'s exit code, or 2 once what refused it is written; anything else it raises is a defect, raised."""
+    from feedbax.contracts.refusal import Refused
+
+    try:
+        return command()
+    except Refused as refused:
+        return output.refused(*refused.refusals)
+    except Exception as error:
+        from feedbax.web.families import family_refused
+
+        if (refused := family_refused(error)) is None:
+            raise
+        return output.refused(*refused.refusals)
 
 
 class CommandOutput:
@@ -174,34 +215,25 @@ class CommandOutput:
     def response(self, result: BaseModel, *, exclude_unset: bool = True) -> None:
         print(result.model_dump_json(by_alias=True, exclude_unset=exclude_unset), file=self.stdout)
 
-    def error(self, code: str, detail: str, *, path: str, address: str, text: str | None = None) -> None:
-        if self.json:
-            import json
+    def refused(self, *refusals: Refusal) -> int:
+        """Write why the command cannot be carried out, each refusal as its record with ``--json``, and return 2."""
+        for refusal in refusals:
+            print(
+                refusal.model_dump_json() if self.json else f"feedbax {self.command}: {refusal.line()}",
+                file=self.stderr,
+            )
+        return 2
 
-            problem = {
-                "code": code, "path": path, "detail": detail, "variant": None, "step": None, "row": None, "place": None,
-                "address": address,
-            }
-            print(json.dumps(problem, separators=(",", ":")), file=self.stderr)
-        else:
-            print(text or f"feedbax {self.command}: {detail}", file=self.stderr)
+    def defect(self, ref: str) -> int:
+        """Write that the command failed in the project's backend, its traceback in Studio's log under ``ref``."""
+        import json
 
-    def failure(
-        self, error: Exception, *, path: str | Path, detail: str | None = None,
-    ) -> None:
-        from feedbax.contracts.project_io import ProjectReadError
-
-        source = error if isinstance(error, ProjectReadError) else error.__cause__
-        if isinstance(source, ProjectReadError):
-            path = source.source
-            code = "invalid_project_input"
-        elif isinstance(error, OSError):
-            path = error.filename or path
-            code = "io_error"
-        else:
-            code = getattr(error, "code", "command_failed")
-        address = getattr(error, "plugin_id", None) or str(path)
-        self.error(code, detail or str(error), path=str(path), address=address)
+        print(
+            json.dumps({"defect": ref}) if self.json
+            else f"feedbax {self.command}: the command failed in the project's backend; Studio's log has {ref}.",
+            file=self.stderr,
+        )
+        return 2
 
     def diagnostic(self, problem: ProjectDiagnostic, *, declaration: str) -> None:
         from feedbax.contracts.project_resolution import diagnostic_refusal
@@ -484,7 +516,8 @@ def invoke(name: str, argv: Sequence[str]) -> int:
         from feedbax.bin.client import forward
 
         return forward(name, argv, home=args.home, project=args.project_dir, json=args.json)
-    return getattr(_module(command), command.execute)(args, CommandOutput(name, json=args.json))
+    output = CommandOutput(name, json=args.json)
+    return answered(output, lambda: getattr(_module(command), command.execute)(args, output))
 
 
 def run_project_command(
@@ -496,9 +529,10 @@ def run_project_command(
     name = argv[0] if argv else ""
     command = PROJECT_COMMANDS.get(name)
     if command is None or not command.backend:
+        from feedbax.contracts.refusal import UnknownCommand
+
         output = CommandOutput(name, json=wants_json(argv), stdout=stdout, stderr=stderr)
-        output.error("unknown_command", f"unknown command {name!r}", path=name, address=name)
-        return 2
+        return output.refused(UnknownCommand(command=name))
     args = _parse(name, argv[1:], stdout=stdout, stderr=stderr)
     if isinstance(args, int):
         return args
@@ -509,17 +543,17 @@ def run_project_command(
 
     output = CommandOutput(name, json=args.json, stdout=stdout, stderr=stderr)
     with answering(), phases.logged(f"Command {shlex.join(argv)}", last="answer"):
-        return getattr(_module(command), command.execute)(args, output, CommandBackend(state, cwd, environment))
+        return answered(
+            output, lambda: getattr(_module(command), command.execute)(args, output, CommandBackend(state, cwd, environment)),
+        )
 
 
 def _usage_error(
     parser: ProjectArgumentParser, argv: Sequence[str], detail: str, address: str, *, stderr: TextIO | None,
 ) -> int:
+    from feedbax.contracts.refusal import InvalidArguments, Place
+
     output = CommandOutput(parser.prog.removeprefix("feedbax "), json=wants_json(argv), stderr=stderr)
     if not output.json:
         parser.print_usage(output.stderr)
-    output.error(
-        "invalid_arguments", detail, path=address, address=address,
-        text=f"{parser.prog}: error: {detail}",
-    )
-    return 2
+    return output.refused(InvalidArguments(detail=detail, at=Place(path=address)))
