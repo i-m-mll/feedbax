@@ -7,6 +7,9 @@ dependencies = ["feedbax[web]"]
 [project.entry-points."feedbax.plugins"]
 environment_fixture = "environment_fixture"
 
+[tool.uv]
+constraint-dependencies = @PINS@
+
 [tool.uv.sources]
 feedbax = { path = "@FEEDBAX@", editable = true }
 

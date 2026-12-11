@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import json
 import os
 import secrets
 import shutil
@@ -277,15 +276,6 @@ def test_approved_runpod_offer_opens_in_another_region_and_projects_its_stages(
             release_ssh.set()
 
 
-def checkout_pins(checkout):
-    """The checkout's own resolved versions, so a project locked offline needs only wheels its environment installed."""
-    exported = subprocess.run(
-        ["uv", "export", "--frozen", "--no-emit-project", "--no-hashes", "--all-extras", "--all-groups"],
-        cwd=checkout, check=True, capture_output=True, text=True, timeout=HANG_SECONDS,
-    ).stdout
-    return [line for line in exported.splitlines() if line and not line.startswith(("#", " "))]
-
-
 @pytest.mark.real_process(
     "A local RunPod rehearsal installs the project's lock, the wheel built at its sealed commit and the wheel of the "
     "Feedbax checkout it locks, and trains with them."
@@ -293,6 +283,7 @@ def checkout_pins(checkout):
 def test_remote_train_syncs_the_project_lock_at_the_quoted_commit(host, native_execution, monkeypatch):
     from feedbax.persistence.train_metrics import read_final_train_metrics
     from feedbax.project_environment import ENVIRONMENT_VARIABLE
+    from tests.support.checkout_pins import constraint_dependencies
     from tests.support.git_fixtures import git_repository, run_fixture_git
     from tests.support.managed_train_fixture import managed_train_project
 
@@ -321,7 +312,7 @@ remote = ["feedbax[web]"]
 dev = ["pytest"]
 
 [tool.uv]
-constraint-dependencies = {json.dumps(checkout_pins(checkout))}
+constraint-dependencies = {constraint_dependencies(checkout)}
 
 [tool.uv.sources]
 feedbax = {{ path = "{checkout}", editable = true }}
