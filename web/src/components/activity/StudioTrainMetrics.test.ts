@@ -100,10 +100,10 @@ it('reads every metric a method names, a vector metric as one series per element
     ]);
 });
 
-it('plots a retained attempt and the live attempt it resumes from as one metric', () => {
+it('plots a retained attempt from the update it resumed at, after its progress events are gone', () => {
   const first = { job_id: 'first', continues: null };
   const latest = { job_id: 'latest', continues: first.job_id };
-  const progress: [string, number, number | null][] = [['first', 0, null], ['first', 2, 0], ['latest', 2, null], ['latest', 5, 2]];
+  const progress: [string, number, number | null][] = [['first', 0, null], ['first', 2, 0]];
   const events: StudioJobEvent[] = progress.map(([jobId, end, start], index) => ({
     cursor: index + 1, kind: 'progress', project_id: 'project', request_id: 'train', job_id: jobId,
     data: {
@@ -115,8 +115,8 @@ it('plots a retained attempt and the live attempt it resumes from as one metric'
     },
   }));
   const retained = new Map([['latest', {
-    job_id: 'latest', start_exclusive: 2, ends: [3, 5],
-    metrics: [{ path: ['terms', 'effort'], label: 'Fixture effort', mean: [3, 4.5], min: [3, 4], max: [3, 5], final: 5 }],
+    job_id: 'latest', attempt_start: 2, start_exclusive: 0, ends: [2, 3, 5],
+    metrics: [{ path: ['terms', 'effort'], label: 'Fixture effort', mean: [7, 3, 4.5], min: [7, 3, 4], max: [7, 3, 5], final: 5 }],
   }]]);
 
   const { metrics } = studioRunHistory(latest, [first, latest], events, retained);

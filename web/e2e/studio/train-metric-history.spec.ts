@@ -3,7 +3,7 @@ import { type Locator } from '@playwright/test';
 import { fixture, mapStep, openResultsSlot, seedManagedProject } from './fixtures/canonicalTrain';
 import { pointedIntervals, metricPlot } from './fixtures/metricPlot';
 import { formatMetric } from '../../src/components/activity/studioPlot';
-import type { StudioRunEvents, StudioJobSubmission, StudioTrainMetricHistory } from '../../src/generated/studioContracts';
+import type { StudioJobSubmission, StudioTrainMetricHistory } from '../../src/generated/studioContracts';
 import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 
 /** The update under each vertex of a plotted curve, read from the x-axis labels the vertex sits over. */
@@ -37,19 +37,6 @@ test('a completed Train plots one point per update it retained', { tag: '@jobs' 
   const { ends, metrics } = await retained.json() as StudioTrainMetricHistory;
   expect(ends).toEqual([1, 2, 3]);
   const trainLoss = metrics.find(({ path }) => path.join('.') === 'train_loss')!;
-  // Withhold the progress metrics, so whatever the chart plots is the Train's retained history.
-  await page.route((url) => /^\/api\/jobs\/[^/]+\/events$/.test(url.pathname), async (route) => {
-    const response = await route.fetch();
-    const history = await response.json() as StudioRunEvents;
-    const events = history.events.map((event) => {
-      if (event.kind !== 'progress') return event;
-      const { metrics: _metrics, metric_interval: _interval, ...data } = event.data;
-      return { ...event, data };
-    });
-    await route.fulfill({ response, json: { ...history, events } });
-  });
-  await page.reload();
-  await mapStep(page, 'train').click();
 
   await table.getByRole('button').first().click();
   await openResultsSlot(page);

@@ -18,7 +18,7 @@ function draw(job: Attempt, jobs: Attempt[], events: StudioJobEvent[], retained:
 
 function retainedLoss(jobId: string, start: number, ends: number[]): StudioTrainMetricHistory {
   return {
-    job_id: jobId, start_exclusive: start, ends,
+    job_id: jobId, attempt_start: start, start_exclusive: start, ends,
     metrics: [{ path: ['loss'], label: 'Fixture loss', mean: ends.map((end) => end), min: ends.map((end) => end - 0.5), max: ends.map((end) => end + 0.5), final: ends.at(-1)! }],
   };
 }
@@ -85,7 +85,7 @@ it('plots metrics whose keys join to the same text as two metrics, retained and 
   }));
   const reading = (value: number) => ({ mean: [value], min: [value], max: [value], final: value });
   const retained: StudioTrainMetricHistory = {
-    job_id: 'latest', start_exclusive: 1, ends: [2],
+    job_id: 'latest', attempt_start: 1, start_exclusive: 1, ends: [2],
     metrics: [
       { path: ['diagnostic', 'signal.with.dot'], label: 'Fixture dotted', ...reading(10) },
       { path: ['diagnostic', 'signal', 'with', 'dot'], label: 'Fixture nested', ...reading(20) },

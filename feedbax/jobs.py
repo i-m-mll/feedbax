@@ -1445,6 +1445,7 @@ class JobService(PlanJobReader):
         from feedbax.contracts.effective_success import read_success_request
         from feedbax.persistence.effective_success import SuccessView
         from feedbax.persistence.train_metric_intervals import metric_interval_history
+        from feedbax.persistence.train_job import attempt_start
         from feedbax.persistence.train_metrics import read_metric_prefix, train_metrics_ref
 
         try:
@@ -1466,7 +1467,10 @@ class JobService(PlanJobReader):
             if not isinstance(spec, DocumentTrainingRequestSpec):
                 raise ValueError("A Train receipt names a request that is not a Train.")
             labels = self.registries.training_methods.resolve(spec.method).metric_labels(spec.trial_documents.objective)
-            return metric_interval_history(provider, history, job_id=job_id, intervals=intervals, labels=labels)
+            return metric_interval_history(
+                provider, history, job_id=job_id, attempt_start=attempt_start(provider, receipt),
+                intervals=intervals, labels=labels,
+            )
         except (KeyError, OSError, TypeError, ValueError) as exc:
             raise JobConflict("The completed Train metric history is unreadable.") from exc
 

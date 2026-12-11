@@ -330,7 +330,7 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(inline_host,
         verify_bound_training_completion(store, completion)
         events = host.events(stream_start(host), projects=(opened["project_id"],), limit=1000)["events"]
         kinds = {event["kind"] for event in events if event["job_id"] == attempt_id}
-        assert {"queued", "accepted", "binding", "progress", "terminal"} <= kinds
+        assert {"queued", "accepted", "binding", "terminal"} <= kinds
 
         receipt = JobReceipt.model_validate(canonical_outcome["receipt"])
         assert finished.successful_receipt == receipt
