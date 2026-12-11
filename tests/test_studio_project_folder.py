@@ -1090,7 +1090,7 @@ def test_new_projects_are_durable_openable_and_distinct(tmp_path, serve):
     app = create_app(projects_dir=projects)
 
     with TestClient(app) as client:
-        assert client.post("/api/projects").status_code == 422
+        assert set(client.post("/api/projects").json()) == {"defect"}
         assert client.post("/api/projects", json={"name": "untitled-123abc"}).status_code == 422
     assert not projects.exists()
 
@@ -1301,7 +1301,7 @@ def test_open_uses_managed_folder_ids_and_refuses_directory_symlinks(tmp_path, s
     client = serve(projects)
     assert client.get("/api/projects/alias/open").status_code == 422
     assert client.get("/api/projects/external/open").status_code == 404
-    assert client.get("/api/projects/external.json/open").status_code == 422
+    assert set(client.get("/api/projects/external.json/open").json()) == {"defect"}
 
 
 def test_create_named_file_uses_project_cas_and_never_replaces_an_entry(tmp_path, serve):
@@ -1436,7 +1436,7 @@ def test_named_document_edit_reopens_and_presentation_leaves_authored_identity(s
             },
         },
     )
-    assert invalid.status_code == 422
+    assert set(invalid.json()) == {"defect"}
     assert (root / "presentation.json").read_bytes() == presentation_bytes
     stale = client.put(
         f"{_URL}/presentation",

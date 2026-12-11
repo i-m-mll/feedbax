@@ -2467,17 +2467,19 @@ def test_a_run_compiles_and_checks_its_steps_and_what_they_read(run, route, tmp_
         view = ResultView(store)
         receipts = {ref.sha256 for ref in decode_success_index(ImmutableArtifactBlobProvider(store).read_ref(INDEX_REF)).attempts.values()}
         composed: Counter[str] = Counter()
-        with _compiled(composed), _opened(store, monkeypatch) as opened, pytest.raises(Admitted):
+        with _compiled(composed), _opened(store, monkeypatch) as opened:
             if route == "command":
-                run_project_command(
-                    client.app.state, ["run", ".", *selectors, "--start-long"], cwd=tmp_path / NAME, environment={},
-                    stdout=io.StringIO(), stderr=io.StringIO(),
-                )
+                with pytest.raises(Admitted):
+                    run_project_command(
+                        client.app.state, ["run", ".", *selectors, "--start-long"], cwd=tmp_path / NAME,
+                        environment={}, stdout=io.StringIO(), stderr=io.StringIO(),
+                    )
             else:
                 rows = [_row(step) for step in selectors]
-                client.post(f"/api/projects/{project}/train-runs", json={
+                # The window is answered with the defect that admission raised.
+                assert set(client.post(f"/api/projects/{project}/train-runs", json={
                     "revision": revision, "run_keys": rows, "confirmed": rows, "token": "run", "target": "local",
-                })
+                }).json()) == {"defect"}
         settled = client.app.state.project_folders.read_plan(project, revision=revision)
     every = {row.key.step for row in settled.plan.rows}
     assert composed.keys() == locked == (every if closure is None else closure), (composed, locked)
