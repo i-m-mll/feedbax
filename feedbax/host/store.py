@@ -2268,7 +2268,6 @@ class Store:
         return result
 
     @inspect_without_recording()
-    @inspect_without_recording()
     def _checkpoint_progress(self, job: dict, *, include_objective: bool) -> None:
         """Read the adjudicated Train path and its live point progress at the snapshot cursor."""
         edge = next(edge for edge in job["edges"] if edge.get("authenticated_completion"))
@@ -2343,22 +2342,25 @@ class Store:
             }
 
     def _request_pending_checkpoint(self, job: dict) -> dict | None:
-        """What an ordinary Evaluate still waits on from its Train request, as the resolver reads it: the attempt that
-        will publish the next update it reads, or the resumable one; None when it waits on nothing."""
+        """What an ordinary Evaluate still waits on from its Train request, as the resolver's facts state it: while the
+        request has no receipt and a job of it is live or its newest attempt can resume, the items it has not bound,
+        from that attempt; else nothing."""
         from feedbax.host.current_checkpoints import CurrentCheckpoints
         from feedbax.persistence.canonical_evaluate import EvaluationRequestBinding
-        from feedbax.persistence.outputs import Bound, Pending, Updates, can_still_publish, checkpoint_read, resolve
+        from feedbax.persistence.outputs import Bound, Updates, checkpoint_read, resolve
 
         payload = job["launch"]["payload"]
         read = checkpoint_read(EvaluationRequestBinding.model_validate(payload["canonical_request"]).checkpoint)
         if read is None:
             return None
         view = self._success_view(payload["manifest_root"])
+        if view.authored_ref(read.producer) is not None:
+            return None
         facts = CurrentCheckpoints(self, view, job["project"]).host_facts(read.producer)
+        if read.producer not in facts.jobs and read.producer not in facts.resumable:
+            return None
         results = resolve(read, view, facts)
-        if not any(isinstance(result, Pending) for result in results) and not (
-            not all(isinstance(result, Bound) for result in results) and can_still_publish(read, results, view, facts)
-        ):
+        if all(isinstance(result, Bound) for result in results):
             return None
         attempt = self.get(facts.attempts[read.producer])
         assert attempt is not None
