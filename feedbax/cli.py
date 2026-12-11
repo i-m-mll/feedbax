@@ -1,52 +1,14 @@
-"""Dispatch the unified Feedbax console commands without loading unused delegates."""
+"""Dispatch the Feedbax console commands without loading what the command does not use."""
 
 from __future__ import annotations
 
-import importlib
 import sys
-from dataclasses import dataclass
 from functools import cache
 from typing import Sequence
 
 #: Exit code for a usage error: an absent, unknown, or unroutable command.
 EXIT_USAGE = 2
 
-
-@dataclass(frozen=True)
-class DelegatedCommand:
-    """One subcommand this entry point routes to an existing console main."""
-
-    name: str
-    module: str
-    attribute: str
-    summary: str
-
-    def entrypoint(self):
-        """Import the delegate lazily and return its callable main."""
-        return getattr(importlib.import_module(self.module), self.attribute)
-
-
-#: The console mains this entry point absorbs, in help order. Each one keeps its
-#: own argument parser and its own documented exit codes; nothing is
-#: reinterpreted on the way through.
-DELEGATED_COMMANDS: tuple[DelegatedCommand, ...] = (
-    DelegatedCommand(
-        "run",
-        "feedbax.bin.run",
-        "main",
-        "Admit saved project runs.",
-    ),
-    DelegatedCommand(
-        "resume",
-        "feedbax.bin.resume",
-        "main",
-        "Resume stopped Train runs.",
-    ),
-)
-
-DELEGATED_BY_NAME: dict[str, DelegatedCommand] = {
-    command.name: command for command in DELEGATED_COMMANDS
-}
 
 #: Commands this entry point implements itself, because they are about the
 #: project rather than about running science in one.
@@ -71,13 +33,6 @@ def engine_commands() -> tuple[str, ...]:
     return engine_command_names()
 
 
-def _delegated_help() -> str:
-    width = max(len(command.name) for command in DELEGATED_COMMANDS)
-    return "\n".join(
-        f"  {command.name.ljust(width)}  {command.summary}" for command in DELEGATED_COMMANDS
-    )
-
-
 def _project_help() -> str:
     width = max(len(name) for name in PROJECT_COMMANDS)
     return "\n".join(
@@ -96,10 +51,7 @@ def usage() -> str:
             "project commands:",
             _project_help(),
             "",
-            "commands:",
-            _delegated_help(),
-            "",
-            "additional commands (also available as `python -m feedbax <command>`):",
+            "commands (also available as `python -m feedbax <command>`):",
             *(f"  {name}" for name in engine_commands()),
             "",
             "Run `feedbax <command> --help` for a command's own options.",
@@ -138,9 +90,6 @@ def _route(args: list[str]) -> int:
         from feedbax.governance.cli import run_project_command
 
         return run_project_command(name, rest)
-    delegated = DELEGATED_BY_NAME.get(name)
-    if delegated is not None:
-        return _normalize_exit(delegated.entrypoint()(rest))
     if name in engine_commands():
         from feedbax.__main__ import main as engine_main
 

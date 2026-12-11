@@ -5,8 +5,8 @@ import { composedDrawn } from '../../src/api/jobs';
 import { fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
 import { trialPopup } from './fixtures/controls';
 import { trialView } from './fixtures/trialFields';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { detailsDrawer, tab, windowInspector } from './fixtures/page';
 
 /** The fixture's Train batch size, which bounds the count the clock samples. */
 const batchSize = 4;
@@ -37,15 +37,15 @@ test('the clock picks the nominal trial or a sample of a task document, and the 
 
   const primary = page.locator('[data-slot="primary"]');
   const footer = page.locator('footer.studio-window-bottom');
-  const clock = footer.getByRole('group', { name: 'Clock', exact: true });
+  const clock = footer.getByRole('group', { name: studioName('clock'), exact: true });
   const picker = clock.getByRole('button', { name: /^Trial / });
-  const shelf = page.getByRole('region', { name: 'Shelf', exact: true });
-  const epochs = shelf.getByRole('group', { name: 'Epochs', exact: true });
+  const shelf = page.getByRole('region', { name: studioName('shelf'), exact: true });
+  const epochs = shelf.getByRole('group', { name: studioName('epochs'), exact: true });
   const hold = epochs.getByRole('button', { name: 'hold', exact: true });
   const open = async () => {
     await page.goto(`/?project=${snapshot.project_id}`);
     await mapStep(page, 'train').click();
-    await page.getByRole('tab', { name: 'Task', exact: true }).click();
+    await tab(page, 'task').click();
   };
   const pick = async (entry: string) => {
     await picker.click();
@@ -55,10 +55,10 @@ test('the clock picks the nominal trial or a sample of a task document, and the 
 
   await open();
   await expect(picker).toHaveText('nominal');
-  await expect(primary.getByRole('table', { name: 'Variables', exact: true })).toBeVisible();
-  await expect(primary.getByRole('group', { name: 'Timeline' })).toHaveCount(0);
+  await expect(primary.getByRole('table', { name: studioName('variables'), exact: true })).toBeVisible();
+  await expect(primary.getByRole('group', { name: studioName('timeline') })).toHaveCount(0);
   const slot = async () => (await primary.boundingBox())!.height;
-  const shelfSwitch = clock.getByRole('button', { name: 'Shelf', exact: true });
+  const shelfSwitch = clock.getByRole('button', { name: studioName('shelf'), exact: true });
   await expect(hold).toBeVisible();
   const short = await slot();
   await shelfSwitch.click();
@@ -77,21 +77,21 @@ test('the clock picks the nominal trial or a sample of a task document, and the 
   const target = shelf.getByRole('group', { name: 'target position', exact: true });
   await expect(target.locator('[data-start]').first()).toHaveAttribute('data-start', String(holdEnd(seeded, 1)));
   const drawn = seeded[1].variables.catch as boolean;
-  const variables = primary.getByRole('table', { name: 'Variables', exact: true });
-  await expect(variables.getByRole('columnheader', { name: 'Drawn', exact: true })).toBeVisible();
+  const variables = primary.getByRole('table', { name: studioName('variables'), exact: true });
+  await expect(variables.getByRole('columnheader', { name: studioName('drawn'), exact: true })).toBeVisible();
   await expect(variables.getByRole('row').filter({ has: page.getByRole('textbox', { name: 'Rename catch', exact: true }) })
     .getByRole('cell').nth(-2)).toHaveText(String(drawn));
 
   await target.getByRole('button', { name: 'target position', exact: true }).click();
-  const drawer = page.getByRole('complementary', { name: 'Details Drawer', exact: true });
-  await expect(drawer.getByRole('tree', { name: 'Signals', exact: true }).getByRole('treeitem', { name: 'target position', exact: true })).toHaveAttribute('aria-selected', 'true');
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const drawer = detailsDrawer(page);
+  await expect(drawer.getByRole('tree', { name: studioName('signals'), exact: true }).getByRole('treeitem', { name: 'target position', exact: true })).toHaveAttribute('aria-selected', 'true');
+  const inspector = windowInspector(page);
   await expect(inspector.getByRole('img', { name: 'Plot target position', exact: true })).toBeVisible();
 
   await pick('sample 1 of 4');
   await expect(hold).toHaveAttribute('data-end', String(holdEnd(seeded, 0)));
   await picker.click();
-  const seedField = page.getByRole('textbox', { name: 'Seed', exact: true });
+  const seedField = page.getByRole('textbox', { name: studioName('seed'), exact: true });
   await seedField.fill(String(seed));
   await seedField.press('Enter');
   await page.keyboard.press('Escape');
@@ -102,9 +102,9 @@ test('the clock picks the nominal trial or a sample of a task document, and the 
   await expect(hold).toHaveAttribute('data-end', String(holdEnd(reseeded, 0)));
 
   await picker.click();
-  const showing = trialPopup(page).getByRole('group', { name: 'Trials', exact: true });
-  await expect(showing.getByRole('button', { name: 'Mean', exact: true })).toBeDisabled();
-  await showing.getByRole('button', { name: 'All', exact: true }).click();
+  const showing = trialPopup(page).getByRole('group', { name: studioName('trials'), exact: true });
+  await expect(showing.getByRole('button', { name: studioName('trialMean'), exact: true })).toBeDisabled();
+  await showing.getByRole('button', { name: studioName('allTrials'), exact: true }).click();
   await expect(trialPopup(page).getByRole('radio', { name: /^sample / })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(picker).toHaveText(`${batchSize} trials`);

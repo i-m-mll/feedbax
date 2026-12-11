@@ -1,5 +1,5 @@
-import { expect, test, jobTimeout } from './fixtures/studio';
-import type { Page, Request } from '@playwright/test';
+import { expect, test } from './fixtures/studio';
+import type { Request } from '@playwright/test';
 import {
   analysisDocumentSchemaId, type StudioJobSnapshot, type StudioProjectDocument, type StudioProjectSnapshot,
   } from '../../src/generated/studioContracts';
@@ -9,10 +9,8 @@ import { chooseStepKind, tabTo } from './fixtures/studioKeyboard';
 import { managedAnalyzeSpeedLibrary } from './fixtures/seeds/managedAnalyze';
 import { analyzeCatalog, choiceLabel } from './fixtures/serviceViews';
 import { payloadOf, trainPlan } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
-
-const tab = (page: Page, name: string) => page.getByRole('tab', { name, exact: true });
+import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
+import { detailsDrawer, editsSaved, runStep, tab, windowInspector } from './fixtures/page';
 
 // Catches a placed figure that reads its key ("speed-by-trial") on its card while the Library names it "Speed by trial".
 test('places the installed Speed by trial figure from the Analyze Library under the Library name', async ({ page, request, studio }) => {
@@ -27,15 +25,15 @@ test('places the installed Speed by trial figure from the Analyze Library under 
 
   await page.goto('/?project=' + encodeURIComponent(project));
   await mapStep(page, 'analyze').click();
-  await tab(page, 'Analysis').click();
-  const drawer = page.getByRole('complementary', { name: 'Details Drawer', exact: true });
-  await drawer.getByRole('textbox', { name: 'Search Library' }).fill('Speed by trial');
+  await tab(page, 'analysis').click();
+  const drawer = detailsDrawer(page);
+  await drawer.getByRole('textbox', { name: studioName('searchLibrary') }).fill('Speed by trial');
   const stored = page.waitForResponse((response) => response.request().method() === 'PATCH'
     && new URL(response.url()).pathname === path);
   await drawer.getByRole('option', { name: 'Speed by trial', exact: true }).dblclick();
   const saved = await stored;
   expect(saved.ok(), await saved.text()).toBe(true);
-  await expect(page.getByRole('tabpanel', { name: 'Analysis', exact: true })
+  await expect(page.getByRole('tabpanel', { name: studioName('analysis'), exact: true })
     .getByRole('group', { name: 'Select Speed by trial', exact: true })).toBeVisible();
 });
 
@@ -51,11 +49,11 @@ test('an operation added on the canvas is drawn at once where it was put and sta
   await appendManagedFiles(request, snapshot, await managedAnalyzeSpeedLibrary());
   await page.goto('/?project=' + encodeURIComponent(project));
   await mapStep(page, 'analyze').click();
-  await tab(page, 'Analysis').click();
-  const canvas = page.getByRole('tabpanel', { name: 'Analysis', exact: true });
+  await tab(page, 'analysis').click();
+  const canvas = page.getByRole('tabpanel', { name: studioName('analysis'), exact: true });
   // The canvas takes additions once the Library is read.
-  await expect(page.getByRole('complementary', { name: 'Details Drawer', exact: true })
-    .getByRole('region', { name: 'Operations', exact: true })).toBeVisible();
+  await expect(detailsDrawer(page)
+    .getByRole('region', { name: studioName('operations'), exact: true })).toBeVisible();
 
   // The Service's naming of the new operation is held until the canvas is checked.
   let release!: () => void;
@@ -67,7 +65,7 @@ test('an operation added on the canvas is drawn at once where it was put and sta
   const pane = canvas.locator('.react-flow__pane');
   const box = (await pane.boundingBox())!;
   await pane.dblclick({ position: { x: box.width - 160, y: box.height - 80 } });
-  const dialog = page.getByRole('dialog', { name: 'Add Operation', exact: true });
+  const dialog = page.getByRole('dialog', { name: studioName('addOperation'), exact: true });
   const chosen = dialog.getByRole('button').first();
   const label = (await chosen.textContent())!.trim();
   await chosen.click();
@@ -81,7 +79,7 @@ test('an operation added on the canvas is drawn at once where it was put and sta
     && new URL(response.url()).pathname === path + '/presentation');
   release();
   expect((await placed).ok()).toBe(true);
-  await expect(page.getByText('Edited', { exact: true })).toBeHidden();
+  await editsSaved(page);
   expect(await place()).toBe(drawn);
 });
 
@@ -89,13 +87,12 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@job
   const home = studio.home;
   const project = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.canonical_evaluate', 'seed', home, 'managed-analyze'));
   const path = '/api/projects/' + project;
-  const runPath = path + '/train-runs';
   const reviewPath = path + '/authoring/analyze';
   const mounted = '/?project=' + encodeURIComponent(project);
-  const analysis = page.getByRole('tabpanel', { name: 'Analysis', exact: true });
-  const figures = page.getByRole('tabpanel', { name: 'Figures', exact: true });
-  const drawer = page.getByRole('complementary', { name: 'Details Drawer', exact: true });
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const analysis = page.getByRole('tabpanel', { name: studioName('analysis'), exact: true });
+  const figures = page.getByRole('tabpanel', { name: studioName('figures'), exact: true });
+  const drawer = detailsDrawer(page);
+  const inspector = windowInspector(page);
   const graph = (saved: StudioProjectSnapshot) => payloadOf(saved, 'analysis', analysisDocumentSchemaId);
   const summary = (saved: StudioProjectSnapshot) => {
     const view = graph(saved).views?.['velocity-summary'];
@@ -119,7 +116,7 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@job
     await action();
     const response = await saving;
     expect(response.ok(), await response.text()).toBe(true);
-    await expect(page.getByText('Edited', { exact: true })).toBeHidden();
+    await editsSaved(page);
     return await response.json() as StudioProjectSnapshot;
   }
   async function attempts() {
@@ -127,29 +124,19 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@job
     expect(response.ok(), await response.text()).toBe(true);
     return (await response.json() as StudioJobSnapshot).jobs.map(({ job_id }) => job_id).sort();
   }
-  async function runFixtureStep(step: string) {
-    await mapStep(page, step).click();
-    await tab(page, 'Runs').click();
-    const admitted = mutation('POST', runPath);
-    await page.getByRole('tabpanel', { name: 'Runs', exact: true }).getByRole('button', { name: 'Run', exact: true }).click();
-    expect((await admitted).status()).toBe(202);
-    await expect(page.getByRole('table', { name: 'Runs', exact: true }).getByText('Done', { exact: true })).toBeVisible({
-      timeout: jobTimeout,
-    });
-  }
 
   await page.goto(mounted);
-  await runFixtureStep('train');
-  await runFixtureStep('baseline');
+  await runStep(page, path, 'train');
+  await runStep(page, path, 'baseline');
   const initial = await snapshot();
   const upstream = (await plan(initial.revision)).evaluations!.find(({ key }) => key.step === 'baseline')!;
   expect(upstream.result).toBeTruthy();
   const admittedJobs = await attempts();
   await mapCard(page, 'baseline').locator('.studio-map-run-mark').click();
   await page.keyboard.press('Meta+K');
-  const palette = page.getByRole('dialog', { name: 'Command Palette', exact: true });
+  const palette = page.getByRole('dialog', { name: studioName('commandPalette'), exact: true });
   await palette.getByRole('combobox').fill('New Step');
-  await palette.getByRole('option', { name: 'New Step', exact: true }).press('Enter');
+  await palette.getByRole('option', { name: studioName('newStep'), exact: true }).press('Enter');
   await chooseStepKind(page, 'Analyze', true);
   await expect(analysis).toBeVisible();
   const created = await snapshot();
@@ -160,12 +147,12 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@job
     from_key: upstream.key, to_key: expect.objectContaining({ step: 'analyze' }),
   }));
 
-  const search = drawer.getByRole('textbox', { name: 'Search Library', exact: true });
+  const search = drawer.getByRole('textbox', { name: studioName('searchLibrary'), exact: true });
   const item = (name: string) => drawer.getByRole('option', { name, exact: true });
   await expect(drawer.getByRole('button', { name: /^Add/ })).toHaveCount(0);
   await search.fill('velocity');
   await item('Aligned velocity').click();
-  if (!await inspector.isVisible()) await page.getByRole('button', { name: 'Show Inspector', exact: true }).click();
+  if (!await inspector.isVisible()) await page.getByRole('button', { name: studioName('showInspector'), exact: true }).click();
   await expect(inspector.getByText('Aligned velocity', { exact: true })).toBeVisible();
   // Each edit asks for its own review and, once it is saved, for the catalog once.
   const asked: Request[] = [];
@@ -207,7 +194,7 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@job
 
   await search.fill('velocity');
   const pane = analysis.locator('.react-flow__pane');
-  await analysis.getByRole('button', { name: 'Zoom Out', exact: true }).click();
+  await analysis.getByRole('button', { name: studioName('zoomOut'), exact: true }).click();
   const [paneBox, summaryBox] = await Promise.all([
     pane.boundingBox(), analysis.getByRole('group', { name: 'Select Summarize', exact: true }).boundingBox(),
   ]);
@@ -243,16 +230,16 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@job
   const redone = await edit(() => page.keyboard.press('Meta+Shift+Z'));
   expect(requests(await plan(redone.revision))).toEqual(changed);
 
-  await tab(page, 'Figures').click();
+  await tab(page, 'figures').click();
   await figures.getByRole('button', { name: 'Velocity Summary', exact: true }).click();
-  await expect(figures.getByText('Waiting', { exact: true })).toBeVisible();
-  await expect(inspector.getByRole('status')).toHaveText('Waiting');
-  const caption = inspector.getByRole('textbox', { name: 'Caption', exact: true });
+  await expect(figures.getByText(studioRunStatus('waiting'), { exact: true })).toBeVisible();
+  await expect(inspector.getByRole('status')).toHaveText(studioRunStatus('waiting'));
+  const caption = inspector.getByRole('textbox', { name: studioName('caption'), exact: true });
   const captioned = await edit(async () => { await caption.fill('Velocity by condition'); await caption.press('Enter'); });
   expect(summary(captioned)).toMatchObject({ caption: 'Velocity by condition' });
 
   // Catches marks that are added in the inspector but not saved, drawn, or redrawn after a reopen.
-  await tab(page, 'Analysis').click();
+  await tab(page, 'analysis').click();
   await search.fill('peak');
   await item('Peak').click();
   await edit(() => page.keyboard.press('Enter'));
@@ -260,10 +247,10 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@job
   await edit(() => pick(role('Dataset'), 'Aligned velocity · Aligned velocity'));
   await edit(() => pick(role('Variable'), 'Parallel velocity'));
   await edit(() => pick(role('Over'), 'Time'));
-  await tab(page, 'Figures').click();
+  await tab(page, 'figures').click();
   await figures.getByRole('button', { name: 'Velocity Summary', exact: true }).click();
   const addMark = async (name: string) => {
-    await inspector.getByRole('button', { name: 'Add Mark', exact: true }).click();
+    await inspector.getByRole('button', { name: studioName('addMark'), exact: true }).click();
     await edit(() => page.getByRole('menuitem', { name, exact: true }).click());
   };
   await addMark('Data');
@@ -277,7 +264,7 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@job
   expect(Object.values(summary(bounded).layers)[1]).toMatchObject({
     mark: 'points', encode: { error_y: { lower: 'lower', upper: 'upper' } },
   });
-  await expect(role('Lower')).toHaveText('Absent');
+  await expect(role('Lower')).toHaveText(studioName('absent'));
   await edit(() => pick(role('Lower'), 'None'));
   await addMark('Rule');
   const number = (name: string) => inspector.getByRole('textbox', { name: new RegExp(`^${name}\\b.*\\bValue$`) });
@@ -295,12 +282,12 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@job
 
   await page.reload();
   await mapStep(page, 'analyze').click();
-  await tab(page, 'Figures').click();
+  await tab(page, 'figures').click();
   await expect(figures.getByText('Velocity by condition', { exact: true })).toBeVisible();
   const restored = await snapshot();
   expect(graph(restored)).toEqual(graph(marked));
   expect(restored.revision).toBe(marked.revision);
   await figures.getByRole('button', { name: 'Velocity Summary', exact: true }).click();
-  await expect(inspector.getByRole('tree', { name: 'Layers', exact: true }).getByRole('treeitem')).toHaveCount(5);
+  await expect(inspector.getByRole('tree', { name: studioName('layers'), exact: true }).getByRole('treeitem')).toHaveCount(5);
   expect(await attempts()).toEqual(admittedJobs);
 });

@@ -6,10 +6,10 @@ import { mapStep, runProjectFixture, seedManagedProject } from './fixtures/canon
 import { reveal } from './fixtures/controls';
 import { hold, holdPlan } from './fixtures/heldRequest';
 import { selectModelComponent } from './fixtures/managedLightWalkthrough';
-import { activate, activateMenuItem, number, openView } from './fixtures/studioKeyboard';
+import { detailsDrawer, openView, tab, windowInspector } from './fixtures/page';
+import { activate, activateMenuItem, number } from './fixtures/studioKeyboard';
 import { trainPlan } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
 
 type ControlWindow = Window & { controlChanges?: string[]; stopControlChanges?: () => void };
 
@@ -138,14 +138,14 @@ test('a new revision\'s plan, while read, changes no control and holds a gesture
 
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'evaluate').click();
-  await page.getByRole('tablist', { name: 'Details' }).getByRole('tab', { name: 'Runs', exact: true }).click();
-  await reveal(page, 'Inspector');
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  const every = inspector.getByRole('textbox', { name: 'Every', exact: true });
+  await tab(page, 'runs').click();
+  await reveal(page, 'inspector');
+  const inspector = windowInspector(page);
+  const every = inspector.getByRole('textbox', { name: studioName('every'), exact: true });
   await expect(every).toHaveValue('2');
   // The window has drawn what its first reads give: the Evaluate's Seed and the clock of its trials.
   await expect(inspector.getByRole('button', { name: 'Seed kind: Value', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: studioName('play'), exact: true })).toBeVisible();
   await every.fill('3');
   const evaluate = await heldEdit(snapshot.revision, () => every.press('Enter'), () => page.keyboard.press('Meta+Z'), '/authoring/train/evaluate');
   expect(evaluate.changes).toEqual([]);
@@ -153,13 +153,13 @@ test('a new revision\'s plan, while read, changes no control and holds a gesture
 
   await mapStep(page, 'train').click();
   await page.keyboard.press('Meta+2');
-  const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: 'Model', exact: true });
+  const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: studioName('model'), exact: true });
   await expect(model.locator('.react-flow__node[data-id="@inputs"]')).toHaveClass(/\bdraggable\b/);
-  const drawer = page.getByRole('complementary', { name: 'Details Drawer', exact: true });
+  const drawer = detailsDrawer(page);
   await expect(drawer.getByRole('button', { name: 'Equinox', exact: true })).toBeVisible();
   await expect(model.getByRole('button', { name: 'Port target_on', exact: true })).toBeVisible();
   await expect(inspector.getByRole('button', { name: 'Step kind: Value', exact: true })).toBeVisible();
-  await expect(page.locator('footer.studio-window-bottom').getByRole('group', { name: 'Clock', exact: true })
+  await expect(page.locator('footer.studio-window-bottom').getByRole('group', { name: studioName('clock'), exact: true })
     .getByRole('button', { name: /^Trial / })).toBeVisible();
   const train = await heldEdit(evaluate.revision, () => page.keyboard.press('Meta+Shift+Z'), () => page.keyboard.press('Meta+Z'), '/model/projection');
   expect(train.changes).toEqual([]);
@@ -187,12 +187,12 @@ test('a run\'s reads wait for their revision\'s plan, and a sweep that replaces 
   await mapStep(page, 'baseline').click();
   await openView(page, 'model');
   await selectModelComponent(page, 'plant');
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const inspector = windowInspector(page);
   const control = inspector.getByRole('region', { name: 'Mass field', exact: true });
   const value = control.getByRole('textbox', { name: 'Mass', exact: true });
   await expect(value).toBeEditable();
   await activate(page, control.getByRole('button', { name: 'Mass kind: Value', exact: true }));
-  await activateMenuItem(page, page.getByRole('menuitemradio', { name: 'Sweep', exact: true }));
+  await activateMenuItem(page, page.getByRole('menuitemradio', { name: studioName('sweep'), exact: true }));
   await expect(value).toBeEditable();
   const { revision } = await (await page.request.get(projectPath)).json() as StudioProjectSnapshot;
 

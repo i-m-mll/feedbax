@@ -15,6 +15,7 @@ from tests.support.commands import command
 from tests.support.saved_project import save_project
 from tests.support.project_analyze_plan import _operations
 from tests.support.project_report_plan import report_project
+from tests.support.application_registry import application_registries
 
 PROJECT = "reaching"
 URL = f"/api/projects/{PROJECT}"
@@ -68,15 +69,15 @@ def test_labels_change_no_request(studio):
 def test_a_card_qualifier_that_no_longer_holds_the_element_resolves_by_element():
     operations = _operations()
     project = report_project()
-    report = compile_project(project, operations=operations).runs
+    report = compile_project(project, application_registries(operations=operations)).runs
     expected = next(run.request_id for run in report if run.key == REPORT)
     project.steps["summary"] = project.steps.pop("analyze")
-    moved = compile_project(project, operations=operations)
+    moved = compile_project(project, application_registries(operations=operations))
     assert not moved.diagnostics
     assert next(run.request_id for run in moved.runs if run.key == REPORT) == expected
 
     project.steps["copy"] = project.steps["summary"]
-    (problem,) = compile_project(project, operations=operations).diagnostics
+    (problem,) = compile_project(project, application_registries(operations=operations)).diagnostics
     assert (problem.code, problem.step, problem.path) == (
         ResolutionCode.BAD_REFERENCE, "report", "inputs.velocity_summary.element",
     )
@@ -89,9 +90,9 @@ def test_a_key_held_by_two_unrelated_documents_is_a_diagnostic(studio):
         "label": "Velocity analysis b",
         "schema": analysis.schema_id, "base": {"document": "velocity-analysis"},
     })
-    assert not compile_project(project, operations=_operations()).diagnostics
+    assert not compile_project(project, application_registries(operations=_operations())).diagnostics
     project.documents["zz-analysis"] = RootDocument.model_validate(analysis.model_dump(by_alias=True))
-    problems = compile_project(project, operations=_operations()).diagnostics
+    problems = compile_project(project, application_registries(operations=_operations())).diagnostics
     assert {(problem.document, problem.element) for problem in problems} == {
         ("zz-analysis", name) for name in ("align", "summarize", "profile")
     }

@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from feedbax.application.bundle import new_application_registry_bundle
+from tests.support.application_registry import new_application_registry_bundle
 from feedbax.host import HostClient, HostError
 from feedbax.host.store import Store
 from feedbax.jobs import JobService, JobStatus

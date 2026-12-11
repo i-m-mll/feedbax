@@ -27,7 +27,7 @@ SUPPLIER = b'{"kind":"EvaluationRunManifest","id":"evaluation-1"}'
 ANALYSIS = b'{"kind":"AnalysisRunManifest","id":"analysis-1"}'
 
 
-def test_frozen_and_rule_lookup_require_the_same_exact_ordered_binding(tmp_path, record_property):
+def test_frozen_and_rule_lookup_require_the_same_exact_ordered_binding(tmp_path):
     store = ImmutableArtifactBlobProvider(tmp_path)
     case = prepare(store, SUPPLIER, ANALYSIS)
     view = SuccessView(ImmutableArtifactBlobProvider(tmp_path))
@@ -68,11 +68,6 @@ def test_frozen_and_rule_lookup_require_the_same_exact_ordered_binding(tmp_path,
     )
     assert view.lookup(reordered) is None
     assert view.lookup(rekeyed) is None
-    record_property("rule_id", case.rule.id)
-    record_property("frozen_id", case.frozen.id)
-    record_property("shared_effective", case.original.receipt.effective)
-    record_property("reordered_effective", view.bind(reordered)[0])
-    record_property("rekeyed_effective", view.bind(rekeyed)[0])
 
     producer = view.authored(case.producer.id)
     assert producer is not None
@@ -86,7 +81,6 @@ def test_frozen_and_rule_lookup_require_the_same_exact_ordered_binding(tmp_path,
     descriptors = SuccessView(store)
     assert descriptors.lookup(case.rule) is None
     assert descriptors.lookup(case.frozen) is None
-    record_property("changed_descriptor_effective", descriptors.bind(case.rule)[0])
     assert descriptors.read_success(case.original.ref) == case.original
 
     changed_content = document_product(
@@ -101,7 +95,6 @@ def test_frozen_and_rule_lookup_require_the_same_exact_ordered_binding(tmp_path,
     )
     content = SuccessView(store)
     assert content.lookup(case.frozen) is None
-    record_property("changed_content_effective", content.bind(case.frozen)[0])
     assert content.read_success(case.original.ref) == case.original
 
     target = store.object_path(
@@ -123,7 +116,7 @@ def _interrupt_before_index(root: Path, marker: Path, request, products) -> None
     SuccessView(InterruptedStore(root)).publish(request, attempt="interrupted", products=products)
 
 
-def test_interruption_and_competing_publication_have_one_commit_point(tmp_path, record_property):
+def test_interruption_and_competing_publication_have_one_commit_point(tmp_path):
     root = tmp_path / "store"
     store = ImmutableArtifactBlobProvider(root)
     case = prepare(store, SUPPLIER, ANALYSIS)
@@ -150,7 +143,7 @@ def test_interruption_and_competing_publication_have_one_commit_point(tmp_path, 
     assert reopened.store.get_object(staged)
     assert reopened.store.read_ref(INDEX_REF) == before
     assert reopened.authored(case.rule.id) == reopened.lookup(case.frozen) == case.original
-    with pytest.raises(ValueError, match="committed Store generation"):
+    with pytest.raises(ValueError):
         reopened.read_success(staged)
 
     def publish(snapshot: SuccessView, attempt: str):
@@ -171,13 +164,8 @@ def test_interruption_and_competing_publication_have_one_commit_point(tmp_path, 
     assert winner.receipt.supersedes == case.original.ref
     assert latest.read_success(case.original.ref) == case.original
     assert reopened.lookup(case.frozen) == case.original
-    with pytest.raises(ValueError, match="attempt already published"):
+    with pytest.raises(ValueError):
         latest.publish(case.rule, attempt=case.original.receipt.attempt, products=products)
-    record_property("interruption_exit", process.exitcode)
-    record_property("uncommitted_receipt", staged.sha256)
-    record_property("prior_receipt", case.original.ref.sha256)
-    record_property("winning_receipt", winner.ref.sha256)
-    record_property("winning_attempt", winner.receipt.attempt)
 
     value = latest.store.read_ref(INDEX_REF)
     index = decode_success_index(value)

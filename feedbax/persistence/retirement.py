@@ -31,7 +31,6 @@ from feedbax.contracts.artifact_custody import (
 )
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.code_validity import CheckpointEvidenceRoot
 from feedbax.contracts.jobs import StudioSubmissionActor
 from feedbax.contracts.request_refs import Sha256
 from feedbax.contracts.effective_success import INDEX_REF, Success, SuccessIndex, decode_success_index
@@ -42,12 +41,11 @@ from feedbax.contracts.store_closure import (
 )
 from feedbax.contracts.strict_json import StrictJsonError, strict_json_loads
 from feedbax import phases
-from feedbax.persistence._store_metadata import sync_directory
+from feedbax._atomic import sync_directory
 from feedbax.persistence.artifact_custody import (
     ImmutableArtifactBlobProvider, _encode_store_document, content_object_relative_path,
 )
 from feedbax.persistence.content_retention import _read_index, _target_objects, _write_index
-from feedbax.persistence.evidence import execution_evidence_objects
 from feedbax.persistence.reachability import (
     RootObservation,
     _files,
@@ -60,11 +58,10 @@ from feedbax.persistence.reachability import (
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.receipt_summaries import ReceiptSummaries, ReceiptSummary, RefSummary
 from feedbax.persistence.store_damage import clear_damage, inspect_without_recording, read_damage
+from feedbax.persistence.store_snapshot import RETIRED_REFS, RETIRING_REF
 
 
 RECORD_SCHEMA = "feedbax.store.retirement.v1"
-RETIRING_REF = "retiring"
-RETIRED_REFS = "retired"
 _MANIFEST_KINDS = ("TrainingRunManifest", "EvaluationRunManifest")
 _ATTEMPT = re.compile(r"[A-Za-z0-9_-]+")
 
@@ -416,8 +413,6 @@ def _ref_parts(roots: _Roots, name: str, value: dict) -> tuple[frozenset[str], t
         if isinstance(root, ReceiptRoot):
             receipts.append(root.receipt)
             held.update(item.sha256 for item in root.validity_records)
-        elif isinstance(root, CheckpointEvidenceRoot):
-            held.update(item.sha256 for item in execution_evidence_objects(store, root))
         elif isinstance(root, ContentObjectRef):
             held.add(root.sha256)
         else:
@@ -497,7 +492,7 @@ def _held(
         if used := reached & retired_receipts.keys():
             refusals.append(Refusal(f"ref:{name}", _reaches(roots, f"ref:{name}", used, retired_receipts, labels)))
     for key, root in retention_roots(
-        roots.retention, datetime.now(UTC), [], retention_gaps=[], committed=roots.index.attempts,
+        roots.retention, datetime.now(UTC), retention_gaps=[], committed=roots.index.attempts,
     ):
         if key not in skipped_retention:
             try:
@@ -999,7 +994,7 @@ def _plan(
             refusals.append(Refusal(subject, f"cannot be walked: {error}"))
 
     # The retired attempts' own records, committed or not: retiring removes them with what they hold.
-    retention = dict(retention_roots(roots.retention, datetime.now(UTC), [], retention_gaps=[], committed=()))
+    retention = dict(retention_roots(roots.retention, datetime.now(UTC), retention_gaps=[], committed=()))
     scanned: set[str] = set()
     for item in owned:
         if item.receipt is not None:

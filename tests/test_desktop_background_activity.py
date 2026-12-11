@@ -29,6 +29,7 @@ from tests.support.host import (
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import no_guards
 from tests.support.desktop_background_activity import _project
+from tests.support.application_registry import application_registries
 
 ACTIVITY = "/_desktop/activity"
 
@@ -309,7 +310,7 @@ def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_pat
     from feedbax.host.process import process_group_member_pids
     from feedbax.host.io import append
     from feedbax.jobs import JobService
-    from feedbax.application.bundle import new_application_registry_bundle
+    from tests.support.application_registry import new_application_registry_bundle
     from feedbax.host.method_checkpoint import read_method_checkpoint
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.web.services.project_folder import ProjectFolderService
@@ -324,7 +325,7 @@ def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_pat
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "controller.jsonl"))
     projects = tmp_path / "projects"
     _project(projects / "reach", batches=1000)
-    folders = ProjectFolderService(projects)
+    folders = ProjectFolderService(projects, application_registries())
     app = create_app(projects_dir=projects, desktop_release=release)
     host = HostClient(root, interpreter=Path(sys.executable))
     owner = host.ping()["pid"]

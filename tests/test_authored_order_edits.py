@@ -1,7 +1,6 @@
 import json
 
 import pytest
-from fastapi.testclient import TestClient
 
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
@@ -27,7 +26,7 @@ OBJECTIVE_PAYLOAD = {
 
 
 @pytest.fixture
-def study(tmp_path):
+def study(tmp_path, served):
     def write(relative, data):
         path = tmp_path / "study" / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -72,7 +71,7 @@ def study(tmp_path):
             "links": dict(zip(MODEL_LINKS, ("first", "last"), strict=True)),
         },
     })
-    return tmp_path / "study", TestClient(create_app(projects_dir=tmp_path))
+    return tmp_path / "study", served(create_app(projects_dir=tmp_path))
 
 
 def _snapshot(client):

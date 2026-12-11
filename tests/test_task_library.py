@@ -24,7 +24,7 @@ def test_new_lists_an_installed_package_s_task_documents_whole_beside_feedbax_s(
     (documents / "model.json").write_text(json.dumps({"label": "Document", "schema": STORED_MODEL_DOCUMENT_SCHEMA_ID, "payload": {"step_seconds": "0.01 s", "ports": {}, "interior": {}}}))
     install_plugin(monkeypatch, plugins, "reach_library", "")
     try:
-        catalog = authoring_surface(load_application(), catalog=True).tasks
+        catalog = authoring_surface(load_application()).tasks
     finally:
         sys.modules.pop("reach_library", None)
     offered = {(entry.distribution, entry.library, entry.name): entry.document for entry in catalog.documents}

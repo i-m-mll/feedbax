@@ -6,6 +6,7 @@ import { afterEach, expect, test } from 'vitest';
 import { rawField } from '@/components/values/adapters/raw';
 import { StoredWindowSchema as WindowSchema, type StoredWindow as Window } from '@/generated/studioContracts';
 import { WindowEditor, windowText, type WindowHost } from './WindowEditor';
+import { studioName } from '@/components/activity/studioVocabulary';
 
 afterEach(cleanup);
 
@@ -44,23 +45,23 @@ test('every window the editor stores is one the contract accepts, and removing t
   const stored: (Window | null)[] = [];
   const user = userEvent.setup();
   const { rerender } = render(<WindowEditor window={null} host={host(null, stored)} />);
-  await user.click(screen.getByRole('button', { name: 'Add Span' }));
-  await user.click(await screen.findByRole('menuitem', { name: 'Interval' }));
+  await user.click(screen.getByRole('button', { name: studioName('addSpan') }));
+  await user.click(await screen.findByRole('menuitem', { name: studioName('interval') }));
   const interval = stored.at(-1)!;
   expect(WindowSchema.parse(interval)).toEqual(interval);
   expect(interval.spans[0]).toMatchObject({ kind: 'interval', start: { anchor: { epoch: 'go', edge: 'start' } }, end: { anchor: { epoch: 'go', edge: 'end' } } });
 
   rerender(<WindowEditor window={interval} host={host(interval, stored)} />);
-  const end = screen.getByRole('group', { name: 'End' });
+  const end = screen.getByRole('group', { name: studioName('end') });
   await user.click(within(end).getByRole('combobox', { name: 'Anchor End' }));
-  await user.click(await screen.findByRole('option', { name: 'Length' }));
+  await user.click(await screen.findByRole('option', { name: studioName('length') }));
   const lengthened = stored.at(-1)!;
   expect(WindowSchema.parse(lengthened)).toEqual(lengthened);
   expect((lengthened.spans[0] as { end: object }).end).toEqual({});
 
   rerender(<WindowEditor window={lengthened} host={host(lengthened, stored)} />);
   await user.click(screen.getByRole('combobox', { name: 'Kind Span 1' }));
-  await user.click(await screen.findByRole('option', { name: 'Epoch' }));
+  await user.click(await screen.findByRole('option', { name: studioName('epoch') }));
   expect(stored.at(-1)).toEqual({ spans: [{ kind: 'epoch', epoch: 'go' }] });
 
   rerender(<WindowEditor window={stored.at(-1)!} host={host(stored.at(-1)!, stored)} />);

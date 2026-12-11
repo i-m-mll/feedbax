@@ -8,7 +8,6 @@ import pytest
 
 from feedbax.analysis.operation_inputs import OperationParametersInvalid
 from feedbax.analysis.operations import DatasetOutput, OperationDeclaration, OperationRegistry
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.builtins.dynamics_operations import HiddenStatePCAParameters, hidden_state_pca
 from feedbax.builtins.select_operation import SelectParameters
 from feedbax.contracts.base import StrictModel
@@ -31,11 +30,7 @@ from tests.support.environment_project import rollout_project
 from tests.support.host import job_row, token, wait_until
 from tests.support.saved_project import save_project
 from tests.support.managed_dynamics_operations import dynamics_project
-
-
-@pytest.fixture
-def host(inline_host):
-    return inline_host
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 
 
 @pytest.fixture(scope="module")
@@ -186,7 +181,7 @@ def _fixture(operation):
 def test_planned_selection_keeps_schema_and_restricts_known_trial_labels(registry, schema, retention):
     raw = _fixture(_operation({"kind": "position", "from": 1}))
     raw["steps"]["rollout"]["base"]["inline"]["params"]["retention"] = retention
-    plan = compile_project(Project.model_validate(raw), operations=registry.operations)
+    plan = compile_project(Project.model_validate(raw), registry)
     assert not plan.diagnostics, plan.diagnostics
     input_port = plan.row(RunKey("default", "rollout", "default")).dataset_port
     element = plan.elements[ElementKey(RunKey("default", "analyze", "default"), "slice")]
@@ -200,7 +195,7 @@ def test_planned_selection_keeps_schema_and_restricts_known_trial_labels(registr
 
 def test_known_empty_selection_has_one_plan_problem(registry):
     raw = _fixture(_operation({"kind": "position", "from": 3}))
-    plan = compile_project(Project.model_validate(raw), operations=registry.operations)
+    plan = compile_project(Project.model_validate(raw), registry)
     problem, = plan.diagnostics
     assert problem.path == "payload.operations.slice.params.selection"
     assert "no members" in problem.detail
@@ -230,7 +225,7 @@ def test_select_keeps_the_fields_a_figure_reads_from_a_stack(registry):
             ("after", "Selected trials", {"element": "slice", "product": "dataset"}),
         )
     }
-    plan = compile_project(Project.model_validate(raw), operations=registry.operations)
+    plan = compile_project(Project.model_validate(raw), registry)
     assert not plan.diagnostics, plan.diagnostics
     row = RunKey("default", "analyze", "default")
     for name in ("before", "after"):
@@ -271,14 +266,14 @@ def test_restricted_output_waives_variable_selection_but_cannot_rename_a_field()
         declarations.register_declaration(_fixed, declaration, **args)
     declarations.register_declaration(_broken, declaration, **args)
     raw = _fixture(_operation({"kind": "position", "from": 1}, operation="test.restrict"))
-    plan = compile_project(Project.model_validate(raw), operations=declarations)
+    plan = compile_project(Project.model_validate(raw), application_registries(operations=declarations))
     problem, = plan.diagnostics
     assert problem.path == "payload.operations.slice"
     assert "restricted output must preserve its input schema and fields" in problem.detail
     assert not any(key.name == "slice" for key in plan.elements)
 
 
-def test_select_publishes_a_host_receipt_for_the_input_schema(host, tmp_path, registry):
+def test_select_publishes_a_host_receipt_for_the_input_schema(inline_host, tmp_path, registry):
     """A successful restriction must become a saved product with the rollout's real schema."""
     raw = rollout_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     task = raw["documents"]["simple-reaches-task"]["payload"]
@@ -293,16 +288,15 @@ def test_select_publishes_a_host_receipt_for_the_input_schema(host, tmp_path, re
         }},
         "inputs": {"states": {"step": "rollout"}},
     }
-    folders = ProjectFolderService(tmp_path, components=registry.components, functions=registry.expression_functions,
-                                   operations=registry.operations)
+    folders = ProjectFolderService(tmp_path, registry)
     save_project(folders.root / "select", Project.model_validate(raw))
     settled = folders.read_plan("select", revision=None)
-    jobs = JobService(host, registry)
+    jobs = JobService(inline_host, registry)
     for name in ("rollout", "subset"):
         key = RunKey("default", name, "default")
         (item,) = jobs.admit_plan(folders, settled, run_keys=(key,), token=token(name)).items
         assert item.disposition == "admitted", item
-        job = wait_until(lambda: job_row(host, item.job_id, "succeeded") or job_row(host, item.job_id, "failed"))
+        job = wait_until(lambda: job_row(inline_host, item.job_id, "succeeded") or job_row(inline_host, item.job_id, "failed"))
         assert job["state"] == "succeeded", job["outcome"]
     store = ImmutableArtifactBlobProvider(settled.store_path)
     receipt = SuccessView(store).read_attempt(item.job_id).receipt

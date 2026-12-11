@@ -17,7 +17,8 @@ from starlette.concurrency import run_in_threadpool
 
 from feedbax.contracts.base import sent_json
 from feedbax.contracts.dataset import DatasetDescriptor
-from feedbax.contracts.execution_target import ExecutionTargets, LOCAL_TARGET_ID, RunMemory, RunMemoryChange, TargetRunKind
+from feedbax.contracts.execution_target import ExecutionTargets, LOCAL_TARGET_ID, RunMemory, RunMemoryChange
+from feedbax.contracts.request_refs import RequestKind
 from feedbax.contracts.jobs import (
     MAX_TRAIN_METRIC_INTERVALS,
     StudioActivityJob,
@@ -571,24 +572,6 @@ def _evaluation_response[T](response: Response, read: Callable[[], T]) -> T:
         raise _host_error(exc) from exc
 
 
-@router.get("/submissions")
-def list_submissions(request: Request, project: str | None = None) -> list[StudioJobSubmission]:
-    try:
-        return _jobs(request).submissions(project=project)
-    except HostError as exc:
-        raise _host_error(exc) from exc
-
-
-@router.get("/submissions/{submission_id}")
-def get_submission(submission_id: str, request: Request) -> StudioJobSubmission:
-    try:
-        return _jobs(request).submission(submission_id)
-    except JobNotFound as exc:
-        raise HTTPException(404, detail="Unknown submission") from exc
-    except HostError as exc:
-        raise _host_error(exc) from exc
-
-
 @router.get("/jobs")
 def list_jobs(request: Request, project: str | None = None) -> StudioJobSnapshot:
     try:
@@ -766,7 +749,7 @@ def add_runpod_machine(body: RunPodMachine, request: Request) -> RunPodMachineAd
 
 @router.get("/orchestration/targets")
 def list_targets(
-    request: Request, kind: Annotated[list[TargetRunKind] | None, Query()] = None,
+    request: Request, kind: Annotated[list[RequestKind] | None, Query()] = None,
 ) -> ExecutionTargets:
     jobs = _jobs(request)
     if request.app.state.remote_runs is not None:
@@ -950,9 +933,13 @@ async def job_events(
     ) -> AsyncIterator[str]:
         ready = False
         while True:
-            for revision in await run_in_threadpool(watch.changed):
+            changes = await run_in_threadpool(watch.changed)
+            for revision in changes.revisions:
                 yield f"event: project_revision\ndata: {revision.model_dump_json()}\n\n"
                 observed.add(revision.project_id)
+            # The window reads its plan again, and that read states why the folder cannot be read.
+            for folder in changes.unreadable:
+                yield _plan_changed_event(folder)
             if not ready:
                 ready = True
                 yield "event: folders_ready\ndata: {}\n\n"

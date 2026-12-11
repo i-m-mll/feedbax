@@ -1,43 +1,25 @@
 import { expect, test } from './fixtures/studio';
-import { type Page } from '@playwright/test';
-import type { StudioJobSnapshot, StudioProjectSnapshot } from '../../src/generated/studioContracts';
-import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
+import { runProjectFixture } from './fixtures/canonicalTrain';
 import { trainPlan } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
-
-const tab = (page: Page, name: string) => page.getByRole('tab', { name, exact: true });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { readSaved, runStep, windowInspector } from './fixtures/page';
 
 test('freezes one measured selection of a listed Evaluate subject and leaves the others', { tag: '@jobs' }, async ({ page, request, studio }) => {
   const project = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.list_subsets', 'seed', studio.home, 'subsets'));
   const path = '/api/projects/' + project;
-  const runPath = path + '/train-runs';
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  const runs = page.getByRole('table', { name: 'Runs', exact: true });
+  const inspector = windowInspector(page);
   const mutation = (method: string, route: string) => page.waitForResponse((response) =>
     response.request().method() === method && new URL(response.url()).pathname === route);
 
   async function plan() {
-    const snapshot = await (await request.get(path)).json() as StudioProjectSnapshot;
+    const snapshot = await readSaved(request, path);
     return (await trainPlan(request, path, snapshot.revision)).window_map!;
-  }
-  async function run(step: string, count: number) {
-    await mapStep(page, step).click();
-    await tab(page, 'Runs').click();
-    const admitted = mutation('POST', runPath);
-    await page.getByRole('tabpanel', { name: 'Runs', exact: true }).getByRole('button', { name: 'Run', exact: true }).click();
-    expect((await admitted).status()).toBe(202);
-    await expect(runs.getByText('Done', { exact: true }).or(runs.getByText('Failed', { exact: true })))
-      .toHaveCount(count, { timeout: 60_000 });
-    const failed = (await (await request.get('/api/jobs', { params: { project } })).json() as StudioJobSnapshot).jobs
-      .filter(({ status }) => status === 'failed').map(({ kind, reason, log_tail }) => ({ kind, reason, log_tail }));
-    expect(failed).toEqual([]);
   }
 
   await page.goto('/?project=' + encodeURIComponent(project), { waitUntil: 'domcontentloaded' });
-  await run('train', 3);
-  await run('train_b', 3);
-  await run('baseline', 5);
+  await runStep(page, path, 'train', { done: 3 });
+  await runStep(page, path, 'train_b', { done: 3 });
+  await runStep(page, path, 'baseline', { done: 5 });
 
   const before = await plan();
   const inputs = before.steps.find(({ step_id }) => step_id === 'baseline')!.inputs;
@@ -48,10 +30,10 @@ test('freezes one measured selection of a listed Evaluate subject and leaves the
     .map(({ key, request_id, bound_subject }) => [key.row, { request_id, rank: bound_subject?.key }]));
 
   // Each measured selection has To Rows on its rule field's menu; the named subset has no rule field.
-  const selections = inspector.getByRole('list', { name: 'Subject', exact: true }).locator(':scope > li');
+  const selections = inspector.getByRole('list', { name: studioName('subject'), exact: true }).locator(':scope > li');
   await expect(selections).toHaveCount(3);
-  const rule = (index: number) => selections.nth(index).getByRole('combobox', { name: 'Runs', exact: true });
-  const toRows = page.getByRole('menuitem', { name: 'To Rows', exact: true });
+  const rule = (index: number) => selections.nth(index).getByRole('combobox', { name: studioName('runs'), exact: true });
+  const toRows = page.getByRole('menuitem', { name: studioName('toRows'), exact: true });
   async function menu(index: number) {
     await rule(index).click({ button: 'right' });
     return toRows;

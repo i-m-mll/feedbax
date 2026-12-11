@@ -12,9 +12,6 @@ from feedbax.training.optimizers import (
 )
 
 
-pytestmark = pytest.mark.feedbax_contract
-
-
 @pytest.mark.parametrize("key", sorted(OPTIMIZERS.keys() | SCHEDULES.keys()))
 def test_owned_defaults_agree_with_optax_signatures(key):
     entry = (OPTIMIZERS | SCHEDULES)[key]

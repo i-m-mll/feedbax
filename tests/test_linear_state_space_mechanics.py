@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from feedbax.application.project_writer import write_project_file
+from feedbax.contracts.project_storage import write_project_file
 from feedbax.runtime.graph import Graph, init_state_from_component
 from feedbax.builtins.mechanics.linear_state_space import LinearStateSpace
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
@@ -14,8 +14,8 @@ from feedbax.contracts.migrations import UnsupportedComponentMigration
 from feedbax.contracts.project import RootDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
 from feedbax.compiler.serialization import graph_to_spec
+from tests.support.application_registry import application_regions, application_registries, installed_component_registry
 from tests.support.graph_compiler_test_support import spec_to_graph
-from feedbax.component_registry import ComponentRegistry
 
 
 def test_linear_state_space_steps_without_epsilon() -> None:
@@ -99,7 +99,7 @@ def test_linear_state_space_graph_spec_round_trips() -> None:
         output_bindings={"state": ("mechanics", "state")},
     )
 
-    graph = spec_to_graph(spec, ComponentRegistry())
+    graph = spec_to_graph(spec, installed_component_registry())
     assert isinstance(graph.nodes["mechanics"], LinearStateSpace)
 
     state = init_state_from_component(graph)
@@ -120,8 +120,7 @@ def test_linear_state_space_graph_spec_round_trips() -> None:
                 "epsilon": ("mechanics", "epsilon"),
             },
             output_bindings={"state": ("mechanics", "state")},
-        )
-    )
+        ), application_registries().components)
 
     assert restored.nodes["mechanics"].type == "feedbax.LinearStateSpace"
     assert restored.nodes["mechanics"].params["A"] == [[0.0, 1.0], [0.0, 0.0]]
@@ -132,7 +131,7 @@ def test_linear_state_space_graph_spec_round_trips() -> None:
 @pytest.mark.parametrize("revision", [1, 2])
 def test_pinned_discrete_revision_cannot_be_reinterpreted_as_continuous(revision):
     with pytest.raises(UnsupportedComponentMigration):
-        ComponentRegistry().resolve_component_spec("feedbax.LinearStateSpace", {}, revision=revision)
+        installed_component_registry().resolve_component_spec("feedbax.LinearStateSpace", {}, revision=revision)
 
 
 @pytest.mark.parametrize("method", ["exact", "euler"])
@@ -146,7 +145,7 @@ def test_saved_model_stores_only_the_euler_override(method):
             "fields": {"discretization": method},
         }}},
     })
-    saved = json.loads(write_project_file(document))
+    saved = json.loads(write_project_file(document, registries=application_regions()))
     fields = saved["payload"]["interior"]["components"]["plant"].get("fields", {})
     if method == "exact":
         assert "discretization" not in fields

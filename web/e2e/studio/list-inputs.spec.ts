@@ -1,16 +1,13 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import { type Page } from '@playwright/test';
-import type {
-  StudioJobSnapshot, StudioProjectSnapshot, StudioProjectWindowMap, } from '../../src/generated/studioContracts';
+import type { StudioProjectSnapshot, StudioProjectWindowMap } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
 import { windowMap, trainPlan } from './fixtures/stored';
-import { activate, openView } from './fixtures/studioKeyboard';
+import { editsSaved, openView, readSaved, runStep, runsTable, windowInspector } from './fixtures/page';
+import { activate } from './fixtures/studioKeyboard';
 import { analyzeInputNames } from './fixtures/serviceViews';
-
-test.use({ viewport: { width: 1440, height: 900 } });
-
-const tab = (page: Page, name: string) => page.getByRole('tab', { name, exact: true });
+import { studioName } from '../../src/components/activity/studioVocabulary';
 
 /**
  * Drags a wire from a card's output handle and drops it on another card. The map moves its cards when it draws a newer
@@ -19,7 +16,7 @@ const tab = (page: Page, name: string) => page.getByRole('tab', { name, exact: t
  */
 async function wire(page: Page, source: string, target: string) {
   const card = page.locator(`[data-map-step="${target}"]`);
-  await expect(page.getByRole('region', { name: 'Pipeline Map', exact: true }).last()).not.toHaveAttribute('aria-busy', 'true');
+  await expect(page.getByRole('region', { name: studioName('pipelineMap'), exact: true }).last()).not.toHaveAttribute('aria-busy', 'true');
   await page.locator(`[data-map-step="${source}"]`).hover();
   await page.locator(`[data-map-handle="${source}"]`).hover();
   await page.mouse.down();
@@ -31,17 +28,12 @@ async function wire(page: Page, source: string, target: string) {
 test('binds lists of selections to an Evaluate subject and an Analyze dataset role', { tag: '@jobs' }, async ({ page, request, studio }) => {
   const project = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.list_inputs', 'seed', studio.home, 'lists'));
   const path = '/api/projects/' + project;
-  const runPath = path + '/train-runs';
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  const runs = page.getByRole('table', { name: 'Runs', exact: true });
+  const inspector = windowInspector(page);
+  const runs = runsTable(page);
   const mutation = (method: string, route: string) => page.waitForResponse((response) =>
     response.request().method() === method && new URL(response.url()).pathname === route);
 
-  async function snapshot() {
-    const response = await request.get(path);
-    expect(response.ok(), await response.text()).toBe(true);
-    return await response.json() as StudioProjectSnapshot;
-  }
+  const snapshot = () => readSaved(request, path);
   async function plan() {
     return (await trainPlan(request, path, (await snapshot()).revision)).window_map!;
   }
@@ -54,43 +46,31 @@ test('binds lists of selections to an Evaluate subject and an Analyze dataset ro
     await action();
     const response = await saving;
     expect(response.ok(), await response.text()).toBe(true);
-    await expect(page.getByText('Edited', { exact: true })).toBeHidden();
+    await editsSaved(page);
     const { revision } = await response.json() as StudioProjectSnapshot;
     return windowMap(request, path, revision);
   }
   /** The steps each entry of input `role` of step `step` reads, in order, as the window map gives them. */
   const sources = (map: StudioProjectWindowMap, step: string, role: string) => map.steps.find(({ step_id }) => step_id === step)!
     .inputs.filter(({ id }) => id === role || id.startsWith(role + '.')).map(({ source_step_id }) => source_step_id);
-  async function run(step: string, count: number) {
-    await mapStep(page, step).click();
-    await tab(page, 'Runs').click();
-    const admitted = mutation('POST', runPath);
-    await page.getByRole('tabpanel', { name: 'Runs', exact: true }).getByRole('button', { name: 'Run', exact: true }).click();
-    expect((await admitted).status()).toBe(202);
-    await expect(runs.getByText('Done', { exact: true }).or(runs.getByText('Failed', { exact: true })))
-      .toHaveCount(count, { timeout: 60_000 });
-    const failed = (await (await request.get('/api/jobs', { params: { project } })).json() as StudioJobSnapshot).jobs
-      .filter(({ status }) => status === 'failed').map(({ kind, reason, log_tail }) => ({ kind, reason, log_tail }));
-    expect(failed).toEqual([]);
-  }
 
   await page.goto('/?project=' + encodeURIComponent(project), { waitUntil: 'domcontentloaded' });
-  await run('train', 1);
-  await run('train_b', 2);
+  await runStep(page, path, 'train', { done: 1 });
+  await runStep(page, path, 'train_b', { done: 2 });
 
   // An Evaluate takes a second Train step's runs from the picker, and lists the runs of both.
   await mapStep(page, 'conditions').click();
-  const subject = inspector.getByRole('list', { name: 'Subject', exact: true });
+  const subject = inspector.getByRole('list', { name: studioName('subject'), exact: true });
   expect(Object.keys(await requests('conditions'))).toHaveLength(2);
   await inspector.getByRole('button', { name: 'Add Subject', exact: true }).click();
-  const listed = await edit(() => pick(subject.getByRole('combobox', { name: 'Subject', exact: true }).last(), 'Train b'));
+  const listed = await edit(() => pick(subject.getByRole('combobox', { name: studioName('subject'), exact: true }).last(), 'Train b'));
   expect(sources(listed, 'conditions', 'subject')).toEqual(['train', 'train_b']);
   await expect(subject.getByRole('listitem')).toHaveCount(2);
   const gathered = await requests('conditions');
   expect(Object.keys(gathered)).toHaveLength(6);
   await expect(runs.getByRole('row')).toHaveCount(7);
-  await expect(runs.getByRole('columnheader', { name: 'Model', exact: true })).toBeVisible();
-  await expect(runs.getByRole('cell', { name: 'Train', exact: true })).toHaveCount(2);
+  await expect(runs.getByRole('columnheader', { name: studioName('model'), exact: true })).toBeVisible();
+  await expect(runs.getByRole('cell', { name: studioName('train'), exact: true })).toHaveCount(2);
   await expect(runs.getByRole('cell', { name: 'Train b', exact: true })).toHaveCount(4);
 
   // Removing the second selection leaves the first one's requests as they were.
@@ -112,7 +92,7 @@ test('binds lists of selections to an Evaluate subject and an Analyze dataset ro
   await mapStep(page, 'analyze').click();
   await openView(page, 'analysis');
   const { states: statesName } = await inputNames;
-  await page.getByRole('tabpanel', { name: 'Analysis', exact: true }).getByRole('group', { name: `Select ${statesName}`, exact: true }).click();
+  await page.getByRole('tabpanel', { name: studioName('analysis'), exact: true }).getByRole('group', { name: `Select ${statesName}`, exact: true }).click();
   const states = inspector.getByRole('list', { name: 'States', exact: true });
   await inspector.getByRole('button', { name: 'Add States', exact: true }).click();
   const analyzed = await edit(() => pick(states.getByRole('combobox', { name: 'States', exact: true }).last(), 'Conditions b'));
@@ -120,12 +100,12 @@ test('binds lists of selections to an Evaluate subject and an Analyze dataset ro
   await expect(states.getByRole('listitem')).toHaveCount(2);
   expect((await plan()).problems.filter(({ step }) => step === 'analyze')).toEqual([]);
 
-  await run('conditions', 6);
-  await run('conditions_b', 6);
-  await run('analyze', 1);
+  await runStep(page, path, 'conditions', { done: 6 });
+  await runStep(page, path, 'conditions_b', { done: 6 });
+  await runStep(page, path, 'analyze', { done: 1 });
   await activate(page, mapStep(page, 'analyze'));
   await openView(page, 'figures');
-  const figures = page.getByRole('tabpanel', { name: 'Figures', exact: true });
+  const figures = page.getByRole('tabpanel', { name: studioName('figures'), exact: true });
   await activate(page, figures.getByRole('button', { name: 'Profile', exact: true }));
   const legend = figures.locator('svg.main-svg text.legendtext');
   await expect(legend.filter({ hasText: /\bMass 1(?:\s|$)/ }).first()).toBeVisible({ timeout: jobTimeout });

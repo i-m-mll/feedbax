@@ -13,7 +13,6 @@ import pytest
 from feedbax.contracts.artifact_custody import PortableContentObjectRef
 from feedbax.compiler import GraphCompilationError, GraphDocument, compile_graph
 from feedbax.compiler.serialization import graph_to_spec
-from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.graph import ComponentSpec
 from feedbax.mechanics.body import default_3link_bounds, sample_preset
@@ -21,6 +20,7 @@ from feedbax.mechanics.model_builder import ChainConfig, SimConfig, planar_chain
 from feedbax.mechanics.skeleton.mjx_skeleton import AppliedWrench
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from tests.support.stateful_mujoco_boundary import _document, spatial
+from tests.support.application_registry import installed_component_registry
 
 
 mujoco = pytest.importorskip("mujoco")
@@ -37,7 +37,7 @@ def test_planar_graph_executes_three_authored_hinges_and_rejects_spatial_forces(
         port_name="control", source_kind="actuator_control", size=3,
     )
     interior = type(interior).model_validate(payload)
-    graph = compile_graph(_document(interior), ComponentRegistry()).graph
+    graph = compile_graph(_document(interior), installed_component_registry()).graph
     node = graph.nodes["physics"]
     initial = graph.init_state(key=key)
     outputs, state = graph({"control": jnp.ones(3)}, initial, key=key)
@@ -51,12 +51,12 @@ def test_planar_graph_executes_three_authored_hinges_and_rejects_spatial_forces(
 
     payload["nodes"]["joint0"]["params"].update(limit_min=-1.0, limit_max=1.0)
     with pytest.raises(GraphCompilationError, match="zero compiled constraint rows"):
-        compile_graph(_document(type(interior).model_validate(payload)), ComponentRegistry())
+        compile_graph(_document(type(interior).model_validate(payload)), installed_component_registry())
 
 
 def test_spatial_native_wrench_and_checkpoint_match_continuation(tmp_path):
     key = jax.random.PRNGKey(0)
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     provider = ImmutableArtifactBlobProvider(tmp_path / "content")
     document = _document(spatial(provider))
     graph = compile_graph(document, registry, artifact_provider=provider).graph
@@ -131,7 +131,7 @@ def test_spatial_continuous_configuration_and_trial_loss_gradient(tmp_path):
     key = jax.random.PRNGKey(0)
     provider = ImmutableArtifactBlobProvider(tmp_path / "content")
     interior = spatial(provider, solver="euler")
-    graph = compile_graph(_document(interior), ComponentRegistry(), artifact_provider=provider).graph
+    graph = compile_graph(_document(interior), installed_component_registry(), artifact_provider=provider).graph
     node = graph.nodes["physics"]
     skeleton = node.plant.skeleton
     assert node.supports_reverse_mode
@@ -189,7 +189,7 @@ def test_spatial_continuous_configuration_and_trial_loss_gradient(tmp_path):
         mujoco.mj_step(native_model, reference)
     refined_graph = compile_graph(
         _document(spatial(provider, solver="euler", dt=0.0025)),
-        ComponentRegistry(), artifact_provider=provider,
+        installed_component_registry(), artifact_provider=provider,
     ).graph
     _, refined_state = refined_graph(
         {"control": jnp.full((10, 1), control)}, initial(refined_graph), key=key, n_steps=10,
@@ -246,7 +246,7 @@ def planar_fixed_muscle_paths():
 
 
 def _saved_path_graph(interior, provider=None):
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     original = compile_graph(_document(interior), registry, artifact_provider=provider).graph
     saved = GraphDocument(graph=graph_to_spec(original, registry)).model_dump_json()
     graph = compile_graph(
@@ -340,7 +340,7 @@ def test_planar_fixed_guides_and_multijoint_shortening_force(planar_fixed_muscle
     ]
     invalid = type(interior).model_validate(payload)
     with pytest.raises(GraphCompilationError, match="zero-length fixed segment"):
-        compile_graph(_document(invalid), ComponentRegistry())
+        compile_graph(_document(invalid), installed_component_registry())
 
 
 @pytest.fixture
@@ -498,7 +498,7 @@ def test_exterior_sphere_and_cylinder_wraps_match_native_and_tangency():
             law_parameters={"max_isometric_force": float(gain), "tau_activation": activation_time},
         )
     external = type(interior).model_validate(payload)
-    coupled = compile_graph(_document(external), ComponentRegistry()).graph
+    coupled = compile_graph(_document(external), installed_component_registry()).graph
     physics = coupled.nodes["physics"]
 
     def end_velocity(command):
@@ -520,7 +520,7 @@ def test_exterior_sphere_and_cylinder_wraps_match_native_and_tangency():
     payload = interior.model_dump(mode="json")
     payload["nodes"]["side"]["params"]["offset"] = [0.01, 0]
     inside = type(interior).model_validate(payload)
-    forward_graph = compile_graph(_document(inside), ComponentRegistry()).graph
+    forward_graph = compile_graph(_document(inside), installed_component_registry()).graph
     assert not forward_graph.nodes["physics"].supports_reverse_mode
 
     def forward(command):

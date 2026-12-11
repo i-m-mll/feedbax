@@ -31,7 +31,6 @@ from feedbax.dataset import Dataset, Variable
 from feedbax.host.source_roster import SourceRoster
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import publish_dataset
-from feedbax.application.composition import load_application
 from feedbax.execution.trial_execution import TrialExecution
 from feedbax.host import progress
 from feedbax.host.delivery import Delivery, delivering
@@ -48,11 +47,7 @@ from tests.support.trial_replay import trial_rows
 from tests.support.document_train_pair import authored_documents
 from tests.support.trial_set_fields import conditioned_project
 from tests.support.saved_project import save_project
-
-
-@pytest.fixture
-def host(inline_host):
-    return inline_host
+from tests.support.application_registry import application_registries
 
 
 def test_evaluate_driver_transcript():
@@ -111,7 +106,7 @@ def initial_rollout(tmp_path):
             ref, raw = encode_document_input(objective_override)
             store.store_object(raw)
             selected = refs | {"objective": ref}
-        return _prepare_initial_rollout(selected, params, registry=load_application().bundle, store=store)
+        return _prepare_initial_rollout(selected, params, registry=application_registries(), store=store)
 
     return store, params, prepare
 
@@ -124,7 +119,7 @@ def placed_trial_rollout(tmp_path):
         "variables": {"start": "polar(0.1 m, draw * 5°)"},
         "epoch_steps": {"hold": "1 + draw % 4"},
     }}
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert not plan.diagnostics, plan.diagnostics
     (run,) = plan.runs
     assert not run.problems, run.problems
@@ -143,7 +138,7 @@ def placed_trial_rollout(tmp_path):
         trial_set={"kind": "every_condition"}, seed=29, trial_policy="paired", variation=(),
         input_bindings=dict(documents.input_bindings),
     )
-    prepared = _prepare_initial_rollout(refs, params, registry=load_application().bundle, store=store)
+    prepared = _prepare_initial_rollout(refs, params, registry=application_registries(), store=store)
     assert len(prepared.member.trials) == 64
     return store, prepared
 
@@ -327,7 +322,7 @@ def test_measures_share_post_step_velocity_and_record_its_origin_once(tmp_path):
         trial_set={"kind": "conditions", "ids": task.condition_ids[:2]}, seed=29, trial_policy="paired", variation=(),
         input_bindings={"target_pos": "target_pos"},
     )
-    bundle = load_application().bundle
+    bundle = application_registries()
     prepared = _prepare_initial_rollout(refs, params, registry=bundle, store=store)
     scope = prepared.paired.signal_scope
     assert scope.paths[structured.to_text()] == ("effector", "vel")
@@ -460,8 +455,8 @@ def test_prefix_digests_use_canonical_leaf_bytes_and_change_independently():
     ] == ["['rollout']['matrix']"]
 
 
-def test_saved_evaluate_of_256_trials_does_not_duplicate_states_in_prefix(host, tmp_path, monkeypatch, record_property):
-    from feedbax.application.bundle import new_application_registry_bundle
+def test_saved_evaluate_of_256_trials_does_not_duplicate_states_in_prefix(inline_host, tmp_path, monkeypatch):
+    from tests.support.application_registry import new_application_registry_bundle
     from feedbax.examples import load_shipped_projects
     from feedbax.jobs import JobService
     from feedbax.persistence.canonical_evaluate import states_ref
@@ -485,14 +480,14 @@ def test_saved_evaluate_of_256_trials_does_not_duplicate_states_in_prefix(host, 
             "task": {"kind": "task", "source": {"document": "simple-reaches-task"}},
         },
     }}
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     save_project(folders.root / "prefix", Project.model_validate(raw))
     reviewed = folders.read_plan("prefix", revision=None)
     (run,) = reviewed.plan.runs
-    jobs = JobService(host, new_application_registry_bundle())
+    jobs = JobService(inline_host, new_application_registry_bundle())
     (submitted,) = jobs.admit_plan(folders, reviewed, run_keys=(run.key,), token=token("rollout")).items
     assert submitted.disposition == "admitted", submitted
-    terminal = wait_until(lambda: job_row(host, submitted.job_id, "succeeded") or job_row(host, submitted.job_id, "failed"))
+    terminal = wait_until(lambda: job_row(inline_host, submitted.job_id, "succeeded") or job_row(inline_host, submitted.job_id, "failed"))
     assert terminal["state"] == "succeeded", terminal["outcome"]
     store = ImmutableArtifactBlobProvider(reviewed.store_path)
     published = SuccessView(store).read_attempt(submitted.job_id)
@@ -508,9 +503,6 @@ def test_saved_evaluate_of_256_trials_does_not_duplicate_states_in_prefix(host, 
     )
     source_bytes = sum(path.stat().st_size for path in shared_sources)
     evaluate_bytes = non_states_bytes - source_bytes
-    record_property("evaluate_non_states_bytes", evaluate_bytes)
-    record_property("shared_source_bytes", source_bytes)
-    record_property("states_bytes", state_path.stat().st_size)
     assert evaluate_bytes < 1_000_000, evaluate_bytes
 
 

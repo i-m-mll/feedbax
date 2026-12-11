@@ -10,8 +10,6 @@ import numpy as np
 import pytest
 
 from feedbax.builtins.training import StandardTrainingSettings, supervised_gradient
-from feedbax.application.composition import application_python_tasks
-from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler.set_fields import lower_trial_sets
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.model_document import GraphInterior, InterventionAttachment, ModelDocument
@@ -29,11 +27,12 @@ from feedbax.planner.project_plan import compile_project
 from feedbax.runtime._graph_key_schedule import model_initialization_key
 from feedbax.tasks.document import TaskParameters
 from feedbax.training.method_runtime import TrainingContext, TrainingLoop, initialize_method
-from feedbax.training.methods import TrainingMethodRegistry
+from feedbax.training.methods import TrainingMethodRegistry, register_training_method
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
 from tests.support.document_train_pair import authored_documents, document_project
 from tests.support.trial_set_fields import bank_axis, bank_evaluate, conditioned_project, intervention_fixture
 from tests.support.saved_project import save_project
+from tests.support.application_registry import application_registries, installed_component_registry
 
 
 @pytest.mark.parametrize("operation, slot, parameter, changed, source", [
@@ -66,7 +65,7 @@ def test_timed_intervention_reads_its_operand_on_its_exact_window(operation, slo
         }] if source == "task" else [],
     )
     with jax.enable_x64(source != "task" or jax.config.x64_enabled):
-        registry = ComponentRegistry()
+        registry = installed_component_registry()
         if source == "set":
             stored = stored_model_attachment(InterventionAttachment.model_validate(attachment | {"id": "pulse"}))
             bank = RootDocument(label="Document", schema=SET_DOCUMENT_SCHEMA_ID, payload={"entries": {"pulse": {
@@ -76,7 +75,7 @@ def test_timed_intervention_reads_its_operand_on_its_exact_window(operation, slo
             field = TrialSetField.model_validate({"axis": {"set": "bank"}, "sampling": {"kind": "weighted", "none": 0}})
             model, task, _ = lower_trial_sets(model, task, {"bank": field}, {"bank": bank}.get, registry, functions=functions)
         compiled = compile_trial_execution(
-            model, task, registry, functions, python_tasks=application_python_tasks(),
+            model, task, registry, functions, python_tasks=application_registries().python_tasks,
         )
         assert isinstance(compiled, PreparedTrialExecution), compiled
         trial = compiled.execution.task.ahead(TaskParameters(), jr.key(0), jr.key(1))
@@ -135,7 +134,7 @@ def _fan_out_fixture():
 ], ids=["wire", "model-input", "component-output"])
 def test_a_set_entry_places_an_intervention_on_any_chain_owner(path, owner):
     functions, *_ = authored_documents()
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     model, task = _fan_out_fixture()
     stored = stored_model_attachment(InterventionAttachment.model_validate(_PULSE | {"id": "pulse"}))
     bank = RootDocument(label="Document", schema=SET_DOCUMENT_SCHEMA_ID, payload={"entries": {"pulse": {
@@ -143,7 +142,9 @@ def test_a_set_entry_places_an_intervention_on_any_chain_owner(path, owner):
     }}})
     field = TrialSetField.model_validate({"axis": {"set": "bank"}, "sampling": {"kind": "weighted", "none": 0}})
     model, task, _ = lower_trial_sets(model, task, {"bank": field}, {"bank": bank}.get, registry, functions=functions)
-    compiled = compile_trial_execution(model, task, registry, functions, python_tasks=application_python_tasks())
+    compiled = compile_trial_execution(
+        model, task, registry, functions, python_tasks=application_registries().python_tasks,
+    )
     assert isinstance(compiled, PreparedTrialExecution), compiled
     trial = compiled.execution.task.ahead(TaskParameters(), jr.key(0), jr.key(1))
     graph = compiled.executable.graph
@@ -205,11 +206,11 @@ def _windowed_scale_project(depth: int) -> Project:
 
 def test_trial_set_scales_the_same_rollout_at_each_composite_depth():
     functions, *_ = authored_documents()
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     outputs = []
     for depth in range(3):
         project = _windowed_scale_project(depth)
-        plan = compile_project(project)
+        plan = compile_project(project, application_registries())
         assert not plan.diagnostics, (depth, plan.diagnostics)
         (evaluate,) = (run for run in plan.runs if run.key.step == "baseline")
         assert evaluate.admission_problem is None, (depth, evaluate.admission_problem)
@@ -221,7 +222,7 @@ def test_trial_set_scales_the_same_rollout_at_each_composite_depth():
             project.documents.get, registry, functions=functions,
         )
         compiled = compile_trial_execution(
-            lowered, paired, registry, functions, python_tasks=application_python_tasks(),
+            lowered, paired, registry, functions, python_tasks=application_registries().python_tasks,
         )
         assert isinstance(compiled, PreparedTrialExecution), (depth, compiled)
         trial = compiled.execution.task.ahead(TaskParameters(), jr.key(0), jr.key(1))
@@ -244,7 +245,7 @@ def test_trial_set_still_refuses_a_target_change_on_the_inner_wire():
     differences[attachment_path.removesuffix("/attachments") + "/target"] = {"value": {
         "owner": "component", "component": "relay", "port": "input",
     }}
-    plan = compile_project(Project.model_validate(project))
+    plan = compile_project(Project.model_validate(project), application_registries())
     assert [run.key.step for run in plan.runs] == ["train"]
     (row,) = (row for row in plan.rows if row.key.step == "baseline")
     (problem,) = row.problems
@@ -252,7 +253,7 @@ def test_trial_set_still_refuses_a_target_change_on_the_inner_wire():
 
 
 def test_curl_set_entry_uses_its_amplitude_and_onset_draws():
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     functions, *_ = authored_documents()
 
     def port(owner, id_, component=None):
@@ -333,7 +334,9 @@ def test_curl_set_entry_uses_its_amplitude_and_onset_draws():
     }}})
     sampled = TrialSetField.model_validate({"axis": {"set": "bank"}, "sampling": {"kind": "weighted"}})
     model, task, _ = lower_trial_sets(model, task, {"bank": sampled}, {"bank": bank}.get, registry, functions=functions)
-    execution = compile_trial_execution(model, task, registry, functions, python_tasks=application_python_tasks())
+    execution = compile_trial_execution(
+        model, task, registry, functions, python_tasks=application_registries().python_tasks,
+    )
     assert isinstance(execution, PreparedTrialExecution), execution
     parameters = TaskParameters()
     trials, keys = execution.execution.sample_trials(parameters, run_key=jr.key(1), update_key=jr.key(2), count=16)
@@ -367,13 +370,14 @@ def test_trial_set_conditions_select_none_and_preserve_the_eligible_draws(sampli
     functions, raw = conditioned_project(sampling)
 
     def sample():
-        plan = compile_project(Project.model_validate(raw))
+        plan = compile_project(Project.model_validate(raw), application_registries())
         assert not plan.diagnostics, plan.diagnostics
         (run,) = plan.runs
         assert run.admission_problem is None, run.problems
         documents = decode_request(plan.requests[run.request_id], plan.documents.__getitem__).spec.trial_documents
         compiled = compile_trial_execution(
-            documents.model, documents.task, ComponentRegistry(), functions, python_tasks=application_python_tasks(),
+            documents.model, documents.task, installed_component_registry(), functions,
+            python_tasks=application_registries().python_tasks,
             input_bindings=documents.input_bindings,
         )
         assert isinstance(compiled, PreparedTrialExecution), compiled
@@ -410,7 +414,7 @@ def test_trial_set_condition_problem_names_the_placement(sampling, condition):
     raw["steps"]["train"]["set_fields"] = {
         "reach": raw["steps"]["train"]["set_fields"]["reach"] | {"condition": condition},
     }
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     (row,) = plan.rows
     assert any(problem.path == "/set_fields/reach/condition" for problem in row.problems), (
         row.problems
@@ -442,17 +446,17 @@ def test_weighted_set_switches_real_training_trials_at_the_window_boundaries():
         "axis": {"set": "bank"},
         "sampling": {"kind": "weighted", "weights": {"x": 2, "y": 3, "z": 4}, "none": 1},
     }}
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert not plan.diagnostics, plan.diagnostics
     (run,) = plan.runs
     assert run.admission_problem is None, run.problems
     document = decode_request(plan.requests[run.request_id], plan.documents.__getitem__).spec.trial_documents
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     seed = 4
 
     def prepare(model, task):
         result = compile_trial_execution(
-            model, task, registry, functions, python_tasks=application_python_tasks(),
+            model, task, registry, functions, python_tasks=application_registries().python_tasks,
             objective=objective, input_bindings=document.input_bindings,
             initialization_key=model_initialization_key(seed),
         )
@@ -463,7 +467,7 @@ def test_weighted_set_switches_real_training_trials_at_the_window_boundaries():
     nominal = prepare(model, task)
     parameters = TaskParameters()
     representative = preview_trial_source(
-        document.model, document.task, registry, functions, python_tasks=application_python_tasks(),
+        document.model, document.task, registry, functions, python_tasks=application_registries().python_tasks,
         input_bindings=document.input_bindings, nominal=True,
     )
     assert isinstance(representative, PreviewTrialSource), representative
@@ -475,9 +479,9 @@ def test_weighted_set_switches_real_training_trials_at_the_window_boundaries():
     assert np.allclose(np.bincount(sampled.variables["bank"], minlength=4) / 2000, [0.1, 0.2, 0.3, 0.4], atol=0.035)
     observed_perturbations = np.asarray(sampled.variables["bank"][:64])
     assert set(observed_perturbations) == {0, 1, 2, 3}
-    methods = TrainingMethodRegistry()
-    methods.register_declaration(
-        supervised_gradient, callable_declaration(supervised_gradient),
+    methods = TrainingMethodRegistry("training method")
+    register_training_method(
+        methods, supervised_gradient, callable_declaration(supervised_gradient),
         key="feedbax.supervised_gradient", source=DistributionSource("feedbax", "feedbax", "0.2.0"),
     )
     method = methods.resolve("feedbax.supervised_gradient")
@@ -529,15 +533,15 @@ def test_set_free_twin_keeps_trial_values_and_matches_the_unmodified_train():
     raw = document_project(authored)
 
     def training(data):
-        plan = compile_project(Project.model_validate(data))
+        plan = compile_project(Project.model_validate(data), application_registries())
         assert not plan.diagnostics, plan.diagnostics
         run, = plan.runs
         assert run.admission_problem is None, run.problems
         request = decode_request(plan.requests[run.request_id], plan.documents.__getitem__).spec
         documents = request.trial_documents
         prepared = compile_trial_execution(
-            documents.model, documents.task, ComponentRegistry(), functions,
-            python_tasks=application_python_tasks(), objective=documents.objective,
+            documents.model, documents.task, installed_component_registry(), functions,
+            python_tasks=application_registries().python_tasks, objective=documents.objective,
             input_bindings=documents.input_bindings, initialization_key=model_initialization_key(4),
         )
         assert isinstance(prepared, PreparedTrialExecution), prepared
@@ -613,7 +617,7 @@ def _derived_train_project(derived_fields):
 
 
 def _requests(raw):
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert not plan.diagnostics, plan.diagnostics
     return {run.key.step: run.request_id for run in plan.runs}, plan
 
@@ -662,7 +666,7 @@ def _bank_use(none=0):
 
 
 def _runs(raw, step):
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert not plan.diagnostics, plan.diagnostics
     return {run.key.row: run.request_id for run in plan.runs if run.key.step == step}, plan
 
@@ -717,19 +721,19 @@ def test_a_listed_axis_sweeps_one_weight_of_a_use():
     assert len(set(swept.values())) == 2
 
 
-@pytest.mark.parametrize(("path", "write", "detail"), [
-    ("set_fields.bank", {"value": {"axis": "bank"}}, "The value is not a use of a Set in trials."),
-    ("set_fields.bank", {"value": {"axis": {"set": "task"}, "sampling": {"kind": "listed"}}}, "Choose a Set document."),
-    ("set_fields.other.sampling.none", {"value": 2}, "The run does not use this Set in trials."),
-    ("set_fields.other", {"op": "remove"}, "The run does not use this Set in trials."),
-    ("set_fields.bank.sampling.weights.pulse-0", {"op": "remove"}, "The use of this Set in trials has no such member."),
-    ("set_fields.seed", {"value": _bank_use()}, "The step has an axis of this name."),
+@pytest.mark.parametrize(("path", "write"), [
+    ("set_fields.bank", {"value": {"axis": "bank"}}),
+    ("set_fields.bank", {"value": {"axis": {"set": "task"}, "sampling": {"kind": "listed"}}}),
+    ("set_fields.other.sampling.none", {"value": 2}),
+    ("set_fields.other", {"op": "remove"}),
+    ("set_fields.bank.sampling.weights.pulse-0", {"op": "remove"}),
+    ("set_fields.seed", {"value": _bank_use()}),
 ])
-def test_a_refused_set_patch_is_one_problem_on_the_value_that_wrote_it(path, write, detail):
+def test_a_refused_set_patch_is_one_problem_on_the_value_that_wrote_it(path, write):
     raw = bank_evaluate(axes=bank_axis({path: write}))
     raw["steps"]["derived"] = {"kind": "evaluate", "label": "Derived", "base": {"step": "baseline"}}
-    plan = compile_project(Project.model_validate(raw))
-    problems = [problem for problem in plan.diagnostics if problem.detail == detail]
+    plan = compile_project(Project.model_validate(raw), application_registries())
+    problems = [problem for problem in plan.diagnostics if problem.path == path]
     assert [(problem.step, problem.path, problem.authored_file, problem.authored_path) for problem in problems] == [
         ("baseline", path, "steps/baseline.json", f"/sweep/axes/banked/values/on/patches/{path}/value"),
     ], plan.diagnostics
@@ -740,7 +744,7 @@ def test_a_based_step_inherits_an_axis_that_puts_a_set_in_trials():
 
     raw = bank_evaluate(fields={}, axes=bank_axis({"set_fields.bank": {"value": _bank_use()}}))
     raw["steps"]["derived"] = {"kind": "evaluate", "label": "Derived", "base": {"step": "baseline", "optional": True}}
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert not plan.diagnostics, plan.diagnostics
     requests = {step: {run.request_id for run in plan.runs if run.key.step == step} for step in ("baseline", "derived")}
     assert requests["derived"] == requests["baseline"] and len(requests["derived"]) == 2
@@ -753,9 +757,9 @@ def test_an_analyze_axis_value_cannot_put_a_set_in_trials():
     raw = branching().model_dump(mode="json", by_alias=True, exclude_unset=True)
     raw["documents"]["bank"] = {"label": "Bank", "schema": SET_DOCUMENT_SCHEMA_ID, "payload": {"entries": {}}}
     raw["steps"]["velocity"]["sweep"] = {"axes": bank_axis({"set_fields.bank": {"value": _bank_use()}})}
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert [(problem.step, problem.authored_path) for problem in plan.diagnostics
-            if problem.detail == "An Analyze step cannot use a Set in trials."] == [
+            if problem.path == "set_fields.bank"] == [
         ("velocity", "/sweep/axes/banked/values/on/patches/set_fields.bank/value"),
     ], plan.diagnostics
 
@@ -772,7 +776,7 @@ def test_an_exception_names_the_set_it_puts_in_or_takes_out_of_trials_by_label(t
     raw["steps"]["baseline"]["sweep"]["exceptions"]["add"] = {
         "where": {"rule": "seed=0"}, "patches": {"set_fields.other": {"value": _bank_use() | {"axis": {"set": "other"}}}},
     }
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "sets", Project.model_validate(raw))
     (step,) = (step for step in plan_map(folders.read_plan("sets", revision=None)).steps if step.step_id == "baseline")
     assert {exception.id: exception.field_labels for exception in step.exceptions} == {

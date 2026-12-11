@@ -7,8 +7,6 @@ import pytest
 
 import feedbax.builtins.components.equinox as graph_eqx
 import feedbax.builtins.runtime.components as runtime_components
-import feedbax._vendor.jax_cookbook.tree as jtree
-from feedbax._vendor.jax_cookbook import load, save
 from feedbax.builtins.runtime.channel import Channel, ChannelSpec
 from feedbax.builtins.runtime.components import ElementwiseAffineModulator
 from feedbax.runtime.graph import init_state_from_component
@@ -24,15 +22,15 @@ from feedbax.runtime.where_selectors import (
 from feedbax.builtins.models.networks import LeakyRNNCell
 from feedbax.models.controllers import recurrent_controller
 from feedbax.models.feedback import SimpleFeedback
+from tests.support.application_registry import application_registries, installed_component_registry
 
 
 def test_generated_convolution_restores_checkpoint_from_exported_graph(tmp_path):
     from feedbax.compiler import GraphDocument, compile_graph
     from feedbax.compiler.serialization import graph_to_spec
-    from feedbax.component_registry import ComponentRegistry
     from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
 
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     type_id = "feedbax.Conv2d"
     authored = GraphSpec(
         nodes={
@@ -202,26 +200,6 @@ def _adam_step(model, loss):
     return eqx.apply_updates(model, updates)
 
 
-def test_positional_loader_rejects_old_generated_prelu_layout(tmp_path):
-    live_slope = jnp.array([0.5, 0.75])
-    old_shadow = jnp.array([0.1, 0.2])
-    downstream_leaf = jnp.array([1.0, 2.0])
-    checkpoint = tmp_path / "parameters.eqx"
-
-    def setup(*, key):
-        return graph_eqx.PReLU(jnp.zeros_like(live_slope)), jnp.zeros_like(downstream_leaf)
-
-    # The v2 stream placed the shadow slope between the live slope and the next leaf.
-    save(checkpoint, (live_slope, old_shadow, downstream_leaf), hyperparameters={})
-    with pytest.raises(ValueError, match="unread data.*PyTree leaf layout"):
-        load(checkpoint, setup)
-
-    save(checkpoint, (graph_eqx.PReLU(live_slope), downstream_leaf), hyperparameters={})
-    restored, restored_downstream = load(checkpoint, setup)
-    assert jnp.array_equal(restored.init_alpha, live_slope)
-    assert jnp.array_equal(restored_downstream, downstream_leaf)
-
-
 def test_generated_batchnorm_threads_equinox_state():
     component = graph_eqx.BatchNorm(3, axis_name="batch")
     state = init_state_from_component(component)
@@ -321,10 +299,8 @@ def test_runtime_named_activations_use_shared_static_callables():
 
 
 def test_runtime_linear_named_activation_ensemble_aligns_state_indices():
-    ensemble = jtree.get_ensemble(
-        lambda *, key: runtime_components.Linear(2, 3, key=key),
-        n=2,
-        key=jax.random.PRNGKey(0),
+    ensemble = eqx.filter_vmap(lambda key: runtime_components.Linear(2, 3, key=key))(
+        jax.random.split(jax.random.PRNGKey(0), 2)
     )
 
     aligned = align_state_indices_like(ensemble, ensemble)
@@ -354,7 +330,7 @@ def test_runtime_linear_accepts_custom_activation_callable():
 @pytest.mark.parametrize("out_size", [None, 1])
 def test_recurrent_controller_activates_output(out_size):
     net = recurrent_controller(
-        2, 3, out_size=out_size, out_nonlinearity="sigmoid", key=jax.random.key(0)
+        2, 3, out_size=out_size, out_nonlinearity="sigmoid", key=jax.random.key(0), components=application_registries().components
     )
     outputs, _ = net(
         {"input": jnp.array([[1.0, -2.0]])},
@@ -379,6 +355,7 @@ def test_recurrent_controller_preserves_dtype_with_noisy_carry(dtype):
             hidden_nonlinearity="relu",
             dtype=dtype,
             key=jax.random.key(0),
+            components=application_registries().components,
         )
         hidden = jnp.arange(1, 4, dtype=dtype)
         state = net.nodes["cell"].replace_state_value(
@@ -399,7 +376,7 @@ def test_recurrent_controller_preserves_dtype_with_noisy_carry(dtype):
 
 def test_recurrent_controller_rejects_unregistered_hidden_factory():
     with pytest.raises(TypeError, match="built-in recurrent cell"):
-        recurrent_controller(2, 3, hidden_type=eqx.nn.Lambda, key=jax.random.key(0))
+        recurrent_controller(2, 3, hidden_type=eqx.nn.Lambda, key=jax.random.key(0), components=application_registries().components)
 
 
 def test_recurrent_controller_threads_key_to_stochastic_hidden_cell():
@@ -410,6 +387,7 @@ def test_recurrent_controller_threads_key_to_stochastic_hidden_cell():
         hidden_type=LeakyRNNCell,
         cell_params={"use_noise": True, "noise_strength": 0.1},
         key=jax.random.key(0),
+        components=application_registries().components,
     )
     state = init_state_from_component(net)
     inputs = {"input": jnp.ones((2, 2), dtype=jnp.float32)}
@@ -432,6 +410,7 @@ def test_recurrent_controller_lstm_matches_seeded_cell_encoder_and_readout():
         hidden_type=eqx.nn.LSTMCell,
         use_bias=False,
         key=key,
+        components=application_registries().components,
     )
     cell = eqx.nn.LSTMCell(4, 3, use_bias=False, key=key_cell)
     encoder = eqx.nn.Linear(2, 4, key=key_encoder)
@@ -456,7 +435,7 @@ def test_recurrent_controller_lstm_matches_seeded_cell_encoder_and_readout():
 
 
 def test_recurrent_controller_steps_with_post_activation_carry():
-    graph = recurrent_controller(2, 3, hidden_nonlinearity="relu", key=jax.random.key(0))
+    graph = recurrent_controller(2, 3, hidden_nonlinearity="relu", key=jax.random.key(0), components=application_registries().components)
     initial = jnp.arange(1, 4, dtype=jnp.float32)
     state = graph.nodes["cell"].replace_state_value(
         init_state_from_component(graph), ("hidden",), initial
@@ -570,8 +549,6 @@ def test_channel_delay():
     assert (out1["output"] == jnp.array([0.0, 0.0])).all()
     assert (out2["output"] == jnp.array([0.0, 0.0])).all()
     assert (out3["output"] == jnp.array([1.0, 1.0])).all()
-
-    from feedbax.component_registry import ComponentRegistry
     from feedbax.builtins.runtime.channel import ChannelState
 
     reset = ChannelState(
@@ -580,7 +557,7 @@ def test_channel_delay():
         noise=None,
     )
     edited = eqx.tree_at(lambda node: node.state_index.init, channel, reset)
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     type_id, params, _ = registry.serialize_component(edited)
     assert params["init_value"] == 2.0
     assert params["input_shape"] == [3]
@@ -655,6 +632,7 @@ def _make_simplefeedback(key):
         hidden_size=4,
         out_size=2,
         key=key,
+        components=application_registries().components,
     )
 
     model = SimpleFeedback(
@@ -664,6 +642,7 @@ def _make_simplefeedback(key):
         motor_delay=0,
         tau_rise=0.0,
         tau_decay=0.0,
+        components=application_registries().components,
     )
 
     return model
@@ -685,6 +664,7 @@ def test_simplefeedback_model_net_update_replaces_executable_graph_node():
         hidden_size=4,
         out_size=2,
         key=jax.random.PRNGKey(1),
+        components=application_registries().components,
     )
 
     updated = eqx.tree_at(lambda item: item.net, model, replacement)
@@ -700,10 +680,9 @@ def test_simplefeedback_model_net_update_replaces_executable_graph_node():
 
 
 def test_transform_export_reads_edited_reset_payload_and_rejects_stripped_defaults():
-    from feedbax.component_registry import ComponentRegistry
     from feedbax.builtins.runtime.signal_transforms import NetworkConstantInput, NetworkValueParams
 
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     original = NetworkConstantInput(
         params=NetworkValueParams(active=True, scale=1.0, unit_spec=jnp.array([1.0, 2.0]))
     )

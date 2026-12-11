@@ -11,8 +11,7 @@ from feedbax.contracts.jobs import JobReceipt
 from feedbax.contracts.manifest import canonical_manifest_path
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import ElementChange, PlanRequests, RunKey, compile_project, diff_plan_requests
-from feedbax.application.composition import load_application
-from feedbax.planner.project_plan_io import dump_plan_requests, load_plan_requests
+from feedbax.planner.plan_requests import dump_plan_requests, load_plan_requests
 from feedbax.contracts.project_sources import ValueSource
 from feedbax.contracts.request_identity import decode_request, encode_request
 from feedbax.contracts.request_refs import BestRank, ProductRef
@@ -25,18 +24,12 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evaluation_subject import evaluation_subject_objects
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.saved_project import save_project
 from tests.support.host import admit, held_until_released, job_row, restart, inline_job, token, wait_until
 from tests.support.saved_best_evaluate import authored_best
-
-
-@pytest.fixture
-def host(inline_host):
-    return inline_host
-
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 
 
 def grouped_project():
@@ -63,7 +56,7 @@ def _rank_review(root, target, plan, capsys):
     assert main(["plan", str(root), "--out", str(target)]) == 0
     capsys.readouterr()
     data = target.read_bytes()
-    review, variants = load_plan_requests(data, load_application().bundle)
+    review, variants = load_plan_requests(data, application_registries())
     expected = PlanRequests.from_plan(plan)
     assert replace(review, source_index=None) == expected
     assert tuple(review.entries) == tuple(expected.entries)
@@ -73,7 +66,7 @@ def _rank_review(root, target, plan, capsys):
 
 def test_grouped_rank_plan_preserves_group_keys_and_diagnoses_invalid_groups():
     raw = grouped_project()
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert not plan.diagnostics, plan.diagnostics
     ranks = evaluation_ranks(plan)
     subset = plan.subsets["default", "baseline", "subject"]
@@ -94,7 +87,9 @@ def test_grouped_rank_plan_preserves_group_keys_and_diagnoses_invalid_groups():
     subject = named["steps"]["baseline"]["inputs"]["subject"]
     named["documents"]["ranked"] = {"label": "Ranked", "schema": "subset", "payload": subject["where"]}
     subject["where"] = {"subset": "ranked"}
-    named_plan = compile_project(Project.model_validate(named), source_runs=(next(iter(ranks.values())).key,))
+    named_plan = compile_project(
+        Project.model_validate(named), application_registries(), source_runs=(next(iter(ranks.values())).key,),
+    )
     assert named_plan.requests == plan.requests
     assert named_plan.subsets["default", "baseline", "subject"].source.origin == ValueSource(
         "document", "ranked", "/rule",
@@ -108,13 +103,13 @@ def test_grouped_rank_plan_preserves_group_keys_and_diagnoses_invalid_groups():
         "reverse": {"patches": {"documents.ranked.payload.rule": {"value": "highest 2 train_loss per seed"}}},
     }}
     varied = Project.model_validate(named)
-    unnamed_plan = compile_project(varied)
+    unnamed_plan = compile_project(varied, application_registries())
     named_key = next(run.key for run in unnamed_plan.runs if (run.key.variant, run.kind) == ("reverse", "evaluate"))
-    projected = compile_project(varied, source_runs=(named_key,))
+    projected = compile_project(varied, application_registries(), source_runs=(named_key,))
     origin = ValueSource("variant", "reverse", "/documents/ranked/payload/rule", variant="reverse")
     assert projected.sources[named_key]["/inputs/subject/where"] == origin
     review = PlanRequests.from_plan(unnamed_plan)
-    restored, scope = load_plan_requests(dump_plan_requests(review, ("reverse",)), load_application().bundle)
+    restored, scope = load_plan_requests(dump_plan_requests(review, ("reverse",)), application_registries())
     assert scope == ("reverse",)
     assert list(restored.subset_sources) == [("reverse", "baseline", "subject")]
     assert restored.subset_sources["reverse", "baseline", "subject"].origin == origin
@@ -124,7 +119,7 @@ def test_grouped_rank_plan_preserves_group_keys_and_diagnoses_invalid_groups():
     axes["seed"]["values"]["three"] = {
         "value": 3, "patches": {"seed": {"value": 3}},
     }
-    larger = evaluation_ranks(compile_project(Project.model_validate(added)))
+    larger = evaluation_ranks(compile_project(Project.model_validate(added), application_registries()))
     assert len(larger) == 6
     assert all(larger[key].request_id == run.request_id for key, run in ranks.items())
 
@@ -134,7 +129,7 @@ def test_grouped_rank_plan_preserves_group_keys_and_diagnoses_invalid_groups():
             "documents.task.payload.fixed_steps": {"value": 81},
         }},
     }
-    revised = compile_project(Project.model_validate(changed))
+    revised = compile_project(Project.model_validate(changed), application_registries())
     assert not revised.diagnostics, revised.diagnostics
     current = evaluation_ranks(revised)
     assert set(current) == set(ranks)
@@ -144,34 +139,34 @@ def test_grouped_rank_plan_preserves_group_keys_and_diagnoses_invalid_groups():
     where = raw["steps"]["baseline"]["inputs"]["subject"]["where"]
     for per in ("unknown", "seed, seed"):
         where["rule"] = f"lowest 2 train_loss per {per}"
-        invalid = compile_project(Project.model_validate(raw))
+        invalid = compile_project(Project.model_validate(raw), application_registries())
         assert [problem.path for problem in invalid.diagnostics] == ["inputs.subject.where.rule"]
     where["rule"] = "lowest 2 train_loss per seed, rate"
-    invalid = compile_project(Project.model_validate(raw))
+    invalid = compile_project(Project.model_validate(raw), application_registries())
     diagnostic, = invalid.diagnostics
     assert diagnostic.path == "inputs.subject.where.rule"
     where["rule"] = "lowest 1 train_loss per seed, rate"
-    multiple_axes = compile_project(Project.model_validate(raw))
+    multiple_axes = compile_project(Project.model_validate(raw), application_registries())
     assert not multiple_axes.diagnostics
     assert len(evaluation_ranks(multiple_axes)) == 4
     assert all(set(run.coordinates) == {"seed", "rate"} for run in evaluation_ranks(multiple_axes).values())
     where["rule"] = "lowest 1 train_loss per rate, seed"
-    reordered_axes = compile_project(Project.model_validate(raw))
+    reordered_axes = compile_project(Project.model_validate(raw), application_registries())
     assert reordered_axes.requests == multiple_axes.requests
 
     where["rule"] = "lowest 2 train_loss per seed"
     del raw["steps"]["baseline"]["sweep"]
-    invalid = compile_project(Project.model_validate(raw))
+    invalid = compile_project(Project.model_validate(raw), application_registries())
     diagnostic, = invalid.diagnostics
     assert diagnostic.path == "inputs.subject.where.rule"
 
 
-def test_saved_grouped_best_binds_and_freezes_each_group(host, tmp_path, monkeypatch, capsys):
+def test_saved_grouped_best_binds_and_freezes_each_group(inline_host, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    host.policy(compute=1)
-    folders = ProjectFolderService(tmp_path / "projects")
-    jobs = JobService(host, new_application_registry_bundle())
+    inline_host.policy(compute=1)
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
+    jobs = JobService(inline_host, new_application_registry_bundle())
     service = ProjectPlanService(folders, jobs)
     project = "grouped-best"
     raw = grouped_project()
@@ -216,31 +211,31 @@ def test_saved_grouped_best_binds_and_freezes_each_group(host, tmp_path, monkeyp
     release = tmp_path / "release"
     gate = inline_job("gate", held_until_released(release),
                    project=project)
-    admit(host, token("gate"), gate)
-    wait_until(lambda: job_row(host, gate.id, "running"))
+    admit(inline_host, token("gate"), gate)
+    wait_until(lambda: job_row(inline_host, gate.id, "running"))
     runs = [*trains, *ranks.values()]
     submitted = jobs.admit_plan(folders, saved, run_keys=tuple(run.key for run in runs), token=token("grouped"))
     assert [item.disposition for item in submitted.items] == ["admitted"] * len(runs)
     ids = {run.key: item.job_id for run, item in zip(runs, submitted.items, strict=True)}
     for run in ranks.values():
-        row = job_row(host, ids[run.key], "queued")
+        row = job_row(inline_host, ids[run.key], "queued")
         sources = [ids[key] for key in run.inputs["subject"].candidates]
         assert {edge["job_id"] for edge in row["edges"]} == set(sources)
         assert len(sources) == 2 and all(not edge["satisfied"] for edge in row["edges"])
     release.touch()
     for run in runs:
         row = wait_until(lambda: (
-            current if (current := job_row(host, ids[run.key]))["outcome"] is not None else None
+            current if (current := job_row(inline_host, ids[run.key]))["outcome"] is not None else None
         ))
         assert row["state"] == "succeeded", row["outcome"]
     scores = {}
     for run in trains:
         attempt = ids[run.key]
-        receipt = JobReceipt.model_validate(job_row(host, attempt)["outcome"]["receipt"])
+        receipt = JobReceipt.model_validate(job_row(inline_host, attempt)["outcome"]["receipt"])
         path = canonical_manifest_path("TrainingRunManifest", receipt.manifest_id, root=saved.store_path)
         scores[run.key] = rank_train_metric(ImmutableArtifactBlobProvider(saved.store_path), path.read_bytes(), receipt, attempt, "train_loss").value
 
-    restart(host)
+    restart(inline_host)
     checked = service.read(project, revision=saved.revision)
     response = service.response(checked, include_window_map=True)
     subset = next(step for step in response.window_map.steps if step.step_id == "baseline").inputs[0].subset
@@ -304,7 +299,7 @@ def test_saved_grouped_best_binds_and_freezes_each_group(host, tmp_path, monkeyp
     with pytest.raises(ProjectFolderInvalid, match="every Best rank"):
         service.subset_to_rows(project, body.model_copy(update={"attempts": attempts[1:]}))
     recipe = service.subset_to_rows(project, body)
-    snapshot = folders.patch(project, StudioProjectPatchBatch(revision=recipe.revision, files=recipe.files))
+    snapshot = folders.patch_snapshot(project, StudioProjectPatchBatch(revision=recipe.revision, files=recipe.files))
     rows = snapshot.project.steps["baseline"].inputs["subject"].where.bound_ranks
     assert [(row.key, row.variant, row.row) for row in rows] == [
         (key, winner.variant, winner.row) for key, winner in expected.items()
@@ -320,7 +315,7 @@ def test_saved_grouped_best_binds_and_freezes_each_group(host, tmp_path, monkeyp
     first, second, *_ = subset["source"]["rows"]
     first["row"] = second["row"]
     with pytest.raises(ValueError, match="Invalid subset source for"):
-        load_plan_requests(json.dumps(tampered).encode(), load_application().bundle)
+        load_plan_requests(json.dumps(tampered).encode(), application_registries())
     changes = diff_plan_requests(before_review, after_review)
     assert changes == diff_plan_requests(saved.plan, frozen.plan)
     named_plan = service.read(project, revision=snapshot.revision, source_runs=named_keys).settled.plan
@@ -353,6 +348,6 @@ def test_saved_grouped_best_binds_and_freezes_each_group(host, tmp_path, monkeyp
     key = groups[-1].ranks[0]
     evaluated, = jobs.admit_plan(folders, frozen, run_keys=(fixed[key].key,), token=token("frozen")).items
     assert evaluated.disposition == "admitted"
-    wait_until(lambda: job_row(host, evaluated.job_id, "succeeded"))
+    wait_until(lambda: job_row(inline_host, evaluated.job_id, "succeeded"))
     fresh = SuccessView(view.store).read_attempt(evaluated.job_id)
     assert fresh.receipt.effective == view.read_attempt(ids[ranks[key].key]).receipt.effective

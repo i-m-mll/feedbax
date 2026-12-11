@@ -6,7 +6,7 @@ from typing import ClassVar
 from pydantic import BaseModel, ConfigDict
 
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
-from feedbax.contracts.portable import ComponentOptions, GraphTemplate
+from feedbax.contracts.portable import GraphTemplate
 
 
 class _NoiseConfig(BaseModel):
@@ -79,9 +79,7 @@ class AdditiveNoise(_NoiseTemplate):
 
     exposed_members = ("noise",)
     member_labels = _NoiseTemplate.member_labels | {"noise": "Noise"}
-    component_options = ComponentOptions(
-        is_composite=True, template_id="feedbax.templates.additive_noise", template_kind="executable",
-    )
+    template_id = "feedbax.templates.additive_noise"
 
 
 class MultiplicativeNoise(_NoiseTemplate):
@@ -95,9 +93,7 @@ class MultiplicativeNoise(_NoiseTemplate):
 
     exposed_members = ("noise",)
     member_labels = _NoiseTemplate.member_labels | {"noise": "Noise", "noise-scaled": "Scaled noise"}
-    component_options = ComponentOptions(
-        is_composite=True, template_id="feedbax.templates.multiplicative_noise", template_kind="executable",
-    )
+    template_id = "feedbax.templates.multiplicative_noise"
 
 
 class AdditiveMultiplicativeNoise(_NoiseTemplate):
@@ -113,6 +109,4 @@ class AdditiveMultiplicativeNoise(_NoiseTemplate):
     member_labels = _NoiseTemplate.member_labels | {
         "multiplicative": "Multiplicative noise", "multiplicative-scaled": "Scaled noise", "additive": "Additive noise",
     }
-    component_options = ComponentOptions(
-        is_composite=True, template_id="feedbax.templates.additive_multiplicative_noise", template_kind="executable",
-    )
+    template_id = "feedbax.templates.additive_multiplicative_noise"

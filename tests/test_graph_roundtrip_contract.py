@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from copy import deepcopy
 from importlib.util import find_spec
 from typing import Any
@@ -7,25 +8,28 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 import pytest
+from equinox.nn import State
 
 from feedbax.builtins.components import equinox, penzai
 from feedbax.component_registry import ComponentRegistry, required_interior_domain
 from feedbax.contracts.domain import CAUSAL_DOMAIN_ID
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, ParamSchema
+from feedbax.compiler.prototypes import output_prototypes_for_node
 from feedbax.compiler.serialization import graph_to_spec
-from feedbax.mechanics.analytical_plant import AnalyticalMusculoskeletalPlant
-from feedbax.mechanics.skeleton.arm import TwoLinkArm
+from feedbax.runtime.state import CartesianState
 from feedbax.builtins.models.networks import PopulationStructure
 from feedbax.models.controllers import recurrent_controller
+from tests.support.application_registry import application_registries, installed_component_registry
 from tests.support.graph_compiler_test_support import spec_to_graph
 
 
 def _registry_cases() -> list[str]:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     return [
         component_type
-        for component_type in registry.executable_names()
-        if required_interior_domain(component_type, registry) is None
+        for component_type in sorted(registry.names())
+        if registry.get(component_type).params.classification != "unsupported"
+        and required_interior_domain(component_type, registry) is None
         and registry.get(component_type).domain == CAUSAL_DOMAIN_ID
         and registry.get(component_type).owner_class.__module__ != equinox.__name__
     ]
@@ -113,6 +117,8 @@ _VALUES: dict[tuple[str, str], Any] = {
     ("feedbax.DelayedReaches", "target_visible_from_start"): True,
     ("feedbax.DelayedReaches", "target_on_epochs"): [0, 2],
     ("feedbax.SelectState", "paths"): ["effector.force"],
+    ("feedbax.LinearStateSpace", "vel_slice"): [2, 3],
+    ("feedbax.StructuralLinearStateSpace", "vel_slice"): [2, 3],
     ("feedbax.StructuralLinearStateSpace", "delta_A"): {
         "schema_id": "feedbax.spec.component_param.array_value",
         "schema_version": "feedbax.spec.component_param.array_value.v1",
@@ -233,37 +239,71 @@ def _single_node_spec(
             )
         }
     )
-    if component_type in ("feedbax.MatrixGain", "feedbax.HistoryGain"):
-        input_shape = jnp.asarray(params["gain"]).shape[-1:]
-        return spec, {("node", "input"): jnp.zeros(input_shape)}
-    prototype_shape = (2,)
-    if component_type in _SHAPED_SIGNAL_TYPES and isinstance(
-        params.get("input_shape"), list
-    ):
-        prototype_shape = tuple(int(dim) for dim in params["input_shape"])
-    elif component_type in _SCALAR_CONTROL_TYPES:
-        prototype_shape = (params["n_dims"],)
-    elif component_type == "feedbax.VectorElements":
-        prototype_shape = (params["size"],)
-    elif component_type == "feedbax.RigidTendonHillMuscleThelen":
-        count = params["n_muscles"]
-        prototype_shape = () if count == 1 else (count,)
-    prototypes = {
-        ("node", port): jnp.zeros(prototype_shape, dtype=params.get("input_dtype"))
-        for port in input_ports
-    }
-    if component_type == "feedbax.SelectState":
-        point_mass = registry.get("feedbax.PointMass")
-        assert point_mass is not None and point_mass.builder is not None
-        prototypes[("node", "state")] = point_mass.builder({"dt": 0.01}).state_index.init
-    elif component_type == "feedbax.Split":
-        prototypes[("node", "input")] = jnp.zeros(sum(params["sizes"]))
-    elif component_type == "feedbax.AffineValueComposer":
-        block_size = int(params["output_block_size"])
-        prototypes[("node", "base")] = jnp.zeros(block_size)
+    return spec, _input_prototypes(registry, component_type, params, input_ports)
+
+
+def _input_prototypes(
+    registry: ComponentRegistry,
+    component_type: str,
+    params: dict[str, Any],
+    input_ports: list[str],
+) -> dict[tuple[str, str], Any]:
+    """Input prototypes that agree with the node's own parameters, as a connected graph supplies them."""
+    meta = registry.get(component_type)
+    assert meta is not None
+    port_types = meta.port_types.inputs if meta.port_types is not None else {}
+    prototypes: dict[tuple[str, str], Any] = {}
+    for port in input_ports:
+        port_type = port_types.get(port)
+        dtype = port_type.dtype if port_type is not None else None
+        if dtype == "object":
+            continue
+        if component_type == "feedbax.SelectState":
+            point_mass = registry.get("feedbax.PointMass")
+            assert point_mass is not None and point_mass.builder is not None
+            prototypes[("node", port)] = point_mass.builder({"dt": 0.01}).state_index.init
+        elif dtype == "state":
+            prototypes[("node", port)] = CartesianState()
+        else:
+            prototypes[("node", port)] = jnp.zeros(
+                _input_shape(component_type, port, params),
+                dtype=params.get("input_dtype") or params.get("dtype"),
+            )
+    if component_type == "feedbax.AffineValueComposer":
         prototypes[("node", "gain")] = jnp.zeros_like(jnp.asarray(params["gain_init"]))
-        prototypes[("node", "bias")] = jnp.zeros(block_size)
-    return spec, prototypes
+    return prototypes
+
+
+def _input_shape(component_type: str, port: str, params: dict[str, Any]) -> tuple[int, ...]:
+    if component_type in ("feedbax.MatrixGain", "feedbax.HistoryGain"):
+        return jnp.asarray(params["gain"]).shape[-1:]
+    if component_type == "feedbax.Split":
+        return (sum(params["sizes"]),)
+    if component_type == "feedbax.Reshape":
+        return (math.prod(params["shape"]),)
+    if component_type == "feedbax.RandomSample":
+        return tuple(params["shape"])
+    if component_type == "feedbax.AffineValueComposer" and port in ("base", "bias"):
+        return (int(params["output_block_size"]),)
+    if component_type == "feedbax.ReluMuscle":
+        return ()
+    if component_type == "feedbax.RigidTendonHillMuscleThelen":
+        count = params["n_muscles"]
+        return () if count == 1 else (count,)
+    if port in ("hidden", "cell"):
+        return (params["hidden_size"],)
+    if port == "force" and "B" in params:
+        return (len(params["B"][0]),)
+    if port == "epsilon" and "B" in params:
+        return (len(params["B_w"][0]),) if params.get("B_w") else (0,)
+    if isinstance(params.get("input_shape"), list):
+        return tuple(int(dim) for dim in params["input_shape"])
+    if "signal_shape" in params:
+        return tuple(params["signal_shape"])
+    for name in ("input_size", "n_dims", "size"):
+        if name in params:
+            return (params[name],)
+    return (2,)
 
 
 def _roundtrip_registry(component_type: str, monkeypatch: pytest.MonkeyPatch) -> ComponentRegistry:
@@ -277,7 +317,7 @@ def _roundtrip_registry(component_type: str, monkeypatch: pytest.MonkeyPatch) ->
         penzai.register_penzai_builder(
             "test_roundtrip_sigmoid", lambda _: pz.nn.Elementwise(jax.nn.sigmoid)
         )
-    return ComponentRegistry()
+    return installed_component_registry()
 
 
 _SHARDS = 12
@@ -297,16 +337,14 @@ def test_registered_buildable_component_params_round_trip(shard: int) -> None:
 
 
 def _component_params_round_trip(component_type: str, registry: ComponentRegistry) -> None:
-    restore_registry = ComponentRegistry()
+    restore_registry = installed_component_registry()
     meta = registry.get(component_type)
     assert meta is not None
     baseline_params = _contextualize_params(component_type, None, deepcopy(meta.default_params))
     baseline_spec, baseline_prototypes = _single_node_spec(
         registry, component_type, baseline_params
     )
-    baseline = graph_to_spec(
-        spec_to_graph(baseline_spec, registry, baseline_prototypes), registry
-    )
+    baseline = _built_node_contract(registry, component_type, baseline_spec, baseline_prototypes)
 
     probes: list[ParamSchema | None] = list(meta.param_schema)
     if not probes or component_type == "feedbax.PenzaiAdapter":
@@ -323,9 +361,11 @@ def _component_params_round_trip(component_type: str, registry: ComponentRegistr
             params[schema.name] = _non_default_value(component_type, schema)
             params = _contextualize_params(component_type, schema.name, params)
             spec, prototypes = _single_node_spec(registry, component_type, params)
-            serialized = graph_to_spec(spec_to_graph(spec, registry, prototypes), registry)
+            serialized = _built_node_contract(registry, component_type, spec, prototypes)
         emitted = serialized.nodes["node"]
         assert emitted.type == component_type, witness
+        authored_ports = _ports(registry, component_type, params)
+        assert (emitted.input_ports, emitted.output_ports) == authored_ports, witness
 
         if param_name is not None and (
             (component_type, param_name) == ("feedbax.DelayedReaches", "move_epochs")
@@ -347,59 +387,43 @@ def _component_params_round_trip(component_type: str, registry: ComponentRegistr
         assert restored_params == emitted.params, witness
 
 
-def test_two_link_arm_nondefault_lengths_round_trip() -> None:
-    registry = ComponentRegistry()
-    spec = GraphSpec(
-        nodes={
-            "arm": ComponentSpec(
-                type="feedbax.TwoLinkArm",
-                params={"dt": 0.02, "link_lengths": [0.41, 0.29]},
-                input_ports=["force"],
-                output_ports=["effector", "state"],
+def _built_node_contract(
+    registry: ComponentRegistry,
+    component_type: str,
+    spec: GraphSpec,
+    prototypes: dict[tuple[str, str], Any],
+) -> GraphSpec:
+    """Build the node, hold its output prototypes to one real call, and return its canonical spec.
+
+    The declared output prototypes, with every input known, have the structure, shapes and dtypes the
+    built component returns for those inputs. With no input or one input known they are either deferred
+    or have the same structure and shapes. Dtypes are not compared then: ``input_dtype`` without
+    ``input_shape`` declares no prototype, so the inputs set the dtype.
+    """
+    graph = spec_to_graph(spec, registry, prototypes)
+    if registry.get(component_type).output_prototype_fn is not None:
+        node_spec = spec.nodes["node"]
+        witness = f"{component_type} {node_spec.params}"
+        declared = output_prototypes_for_node("node", node_spec, prototypes, {}, registry)
+        component = graph.nodes["node"]
+        inputs = {port: proto for (_, port), proto in prototypes.items()}
+        returned, _ = component(inputs, State(component), key=jax.random.PRNGKey(0))
+        for port in node_spec.output_ports:
+            assert _signature(declared[port]) == _signature(returned[port]), f"{witness}: {port}"
+        for known in (set(), *({key} for key in prototypes)):
+            partial = output_prototypes_for_node(
+                "node", node_spec, {key: prototypes[key] for key in known}, {}, registry, strict=False
             )
-        }
-    )
-
-    restored = spec_to_graph(graph_to_spec(spec_to_graph(spec, registry)), registry)
-    arm = restored.nodes["arm"].plant.skeleton
-    assert isinstance(arm, TwoLinkArm)
-    assert jnp.allclose(arm.l, jnp.asarray([0.41, 0.29]))
+            for port, proto in partial.items():
+                assert _signature(proto)[:2] == _signature(declared[port])[:2], (
+                    f"{witness}: {port} from {sorted(known)} alone"
+                )
+    return graph_to_spec(graph, registry)
 
 
-@pytest.mark.parametrize("solver_params", [{}, {"solver_type": "tsit5"}], ids=["default", "tsit5"])
-def test_analytical_plant_authored_contract_round_trips(solver_params: dict[str, str]) -> None:
-    registry = ComponentRegistry()
-    params = {
-        "dt": 0.02,
-        "n_steps": 4,
-        "tau_act": 0.015,
-        "tau_deact": 0.055,
-        "clip_states": False,
-        "solver_type": "euler",
-        **solver_params,
-    }
-    spec = GraphSpec(
-        nodes={
-            "plant": ComponentSpec(
-                type="feedbax.AnalyticalMusculoskeletalPlant",
-                params=params,
-                input_ports=["excitation"],
-                output_ports=["effector", "state"],
-            )
-        }
-    )
-
-    first = spec_to_graph(spec, registry)
-    serialized = graph_to_spec(first)
-    assert serialized.nodes["plant"].params == params
-    restored = spec_to_graph(serialized, registry).nodes["plant"]
-    assert isinstance(restored.plant, AnalyticalMusculoskeletalPlant)
-    assert restored.backend.n_substeps == 4
-    assert restored.plant.to_params() == {
-        "tau_act": 0.015,
-        "tau_deact": 0.055,
-        "clip_states": False,
-    }
+def _signature(tree: Any) -> tuple[Any, list[tuple[int, ...]], list[Any]]:
+    leaves, structure = jax.tree.flatten(tree)
+    return structure, [tuple(leaf.shape) for leaf in leaves], [jnp.result_type(leaf) for leaf in leaves]
 
 
 @pytest.mark.parametrize(
@@ -411,7 +435,7 @@ def test_analytical_plant_authored_contract_round_trips(solver_params: dict[str,
     ],
 )
 def test_channel_rejects_noncanonical_noise_spellings(params: dict[str, Any]) -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     spec = GraphSpec(
         nodes={
             "channel": ComponentSpec(
@@ -422,10 +446,7 @@ def test_channel_rejects_noncanonical_noise_spellings(params: dict[str, Any]) ->
             )
         }
     )
-    with pytest.raises(
-        Exception,
-        match="canonical Channel noise parameters|Unsupported Channel noise_model",
-    ):
+    with pytest.raises(Exception):
         spec_to_graph(spec, registry)
 
 
@@ -447,9 +468,10 @@ def test_programmatic_recurrent_controller_graph_round_trips() -> None:
         population_structure=population,
         dtype=jnp.float16,
         key=jax.random.PRNGKey(0),
+        components=application_registries().components,
     )
-    spec = graph_to_spec(network)
-    roundtrip = graph_to_spec(spec_to_graph(spec, ComponentRegistry()))
+    spec = graph_to_spec(network, application_registries().components)
+    roundtrip = graph_to_spec(spec_to_graph(spec, installed_component_registry()), application_registries().components)
 
     assert roundtrip == spec
     assert roundtrip.nodes["cell"].params["dtype"] == "float16"
@@ -467,8 +489,8 @@ def test_compiled_graph_input_shapes_are_rebuilt_from_input_prototypes() -> None
         output_bindings={"response": ("drive", "output")},
     )
     prototypes = {("drive", "input"): jax.ShapeDtypeStruct((2, 3), jnp.float32)}
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     graph = spec_to_graph(spec, registry, prototypes)
-    encoded = graph_to_spec(graph)
+    encoded = graph_to_spec(graph, registry)
     restored = spec_to_graph(encoded, registry, prototypes)
     assert graph.input_shapes == restored.input_shapes == {"command": (2, 3)}

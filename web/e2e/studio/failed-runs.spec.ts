@@ -4,6 +4,8 @@ import { fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain'
 import { reveal } from './fixtures/controls';
 import { watchInspector } from './fixtures/inspectorWatch';
 import { failStep, holdSource, hostReasons } from './fixtures/stepConditions';
+import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
+import { runsPanel, runsTable, tab, windowInspector } from './fixtures/page';
 
 // Every Train fails at once on this backend, with the Host's reason.
 test.use({ viewport: { width: 1440, height: 1600 }, studioBackend: 'conditions' });
@@ -13,8 +15,8 @@ test('a failed Train run draws the Host\'s reason in its row', { tag: '@jobs' },
   const jobs = await failStep(request, projectPath, snapshot.revision, 'train');
   await page.goto('/?project=' + snapshot.project_id);
   await mapStep(page, 'train').press('Enter');
-  const rows = page.getByRole('tabpanel', { name: 'Runs', exact: true }).getByRole('table', { name: 'Runs', exact: true })
-    .getByRole('row').filter({ hasText: 'Failed' });
+  const rows = runsPanel(page).getByRole('table', { name: studioName('runs'), exact: true })
+    .getByRole('row').filter({ hasText: studioRunStatus('failed') });
   await expect(rows).toHaveCount(jobs.length, { timeout: jobTimeout });
   const [reason, ...others] = new Set(await hostReasons(request, jobs));
   expect(others).toEqual([]);
@@ -26,7 +28,7 @@ test('Run is acknowledged while it is submitted, and a disabled Run says why', {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
   await page.goto('/?project=' + snapshot.project_id);
   await mapStep(page, 'train').press('Enter');
-  const run = page.getByRole('tabpanel', { name: 'Runs', exact: true }).getByRole('button', { name: 'Run', exact: true }).first();
+  const run = runsPanel(page).getByRole('button', { name: studioName('run'), exact: true }).first();
   await expect(run).toBeEnabled();
   const admit = await holdSource(studio, 'admission-gate');
   const submitted = page.waitForResponse((response) => response.request().method() === 'POST'
@@ -50,18 +52,18 @@ test('Run is acknowledged while it is submitted, and a disabled Run says why', {
 async function chooseFailedRun(page: Page, request: APIRequestContext) {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
   const jobs = await failStep(request, projectPath, snapshot.revision, 'train');
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const inspector = windowInspector(page);
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Runs', exact: true }).click();
-  await reveal(page, 'Inspector');
-  const failed = page.getByRole('table', { name: 'Runs', exact: true }).getByRole('row').filter({ hasText: 'Failed' });
+  await tab(page, 'runs').click();
+  await reveal(page, 'inspector');
+  const failed = runsTable(page).getByRole('row').filter({ hasText: studioRunStatus('failed') });
   await expect(failed).toHaveCount(1, { timeout: jobTimeout });
   const [reason] = await hostReasons(request, jobs);
   await failed.getByRole('button').first().click();
   await expect(inspector.getByText(reason)).toBeVisible();
   await expect(inspector.locator('[aria-busy="true"]')).toHaveCount(0);
-  return { inspector, reason, batches: inspector.getByRole('textbox', { name: 'Batches', exact: true }) };
+  return { inspector, reason, batches: inspector.getByRole('textbox', { name: studioName('batches'), exact: true }) };
 }
 
 // Catches: a chosen run's fields drawn before its reasons, which push them down when they are read.

@@ -4,8 +4,8 @@ import { analysisDocumentSchemaId, type StudioProjectSnapshot } from '../../src/
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { reveal } from './fixtures/controls';
 import { payloadOf, trainPlan } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
+import { runsPanel, tab, windowInspector } from './fixtures/page';
 
 // Catches an Analyze node whose Inspector shows no Keep or no size; a Stop Keeping Result that asks when no kept result
 // exists, saves nothing on Leave, or removes the output on Leave; a Remove Kept Results that leaves the output looking
@@ -14,9 +14,8 @@ test.use({ viewport: { width: 1440, height: 900 } });
 test('Stop Keeping Result asks about the kept result, Remove Kept Results shows Not kept, and Recompute Result shows its values', { tag: '@jobs' }, async ({ page, request, studio }) => {
   const project: string = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.keep_result', 'seed', studio.home, 'keep-result'));
   const path = '/api/projects/' + project;
-  const tab = (name: string) => page.getByRole('tab', { name, exact: true });
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  const keep = inspector.getByRole('checkbox', { name: 'Keep', exact: true });
+  const inspector = windowInspector(page);
+  const keep = inspector.getByRole('checkbox', { name: studioName('keep'), exact: true });
   const size = inspector.locator('[data-result-size]');
   const element = async (wanted: string) => (await trainPlan(request, path)).window_map!.analysis_elements!
     .find(({ name }) => name === wanted)!.requests[0];
@@ -26,7 +25,7 @@ test('Stop Keeping Result asks about the kept result, Remove Kept Results shows 
   const asked = page.getByRole('dialog', { name: /^1 kept result · [0-9.,]+\s[kMG]?B$/ });
   async function palette(name: RegExp) {
     await page.keyboard.press('ControlOrMeta+K');
-    await page.getByRole('dialog', { name: 'Command Palette' }).getByRole('option', { name }).click();
+    await page.getByRole('dialog', { name: studioName('commandPalette') }).getByRole('option', { name }).click();
   }
   async function stopKeeping() {
     await palette(/^Stop Keeping Result Align\b/);
@@ -34,16 +33,16 @@ test('Stop Keeping Result asks about the kept result, Remove Kept Results shows 
 
   await page.goto('/?project=' + encodeURIComponent(project));
   await mapStep(page, 'analyze').click();
-  await tab('Runs').click();
+  await tab(page, 'runs').click();
   const admitted = posted('/train-runs', page);
-  await page.getByRole('tabpanel', { name: 'Runs', exact: true }).getByRole('button', { name: 'Run', exact: true }).click();
+  await runsPanel(page).getByRole('button', { name: studioName('run'), exact: true }).click();
   expect((await admitted).status()).toBe(202);
   await expect.poll(async () => (await element('align')).status, { timeout: jobTimeout }).toBe('succeeded');
   const summarized = (await element('summarize')).result!.job_id;
 
-  await tab('Analysis').click();
-  await page.getByRole('tabpanel', { name: 'Analysis', exact: true }).getByRole('group', { name: 'Select Align', exact: true }).click();
-  await reveal(page, 'Inspector');
+  await tab(page, 'analysis').click();
+  await page.getByRole('tabpanel', { name: studioName('analysis'), exact: true }).getByRole('group', { name: 'Select Align', exact: true }).click();
+  await reveal(page, 'inspector');
   await expect(keep).toBeChecked();
   await expect(size).toHaveText(/^[0-9.,]+\s[kMG]?B$/);
   const kept = await size.textContent();
@@ -52,7 +51,7 @@ test('Stop Keeping Result asks about the kept result, Remove Kept Results shows 
   await stopKeeping();
   await expect(asked).toBeVisible();
   const leaving = patched();
-  await asked.getByRole('button', { name: 'Leave', exact: true }).click();
+  await asked.getByRole('button', { name: studioName('leave'), exact: true }).click();
   const saved = await leaving;
   expect(saved.ok(), await saved.text()).toBe(true);
   const stored = payloadOf(await saved.json() as StudioProjectSnapshot, 'velocity-analysis', analysisDocumentSchemaId);
@@ -65,12 +64,12 @@ test('Stop Keeping Result asks about the kept result, Remove Kept Results shows 
   await expect(keep).toBeChecked();
   await stopKeeping();
   const removing = posted('/result-keeping/remove-kept', page);
-  await asked.getByRole('button', { name: 'Remove Kept Results', exact: true }).click();
+  await asked.getByRole('button', { name: studioName('removeKeptResults'), exact: true }).click();
   const removed = await removing;
   expect(removed.ok(), await removed.text()).toBe(true);
   await expect(keep).not.toBeChecked();
-  await expect(size).toHaveText('Not kept');
-  await expect(inspector.getByRole('status')).toHaveText('Done');
+  await expect(size).toHaveText(studioName('notKept'));
+  await expect(inspector.getByRole('status')).toHaveText(studioRunStatus('succeeded'));
   expect((await element('align')).result?.not_kept).toBe(true);
   const reader = await element('summarize');
   expect([reader.status, reader.result?.job_id, reader.result?.validity?.state]).toEqual(['succeeded', summarized, 'current']);
@@ -84,14 +83,14 @@ test('Stop Keeping Result asks about the kept result, Remove Kept Results shows 
   await expect(keep).not.toBeChecked();
   await expect(page.getByRole('dialog', { name: /kept result/ })).toHaveCount(0);
 
-  await tab('Results').click();
-  const results = page.getByRole('tabpanel', { name: 'Results', exact: true }).getByRole('region', { name: 'Align', exact: true });
+  await tab(page, 'results').click();
+  const results = page.getByRole('tabpanel', { name: studioName('results'), exact: true }).getByRole('region', { name: studioName('meanAlign'), exact: true });
   const values = results.getByRole('table', { name: /^Values / });
-  await expect(results.getByText('Not kept', { exact: true })).toBeVisible();
+  await expect(results.getByText(studioName('notKept'), { exact: true })).toBeVisible();
   await expect(values).toHaveCount(0);
   const recomputing = posted('/result-keeping/recompute', page);
   await results.getByRole('button', { name: /^Recompute Result Align\b/ }).click();
   expect((await recomputing).status()).toBe(202);
   await expect(values).toBeVisible({ timeout: jobTimeout });
-  await expect(results.getByText('Not kept', { exact: true })).toHaveCount(0);
+  await expect(results.getByText(studioName('notKept'), { exact: true })).toHaveCount(0);
 });

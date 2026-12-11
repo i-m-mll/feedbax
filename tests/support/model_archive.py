@@ -9,7 +9,7 @@ import jax
 import jax.numpy as jnp
 
 from feedbax._frozen_json import thaw_json
-from feedbax.application.bundle import new_application_registry_bundle
+from tests.support.application_registry import new_application_registry_bundle
 from feedbax.contracts.stored_model import StoredModelDocument
 from feedbax.contracts.task_document import StoredTaskDocument
 from feedbax.examples import load_shipped_projects

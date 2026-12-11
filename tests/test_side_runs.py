@@ -4,8 +4,6 @@ import json
 from datetime import UTC, datetime
 
 import pytest
-
-from feedbax.application.composition import load_application
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_sweep import SetValue
 from feedbax.contracts.side_run import side_run_scope
@@ -21,8 +19,9 @@ from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.set_authoring import set_edit
 from feedbax.web.services.side_runs import SideRunRefused, SideRuns, side_run_address
-from tests.support.host import job_row, token, wait_until
+from tests.support.host import ended, job_row, token
 from tests.support.managed_train_fixture import managed_stored_train_payload
+from tests.support.application_registry import application_registries
 
 _RATE = "settings.optimizer.learning_rate.value"
 _SLOW = RunKey("default", "train", "rate=slow")
@@ -43,21 +42,14 @@ def _train_step() -> dict:
 @pytest.fixture
 def setup(inline_host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    registries = load_application().bundle
-    folders = ProjectFolderService(
-        tmp_path / "projects", components=registries.components, functions=registries.expression_functions,
-        python_tasks=registries.python_tasks, training_methods=registries.training_methods,
-    )
+    registries = application_registries()
+    folders = ProjectFolderService(tmp_path / "projects", registries)
     snapshot = folders.new("sides").snapshot
     snapshot = folders.create_files(snapshot.project_id, StudioProjectCreateFiles.model_validate({
         "revision": snapshot.revision, "files": [{"kind": "step", "id": "train", "step": _train_step()}],
     })).snapshot
     jobs = JobService(inline_host, registries)
     return inline_host, folders, jobs, SideRuns(folders, jobs), snapshot.project_id
-
-
-def _finished(host, job_id):
-    return wait_until(lambda: (row if (row := job_row(host, job_id)) and row["outcome"] is not None else None))
 
 
 def _refs(folders, project) -> list[str]:
@@ -91,12 +83,17 @@ def test_a_copy_has_one_request_under_any_value_id_and_as_an_exception():
         for value in ("run", "run-3")
     ]
     requests = [
-        compile_project(edited).row(RunKey("default", "train", f"rate=slow--run={value}")).request_id
+        compile_project(
+            edited, application_registries(),
+        ).row(RunKey("default", "train", f"rate=slow--run={value}")).request_id
         for edited, value in zip(under, ("run", "run-3"), strict=True)
     ]
-    exception = compile_project(project({"exceptions": {"changed": {"where": {"rows": ["rate=slow"]}, "patches": patch}}}))
+    exception = compile_project(
+        project({"exceptions": {"changed": {"where": {"rows": ["rate=slow"]}, "patches": patch}}}),
+        application_registries(),
+    )
     assert requests[0] == requests[1] == exception.row(_SLOW).request_id
-    assert requests[0] != compile_project(project({})).row(_SLOW).request_id
+    assert requests[0] != compile_project(project({}), application_registries()).row(_SLOW).request_id
 
 
 def test_a_side_run_changes_nothing_in_the_project_and_promotes_to_a_copy_with_its_result(setup):
@@ -112,7 +109,7 @@ def test_a_side_run_changes_nothing_in_the_project_and_promotes_to_a_copy_with_i
     assert folders.read_plan(project, revision=None).revision == revision
     rows = dict(before[0])
     assert record.request_id not in rows.values()
-    done = _finished(host, item.job_id)
+    done = ended(host, item.job_id)
     assert done["state"] == "succeeded", done["outcome"]
     assert done["data"]["side_run"] == record.id
 
@@ -145,7 +142,7 @@ def test_a_side_run_changes_nothing_in_the_project_and_promotes_to_a_copy_with_i
 def test_a_launch_reuses_a_result_is_refused_as_a_row_and_dismiss_keeps_the_result(setup):
     host, folders, jobs, side_runs, project = setup
     record, submission = side_runs.launch(project, _SLOW, _CHANGE, token=token("first"))
-    _finished(host, submission.items[0].job_id)
+    ended(host, submission.items[0].job_id)
     side_runs.dismiss(project, record.id)
     assert _refs(folders, project) == []
 
@@ -177,7 +174,7 @@ def test_a_changed_step_keeps_the_side_run_on_promote_and_refuses_its_rerun(setu
     with pytest.raises(SideRunRefused) as refused:
         side_runs.dismiss(project, record.id)
     assert refused.value.code == "side_run_live" or job_row(host, live)["outcome"] is not None
-    _finished(host, live)
+    ended(host, live)
 
     settled = folders.read_plan(project, revision=None)
     step = settled.project_root / "steps" / "train.json"
@@ -198,7 +195,7 @@ def test_a_changed_step_keeps_the_side_run_on_promote_and_refuses_its_rerun(setu
 def test_a_side_run_is_a_store_root_and_retiring_its_request_removes_it(setup):
     host, folders, jobs, side_runs, project = setup
     record, submission = side_runs.launch(project, _SLOW, _CHANGE, token=token("launch"))
-    _finished(host, submission.items[0].job_id)
+    ended(host, submission.items[0].job_id)
     settled = folders.read_plan(project, revision=None)
     store = ImmutableArtifactBlobProvider(settled.store_path)
     measured = measure_store(store, now=datetime.now(UTC), keep_superseded_days=0)

@@ -7,8 +7,8 @@ import { pick, popupListbox } from './fixtures/controls';
 import { hold } from './fixtures/heldRequest';
 import { analyzeCatalog, choiceLabel } from './fixtures/serviceViews';
 import { expect, test, type Studio } from './fixtures/studio';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { tab, windowInspector } from './fixtures/page';
 
 const catchKey = '/v1/task/variable/catch';
 /** Where the layer stores the direction its Y selects, `x`. */
@@ -20,15 +20,15 @@ async function openFigure(page: Page, request: APIRequestContext, studio: Studio
     'web.e2e.studio.fixtures.canonical_evaluate', 'seed-member-figure', studio.home, name,
   ));
   const path = '/api/projects/' + project;
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  const rows = inspector.getByRole('tree', { name: 'Layers', exact: true }).getByRole('treeitem');
+  const inspector = windowInspector(page);
+  const rows = inspector.getByRole('tree', { name: studioName('layers'), exact: true }).getByRole('treeitem');
   const catalog = () => analyzeCatalog(request, path, 'analyze');
   return {
     path, inspector, rows, catalog,
     authoring: path + '/authoring/analyze',
     document: join(studio.home, 'state', 'web', 'projects', name, 'documents', 'analysis.json'),
     addGroup: inspector.getByRole('combobox', { name: 'Add Group', exact: true }),
-    groups: inspector.getByRole('group', { name: 'Group', exact: true }).getByRole('listitem'),
+    groups: inspector.getByRole('group', { name: studioName('group'), exact: true }).getByRole('listitem'),
     /** The field of the direction Y selects, and the label of each direction. */
     direction: async () => {
       const { selection } = (await catalog()).figure_inputs!.states;
@@ -48,8 +48,8 @@ async function openFigure(page: Page, request: APIRequestContext, studio: Studio
     show: async () => {
       await page.goto('/?project=' + encodeURIComponent(project));
       await mapStep(page, 'analyze').click();
-      await page.getByRole('tab', { name: 'Figures', exact: true }).click();
-      await page.getByRole('tabpanel', { name: 'Figures', exact: true }).getByRole('button', { name: 'Positions', exact: true }).click();
+      await tab(page, 'figures').click();
+      await page.getByRole('tabpanel', { name: studioName('figures'), exact: true }).getByRole('button', { name: 'Positions', exact: true }).click();
       await rows.first().click();
     },
   };
@@ -140,7 +140,7 @@ test('a figure adopted from disk during an edit shows the disk\'s value and its 
   line.style.label = 'Written outside';
   await writeFile(document + '.outside', JSON.stringify(analysis, null, 4) + '\n');
   await rename(document + '.outside', document);
-  await expect(inspector.getByRole('textbox', { name: 'Label', exact: true })).toHaveValue('Written outside');
+  await expect(inspector.getByRole('textbox', { name: studioName('label'), exact: true })).toHaveValue('Written outside');
   const reviewed = page.waitForResponse((response) => new URL(response.url()).pathname === authoring
     && !isRead(response.request().postDataJSON()));
   review.release();
@@ -174,8 +174,8 @@ test('a layer is in the tree before the catalog names it', async ({ page, reques
   const release = await holdReads(page, authoring);
   const added = page.waitForResponse((response) => new URL(response.url()).pathname === authoring
     && !isRead(response.request().postDataJSON()));
-  await inspector.getByRole('button', { name: 'Add Mark', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Points', exact: true }).click();
+  await inspector.getByRole('button', { name: studioName('addMark'), exact: true }).click();
+  await page.getByRole('menuitem', { name: studioName('points'), exact: true }).click();
   const { created_layer: key } = await (await added).json() as StudioAnalyzeAuthoring;
   await expect(rows).toHaveCount(before + 1);
   await expect(rows.nth(1).locator('[aria-busy="true"]')).toHaveCount(1);

@@ -23,11 +23,7 @@ from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider
 from tests.support.saved_project import save_project
 from tests.support.canonical_evaluate_admission import managed_evaluation_definition
 from tests.support.host import token, wait_until
-
-
-@pytest.fixture
-def host(inline_host):
-    return inline_host
+from tests.support.application_registry import application_registries
 
 
 def test_unprofiled_session_request_keeps_its_saved_identity():
@@ -43,12 +39,12 @@ def test_unprofiled_session_request_keeps_its_saved_identity():
     assert named.digest != restored.digest and named.placement.profile == "demo"
 
 
-def test_target_catalog_and_default_saved_submission_share_one_contract(tmp_path, host, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_target_catalog_and_default_saved_submission_share_one_contract(tmp_path, inline_host, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    host.policy(compute=1)
+    inline_host.policy(compute=1)
     root = tmp_path / "projects"
-    folders = ProjectFolderService(root)
+    folders = ProjectFolderService(root, application_registries())
     save_project(folders.root / "reaching", Project.model_validate(managed_evaluation_definition()))
     provider = LocalVenueProvider(tmp_path / "venue")
     ready = SessionTargetProfile(
@@ -84,7 +80,7 @@ def test_target_catalog_and_default_saved_submission_share_one_contract(tmp_path
         request = {"revision": before.revision, "run_keys": [asdict(key)], "token": token("placement-test")}
         denied = client.post(url, json=request | {"target": "missing"})
         assert denied.status_code == 409 and "approve" in denied.text
-        assert host.jobs(project=before.project_id) == []
+        assert inline_host.jobs(project=before.project_id) == []
         response = client.post(url, json=request)
         assert response.status_code == 202, response.text
         submission = response.json()
@@ -98,7 +94,7 @@ def test_target_catalog_and_default_saved_submission_share_one_contract(tmp_path
             service.admit_plan(folders, before, run_keys=(key,), token=token("wrong-host"), placement=remote)
 
         def finished():
-            (job,) = host.jobs(project=before.project_id, job_id=job_id)
+            (job,) = inline_host.jobs(project=before.project_id, job_id=job_id)
             return job if job["outcome"] is not None else None
 
         job = wait_until(finished)

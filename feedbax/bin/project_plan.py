@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from feedbax.application.stored_regions import project_holders
 from feedbax.bin.project_commands import CommandBackend, CommandOutput, configure_selection
 
 from feedbax._atomic import write_bytes_atomic
@@ -35,7 +34,7 @@ from feedbax.planner.project_plan import (
     compile_project,
     diff_plan_requests,
 )
-from feedbax.planner.project_plan_io import (
+from feedbax.planner.plan_requests import (
     dump_plan_requests,
     load_plan_requests,
     run_key,
@@ -44,11 +43,14 @@ from feedbax.planner.project_plan_io import (
 from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic
 from feedbax.contracts.project_sweep import DEFAULT_SWEEP_ROW
 from feedbax.contracts.result_address import (
-    AddressProblem, ResultAddress, ResultTarget, parse_labels, row_names, row_selector, selects,
+    AddressProblem, ResultAddress, ResultTarget, parse_labels, project_holders, row_names, row_selector, selects,
 )
+from feedbax.application.stored_regions import StoredRegionRegistries
+from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.persistence.project_subject import terminal_train_reader
 
 if TYPE_CHECKING:
+    from feedbax.application.bundle import ApplicationRegistryBundle
     from feedbax.project_folder import ProjectFolderLocation
 
 
@@ -84,6 +86,7 @@ type _Targets = Mapping[str, tuple[ResultTarget, ...]] | None
 
 def _targets(
     output: CommandOutput, plan: ProjectPlan, addresses: list[str], variants: tuple[str, ...] | None,
+    regions: StoredRegionResolver,
 ) -> _Targets | int:
     """Each variant's resolved targets of ``addresses``, None when none are given, or 2 after reporting a refusal."""
     if not addresses:
@@ -99,7 +102,7 @@ def _targets(
         problems = []
         for variant in scope:
             project = plan.variant_projects[variant]
-            resolved = project_holders(project).resolve(address, project.steps)
+            resolved = project_holders(project, regions=regions).resolve(address, project.steps)
             if isinstance(resolved, AddressProblem):
                 problems.append(resolved)
             else:
@@ -198,19 +201,18 @@ def _write_review(
         output.write(f"{_address(key, plan)} {status} {request.request_id}{sources}{upstream}")
 
 
-def _read_baseline(path: Path) -> tuple[PlanRequests, tuple[str, ...] | None]:
-    from feedbax.application.composition import load_application
-
+def _read_baseline(
+    path: Path, registries: ApplicationRegistryBundle,
+) -> tuple[PlanRequests, tuple[str, ...] | None]:
     try:
-        return load_plan_requests(path.read_bytes(), load_application().bundle)
+        return load_plan_requests(path.read_bytes(), registries)
     except (ValueError, RecursionError) as error:
         raise ProjectReadError(path, str(error)) from error
 
 
 def _read_plan(
-    project_dir: Path, *, capture_sources: bool = False,
+    project_dir: Path, registries: ApplicationRegistryBundle, *, capture_sources: bool = False,
 ) -> tuple[ProjectFolderLocation, TextProject, ProjectPlan, set[Path], dict[str, bytes]]:
-    from feedbax.application.composition import load_application
     from feedbax.project_folder import ProjectFolderInvalid, ProjectFolderLocation, ProjectFolderNotFound
     from feedbax.project_model_assets import portable_model_reader
 
@@ -223,7 +225,6 @@ def _read_plan(
     except (ProjectFolderInvalid, ProjectFolderNotFound) as error:
         raise ProjectReadError(root, str(error)) from error
 
-    registry = load_application().bundle
     external = TextProjectExternalInputs(text)
     observed: dict[str, bytes] = {}
 
@@ -235,13 +236,10 @@ def _read_plan(
     store = text.store_path
     readers = BaseReaders(
         external=read, figure_external=read, terminal_train=terminal_train_reader(store),
-        imported_model=portable_model_reader(text.root, store, registry.components),
+        imported_model=portable_model_reader(text.root, store, registries.components),
     )
     return location, text, compile_project(
-        text.project, operations=registry.operations, components=registry.components,
-        functions=registry.expression_functions, python_tasks=registry.python_tasks,
-        figure_templates=registry.figure_templates,
-        readers=readers, capture_sources=capture_sources,
+        text.project, registries, readers=readers, capture_sources=capture_sources,
     ), external.paths, observed
 
 
@@ -289,9 +287,9 @@ def write_row_problems(output: CommandOutput, plan: ProjectPlan, variants: tuple
         output.row_problem(problem, run=_address(RunKey(problem.variant, problem.step, problem.row), plan))
 
 
-def _plan(args: argparse.Namespace, output: CommandOutput) -> int:
+def _plan(args: argparse.Namespace, output: CommandOutput, registries: ApplicationRegistryBundle) -> int:
     location, text, plan, external_paths, observed = _read_plan(
-        args.project_dir, capture_sources=args.out is not None or args.check is not None,
+        args.project_dir, registries, capture_sources=args.out is not None or args.check is not None,
     )
     current = PlanRequests.from_plan(plan)
     if current.source_index is not None:
@@ -300,7 +298,7 @@ def _plan(args: argparse.Namespace, output: CommandOutput) -> int:
     variants = _variants(args.variant)
     before = None
     if args.check is not None:
-        before, saved_variants = _read_baseline(args.check)
+        before, saved_variants = _read_baseline(args.check, registries)
         if (
             saved_variants is not None
             and variants is not None
@@ -311,7 +309,7 @@ def _plan(args: argparse.Namespace, output: CommandOutput) -> int:
         known_variants.update(saved_variants or ())
         known_variants.update(run_key(key).variant for key in before.entries)
     _validate_variants(text.root, variants, known_variants)
-    targets = _targets(output, plan, args.addresses, variants)
+    targets = _targets(output, plan, args.addresses, variants, StoredRegionRegistries(registries))
     if isinstance(targets, int):
         return targets
     scoped = select_plan_requests(current, variants)
@@ -364,8 +362,10 @@ def _plan(args: argparse.Namespace, output: CommandOutput) -> int:
 
 
 def run(args: argparse.Namespace, output: CommandOutput) -> int:
+    from feedbax.application.composition import load_application
+
     try:
-        return _plan(args, output)
+        return _plan(args, output, load_application().bundle)
     except (ProjectReadError, OSError) as error:
         output.failure(error, path=args.project_dir)
         return 2
@@ -383,12 +383,12 @@ def run_status(args: argparse.Namespace, output: CommandOutput, backend: Command
     from feedbax.web.services.project_plan import TrainRowHistory
 
     jobs = backend.state.job_service
+    variants = _variants(args.variant)
     try:
-        view = backend.read_project(args.project_dir)
+        view = backend.read_project(args.project_dir, args.addresses, variants=variants, status=output.status)
         plan = view.settled.plan
-        variants = _variants(args.variant)
         _validate_variants(view.settled.project_root, variants, set(plan.variants))
-        targets = _targets(output, plan, args.addresses, variants)
+        targets = _targets(output, plan, args.addresses, variants, backend.state.project_folders.regions)
         if isinstance(targets, int):
             return targets
         problems = write_diagnostics(

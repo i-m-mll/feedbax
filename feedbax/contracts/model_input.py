@@ -23,7 +23,7 @@ from feedbax.contracts.request_refs import (
 )
 from feedbax.contracts.strict_json import strict_json_loads, strict_model_validate_json, strict_validate_json
 from feedbax.contracts.task_document import (
-    PYTHON_TASK_SCHEMA_ID, STORED_TASK_DOCUMENT_SCHEMA_ID, PythonTaskSelection, StoredTaskDocument, TaskDocument,
+    PYTHON_TASK_SCHEMA_ID, STORED_TASK_DOCUMENT_SCHEMA_ID, PythonTaskSelection, StoredTaskDocument, TaskDocument, TaskSource,
 )
 
 if TYPE_CHECKING:
@@ -93,10 +93,9 @@ class SynthesizedModelSource(ParameterModelSource):
 type ModelSource = Annotated[
     InitialModelSource | CheckpointModelSource | SynthesizedModelSource, Field(discriminator="kind"),
 ]
-type TaskInputSource = TaskDocument | PythonTaskSelection
-type DocumentInput = InitialModelSource | TaskInputSource | ObjectiveDocument | ImportedModelSource
+type DocumentInput = InitialModelSource | TaskSource | ObjectiveDocument | ImportedModelSource
 
-_TASK_INPUT = TypeAdapter(TaskInputSource)
+_TASK_INPUT = TypeAdapter(TaskSource)
 DOCUMENT_INPUT_MEDIA_TYPES = frozenset((
     INITIAL_MODEL_MEDIA_TYPE, TASK_INPUT_MEDIA_TYPE, OBJECTIVE_INPUT_MEDIA_TYPE, IMPORTED_MODEL_MEDIA_TYPE,
 ))

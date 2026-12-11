@@ -3,7 +3,6 @@
 from copy import deepcopy
 import re
 
-import pytest
 
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import RunKey, compile_project
@@ -11,18 +10,13 @@ from feedbax.contracts.request_refs import BestRank, ProductRef
 from feedbax.contracts.studio_project import StudioProjectPatchBatch
 from feedbax.contracts.studio_subset import StudioSubsetToRowsRequest
 from feedbax.jobs import JobService
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.host import run_rows
 from tests.support.saved_project import save_project
 from tests.support.saved_best_evaluate import authored_best
 from tests.support.list_subsets import rates, listed_best
-
-
-@pytest.fixture
-def host(inline_host):
-    return inline_host
 
 
 def _subjects(plan):
@@ -31,7 +25,7 @@ def _subjects(plan):
 
 
 def test_each_selection_ranks_its_own_step_by_name_and_records_its_subset():
-    plan = compile_project(Project.model_validate(listed_best()))
+    plan = compile_project(Project.model_validate(listed_best()), application_registries())
     assert not plan.diagnostics, plan.diagnostics
     subsets = {key[2]: subset for key, subset in plan.subsets.items() if key[1] == "baseline"}
     assert set(subsets) == {"subject.0", "subject.1", "subject.2"}
@@ -48,7 +42,7 @@ def test_each_selection_ranks_its_own_step_by_name_and_records_its_subset():
 
     edited = listed_best()
     edited["steps"]["train_b"]["sweep"] = rates({"d": 0.004, "e": 0.0005, "f": 0.0015, "g": 0.0025})
-    after = compile_project(Project.model_validate(edited))
+    after = compile_project(Project.model_validate(edited), application_registries())
     assert not after.diagnostics, after.diagnostics
     before_requests = {run.key.row: run.request_id for run in plan.runs if run.kind == "evaluate"}
     after_requests = {run.key.row: run.request_id for run in after.runs if run.kind == "evaluate"}
@@ -65,7 +59,7 @@ def test_a_second_measured_selection_of_one_step_takes_the_next_suffix():
     subject = raw["steps"]["baseline"]["inputs"]["subject"]
     subject[1] = deepcopy(subject[0])
     subject[1]["where"]["rule"] = "highest 2 train_loss"
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert not plan.diagnostics, plan.diagnostics
     assert plan.subsets["default", "baseline", "subject.1"].ranks == ("train-2/rank-1", "train-2/rank-2")
 
@@ -77,19 +71,19 @@ def test_a_refused_best_lands_on_its_own_selection():
     raw["documents"]["fewer-trials"] = task
     patches = raw["steps"]["train_b"]["sweep"]["axes"]["rate"]["values"]["e"]["patches"]
     patches["trial_documents.task"] = {"value": {"document": "fewer-trials"}}
-    problems = compile_project(Project.model_validate(raw)).diagnostics
+    problems = compile_project(Project.model_validate(raw), application_registries()).diagnostics
     assert problems and {(problem.step, problem.path) for problem in problems} == {
         ("baseline", "inputs.subject.1.where.rule"),
     }
 
 
-def test_to_rows_freezes_one_selection_and_leaves_the_others_measured(host, tmp_path, monkeypatch):
+def test_to_rows_freezes_one_selection_and_leaves_the_others_measured(inline_host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    host.policy(compute=2)
+    inline_host.policy(compute=2)
     project = "listed-best"
-    folders = ProjectFolderService(tmp_path / "projects")
-    jobs = JobService(host, new_application_registry_bundle())
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
+    jobs = JobService(inline_host, new_application_registry_bundle())
     service = ProjectPlanService(folders, jobs)
     authored = listed_best()
     for step in ("train", "train_b"):
@@ -124,7 +118,7 @@ def test_to_rows_freezes_one_selection_and_leaves_the_others_measured(host, tmp_
         revision=saved.revision, variant="default", step="baseline", input="subject.0",
         attempts=[attempts[key] for key in first],
     ))
-    snapshot = folders.patch(project, StudioProjectPatchBatch(revision=edit.revision, files=edit.files))
+    snapshot = folders.patch_snapshot(project, StudioProjectPatchBatch(revision=edit.revision, files=edit.files))
     subject = snapshot.project.steps["baseline"].inputs["subject"]
     assert [row.key for row in subject[0].where.bound_ranks] == first
     assert subject[1:] == Project.model_validate(authored).steps["baseline"].inputs["subject"][1:]
@@ -157,7 +151,7 @@ def test_grouped_ranks_of_listed_steps_are_named_and_selected_by_key():
         {"step": "train", "checkpoint": "last", "where": deepcopy(best)},
         {"step": "train_b", "checkpoint": "last", "where": deepcopy(best)},
     ]
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert not plan.diagnostics, plan.diagnostics
     runs = {run.inputs["subject"].member.key: run for run in plan.runs if run.kind == "evaluate"}
     assert sorted(runs) == [
@@ -169,7 +163,7 @@ def test_grouped_ranks_of_listed_steps_are_named_and_selected_by_key():
     steps["baseline"]["sweep"]["exceptions"] = {"dropped": {
         "where": {"rule": 'subject="train_b/rate=a/rank-1"'}, "exclude": True,
     }}
-    excepted = compile_project(Project.model_validate(raw))
+    excepted = compile_project(Project.model_validate(raw), application_registries())
     assert not excepted.diagnostics, excepted.diagnostics
     assert {run.inputs["subject"].member.key for run in excepted.runs if run.kind == "evaluate"} == (
         set(runs) - {"train_b/rate=a/rank-1"}

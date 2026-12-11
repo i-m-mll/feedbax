@@ -15,7 +15,7 @@ from feedbax.contracts.stored_model import StoredModelDocument
 from feedbax.contracts.model_edit import ModelProjectionRequest, ModelTaskSignal
 from feedbax.contracts.objective_document import StoredObjectiveDocument
 from feedbax.planner.project_plan import RunKey, SelectedRunDefinition
-from feedbax.contracts.task_document import PythonTaskSelection, StoredTaskDocument, TaskDocument
+from feedbax.contracts.task_document import TaskSource, PythonTaskSelection, StoredTaskDocument
 
 if TYPE_CHECKING:
     from feedbax.project_folder import ProjectFolder
@@ -58,7 +58,7 @@ def stored_trial_task_slot(value: object, *, path: str = "task") -> StoredTaskDo
         raise ProjectFolderInvalid(f"{path} does not contain a Task or Python task selection.") from error
 
 
-def trial_task_slot(value: object, *, path: str = "task") -> TaskDocument | PythonTaskSelection:
+def trial_task_slot(value: object, *, path: str = "task") -> TaskSource:
     task = stored_trial_task_slot(value, path=path)
     return task.lower() if isinstance(task, StoredTaskDocument) else task
 
@@ -96,8 +96,8 @@ def selected_model_and_task(
         source = None
     objective = managed.get("objective")
     return (
-        _trial_document(f"{prefix}model", model, StoredModelDocument).lower(folders.components),
-        model_task_signals(source, folders.python_tasks),
+        _trial_document(f"{prefix}model", model, StoredModelDocument).lower(folders.registries.components),
+        model_task_signals(source, folders.registries.python_tasks),
         _trial_document(f"{prefix}objective", objective, StoredObjectiveDocument).lower() if objective is not None else None,
         managed.get("input_bindings", {}), source,
     )

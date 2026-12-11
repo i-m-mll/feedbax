@@ -420,7 +420,6 @@ def serve(home: Path, args: argparse.Namespace, scope: ExitStack, backend_app: s
     paths.configure_studio()
     os.environ.update(
         {HELP_PENDING: str(paths.state / HELP_PENDING_FILE)},
-        FEEDBAX_REPO_SNAPSHOT_CACHE_DIR=str(paths.cache / "snapshots"),
         XDG_CACHE_HOME=str(paths.cache),
     )
     os.environ.pop("VITE_FEEDBAX_E2E", None)

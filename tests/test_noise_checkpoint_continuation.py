@@ -10,9 +10,9 @@ import jax.numpy as jnp
 import numpy as np
 
 from feedbax.compiler import GraphDocument, compile_graph
-from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from feedbax.runtime.iteration import iterate_component
+from tests.support.application_registry import installed_component_registry
 from tests.support.hang import HANG_SECONDS
 
 _NOISE_MODELS = (
@@ -46,7 +46,7 @@ def _setup():
         output_bindings={noise: (noise, "output") for noise in _NOISE_MODELS},
     )
     model = compile_graph(
-        GraphDocument(graph=graph_spec), ComponentRegistry()
+        GraphDocument(graph=graph_spec), installed_component_registry()
     ).graph.prepare()
     return model
 

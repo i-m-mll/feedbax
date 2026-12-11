@@ -16,10 +16,10 @@ from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.jobs import JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.array_container import decode_array_container
-from feedbax.application.composition import load_application
 from feedbax.runtime._graph_key_schedule import model_initialization_key
 from feedbax.host.method_checkpoint import read_method_checkpoint
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.application_registry import application_registries
 from tests.support.installed_package import install_discovery_fixture
 from tests.support.model_documents import read_changed_model
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
@@ -32,7 +32,7 @@ def test_external_owner_trains_checkpoints_and_records_an_evaluate_difference(ho
     installed_site = install_discovery_fixture(tmp_path / "installed")
     monkeypatch.syspath_prepend(str(installed_site))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    registry = load_application().bundle
+    registry = application_registries()
 
     raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     sources = raw["steps"]["train"]["base"]["inline"]["trial_documents"]
@@ -66,11 +66,7 @@ def test_external_owner_trains_checkpoints_and_records_an_evaluate_difference(ho
             "target": {"owner": "component", "component": "probe", "port": "input"},
         },
     ], base=model_name, components=registry.components)
-    folders = ProjectFolderService(
-        tmp_path / "projects", components=registry.components,
-        functions=registry.expression_functions, python_tasks=registry.python_tasks,
-        training_methods=registry.training_methods,
-    )
+    folders = ProjectFolderService(tmp_path / "projects", registry)
     project = "installed-owner"
     save_project(folders.root / project, Project.model_validate(raw))
     reviewed = folders.read_plan(project, revision=None)

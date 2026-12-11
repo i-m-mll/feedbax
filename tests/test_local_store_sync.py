@@ -233,10 +233,7 @@ def test_selected_receipt_sync_survives_interruption(tmp_path):
         sync_store(source, destination, unsupported, destination_ref="packets/unsupported")
     assert destination.read_ref("packets/unsupported") is None
 
-    model_directory = tmp_path / "model"
-    model_directory.mkdir()
-    (model_directory / "model").write_bytes(b"model tree member")
-    tree = source.ingest_tree(model_directory)
+    tree = source.store_tree_members({"model": source.store_object(b"model tree member")})
     direct_tree = StoreClosureRef(roots=(tree,))
     result = sync_store(source, destination, direct_tree, destination_ref="packets/tree")
     assert (result.cloned, result.reused) == (2, 0)

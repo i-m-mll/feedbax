@@ -1,8 +1,7 @@
 import { expect, test } from './fixtures/studio';
 import type { Locator, Page } from '@playwright/test';
 import { addFromLibrary as add, edited, newModel, wireRoute } from './fixtures/newModel';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
 
 type Point = { x: number; y: number };
 
@@ -56,7 +55,7 @@ async function wiredPair(page: Page) {
 test('a wire into a flipped card passes behind no card', async ({ page }) => {
   const { second, passesBehind } = await wiredPair(page);
   await second.locator('header').click({ button: 'right' });
-  await edited(page, () => page.getByRole('menuitem', { name: 'Flip', exact: true }).press('Enter'));
+  await edited(page, () => page.getByRole('menuitem', { name: studioName('flip'), exact: true }).press('Enter'));
   await expect(second.locator('[data-handleid="input:input"]').locator('..')).toHaveAttribute('data-side', 'right');
   expect(await passesBehind()).toEqual([]);
 });

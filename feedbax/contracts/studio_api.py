@@ -13,7 +13,6 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 from feedbax.contracts.component import ComponentDefinition
 from feedbax.contracts.domain import (
     DomainCompileReport,
-    DomainRegistryPayload,
 )
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.graph import StudioSelectorRef
@@ -86,12 +85,6 @@ class ComponentDetailResponse(StudioApiModel):
     """Standard API envelope for component detail retrieval."""
 
     data: ComponentDefinition
-
-
-class DomainListResponse(StudioApiModel):
-    """Standard API envelope for domain registry listings."""
-
-    data: DomainRegistryPayload
 
 
 class PenzaiBuilderInfo(StudioApiModel):

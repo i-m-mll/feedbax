@@ -22,13 +22,13 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest
 from feedbax.persistence.train_job import read_train_job
 from feedbax.persistence.train_metrics import metric_segments, read_metric_prefix, train_metrics_ref
-from feedbax.application.composition import load_application
 from feedbax.project_folder import ProjectFolder
 from tests.support import external_method_witness
+from tests.support.application_registry import application_registries
 from tests.support.hang import HANG_SECONDS
 from tests.support.installed_package import install_test_package
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
-from tests.support.host import private_host as host, job_row, wait_until  # noqa: F401 -- pytest fixture
+from tests.support.host import job_row, wait_until
 from tests.support.host import no_guards
 from tests.support.saved_project import save_project
 
@@ -158,13 +158,9 @@ def test_external_adversarial_method_resumes_and_supplies_its_model(request, tmp
     model_only = gate.with_suffix(".model-only")
     monkeypatch.setenv("FEEDBAX_TEST_ADVERSARIAL_STOP", str(gate))
     monkeypatch.setenv("FEEDBAX_TEST_HANG_SECONDS", str(HANG_SECONDS))
-    local = request.getfixturevalue("host")
-    registries = load_application().bundle
-    folders = ProjectFolder(
-        tmp_path / "projects", components=registries.components, python_tasks=registries.python_tasks,
-        operations=registries.operations, functions=registries.expression_functions,
-        training_methods=registries.training_methods,
-    )
+    local = request.getfixturevalue("private_host")
+    registries = application_registries()
+    folders = ProjectFolder(tmp_path / "projects", registries)
     project = "adversarial"
     plan = _write_project(folders, project, tmp_path / "source-results")
     source = ImmutableArtifactBlobProvider(plan.store_path)

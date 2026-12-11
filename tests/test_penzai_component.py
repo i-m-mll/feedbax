@@ -12,7 +12,6 @@ import jax
 import jax.numpy as jnp
 from equinox.nn import State, StateIndex
 
-from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from feedbax.runtime.graph import Graph, init_state_from_component
@@ -32,6 +31,7 @@ from feedbax.builtins.components.penzai import (
 from feedbax.builtins.components.penzai import PenzaiAdapter
 from feedbax.compiler.penzai_compiler import compile_penzai_authoring_report, inspect_penzai_model
 from feedbax.compiler.serialization import graph_to_spec
+from tests.support.application_registry import installed_component_registry
 
 
 # =============================================================================
@@ -604,7 +604,7 @@ class TestFactoryRegistry:
                     output_bindings={"projection": ("projection", "projection")},
                 )
             )
-            registry = ComponentRegistry()
+            registry = installed_component_registry()
             graph = compile_graph(document, registry).graph
             outputs, _ = graph(
                 {"features": jnp.array([2.0])},

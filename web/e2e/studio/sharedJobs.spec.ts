@@ -9,6 +9,7 @@ import type {
 import { observeJobStreams } from './observeJobStreams';
 import { fixture, mapStep, openResultsSlot, runName, seedManagedProject } from './fixtures/canonicalTrain';
 import { metricPlot } from './fixtures/metricPlot';
+import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 
 const rates = ['0.0003', '0.0004', '0.0005', '0.0006', '0.0007', '0.0008'];
 
@@ -18,7 +19,7 @@ function rowLabel(job: { label: string; stage_id: string }) {
 }
 
 function row(page: Page, job: { label: string; stage_id: string }) {
-  return page.locator('[data-slot="primary"]').getByRole('table', { name: 'Runs', exact: true }).getByRole('row').filter({
+  return page.locator('[data-slot="primary"]').getByRole('table', { name: studioName('runs'), exact: true }).getByRole('row').filter({
     has: page.getByRole('button', { name: runName(rowLabel(job)) }),
   });
 }
@@ -48,7 +49,7 @@ test('shares live Jobs across windows and observes the four-slot queue', { tag: 
     const open = async (window: Page) => {
       await window.goto(observer.origin + '/?project=' + projectId);
       await mapStep(window, 'train').click();
-      await window.getByRole('tab', { name: 'Runs', exact: true }).click();
+      await window.getByRole('tab', { name: studioName('runs'), exact: true }).click();
     };
     await open(page);
     const home = studio.home;
@@ -56,7 +57,7 @@ test('shares live Jobs across windows and observes the four-slot queue', { tag: 
     expect(slots).toBe(4);
 
     const submitted = post(page, projectPath + '/train-runs');
-    await page.getByRole('button', { name: 'Run', exact: true }).click();
+    await page.getByRole('button', { name: studioName('run'), exact: true }).click();
     const admission = await submitted;
     expect(admission.status(), await admission.text()).toBe(202);
     const { items } = await admission.json() as StudioJobSubmission;
@@ -75,7 +76,7 @@ test('shares live Jobs across windows and observes the four-slot queue', { tag: 
     await expect(row(page, first).getByRole('progressbar')).toHaveAttribute('value', /[1-9]/, {
       timeout: jobTimeout,
     });
-    await expect(row(page, first).getByLabel('Remaining', { exact: true })).toBeVisible({ timeout: jobTimeout });
+    await expect(row(page, first).getByLabel(studioName('remaining'), { exact: true })).toBeVisible({ timeout: jobTimeout });
 
     await expect.poll(() => observer.subscriptions().map((stream) => stream.projects)).toEqual([[projectId]]);
     const streamed = () => observer.subscriptions().map(({ projects }) => [...projects].sort());
@@ -85,7 +86,7 @@ test('shares live Jobs across windows and observes the four-slot queue', { tag: 
     for (const job of queued) {
       expect(job.reason).toBeTruthy();
       for (const window of [page, second]) {
-        await expect(row(window, job).getByText('Queued', { exact: true })).toBeVisible();
+        await expect(row(window, job).getByText(studioRunStatus('queued'), { exact: true })).toBeVisible();
       }
     }
     await row(second, first).getByRole('button', { name: runName(rowLabel(first)) }).click();
@@ -93,20 +94,20 @@ test('shares live Jobs across windows and observes the four-slot queue', { tag: 
     await expect(metricPlot(second, 'train_loss').getByRole('img').locator('path[data-attempt]').first()).toBeAttached();
 
     await page.reload();
-    const activity = page.getByRole('region', { name: 'Activity', exact: true });
+    const activity = page.getByRole('region', { name: studioName('activity'), exact: true });
     // With runs live, the button's name is what it reads: its name and their count.
     await page.getByRole('button', { name: /^Activity \d+$/ }).click();
     const selected = activity.getByRole('region', { name: configuration.project, exact: true })
       .locator(`[data-job="${first.job_id}"]`);
     const stopping = post(page, '/api/jobs/stop');
-    await selected.getByRole('button', { name: 'Stop', exact: true }).click();
+    await selected.getByRole('button', { name: studioName('stop'), exact: true }).click();
     expect((await stopping).ok()).toBe(true);
 
-    const secondActivity = second.getByRole('region', { name: 'Activity', exact: true });
+    const secondActivity = second.getByRole('region', { name: studioName('activity'), exact: true });
     await second.getByRole('button', { name: /^Activity( \d+)?$/ }).click();
     const secondAttempt = (jobId: string) => secondActivity.getByRole('region', { name: configuration.project, exact: true })
       .locator(`[data-job="${jobId}"]`);
-    const resume = secondAttempt(first.job_id).getByRole('button', { name: 'Resume', exact: true });
+    const resume = secondAttempt(first.job_id).getByRole('button', { name: studioName('resume'), exact: true });
     await expect(resume).toBeEnabled({ timeout: jobTimeout });
     const stopped = (await jobs()).find((job) => job.job_id === first.job_id);
     expect(stopped).toMatchObject({ status: 'stopped', can_resume: true });
@@ -132,7 +133,7 @@ test('shares live Jobs across windows and observes the four-slot queue', { tag: 
     await expect.poll(async () => (await runningSibling())?.status, { timeout: jobTimeout }).toBe('running');
     const sibling = (await runningSibling())!;
     const forced = post(second, '/api/jobs/stop');
-    await secondAttempt(sibling.job_id).getByRole('button', { name: 'Force Stop', exact: true }).click();
+    await secondAttempt(sibling.job_id).getByRole('button', { name: studioName('forceStop'), exact: true }).click();
     expect((await forced).ok()).toBe(true);
     await expect.poll(async () =>
       (await jobs()).find((job) => job.job_id === sibling.job_id)?.outcome?.outcome,
@@ -160,14 +161,14 @@ raise TimeoutError("No isolated sibling published a checkpoint")
 `, String(jobTimeout / 1000), projectId, first.job_id, sibling.job_id, attempt.job_id);
     const interrupted = (await jobs()).find((job) => job.job_id === interruptedId);
     if (!interrupted) throw new Error('The interrupted sibling disappeared from Jobs');
-    await expect(secondAttempt(interrupted.job_id).getByRole('button', { name: 'Resume', exact: true })).toBeEnabled();
+    await expect(secondAttempt(interrupted.job_id).getByRole('button', { name: studioName('resume'), exact: true })).toBeEnabled();
     await second.reload();
     await mapStep(second, 'train').click();
-    await second.getByRole('tab', { name: 'Runs', exact: true }).click();
-    await expect(row(second, sibling).getByText('Stopped', { exact: true })).toBeVisible();
-    await expect(row(second, interrupted).getByText('Interrupted', { exact: true })).toBeVisible();
+    await second.getByRole('tab', { name: studioName('runs'), exact: true }).click();
+    await expect(row(second, sibling).getByText(studioRunStatus('stopped'), { exact: true })).toBeVisible();
+    await expect(row(second, interrupted).getByText(studioRunStatus('interrupted'), { exact: true })).toBeVisible();
     await second.getByRole('button', { name: /^Activity( \d+)?$/ }).click();
-    await expect(secondAttempt(interrupted.job_id).getByRole('button', { name: 'Resume', exact: true })).toBeEnabled();
+    await expect(secondAttempt(interrupted.job_id).getByRole('button', { name: studioName('resume'), exact: true })).toBeEnabled();
     await expect.poll(async () => {
       const current = await jobs();
       return current.find((job) => job.job_id === attempt.job_id)?.progress?.completed ?? 0;
@@ -196,7 +197,7 @@ test('opens a ninth project window while one stream serves active projects', { t
   const open = async (window: Page, projectId: string) => {
     await window.goto(observer.origin + '/?project=' + projectId);
     await mapStep(window, 'train').click();
-    await window.getByRole('tab', { name: 'Runs', exact: true }).click();
+    await window.getByRole('tab', { name: studioName('runs'), exact: true }).click();
   };
   const openWindow = async (name: string) => {
     const window = await context.newPage();
@@ -211,7 +212,7 @@ test('opens a ninth project window while one stream serves active projects', { t
     ));
     await Promise.all(owners.map(async (window, index) => {
       const submitted = post(window, '/api/projects/' + runningProjects[index] + '/train-runs');
-      await window.getByRole('button', { name: 'Run', exact: true }).click();
+      await window.getByRole('button', { name: studioName('run'), exact: true }).click();
       const response = await submitted;
       expect(response.status(), await response.text()).toBe(202);
       const { items } = await response.json() as StudioJobSubmission;
@@ -222,7 +223,7 @@ test('opens a ninth project window while one stream serves active projects', { t
     ));
     await expect.poll(subscriptions).toEqual([[...runningProjects].sort()]);
     await Promise.all(windows.map((window) =>
-      expect(window.getByRole('table', { name: 'Runs', exact: true }).getByRole('progressbar')).toHaveAttribute('value', /[1-9]/, { timeout: jobTimeout }),
+      expect(window.getByRole('table', { name: studioName('runs'), exact: true }).getByRole('progressbar')).toHaveAttribute('value', /[1-9]/, { timeout: jobTimeout }),
     ));
     expect(windows).toHaveLength(8);
 
@@ -231,10 +232,10 @@ test('opens a ninth project window while one stream serves active projects', { t
     console.log(`Ninth project window opened in ${Math.round(performance.now() - opening)} ms`);
     await expect.poll(subscriptions).toEqual([[...projects].sort()]);
     await ninth.getByRole('button', { name: /^Activity( \d+)?$/ }).click();
-    const activity = ninth.getByRole('region', { name: 'Activity', exact: true });
+    const activity = ninth.getByRole('region', { name: studioName('activity'), exact: true });
     for (const project of runningProjects) {
       const run = activity.getByRole('listitem').filter({ hasText: project });
-      await expect(run.getByRole('button', { name: 'Stop', exact: true })).toBeEnabled();
+      await expect(run.getByRole('button', { name: studioName('stop'), exact: true })).toBeEnabled();
     }
   } finally {
     await Promise.all(windows.map((window) => window.close()));
@@ -252,11 +253,11 @@ test('alerts once in the bottom bar while the event stream is refused and catche
     await page.goto(observer.origin + '/?project=' + snapshot.project_id);
     await mapStep(page, 'train').click();
     await expect(card.locator('[data-status-mark="not_run"]')).toBeVisible();
-    await expect(page.getByRole('combobox', { name: 'Machine' })).toBeEnabled();
+    await expect(page.getByRole('combobox', { name: studioName('machine') })).toBeEnabled();
     await expect(bar.getByRole('alert')).toHaveCount(0);
     await expect(bar.getByRole('status')).toHaveCount(0);
     observer.blockStreams(true);
-    await expect(page.getByRole('combobox', { name: 'Machine' })).toBeDisabled({ timeout: jobTimeout });
+    await expect(page.getByRole('combobox', { name: studioName('machine') })).toBeDisabled({ timeout: jobTimeout });
     const admission = await request.post(`${projectPath}/train-runs`, { data: {
       token: 'stream-refused', revision: snapshot.revision,
       run_keys: [{ variant: 'default', step: 'train', row: 'default' }],
@@ -271,7 +272,7 @@ test('alerts once in the bottom bar while the event stream is refused and catche
     await bar.getByRole('alert').getByRole('button').click();
     await expect(card.locator('[data-status-mark="succeeded"]')).toBeVisible({ timeout: jobTimeout });
     await expect(bar.getByRole('alert')).toHaveCount(0);
-    await expect(page.getByRole('combobox', { name: 'Machine' })).toBeEnabled();
+    await expect(page.getByRole('combobox', { name: studioName('machine') })).toBeEnabled();
   } finally {
     await observer.close();
   }
@@ -296,7 +297,7 @@ test('one window holds the event stream for all and hands it on when it closes',
   const open = async (window: Page) => {
     await window.goto(observer.origin + '/?project=' + snapshot.project_id);
     await mapStep(window, 'train').click();
-    await expect(window.getByRole('button', { name: 'Run', exact: true })).toBeEnabled();
+    await expect(window.getByRole('button', { name: studioName('run'), exact: true })).toBeEnabled();
   };
   try {
     await open(page);
@@ -306,7 +307,7 @@ test('one window holds the event stream for all and hands it on when it closes',
 
     await page.close();
     await expect.poll(() => observer.subscriptions().length, { timeout: jobTimeout }).toBe(1);
-    await expect(second.getByRole('button', { name: 'Run', exact: true })).toBeEnabled({ timeout: jobTimeout });
+    await expect(second.getByRole('button', { name: studioName('run'), exact: true })).toBeEnabled({ timeout: jobTimeout });
     await expect(bar(second).getByRole('status')).toHaveCount(0);
     const admission = await request.post(`${projectPath}/train-runs`, { data: {
       token: 'after-handover', revision: snapshot.revision,
@@ -334,10 +335,10 @@ test('names an unreadable run only in its own project window', { tag: '@slow' },
   const open = async (window: Page, projectId: string) => {
     await window.goto(baseURL + '/?project=' + projectId);
     await mapStep(window, 'train').click();
-    await window.getByRole('tab', { name: 'Runs', exact: true }).click();
+    await window.getByRole('tab', { name: studioName('runs'), exact: true }).click();
     await window.getByRole('button', { name: /^Activity( \d+)?$/ }).click();
   };
-  const alert = (window: Page) => window.getByRole('region', { name: 'Activity', exact: true })
+  const alert = (window: Page) => window.getByRole('region', { name: studioName('activity'), exact: true })
     .getByRole('alert').filter({ hasText: 'Malformed result is unreadable' });
   try {
     await Promise.all([open(page, unreadable), open(second, readable)]);
@@ -354,14 +355,14 @@ host.admit("malformed-result", [AdmissionItem(job.id, job)], record={})
 
     await Promise.all(windows.map(async (window, index) => {
       const submitted = post(window, '/api/projects/' + [unreadable, readable][index] + '/train-runs');
-      await window.getByRole('button', { name: 'Run', exact: true }).click();
+      await window.getByRole('button', { name: studioName('run'), exact: true }).click();
       expect((await submitted).status()).toBe(202);
     }));
     for (const window of windows) {
-      await expect(window.getByRole('table', { name: 'Runs', exact: true }).getByRole('progressbar'))
+      await expect(window.getByRole('table', { name: studioName('runs'), exact: true }).getByRole('progressbar'))
         .toHaveAttribute('value', /[1-9]/, { timeout: jobTimeout });
-      await expect(window.getByRole('region', { name: 'Activity', exact: true })
-        .getByRole('list', { name: 'Runs', exact: true }).getByRole('button', { name: 'Stop', exact: true }).first())
+      await expect(window.getByRole('region', { name: studioName('activity'), exact: true })
+        .getByRole('list', { name: studioName('runs'), exact: true }).getByRole('button', { name: studioName('stop'), exact: true }).first())
         .toBeEnabled();
     }
     await expect(alert(page)).toBeVisible();

@@ -6,11 +6,12 @@ from pydantic import BaseModel, ValidationError
 from feedbax.contracts.base import sha256_bytes
 from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.project import Project, RootDocument
-from feedbax.application.project_writer import dump_studio_project, dump_text_project
 from feedbax.contracts.project_io import (
     ProjectConfiguration,
     ProjectReadError,
     StudioProjectFile,
+    dump_studio_project,
+    dump_text_project,
     load_text_project,
     parse_studio_project,
 )
@@ -25,6 +26,7 @@ from feedbax.contracts.project_resolution import (
 )
 from feedbax.contracts.project_sweep import expand_sweep
 from feedbax.contracts.training_document import TRAINING_DOCUMENT_SCHEMA_ID
+from tests.support.application_registry import application_regions
 
 
 def _write(root: Path, files: dict[str, bytes]) -> None:
@@ -123,11 +125,11 @@ def test_both_project_readers_round_trip_and_resolve(tmp_path):
     configuration = ProjectConfiguration(
         project="study", store="local/store", settings={"site": "lab"}
     )
-    _write(tmp_path, dump_text_project(project, configuration))
+    _write(tmp_path, dump_text_project(project, configuration, registries=application_regions()))
     text = load_text_project(tmp_path)
     studio = parse_studio_project(
         dump_studio_project(
-            StudioProjectFile(project=project, presentation={"viewport": [0, 0, 1]}),
+            StudioProjectFile(project=project, presentation={"viewport": [0, 0, 1]}), registries=application_regions(),
         )
     )
     assert text.project == project == studio.project

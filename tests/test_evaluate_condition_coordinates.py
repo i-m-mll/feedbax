@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from feedbax.analysis.operation_inputs import SampledTask
 from feedbax.analysis.operations import DatasetOutput, OperationDeclaration, OperationRegistry
-from feedbax.application.bundle import new_application_registry_bundle
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.effective_success import BoundMember
@@ -44,11 +44,6 @@ from tests.support.trial_replay import trial_rows
 from tests.support.evaluate_condition_coordinates import BEARING, DISTANCE, DRAW, LOAD, _project
 
 
-@pytest.fixture
-def host(inline_host):
-    return inline_host
-
-
 HELD_OUT = "/v1/task/variable/held_out"
 _COHORT_VALUES = {
     DISTANCE: (0.25, 0.25, 0.25, 0.25, 0.75, 0.75, 0.75, 0.75),
@@ -72,7 +67,7 @@ def _with_report(raw):
 
 def test_analyze_can_plan_a_figure_grouped_by_an_authored_trial_variable():
     """A figure can bind the authored variables even when it reads an operation's product."""
-    plan = compile_project(Project.model_validate(_project()), operations=_operations())
+    plan = compile_project(Project.model_validate(_project()), application_registries(operations=_operations()))
     assert not plan.diagnostics, plan.diagnostics
     rollout = plan.row(RunKey("default", "rollout", "default"))
     analysis = plan.row(RunKey("default", "analyze", "default"))
@@ -98,12 +93,12 @@ def test_analyze_can_plan_a_figure_grouped_by_an_authored_trial_variable():
     assert element.input_names["speed"].fields[BEARING] == "Bearing"
 
 
-def test_listed_set_family_coordinates_keep_ids_and_current_names(host, tmp_path, monkeypatch):
+def test_listed_set_family_coordinates_keep_ids_and_current_names(inline_host, tmp_path, monkeypatch):
     """Read the generated family selections in the same order as the Evaluate trials."""
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    host.policy(compute=1, light=1)
+    inline_host.policy(compute=1, light=1)
     raw = _project()
     entries = raw["documents"]["loads"]["payload"]["entries"]
     entries["shift"]["over"] = {
@@ -131,7 +126,7 @@ def test_listed_set_family_coordinates_keep_ids_and_current_names(host, tmp_path
     def plan(*, name="Shifted", by=entry):
         entries["shift"]["label"] = name
         analysis["operations"]["loads-summary"]["params"]["by"] = [by]
-        return compile_project(Project.model_validate(raw), operations=operations)
+        return compile_project(Project.model_validate(raw), application_registries(operations=operations))
 
     before = plan()
     after = plan(name="Disturbed")
@@ -152,7 +147,7 @@ def test_listed_set_family_coordinates_keep_ids_and_current_names(host, tmp_path
     (problem,) = problems
     assert problem.path == "payload.operations.loads-summary.params.by" and "no value for Axis" in problem.detail
 
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "listed-set", project)
     url = "/api/projects/listed-set"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
@@ -166,7 +161,7 @@ def test_listed_set_family_coordinates_keep_ids_and_current_names(host, tmp_path
         assert len(items) == 3, items
         for item in items:
             job = wait_until(lambda: (
-                row if (row := job_row(host, item["job_id"])) and row["outcome"] is not None else None
+                row if (row := job_row(inline_host, item["job_id"])) and row["outcome"] is not None else None
             ))
             assert job["state"] == "succeeded", job["outcome"]
 
@@ -182,13 +177,13 @@ def test_listed_set_family_coordinates_keep_ids_and_current_names(host, tmp_path
                 assert {name: tuple(data.data(name, (0,)).tolist()) for name in want} == want
 
 
-def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_names(host, tmp_path, monkeypatch):
+def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_names(inline_host, tmp_path, monkeypatch):
     """Dropping a coordinate, permuting trials or freezing an authored name would break the saved view."""
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     raw = _with_report(_project())
-    folders = ProjectFolderService(tmp_path, operations=_operations())
+    folders = ProjectFolderService(tmp_path, application_registries(operations=_operations()))
     path = "/api/projects/trials"
     evaluate = RunKey("default", "rollout", "default")
     analyze = RunKey("default", "analyze", "default")
@@ -215,7 +210,7 @@ def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_nam
             jobs = {}
             for item in submission["items"]:
                 def finished():
-                    job = job_row(host, item["job_id"])
+                    job = job_row(inline_host, item["job_id"])
                     return job if job is not None and job["outcome"] is not None else None
 
                 job = wait_until(finished)
@@ -327,7 +322,7 @@ def test_fixed_points_coordinate_port_matches_the_task_members_in_the_result(tmp
     raw["steps"]["analyze"]["inputs"].update(model=sources["subject"], task=sources["task"])
     registry = new_application_registry_bundle()
     registry.seal()
-    plan = compile_project(Project.model_validate(raw), operations=registry.operations)
+    plan = compile_project(Project.model_validate(raw), registry)
     assert not plan.diagnostics, plan.diagnostics
     port = plan.row(RunKey("default", "analyze", "default")).dataset_outputs["roots"]["roots"]
     run = plan.row(RunKey("default", "rollout", "default"))
@@ -355,7 +350,7 @@ def test_task_port_conditions_and_seed_come_from_the_members_an_operation_receiv
     task = raw["documents"]["simple-reaches-task"]["payload"]
     task["validation_trials"] = {}
     task["variables"]["draw"] = {"label": "Draw", "type": {"base": "real"}, "value": "U(1, 10)"}
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     run = plan.row(RunKey("default", "rollout", "default"))
     assert run.dataset_port.coordinates[DRAW].inline_values is None
     store = ImmutableArtifactBlobProvider(tmp_path)
@@ -477,7 +472,7 @@ def test_a_family_index_reaches_operations_as_its_values_and_figures_as_its_labe
         "params": {"variable": "speed", "over": ["trial"], "by": [coordinate], "ddof": 0},
     }
     analysis["views"] = {}
-    plan = compile_project(Project.model_validate(raw), operations=_operations())
+    plan = compile_project(Project.model_validate(raw), application_registries(operations=_operations()))
     assert not plan.diagnostics, plan.diagnostics
     row = plan.row(RunKey("default", "analyze", "default"))
     speed = row.dataset_outputs["speed"]["speed"]

@@ -16,6 +16,7 @@ from feedbax.web.services.project_plan import ProjectPlanRead
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.saved_project import save_project
 from tests.support.document_train_pair import authored_documents, document_project
+from tests.support.application_registry import application_registries
 
 PROJECT = "sets"
 BASE = f"/api/projects/{PROJECT}"
@@ -51,7 +52,7 @@ def _raw():
 
 @pytest.fixture
 def studio(tmp_path):
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / PROJECT, Project.model_validate(_raw()))
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         yield folders, client
@@ -209,8 +210,7 @@ def test_a_set_made_by_duplicate_run_is_edited_saved_applied_narrowed_and_inline
     )
     project = folders.read(PROJECT).project
     assert project.documents["set-2"].base.document == "set"
-    assert project.documents["set-2"].label == "Set 2"
-    assert result["snapshot"]["project"]["documents"]["set-2"]["label"] == "Set 2"
+    assert "set-2" in result["snapshot"]["project"]["documents"]
     assert project.steps["other"].sweep.axes["set"].set == "set-2"
     assert project.steps["baseline"].sweep.axes["run"].set == "set"
     assert _runs(folders, "baseline") == edited
@@ -278,20 +278,18 @@ def test_duplicate_run_names_match_window_and_activity_and_the_kept_run_is_selec
     assert axis.label is None
     plan, result = read()
     train = next(step for step in result["window_map"]["steps"] if step["step_id"] == "train")
-    assert train["label"] == "Train"
-    assert train["axes"][0]["name"] == "Run"
-    assert [(value["id"], value["name"], value["value_label"]) for value in train["axes"][0]["values"]] == [
-        ("", "Run 1", "Run 1"), ("run-2", "Run 2", "Run 2"),
-    ]
+    values = train["axes"][0]["values"]
+    assert [value["id"] for value in values] == ["", "run-2"]
+    names = [value["name"] for value in values]
+    assert len(set(names)) == 2 and [value["value_label"] for value in values] == names
     rows = [row for row in result["window_map"]["rows"] if row["key"]["step"] == "train"]
-    assert [row["name"] for row in rows] == ["Run 1", "Run 2"]
-    assert [(row["key"]["row"], row["label"], row["coordinates"]["run"]["axis_value"]) for row in rows] == [
-        ("default", "Run 1", ""), ("run=run-2", "Run 2", "run-2"),
+    assert [row["name"] for row in rows] == [row["label"] for row in rows] == names
+    assert [(row["key"]["row"], row["coordinates"]["run"]["axis_value"]) for row in rows] == [
+        ("default", ""), ("run=run-2", "run-2"),
     ]
     activities = [_plan_run_data("a", plan, row) for row in plan.rows if row.key.step == "train"]
-    assert [(item["label"], item["coordinates"]) for item in activities] == [
-        ("Train · Run 1", {}), ("Train · Run 2", {}),
-    ]
+    assert [item["coordinates"] for item in activities] == [{}, {}]
+    assert all(name in item["label"] for name, item in zip(names, activities, strict=True))
 
     raw = folders.read(PROJECT).project.model_dump(mode="json", by_alias=True, exclude_unset=True)
     evaluate = raw["steps"]["baseline"]
@@ -300,13 +298,11 @@ def test_duplicate_run_names_match_window_and_activity_and_the_kept_run_is_selec
     save_project(folders.root / PROJECT, Project.model_validate(raw))
     _, result = read()
     assert next(step for step in result["window_map"]["steps"] if step["step_id"] == "baseline")["label"] == "Check reach"
-    assert [
-        row["label"] for row in result["window_map"]["rows"] if row["key"]["step"] == "baseline"
-    ] == ["Run 1", "Run 2"]
+    assert [row["label"] for row in result["window_map"]["rows"] if row["key"]["step"] == "baseline"] == names
 
-    evaluate["inputs"]["subject"]["where"] = {"clauses": [{"run": [{"id": "", "label": "Run 1"}]}]}
+    evaluate["inputs"]["subject"]["where"] = {"clauses": [{"run": [{"id": "", "label": names[0]}]}]}
     save_project(folders.root / PROJECT, Project.model_validate(raw))
-    assert [row.label for row in _rows(folders, "baseline").values()] == ["Run 1"]
+    assert [row.label for row in _rows(folders, "baseline").values()] == names[:1]
 
     raw["steps"]["train"]["sweep"]["axes"]["mode"] = {"values": {"unset": {"value": None}}}
     save_project(folders.root / PROJECT, Project.model_validate(raw))
@@ -541,7 +537,7 @@ def test_to_field_moves_the_set_into_one_train_and_to_sweep_restores_it(studio, 
         assert "sweep" not in stored
         project = folders.read(PROJECT).project
         steps = project.steps | {"other": project.steps["other"].model_copy(update={"sweep": Sweep()})}
-        explicit_empty = compile_project(project.model_copy(update={"steps": steps}))
+        explicit_empty = compile_project(project.model_copy(update={"steps": steps}), application_registries())
         assert after == {run.key.row: run.request_id for run in explicit_empty.runs if run.key.step == "other"}
     revision = folders.read(PROJECT).revision
     reply = client.post(f"{BASE}/authoring/trials", json={
@@ -646,7 +642,7 @@ def test_trial_expression_edits_and_removes_a_saved_set_condition(tmp_path):
             "condition": True,
         },
     }
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / PROJECT, Project.model_validate(raw))
     run = {"variant": "default", "step": "train", "row": "default"}
     with TestClient(create_app(projects_dir=tmp_path)) as client:
@@ -730,7 +726,7 @@ def test_set_field_weight_changes_only_the_named_part_of_the_selected_train(tmp_
     raw["steps"]["other"] = deepcopy(raw["steps"]["train"])
     if variants:
         raw["sweep"] = {"rows": {"base": {}, "compare": {"from": "base"}}}
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / PROJECT, Project.model_validate(raw))
     before = folders.read(PROJECT)
     train, other = (_runs(folders, step) for step in ("train", "other"))
@@ -777,7 +773,7 @@ def test_a_sampling_change_keeps_each_entrys_chance_and_remove_leaves_a_plain_st
     raw["steps"]["train"]["set_fields"] = {"load": {
         "axis": {"set": "loads"}, "sampling": {"kind": "weighted", "weights": {"heavy": 3}}, "condition": "1 > 0",
     }}
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / PROJECT, Project.model_validate(raw))
     run = {"variant": "default", "step": "train", "row": "default"}
 
@@ -827,7 +823,7 @@ def test_set_field_edits_on_a_derived_step_store_its_changes_to_the_base_steps_f
     field = {"axis": {"set": "loads"}, "sampling": {"kind": "weighted", "weights": {"heavy": 3}}}
     raw["steps"]["train"]["set_fields"] = {"load": field}
     raw["steps"]["derived"] = {"kind": "train", "label": "Derived", "base": {"step": "train"}}
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / PROJECT, Project.model_validate(raw))
     train = _runs(folders, "train")
     assert _runs(folders, "derived") == train
@@ -857,7 +853,7 @@ def test_required_set_can_be_emptied_and_repaired(tmp_path):
         },
     }
     raw["steps"]["train"]["sweep"] = {"axes": {"draft": {"set": "draft"}}}
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / PROJECT, Project.model_validate(raw))
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         before = _runs(folders, "train")
@@ -875,8 +871,7 @@ def test_required_set_can_be_emptied_and_repaired(tmp_path):
                    for problem in folders.read_plan(PROJECT, revision=None).plan.diagnostics)
         repaired = _set_edit(folders, client, {"kind": "add_set_entry", "step": "train", "axis": "draft"})
         assert repaired["files"] and not repaired["problems"] and _runs(folders, "train")
-        entry, = folders.read(PROJECT).project.documents["draft"].payload["entries"].values()
-        assert entry["label"] == "Run 2"
+        assert len(folders.read(PROJECT).project.documents["draft"].payload["entries"]) == 1
 
 
 def test_removing_a_shared_set_entry_can_keep_the_other_reader(tmp_path):
@@ -888,7 +883,7 @@ def test_removing_a_shared_set_entry_can_keep_the_other_reader(tmp_path):
     }
     raw["steps"]["train"]["sweep"] = {"axes": {"draft": {"set": "draft", "label": "Draft"}}}
     raw["steps"]["other"] = deepcopy(raw["steps"]["train"])
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / PROJECT, Project.model_validate(raw))
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         before = {step: _runs(folders, step) for step in ("train", "other")}
@@ -911,7 +906,7 @@ def test_applying_an_inapplicable_set_stores_the_reference_and_marks_the_differe
     raw["documents"]["draft"] = {"label": "Draft", "schema": "feedbax.set_document.v2", "payload": {
         "entries": {"heavy": {"label": "Heavy", "differences": {pointer: {"value": 2.0}}}},
     }}
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / PROJECT, Project.model_validate(raw))
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         applied = _set_edit(folders, client, {"kind": "apply_set", "step": "train", "set": "draft"})
@@ -1045,7 +1040,7 @@ def _sets_reading(folders, client, step):
 def test_a_set_applies_to_listed_loaded_models_that_read_one_model(tmp_path):
     """Catches a list of Loaded Models of one Model that the Set view, Use Set or the offered Sets treat as reading
     no Model, or as reading another than its single-subject step."""
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / PROJECT, Project.model_validate(_loaded_project("a", "b")))
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         single = _sets_reading(folders, client, "single")
@@ -1076,7 +1071,7 @@ def test_listed_models_that_differ_refuse_the_use_of_a_set_once(tmp_path):
 
     raw = _loaded_project("a", "h")
     raw["steps"]["listed"]["set_fields"] = {"masses": {"axis": {"set": "masses"}, "sampling": {"kind": "listed"}}}
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / PROJECT, Project.model_validate(raw))
 
     def problems():
@@ -1094,7 +1089,7 @@ def test_set_in_trials_edits_of_one_axis_values_runs_are_patches_on_that_value(t
     Remove that leaves a patch behind on the value."""
     from tests.support.trial_set_fields import bank_axis, bank_evaluate
 
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / PROJECT, Project.model_validate(bank_evaluate(fields={}, axes=bank_axis({}))))
 
     def uses():

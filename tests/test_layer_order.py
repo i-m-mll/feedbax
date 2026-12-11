@@ -19,7 +19,7 @@ LAYERS: tuple[tuple[str, ...], ...] = (
     (
         # The root facade's exports are lazy, so it imports nothing at load.
         "feedbax", "feedbax._atomic", "feedbax._real_path", "feedbax._recent", "feedbax._distribution_provenance", "feedbax._frozen_json",
-        "feedbax._interpolation", "feedbax._ode", "feedbax._private_json", "feedbax._secure_fs", "feedbax._vendor",
+        "feedbax._interpolation", "feedbax._ode", "feedbax._private_json", "feedbax._secure_fs",
         "feedbax.backends", "feedbax.checkpoint_coordinates", "feedbax.home", "feedbax.phases", "feedbax.plugins", "feedbax.registry_errors", "feedbax.revision",
         # The Host bootstrap loads these from the installed files without the rest of Feedbax.
         "feedbax.host.delivery", "feedbax.host.io", "feedbax.host.jax_cache", "feedbax.host.launcher", "feedbax.host.process",
@@ -38,12 +38,10 @@ LAYERS: tuple[tuple[str, ...], ...] = (
     ("feedbax.runtime.epoch_windows",),
     ("feedbax.builtins.runtime",),
     ("feedbax.component_registry",),
-    ("feedbax.integrations",),
     ("feedbax.acausal",),
     ("feedbax.mechanics",),
     ("feedbax.builtins.acausal",),
     ("feedbax.builtins.mechanics",),
-    ("feedbax.intervene",),
     ("feedbax.builtins.control",),
     ("feedbax.builtins.components",),
     ("feedbax.compiler",),
@@ -60,10 +58,8 @@ LAYERS: tuple[tuple[str, ...], ...] = (
     ("feedbax.analysis", "feedbax.pca"),
     ("feedbax.plot",),
     ("feedbax.builtins",),
-    ("feedbax.lowering",),
     ("feedbax.application", "feedbax.help"),
     ("feedbax.planner",),
-    ("feedbax.config",),
     ("feedbax.persistence", "feedbax.result_accounts"),
     ("feedbax.validity",),
     ("feedbax.host",),
@@ -92,8 +88,9 @@ UPWARD: dict[tuple[str, str], str] = {
     ("feedbax/component_registry/registry.py", "feedbax.compiler.normalization"): (
         "a component definition is stamped with versions by the compiler's normalization"
     ),
-    ("feedbax/contracts/component.py", "feedbax.component_registry"): (
-        "the v3 component-definition migration resolves historical metadata through the discovered registry"
+    ("feedbax/contracts/component.py", "feedbax.application.composition"): (
+        "the v3 component-definition migration runs inside validation, which has no registry to pass, so it reads "
+        "the loaded application's component registry"
     ),
     ("feedbax/contracts/model_input.py", "feedbax.tasks.registry"): (
         "reading a stored Python task input resolves its selection through the task registry it is given"
@@ -104,11 +101,8 @@ UPWARD: dict[tuple[str, str], str] = {
     ("feedbax/contracts/rollout.py", "feedbax.compiler.graph"): (
         "rollout semantics take the compiled graph key schedule (annotation only)"
     ),
-    ("feedbax/jobs.py", "feedbax.orchestration.session"): (
-        "the job service hands remote jobs to execution sessions, whose job adapters import the job service"
-    ),
     ("feedbax/jobs.py", "feedbax.orchestration.targets"): (
-        "the job service resolves the execution target a job names; same cycle as orchestration.session"
+        "the job service resolves the execution target a job names"
     ),
 }
 
@@ -151,7 +145,7 @@ def _rank(module: str) -> tuple[int, str] | None:
 
 
 def _sources() -> list[Path]:
-    return [path for path in sorted((ROOT / "feedbax").rglob("*.py")) if "_vendor" not in path.parts]
+    return sorted((ROOT / "feedbax").rglob("*.py"))
 
 
 MODULES = frozenset(_module(path) for path in sorted((ROOT / "feedbax").rglob("*.py")))

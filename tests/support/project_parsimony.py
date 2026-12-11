@@ -9,8 +9,9 @@ from feedbax.application.project_parsimony import (
     project_file_meaning,
     without_authored_key,
 )
-from feedbax.application.project_writer import dump_text_project, write_project_file
-from feedbax.application.stored_regions import StoredRegionRegistries
+from feedbax.contracts.project_io import dump_text_project
+from feedbax.contracts.project_storage import write_project_file
+from tests.support.application_registry import application_regions
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import (
     STUDIO_PRESENTATION_FILENAME,
@@ -38,7 +39,7 @@ PRESENTATION = {
 type Observe = Callable[[Project], object]
 
 
-regions = StoredRegionRegistries()
+regions = application_regions()
 
 
 def _meaning(model):
@@ -62,7 +63,9 @@ def read(files: Mapping[str, bytes], root: Path, observe: Observe | None):
 def verify_parsimony(root: Path, project: Project, *, observe: Observe | None = None) -> dict[str, bytes]:
     configuration = ProjectConfiguration(project="fixture", store="results", settings={})
     presentation = PresentationDocument.model_validate(PRESENTATION)
-    files = dump_text_project(project, configuration) | {STUDIO_PRESENTATION_FILENAME: write_project_file(presentation)}
+    files = dump_text_project(project, configuration, registries=regions) | {
+        STUDIO_PRESENTATION_FILENAME: write_project_file(presentation, registries=regions),
+    }
     reopened, shown, expected = read(files, root, observe)
     assert {key: _meaning(value) for key, value in reopened.project.documents.items()} == {
         key: _meaning(value) for key, value in project.documents.items()
@@ -72,8 +75,8 @@ def verify_parsimony(root: Path, project: Project, *, observe: Observe | None = 
     }
     if observe is not None:
         assert observe(reopened.project) == observe(project)
-    rewritten = dump_text_project(reopened.project, reopened.configuration)
-    assert rewritten | {STUDIO_PRESENTATION_FILENAME: write_project_file(shown)} == files
+    rewritten = dump_text_project(reopened.project, reopened.configuration, registries=regions)
+    assert rewritten | {STUDIO_PRESENTATION_FILENAME: write_project_file(shown, registries=regions)} == files
 
     verify_essential_keys(files, root, observe, expected)
     return files

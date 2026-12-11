@@ -13,8 +13,6 @@ from pydantic import BaseModel
 
 from feedbax._frozen_json import thaw_json
 from feedbax.analysis.operations import DatasetOutput, OperationDeclaration
-from feedbax.application.bundle import new_application_registry_bundle
-from feedbax.application.composition import build_application
 from feedbax.contracts.artifact_custody import ContentRetentionTarget, ContentRootRecord
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import FieldDescriptor
@@ -43,15 +41,13 @@ from feedbax.plugins.declarations import DistributionSource
 from feedbax.contracts.model_values import ModelFacts
 from feedbax.contracts.portable import Ports
 from feedbax.runtime.graph import Component, Graph
+from feedbax.application.bundle import BootstrapState
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.checked_runs import whole_train_runs, with_run_details
 from tests.support.model_archive import delay_archive, publish_archive
-from tests.support.model_archive import native_archive  # noqa: F401 -- pytest fixture
 from tests.support.saved_project import save_project
 
-
-@pytest.fixture
-def host(inline_host):
-    return inline_host
+pytest_plugins = ["tests.support.model_archive"]
 
 
 @pytest.fixture(scope="module")
@@ -259,7 +255,7 @@ def _read_replicates(
     raise AssertionError("This operation is planned and never run")
 
 
-def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archive, host, tmp_path, monkeypatch):
+def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archive, inline_host, tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
     from feedbax.contracts.jobs import StudioSavedEvaluationRead
@@ -270,15 +266,16 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
     from tests.support.host import job_row, token, wait_until
     from tests.support.project_report_plan import report_project
 
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    application = build_application()
-    application.bundle.operations.register_declaration(
+    bundle = new_application_registry_bundle()
+    bundle.operations.register_declaration(
         _read_replicates, OperationDeclaration(settings_model=_ReadoutSettings),
         key="tests.read_replicates", source=DistributionSource("tests", "tests", "0"),
     )
-    application.bundle.seal()
+    bundle.seal()
+    application = BootstrapState(bundle)
 
     async def supply_application():
         return application
@@ -314,7 +311,7 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
             },
         },
     }
-    save_project(ProjectFolderService(tmp_path).root / "replicated", Project.model_validate(raw))
+    save_project(ProjectFolderService(tmp_path, application_registries()).root / "replicated", Project.model_validate(raw))
     path = "/api/projects/replicated"
 
     def expect(response, status=200):
@@ -348,7 +345,7 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
         assert len(started) == 4 and all(item["disposition"] == "admitted" for item in started), started
         for item in started:
             terminal = wait_until(lambda: (
-                job if (job := job_row(host, item["job_id"])) and job["outcome"] is not None else None
+                job if (job := job_row(inline_host, item["job_id"])) and job["outcome"] is not None else None
             ))
             assert terminal["state"] == "succeeded", terminal["outcome"]
 

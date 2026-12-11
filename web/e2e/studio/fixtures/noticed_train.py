@@ -13,6 +13,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.browser_seed_actions import HomeSeed, NonSeed, print_action
 from tests.support.inline_host import inline_host_at
 from tests.support.trained_pairs import NAME, trained_pairs, write_pairs
+from tests.support.application_registry import application_registries
 
 INSTALLED = "0.0.1"
 """The version the results record for the first distribution their code loaded."""
@@ -25,7 +26,7 @@ def _folder(home: str, project: str) -> Path:
 def seed(home: str, project: str) -> str:
     root = _folder(home, project)
     write_pairs(root, 1)
-    return ProjectFolderService(root.parent).open(project).snapshot.project_id
+    return ProjectFolderService(root.parent, application_registries()).open(project).snapshot.project_id
 
 
 def results(home: str, project: str) -> str:

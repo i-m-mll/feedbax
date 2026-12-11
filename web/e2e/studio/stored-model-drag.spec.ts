@@ -4,8 +4,8 @@ import type { ModelEditResponse, ModelFieldResponse } from '../../src/generated/
 import { fixture, mapStep, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
 import { storedModelDragChain } from './fixtures/seeds/storedModelDrag';
 import { trainPlan } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { runsTable, tab, windowInspector } from './fixtures/page';
 
 type EventSample = { name: string; duration: number; inputDelay: number; processing: number };
 type Samples = { timeOrigin: number; callbacks: number[]; updates: number[]; longTasks: number[]; events: EventSample[] };
@@ -106,8 +106,8 @@ function statistics(samples: number[]) {
 }
 
 async function measureField(page: Page, context: CDPSession, projectPath: string) {
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  const field = inspector.getByRole('textbox', { name: 'Step', exact: true });
+  const inspector = windowInspector(page);
+  const field = inspector.getByRole('textbox', { name: studioName('step'), exact: true });
   await expect(field).toBeEditable({ timeout: 8_000 });
   await field.selectText();
   const value = '0.02 s';
@@ -151,7 +151,7 @@ async function measureField(page: Page, context: CDPSession, projectPath: string
   const cannotRunMarks = planCard.locator(`button[data-result-run][aria-label$=" · Can't run"]`);
   await expect(cannotRunMarks.first()).toBeVisible();
   // The map is busy from the new revision until its plan is shown; the time it settles is recorded in the page.
-  await page.getByRole('region', { name: 'Pipeline Map', exact: true }).last().evaluate((map) => {
+  await page.getByRole('region', { name: studioName('pipelineMap'), exact: true }).last().evaluate((map) => {
     let busy = false;
     const observer = new MutationObserver(() => {
       if (map.getAttribute('aria-busy') === 'true') busy = true;
@@ -184,7 +184,7 @@ async function measureField(page: Page, context: CDPSession, projectPath: string
   const commitWork = chromeWork(beforeCommit, await chromeMetrics(context));
   const commit = await endSamples(page);
   await expect(cannotRunMarks).toHaveCount(cannotRun!);
-  await expect(page.getByRole('region', { name: 'Pipeline Map', exact: true }).last()).not.toHaveAttribute('aria-busy', 'true');
+  await expect(page.getByRole('region', { name: studioName('pipelineMap'), exact: true }).last()).not.toHaveAttribute('aria-busy', 'true');
   const mapSettledAt = await page.evaluate(() => (window as SampleWindow).mapSettledAt);
   if (mapSettledAt === undefined) throw new Error('The map was not busy while the plan of the new revision was read');
   return { keys: value.length, typing, typingWork, commit, commitWork,
@@ -210,8 +210,8 @@ async function measureScroll(page: Page, request: APIRequestContext, context: CD
   expect(planned.every((row) => row.status === 'not_run' && row.request_id)).toBe(true);
   expect(new Set(planned.map((row) => row.request_id)).size).toBe(rowCount);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Runs', exact: true }).click();
-  const table = page.getByRole('table', { name: 'Runs', exact: true });
+  await tab(page, 'runs').click();
+  const table = runsTable(page);
   await expect(table).toHaveAttribute('aria-rowcount', String(rowCount + 1));
   const rows = table.locator('tbody tr[data-index]');
   await expect(rows.first()).toHaveAttribute('data-index', '0');
@@ -277,8 +277,8 @@ test('measures drag updates in the mounted Model at 20 and 100 cards', { tag: '@
       const { snapshot, projectPath } = await seedManagedProject(request, await storedModelDragChain(cards));
       await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
       await mapStep(page, 'train').click();
-      await page.getByRole('tab', { name: 'Model', exact: true }).click();
-      const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
+      await tab(page, 'model').click();
+      const model = page.getByRole('tabpanel', { name: studioName('model'), exact: true });
       const middle = Math.floor(cards / 2);
       const selector = `.react-flow__node[data-id="sum-${middle}"]`;
       await expect(model.locator('.react-flow__node')).toHaveCount(cards + 2);
@@ -286,10 +286,10 @@ test('measures drag updates in the mounted Model at 20 and 100 cards', { tag: '@
       const card = model.locator(selector);
       const edge = model.locator(`.react-flow__edge[data-id="wire-${middle}-in_0"] .react-flow__edge-path`);
       const header = card.locator('header');
-      const lock = model.getByRole('button', { name: 'Lock', exact: true });
+      const lock = model.getByRole('button', { name: studioName('lock'), exact: true });
       await expect(lock).toBeEnabled();
       await expect(lock).toHaveAttribute('aria-pressed', 'false');
-      await model.getByRole('button', { name: 'Fit View', exact: true }).click();
+      await model.getByRole('button', { name: studioName('fitView'), exact: true }).click();
       for (let box = await header.boundingBox(); box && box.height < 20; box = await header.boundingBox()) {
         await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
         await page.mouse.wheel(0, -400);

@@ -21,7 +21,7 @@ def test_concrete_declarations_live_in_builtins(tmp_path):
         from inspect import isabstract, isclass, isfunction
         from pkgutil import walk_packages
 
-        from feedbax import Component
+        from feedbax.runtime.graph import Component
         from feedbax.contracts.portable import ComponentOwner
         from feedbax.plugins.declarations import callable_declaration
         from feedbax.tasks.registry import PythonTask
@@ -53,7 +53,6 @@ def test_concrete_declarations_live_in_builtins(tmp_path):
             "HOME": str(tmp_path),
             "FEEDBAX_WEB_DATA": str(tmp_path / "web"),
             "FEEDBAX_HOST_ROOT": str(tmp_path / "host"),
-            "FEEDBAX_TRAJECTORIES_DIR": str(tmp_path / "trajectories"),
         },
         text=True, capture_output=True, timeout=HANG_SECONDS,
     )

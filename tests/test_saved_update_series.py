@@ -17,7 +17,6 @@ from feedbax.contracts.jobs import StudioSavedEvaluationRead
 from feedbax.contracts.request_identity import decode_request, encode_request
 from feedbax.contracts.request_refs import UpdateSeriesMember
 from feedbax.jobs import JobNotFound, JobService
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.saved_project import save_project
@@ -25,11 +24,7 @@ from tests.support.host import admit, held_until_released, inline_job, job_row, 
 from tests.support.finite_train import install_inline_finite_gate
 from tests.support.host import no_guards
 from tests.support.saved_update_series import definition
-
-
-@pytest.fixture
-def host(inline_host):
-    return inline_host
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 
 
 _SAVED = (0, 1, 3, 5, 7)
@@ -52,21 +47,21 @@ def _save_reader(folders, project, raw, store):
 @pytest.fixture(scope="module")
 def trained(module_inline_host, tmp_path_factory):
     """The module's Store, holding one succeeded Train of `_ruled`; each test saves its own project that reads it."""
-    host = module_inline_host
+    inline_host = module_inline_host
     root = tmp_path_factory.mktemp("trained-series")
-    folders = ProjectFolderService(root / "projects")
+    folders = ProjectFolderService(root / "projects", application_registries())
     _save_reader(folders, "series", _ruled([{"every": 2}]), root / "results")
     plan = folders.read_plan("series", revision=None)
     run = next(run for run in plan.plan.runs if run.kind == "train")
-    jobs = JobService(host, new_application_registry_bundle())
+    jobs = JobService(inline_host, new_application_registry_bundle())
     (producer,) = jobs.admit_plan(folders, plan, run_keys=(run.key,), token=token("train")).items
     assert producer.disposition == "admitted"
-    finished = wait_until(lambda: job_row(host, producer.job_id, "succeeded"))
+    finished = wait_until(lambda: job_row(inline_host, producer.job_id, "succeeded"))
     return root / "results", plan, producer, finished
 
 
 def test_update_series_expands_per_train_definition_without_store(tmp_path):
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     raw = definition([{"every": 2}])
     raw["steps"]["explicit"] = deepcopy(raw["steps"]["baseline"])
     raw["steps"]["explicit"]["inputs"]["subject"]["checkpoint"] = [{"at": 4}, {"at": 1}]
@@ -105,7 +100,7 @@ def test_evaluate_series_reads_current_family_label_without_renaming_the_request
     from feedbax.contracts.jobs import JobReceipt, StudioEvaluationCheckpoint, StudioEvaluationObjectiveSeries
     from feedbax.persistence.canonical_evaluate import EvaluationResult
 
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     raw = definition([{"at": 2}])
     family = raw["documents"]["objective"]["payload"]["terms"]["effort"]
     family["over"] = {"k": "0..1"}
@@ -148,14 +143,14 @@ def test_evaluate_series_reads_current_family_label_without_renaming_the_request
     assert requests[0] == requests[1]
 
 
-def test_saved_series_settles_late_partial_and_all_gap_results(host, trained, tmp_path, monkeypatch):
+def test_saved_series_settles_late_partial_and_all_gap_results(inline_host, trained, tmp_path, monkeypatch):
     store_path, first, producer, finished = trained
     registry = new_application_registry_bundle()
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "series"
-    jobs = JobService(host, registry)
+    jobs = JobService(inline_host, registry)
     train = next(run for run in first.plan.runs if run.kind == "train")
-    assert "checkpoint_catalog" not in host.jobs(job_id=producer.job_id, include_launch=True)[0]["launch"]["payload"]
+    assert "checkpoint_catalog" not in inline_host.jobs(job_id=producer.job_id, include_launch=True)[0]["launch"]["payload"]
 
     raw = _ruled([{"at": 4}, {"at": 1}, {"at": 2}, {"at": 3}])
     raw["steps"]["empty"] = deepcopy(raw["steps"]["baseline"])
@@ -172,7 +167,7 @@ def test_saved_series_settles_late_partial_and_all_gap_results(host, trained, tm
     for item, expected, observed in zip(submission.items, ([1, 2, 3, 4], [2, 4]), ([1, 3], []), strict=True):
         assert item.disposition == "admitted"
         row = wait_until(lambda: (
-            row if (row := job_row(host, item.job_id))["outcome"] is not None else None
+            row if (row := job_row(inline_host, item.job_id))["outcome"] is not None else None
         ))
         assert row["state"] == "succeeded", row["outcome"]
         selection = row["edges"][0]["binding"]["checkpoint_selection"]
@@ -209,7 +204,7 @@ def test_saved_series_settles_late_partial_and_all_gap_results(host, trained, tm
             assert dataset.data("update").tolist() == observed
             if not observed:
                 assert dataset.descriptor.variables == {}
-    restart(host)
+    restart(inline_host)
     assert jobs.admit_plan(folders, plan, run_keys=run_keys, token=token("evaluation")) == submission
     for item in submission.items:
         jobs.read_evaluation_result(store=plan.store_path, job_id=item.job_id)
@@ -276,23 +271,23 @@ def test_saved_series_settles_late_partial_and_all_gap_results(host, trained, tm
         closure_manifest.write_bytes(original + b" ")
         (corrupt,) = jobs.admit_plan(folders, new_plan, run_keys=(empty.key,), token=token("corrupt-closure")).items
         assert corrupt.disposition == "admitted"
-        rejected = wait_until(lambda: job_row(host, corrupt.job_id, "blocked"))
+        rejected = wait_until(lambda: job_row(inline_host, corrupt.job_id, "blocked"))
         assert rejected["outcome"]["error"]["code"] == "dependency_corrupt"
         assert rejected["delivery"] == 0
     finally:
         closure_manifest.write_bytes(original)
 
 
-def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(host, tmp_path, monkeypatch):
+def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(inline_host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    jobs = JobService(host, new_application_registry_bundle())
-    folders = ProjectFolderService(tmp_path / "projects")
+    jobs = JobService(inline_host, new_application_registry_bundle())
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "resumed-series"
     save_project(folders.root / project, Project.model_validate(definition([{"at": 1}, {"at": 2}, {"at": 4}])))
     plan = folders.read_plan(project, revision=None)
     rows = {run.kind: run for run in plan.plan.runs}
-    host.policy(compute=1)
+    inline_host.policy(compute=1)
     install_inline_finite_gate(monkeypatch, tmp_path, stop_at=3, resume_at=4)
     service = ProjectPlanService(folders, jobs)
 
@@ -301,8 +296,8 @@ def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(host, 
 
     release = tmp_path / "release-compute"
     blocker = inline_job("occupy-compute", held_until_released(release))
-    admit(host, blocker.id, blocker)
-    wait_until(lambda: job_row(host, blocker.id, "running"))
+    admit(inline_host, blocker.id, blocker)
+    wait_until(lambda: job_row(inline_host, blocker.id, "running"))
     try:
         producer, evaluate = jobs.admit_plan(
             folders, plan, run_keys=(rows["train"].key, rows["evaluate"].key), token=token("series"),
@@ -317,8 +312,8 @@ def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(host, 
         release.touch()
     wait_until(lambda: (tmp_path / "before-stop").exists())
     jobs.stop([producer.job_id], "checkpoint")
-    wait_until(lambda: job_row(host, producer.job_id, "stopped"))
-    assert job_row(host, evaluate.job_id, "queued") is not None
+    wait_until(lambda: job_row(inline_host, producer.job_id, "stopped"))
+    assert job_row(inline_host, evaluate.job_id, "queued") is not None
 
     evaluation = saved_evaluation()
     attempt = evaluation.checkpoint_attempt.model_dump(mode="json")
@@ -335,7 +330,7 @@ def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(host, 
             "next_update": 4,
         },
     }
-    restart(host)
+    restart(inline_host)
     assert saved_evaluation().checkpoint_attempt.model_dump(mode="json") == attempt
     resumed = jobs.resume(producer.job_id, token("resume"), guards=no_guards)
     try:
@@ -348,8 +343,8 @@ def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(host, 
         assert pending.state == "running"
     finally:
         (tmp_path / "finish-train").touch()
-    wait_until(lambda: job_row(host, resumed.job_id, "succeeded"))
-    result = wait_until(lambda: job_row(host, evaluate.job_id, "succeeded"))
+    wait_until(lambda: job_row(inline_host, resumed.job_id, "succeeded"))
+    result = wait_until(lambda: job_row(inline_host, evaluate.job_id, "succeeded"))
     selection = result["edges"][0]["binding"]["checkpoint_selection"]
     assert selection["lineage"] == [producer.job_id, resumed.job_id]
     assert selection["closure"]["product"]["producer_job_id"] == resumed.job_id
@@ -374,16 +369,16 @@ def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(host, 
 
 
 # Catches a Train that saves updates its rule does not state, or misses its last.
-def test_a_train_saves_exactly_the_updates_its_rule_states_and_its_last(host, trained, tmp_path):
+def test_a_train_saves_exactly_the_updates_its_rule_states_and_its_last(inline_host, trained, tmp_path):
     store_path = trained[0]
-    jobs = JobService(host, new_application_registry_bundle())
-    folders = ProjectFolderService(tmp_path / "projects")
+    jobs = JobService(inline_host, new_application_registry_bundle())
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     _save_reader(folders, "rule", _ruled([{"every": 1}]), store_path)
     plan = folders.read_plan("rule", revision=None)
     assert not plan.plan.diagnostics
     rows = {run.key.step: run for run in plan.plan.runs}
     (item,) = jobs.admit_plan(folders, plan, run_keys=(rows["baseline"].key,), token=token("read")).items
-    row = wait_until(lambda: row if (row := job_row(host, item.job_id))["outcome"] is not None else None)
+    row = wait_until(lambda: row if (row := job_row(inline_host, item.job_id))["outcome"] is not None else None)
     assert row["state"] == "succeeded", row["outcome"]
     selection = row["edges"][0]["binding"]["checkpoint_selection"]
     assert selection["requested"] == list(range(1, 8))
@@ -411,7 +406,7 @@ def test_plan_states_the_updates_each_train_saves_on_the_absolute_clock():
             {"path": "training_config.n_batches", "op": "replace", "value": 270},
         ]}],
     }
-    plan = compile_project(Project.model_validate(raw), memo=ProjectPlanMemo())
+    plan = compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
     saved = {row.key.step: row.train.saved_updates for row in plan.rows if row.train is not None}
     assert saved == {"train": (0, 100, 200, 250), "successor": (300, 400, 500, 520)}
 
@@ -419,13 +414,13 @@ def test_plan_states_the_updates_each_train_saves_on_the_absolute_clock():
 # Catches a Train that does not save the state it starts from, an update-0 read that returns trained weights, runs
 # whose starting weights depend on their method settings, and a Train initialised from a checkpoint that starts from
 # freshly built weights instead.
-def test_each_train_saves_its_starting_state_as_update_zero(host, tmp_path, monkeypatch):
+def test_each_train_saves_its_starting_state_as_update_zero(inline_host, tmp_path, monkeypatch):
     import numpy as np
 
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    jobs = JobService(host, new_application_registry_bundle())
-    folders = ProjectFolderService(tmp_path / "projects")
+    jobs = JobService(inline_host, new_application_registry_bundle())
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     raw = definition([{"at": 0}, {"at": 4}])
     train = raw["steps"]["train"]
     del train["base"]["inline"]["training_config"]["checkpoints"]
@@ -448,13 +443,13 @@ def test_each_train_saves_its_starting_state_as_update_zero(host, tmp_path, monk
     assert not plan.plan.diagnostics, plan.plan.diagnostics
     trains = tuple(run.key for run in plan.plan.runs if run.kind == "train")
     for item in jobs.admit_plan(folders, plan, run_keys=trains, token=token("train")).items:
-        wait_until(lambda: job_row(host, item.job_id, "succeeded"))
+        wait_until(lambda: job_row(inline_host, item.job_id, "succeeded"))
     evaluations = {run.key: run for run in plan.plan.runs if run.kind == "evaluate"}
     states = {}
     for item, key in zip(
         jobs.admit_plan(folders, plan, run_keys=tuple(evaluations), token=token("read")).items, evaluations, strict=True,
     ):
-        row = wait_until(lambda: row if (row := job_row(host, item.job_id))["outcome"] is not None else None)
+        row = wait_until(lambda: row if (row := job_row(inline_host, item.job_id))["outcome"] is not None else None)
         assert row["state"] == "succeeded", row["outcome"]
         producer = evaluations[key].inputs["subject"].producer
         with jobs.read_evaluation_result(store=plan.store_path, job_id=item.job_id).open_states() as dataset:

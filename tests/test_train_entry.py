@@ -8,7 +8,6 @@ import signal
 
 import pytest
 
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.host.job_completion import training_binding_path
 from feedbax.jobs import JobService
@@ -16,20 +15,19 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence import store_sync
 from feedbax.persistence.train_job import _closure, advance_train_job, read_train_job
 from feedbax.web.services.project_folder import ProjectFolderService
-from tests.support.host import job_row, private_host as host_fixture, wait_until
+from tests.support.host import job_row, wait_until
 from tests.support.publication_gate import publication_gate
 from tests.support.canonical_train_admission import saved_chain
-
-host = host_fixture
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 
 
 @pytest.mark.real_process("A real Train worker publishes checkpoints to its Host, and is killed with signal 9.")
-def test_entry_names_every_publication_and_outlives_a_killed_worker(host, tmp_path, monkeypatch):
+def test_entry_names_every_publication_and_outlives_a_killed_worker(private_host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     reviewed, train, _ = saved_chain(folders, updates=64, every=16)
     store = ImmutableArtifactBlobProvider(reviewed.store_path)
-    jobs = JobService(host, new_application_registry_bundle())
+    jobs = JobService(private_host, new_application_registry_bundle())
     gate = tmp_path / "gate"
     worker = jobs._training_worker
     jobs._training_worker = replace(worker, env=worker.env | publication_gate(gate))
@@ -46,7 +44,7 @@ def test_entry_names_every_publication_and_outlives_a_killed_worker(host, tmp_pa
         assert job_id is not None
 
         def row():
-            (current,) = host.jobs(job_id=job_id)
+            (current,) = private_host.jobs(job_id=job_id)
             return current
 
         def row_where(condition):
@@ -118,16 +116,16 @@ def test_entry_names_every_publication_and_outlives_a_killed_worker(host, tmp_pa
 
 
 @pytest.mark.real_process("A real Train worker publishes the checkpoints whose collection is counted.")
-def test_collecting_one_added_checkpoint_reads_no_held_checkpoint(host, tmp_path, monkeypatch):
+def test_collecting_one_added_checkpoint_reads_no_held_checkpoint(private_host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     reviewed, train, _ = saved_chain(folders, updates=62, every=2)
-    (item,) = JobService(host, new_application_registry_bundle()).admit_plan(
+    (item,) = JobService(private_host, new_application_registry_bundle()).admit_plan(
         folders, reviewed, run_keys=(train,), token="held-count",
     ).items
     job_id = item.job_id
     assert job_id is not None
-    row = wait_until(lambda: (found if (found := job_row(host, job_id)) and found["outcome"] is not None else None))
+    row = wait_until(lambda: (found if (found := job_row(private_host, job_id)) and found["outcome"] is not None else None))
     assert row["state"] == "succeeded", row["outcome"]
     store = ImmutableArtifactBlobProvider(reviewed.store_path)
     entry = read_train_job(store, job_id)

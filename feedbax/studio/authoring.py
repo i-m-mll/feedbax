@@ -8,29 +8,25 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from types import UnionType
-from typing import Annotated, Any, Literal, Union, get_args, get_origin, overload
+from typing import Annotated, Any, Literal, Union, get_args, get_origin
 
 import optax
 from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 from pydantic.fields import FieldInfo
 
-from feedbax.application.stored_regions import StoredRegionRegistries, compose_document
+from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.compiler.model_templates import with_model_placement_reason
 from feedbax.contracts.base import validation_failures
+from feedbax.contracts.document_kinds import DocumentKind, document_kinds
 from feedbax.contracts.rollout import RolloutSettings
 from feedbax.contracts.train_settings import (
     authored_train_settings_model, is_train_sequence_schema, setting_schema_node, settings_error_path,
     validate_train_settings,
 )
-from feedbax.contracts.migrations import default_spec_registry
-from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
-from feedbax.contracts.task_document import BLANK_STORED_TASK, STORED_TASK_DOCUMENT_SCHEMA_ID, VALUE_TYPES, StoredTaskDocument
+from feedbax.contracts.task_document import BLANK_STORED_TASK, STORED_TASK_DOCUMENT_SCHEMA_ID, VALUE_TYPES
 from feedbax.studio.library import installed_library_sources
-from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID, StoredObjectiveDocument
-from feedbax.contracts.training_document import TRAINING_DOCUMENT_KEYS, TRAINING_DOCUMENT_SCHEMA_ID, TrainingDocument
-from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA, AnalysisDocument
+from feedbax.contracts.training_document import TRAINING_DOCUMENT_KEYS, TRAINING_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.expression_values import Level, LiteralValue, Problem, ProblemCode, Site, ValueBase, ValueType
-from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, StoredFigureSource
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.matrix_core import apply_override_patches
 from feedbax.contracts.project import (
@@ -38,14 +34,14 @@ from feedbax.contracts.project import (
     json_pointer_parts,
 )
 from feedbax.contracts.project_sweep import SweepCoordinate
-from feedbax.contracts.project_inputs import StepReference, SubsetTerms
+from feedbax.contracts.project_inputs import StepReference
 from feedbax.planner.project_plan import PlannedRun, ProjectPlan, RunKey, analyze_input_roles, step_input_roles
+from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.project_resolution import (
-    BaseReaders, ProjectDiagnostic, ResolvedStep, StepTemplate, compose_step, document_write_target,
+    BaseReaders, ProjectDiagnostic, ResolvedStep, StepTemplate, compose_document, compose_step, document_write_target,
 )
 from feedbax.contracts.project_sources import ValueSource, pointer
 from feedbax.contracts.project_storage import document_difference_basis
-from feedbax.contracts.report_document import ReportDocument
 from feedbax.contracts.request_identity import REQUEST_KINDS, decode_request
 from feedbax.contracts.request_specs import DocumentTrainingConfig, DocumentTrainingRequestSpec, TrainContinuation
 from feedbax.contracts.request_refs import LastMember, ProductRef, UpdateRule
@@ -69,7 +65,6 @@ from feedbax.contracts.studio_authoring import (
     StudioAuthoringRegistries,
     StudioAuthoringSequence,
     StudioAuthoringSource,
-    StudioAuthoringSurface,
     StudioClassField,
     StudioClassSweepChange,
 )
@@ -79,7 +74,7 @@ from feedbax.contracts.studio_field import FieldResetEdit, TrainFieldRequest, Tr
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch
 from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.application.bundle import (
-    COMPONENTS, EXPRESSION_FUNCTIONS, OPERATIONS, ApplicationRegistryBundle, BootstrapState,
+    ApplicationRegistryBundle, BootstrapState,
 )
 from feedbax.plugins.declarations import ResolvedDeclaration
 from feedbax.studio.authoring_sweeps import SelectedValues, SweepTarget, FieldSweeps
@@ -92,12 +87,6 @@ from feedbax.training.optimizers import OPTIMIZERS, SCHEDULES
 
 
 _TRAIN = REQUEST_KINDS["train"].spec_type
-_TRAIN_DOCUMENT_MODELS = {
-    "model": (STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument),
-    "task": (STORED_TASK_DOCUMENT_SCHEMA_ID, StoredTaskDocument),
-    "objective": (STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID, StoredObjectiveDocument),
-    "training": (TRAINING_DOCUMENT_SCHEMA_ID, TrainingDocument),
-}
 _STEP_DOCUMENT_FAMILY = {"analyze": "analysis", "report": "report"}
 _GRAPH_BATCH_SIZE = 1
 type _Path = tuple[str, ...]
@@ -107,10 +96,6 @@ _CHECKPOINT_POLICY = ("checkpoint_initialization",)
 _OPTAX_ORIGIN = StudioAuthoringOrigin(package="optax", distribution="optax", version=optax.__version__)
 _MISSING = object()
 _CHECKPOINT_CHOICES = {"initialize_from": "Initialize model only", "continue_from": "Carry training state"}
-
-
-def _document_schema(model: type[BaseModel]) -> str:
-    return default_spec_registry.resolve(model.__name__).identity
 
 
 def _origins[T](entries: Iterable[ResolvedDeclaration[T]]) -> dict[str, StudioAuthoringOrigin]:
@@ -124,10 +109,8 @@ def _origins[T](entries: Iterable[ResolvedDeclaration[T]]) -> dict[str, StudioAu
     }
 
 
-def _family(
-    model: type[BaseModel], schema_id: str | None = None,
-) -> StudioAuthoredDocumentFamily:
-    return StudioAuthoredDocumentFamily(schema_id=schema_id, payload_schema=model.model_json_schema())
+def _family(kind: DocumentKind) -> StudioAuthoredDocumentFamily:
+    return StudioAuthoredDocumentFamily(schema_id=kind.schema_id, payload_schema=kind.stored.model_json_schema())
 
 
 def _declarations[T](
@@ -143,7 +126,7 @@ def _method_registries(bundle: ApplicationRegistryBundle) -> tuple[
     AuthoringRegistry[StudioAuthoringDeclaration], AuthoringRegistry[StudioAuthoringDeclaration],
 ]:
     training = _declarations(
-        (bundle.training_methods.declaration_record(key) for key in bundle.training_methods.keys()),
+        (bundle.training_methods.record(key) for key in bundle.training_methods.keys()),
         lambda method: StudioAuthoringDeclaration(
             key=method.key,
             settings_schema=authored_train_settings_model(method.settings_model).model_json_schema(),
@@ -152,7 +135,7 @@ def _method_registries(bundle: ApplicationRegistryBundle) -> tuple[
         ),
     )
     synthesis = _declarations(
-        (bundle.synthesis_methods.declaration_record(key) for key in bundle.synthesis_methods.keys()),
+        (bundle.synthesis_methods.record(key) for key in bundle.synthesis_methods.keys()),
         lambda entry: StudioAuthoringDeclaration(
             key=entry.key, label=entry.declaration.label or entry.key,
             renamed_from=entry.declaration.renamed_from,
@@ -172,14 +155,14 @@ def _studio_catalog(
         training_methods=training,
         synthesis_methods=synthesis,
         python_tasks=_declarations(
-            (bundle.python_tasks.declaration_record(key) for key in bundle.python_tasks.keys()),
+            (bundle.python_tasks.record(key) for key in bundle.python_tasks.keys()),
             lambda task: StudioAuthoringDeclaration(
                 key=task.key, label=task.label,
                 renamed_from=task.renamed_from, settings_schema=task.parameters.model_json_schema(),
             ),
         ),
         figure_templates=_declarations(
-            (bundle.figure_templates.declaration_record(key) for key in bundle.figure_templates.keys()),
+            (bundle.figure_templates.record(key) for key in bundle.figure_templates.keys()),
             lambda entry: StudioAuthoringDeclaration(
                 key=entry.key, label=entry.label,
                 renamed_from=entry.renamed_from, settings_schema=entry.settings_model.model_json_schema(),
@@ -189,7 +172,7 @@ def _studio_catalog(
     return StudioAuthoringCatalog(
         step_inputs=step_input_roles(),
         analyze_inputs=analyze_input_roles(),
-        tasks=_task_catalog(),
+        tasks=_task_catalog(StoredRegionRegistries(bundle)),
         registries=registries,
     )
 
@@ -198,45 +181,12 @@ def studio_authoring_catalog(state: BootstrapState) -> StudioAuthoringCatalog:
     return _studio_catalog(state.bundle, *_method_registries(state.bundle))
 
 
-@overload
-def authoring_surface(state: BootstrapState, *, catalog: Literal[False] = False) -> StudioAuthoringSurface: ...
-
-
-@overload
-def authoring_surface(state: BootstrapState, *, catalog: Literal[True]) -> AuthoringCatalog: ...
-
-
-def authoring_surface(
-    state: BootstrapState, *, catalog: bool = False,
-) -> StudioAuthoringSurface | AuthoringCatalog:
+def authoring_surface(state: BootstrapState) -> AuthoringCatalog:
     """Describe authored shapes and registry declarations from one bootstrap state."""
     bundle = state.bundle
     training, synthesis = _method_registries(bundle)
     project_grammar = Project.model_json_schema(by_alias=True)
-    train_documents = {
-        name: (schema, model.model_json_schema())
-        for name, (schema, model) in _TRAIN_DOCUMENT_MODELS.items()
-    }
-    if not catalog:
-        return StudioAuthoringSurface(
-            project_grammar=project_grammar,
-            step_payloads={"train": _TRAIN.model_json_schema(), "synthesize": SynthesisStepPayload.model_json_schema()},
-            document_schemas=dict(train_documents.values()),
-            training_methods=training.entries, synthesis_methods=synthesis.entries,
-        )
-
-    documents = {
-        name: StudioAuthoredDocumentFamily(schema_id=schema_id, payload_schema=payload)
-        for name, (schema_id, payload) in train_documents.items()
-    } | {
-        "analysis": _family(AnalysisDocument, ANALYSIS_SCHEMA),
-        "figure": StudioAuthoredDocumentFamily(
-            schema_id=STORED_FIGURE_DOCUMENT_SCHEMA_ID,
-            payload_schema=TypeAdapter(StoredFigureSource | ExternalBase).json_schema(),
-        ),
-        "report": _family(ReportDocument, ReportDocument.model_fields["schema_version"].default),
-        "subset": _family(SubsetTerms, "subset"),
-    }
+    documents = {kind.name: _family(kind) for kind in document_kinds().values()}
     editor = _studio_catalog(bundle, training, synthesis)
     return AuthoringCatalog(
         project_grammar=project_grammar,
@@ -255,18 +205,18 @@ def authoring_surface(
         tasks=editor.tasks,
         registries={
             **dict(editor.registries),
-            COMPONENTS.family: AuthoringRegistry(
+            "components": AuthoringRegistry(
                 entries=[
                     with_model_placement_reason(definition, bundle.components)
                     for definition in sorted(bundle.components.list_all(), key=lambda definition: definition.name)
                 ],
                 origins=_origins(bundle.components.declaration_record(key) for key in bundle.components.names()),
             ),
-            OPERATIONS.family: AuthoringRegistry(
+            "operations": AuthoringRegistry(
                 entries=list(bundle.operations.definitions()),
                 origins=_origins(bundle.operations.resolve(key) for key in bundle.operations.keys()),
             ),
-            EXPRESSION_FUNCTIONS.family: AuthoringRegistry(
+            "expression_functions": AuthoringRegistry(
                 entries=list(bundle.expression_functions.definitions()),
                 origins={},
             ),
@@ -287,10 +237,10 @@ def authoring_surface(
     )
 
 
-def _task_catalog() -> StudioTaskCatalog:
+def _task_catalog(regions: StoredRegionResolver) -> StudioTaskCatalog:
     documents = []
     for source in installed_library_sources():
-        for name, document in source.documents().items():
+        for name, document in source.documents(regions).items():
             if isinstance(document, ProjectDiagnostic):
                 raise ValueError(f"{source.distribution} ships {source.name}/{name}, which does not compose: {document.detail}")
             if document.schema_id == STORED_TASK_DOCUMENT_SCHEMA_ID:
@@ -442,7 +392,8 @@ class _StepFields:
     """
 
     def __init__(
-        self, project: Project, step_id: str, registry: TrainingMethodRegistry, current: dict[str, JsonValue] | None = None,
+        self, project: Project, step_id: str, registries: ApplicationRegistryBundle,
+        current: dict[str, JsonValue] | None = None,
         *, shown: dict[str, JsonValue] | None = None, selected: tuple[dict[str, JsonValue], ...] = (),
         runs: tuple[Mapping[str, SweepCoordinate], ...] | None = None,
     ) -> None:
@@ -462,10 +413,11 @@ class _StepFields:
             inherits and isinstance(checkpoint, StepReference) and checkpoint.step == step.base.step
             and checkpoint.checkpoint == "last"
         )
-        self.registry = registry
+        self.registry = registries.training_methods
+        self.regions = StoredRegionRegistries(registries)
         template = compose_step(
-            project, step_id, readers=BaseReaders(stored_regions=StoredRegionRegistries(training_methods=registry)),
-            track_sources=True, training_methods=registry,
+            project, step_id, readers=BaseReaders(stored_regions=self.regions),
+            track_sources=True, training_methods=self.registry,
         )
         resolved = (
             template.resolve(include_sources=True) if isinstance(template, StepTemplate) else None
@@ -545,10 +497,6 @@ class _StepFields:
             documents,
             name or path[-1:],
         )
-
-    def named_documents(self, field: str) -> tuple[str, ...]:
-        reference = _read(DocumentReference, self.payload.get(field))
-        return (reference.document,) if reference else ()
 
     def checkpoint_boundary(self, read_plan: _ReadPlan, policy) -> tuple[int, tuple[str, ...]] | None:
         checkpoint = self.step.inputs["checkpoint"]
@@ -915,7 +863,7 @@ def _set_in(value: JsonValue, path: _Path, leaf: JsonValue) -> JsonValue:
 def project_train_fields(
     project: Project,
     step_id: str,
-    registry: TrainingMethodRegistry,
+    registries: ApplicationRegistryBundle,
     change: StudioAuthoringChange | None,
     selection: TrainSelection,
     *,
@@ -926,7 +874,9 @@ def project_train_fields(
     """Project the Train step's declared fields and the selected runs' settings, and store one atomic edit for the
     selected runs."""
     payloads = selection.payloads
-    definition = _StepFields(project, step_id, registry, selection.current, selected=payloads, runs=selection.coordinates)
+    definition = _StepFields(
+        project, step_id, registries, selection.current, selected=payloads, runs=selection.coordinates,
+    )
     definition.own(read_plan)
     settings = definition.shown.get("settings")
     mixed = _differences(definition.selected)
@@ -939,7 +889,7 @@ def project_train_fields(
         made = _class_sweep_edit(definition, class_sweep, selection)
         stored, removed = made.stored, made.removed
     if reset is not None:
-        stored = selection.store(reset_writes(project, step_id, reset, registry))
+        stored = selection.store(reset_writes(project, step_id, reset, definition.regions))
     if change is not None:
         field = definition.fields.get(change.field)
         patches: _Edit = []
@@ -1010,7 +960,7 @@ def _changed_definition(project: Project, step_id: str, definition: _StepFields,
     changed = changed_fields(project, step_id, [
         *definition.fields, *definition.classes, *tags,
         *(f"/settings{pointer}" for pointer in _pointers(settings)),
-    ], definition.registry)
+    ], definition.regions)
     return changed | {tags[at] for at in changed & tags.keys()}
 
 
@@ -1121,13 +1071,13 @@ def _validate_train_edit(definition: _StepFields, field: _Path, patches: _Edit) 
 
 
 def project_numeric_fields(
-    project: Project, step_id: str, registry: TrainingMethodRegistry, functions: FunctionRegistry,
+    project: Project, step_id: str, registries: ApplicationRegistryBundle, functions: FunctionRegistry,
     body: TrainFieldRequest, selection: TrainSelection, read_plan: _ReadPlan | None,
 ) -> TrainFieldResponse:
     """The number fields of a Train or Evaluate step's own definition, each with its sweep, and the files that store
     an edit of one."""
     definition = _StepFields(
-        project, step_id, registry, shown=selection.current, selected=selection.payloads, runs=selection.coordinates,
+        project, step_id, registries, shown=selection.current, selected=selection.payloads, runs=selection.coordinates,
     )
     definition.own(read_plan)
     effective = definition.selected if selection.payloads else ()
@@ -1172,7 +1122,7 @@ def project_numeric_fields(
             scoped=selection.scoped, id=field_id,
         ))
         targets[field_id] = field, numeric, axis, default_path
-    changed = changed_fields(project, step_id, [view.id for view in fields], registry)
+    changed = changed_fields(project, step_id, [view.id for view in fields], definition.regions)
     fields = [view.model_copy(update={"changed": view.id in changed}) for view in fields]
     if body.edit is None:
         return TrainFieldResponse(fields=fields, **sites.tables(fields))
@@ -1180,7 +1130,7 @@ def project_numeric_fields(
         raise ValueError(f"Step {step_id!r} has no number field {body.field!r}")
     field, numeric, axis, default_path = targets[body.field]
     if isinstance(body.edit, FieldResetEdit):
-        stored = selection.store(reset_writes(project, step_id, body.field, registry))
+        stored = selection.store(reset_writes(project, step_id, body.field, definition.regions))
         return TrainFieldResponse(files=stored.files, created=list(stored.created), dependencies=list(field.documents))
     prepared = prepare_numeric_field(numeric, axis, body.edit, functions, scoped=selection.scoped)
     result = prepared.result
@@ -1217,11 +1167,10 @@ def project_numeric_fields(
 
 
 def changed_fields(
-    project: Project, step_id: str, fields: Iterable[str], registry: TrainingMethodRegistry,
+    project: Project, step_id: str, fields: Iterable[str], regions: StoredRegionResolver,
 ) -> set[str]:
     """Those of ``fields``, pointers in the Train definition, whose value is a difference of the document based on
     another that they are read from."""
-    regions = StoredRegionRegistries(training_methods=registry)
     template = compose_step(project, step_id, readers=BaseReaders(stored_regions=regions))
     if isinstance(template, ProjectDiagnostic):
         return set()
@@ -1239,11 +1188,10 @@ def changed_fields(
 
 
 def reset_writes(
-    project: Project, step_id: str, field: str, registry: TrainingMethodRegistry,
+    project: Project, step_id: str, field: str, regions: StoredRegionResolver,
 ) -> list[OverridePatch]:
     """The write that gives ``field``, a pointer in the Train definition, the value of the base of the document it
     passes through."""
-    regions = StoredRegionRegistries(training_methods=registry)
     template = compose_step(project, step_id, readers=BaseReaders(stored_regions=regions))
     if isinstance(template, ProjectDiagnostic):
         raise ValueError(template.detail)
@@ -1265,18 +1213,16 @@ def reset_writes(
 
 
 def training_document_choice(
-    project: Project, step_id: str, registry: TrainingMethodRegistry, document: str,
+    project: Project, step_id: str, registries: ApplicationRegistryBundle, document: str,
 ) -> list[OverridePatch]:
     """The writes that point the Train step at the Training document ``document``."""
-    entry = compose_document(
-        project.documents.get, document, regions=StoredRegionRegistries(training_methods=registry),
-    )
+    entry = compose_document(project.documents.get, document, regions=StoredRegionRegistries(registries))
     if (
         isinstance(entry, ProjectDiagnostic) or entry.schema_id != TRAINING_DOCUMENT_SCHEMA_ID
         or not isinstance(entry.payload, dict)
     ):
         raise ValueError(f"{document} is not a Training document.")
-    definition = _StepFields(project, step_id, registry)
+    definition = _StepFields(project, step_id, registries)
     definition.training(None)
     return [
         OverridePatch(op="replace" if key in definition.authored else "add", path=key,

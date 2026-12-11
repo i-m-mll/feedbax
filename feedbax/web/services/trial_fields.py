@@ -8,6 +8,7 @@ from typing import TypeGuard
 
 from pydantic import BaseModel
 
+from feedbax.contracts.document_kinds import document_kind_named
 from feedbax.contracts.expression_check import infer_constant_type
 from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.contracts.expression_units import UNITS
@@ -24,7 +25,7 @@ from feedbax.contracts.member_family import (
 )
 from feedbax.contracts.matrix_core import prepare_stored_patch
 from feedbax.contracts.objective_document import (
-    STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID, ObjectiveDocument, StoredObjectiveDocument, objective_weight_title,
+    ObjectiveDocument, StoredObjectiveDocument, objective_weight_title,
 )
 from feedbax.contracts.project import (
     Payload, ProjectValueEdit, RemoveProjectValue, SetProjectValue, Step, apply_document_edits, json_pointer_parts,
@@ -34,7 +35,7 @@ from feedbax.contracts.project_storage import stored_expression_site, stored_key
 from feedbax.contracts.studio_field import FieldKindEdit, FieldNameEdit, FieldTextEdit
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch
 from feedbax.contracts.studio_trials import StudioFamily, StudioFamilyIndex, StudioFamilyValue
-from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID, StoredTaskDocument
+from feedbax.contracts.task_document import StoredTaskDocument
 from feedbax.contracts.time_units import TimeUse, TimeValue, time_steps
 from feedbax.contracts.window import window_offset_expression
 from feedbax.studio.authoring_sweeps import FieldSweeps, SweepTarget
@@ -297,7 +298,7 @@ def family_rule_edits(raw: Payload, role: str, edits: Sequence[ProjectValueEdit]
     if not any(is_family_rule_edit(role, json_pointer_parts(edit.path)) for edit in edits):
         return edits
     staged = deepcopy(raw)
-    schema = STORED_TASK_DOCUMENT_SCHEMA_ID if role == "task" else STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
+    schema = document_kind_named(role).schema_id
     keyed = partial(stored_keyed_collection, schema)
     writes = []
     for edit in edits:
@@ -483,7 +484,7 @@ def trial_field_sweep_edit(
         raise ProjectFolderInvalid("The swept field's document has changed.")
     value = print_stored_expression(kept)
     if swept.write != swept.path:
-        schema_id = STORED_TASK_DOCUMENT_SCHEMA_ID if swept.role == "task" else STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
+        schema_id = document_kind_named(swept.role).schema_id
         node = OverridePatch(path=".".join(swept.path), op="replace", value=value)
         physical, expression = prepare_stored_patch(raw, node, expression_site=partial(stored_expression_site, schema_id))
         assert expression is not None

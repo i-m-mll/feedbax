@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 from tests.support.hang import HANG_SECONDS
-from tests.support.desktop_deploy import git
+from tests.support.git_fixtures import commit_files, run_fixture_git
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="a macOS app bundle")
 
@@ -72,9 +72,7 @@ class Fixture:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a") as changed:
             changed.write(COMMENT[kind].format(f"{time.time():.0f}-{self.counter}"))
-        git(self.repository, "add", "-A")
-        git(self.repository, "commit", "-qm", f"Deploy acceptance: {kind} change")
-        return git(self.repository, "rev-parse", "HEAD")
+        return commit_files(self.repository, message=f"Deploy acceptance: {kind} change")
 
     def trigger(self, hook: bool = True) -> None:
         """Run the post-merge hook's entries for this deploy, or with `hook` False, request a deploy by hand."""
@@ -126,11 +124,11 @@ class Fixture:
 def _clone(source: Path, checkout: Path, commit: str) -> None:
     """A clone of `source` at `commit`, with the window shell taken from `source`'s copy."""
     if not (checkout / ".git").exists():
-        git(checkout.parent, "clone", "--quiet", "--shared", "--no-checkout", str(source), str(checkout))
-    git(checkout, "fetch", "--quiet", str(source), commit)
-    git(checkout, "checkout", "--quiet", "--force", "-B", "develop", commit)
-    git(checkout, "config", "submodule.window-shell.url", str(source / "vendor" / "window-shell"))
-    git(checkout, "-c", "protocol.file.allow=always", "submodule", "update", "--quiet", "--init", "--force")
+        run_fixture_git(checkout.parent, "clone", "--quiet", "--shared", "--no-checkout", str(source), str(checkout))
+    run_fixture_git(checkout, "fetch", "--quiet", str(source), commit)
+    run_fixture_git(checkout, "checkout", "--quiet", "--force", "-B", "develop", commit)
+    run_fixture_git(checkout, "config", "submodule.window-shell.url", str(source / "vendor" / "window-shell"))
+    run_fixture_git(checkout, "-c", "protocol.file.allow=always", "submodule", "update", "--quiet", "--init", "--force")
 
 
 def _install_old_flow(deploy, seal, folder: Path) -> None:
@@ -204,7 +202,7 @@ def fixture(monkeypatch):
     "item readable, installs the second of two merges 10 s apart, and waits for a recorded open remote session."
 )
 def test_deploys_follow_develop_on_a_fixture(fixture):
-    head = git(fixture.repository, "rev-parse", "HEAD")
+    head = run_fixture_git(fixture.repository, "rev-parse", "HEAD")
     started = time.monotonic()
     fixture.trigger()
     first = fixture.outcome(head)
@@ -309,7 +307,7 @@ def test_a_project_locking_the_release_feedbax_opens_through_merges_and_installs
     from tests.support.environment_project import environment_project
     from tests.support.host import wait_until
 
-    head = git(fixture.repository, "rev-parse", "HEAD")
+    head = run_fixture_git(fixture.repository, "rev-parse", "HEAD")
     fixture.trigger()
     assert fixture.outcome(head)["outcome"] == "installed"
     paths = AppPaths.resolve(instance_root=fixture.app.parent)

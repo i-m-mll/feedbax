@@ -4,13 +4,13 @@ import {
   modelDocumentSchemaId, type ModelEditResponse, type StudioJobSubmission, type StudioTrainAuthoring,
 } from '../../src/generated/studioContracts';
 import { enter, mapStep } from './fixtures/canonicalTrain';
-import { post, readSaved, startProject } from './fixtures/studioKeyboard';
+import { post, readSaved, runsPanel, tab, windowInspector } from './fixtures/page';
+import { startProject } from './fixtures/studioKeyboard';
 import { keyLabelled } from './fixtures/members';
 import { modelField } from './fixtures/serviceViews';
 import { payloadOf, submittedFor, trainPlan } from './fixtures/stored';
 import { stateLinkKey, trialView } from './fixtures/trialFields';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
 
 /** The Model edit a gesture sent, after checking that it was applied. */
 async function applied(edit: ReturnType<typeof post>) {
@@ -60,14 +60,13 @@ test('authors a Model with the pointer and trains it @jobs', async ({ page, requ
   };
   const edit = () => post(page, projectPath + '/model/edit');
 
-  await page.getByRole('button', { name: 'New Step', exact: true }).click();
-  await page.getByRole('menu').getByRole('menuitem', { name: 'Train', exact: true }).click();
-  const tab = (name: string) => page.getByRole('tab', { name, exact: true });
-  const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
-  const task = page.getByRole('tabpanel', { name: 'Task', exact: true });
-  const objective = page.getByRole('tabpanel', { name: 'Objective', exact: true });
-  const runs = page.getByRole('tabpanel', { name: 'Runs', exact: true });
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  await page.getByRole('button', { name: studioName('newStep'), exact: true }).click();
+  await page.getByRole('menu').getByRole('menuitem', { name: studioName('train'), exact: true }).click();
+  const model = page.getByRole('tabpanel', { name: studioName('model'), exact: true });
+  const task = page.getByRole('tabpanel', { name: studioName('task'), exact: true });
+  const objective = page.getByRole('tabpanel', { name: studioName('objective'), exact: true });
+  const runs = runsPanel(page);
+  const inspector = windowInspector(page);
   const canvas = model.locator('.react-flow__pane');
   const inputs = model.locator('[data-id="@inputs"]');
   const outputs = model.locator('[data-id="@outputs"]');
@@ -80,7 +79,7 @@ test('authors a Model with the pointer and trains it @jobs', async ({ page, requ
 
   // The search at the cursor, by its key, places the component there, selected.
   const box = (await canvas.boundingBox())!;
-  const searched = page.getByRole('dialog', { name: 'Add Component', exact: true });
+  const searched = page.getByRole('dialog', { name: studioName('addComponent'), exact: true });
   async function place(name: string, open: () => Promise<void>) {
     await open();
     await searched.getByRole('textbox').fill(name);
@@ -138,7 +137,7 @@ test('authors a Model with the pointer and trains it @jobs', async ({ page, requ
   stored = await applied(joining);
   const target = keyLabelled(stored.ports.inputs, 'target position');
   expect(target).toBeDefined();
-  await expect(inputs.getByRole('img', { name: 'Task', exact: true })).toHaveCount(1);
+  await expect(inputs.getByRole('img', { name: studioName('task'), exact: true })).toHaveCount(1);
 
   // Wiring to the empty handle of `outputs` adds a port the Service names Output, and an Objective term on it marks it.
   joining = edit();
@@ -149,19 +148,19 @@ test('authors a Model with the pointer and trains it @jobs', async ({ page, requ
   expect(Object.values(stored.interior.wires ?? {})).toContainEqual(expect.objectContaining({
     source: readoutOutput, target: { owner: 'outputs', port: command },
   }));
-  await tab('Objective').click();
-  await objective.getByRole('button', { name: 'Add Term', exact: true }).click();
-  await page.getByRole('menu', { name: 'Add Term', exact: true }).getByRole('menuitem', { name: 'Output', exact: true }).click();
-  await expect(objective.getByRole('textbox', { name: 'Measure', exact: true })).toHaveValue('sqnorm(Output)');
-  await tab('Model').click();
-  await expect(outputs.getByRole('img', { name: 'Objective', exact: true })).toHaveCount(1);
+  await tab(page, 'objective').click();
+  await objective.getByRole('button', { name: studioName('addTerm'), exact: true }).click();
+  await page.getByRole('menu', { name: studioName('addTerm'), exact: true }).getByRole('menuitem', { name: studioName('output'), exact: true }).click();
+  await expect(objective.getByRole('textbox', { name: studioName('measure'), exact: true })).toHaveValue('sqnorm(Output)');
+  await tab(page, 'model').click();
+  await expect(outputs.getByRole('img', { name: studioName('objective'), exact: true })).toHaveCount(1);
 
   // Simple reaches starts nothing until `start` is chosen to initialize this Model's point mass.
   const links = async () => {
     const { task } = await trialView(request, snapshot.project_id);
     return 'links' in task ? task.links ?? {} : {};
   };
-  await tab('Task').click();
+  await tab(page, 'task').click();
   const initializes = task.getByRole('combobox', { name: 'Initializes start', exact: true });
   await initializes.click();
   await page.keyboard.type('effector position');
@@ -169,9 +168,9 @@ test('authors a Model with the pointer and trains it @jobs', async ({ page, requ
   await page.keyboard.press('Escape');
   await expect.poll(links).toEqual({ [await stateLinkKey(request, snapshot.project_id, plant, 'effector/position')]: 'start' });
 
-  await tab('Runs').click();
-  await enter(inspector.getByRole('textbox', { name: 'Batches', exact: true }), '2');
-  await enter(inspector.getByRole('textbox', { name: 'Batch Size', exact: true }), '4');
+  await tab(page, 'runs').click();
+  await enter(inspector.getByRole('textbox', { name: studioName('batches'), exact: true }), '2');
+  await enter(inspector.getByRole('textbox', { name: studioName('batchSize'), exact: true }), '4');
   await expect.poll(async () => [await trainField('/training_config/n_batches'), await trainField('/training_config/batch_size')])
     .toEqual([2, 4]);
 
@@ -193,13 +192,13 @@ test('authors a Model with the pointer and trains it @jobs', async ({ page, requ
 
   await page.reload();
   await mapStep(page, 'train').click();
-  await tab('Model').click();
+  await tab(page, 'model').click();
   await expect(model.locator('.react-flow__edge')).toHaveCount(4);
   expect(await savedModel()).toEqual(authoredModel);
-  await tab('Runs').click();
-  await runs.getByRole('table', { name: 'Runs', exact: true }).getByRole('button').first().click();
+  await tab(page, 'runs').click();
+  await runs.getByRole('table', { name: studioName('runs'), exact: true }).getByRole('button').first().click();
   const submitted = post(page, runsPath);
-  await runs.getByRole('button', { name: 'Run', exact: true }).click();
+  await runs.getByRole('button', { name: studioName('run'), exact: true }).click();
   const response = await submitted;
   expect(response.status(), await response.text()).toBe(202);
   const items = submittedFor((await response.json() as StudioJobSubmission).items, 'train');

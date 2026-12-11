@@ -12,10 +12,9 @@ from pydantic import TypeAdapter
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import (
-    AttemptProvenance, CheckpointComputation, CheckpointEvidence, CheckpointEvidenceRoot, CodeTrace, ComputationUnavailable,
-    ExecutionEvidenceRef, ObservationGeneration, ReceiptEvidence, SourceSnapshot, StoredCodeTrace, StoredReceiptEvidence,
+    AttemptProvenance, CodeTrace, ReceiptEvidence, SourceSnapshot, StoredCodeTrace, StoredReceiptEvidence,
 )
-from feedbax.contracts.computation_validity import ComputationPrograms, ComputationTrace
+from feedbax.contracts.computation_validity import ComputationTrace
 from feedbax.contracts.store_closure import StoreClosureRef, read_store_closure_ref
 
 if TYPE_CHECKING:
@@ -27,7 +26,6 @@ class StagedEvidenceMissing(ValueError):
     """An exact execution scope no longer has provisional Store custody."""
 
 
-_OBSERVED_FIELDS = ("registry", "files", "environment", "indeterminate", "indeterminate_files")
 _SOURCES = TypeAdapter(tuple[SourceSnapshot, ...])
 
 
@@ -82,38 +80,6 @@ def read_result_provenance(store: ImmutableArtifactBlobProvider, receipt: Succes
     return record.provenance if record is not None else None
 
 
-def execution_evidence_identity(ref: ExecutionEvidenceRef) -> tuple:
-    if isinstance(ref, CheckpointEvidenceRoot):
-        return ref.evidence.sha256, ref.attempt, ref.completed_updates
-    return (ref.sha256,)
-
-
-def _resolve_checkpoint(
-    store: ImmutableArtifactBlobProvider, root: CheckpointEvidenceRoot,
-) -> tuple[CheckpointEvidence, list[tuple[ContentObjectRef, ObservationGeneration]], ComputationTrace | None]:
-    endpoint = CheckpointEvidence.model_validate_json(store.get_object(root.evidence))
-    if (endpoint.attempt, endpoint.completed_updates) != (root.attempt, root.completed_updates):
-        raise ValueError("Checkpoint evidence differs from the exact attempt or coordinate")
-    generations = []
-    index = None
-    ref = endpoint.generation
-    while ref is not None:
-        generation = ObservationGeneration.model_validate_json(store.get_object(ref))
-        if generation.attempt != root.attempt or (index is not None and generation.index != index):
-            raise ValueError("Observation generation differs from its checkpoint ancestry")
-        generations.append((ref, generation))
-        index = generation.index - 1
-        ref = generation.previous
-
-    computation = None
-    if isinstance(proof := endpoint.computation, CheckpointComputation):
-        programs = ComputationPrograms.model_validate_json(store.get_object(proof.programs))
-        computation = ComputationTrace(
-            **dict(programs), completed_steps=proof.completed_steps, prefix=proof.prefix,
-        )
-    return endpoint, generations, computation
-
-
 @dataclass(frozen=True)
 class EvidenceSegment:
     """One execution's decoded evidence, without the executions it continues from."""
@@ -125,7 +91,7 @@ class EvidenceSegment:
     """The fields of its CodeTrace."""
 
     @property
-    def prefixes(self) -> tuple[ExecutionEvidenceRef, ...]:
+    def prefixes(self) -> tuple[ContentObjectRef, ...]:
         return self.trace["prefixes"]
 
     @cached_property
@@ -148,36 +114,9 @@ type SourceReader = Callable[[ContentObjectRef | None], tuple[SourceSnapshot, ..
 
 
 def read_evidence_segment(
-    store: ImmutableArtifactBlobProvider, ref: ExecutionEvidenceRef, *, sources: SourceReader | None = None,
+    store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, *, sources: SourceReader | None = None,
 ) -> EvidenceSegment:
-    sources_of = sources or partial(read_sources, store)
-    if isinstance(ref, ContentObjectRef):
-        return _record_segment(store, ref, _stored_evidence(store, ref), sources_of)
-    endpoint, generations, computation = _resolve_checkpoint(store, ref)
-    objects = [ref.evidence]
-    rosters = []
-    observations = {}
-    for generation_ref, generation in generations:
-        roster = sources_of(generation.sources)
-        rosters.append(roster)
-        objects.extend((
-            generation_ref, *((generation.sources,) if generation.sources is not None else ()),
-            *(source.content for source in roster),
-        ))
-    sources = {item.path: item for roster in reversed(rosters) for item in roster}
-    for _, generation in reversed(generations):
-        observations.update((key, value) for key in _OBSERVED_FIELDS if (value := getattr(generation, key)) is not None)
-    if isinstance(endpoint.computation, CheckpointComputation):
-        objects.append(endpoint.computation.programs)
-    return EvidenceSegment(endpoint.attempt, endpoint.provenance, tuple(objects), {
-        "sources": tuple(sorted(sources.values(), key=lambda item: (item.path.scope, item.path.path))),
-        **observations,
-        "computation": computation,
-        "computation_unavailable": (
-            endpoint.computation if isinstance(endpoint.computation, ComputationUnavailable) else None
-        ),
-        "prefixes": endpoint.prefixes,
-    })
+    return _record_segment(store, ref, _stored_evidence(store, ref), sources or partial(read_sources, store))
 
 
 def _record_segment(
@@ -193,12 +132,12 @@ def _record_segment(
     )
 
 
-def read_execution_evidence(store: ImmutableArtifactBlobProvider, ref: ExecutionEvidenceRef) -> ReceiptEvidence:
+def read_execution_evidence(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef) -> ReceiptEvidence:
     return read_evidence_segment(store, ref).evidence()
 
 
 def execution_evidence_objects(
-    store: ImmutableArtifactBlobProvider, root: ExecutionEvidenceRef,
+    store: ImmutableArtifactBlobProvider, root: ContentObjectRef,
 ) -> Iterator[ContentObjectRef]:
     yield from _prefix_objects(store, (root,))
 
@@ -229,28 +168,27 @@ def segment_objects(store: ImmutableArtifactBlobProvider, segment: EvidenceSegme
 
 
 def walk_evidence[T](
-    refs: tuple[ExecutionEvidenceRef, ...], read: Callable[[ExecutionEvidenceRef], T],
-    prefixes: Callable[[T], tuple[ExecutionEvidenceRef, ...]],
+    refs: tuple[ContentObjectRef, ...], read: Callable[[ContentObjectRef], T],
+    prefixes: Callable[[T], tuple[ContentObjectRef, ...]],
 ) -> Iterator[T]:
     """Read each distinct execution reachable from ``refs`` once."""
     pending = list(refs)
     visited = set()
     while pending:
         ref = pending.pop()
-        identity = execution_evidence_identity(ref)
-        if identity in visited:
+        if ref.sha256 in visited:
             continue
-        visited.add(identity)
+        visited.add(ref.sha256)
         item = read(ref)
         yield item
         pending.extend(prefixes(item))
 
 
 def _prefix_objects(
-    store: ImmutableArtifactBlobProvider, prefixes: tuple[ExecutionEvidenceRef, ...],
+    store: ImmutableArtifactBlobProvider, prefixes: tuple[ContentObjectRef, ...],
     *, record: StoredReceiptEvidence | None = None,
 ) -> Iterator[ContentObjectRef]:
-    def read(ref: ExecutionEvidenceRef) -> EvidenceSegment:
+    def read(ref: ContentObjectRef) -> EvidenceSegment:
         nonlocal record
         if record is None:
             return read_evidence_segment(store, ref)

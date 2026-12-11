@@ -81,9 +81,9 @@ def managed_evaluation_step(subject: str) -> dict:
 def managed_train_spec(*, batches: int = 2):
     from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
     from feedbax.contracts.train_settings import normalize_train_method
-    from feedbax.application.composition import load_application
+    from tests.support.application_registry import application_registries
 
-    registries = load_application().bundle
+    registries = application_registries()
     payload = managed_train_payload(batches=batches)
     spec, _, _ = normalize_train_method(
         DocumentTrainingRequestSpec.model_validate(payload), registries.training_methods,

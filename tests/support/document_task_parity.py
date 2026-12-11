@@ -10,7 +10,6 @@ import pytest
 
 from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.compiler.model_document import ResolvedModelInterface, lower_model_document
-from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.contracts.expression_text import ParsedField, parse
 from feedbax.contracts.expression_values import (
@@ -37,6 +36,7 @@ from feedbax.tasks.document import (
     compile_task,
 )
 from tests.support.model_document_plan import nested_model
+from tests.support.application_registry import application_registries
 
 PERIOD = 0.01
 
@@ -119,7 +119,7 @@ def model_payload(*, curl=False, writable_gru=False, rename=False):
 
 def pair_model(**options):
     model = ModelDocument.model_validate(model_payload(**options))
-    registry = ComponentRegistry()
+    registry = application_registries().components
     lowered = lower_model_document(model, registry)
     source = lowered.graph.input_bindings["reach_target"]
     prototypes = {source: jax.ShapeDtypeStruct((2,), jnp.float32)}

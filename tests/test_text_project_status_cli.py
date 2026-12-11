@@ -4,21 +4,19 @@ import json
 from contextlib import ExitStack
 
 from fastapi.testclient import TestClient
-import pytest
 
 from feedbax.cli import main
 from feedbax.contracts.jobs import JobStatus, StudioJobSubmission
-from feedbax.application.project_writer import dump_text_project
+from feedbax.contracts.project_io import dump_text_project
+from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.contracts.project_io import STUDIO_WRITE_LOCK_FILENAME, read_text_project_snapshot
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.planner.project_plan import RunKey
-from feedbax.application.composition import load_application
-from feedbax.planner.project_plan_io import load_plan_requests
+from feedbax.planner.plan_requests import load_plan_requests
 from feedbax.contracts.studio_place import StudioAnalysisPlace, StudioStepPlace
 from feedbax.host import HostClient
 from feedbax.jobs import JobService, plan_attempt_key
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
@@ -28,12 +26,14 @@ from tests.support.host import run_rows
 from tests.support.store_damage import writable_store_object
 from tests.support.portable_loaded_model import check_plan, expect, load, _loaded, seed
 from tests.support.text_project_plan_cli import _edit, _files as _all_files, write_walkthrough
-from tests.support.model_archive import native_archive  # noqa: F401 -- pytest fixture
+from tests.support.application_registry import application_registries, new_application_registry_bundle
+
+pytest_plugins = ["tests.support.model_archive"]
 
 
-@pytest.fixture
-def host(inline_host):
-    return inline_host
+def _problems(err: str) -> list[str]:
+    """What a command said on standard error besides what it waits for."""
+    return [line for line in err.splitlines() if not line.startswith(("feedbax status: Compiling", "feedbax status: Checking"))]
 
 
 def _files(root):
@@ -51,9 +51,9 @@ def _status_table(output):
     return result
 
 
-def _retain_train(host, folders, reviewed, registries, key):
-    run_rows(JobService(host, registries), folders, reviewed, (key,), name="saved-train")
-    snapshot = host.jobs_snapshot(
+def _retain_train(inline_host, folders, reviewed, registries, key):
+    run_rows(JobService(inline_host, registries), folders, reviewed, (key,), name="saved-train")
+    snapshot = inline_host.jobs_snapshot(
         project=reviewed.project_id, start_host=False, include_launch=True,
     )
     return snapshot
@@ -77,7 +77,7 @@ def test_cli_reads_and_plans_a_portable_loaded_model(tmp_path, monkeypatch, caps
     monkeypatch.setattr(HostClient, "jobs_snapshot", jobs_snapshot)
     with backend(tmp_path) as state:
         code, out, err = command(state, "status", root / "steps")
-    assert code == 0 and not err
+    assert code == 0 and not _problems(err)
     assert {name: state for name, (_, state, _) in _status_table(out).items()} == {
         "evaluate": "not_run", "train": "not_run",
     }
@@ -85,7 +85,7 @@ def test_cli_reads_and_plans_a_portable_loaded_model(tmp_path, monkeypatch, caps
     review = tmp_path / "review.json"
     assert main(["plan", str(root), "--out", str(review)]) == 0
     assert not capsys.readouterr().err
-    exported, _ = load_plan_requests(review.read_bytes(), load_application().bundle)
+    exported, _ = load_plan_requests(review.read_bytes(), application_registries())
     assert exported.requests == expected.plan.requests
     asset = root / loaded.archive_path("portable")
     assert main(["plan", str(root), "--out", str(asset)]) == 2
@@ -106,23 +106,24 @@ def test_cli_reads_and_plans_a_portable_loaded_model(tmp_path, monkeypatch, caps
     assert _files(root) == before
 
 
-def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path, monkeypatch, request):
+def test_cli_and_studio_verify_saved_status_and_authored_history(inline_host, tmp_path, monkeypatch, request):
     root = (tmp_path / "saved").resolve()
     project, _ = write_walkthrough(root)
     managed = managed_train_project()
     project.steps["train"] = managed.steps["train"]
     project.documents.update(managed.documents)
     configuration = read_text_project_snapshot(root).configuration
-    for relative, data in dump_text_project(project, configuration).items():
+    regions = StoredRegionRegistries(application_registries())
+    for relative, data in dump_text_project(project, configuration, registries=regions).items():
         path = root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
     registries = new_application_registry_bundle()
     registries.seal()
-    folders = ProjectFolderService(root.parent, operations=registries.operations)
+    folders = ProjectFolderService(root.parent, registries)
     reviewed = folders.read_plan(root.name, revision=None)
     key = RunKey("default", "train", "default")
-    snapshot = _retain_train(host, folders, reviewed, registries, key)
+    snapshot = _retain_train(inline_host, folders, reviewed, registries, key)
     store = ImmutableArtifactBlobProvider(reviewed.store_path)
     receipt = store.object_path(SuccessView(store).attempt_ref(snapshot["jobs"][0]["id"]))
     absent_host = tmp_path / "absent-host"
@@ -164,7 +165,7 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path,
     def compare(state):
         before = _files(root)
         code, out, err = command(backend_state, "status", "--variant", "default", cwd=root / "steps")
-        assert code == 0 and not err
+        assert code == 0 and not _problems(err)
         table = _status_table(out)
         code, out, _ = command(backend_state, "status", "--json", cwd=root / "steps")
         assert code == 0 and json.loads(out)["host_answered"] is True
@@ -269,7 +270,7 @@ def test_status_displays_failed_element_with_valid_siblings(tmp_path, monkeypatc
     registries = new_application_registry_bundle()
     registries.seal()
     service = ProjectPlanService(
-        ProjectFolderService(root.parent, operations=registries.operations), JobService(HostClient(interpreter=None), registries)
+        ProjectFolderService(root.parent, registries), JobService(HostClient(interpreter=None), registries)
     )
     mounted = service.read(root.name, revision=read_text_project_snapshot(root).revision).window_map()
     (analyze,) = (row for row in mounted.rows if row.key.step == "analyze")

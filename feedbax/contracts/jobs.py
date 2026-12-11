@@ -29,6 +29,7 @@ from feedbax.contracts.studio_place import StudioPlace, definition_place, path_p
 from feedbax.contracts.studio_refinements import validate_cross_field_refinements
 from feedbax.contracts.trial_clock import TrialMeanSelection
 from feedbax.contracts.validation_placement import ValidationPlacement
+from feedbax.host.protocol import StopMode
 
 
 if TYPE_CHECKING:
@@ -37,7 +38,6 @@ if TYPE_CHECKING:
 
 Token = Annotated[str, Field(min_length=1, max_length=128)]
 _DigestPattern = r"^[a-f0-9]{64}$"
-StopMode = Literal["checkpoint", "force"]
 JobAction = Literal["checkpoint", "force", "resume"]
 type SeenStatus = Literal[
     "succeeded", "stale", "failed", "stopped", "interrupted", "corrupt", "not_run", "not_chosen",
@@ -707,6 +707,8 @@ class StudioPlanElement(StrictModel):
 
     key: StudioSavedTrainKey
     name: str
+    label: NonemptyText
+    """The operation's or figure's label, as its step's share of the plan gives it."""
     kind: Literal["analyze", "render"]
     view: StepReference | None = Field(default=None, exclude_if=lambda value: value is None)
     requests: list[StudioPlanElementRequest] = Field(min_length=1)

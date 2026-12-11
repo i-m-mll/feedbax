@@ -8,13 +8,13 @@ attempts and a twice-resumed chain, and its Evaluate was run again on the chain'
 from copy import deepcopy
 from pathlib import Path
 
-from feedbax.application.bundle import new_application_registry_bundle
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from feedbax.contracts.project import Project
 from feedbax.host import HostClient
 from feedbax.jobs import JobService
 from feedbax.planner.project_plan import RunKey
 from feedbax.web.services.project_folder import ProjectFolderService
-from tests.support.host import job_row, no_guards, token, wait_until
+from tests.support.host import ended, no_guards, token
 from tests.support.managed_train_fixture import managed_evaluation_step
 from tests.support.saved_project import save_project
 
@@ -40,7 +40,7 @@ def write_pairs(folder: Path, pairs: int, *, updates: int = UPDATES, every: int 
 
 
 def _settled(host: HostClient, job: str, state: str = "succeeded") -> None:
-    row = wait_until(lambda: (found := job_row(host, job)) is not None and found["outcome"] is not None and found)
+    row = ended(host, job)
     assert row["state"] == state, row["outcome"]
 
 
@@ -51,7 +51,7 @@ def trained_pairs(
     """Write the project of ``pairs`` pairs, each Train of ``updates`` updates with a checkpoint each ``every``, in
     ``root / project`` and run every row on ``host``."""
     write_pairs(root / project, pairs, updates=updates, every=every)
-    folders = ProjectFolderService(root)
+    folders = ProjectFolderService(root, application_registries())
     plan = folders.read_plan(project, revision=None)
     assert not plan.plan.diagnostics, [(problem.path, problem.detail) for problem in plan.plan.diagnostics]
     keys: dict[str, RunKey] = {run.key.step: run.key for run in plan.plan.runs}

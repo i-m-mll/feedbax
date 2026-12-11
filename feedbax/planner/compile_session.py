@@ -39,6 +39,16 @@ class CompiledSteps:
     plan: ProjectPlan
     diagnostics: Mapping[StepAt, tuple[ProjectDiagnostic, ...]]
     """The Problems that arose while each step compiled, the steps it reads excepted."""
+    computed: Mapping[StepAt, int]
+    """For each step in ``steps``, the work entries this session has computed rather than taken from earlier work."""
+
+
+@dataclass(frozen=True)
+class CompiledPlan:
+    """A plan the session published, and for each step it holds the work entries the session computed for it."""
+
+    plan: ProjectPlan
+    computed: Mapping[StepAt, int]
 
 
 type CompiledListener = Callable[[CompiledSteps], None]
@@ -99,7 +109,7 @@ class SessionClosed(RuntimeError):
 class _Demand:
     steps: frozenset[StepAt] | None
     """None for every step."""
-    plan: ProjectPlan | None = None
+    plan: CompiledPlan | None = None
 
 
 @dataclass
@@ -108,6 +118,8 @@ class _State:
     prepared: ProjectPlan | None = None
     latest: ProjectPlan | None = None
     published: dict[StepAt, None] = field(default_factory=dict)
+    computed: dict[StepAt, int] = field(default_factory=dict)
+    """The entries computed for each published step, as of the last step published."""
     demands: list[_Demand] = field(default_factory=list)
     running: bool = False
     closed: bool = False
@@ -144,7 +156,7 @@ class CompileSession:
     def failed(self) -> bool:
         return self._state.failure is not None
 
-    def plan(self, steps: Collection[StepAt] | None = None) -> ProjectPlan:
+    def plan(self, steps: Collection[StepAt] | None = None) -> CompiledPlan:
         """The plan once ``steps`` and the steps they read are compiled, or once every step is, without ``steps``.
 
         A step the project does not have is not waited for. The plan is the one published when the last of them
@@ -154,7 +166,7 @@ class CompileSession:
         with self._changed:
             state = self._state
             if state.prepared is not None and self._satisfied(demand):
-                return state.latest if state.latest is not None else state.prepared
+                return CompiledPlan(state.latest if state.latest is not None else state.prepared, state.computed)
             state.demands.append(demand)
             self._run()
             self._changed.notify_all()
@@ -232,14 +244,17 @@ class CompileSession:
             self._thread.start()
 
     def _next(self) -> StepAt | Held | None:
-        """The first step a waiting request needs, else the next step in order if compiling in the background, or
-        `HELD` while a request is being answered. Called holding ``_changed``."""
+        """The first unpublished step of the waiting request with the fewest unpublished steps (the first to arrive
+        among equals), else the next step in order if compiling in the background, or `HELD` while a request is being
+        answered. Called holding ``_changed``."""
         state = self._state
         order = self._order()
-        for demand in state.demands:
-            for at in order:
-                if (demand.steps is None or at in demand.steps) and at not in state.published:
-                    return at
+        pending = [
+            [at for at in order if (demand.steps is None or at in demand.steps) and at not in state.published]
+            for demand in state.demands
+        ]
+        if pending:
+            return min(pending, key=len)[0]
         if not state.background or (at := next((at for at in order if at not in state.published), None)) is None:
             return None
         with _requests.lock:
@@ -304,12 +319,15 @@ class CompileSession:
             if complete := len(compiler.runs) == len(compiler.order()):
                 compiler.trial_preparations.clear()
         if self._listener is not None:
-            self._listener(CompiledSteps(self.number, steps, plan, diagnostics))
+            self._listener(CompiledSteps(
+                self.number, steps, plan, diagnostics, {at: work.computed[at] for at in steps},
+            ))
         if self._keep is not None:
             self._keep(work, complete)
         with self._changed:
             self._state.latest = plan
             self._state.published.update(dict.fromkeys(steps))
+            self._state.computed = {at: work.computed[at] for at in self._state.published}
             self._state.observed = work.external_reads
             self._state.work = work
             self._settle(plan)
@@ -319,7 +337,7 @@ class CompileSession:
         state = self._state
         for demand in state.demands:
             if self._satisfied(demand):
-                demand.plan = plan
+                demand.plan = CompiledPlan(plan, state.computed)
         state.demands = [demand for demand in state.demands if demand.plan is None]
         self._changed.notify_all()
 

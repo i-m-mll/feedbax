@@ -103,25 +103,12 @@ class RegisteredSynthesisMethod:
         )
 
 
-class SynthesisMethodRegistry:
-    def __init__(self) -> None:
-        self._declarations = DeclarationRegistry[RegisteredSynthesisMethod]("synthesis method")
+SynthesisMethodRegistry = DeclarationRegistry[RegisteredSynthesisMethod]
 
-    def register_declaration(
-        self, function: SynthesisMethod[Any], declaration: SynthesisMethodDeclaration,
-        *, key: str, source: DistributionSource,
-    ) -> None:
-        entry = RegisteredSynthesisMethod(key, source, function, declaration)
-        self._declarations.add(key, source, function, entry, renamed_from=declaration.renamed_from)
 
-    def keys(self) -> tuple[str, ...]:
-        return self._declarations.keys()
-
-    def declaration_record(self, key: str):
-        return self._declarations.resolve(key)
-
-    def resolve(self, key: str) -> RegisteredSynthesisMethod:
-        return self.declaration_record(key).value
-
-    def seal(self) -> None:
-        self._declarations.seal()
+def register_synthesis_method(
+    registry: SynthesisMethodRegistry, function: SynthesisMethod[Any], declaration: SynthesisMethodDeclaration,
+    *, key: str, source: DistributionSource,
+) -> None:
+    entry = RegisteredSynthesisMethod(key, source, function, declaration)
+    registry.add(key, source, function, entry, renamed_from=declaration.renamed_from)

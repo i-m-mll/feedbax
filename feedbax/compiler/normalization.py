@@ -2,22 +2,26 @@
 
 from __future__ import annotations
 
-from typing import Any, TypeVar
+from typing import TypeVar
 
 from feedbax.compiler.resolution import resolve_component_node
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.acausal_interface import normalize_acausal_interfaces_for_graph
 from feedbax.contracts.graph import (
     ComponentSpec,
-    GraphProject,
     GraphSpec,
 )
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from feedbax.component_registry import ComponentRegistry
 
 
 def normalize_graph_for_studio_authoring(
     graph: GraphSpec,
     *,
-    component_registry: Any | None = None,
+    component_registry: ComponentRegistry,
 ) -> GraphSpec:
     """Apply the supplied registry's component resolution and dynamic-port policy."""
 
@@ -28,15 +32,12 @@ def normalize_graph_for_studio_authoring(
         params = dict(node_spec.params)
         input_ports = list(node_spec.input_ports)
         output_ports = list(node_spec.output_ports)
-        if component_registry is not None:
-            derive_layout = getattr(component_registry, "dynamic_port_layout", None)
-            if callable(derive_layout):
-                layout = derive_layout(next_type, params)
-                if layout is not None:
-                    if not input_ports:
-                        input_ports = list(layout.input_ports)
-                    if not output_ports:
-                        output_ports = list(layout.output_ports)
+        layout = component_registry.dynamic_port_layout(next_type, params)
+        if layout is not None:
+            if not input_ports:
+                input_ports = list(layout.input_ports)
+            if not output_ports:
+                output_ports = list(layout.output_ports)
         nodes[node_id] = node_spec.model_copy(
             update={
                 "type": next_type,
@@ -68,7 +69,7 @@ def normalize_graph_for_studio_authoring(
 _Graph = TypeVar("_Graph", GraphSpec, AcausalGraphSpec)
 
 
-def stamp_component_versions(graph: _Graph, component_registry: Any) -> _Graph:
+def stamp_component_versions(graph: _Graph, component_registry: ComponentRegistry) -> _Graph:
     """Resolve persisted node identities without completing their parameters."""
     nodes = {
         name: resolve_component_node(node, component_registry)
@@ -85,15 +86,3 @@ def stamp_component_versions(graph: _Graph, component_registry: Any) -> _Graph:
     return graph.model_copy(update={"nodes": nodes, "subgraphs": subgraphs})
 
 
-def normalize_project_for_studio_authoring(
-    project: GraphProject,
-    *,
-    component_registry: Any | None = None,
-) -> GraphProject:
-    graph = normalize_graph_for_studio_authoring(
-        project.graph,
-        component_registry=component_registry,
-    )
-    if graph is project.graph:
-        return project
-    return project.model_copy(update={"graph": graph})

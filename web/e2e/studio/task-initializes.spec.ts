@@ -5,8 +5,8 @@ import { pick } from './fixtures/controls';
 import { ghostLinkedAnchoredStart, unlinkedAnchoredStart } from './fixtures/seeds/taskInitializes';
 import { stepKeys } from './fixtures/stored';
 import { stateLinkKey, trialView } from './fixtures/trialFields';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { readSaved, tab } from './fixtures/page';
 
 // Catches a Model start the Model needs that no row shows or marks, a row for a start nothing needs, a row whose choice
 // of variable does not write the link, and an Initializes choice that does not bring the row back when it is undone.
@@ -16,7 +16,7 @@ test('a start the Model needs and no variable initializes is a row with its prob
     const { task } = await trialView(request, snapshot.project_id);
     return 'links' in task ? task.links ?? {} : {};
   };
-  const table = page.getByRole('tabpanel', { name: 'Task', exact: true }).getByRole('table', { name: 'Variables', exact: true });
+  const table = page.getByRole('tabpanel', { name: studioName('task'), exact: true }).getByRole('table', { name: studioName('variables'), exact: true });
   const positionName = 'Point mass · effector position';
   const picker = (name: string) => table.getByRole('combobox', { name: `Name ${name}`, exact: true });
   const row = (name: string) => table.getByRole('row')
@@ -24,12 +24,12 @@ test('a start the Model needs and no variable initializes is a row with its prob
 
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Task', exact: true }).click();
+  await tab(page, 'task').click();
   await expect(row(positionName).locator('[data-field-problem]')).toHaveAttribute('data-app-tip', /start of each trial/);
   await expect(picker('Point mass · effector velocity')).toHaveCount(0);
   // The run's problem is named by the value its row shows, and revealing it puts the keyboard on that row's choice.
   await page.getByRole('button', { name: /^Problems/ }).click();
-  await page.getByRole('dialog', { name: 'Problems', exact: true })
+  await page.getByRole('dialog', { name: studioName('problems'), exact: true })
     .getByRole('button', { name: new RegExp(`^${positionName} · The Model needs this value`) }).click();
   await expect(picker(positionName)).toBeFocused();
   await page.keyboard.press('Escape');
@@ -55,8 +55,8 @@ test('the shipped Task\'s Variables are its variables and its Sets', async ({ pa
   const { snapshot } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Task', exact: true }).click();
-  const table = page.getByRole('tabpanel', { name: 'Task', exact: true }).getByRole('table', { name: 'Variables', exact: true });
+  await tab(page, 'task').click();
+  const table = page.getByRole('tabpanel', { name: studioName('task'), exact: true }).getByRole('table', { name: studioName('variables'), exact: true });
   await expect(table.getByRole('rowheader').first()).toBeVisible();
   const names = await table.getByRole('rowheader').evaluateAll((cells) =>
     cells.map((cell) => cell.querySelector('input')?.value ?? cell.textContent ?? ''));
@@ -70,8 +70,8 @@ test('Initializes opens on the Model\'s components and descends to the states a 
   const { snapshot } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Task', exact: true }).click();
-  const cell = page.getByRole('tabpanel', { name: 'Task', exact: true }).getByRole('combobox', { name: 'Initializes start', exact: true });
+  await tab(page, 'task').click();
+  const cell = page.getByRole('tabpanel', { name: studioName('task'), exact: true }).getByRole('combobox', { name: 'Initializes start', exact: true });
   const list = page.getByRole('listbox');
   await cell.click();
   await expect(list.getByRole('option', { name: 'position', exact: true })).toHaveCount(0);
@@ -92,8 +92,8 @@ test('a link to a field the Model lacks is named and revealed at its variable\'s
   await mapStep(page, 'train').click();
   const reason = 'Initializes · start is linked to a field the Model does not have.';
   await page.getByRole('button', { name: /^Problems/ }).click();
-  await page.getByRole('dialog', { name: 'Problems', exact: true }).getByRole('button', { name: new RegExp(`^${reason}`) }).click();
-  const task = page.getByRole('tabpanel', { name: 'Task', exact: true });
+  await page.getByRole('dialog', { name: studioName('problems'), exact: true }).getByRole('button', { name: new RegExp(`^${reason}`) }).click();
+  const task = page.getByRole('tabpanel', { name: studioName('task'), exact: true });
   const cell = task.getByRole('combobox', { name: 'Initializes start', exact: true });
   await expect(cell).toBeFocused();
   await expect(task.locator('[data-field="task:start:initializes"] [data-field-problem]'))
@@ -109,11 +109,11 @@ test('a Train added to an empty project reads a Task and Model with no Problem b
   const { snapshot } = await response.json() as { snapshot: StudioProjectSnapshot };
   const projectPath = `/api/projects/${snapshot.project_id}`;
   await page.goto(`/?project=${snapshot.project_id}`);
-  await page.getByRole('button', { name: 'New Step', exact: true }).press('Enter');
-  await page.getByRole('menu').getByRole('menuitem', { name: 'Train', exact: true }).press('Enter');
-  await expect(page.getByRole('tab', { name: 'Task', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: studioName('newStep'), exact: true }).press('Enter');
+  await page.getByRole('menu').getByRole('menuitem', { name: studioName('train'), exact: true }).press('Enter');
+  await expect(tab(page, 'task')).toBeVisible();
   const problems = async () => {
-    const saved = await (await request.get(projectPath)).json() as StudioProjectSnapshot;
+    const saved = await readSaved(request, projectPath);
     const { revision } = saved;
     const [step] = stepKeys(saved);
     const answer = await request.post(projectPath + '/authoring/trials', {
@@ -132,11 +132,11 @@ test('a link to a variable the Task lacks is marked and named at the Model value
   const reason = 'ghost is not a variable of the Task.';
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Task', exact: true }).click();
-  const row = page.getByRole('tabpanel', { name: 'Task', exact: true }).getByRole('table', { name: 'Variables', exact: true })
+  await tab(page, 'task').click();
+  const row = page.getByRole('tabpanel', { name: studioName('task'), exact: true }).getByRole('table', { name: studioName('variables'), exact: true })
     .getByRole('row').filter({ has: page.getByRole('combobox', { name: `Name ${positionName}`, exact: true }) });
   await expect(row.locator('[data-field-problem]')).toHaveAttribute('data-app-tip', reason);
   await page.getByRole('button', { name: /^Problems \d+$/ }).click();
-  await expect(page.getByRole('dialog', { name: 'Problems', exact: true })
+  await expect(page.getByRole('dialog', { name: studioName('problems'), exact: true })
     .getByRole('button', { name: new RegExp(`^${positionName} · ${reason.replace('.', '\\.')}`) })).toBeVisible();
 });

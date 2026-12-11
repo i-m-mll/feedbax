@@ -5,7 +5,6 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from feedbax.application.project_writer import dump_text_project
 from feedbax.bin.project_commands import PROJECT_COMMANDS
 from feedbax.cli import main
 from feedbax.contracts.jobs import (
@@ -17,6 +16,7 @@ from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEM
 from feedbax.contracts.project import Project, step_text
 from feedbax.contracts.project_io import (
     ProjectConfiguration,
+    dump_text_project,
     read_text_project_snapshot,
 )
 from feedbax.contracts.project_sweep import Sweep
@@ -30,6 +30,7 @@ from feedbax.project_folder import ProjectRevisionConflict, resave_project_decla
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.app import create_app
 from feedbax.host import HostClient
+from tests.support.application_registry import application_regions, application_registries
 from tests.support.checked_runs import whole_train_runs
 from tests.support.commands import command
 from tests.support.managed_train_fixture import managed_train_project
@@ -50,7 +51,7 @@ def host(inline_host):
 
 def _write_advice_project(root, documents, *, initialize_store=True):
     project = Project.model_validate({"documents": documents})
-    files = dump_text_project(project, ProjectConfiguration(project="study", store="results"))
+    files = dump_text_project(project, ProjectConfiguration(project="study", store="results"), registries=application_regions())
     for name, data in files.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -183,7 +184,7 @@ def test_check_reports_individual_restatements_in_saved_project_files(tmp_path, 
         },
         "steps": {"train": {"kind": "train", "label": "Train", "base": {"inline": {}}}},
     })
-    files = dump_text_project(project, ProjectConfiguration(project="study", store="results"))
+    files = dump_text_project(project, ProjectConfiguration(project="study", store="results"), registries=application_regions())
     legacy = {name: json.loads(data) for name, data in files.items()}
     legacy["study.feedbax"].update(sweep=None, variants=[])
     legacy["steps/train.json"]["sweep"] = {"axes": {}}
@@ -222,7 +223,7 @@ def test_check_can_resave_a_declaration_without_changing_its_project(tmp_path, c
     configuration = ProjectConfiguration(
         project="study", store="study-results", settings={"example_label": "Study", "custom": {"sample": 6}},
     )
-    original = dump_text_project(project, configuration)
+    original = dump_text_project(project, configuration, registries=application_regions())
     name = "study.feedbax"
     path = tmp_path / name
     declaration = json.loads(original[name])
@@ -235,7 +236,7 @@ def test_check_can_resave_a_declaration_without_changing_its_project(tmp_path, c
         target.write_bytes(data)
 
     before = read_text_project_snapshot(tmp_path)
-    plan = compile_project(before.project)
+    plan = compile_project(before.project, application_registries())
     requests = {run.key: run.request_id for run in plan.runs}
     assert len(requests) == (2 if with_variants else 1) and not plan.diagnostics
 
@@ -252,7 +253,7 @@ def test_check_can_resave_a_declaration_without_changing_its_project(tmp_path, c
     assert after.files == original
     assert after.configuration == before.configuration
     assert after.manifest == before.manifest
-    assert {run.key: run.request_id for run in compile_project(after.project).runs} == requests
+    assert {run.key: run.request_id for run in compile_project(after.project, application_registries()).runs} == requests
     assert resave_project_declaration(after) is after
     with pytest.raises(ProjectRevisionConflict):
         resave_project_declaration(before)
@@ -364,15 +365,13 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
     external_status, problems = call(["status", str(declaration), "--json"], 0, StudioSavedTrainRuns)
     assert not problems
     with TestClient(app) as client:
-        opened, _ = app.state.project_folders.open_native_document(declaration)
+        folders = app.state.project_folders
+        opened = folders.open_native_selection(folders.select_native_document(declaration), declaration=declaration.name)
         assert opened.snapshot.project_id == submission.project_id
         studio_status = StudioSavedTrainRuns.model_validate(
             whole_train_runs(client, walkthrough.name, read_text_project_snapshot(walkthrough).revision),
         )
         assert comparable_status(studio_status) == comparable_status(status)
-        response = client.get(f"/api/submissions/{submission.id}")
-        assert response.status_code == 200
-        assert StudioJobSubmission.model_validate(response.json()) == submission
         external = whole_train_runs(client, opened.snapshot.project_id, opened.snapshot.revision)
         assert comparable_status(StudioSavedTrainRuns.model_validate(external)) == comparable_status(external_status)
         (attempt,) = external_status.rows[0].attempts
@@ -472,7 +471,7 @@ def test_check_advises_on_sibling_steps_that_differ_in_one_place(tmp_path, capsy
         "slow-states": analyze("Slow states", "slow-ensemble", "slow"),
         "crossed-states": analyze("Crossed states", "other-ensemble", "noisy"),
     }})
-    files = dump_text_project(project, ProjectConfiguration(project="study", store="results"))
+    files = dump_text_project(project, ProjectConfiguration(project="study", store="results"), registries=application_regions())
     for name, data in files.items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_bytes(data)
@@ -517,7 +516,7 @@ def test_check_names_grouped_steps_by_path_and_reports_a_redundant_label_on_its_
 
 def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inline_host, tmp_path, backend_at):
     from feedbax.host import HostClient
-    from tests.support.host import job_row, wait_until
+    from tests.support.host import ended
 
     projects = tmp_path / "projects"
     declaration = projects / "managed" / "managed.feedbax"
@@ -530,9 +529,6 @@ def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inli
             return code, out, err
         return code, out, [StudioProjectWindowMapProblem.model_validate_json(line) for line in err.splitlines()]
 
-    def settled(job_id):
-        return wait_until(lambda: (row if (row := job_row(inline_host, job_id)) and row["outcome"] is not None else None))
-
     def attempt():
         code, out, _ = call("status", declaration, "--json")
         (row,) = StudioSavedTrainRuns.model_validate_json(out).rows
@@ -544,7 +540,7 @@ def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inli
     code, out, _ = call("run", declaration, "train", "--until", "5", "--json")
     assert code == 0
     first = StudioJobSubmission.model_validate_json(out).items[0].job_id
-    assert settled(first)["state"] == "stopped"
+    assert ended(inline_host, first)["state"] == "stopped"
     stopped = attempt()
     assert (stopped.job_id, stopped.status.value, stopped.progress.completed) == (first, "stopped", 5)
 
@@ -556,10 +552,10 @@ def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inli
     code, out, _ = call("resume", declaration, "train", "--until", "10")
     assert code == 0
     second = out.split()[-1]
-    assert settled(second)["checkpoint"]["completed_updates"] == 10
+    assert ended(inline_host, second)["checkpoint"]["completed_updates"] == 10
     code, out, err = call("resume", declaration, "train")
     assert code == 0, (out, err)
-    assert settled(out.split()[-1])["state"] == "succeeded"
+    assert ended(inline_host, out.split()[-1])["state"] == "succeeded"
     assert attempt().status.value == "succeeded"
     code, _, problems = call("resume", declaration, "train", "--json")
     assert code == 1 and problems[0].code == "cannot_resume"
@@ -568,7 +564,7 @@ def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inli
 def test_a_side_run_is_launched_listed_promoted_and_dismissed_from_the_command_line(inline_host, tmp_path, backend_at):
     from feedbax.contracts.side_run import StudioSideRunLaunched, StudioSideRunPromoted, StudioSideRuns
     from feedbax.host import HostClient
-    from tests.support.host import job_row, wait_until
+    from tests.support.host import ended
 
     projects = tmp_path / "projects"
     declaration = projects / "managed" / "managed.feedbax"
@@ -580,9 +576,6 @@ def test_a_side_run_is_launched_listed_promoted_and_dismissed_from_the_command_l
         if "--json" not in args:
             return code, out, err
         return code, out, [StudioProjectWindowMapProblem.model_validate_json(line) for line in err.splitlines()]
-
-    def settled(job_id):
-        return wait_until(lambda: (row if (row := job_row(inline_host, job_id)) and row["outcome"] is not None else None))
 
     code, _, problems = call("run", declaration, "train", "--note", "alone", "--json")
     assert code == 2 and problems[0].code == "note_without_set"
@@ -596,12 +589,12 @@ def test_a_side_run_is_launched_listed_promoted_and_dismissed_from_the_command_l
     assert code == 0, out
     launched = StudioSideRunLaunched.model_validate_json(out)
     (item,) = launched.submission.items
-    assert settled(item.job_id)["checkpoint"]["completed_updates"] == 5
+    assert ended(inline_host, item.job_id)["checkpoint"]["completed_updates"] == 5
     code, out, _ = call("run", declaration, "train", "--set", "training_config.batch_size=3")
     *submitted, last = out.splitlines()
     assert code == 0 and last.startswith("side run ")
     other = last.split()[-1]
-    settled(next(line.split()[-1] for line in submitted if " admitted " in line))
+    ended(inline_host, next(line.split()[-1] for line in submitted if " admitted " in line))
 
     code, out, _ = call("side-run", "list", "train", "--project-dir", declaration, "--json")
     listed = StudioSideRuns.model_validate_json(out).side_runs
@@ -625,13 +618,13 @@ def test_results_are_kept_stopped_recomputed_and_listed_from_the_command_line(
     from feedbax.persistence.effective_success import SuccessView
     from feedbax.persistence.retirement import retirement_records
     from feedbax.web.services.project_folder import ProjectFolderService
-    from tests.support.host import job_row, wait_until
+    from tests.support.host import ended
     from tests.support.held_outputs import PRODUCER, READER, _definition
 
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     projects = tmp_path / "projects"
-    save_project(ProjectFolderService(projects).root / "held", Project.model_validate(_definition(False)))
+    save_project(ProjectFolderService(projects, application_registries()).root / "held", Project.model_validate(_definition(False)))
     project = projects / "held"
     state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
 
@@ -640,10 +633,7 @@ def test_results_are_kept_stopped_recomputed_and_listed_from_the_command_line(
         return code, out, [StudioProjectWindowMapProblem.model_validate_json(line) for line in err.splitlines()]
 
     def settled(submission):
-        return [
-            wait_until(lambda: (row if (row := job_row(inline_host, item.job_id)) and row["outcome"] else None))
-            for item in submission.items if item.disposition == "admitted"
-        ]
+        return [ended(inline_host, item.job_id) for item in submission.items if item.disposition == "admitted"]
 
     code, out, _ = command(state, "run", project, "--json")
     assert code == 0, out

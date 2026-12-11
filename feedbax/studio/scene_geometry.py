@@ -12,7 +12,8 @@ import jax.numpy as jnp
 import numpy as np
 from pydantic import JsonValue
 
-from feedbax.application.stored_regions import compose_document
+from feedbax.application.bundle import ApplicationRegistryBundle
+from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.builtins.mechanics.linear_state_space import LinearStateSpacePlant
 from feedbax.compiler.acausal_compiler import compile_acausal_authoring_report
 from feedbax.compiler.linear_state_geometry import LinearStatePoint, linear_state_point, linear_state_points
@@ -26,7 +27,7 @@ from feedbax.contracts.model_document import (
 )
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
 from feedbax.contracts.project import Project
-from feedbax.contracts.project_resolution import ProjectDiagnostic
+from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document
 from feedbax.contracts.semantic_values import model_state_address
 from feedbax.contracts.studio_place import task_start
 from feedbax.contracts.studio_scene import (
@@ -57,11 +58,11 @@ class _MissingState(ValueError):
         self.address = address
 
 
-def _read_model(project: Project, document_id: str, registry: ComponentRegistry) -> ModelDocument:
-    document = compose_document(project.documents.get, document_id)
+def _read_model(project: Project, document_id: str, registries: ApplicationRegistryBundle) -> ModelDocument:
+    document = compose_document(project.documents.get, document_id, regions=StoredRegionRegistries(registries))
     if isinstance(document, ProjectDiagnostic) or document.schema_id != STORED_MODEL_DOCUMENT_SCHEMA_ID:
         raise ValueError(f"{document_id!r} must name an authored Model document.")
-    return StoredModelDocument.model_validate(document.payload).lower(registry)
+    return StoredModelDocument.model_validate(document.payload).lower(registries.components)
 
 
 def _compile_planar(
@@ -377,7 +378,7 @@ def prepare_scene_geometry(
     project: Project,
     document_id: str,
     request: SceneRestRequest | ScenePlannedRequest | SceneRecordedRequest,
-    registry: ComponentRegistry,
+    registries: ApplicationRegistryBundle,
     *, planned: ScenePose | str | None = None,
     retained: frozenset[str] | None = None,
 ) -> StudioSceneDrawn:
@@ -385,7 +386,8 @@ def prepare_scene_geometry(
 
     For a planned request, `planned` is the reset pose or the reason it cannot be built.
     """
-    model = _read_model(project, document_id, registry)
+    registry = registries.components
+    model = _read_model(project, document_id, registries)
     if isinstance(request, SceneRecordedRequest):
         assert retained is not None
         supplied = {name for pose in request.poses for name in pose} | (request.initial_pose or {}).keys()

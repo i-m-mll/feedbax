@@ -5,6 +5,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
 import { expect, it, vi } from 'vitest';
 import { Tree, type TreeNode } from './Tree';
+import { studioName } from '@/components/activity/studioVocabulary';
 
 
 const nodes: TreeNode[] = [
@@ -31,7 +32,7 @@ it('goes in on Return and renames on F2', () => {
   expect(screen.queryByRole('textbox')).toBeNull();
 
   fireEvent.keyDown(model, { key: 'F2' });
-  const name = screen.getByRole('textbox', { name: 'Rename' });
+  const name = screen.getByRole('textbox', { name: studioName('rename') });
   fireEvent.change(name, { target: { value: 'Network' } });
   fireEvent.keyDown(name, { key: 'Enter' });
   expect(onRename).toHaveBeenCalledWith('model', 'Network');
@@ -45,5 +46,5 @@ it('renames on a double-click on the name and goes in on one beside it', () => {
   expect(onActivate).toHaveBeenCalledWith('noise');
   expect(screen.queryByRole('textbox')).toBeNull();
   fireEvent.doubleClick(screen.getByText('Noise'));
-  expect(screen.getByRole('textbox', { name: 'Rename' })).toHaveValue('Noise');
+  expect(screen.getByRole('textbox', { name: studioName('rename') })).toHaveValue('Noise');
 });

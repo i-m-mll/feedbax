@@ -12,7 +12,6 @@ parameters, ``feedbax.Mechanics/inputs/force``. A nested parameter's path is dot
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from importlib.resources import files
 from pathlib import Path
@@ -20,6 +19,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, RootModel
 
+from feedbax._atomic import write_bytes_atomic
 from feedbax.plugins.declarations import declaration_package
 
 if TYPE_CHECKING:
@@ -132,9 +132,7 @@ def catalogue_status(bundle: ApplicationRegistryBundle) -> Mapping[str, tuple[li
 
 
 def _write_json(path: Path, text: str) -> None:
-    staged = path.with_name(f".{path.name}.tmp")
-    staged.write_text(text, "utf-8")
-    os.replace(staged, path)
+    write_bytes_atomic(path, text.encode(), mode=0o666)
 
 
 def pending_help(path: Path) -> dict[str, str | None]:

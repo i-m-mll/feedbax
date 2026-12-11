@@ -3,8 +3,6 @@ import { enter, fixture, mapStep, seedManagedProject } from './fixtures/canonica
 import { hold } from './fixtures/heldRequest';
 import { trainSettings } from './fixtures/serviceViews';
 
-test.use({ viewport: { width: 1440, height: 900 } });
-
 // Catches a Train field that goes read-only while an edit saves (its own or another's), and an edit made then that is lost.
 test('Train fields stay editable while an edit saves, and an edit made then saves after it', async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));

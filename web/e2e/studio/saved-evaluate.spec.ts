@@ -8,7 +8,7 @@ import type {
 import type { ComposedTrialRecords, TrialReplay } from '../../src/api/jobs';
 import { replayOf } from './fixtures/replay';
 import { savedRunId } from '../../src/features/projectFolder/projectWindowPlan';
-import { studioBytes } from '../../src/components/activity/studioVocabulary';
+import { studioBytes, studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 import { authorEvaluateConditions } from './fixtures/authorEvaluateConditions';
 import { command, mapName } from './fixtures/members';
 import { appendManagedFiles, fixture as trainFixture } from './fixtures/canonicalTrain';
@@ -20,18 +20,12 @@ import { holdPlan } from './fixtures/heldRequest';
 import { pythonSeeds } from './fixtures/seeds/registry';
 import { mappedStep, stepKeys, storedMembers, storedStep, storedSweep, storedValue, submittedFor, taskMemberLabels, trainPlan } from './fixtures/stored';
 import { metricPlot } from './fixtures/metricPlot';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { readSaved, runsTable, tab, windowInspector } from './fixtures/page';
 
 const fixture = 'web.e2e.studio.fixtures.canonical_evaluate';
 const trialIndex = 1;
 const position = '/v1/model/state/plant/effector~1position';
-const plans = (page: Page) => page.getByRole('table', { name: 'Runs', exact: true });
 const footer = (page: Page) => page.locator('[data-studio-focus-region="bottom"]');
-
-function tab(page: Page, name: string) {
-  return page.getByRole('tablist', { name: 'Details' }).getByRole('tab', { name, exact: true });
-}
 
 function posted(page: Page, path: string, trial?: string) {
   return page.waitForResponse((response) => {
@@ -44,7 +38,7 @@ function posted(page: Page, path: string, trial?: string) {
 /** Run the selected `step`'s runs; the answer's items for that step. */
 async function submit(page: Page, path: string, step: string) {
   const response = posted(page, path);
-  await page.getByRole('button', { name: 'Run', exact: true }).click();
+  await page.getByRole('button', { name: studioName('run'), exact: true }).click();
   const accepted = await response;
   expect(accepted.status(), await accepted.text()).toBe(202);
   return submittedFor((await accepted.json() as StudioJobSubmission).items, step);
@@ -52,7 +46,7 @@ async function submit(page: Page, path: string, step: string) {
 
 async function chooseStep(page: Page, step: string) {
   await mapStep(page, step).click();
-  await tab(page, 'Runs').click();
+  await tab(page, 'runs').click();
 }
 
 test('authors Evaluate conditions from one authenticated Train checkpoint', { tag: '@jobs' }, async ({ page, request, studio }, info) => {
@@ -61,15 +55,11 @@ test('authors Evaluate conditions from one authenticated Train checkpoint', { ta
   ));
   const projectPath = '/api/projects/' + project;
   const runsPath = projectPath + '/train-runs';
-  const snapshot = async () => {
-    const response = await request.get(projectPath);
-    expect(response.ok(), await response.text()).toBe(true);
-    return await response.json() as StudioProjectSnapshot;
-  };
+  const snapshot = () => readSaved(request, projectPath);
   const plan = async (revision: string) => {
     return await trainPlan(request, projectPath, revision);
   };
-  const variants = page.getByRole('combobox', { name: 'Variant', exact: true });
+  const variants = page.getByRole('combobox', { name: studioName('variant'), exact: true });
   await page.goto('/?project=' + encodeURIComponent(project), { waitUntil: 'domcontentloaded', timeout: jobTimeout });
   await expect(variants).toHaveText('Baseline');
   const initial = await snapshot();
@@ -79,16 +69,16 @@ test('authors Evaluate conditions from one authenticated Train checkpoint', { ta
   expect(trainItems).toHaveLength(1);
   const [admitted] = trainItems;
   expect(admitted.disposition).toBe('admitted');
-  await expect(plans(page).getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
+  await expect(runsTable(page).getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible({ timeout: jobTimeout });
   const trainRuns = await plan(initial.revision);
   const trained = trainRuns.rows.find(({ key }) => key.variant === 'base')!;
   expect(admitted.run_key).toBe(savedRunId(trained.key));
   expect(trained.result?.job_id).toBe(admitted.job_id);
   // A step's only run is named by its step.
-  await plans(page).getByRole('button', { name: runName(drawnRunLabel(trainRuns.window_map!, trained.key)) }).click();
+  await runsTable(page).getByRole('button', { name: runName(drawnRunLabel(trainRuns.window_map!, trained.key)) }).click();
 
   const conditions = [1.25, 2];
-  const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
+  const model = page.getByRole('tabpanel', { name: studioName('model'), exact: true });
   const { stepId, authored, revision, rows } = await authorEvaluateConditions({
     page, request, projectPath, train: trained.key, field: 'Mass', conditions,
     selectComponent: () => model.locator('[data-id="plant"] header').click(),
@@ -104,13 +94,13 @@ test('authors Evaluate conditions from one authenticated Train checkpoint', { ta
   expect(storedStep(saved, trained.key.step)).toEqual(storedStep(initial, trained.key.step));
   expect(storedSweep(saved)).toEqual(storedSweep(initial));
 
-  await tab(page, 'Runs').click();
-  await expect(page.getByRole('combobox', { name: 'Trials', exact: true })).toBeVisible();
+  await tab(page, 'runs').click();
+  await expect(page.getByRole('combobox', { name: studioName('trials'), exact: true })).toBeVisible();
   const items = await submit(page, runsPath, stepId);
   expect(items.map(({ disposition, run_key }) => ({ disposition, run_key }))).toEqual(
     rows.map(({ key }) => ({ disposition: 'admitted', run_key: savedRunId(key) })),
   );
-  await expect(plans(page).getByText('Done', { exact: true })).toHaveCount(2, { timeout: jobTimeout });
+  await expect(runsTable(page).getByText(studioRunStatus('succeeded'), { exact: true })).toHaveCount(2, { timeout: jobTimeout });
   const complete = await plan(revision);
   const evaluations = complete.window_map!.evaluations!.filter(({ key }) => key.step === stepId);
   const completed = evaluations.filter(({ key }) => key.variant === 'base');
@@ -135,18 +125,18 @@ test('authors Evaluate conditions from one authenticated Train checkpoint', { ta
   await page.reload({ waitUntil: 'domcontentloaded', timeout: jobTimeout });
   await expect(variants).toHaveText('Baseline');
   await chooseStep(page, stepId);
-  await expect(plans(page).getByText('Done', { exact: true })).toHaveCount(2);
+  await expect(runsTable(page).getByText(studioRunStatus('succeeded'), { exact: true })).toHaveCount(2);
   expect(storedStep(await snapshot(), stepId)).toEqual(step);
   expect((await plan(revision)).window_map!.evaluations!.filter(({ key }) => key.step === stepId)).toEqual(evaluations);
   await info.attach('authored-evaluate-conditions', {
     contentType: 'application/json',
     body: JSON.stringify({ stepId, step, revision, rows, evaluations, train: trained.result }),
   });
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const inspector = windowInspector(page);
   for (const [index, condition] of conditions.entries()) {
-    await tab(page, 'Runs').click();
-    await plans(page).getByRole('button', { name: runName(shownRunLabel(rows[index])) }).click();
-    await tab(page, 'Model').click();
+    await tab(page, 'runs').click();
+    await runsTable(page).getByRole('button', { name: runName(shownRunLabel(rows[index])) }).click();
+    await tab(page, 'model').click();
     await model.locator('[data-id="plant"] header').click();
     const mass = inspector.getByRole('textbox', { name: 'Mass', exact: true });
     await expect(mass).toHaveValue(String(condition));
@@ -185,9 +175,9 @@ async function showTrial(page: Page, projectPath: string, row: StudioSavedEvalua
       request.postDataJSON()?.show?.id === trialId && request.postDataJSON()?.job_id === row.result!.job_id;
   });
   await chooseStep(page, row.key.step);
-  await plans(page).getByRole('button', { name: runName(label) }).click();
-  await tab(page, 'Scene').click();
-  const scene = page.getByRole('tabpanel', { name: 'Scene', exact: true });
+  await runsTable(page).getByRole('button', { name: runName(label) }).click();
+  await tab(page, 'scene').click();
+  const scene = page.getByRole('tabpanel', { name: studioName('scene'), exact: true });
   await pickRecordedTrial(page, trialIndex);
   const reply = await response;
   expect(reply.ok(), await reply.text()).toBe(true);
@@ -200,10 +190,10 @@ async function showTrial(page: Page, projectPath: string, row: StudioSavedEvalua
   expect(replay.state_time.length).toBe(81);
   expect(replay.state_time[0]).toBe(0);
   const cursor = scene.locator('[data-scene-cursor]');
-  const clock = footer(page).getByRole('group', { name: 'Clock', exact: true });
-  const scrubber = clock.getByRole('slider', { name: 'Playback Position' });
+  const clock = footer(page).getByRole('group', { name: studioName('clock'), exact: true });
+  const scrubber = clock.getByRole('slider', { name: studioName('playbackPosition') });
   await expect(scrubber).toHaveValue('0');
-  await expect(page.getByRole('slider', { name: 'Playback Position' })).toHaveCount(1);
+  await expect(page.getByRole('slider', { name: studioName('playbackPosition') })).toHaveCount(1);
   const coordinates = () => cursor.evaluate((point) => [point.getAttribute('cx'), point.getAttribute('cy')]);
   const reset = await coordinates();
   await scrubber.press('End');
@@ -214,10 +204,10 @@ async function showTrial(page: Page, projectPath: string, row: StudioSavedEvalua
   const period = replay.state_time[1];
   const recorded = record.timeline.filter(({ start, end }) => end > start);
   expect(recorded.length).toBeGreaterThan(0);
-  const shelfSwitch = clock.getByRole('button', { name: 'Shelf', exact: true });
+  const shelfSwitch = clock.getByRole('button', { name: studioName('shelf'), exact: true });
   await shelfSwitch.click();
-  const segments = page.getByRole('region', { name: 'Shelf', exact: true })
-    .getByRole('group', { name: 'Epochs', exact: true }).locator('[data-shelf-mark]');
+  const segments = page.getByRole('region', { name: studioName('shelf'), exact: true })
+    .getByRole('group', { name: studioName('epochs'), exact: true }).locator('[data-shelf-mark]');
   await expect(segments).toHaveCount(recorded.length);
   const opened = await page.request.get(projectPath);
   expect(opened.ok(), await opened.text()).toBe(true);
@@ -235,9 +225,7 @@ async function showTrial(page: Page, projectPath: string, row: StudioSavedEvalua
 async function runSavedEvaluation(page: Page, request: APIRequestContext, info: TestInfo, home: string) {
   const projectId = JSON.parse(await runProjectFixture(fixture, 'seed', home, 'saved-evaluate'));
   const projectPath = `/api/projects/${projectId}`;
-  const opened = await request.get(projectPath);
-  expect(opened.ok(), await opened.text()).toBe(true);
-  const snapshot = await opened.json() as StudioProjectSnapshot;
+  const snapshot = await readSaved(request, projectPath);
   const path = `${projectPath}/train-runs`;
   const replayPath = `${projectPath}/evaluate-replay`;
   const revision = snapshot.revision;
@@ -247,51 +235,51 @@ async function runSavedEvaluation(page: Page, request: APIRequestContext, info: 
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await chooseStep(page, 'baseline');
-  await expect(plans(page).getByText('Waiting', { exact: true })).toBeVisible();
+  await expect(runsTable(page).getByText(studioRunStatus('waiting'), { exact: true })).toBeVisible();
   const initialPlan = (await plan()).window_map!;
   const [initial] = initialPlan.evaluations!.filter(({ key }) => key.step === 'baseline');
   expect(initial).toMatchObject({ can_run: false, status: 'waiting', reason: 'Waiting for Train.' });
   expect(initialPlan.problems.filter(({ step }) => step === 'baseline')).toEqual([]);
-  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: studioName('stop'), exact: true })).toBeDisabled();
   // A card accepts a new step whatever its runs' status.
   await expect(command(mapCard(page, 'baseline'), 'newStep')).toBeEnabled();
 
   await chooseStep(page, 'train');
   const [train] = await submit(page, path, 'train');
   expect(train.disposition).toBe('admitted');
-  await expect(plans(page).getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
+  await expect(runsTable(page).getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible({ timeout: jobTimeout });
 
   await chooseStep(page, 'unsupported');
-  await expect(page.getByRole('button', { name: 'Run', exact: true })).toBeDisabled();
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  await expect(page.getByRole('button', { name: studioName('run'), exact: true })).toBeDisabled();
+  const inspector = windowInspector(page);
   // The inspector gives a run's reasons once the run is chosen.
-  await plans(page).locator(`[data-run*='"unsupported"']`).getByRole('rowheader').getByRole('button').click();
+  await runsTable(page).locator(`[data-run*='"unsupported"']`).getByRole('rowheader').getByRole('button').click();
   await expect(inspector.getByText(/requires a Train checkpoint selected by last/)).toBeVisible();
 
   await chooseStep(page, 'baseline');
   const baseline = await submit(page, path, 'baseline');
   await chooseStep(page, 'conditions');
   const conditions = await submit(page, path, 'conditions');
-  await expect(plans(page).getByText('Done', { exact: true })).toHaveCount(2, { timeout: jobTimeout });
+  await expect(runsTable(page).getByText(studioRunStatus('succeeded'), { exact: true })).toHaveCount(2, { timeout: jobTimeout });
   const baselineCard = mapCard(page, 'baseline');
-  await expect(baselineCard.getByRole('img', { name: 'Done', exact: true })).toBeVisible({ timeout: jobTimeout });
+  await expect(baselineCard.getByRole('img', { name: studioRunStatus('succeeded'), exact: true })).toBeVisible({ timeout: jobTimeout });
   await expect(baselineCard).toContainText('1');
-  await expect(plans(page).getByRole('columnheader', { name: 'Size', exact: true })).toBeVisible();
+  await expect(runsTable(page).getByRole('columnheader', { name: studioName('resultSize'), exact: true })).toBeVisible();
   const settled = await plan();
   const conditionSizes = settled.window_map!.evaluations!
     .filter(({ key }) => key.step === 'conditions').map(({ result }) => studioBytes(result!.size_bytes));
   expect(conditionSizes).toHaveLength(2);
   for (const size of new Set(conditionSizes)) {
-    await expect(plans(page).getByText(size, { exact: true })).toHaveCount(conditionSizes.filter((other) => other === size).length);
+    await expect(runsTable(page).getByText(size, { exact: true })).toHaveCount(conditionSizes.filter((other) => other === size).length);
   }
   await chooseStep(page, 'baseline');
   const baselineSize = settled.window_map!.evaluations!.find(({ key }) => key.step === 'baseline')!.result!.size_bytes;
-  await expect(plans(page).getByText(studioBytes(baselineSize), { exact: true })).toHaveCount(1);
+  await expect(runsTable(page).getByText(studioBytes(baselineSize), { exact: true })).toHaveCount(1);
   await chooseStep(page, 'finite');
   const [finite] = await submit(page, path, 'finite');
   const submitted = [...baseline, ...conditions, finite];
   expect(submitted.map(({ disposition }) => disposition)).toEqual(['admitted', 'admitted', 'admitted', 'admitted']);
-  const finiteStatus = plans(page).getByRole('cell').filter({ hasText: /^(Done|Blocked|Failed)/ });
+  const finiteStatus = runsTable(page).getByRole('cell').filter({ hasText: /^(Done|Blocked|Failed)/ });
   await expect(finiteStatus).toBeVisible({ timeout: jobTimeout });
   expect(await finiteStatus.innerText()).toBe('Done');
   const completed = await plan();
@@ -366,11 +354,7 @@ test('authors selected saved Evaluate Model and Task inputs and repairs a refuse
   const files = await pythonSeeds('web.e2e.studio.fixtures.evaluate_authoring', 'files');
   const { snapshot, projectPath } = await seedManagedProject(request, files);
   const path = `${projectPath}/train-runs`;
-  const saved = async () => {
-    const response = await request.get(projectPath);
-    expect(response.ok(), await response.text()).toBe(true);
-    return await response.json() as StudioProjectSnapshot;
-  };
+  const saved = () => readSaved(request, projectPath);
   const plan = async () => trainPlan(request, projectPath, (await saved()).revision);
   const selectedKey = { variant: 'default', step: 'conditions', row: 'seed=control' };
   const siblingKey = { ...selectedKey, row: 'seed=comparison' };
@@ -378,21 +362,21 @@ test('authors selected saved Evaluate Model and Task inputs and repairs a refuse
   const row = (view: StudioSavedTrainRuns, key: typeof selectedKey) => view.window_map?.evaluations?.find(
     (item) => item.key.variant === key.variant && item.key.step === key.step && item.key.row === key.row,
   );
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
+  const inspector = windowInspector(page);
+  const model = page.getByRole('tabpanel', { name: studioName('model'), exact: true });
   const mass = inspector.getByRole('textbox', { name: 'Mass', exact: true });
-  const stepField = inspector.getByRole('textbox', { name: 'Step', exact: true });
+  const stepField = inspector.getByRole('textbox', { name: studioName('step'), exact: true });
   const chooseRow = async (run = selectedKey, extend = false) => {
     const definition = (await plan()).window_map?.rows.find(({ key }) => key.step === run.step && key.row === run.row);
     expect(definition).toBeDefined();
-    await plans(page).getByRole('button', { name: runName(shownRunLabel(definition!)) })
+    await runsTable(page).getByRole('button', { name: runName(shownRunLabel(definition!)) })
       .click(extend ? { modifiers: ['Shift'] } : {});
   };
   await page.goto(`/?project=${snapshot.project_id}`);
   await chooseStep(page, 'train');
   const [train] = await submit(page, path, 'train');
   expect(train.disposition).toBe('admitted');
-  await expect(plans(page).getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
+  await expect(runsTable(page).getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible({ timeout: jobTimeout });
   const before = await plan();
   const [trained] = before.rows;
   const sibling = row(before, siblingKey);
@@ -409,16 +393,16 @@ test('authors selected saved Evaluate Model and Task inputs and repairs a refuse
   expect(sibling?.can_run).toBe(true);
   await chooseStep(page, 'conditions');
   await chooseRow();
-  await expect(plans(page).getByText("Can't run", { exact: true })).toBeVisible();
+  await expect(runsTable(page).getByText(studioRunStatus('cannot_run'), { exact: true })).toBeVisible();
   await expect(inspector).toContainText(`Model · ${problem!.detail}`);
   const revealVariation = async () => {
     await page.getByRole('button', { name: /^Problems\b/ }).click();
-    await page.getByRole('dialog', { name: 'Problems' }).getByRole('button')
+    await page.getByRole('dialog', { name: studioName('problems') }).getByRole('button')
       .filter({ hasText: problem!.detail }).click();
   };
   await revealVariation();
   await expect(model).toBeVisible();
-  const remove = model.getByRole('button', { name: 'Remove Variation', exact: true });
+  const remove = model.getByRole('button', { name: studioName('removeVariation'), exact: true });
   await expect(remove).toBeEnabled();
   const saveEdit = async (gesture: () => Promise<void>) => {
     const response = page.waitForResponse((reply) =>
@@ -457,7 +441,7 @@ test('authors selected saved Evaluate Model and Task inputs and repairs a refuse
   expect(row(changed, selectedKey)?.request_id).not.toBe(original?.request_id);
   const selectedProblem = async () => (await plan()).window_map?.problems.find(({ step, row }) =>
     step === selectedKey.step && row === selectedKey.row);
-  await tab(page, 'Model').click();
+  await tab(page, 'model').click();
   await model.locator('[data-id="plant"] header').click();
   await expect(mass).toHaveValue('2');
   await model.locator('.react-flow__pane').click({ position: { x: 10, y: 10 } });
@@ -470,18 +454,18 @@ test('authors selected saved Evaluate Model and Task inputs and repairs a refuse
     path: '/step_seconds', detail: 'This Model field changes the trained graph interface or clock',
     place: { part: 'model', document: 'point-mass', member: { element: { kind: 'field', path: ['step_seconds'] } } },
   });
-  await tab(page, 'Runs').click();
-  await expect(plans(page).getByText("Can't run", { exact: true })).toBeVisible();
+  await tab(page, 'runs').click();
+  await expect(runsTable(page).getByText(studioRunStatus('cannot_run'), { exact: true })).toBeVisible();
   await expect(inspector).toContainText('Model · This Model field changes the trained graph interface or clock');
-  await tab(page, 'Model').click();
+  await tab(page, 'model').click();
   await expect(stepField).toBeEditable();
   await enter(stepField, clock);
   await expect.poll(async () => row(await plan(), selectedKey)?.request_id).toBe(row(changed, selectedKey)?.request_id);
-  await tab(page, 'Runs').click();
+  await tab(page, 'runs').click();
   await chooseRow();
   const [evaluation] = await submit(page, path, selectedKey.step);
   expect(evaluation.disposition).toBe('admitted');
-  await expect(plans(page).getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
+  await expect(runsTable(page).getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible({ timeout: jobTimeout });
   const complete = await plan();
   expect(complete.rows).toEqual(before.rows);
   expect(row(complete, siblingKey)).toEqual(row(changed, siblingKey));
@@ -503,18 +487,18 @@ test('authors checkpoint rules and replays covered updates from Results', { tag:
   await chooseStep(page, 'train');
   const [train] = await submit(page, runsPath, 'train');
   expect(train.disposition).toBe('admitted');
-  await expect(plans(page).getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
+  await expect(runsTable(page).getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible({ timeout: jobTimeout });
   const trainRequest = (await plan(snapshot.revision)).rows.find(({ key }) => key.step === 'train')!.request_id;
   const creating = posted(page, projectPath + '/files');
   await command(mapCard(page, 'train'), 'newStep').click();
   await chooseStepKind(page, 'Evaluate');
   const created = await creating;
   expect(created.status(), await created.text()).toBe(201);
-  const checkpoint = page.getByRole('region', { name: 'Checkpoint', exact: true });
-  const kind = checkpoint.getByRole('combobox', { name: 'Checkpoint', exact: true });
-  const every = checkpoint.getByRole('textbox', { name: 'Every', exact: true });
-  const updates = checkpoint.getByRole('textbox', { name: 'Updates', exact: true });
-  await expect(kind).toHaveText('Last');
+  const checkpoint = page.getByRole('region', { name: studioName('checkpoint'), exact: true });
+  const kind = checkpoint.getByRole('combobox', { name: studioName('checkpoint'), exact: true });
+  const every = checkpoint.getByRole('textbox', { name: studioName('every'), exact: true });
+  const updates = checkpoint.getByRole('textbox', { name: studioName('updates'), exact: true });
+  await expect(kind).toHaveText(studioName('lastCheckpoint'));
   async function saved(action: () => Promise<unknown>) {
     const saving = page.waitForResponse((response) =>
       response.request().method() === 'PATCH' && new URL(response.url()).pathname === projectPath);
@@ -537,8 +521,8 @@ test('authors checkpoint rules and replays covered updates from Results', { tag:
   expect(planned.checkpoint_series?.requested).toEqual([2, 4]);
   await page.reload();
   await chooseStep(page, 'evaluate');
-  await expect(page.getByRole('complementary', { name: 'Inspector', exact: true })).toBeVisible();
-  await expect(kind).toHaveText('Every');
+  await expect(windowInspector(page)).toBeVisible();
+  await expect(kind).toHaveText(studioName('every'));
   await expect(every).toHaveValue('2');
   await pick(kind, 'List');
   const held = await saved(async () => {
@@ -548,7 +532,7 @@ test('authors checkpoint rules and replays covered updates from Results', { tag:
   expect((await plan(held.revision)).window_map?.problems.some(({ step }) => step === 'evaluate')).toBe(true);
   await expect(updates).toHaveAttribute('aria-invalid', 'true');
   await expect(updates).toHaveAccessibleDescription(/\S/);
-  await expect(checkpoint.getByRole('img', { name: 'Problem', exact: true })).toBeVisible();
+  await expect(checkpoint.getByRole('img', { name: studioName('problem'), exact: true })).toBeVisible();
   const explicit = await saved(async () => {
     await updates.fill('4, 3, 2');
     await updates.press('Enter');
@@ -563,15 +547,15 @@ test('authors checkpoint rules and replays covered updates from Results', { tag:
   expect(revised.rows.find(({ key }) => key.step === 'train')!.request_id).toBe(trainRequest);
   const [evaluate] = await submit(page, runsPath, 'evaluate');
   expect(evaluate.disposition).toBe('admitted');
-  await expect(plans(page).getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
+  await expect(runsTable(page).getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible({ timeout: jobTimeout });
   const [completed] = (await plan(explicit.revision)).window_map!.evaluations!;
   expect(completed.result).toMatchObject({
     job_id: evaluate.job_id, placement: 'ordinary',
     checkpoint_sources: [2, 4].map((completed_updates) => ({ job_id: train.job_id, completed_updates })),
     checkpoint_gaps: [{ update: 3, reason: 'checkpoint_unavailable' }],
   });
-  await tab(page, 'Results').click();
-  const results = page.getByRole('table', { name: 'Checkpoint Results' });
+  await tab(page, 'results').click();
+  const results = page.getByRole('table', { name: studioName('checkpointResults') });
   await expect(results.getByRole('rowheader')).toHaveText(['2', '3', '4']);
   await expect(results.getByRole('row').filter({ has: page.getByRole('rowheader', { name: '3', exact: true }) }))
     .toContainText('Checkpoint unavailable');
@@ -586,14 +570,14 @@ test('authors checkpoint rules and replays covered updates from Results', { tag:
   const replayed = await replay;
   expect(replayed.ok(), await replayed.text()).toBe(true);
   expect(replayed.request().postDataJSON()).toMatchObject({ job_id: evaluate.job_id });
-  await expect(page.getByRole('tabpanel', { name: 'Scene', exact: true })).toBeVisible();
-  await expect(footer(page).getByRole('slider', { name: 'Playback Position' })).toBeVisible();
+  await expect(page.getByRole('tabpanel', { name: studioName('scene'), exact: true })).toBeVisible();
+  await expect(footer(page).getByRole('slider', { name: studioName('playbackPosition') })).toBeVisible();
 
   async function observeObjective() {
     const reading = posted(page, projectPath + '/evaluate-objective');
     await chooseStep(page, 'train');
-    await plans(page).getByRole('button').first().click();
-    await page.getByRole('button', { name: 'Open Run', exact: true }).click();
+    await runsTable(page).getByRole('button').first().click();
+    await page.getByRole('button', { name: studioName('openRun'), exact: true }).click();
     const read = await reading;
     expect(read.ok(), await read.text()).toBe(true);
     expect(read.request().postDataJSON()).toEqual({
@@ -622,8 +606,8 @@ test('authors checkpoint rules and replays covered updates from Results', { tag:
   });
 
   await chooseStep(page, 'evaluate');
-  await reveal(page, 'Inspector');
-  await tab(page, 'Runs').click();
+  await reveal(page, 'inspector');
+  await tab(page, 'runs').click();
   async function edit(action: () => Promise<unknown>) {
     const saving = page.waitForResponse((response) =>
       response.request().method() === 'PATCH' && new URL(response.url()).pathname === projectPath);
@@ -632,7 +616,7 @@ test('authors checkpoint rules and replays covered updates from Results', { tag:
     expect(response.ok(), await response.text()).toBe(true);
     return await response.json() as StudioProjectSnapshot;
   }
-  const swept = await edit(() => page.getByRole('button', { name: 'To Sweep', exact: true }).click());
+  const swept = await edit(() => page.getByRole('button', { name: studioName('sweepCheckpoints'), exact: true }).click());
   expect(await subject(swept.revision)).toMatchObject({ checkpoint_axis: 'update', checkpoint: [{ at: 4 }, { at: 3 }, { at: 2 }] });
   const split = await plan(swept.revision);
   const points = split.window_map!.evaluations!;
@@ -641,7 +625,7 @@ test('authors checkpoint rules and replays covered updates from Results', { tag:
     .map(({ coordinates }) => coordinates.update.value_id)).toEqual(['2', '3', '4']);
   const gap = points[1];
   const gapRow = split.window_map!.rows.find(({ key }) => key.row === gap.key.row && key.step === 'evaluate')!;
-  await plans(page).getByRole('button', { name: runName(shownRunLabel(gapRow)) }).click();
+  await runsTable(page).getByRole('button', { name: runName(shownRunLabel(gapRow)) }).click();
   const [gapJob] = await submit(page, runsPath, 'evaluate');
   expect(gapJob.disposition).toBe('admitted');
   await expect.poll(async () => (await plan(swept.revision)).window_map!.evaluations!
@@ -653,18 +637,18 @@ test('authors checkpoint rules and replays covered updates from Results', { tag:
   expect(unswept?.checkpoint_axis).toBeUndefined();
   await page.reload();
   await chooseStep(page, 'evaluate');
-  await reveal(page, 'Inspector');
+  await reveal(page, 'inspector');
   await expect(updates).toHaveValue('4, 3, 2');
 
   // An update the finished Train never saved is the Checkpoint field's problem before anything runs.
   await pick(kind, 'At');
-  const update = checkpoint.getByRole('textbox', { name: 'Update', exact: true });
+  const update = checkpoint.getByRole('textbox', { name: studioName('update'), exact: true });
   const missing = await saved(async () => {
     await update.fill('3');
     await update.press('Enter');
   });
   expect(await subject(missing.revision)).toMatchObject({ checkpoint: { at: 3 } });
-  await expect(checkpoint.getByRole('img', { name: 'Problem', exact: true }))
+  await expect(checkpoint.getByRole('img', { name: studioName('problem'), exact: true }))
     .toHaveAttribute('data-app-tip', /Update 3 .*2, 4/);
   await expect(update).toHaveAttribute('aria-invalid', 'true');
 });
@@ -674,23 +658,23 @@ test('edits the checkpoint rule in the selected authored variant', async ({ page
   const projectPath = `/api/projects/${project}`;
   const host = await request.get('/api/jobs');
   expect(host.ok(), await host.text()).toBe(true);
-  const initial = await (await request.get(projectPath)).json() as StudioProjectSnapshot;
+  const initial = await readSaved(request, projectPath);
   async function plan(revision: string) {
     return await trainPlan(request, projectPath, revision);
   }
   const before = await plan(initial.revision);
   await page.goto(`/?project=${project}`);
   await chooseStep(page, 'evaluate');
-  await pick(page.getByRole('combobox', { name: 'Variant', exact: true }), 'Comparison');
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  await reveal(page, 'Inspector');
-  const kind = inspector.getByRole('combobox', { name: 'Checkpoint', exact: true });
-  await expect(kind).toHaveText('Last');
+  await pick(page.getByRole('combobox', { name: studioName('variant'), exact: true }), 'Comparison');
+  const inspector = windowInspector(page);
+  await reveal(page, 'inspector');
+  const kind = inspector.getByRole('combobox', { name: studioName('checkpoint'), exact: true });
+  await expect(kind).toHaveText(studioName('lastCheckpoint'));
   await pick(kind, 'Every');
-  await inspector.getByRole('textbox', { name: 'From', exact: true }).fill('3');
+  await inspector.getByRole('textbox', { name: studioName('from'), exact: true }).fill('3');
   const saving = page.waitForResponse((response) =>
     response.request().method() === 'PATCH' && new URL(response.url()).pathname === projectPath);
-  const every = inspector.getByRole('textbox', { name: 'Every', exact: true });
+  const every = inspector.getByRole('textbox', { name: studioName('every'), exact: true });
   await every.fill('2');
   await every.press('Enter');
   const response = await saving;
@@ -706,10 +690,10 @@ test('edits the checkpoint rule in the selected authored variant', async ({ page
   expect(base.request_id).toBe(before.window_map!.evaluations!.find(({ key }) => key.variant === 'base')!.request_id);
   expect(comparison.checkpoint_series?.requested).toEqual([4]);
   expect(revised.rows.map(({ request_id }) => request_id)).toEqual(before.rows.map(({ request_id }) => request_id));
-  await expect(kind).toHaveText('Every');
-  await expect(inspector.getByRole('textbox', { name: 'From', exact: true })).toHaveValue('3');
-  await pick(page.getByRole('combobox', { name: 'Variant', exact: true }), 'Baseline');
-  await expect(kind).toHaveText('Last');
+  await expect(kind).toHaveText(studioName('every'));
+  await expect(inspector.getByRole('textbox', { name: studioName('from'), exact: true })).toHaveValue('3');
+  await pick(page.getByRole('combobox', { name: studioName('variant'), exact: true }), 'Baseline');
+  await expect(kind).toHaveText(studioName('lastCheckpoint'));
 });
 
 test('edits a checkpoint axis value and one sibling row through saved Plan', { tag: '@slow' }, async ({ page, request }) => {
@@ -727,11 +711,11 @@ test('edits a checkpoint axis value and one sibling row through saved Plan', { t
   const before = await plan(snapshot.revision);
   await page.goto(`/?project=${snapshot.project_id}`);
   await chooseStep(page, 'evaluate');
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  await reveal(page, 'Inspector');
-  const kind = inspector.getByRole('combobox', { name: 'Checkpoint', exact: true });
-  const every = inspector.getByRole('textbox', { name: 'Every', exact: true });
-  const updates = inspector.getByRole('textbox', { name: 'Updates', exact: true });
+  const inspector = windowInspector(page);
+  await reveal(page, 'inspector');
+  const kind = inspector.getByRole('combobox', { name: studioName('checkpoint'), exact: true });
+  const every = inspector.getByRole('textbox', { name: studioName('every'), exact: true });
+  const updates = inspector.getByRole('textbox', { name: studioName('updates'), exact: true });
   async function save(action: () => Promise<unknown>) {
     const saving = page.waitForResponse((response) =>
       response.request().method() === 'PATCH' && new URL(response.url()).pathname === projectPath);
@@ -752,7 +736,7 @@ test('edits a checkpoint axis value and one sibling row through saved Plan', { t
   expect(axisPlan.right.request_id).toBe(before.right.request_id);
   expect(axisPlan.train).toBe(before.train);
   await expect(updates).toHaveValue('3');
-  await plans(page).getByRole('button', { name: runName('Train · Right') }).click();
+  await runsTable(page).getByRole('button', { name: runName('Train · Right') }).click();
   await expect(every).toHaveValue('2');
   await pick(kind, 'List');
   const row = await save(async () => {
@@ -783,12 +767,12 @@ test('a checkpoint edit left for another run while the plan is read saves on its
   const before = await evaluations(snapshot.revision);
   await page.goto(`/?project=${snapshot.project_id}`);
   await chooseStep(page, 'evaluate');
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  await reveal(page, 'Inspector');
-  const kind = inspector.getByRole('combobox', { name: 'Checkpoint', exact: true });
-  const updates = inspector.getByRole('textbox', { name: 'Updates', exact: true });
+  const inspector = windowInspector(page);
+  await reveal(page, 'inspector');
+  const kind = inspector.getByRole('combobox', { name: studioName('checkpoint'), exact: true });
+  const updates = inspector.getByRole('textbox', { name: studioName('updates'), exact: true });
   await chooseSweepValue(mapCard(page, 'evaluate'), 'Seed', 'Left');
-  await expect(inspector.getByRole('textbox', { name: 'Every', exact: true })).toHaveValue('2');
+  await expect(inspector.getByRole('textbox', { name: studioName('every'), exact: true })).toHaveValue('2');
   await pick(kind, 'List');
   const patches: StudioProjectSnapshot[] = [];
   page.on('response', async (response) => {
@@ -801,10 +785,10 @@ test('a checkpoint edit left for another run while the plan is read saves on its
   await updates.press('Enter');
   await plan.sent;
   await updates.fill('4');
-  await plans(page).getByRole('button', { name: runName('Train · Right') }).click();
+  await runsTable(page).getByRole('button', { name: runName('Train · Right') }).click();
   plan.release();
   await expect(inspector.getByRole('heading', { name: /Right/ })).toBeVisible();
-  await expect(inspector.getByRole('textbox', { name: 'Every', exact: true })).toHaveValue('2');
+  await expect(inspector.getByRole('textbox', { name: studioName('every'), exact: true })).toHaveValue('2');
   await expect.poll(() => patches.length).toBe(2);
   const after = await evaluations(patches[1].revision);
   expect(after.left.checkpoint_series?.requested).toEqual([4]);
@@ -820,9 +804,9 @@ test('authors and replays Evaluate from the selected stopped Train checkpoint', 
   await chooseStep(page, 'train');
   const [producer] = await submit(page, runsPath, 'train');
   expect(producer.disposition).toBe('admitted');
-  await plans(page).getByRole('button').first().click();
-  await page.getByRole('button', { name: 'Open Run', exact: true }).click();
-  const results = page.getByRole('tabpanel', { name: 'Results', exact: true });
+  await runsTable(page).getByRole('button').first().click();
+  await page.getByRole('button', { name: studioName('openRun'), exact: true }).click();
+  const results = page.getByRole('tabpanel', { name: studioName('results'), exact: true });
   await expect(metricPlot(results, 'train_loss').getByRole('img').locator('path[data-attempt]').first())
     .toBeAttached({ timeout: jobTimeout });
   const stop = posted(page, '/api/jobs/stop');
@@ -845,22 +829,22 @@ test('authors and replays Evaluate from the selected stopped Train checkpoint', 
   // A later status check of the same revision carries no stopped checkpoint; the subject is still offered after it.
   await projection(snapshot.revision);
   await expect(checkpoint.getByRole('heading')).toHaveText(label);
-  await expect(checkpoint.getByRole('button', { name: 'New Step', exact: true })).toBeEnabled();
+  await expect(checkpoint.getByRole('button', { name: studioName('newStep'), exact: true })).toBeEnabled();
 
   const creating = posted(page, projectPath + '/files');
-  await checkpoint.getByRole('button', { name: 'New Step', exact: true }).click();
-  await expect(page.getByRole('menu').getByRole('menuitem', { name: 'Train', exact: true })).toHaveAttribute('aria-disabled', 'true');
+  await checkpoint.getByRole('button', { name: studioName('newStep'), exact: true }).click();
+  await expect(page.getByRole('menu').getByRole('menuitem', { name: studioName('train'), exact: true })).toHaveAttribute('aria-disabled', 'true');
   await chooseStepKind(page, 'Evaluate');
   const created = await creating;
   expect(created.status(), await created.text()).toBe(201);
   const { snapshot: saved } = await created.json() as StudioProjectDocument;
   expect((await mappedStep(request, projectPath, saved.revision, 'evaluate')).inputs.find(({ id }) => id === 'subject'))
     .toMatchObject({ source_step_id: 'train', checkpoint: { at } });
-  await expect(page.getByRole('complementary', { name: 'Inspector', exact: true })).toContainText(label);
-  await expect(page.getByRole('combobox', { name: 'Subject', exact: true })).toBeFocused();
+  await expect(windowInspector(page)).toContainText(label);
+  await expect(page.getByRole('combobox', { name: studioName('subject'), exact: true })).toBeFocused();
   const [consumer] = await submit(page, runsPath, 'evaluate');
   expect(consumer.disposition).toBe('admitted');
-  await expect(plans(page).getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
+  await expect(runsTable(page).getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible({ timeout: jobTimeout });
   const [evaluation] = (await projection(saved.revision)).window_map!.evaluations!;
   expect(evaluation.result).toMatchObject({
     job_id: consumer.job_id, checkpoint_source: null,
@@ -869,10 +853,10 @@ test('authors and replays Evaluate from the selected stopped Train checkpoint', 
   });
   await page.reload();
   await chooseStep(page, 'evaluate');
-  await expect(page.getByRole('complementary', { name: 'Inspector', exact: true })).toContainText(label);
-  const row = plans(page).getByRole('button').first();
+  await expect(windowInspector(page)).toContainText(label);
+  const row = runsTable(page).getByRole('button').first();
   await row.click();
-  const lineage = page.getByRole('complementary', { name: 'Inspector', exact: true }).getByRole('listitem')
+  const lineage = windowInspector(page).getByRole('listitem')
     .filter({ has: page.getByRole('button', { name: /^Select Made From / }) });
   await lineage.getByRole('button', { name: label, exact: true }).click();
   await expect(checkpoint.getByRole('heading')).toHaveText(label);
@@ -894,8 +878,8 @@ test('saved document Evaluate replays authenticated trials and checkpoints in th
   expect(conditions).toHaveLength(2);
   const activityRun = conditions[1];
   await chooseStep(page, 'conditions');
-  await plans(page).getByRole('button', { name: runName(drawn(activityRun.key)) }).click();
-  await expect(plans(page).getByText('Done', { exact: true }).first()).toBeVisible();
+  await runsTable(page).getByRole('button', { name: runName(drawn(activityRun.key)) }).click();
+  await expect(runsTable(page).getByText(studioRunStatus('succeeded'), { exact: true }).first()).toBeVisible();
   await expectStudioMapContrast(page);
   const mapAndSteps = page.locator('[data-map-canvas], [data-studio-focus-region="steps"]');
   const vision = await page.context().newCDPSession(page);
@@ -907,7 +891,7 @@ test('saved document Evaluate replays authenticated trials and checkpoints in th
       await expect(page.locator('[data-map-canvas]').getByRole('article', { name: new RegExp(`^${kind} `) })
         .first().locator('.studio-card__glyph svg')).toBeVisible();
     }
-    const rows = page.getByRole('tree', { name: 'Steps', exact: true }).getByRole('treeitem');
+    const rows = page.getByRole('tree', { name: studioName('steps'), exact: true }).getByRole('treeitem');
     for (const row of await rows.all()) await expect(row.locator('svg').first()).toBeVisible();
     await captureStudioWindow(page, info, 'train-evaluate-map-greyscale');
   } finally {
@@ -915,21 +899,21 @@ test('saved document Evaluate replays authenticated trials and checkpoints in th
     await vision.detach();
   }
   await scanStudio(page, info, 'evaluate-runs');
-  await tab(page, 'Model').click();
-  await expect(page.getByRole('tabpanel', { name: 'Model', exact: true }).locator('[data-id="plant"]')).toBeVisible();
+  await tab(page, 'model').click();
+  await expect(page.getByRole('tabpanel', { name: studioName('model'), exact: true }).locator('[data-id="plant"]')).toBeVisible();
   const descriptions = await page.locator('[id^="react-flow__"][id*="-desc-"]').evaluateAll((nodes) => nodes.map(({ id }) => id));
   expect(descriptions.length).toBeGreaterThanOrEqual(4);
   expect(new Set(descriptions).size).toBe(descriptions.length);
   await scanStudio(page, info, 'evaluate-model');
-  await tab(page, 'Task').click();
+  await tab(page, 'task').click();
   // The Evaluate reads its Task from the Train it evaluates, so a variable's value names that source.
-  await page.getByRole('tabpanel', { name: 'Task', exact: true }).getByRole('table', { name: 'Variables', exact: true })
+  await page.getByRole('tabpanel', { name: studioName('task'), exact: true }).getByRole('table', { name: studioName('variables'), exact: true })
     .getByRole('rowheader').first().click();
-  await expect(page.getByRole('complementary', { name: 'Inspector', exact: true }).getByText(`Trained by ${await mapName(page, 'train')}`, { exact: true })).toBeVisible();
+  await expect(windowInspector(page).getByText(`Trained by ${await mapName(page, 'train')}`, { exact: true })).toBeVisible();
   await scanStudio(page, info, 'evaluate-task');
   await chooseStep(page, 'finite');
   await footer(page).getByRole('button', { name: /^Activity( \d+)?$/ }).click();
-  const activity = page.getByRole('region', { name: 'Activity', exact: true });
+  const activity = page.getByRole('region', { name: studioName('activity'), exact: true });
   // Activity lists every project's runs, grouped by project, with this window's project first.
   await expect(activity.getByRole('region').first()).toHaveAccessibleName('saved-evaluate');
   const ownRuns = activity.getByRole('region', { name: 'saved-evaluate', exact: true });
@@ -953,8 +937,8 @@ test('saved document Evaluate replays authenticated trials and checkpoints in th
   });
   expect((await replayOf(opened)).receipt).toEqual(activityRun.result!.receipt);
   await expect(activity).toBeHidden();
-  await expect(page.getByRole('tabpanel', { name: 'Scene', exact: true })).toBeFocused();
-  await expect(footer(page).getByRole('slider', { name: 'Playback Position' })).toBeVisible();
+  await expect(page.getByRole('tabpanel', { name: studioName('scene'), exact: true })).toBeFocused();
+  await expect(footer(page).getByRole('slider', { name: studioName('playbackPosition') })).toBeVisible();
   await scanStudio(page, info, 'evaluate-scene');
   const replayRow = (row: StudioSavedEvaluationRow) => showTrial(page, projectPath, row, drawn(row.key));
   const replays = new Map<string, TrialReplay>();
@@ -983,11 +967,11 @@ test('saved document Evaluate replays authenticated trials and checkpoints in th
     expect(replay.state_time.length).toBe(81);
   }
   await chooseStep(page, 'finite');
-  await plans(page).getByRole('button', { name: runName(drawn(finiteRow.key)) }).click();
+  await runsTable(page).getByRole('button', { name: runName(drawn(finiteRow.key)) }).click();
   // The Scene asks for the window's picked trial as soon as it shows the run, which may be before it is picked here.
   let selectedReplay = posted(page, replayPath, trialId);
-  await tab(page, 'Scene').click();
-  const checkpoints = page.getByRole('combobox', { name: 'Checkpoint', exact: true });
+  await tab(page, 'scene').click();
+  const checkpoints = page.getByRole('combobox', { name: studioName('checkpoint'), exact: true });
   await expect(checkpoints).toHaveText('2');
   await pickRecordedTrial(page, trialIndex);
   let selected = await selectedReplay;
@@ -1000,13 +984,13 @@ test('saved document Evaluate replays authenticated trials and checkpoints in th
   expect(selected.ok(), await selected.text()).toBe(true);
   expect(selected.request().postDataJSON()).toMatchObject({ checkpoint: 1 });
   expect(replayPosition(await replayOf(selected)).samples).toEqual(fromCheckpoint.checkpoints[1].samples);
-  await expect(page.getByRole('slider', { name: 'Playback Position' })).toHaveValue('0');
-  await page.getByRole('slider', { name: 'Playback Position' }).press('End');
+  await expect(page.getByRole('slider', { name: studioName('playbackPosition') })).toHaveValue('0');
+  await page.getByRole('slider', { name: studioName('playbackPosition') }).press('End');
 
-  await page.getByRole('button', { name: 'Split Details', exact: true }).click();
-  const cursors = page.getByRole('tabpanel', { name: 'Scene', exact: true }).locator('[data-scene-cursor]');
+  await page.getByRole('button', { name: studioName('splitDetails'), exact: true }).click();
+  const cursors = page.getByRole('tabpanel', { name: studioName('scene'), exact: true }).locator('[data-scene-cursor]');
   await expect(cursors).toHaveCount(2);
-  const clock = footer(page).getByRole('group', { name: 'Clock', exact: true });
+  const clock = footer(page).getByRole('group', { name: studioName('clock'), exact: true });
   await expect(clock).toHaveCount(1);
   await expect(trialPicker(page)).toHaveText(`trial ${trialIndex + 1} of ${finiteRow.trials}`);
   // Each slot projects the same trial into its own fitted viewport.
@@ -1028,7 +1012,7 @@ test('saved document Evaluate replays authenticated trials and checkpoints in th
   await clock.getByRole('slider').press('Home');
   await expect(clock.getByRole('slider')).toHaveValue('0');
   await expect.poll(() => frame(false)).toEqual(fitted);
-  await tab(page, 'Runs').click();
+  await tab(page, 'runs').click();
   await expect(clock).toBeVisible();
 });
 
@@ -1059,12 +1043,12 @@ test('a second Loaded Model added to an Evaluate subject gives one run per docum
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'loaded-check').click();
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  const subject = inspector.getByRole('list', { name: 'Subject', exact: true });
+  const inspector = windowInspector(page);
+  const subject = inspector.getByRole('list', { name: studioName('subject'), exact: true });
   await inspector.getByRole('button', { name: 'Add Subject', exact: true }).click();
   const saving = page.waitForResponse((response) => response.request().method() === 'PATCH'
     && new URL(response.url()).pathname === projectPath);
-  await pick(subject.getByRole('combobox', { name: 'Subject', exact: true }).last(), 'Other controllers');
+  await pick(subject.getByRole('combobox', { name: studioName('subject'), exact: true }).last(), 'Other controllers');
   expect((await saving).ok()).toBe(true);
   await expect(subject.getByRole('listitem')).toHaveCount(2);
   await expect.poll(async () => (await planned()).names).toEqual(['Loaded controllers', 'Other controllers']);

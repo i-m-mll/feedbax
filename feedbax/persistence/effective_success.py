@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
-from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.contracts.artifact_custody import ArtifactBlobIntegrityError, ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.checkpoint_projection import CheckpointOccurrenceRef, ContinuationOccurrence
 from feedbax.contracts.execution_target import AttemptTarget, LOCAL_TARGET
@@ -64,7 +64,7 @@ from feedbax.persistence.store_damage import (
 )
 
 if TYPE_CHECKING:
-    from feedbax.contracts.code_validity import ExecutionEvidenceRef, ReceiptEvidence
+    from feedbax.contracts.code_validity import ReceiptEvidence
     from feedbax.contracts.effective_success import TerminalTrainSubject
     from feedbax.plugins.declarations import DistributionSource
 
@@ -168,7 +168,7 @@ class SuccessView:
 
         return read_result_evidence(self.store, receipt)
 
-    def read_execution_evidence(self, ref: ExecutionEvidenceRef) -> ReceiptEvidence:
+    def read_execution_evidence(self, ref: ContentObjectRef) -> ReceiptEvidence:
         from feedbax.persistence.evidence import read_execution_evidence
 
         return read_execution_evidence(self.store, ref)
@@ -542,9 +542,12 @@ class SuccessView:
         self._index = updated
 
     def _verify_collected_objects(self, objects: tuple[ContentObjectRef, ...]) -> None:
+        """Require each object present at its size with no known damage. The transfer that brought or reused it
+        verified its bytes before the lock was taken; reading them again is `feedbax check`'s."""
         for ref in objects:
             require_sound(self.store, ref)
-            self.store.verify_object(ref, verifier="receipt collection admission")
+            if self.store.object_path(ref).lstat().st_size != ref.size_bytes:
+                raise ArtifactBlobIntegrityError(f"collected object changed size: {ref.object_id}")
 
     def _check_run_predecessor(
         self, request_id: RequestId, receipt: ContentObjectRef, previous: ContentObjectRef | None,

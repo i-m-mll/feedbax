@@ -2,9 +2,6 @@
 
 from functools import partial
 import json
-import subprocess
-import sys
-import os
 from itertools import count
 from uuid import UUID
 
@@ -22,11 +19,10 @@ from feedbax.contracts.studio_project import (
     StudioProjectPatchBatch, StudioProjectRename,
 )
 from feedbax.contracts.task_document import Cell, Signal
-from feedbax.application.bundle import new_application_registry_bundle
+from tests.support.application_registry import application_regions, application_registries, new_application_registry_bundle
 from feedbax.project_folder import AppliedModelEdit, ProjectFolder, write_new_project_folder
 from feedbax.compiler import model_edit
 from tests.support.document_train_pair import authored_documents, document_project
-from tests.support.hang import HANG_SECONDS
 
 
 def _address(kind="graph", *, scope=(), **fields):
@@ -154,33 +150,12 @@ def _setup(root, project, name):
     root.mkdir(exist_ok=True)
     write_new_project_folder(
         root / name, project, ProjectConfiguration(project=name, store="results"), PresentationDocument(),
+        registries=application_regions(),
     )
 
 
 def _files(root):
     return {path.relative_to(root): path.read_bytes() for path in root.rglob("*.json")}
-
-
-def test_core_import_has_no_web_dependency():
-    subprocess.run([sys.executable, "-c", """
-import ast
-from pathlib import Path
-import sys
-
-from feedbax import project_folder, project_model_selection
-
-for module in (project_folder, project_model_selection):
-    tree = ast.parse(Path(module.__file__).read_bytes())
-    names = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            names.extend(item.name for item in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            names.append(node.module or '')
-            names.extend(f'{node.module}.{item.name}' for item in node.names)
-    assert not any(name == 'feedbax.web' or name.startswith('feedbax.web.') for name in names)
-assert not any(name == 'feedbax.web' or name.startswith('feedbax.web.') for name in sys.modules)
-"""], check=True, timeout=HANG_SECONDS, env=os.environ | {"PYTHONDONTWRITEBYTECODE": "1"})
 
 
 def test_cases_cover_the_model_command_contract():
@@ -194,7 +169,7 @@ def test_each_named_operation_has_core_and_http_file_parity(tmp_path, monkeypatc
 
     direct, served = tmp_path / "direct", tmp_path / "served"
     registry = new_application_registry_bundle()
-    core = ProjectFolder(direct, components=registry.components, functions=registry.expression_functions)
+    core = ProjectFolder(direct, registry)
     cases = {}
     for operation, fields in _edit_cases().items():
         for root in (direct, served):
@@ -208,7 +183,7 @@ def test_each_named_operation_has_core_and_http_file_parity(tmp_path, monkeypatc
         ids = count()
         monkeypatch.setattr(model_edit, "uuid4", lambda: UUID(int=next(ids)))
         result = core.apply_model_command(
-            operation, body, registry.components, partial(model_document_store, core, operation),
+            operation, body, partial(model_document_store, core, operation),
         )
         assert isinstance(result, AppliedModelEdit), (operation, result)
         changed = (result.snapshot.revision, result.snapshot.presentation_revision) != (
@@ -244,7 +219,7 @@ def test_named_files_and_patch_batches_have_core_and_http_parity(tmp_path, model
     direct, served = tmp_path / "direct", tmp_path / "served"
     for root in (direct, served):
         _setup(root, model_project, "project")
-    core = ProjectFolder(direct)
+    core = ProjectFolder(direct, application_registries())
     snapshot = core.read("project")
     with TestClient(create_app(projects_dir=served)) as client:
         url = "/api/projects/project"

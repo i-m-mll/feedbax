@@ -8,6 +8,7 @@ from functools import cache
 
 from pydantic import JsonValue, ValidationError
 
+from feedbax.contracts.document_kinds import role_schemas
 from feedbax.contracts.matrix_core import resolve_segment
 from feedbax.contracts.project import InlineBase, Project, RootDocument, StepBase
 from feedbax.contracts.project import base_chain, json_pointer_parts
@@ -16,13 +17,11 @@ from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.project_resolution import compose_document, document_write_target
 from feedbax.contracts.project_storage import StoredPath
 from feedbax.contracts.project_sweep import GeneratedAxis, NamedAxis, Sweep
-from feedbax.contracts.task_document import PYTHON_TASK_SCHEMA_ID, STORED_TASK_DOCUMENT_SCHEMA_ID
 
 type FileAddress = tuple[str, str]
 
 _SCHEMA_KEYS = frozenset({"schema_id", "schema_version"})
 _DOCUMENT_FIELDS = DocumentReference.model_fields.keys()
-_TASK_SCHEMAS = frozenset({STORED_TASK_DOCUMENT_SCHEMA_ID, PYTHON_TASK_SCHEMA_ID})
 
 
 def _walk(value: JsonValue, path: StoredPath = ()) -> Iterator[tuple[StoredPath, dict[str, JsonValue]]]:
@@ -180,7 +179,7 @@ def protected_project_fields(
                 else:
                     observe_base(tuple(path.split(".")))
                     if owner is None and step.kind == "evaluate" and path.startswith("task."):
-                        compatible(_TASK_SCHEMAS, tuple(path.split(".")[1:]))
+                        compatible(role_schemas("task"), tuple(path.split(".")[1:]))
 
         if step.kind == "evaluate" and isinstance(payload, dict):
             params = payload.get("params")
@@ -195,7 +194,7 @@ def protected_project_fields(
                     except (ValueError, ValidationError):
                         target = None
                     if target is None:
-                        compatible(_TASK_SCHEMAS, parts)
+                        compatible(role_schemas("task"), parts)
                     else:
                         document(target[0], tuple(target[1].split(".")))
 

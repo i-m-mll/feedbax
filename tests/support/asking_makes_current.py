@@ -11,9 +11,7 @@ def saved_responses(bundle, tmp_path):
     """Calibrations, the Train arms that read them, and an Evaluate of each arm, saved."""
     raw = budget_project(arms=_ARMS)
     raw["steps"]["responses"] = managed_evaluation_step("campaign") | {"sweep": {"axes": {"trained": {"input": "subject"}}}}
-    folders = ProjectFolderService(
-        tmp_path / "projects", operations=bundle.operations, training_methods=bundle.training_methods,
-    )
+    folders = ProjectFolderService(tmp_path / "projects", bundle)
     save_project(folders.root / "budgets", Project.model_validate(raw))
     review = folders.read_plan("budgets", revision=None)
     assert not review.plan.diagnostics, review.plan.diagnostics

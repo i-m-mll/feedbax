@@ -46,7 +46,7 @@ from feedbax.contracts.model_occurrence import graph_leaf_specs
 from feedbax.contracts.model_values import component_model_facts
 from feedbax.contracts.project import json_pointer_parts
 from feedbax.contracts.rollout_dataset import RolloutModelOutput
-from feedbax.contracts.task_document import PythonTaskSelection
+from feedbax.contracts.task_document import TaskSource, PythonTaskSelection
 from feedbax.contracts.trial_bindings import InputDriver, selected_signal_id
 from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.objectives.document import ObjectiveDocument, ObjectiveExecutor, ObjectiveUse, compile_objective
@@ -72,7 +72,7 @@ class PreparedTrialExecution:
     execution: TrialExecution
     objective: ObjectiveExecutor | None
     lowered: LoweredModelDocument
-    task_source: TaskDocument | PythonTaskSelection
+    task_source: TaskSource
     resolution: GraphResolution
     signal_scope: ModelMeasureScope
     retained_state: RetainedStateLayout
@@ -85,7 +85,7 @@ class ResolvedTrialExecution:
     execution: TrialExecution
     objective: ObjectiveExecutor | None
     lowered: LoweredModelDocument
-    task_source: TaskDocument | PythonTaskSelection
+    task_source: TaskSource
     signal_scope: ModelMeasureScope
     retained_state: RetainedStateLayout
     rollout_outputs: tuple[RolloutModelOutput, ...]
@@ -121,7 +121,7 @@ class TrialPair:
     prototypes: dict
     input_bindings: tuple[tuple[str, str], ...]
     problems: tuple[Problem, ...]
-    task_source: TaskDocument | PythonTaskSelection
+    task_source: TaskSource
     driven_defaults: tuple[tuple[str, np.ndarray], ...]
 
 
@@ -132,7 +132,7 @@ def resolve_python_task(
     return resolved if isinstance(resolved, tuple) else resolved.template()
 
 
-def evaluation_conditions(task: TaskDocument | PythonTaskSelection, registry: PythonTaskRegistry) -> tuple[str, ...]:
+def evaluation_conditions(task: TaskSource, registry: PythonTaskRegistry) -> tuple[str, ...]:
     if isinstance(task, TaskDocument):
         return task.condition_ids
     template = resolve_python_task(task, registry)
@@ -206,7 +206,7 @@ if TYPE_CHECKING:
 
 def pair_trial_source(
     model: ModelDocument,
-    task: TaskDocument | PythonTaskSelection,
+    task: TaskSource,
     components: ComponentRegistry,
     functions: FunctionRegistry,
     *,
@@ -358,7 +358,7 @@ class TrialPairs:
     def pair(
         self,
         model: ModelDocument,
-        task: TaskDocument | PythonTaskSelection,
+        task: TaskSource,
         components: ComponentRegistry,
         functions: FunctionRegistry,
         *,
@@ -450,7 +450,7 @@ class PreviewTrialSource:
 
 def preview_trial_source(
     model: ModelDocument,
-    task: TaskDocument | PythonTaskSelection,
+    task: TaskSource,
     components: ComponentRegistry,
     functions: FunctionRegistry,
     *,
@@ -474,7 +474,7 @@ def preview_trial_source(
 
 
 def compile_unpaired_task(
-    model: ModelDocument, task: TaskDocument | PythonTaskSelection, functions: FunctionRegistry,
+    model: ModelDocument, task: TaskSource, functions: FunctionRegistry,
     *, python_tasks: PythonTaskRegistry, sites: dict[tuple[str | int, ...], Site] | None = None,
     nominal: bool = False,
 ) -> PreviewTrialSource | tuple[Problem, ...]:
@@ -525,7 +525,7 @@ def _missing_required_inputs(
 
 def compile_trial_execution(
     model: ModelDocument,
-    task: TaskDocument | PythonTaskSelection,
+    task: TaskSource,
     components: ComponentRegistry,
     functions: FunctionRegistry,
     *,
@@ -608,7 +608,7 @@ def objective_observation_sources(
 
 def resolve_trial_execution(
     model: ModelDocument,
-    task: TaskDocument | PythonTaskSelection,
+    task: TaskSource,
     components: ComponentRegistry,
     functions: FunctionRegistry,
     *,

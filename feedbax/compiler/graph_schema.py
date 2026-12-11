@@ -10,15 +10,10 @@ from feedbax.contracts._causal_inputs import input_driver_conflicts
 from feedbax.contracts.value_schema import SchemaOrigin, ValueSchema
 from feedbax.component_registry import format_missing_interior_message, required_interior_domain
 from feedbax.runtime.task_data_roles import (
-    GRAPH_BINDABLE_TASK_DATA_ROLES,
-    PROTOCOL_TASK_DATA_KINDS,
-    TASK_DATA_ROLES,
     is_bindable_task_data,
     task_data_role,
     task_data_surface,
-    task_data_uses_protocol_path,
 )
-from feedbax.contracts.graph import task_binding_id
 from feedbax.compiler.prototypes import (
     DerivedDimensionConflict,
     DerivedDimensionError,
@@ -36,6 +31,11 @@ from feedbax.contracts.component import (
     derive_dynamic_port_layout,
 )
 from feedbax.contracts.graph import GraphSpec, StudioTaskBindingSpec
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from feedbax.component_registry import ComponentRegistry
 
 
 class StudioSchemaModel(BaseModel):
@@ -87,7 +87,7 @@ def validate_graph_connection_schema(
     base_path: str = "",
     task_binding_spec: Optional[StudioTaskBindingSpec] = None,
     *,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
     _resolution: GraphParameterResolution | None = None,
 ) -> list[SchemaValidationIssue]:
     """Validate graph wires against provider-owned port schema records."""
@@ -122,7 +122,7 @@ def _validate_local_connections(
     base_path: str,
     task_binding_spec: StudioTaskBindingSpec | None,
     *,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
 ) -> list[SchemaValidationIssue]:
     graph = resolution.graph
     ports = _enumerate_graph_ports(
@@ -246,7 +246,7 @@ def _validate_local_connections(
 
 
 def _missing_subgraph_issues(
-    graph: GraphSpec, base_path: str, *, component_registry: Any
+    graph: GraphSpec, base_path: str, *, component_registry: ComponentRegistry
 ) -> list[SchemaValidationIssue]:
     registry = component_registry
     subgraphs = graph.subgraphs or {}
@@ -395,7 +395,7 @@ def _dynamic_port_arity_issues(
     task_binding_spec: Optional[StudioTaskBindingSpec],
     base_path: str,
     *,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
 ) -> list[SchemaValidationIssue]:
     issues: list[SchemaValidationIssue] = []
     for node_id, node in graph.nodes.items():
@@ -484,7 +484,7 @@ def _enumerate_graph_ports(
     graph: GraphSpec,
     task_binding_spec: Optional[StudioTaskBindingSpec] = None,
     *,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
     resolution: GraphParameterResolution | None = None,
 ) -> list[PortSchema]:
     registry = component_registry
@@ -600,7 +600,7 @@ def _port_schema(
     direction: Literal["input", "output"],
     port_type: Optional[PortType],
     subgraph: Optional[GraphSpec] = None,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
 ) -> PortSchema:
     port_id = f"port:{node_id}.{port}:{direction}"
     dtype = port_type.dtype if port_type is not None else None
@@ -736,7 +736,7 @@ def _subgraph_boundary_value_schema(
     port: str,
     direction: Literal["input", "output"],
     *,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
 ) -> Optional[ValueSchema]:
     if subgraph is None:
         return None
@@ -948,215 +948,8 @@ def _task_data_sample_shape(shape: Optional[list[Any]]) -> Optional[list[Any]]:
     return list(shape)
 
 
-def validate_task_binding_schema(
-    task_binding_spec: StudioTaskBindingSpec,
-    graph: Optional[GraphSpec],
-    base_path: str,
-    *,
-    component_registry: Any,
-) -> list[SchemaValidationIssue]:
-    """Validate task-data bindings against task-data and graph port schemas."""
-
-    issues: list[SchemaValidationIssue] = []
-    seen_data: set[str] = set()
-    seen_bindings: set[str] = set()
-    data_by_id = {}
-    for index, data in enumerate(task_binding_spec.exposed_data):
-        data_path = f"{base_path}/exposed_data/{index}"
-        if data.id in seen_data:
-            issues.append(
-                SchemaValidationIssue(
-                    type="duplicate_task_data",
-                    message=f"Task data {data.id!r} is declared more than once",
-                    location={"path": f"{data_path}/id"},
-                )
-            )
-        seen_data.add(data.id)
-        data_by_id[data.id] = data
-        issues.extend(_task_data_role_issues(data, data_path))
-
-    if graph is None:
-        if task_binding_spec.bindings:
-            issues.append(
-                SchemaValidationIssue(
-                    type="task_bindings_without_graph",
-                    message="Task bindings cannot be checked because the scenario has no graph",
-                    location={"path": f"{base_path}/bindings"},
-                )
-            )
-        return issues
-
-    occupied = {(wire.target_node, wire.target_port) for wire in graph.wires}
-    task_data_schemas = {
-        item.id.removeprefix("task_data:"): item for item in _enumerate_task_data(task_binding_spec)
-    }
-    port_schemas = {
-        (port.node_id, port.port): port
-        for port in _enumerate_graph_ports(
-            graph, task_binding_spec, component_registry=component_registry
-        )
-        if port.direction == "input" and port.node_id is not None
-    }
-    binding_targets: set[tuple[str, str]] = set()
-    for index, binding in enumerate(task_binding_spec.bindings):
-        binding_path = f"{base_path}/bindings/{index}"
-        expected_id = task_binding_id(binding.source_data_id, binding.target_node_id, binding.target_port)
-        if binding.id in seen_bindings:
-            issues.append(
-                SchemaValidationIssue(
-                    type="duplicate_task_binding",
-                    message=f"Task binding {binding.id!r} is declared more than once",
-                    location={"path": f"{binding_path}/id"},
-                )
-            )
-        seen_bindings.add(binding.id)
-        if binding.id != expected_id:
-            issues.append(
-                SchemaValidationIssue(
-                    type="task_binding_id_mismatch",
-                    message=f"Task binding id {binding.id!r} does not match {expected_id!r}",
-                    location={"path": f"{binding_path}/id"},
-                )
-            )
-        data = data_by_id.get(binding.source_data_id)
-        if data is None:
-            issues.append(
-                SchemaValidationIssue(
-                    type="unknown_task_data",
-                    message=f"Task binding source {binding.source_data_id!r} is not declared",
-                    location={"path": f"{binding_path}/source_data_id"},
-                )
-            )
-        elif not is_bindable_task_data(data):
-            role = task_data_role(data)
-            issues.append(
-                SchemaValidationIssue(
-                    type="task_data_not_bindable",
-                    message=(
-                        f"Task data {binding.source_data_id!r} has protocol role "
-                        f"{role!r} and is not bindable to graph inputs"
-                    ),
-                    location={"path": f"{binding_path}/source_data_id"},
-                )
-            )
-        else:
-            role = task_data_role(data)
-            if binding.role != role:
-                issues.append(
-                    SchemaValidationIssue(
-                        type="task_binding_role_mismatch",
-                        message=(
-                            f"Task binding role {binding.role!r} does not match source "
-                            f"task data role {role!r}"
-                        ),
-                        location={"path": f"{binding_path}/role"},
-                    )
-                )
-
-        target_node = graph.nodes.get(binding.target_node_id)
-        if target_node is None:
-            issues.append(
-                SchemaValidationIssue(
-                    type="unknown_task_binding_target_node",
-                    message=f"Task binding target node {binding.target_node_id!r} does not exist",
-                    location={"path": f"{binding_path}/target_node_id"},
-                )
-            )
-            continue
-        if binding.target_port not in target_node.input_ports:
-            issues.append(
-                SchemaValidationIssue(
-                    type="unknown_task_binding_target_port",
-                    message=(
-                        f"Task binding target "
-                        f"{binding.target_node_id}.{binding.target_port} does not exist"
-                    ),
-                    location={"path": f"{binding_path}/target_port"},
-                )
-            )
-        else:
-            data_schema = task_data_schemas.get(binding.source_data_id)
-            port_schema = port_schemas.get((binding.target_node_id, binding.target_port))
-            if data_schema is not None and port_schema is not None:
-                issues.extend(
-                    _value_schema_compatibility_issues(
-                        data_schema.value_schema,
-                        port_schema.value_schema,
-                        path=binding_path,
-                        source_label=data_schema.label,
-                        target_label=port_schema.label,
-                        issue_prefix="task_binding",
-                    )
-                )
-
-        target = (binding.target_node_id, binding.target_port)
-        if target in occupied or target in binding_targets:
-            issues.append(
-                SchemaValidationIssue(
-                    type="task_binding_target_occupied",
-                    message=(
-                        f"Task binding target "
-                        f"{binding.target_node_id}.{binding.target_port} is already occupied"
-                    ),
-                    location={"path": binding_path},
-                )
-            )
-        binding_targets.add(target)
-    return issues
 
 
-def _task_data_role_issues(
-    data: Any,
-    data_path: str,
-) -> list[SchemaValidationIssue]:
-    role = task_data_role(data)
-    issues: list[SchemaValidationIssue] = []
-    if role not in TASK_DATA_ROLES:
-        issues.append(
-            SchemaValidationIssue(
-                type="unknown_task_data_role",
-                message=f"Task data {data.id!r} declares unknown role {role!r}",
-                location={"path": f"{data_path}/role"},
-            )
-        )
-        return issues
-
-    if data.bindable and role not in GRAPH_BINDABLE_TASK_DATA_ROLES:
-        issues.append(
-            SchemaValidationIssue(
-                type="task_data_bindable_role_mismatch",
-                message=(
-                    f"Task data {data.id!r} has protocol role {role!r}; only "
-                    "model_input or graph_input Task Data "
-                    "may be marked bindable"
-                ),
-                location={"path": f"{data_path}/bindable"},
-            )
-        )
-    if not data.bindable and role in GRAPH_BINDABLE_TASK_DATA_ROLES:
-        issues.append(
-            SchemaValidationIssue(
-                type="task_data_graph_role_not_bindable",
-                message=f"Task data {data.id!r} has graph-facing role {role!r} but is not bindable",
-                location={"path": f"{data_path}/bindable"},
-            )
-        )
-    if (
-        data.bindable
-        and (data.kind in PROTOCOL_TASK_DATA_KINDS or task_data_uses_protocol_path(data))
-    ):
-        issues.append(
-            SchemaValidationIssue(
-                type="task_data_protocol_path_bindable",
-                message=(
-                    f"Task data {data.id!r} points at protocol-owned task data; "
-                    "targets, initial state, and eval/trial controls "
-                    "must stay out of graph input bindings"
-                ),
-                location={"path": f"{data_path}/path"},
-            )
-        )
-    return issues
 
 
 def _value_schema_compatibility_issues(

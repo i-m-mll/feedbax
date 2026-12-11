@@ -19,7 +19,7 @@ from feedbax.examples import load_shipped_examples
 from feedbax.host import HostClient, jax_cache
 from feedbax.host.client import default_root
 from feedbax.host.io import private_directory
-from feedbax.jobs import DEFAULT_AUTOMATIC_RUN, AutomaticRun, JobService, SessionSubmission
+from feedbax.jobs import DEFAULT_AUTOMATIC_RUN, AutomaticRun, JobService
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.planner.compile_session import answering
 from feedbax.application.composition import compose_application
@@ -29,18 +29,12 @@ from feedbax.project_folder import ProjectFolderLocation
 
 from feedbax.web.api import (
     components,
-    domains,
     execution,
-    figures,
     folders,
-    graphs,
     help,
-    inspection,
     jobs,
     penzai,
     projects,
-    statistics,
-    trajectories,
 )
 from feedbax.home import CACHE_VARIABLE, studio_data_root
 from feedbax.web import start_phases
@@ -95,7 +89,6 @@ def create_app(
     desktop_release: Path | None = None,
     projects_dir: Path | None = None,
     targets: TargetRegistry | None = None,
-    submit_session: SessionSubmission | None = None,
     remote_runs: RemoteRunsOwner | None = None,
     automatic_run: AutomaticRun = DEFAULT_AUTOMATIC_RUN,
     quick_duration: timedelta = QUICK_RECEIPT_DURATION,
@@ -116,13 +109,7 @@ def create_app(
         app.state.bootstrap_state = await compose_application()
         start_phases.mark("registry")
         app.state.project_folders = ProjectFolderService(
-            project_root, operations=app.state.bootstrap_state.bundle.operations,
-            components=app.state.bootstrap_state.bundle.components,
-            functions=app.state.bootstrap_state.bundle.expression_functions,
-            python_tasks=app.state.bootstrap_state.bundle.python_tasks,
-            training_methods=app.state.bootstrap_state.bundle.training_methods,
-            synthesis_methods=app.state.bootstrap_state.bundle.synthesis_methods,
-            figure_templates=app.state.bootstrap_state.bundle.figure_templates,
+            project_root, app.state.bootstrap_state.bundle,
             load_examples=load_shipped_examples,
             packages=PackageAvailability.of(
                 app.state.bootstrap_state.bundle.package_sources, app.state.bootstrap_state.failures,
@@ -133,7 +120,7 @@ def create_app(
         )
         app.state.job_service = JobService(
             host if host is not None else HostClient(interpreter=Path(sys.executable), owner=os.getpid()), app.state.bootstrap_state.bundle,
-            targets=targets, submit_session=submit_session,
+            targets=targets,
             automatic_run=automatic_run, quick_duration=quick_duration,
         )
         app.state.job_activity = JobActivity(app.state.job_service)
@@ -150,7 +137,7 @@ def create_app(
             app.state.desktop_jobs = StudioJobLifecycle(app.state.job_service, desktop_release, remote_runs)
         maintenance = () if remote is None else (
             asyncio.create_task(_maintain_remote_runs(
-                partial(remote.advance_openings, app.state.project_folders), "Could not advance approved machines.",
+                remote.advance_openings, "Could not advance approved machines.",
                 remote.refresh_seconds,
             )),
             asyncio.create_task(_maintain_remote_runs(
@@ -183,13 +170,10 @@ def create_app(
         lifespan=_lifespan,
     )
     app.add_middleware(_Answering)
-    app.state.project_folders = ProjectFolderService(project_root, load_examples=load_shipped_examples)
     app.state.launcher = launcher
     app.state.rules = rules
 
-    app.include_router(graphs.router, prefix="/api/graphs", tags=["graphs"])
     app.include_router(components.router, prefix="/api/components", tags=["components"])
-    app.include_router(domains.router, prefix="/api/domains", tags=["domains"])
     app.include_router(penzai.router, prefix="/api/penzai", tags=["penzai"])
     @app.get("/api/health")
     async def health():
@@ -204,19 +188,6 @@ def create_app(
         app.include_router(folders.router)
     app.include_router(projects.router)
     app.include_router(execution.router, prefix="/api/execution", tags=["execution"])
-    app.include_router(inspection.router, prefix="/api/inspection", tags=["inspection"])
-    app.include_router(
-        trajectories.router,
-        prefix="/api/trajectories",
-        tags=["trajectories"],
-    )
-    app.include_router(
-        statistics.router,
-        prefix="/api/trajectories",
-        tags=["statistics"],
-    )
-
-    app.include_router(figures.router, prefix="/api/figures", tags=["figures"])
     app.include_router(help.router)
 
     return app

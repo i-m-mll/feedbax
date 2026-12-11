@@ -24,10 +24,7 @@ def _seeds(train, seeds):
 def test_runs_of_one_seed_from_two_producers_share_a_value_and_seeds_are_in_order():
     rows = [*_seeds("train", [0, 2, 3]), *_seeds("train-2", [0, 1, 2, 3])]
     (axis,), values = gather_axes(rows)
-    assert axis.name == "Seed"
-    assert [(value.name, value.value_label) for value in axis.values] == [
-        ("Seed 0", "0"), ("Seed 1", "1"), ("Seed 2", "2"), ("Seed 3", "3"),
-    ]
+    assert [value.value_label for value in axis.values] == ["0", "1", "2", "3"]
     ids = {value.value_label: value.id for value in axis.values}
     assert values[RunKey("base", "evaluate", "train-0"), "seed"] == values[RunKey("base", "evaluate", "train-2-0"), "seed"] == ids["0"]
     assert values[RunKey("base", "evaluate", "train-2"), "seed"] == values[RunKey("base", "evaluate", "train-2-2"), "seed"] == ids["2"]

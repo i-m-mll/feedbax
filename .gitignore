@@ -21,7 +21,6 @@ models/
 !feedbax/models/**
 !feedbax/builtins/models/
 !feedbax/builtins/models/**
-!feedbax/web/models/
 *.eqx
 
 # data and media

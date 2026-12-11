@@ -9,15 +9,15 @@ import pytest
 
 from feedbax.compiler import GraphCompilationError, GraphDocument, compile_graph
 from feedbax.compiler.serialization import graph_to_spec
-from feedbax.component_registry import ComponentRegistry
 from feedbax.runtime.graph import init_state_from_component
+from tests.support.application_registry import application_registries, installed_component_registry
 
 
 def _compile(graph):
     # Exercise the same serialized GraphDocument boundary as the Studio worker.
     document = GraphDocument(graph=graph)
     serialized = GraphDocument.model_validate_json(document.model_dump_json())
-    return compile_graph(serialized, ComponentRegistry())
+    return compile_graph(serialized, installed_component_registry())
 
 
 def _tap(namespace, compact, *, operation="scale", **intervention):
@@ -114,7 +114,8 @@ def test_tap_resolves_wire_id_and_preserves_it_through_serialization():
     (after,) = (wire for wire in graph.wires if wire.source_node == transform)
     assert (after.id, after.target_node) == ("left-wire", "left")
     assert before.id and before.id != after.id
-    assert [wire.id for wire in graph_to_spec(graph).wires] == [wire.id for wire in graph.wires]
+    spec = graph_to_spec(graph, application_registries().components)
+    assert [wire.id for wire in spec.wires] == [wire.id for wire in graph.wires]
     outputs, _ = graph({}, init_state_from_component(graph), key=jr.key(0))
     assert outputs == {"direct": 2, "left": 1, "right": 2}
 
@@ -182,7 +183,7 @@ def test_serialized_recurrent_tap_preserves_owned_state_reset_and_distinguishes_
     )
     np.testing.assert_allclose(outputs["read"], first)
     np.testing.assert_allclose(next(iter(carry.values())), first_write)
-    trajectory, _, _ = graph.rollout_with_trace(inputs, state, key=jr.key(2), n_steps=2, trace=())
+    trajectory, _, _, _ = graph.rollout_with_trace_and_history(inputs, state, key=jr.key(2), n_steps=2, trace=())
     np.testing.assert_allclose(trajectory["read"], [first, [8, 10]])
     np.testing.assert_allclose(trajectory["plant"], [[4, 5], [5, 6]])
 

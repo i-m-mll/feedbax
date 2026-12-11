@@ -14,7 +14,7 @@ import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/Menu';
 import { Table, TableCell, TableHeaderCell, TableRow, TableRowHeader } from '@/components/ui/Table';
 import { TextField } from '@/components/ui/TextField';
 import {
-  StudioProjectNewSchema, type StudioProjectExample, type StudioProjectListEntry,
+  StudioProjectNewSchema, type StudioProjectExample, type StudioProjectList, type StudioProjectListEntry,
 } from '@/generated/studioContracts';
 import { ProjectlessWindow } from './ProjectWindow';
 import { StudioName } from '@/help/StudioName';
@@ -130,9 +130,22 @@ function FolderPath({ folder }: { folder: string }) {
   return <span dir="rtl" className="block truncate text-left"><bdi dir="ltr">{folder}</bdi></span>;
 }
 
-function matches(project: StudioProjectListEntry, filter: string) {
+type ListedProject = StudioProjectList['projects'][number];
+
+function matches(project: ListedProject, filter: string) {
   const term = filter.trim().toLocaleLowerCase();
-  return !term || project.name.toLocaleLowerCase().includes(term) || project.folder.toLocaleLowerCase().includes(term);
+  return !term || ('name' in project && project.name.toLocaleLowerCase().includes(term))
+    || project.folder.toLocaleLowerCase().includes(term);
+}
+
+/** The most recently modified first; a project that cannot be read has no time and comes last. */
+function modified(project: ListedProject) {
+  return 'modified' in project ? Date.parse(project.modified) : -Infinity;
+}
+
+/** The folder's own name, the last part of its path. */
+function folderName(folder: string) {
+  return folder.split(/[\\/]/).filter(Boolean).at(-1) ?? folder;
 }
 
 /**
@@ -149,11 +162,11 @@ export function StartPage() {
   const openFolder = useMutation({ mutationFn: () => startHost!.openFolder() });
   const queries = useQueryClient();
   const unlist = useMutation({
-    mutationFn: (project: StudioProjectListEntry) => removeFromList(project.project_id),
+    mutationFn: (project: ListedProject) => removeFromList(project.project_id),
     onSettled: () => queries.invalidateQueries({ queryKey: projectsKey }),
   });
   const rows = [...projects.data?.projects ?? []].filter((project) => matches(project, filter))
-    .sort((a, b) => Date.parse(b.modified) - Date.parse(a.modified));
+    .sort((a, b) => modified(b) - modified(a));
   const actions: StartAction[] = [
     { name: 'newProject', glyph: <Plus aria-hidden="true" />, invoke: () => setNaming({ name: '' }) },
     {
@@ -193,7 +206,16 @@ export function StartPage() {
               <TableHeaderCell scope="col" className="text-right"><StudioName id="steps" /></TableHeaderCell>
               <TableHeaderCell scope="col"><StudioName id="folder" /></TableHeaderCell>
             </tr></thead>
-            <tbody>{rows.map((project) => (
+            <tbody>{rows.map((project) => 'unreadable' in project ? (
+              <TableRow key={project.project_id} menu={project.place === 'opened' ? {
+                label: studioAccessibleName('project', folderName(project.folder)),
+                items: <MenuItem onClick={() => unlist.mutate(project)}>{studioFormat('removeFrom', { name: studioName('list') })}</MenuItem>,
+              } : undefined}>
+                <TableRowHeader><a href={project.location ?? projectHref(project.project_id)} className="block truncate">{folderName(project.folder)}</a></TableRowHeader>
+                <TableCell colSpan={2} className="text-shell-muted">{studioReason('unreadable', studioName('project'))}</TableCell>
+                <TableCell className="text-shell-muted"><FolderPath folder={project.folder} /></TableCell>
+              </TableRow>
+            ) : (
               <TableRow key={project.project_id} menu={{
                 label: studioAccessibleName('project', project.name),
                 items: project.place === 'home'

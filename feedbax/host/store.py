@@ -83,7 +83,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     worker_token TEXT,
     event_offset INTEGER NOT NULL DEFAULT 0,
     stdout_offset INTEGER NOT NULL DEFAULT 0,
-    stderr_offset INTEGER NOT NULL DEFAULT 0
+    stderr_offset INTEGER NOT NULL DEFAULT 0,
+    unsatisfied_edges INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS jobs_by_state ON jobs(state, slot, seq);
 CREATE INDEX IF NOT EXISTS jobs_by_continues ON jobs(continues, seq);
@@ -116,11 +117,6 @@ CREATE INDEX IF NOT EXISTS project_event_cursor ON events(project, cursor);
 CREATE INDEX IF NOT EXISTS job_event_kind ON events(job, kind, cursor);
 CREATE TABLE IF NOT EXISTS submissions (
     id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, response TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS submission_projects (
-    submission TEXT NOT NULL REFERENCES submissions(id),
-    project TEXT NOT NULL,
-    PRIMARY KEY (submission, project)
 );
 CREATE TABLE IF NOT EXISTS records (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS policy (
@@ -163,6 +159,21 @@ CREATE TABLE address_requests (
     PRIMARY KEY (project, root, address)
 ) WITHOUT ROWID
 """
+
+UNSATISFIED_EDGES_SCHEMA = """
+CREATE INDEX IF NOT EXISTS jobs_ready ON jobs(slot, seq) WHERE state='queued' AND unsatisfied_edges=0;
+CREATE TRIGGER IF NOT EXISTS edge_added AFTER INSERT ON edges WHEN NOT NEW.satisfied BEGIN
+    UPDATE jobs SET unsatisfied_edges=unsatisfied_edges+1 WHERE id=NEW.job;
+END;
+CREATE TRIGGER IF NOT EXISTS edge_satisfied AFTER UPDATE OF satisfied ON edges WHEN NEW.satisfied<>OLD.satisfied BEGIN
+    UPDATE jobs SET unsatisfied_edges=unsatisfied_edges + CASE WHEN NEW.satisfied THEN -1 ELSE 1 END WHERE id=NEW.job;
+END;
+"""
+
+DEPENDENCY_ENDED = {
+    "outcome": "blocked",
+    "error": {"code": "dependency_ended", "message": "A prerequisite ended before satisfying this job."},
+}
 
 LIVE = "('queued','assigned','running','stopping')"
 ACTIVE = "('assigned','running','stopping')"
@@ -339,6 +350,7 @@ class Store:
                 ALTER TABLE edges ADD COLUMN binding TEXT;
                 COMMIT;
             """)
+        self._upgrade_unsatisfied_edges()
         self.event_head = self.head()
 
     @classmethod
@@ -369,6 +381,25 @@ class Store:
         finally:
             if self.db.in_transaction:
                 self.db.execute("ROLLBACK")
+
+    def _upgrade_unsatisfied_edges(self) -> None:
+        """Count each job's unsatisfied edges, and block the queued jobs whose prerequisite ended before the count
+        was kept."""
+        if "unsatisfied_edges" not in {row["name"] for row in self.db.execute("PRAGMA table_info(jobs)")}:
+            with self.db:
+                self.db.execute("BEGIN")
+                self.db.execute("ALTER TABLE jobs ADD COLUMN unsatisfied_edges INTEGER NOT NULL DEFAULT 0")
+                self.db.execute(
+                    """UPDATE jobs SET unsatisfied_edges=(SELECT count(*) FROM edges WHERE job=jobs.id AND NOT satisfied)
+                       WHERE id IN (SELECT job FROM edges WHERE NOT satisfied)"""
+                )
+                for (parent,) in self.db.execute(
+                    f"""SELECT DISTINCT e.parent FROM edges e JOIN jobs p ON p.id=e.parent JOIN jobs c ON c.id=e.job
+                        WHERE NOT e.satisfied AND NOT e.authenticated_completion AND p.state IN {TERMINAL}
+                        AND c.state='queued'"""
+                ).fetchall():
+                    self._block_dependents(parent, completions=False)
+        self.db.executescript(UNSATISFIED_EDGES_SCHEMA)
 
     def _upgrade_progress(self) -> None:
         """Rewrite a Train's progress recorded as updates done out of a total as the one progress record."""
@@ -548,6 +579,27 @@ class Store:
         )
 
     def finished(self, row: sqlite3.Row, outcome: dict) -> None:
+        """End the job of `row` with `outcome`, unless it has ended, and block the queued jobs it can no longer
+        satisfy."""
+        if self._finish(row, outcome):
+            self._block_dependents(row["id"], completions=False)
+
+    def _block_dependents(self, ended: str, *, completions: bool) -> None:
+        """Block each queued job waiting on an unsatisfied edge from the ended job `ended`, then the jobs waiting on
+        those. A completion edge from `ended` is left to `resolve_completions` unless `completions`; every edge from a
+        job blocked here is followed."""
+        pending = [(ended, completions)]
+        while pending:
+            parent, through_completions = pending.pop()
+            waiting = self.db.execute(
+                f"""SELECT DISTINCT jobs.* FROM edges JOIN jobs ON jobs.id=edges.job
+                    WHERE edges.parent=? AND NOT edges.satisfied AND jobs.state='queued'
+                    {"" if through_completions else "AND NOT edges.authenticated_completion"}""",
+                (parent,),
+            ).fetchall()
+            pending.extend((row["id"], True) for row in waiting if self._finish(row, DEPENDENCY_ENDED))
+
+    def _finish(self, row: sqlite3.Row, outcome: dict) -> bool:
         checkpoint = outcome.get("checkpoint")
         if self._is_managed_launch(row, TRAINING_ENTRYPOINT) and (completion := outcome.get("completion")) is not None:
             root = Path(json.loads(row["launch"])["payload"]["manifest_root"])
@@ -563,7 +615,7 @@ class Store:
             ),
         )
         if not updated.rowcount:
-            return
+            return False
         self.held.changed = True
         reused = outcome["outcome"] == "reused"
         if not reused:
@@ -581,6 +633,7 @@ class Store:
                    AND job IN (SELECT id FROM jobs WHERE json_extract(launch,'$.warm_entrypoint')=?)""",
                 (row["id"], LIGHT_ENTRYPOINT),
             )
+        return True
 
     def ingest(self, row: sqlite3.Row, kind: str, data: dict) -> None:
         job_id = row["id"]
@@ -1216,7 +1269,7 @@ class Store:
     ) -> dict:
         require_text(token, "submission token")
         record = dict(record)
-        deferred_projection = record.pop("deferred_projection", None)
+        deferred_roots = record.pop("deferred_roots", None)
         submitted_target = record.get("target")
         try:
             target = attempt_target(submitted_target)
@@ -1241,9 +1294,6 @@ class Store:
             considered = set()
             pending_parents: dict[str, tuple[tuple[str, bool], ...]] = {}
             live_drivers: set[str] = set()
-            projects = set(record.get("projects", ()))
-            if record.get("project"):
-                projects.add(record["project"])
             item = None
             try:
                 self._recheck_reuses(items, record, allow_completion=allow_completion)
@@ -1506,7 +1556,6 @@ class Store:
                                 "reason": f"{input_path}: {error}",
                             })
                             continue
-                    projects.add(job["project"])
                     by_id = self.get(job["id"])
                     continues = job["continues"]
                     if (
@@ -1584,7 +1633,7 @@ class Store:
                         job_id, disposition = job["id"], "admitted"
                         row = self.insert_queued(job)
                         if deferred_reuse is not None:
-                            self.deferred.reserve(row, job, deferred_reuse, deferred_projection)
+                            self.deferred.reserve(row, job, deferred_reuse, deferred_roots)
                         inserted.append(job)
                         pending_parents[job_id] = tuple(
                             (aliases.get(edge["job_id"], edge["job_id"]), edge.get("authenticated_completion", False))
@@ -1608,13 +1657,11 @@ class Store:
                 raise HostError("admission_failed", _admission_failure(item)) from error
             for job in inserted:
                 self._bind_edges(job, aliases)
+            for job in inserted:
+                self._block_if_dependency_ended(job["id"])
             response = {"id": uuid4().hex, "token": token, "record": record, "items": results}
             self.db.execute(
                 "INSERT INTO submissions VALUES (?,?,?)", (response["id"], token, dump(response))
-            )
-            self.db.executemany(
-                "INSERT INTO submission_projects VALUES (?,?)",
-                ((response["id"], project) for project in projects),
             )
             self._record_attempt_addresses(response)
             self._record_address_requests(response)
@@ -1842,6 +1889,14 @@ class Store:
             label = json.loads(producer["data"]).get("label") or producer["request"]
             raise CompletionFileError(f"The Train {label!r} has no verified checkpoint binding.") from error
 
+    def _block_if_dependency_ended(self, job_id: str) -> None:
+        if self.db.execute(
+            f"""SELECT 1 FROM edges e JOIN jobs parent ON parent.id=e.parent
+                WHERE e.job=? AND NOT e.satisfied AND NOT e.authenticated_completion AND parent.state IN {TERMINAL}""",
+            (job_id,),
+        ).fetchone() is not None and self._finish(row := self.get(job_id), DEPENDENCY_ENDED):
+            self._block_dependents(row["id"], completions=True)
+
     def _bind_edges(self, job: dict, aliases: dict[str, str]) -> None:
         job_id, continues = job["id"], job["continues"]
         payload = job["launch"]["payload"]
@@ -1952,14 +2007,10 @@ class Store:
                 (job_id, parent, publication, int(satisfied), int(completion)),
             )
 
-    def submissions(self, *, id: str | None, token: str | None, project: str | None) -> list[dict]:
+    def submissions(self, *, id: str | None, token: str | None) -> list[dict]:
         rows = self.db.execute(
-            """SELECT response FROM submissions s
-               WHERE (? IS NULL OR id=?) AND (? IS NULL OR token=?)
-                 AND (? IS NULL OR EXISTS (SELECT 1 FROM submission_projects p
-                                            WHERE p.submission=s.id AND p.project=?))
-               ORDER BY rowid""",
-            (id, id, token, token, project, project),
+            "SELECT response FROM submissions WHERE (? IS NULL OR id=?) AND (? IS NULL OR token=?) ORDER BY rowid",
+            (id, id, token, token),
         )
         return [json.loads(row[0]) for row in rows]
 
@@ -1979,11 +2030,31 @@ class Store:
 
         With ``requests``, reads only the jobs made for those requests; with ``states``, only the jobs in those states,
         through ``jobs_by_state``."""
-        selection = "AND jobs.id IN (" + ",".join("?" * len(job_ids)) + ")" if job_ids else ""
+        conditions: list[str] = []
+        params: list = []
+        if project is not None:
+            if live_store_id is None:
+                conditions.append("jobs.project=?")
+                params.append(project)
+            else:
+                conditions.append(f"(jobs.project=? OR (jobs.store_id=? AND jobs.state IN {LIVE}))")
+                params += [project, live_store_id]
+        if request is not None:
+            conditions.append("jobs.request=?")
+            params.append(request)
+        ids = set(job_ids) if job_ids else None
+        if job_id is not None:
+            ids = {job_id} if ids is None else ids & {job_id}
+        if ids is not None:
+            conditions.append("jobs.id IN (" + ",".join("?" * len(ids)) + ")")
+            params += sorted(ids)
         if requests is not None:
-            selection += " AND jobs.request IN (SELECT value FROM json_each(?))"
+            conditions.append("jobs.request IN (SELECT value FROM json_each(?))")
+            params.append(dump(requests))
         if states is not None:
-            selection += " AND jobs.state IN (" + ",".join("?" * len(states)) + ")"
+            conditions.append("jobs.state IN (" + ",".join("?" * len(states)) + ")")
+            params += states
+        where = "WHERE " + " AND ".join(conditions) if conditions else ""
         rows = self.db.execute(
             f"""SELECT jobs.*, {_STUDIO_CONTINUATION} AS continued,
                        coalesce(
@@ -2005,13 +2076,8 @@ class Store:
                     AND kind=CASE WHEN jobs.state='reused' THEN 'reused' ELSE 'terminal' END
                     ORDER BY cursor LIMIT 1
                 )
-                WHERE (? IS NULL OR jobs.project=? OR (jobs.store_id=? AND jobs.state IN {LIVE}))
-                AND (? IS NULL OR jobs.request=?)
-                AND (? IS NULL OR jobs.id=?) {selection} ORDER BY jobs.seq""",
-            (
-                project, project, live_store_id, request, request, job_id, job_id, *(job_ids or ()),
-                *((dump(requests),) if requests is not None else ()), *(states or ()),
-            ),
+                {where} ORDER BY jobs.seq""",
+            params,
         )
         result = []
         for row in rows:
@@ -3356,33 +3422,16 @@ class Store:
                 elif row["continues"] is None:
                     verify_completion_files(Path(root), binding["completion"], train_slots=train_slots)
 
-    def settle_blocked(self) -> None:
-        with self.db:
-            rows = self.db.execute(
-                f"""WITH RECURSIVE blocked(id) AS (
-                        SELECT e.job FROM edges e JOIN jobs parent ON parent.id=e.parent
-                        WHERE NOT e.satisfied AND NOT e.authenticated_completion AND parent.state IN {TERMINAL}
-                        UNION SELECT e.job FROM edges e JOIN blocked b ON b.id=e.parent WHERE NOT e.satisfied
-                    ) SELECT * FROM jobs WHERE state='queued' AND id IN blocked"""
-            ).fetchall()
-            for row in rows:
-                self.finished(
-                    row,
-                    {
-                        "outcome": "blocked",
-                        "error": {
-                            "code": "dependency_ended",
-                            "message": "A prerequisite ended before satisfying this job.",
-                        },
-                    },
-                )
-
     def ready(self) -> list[sqlite3.Row]:
         """The queued jobs to start now, in each slot up to its capacity: first the jobs that read a held output, last
         those that would add one, so that the held outputs fall before they rise; otherwise in admission order."""
         return self.db.execute(
-            f"""WITH waiting AS (
-                   SELECT jobs.*, CASE
+            f"""WITH free AS (
+                   SELECT slot, capacity - (
+                       SELECT count(*) FROM jobs active WHERE active.slot=policy.slot AND active.state IN {ACTIVE}
+                   ) AS free FROM policy
+               ), waiting AS (
+                   SELECT jobs.seq, jobs.slot, CASE
                        WHEN EXISTS (
                            SELECT 1 FROM held_outputs held WHERE held.store_id=jobs.store_id AND (
                                EXISTS (
@@ -3395,16 +3444,15 @@ class Store:
                        WHEN json_extract(jobs.launch, '$.payload.keep') = 0 THEN 2
                        ELSE 1
                    END AS preference
-                   FROM jobs WHERE state='queued'
+                   FROM free JOIN jobs INDEXED BY jobs_ready ON jobs.slot=free.slot
+                   WHERE free.free > 0 AND jobs.state='queued' AND jobs.unsatisfied_edges=0
                    AND NOT EXISTS (SELECT 1 FROM deferred_reuses WHERE job=jobs.id)
-                   AND NOT EXISTS (SELECT 1 FROM edges WHERE job=jobs.id AND NOT satisfied)
-               ), ready AS (
-                   SELECT waiting.*, row_number() OVER (PARTITION BY slot ORDER BY preference, seq) AS position
+               ), ranked AS (
+                   SELECT seq, slot, preference, row_number() OVER (PARTITION BY slot ORDER BY preference, seq) AS position
                    FROM waiting
                )
-               SELECT ready.* FROM ready JOIN policy USING (slot)
-               WHERE position <= capacity -
-                   (SELECT count(*) FROM jobs active WHERE active.slot=ready.slot AND active.state IN {ACTIVE})
+               SELECT jobs.* FROM ranked JOIN free USING (slot) JOIN jobs USING (seq)
+               WHERE position <= free.free
                ORDER BY preference, seq"""
         ).fetchall()
 

@@ -1,22 +1,18 @@
-"""Portable contract for opening the immutable local artifact blob provider."""
+"""Contracts of the content Store: object, tree and manifest references, retention records and the provider protocol."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Buffer, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 import unicodedata
-from typing import Annotated, Any, Literal, Protocol
+from typing import Annotated, Literal, Protocol
 
 from pydantic import Field, RootModel, field_validator, model_validator
 
-from feedbax.contracts.base import ArtifactRef, StrictModel
+from feedbax.contracts.base import StrictModel
 
 
-IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_ID = "feedbax.spec.immutable_artifact_blob_provider"
-IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION = "feedbax.spec.immutable_artifact_blob_provider.v1"
-IMMUTABLE_ARTIFACT_BLOB_PROVIDER_KIND = "feedbax-local-sha256-cas"
-IMMUTABLE_ARTIFACT_BLOB_STORAGE_BACKEND = "feedbax-local"
 CONTENT_OBJECT_REF_SCHEMA_ID = "feedbax.spec.content_object_ref"
 CONTENT_OBJECT_REF_SCHEMA_VERSION = "feedbax.spec.content_object_ref.v1"
 CONTENT_TREE_SCHEMA_ID = "feedbax.spec.content_tree"
@@ -58,10 +54,6 @@ class ArtifactBlobContainmentError(ArtifactBlobCustodyError):
 
 class ContentManifestConflictError(ArtifactBlobCustodyError):
     """One manifest kind/id was already pinned to different exact bytes."""
-
-
-class LegacyContentFormatError(ArtifactBlobCustodyError):
-    """A successor runtime was given input accepted only by the offline migrator."""
 
 
 def _canonical_content_path(value: str) -> str:
@@ -212,10 +204,6 @@ class ContentBinding(StrictModel):
     tree: ContentTreeRef
 
 
-
-
-
-
 def _require_utc(value: datetime) -> datetime:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("retention timestamps must be timezone-aware")
@@ -287,7 +275,7 @@ class ContentHoldRecord(StrictModel):
 
 
 class ContentLeaseRecord(StrictModel):
-    """Explicit renewable lease with an authored expiry disposition."""
+    """Explicit lease with an authored expiry disposition."""
 
     schema_id: Literal[CONTENT_LEASE_RECORD_SCHEMA_ID] = CONTENT_LEASE_RECORD_SCHEMA_ID
     schema_version: Literal[CONTENT_LEASE_RECORD_SCHEMA_VERSION] = (
@@ -372,24 +360,8 @@ class ArtifactBlobProvider(Protocol):
     @property
     def root(self) -> Path: ...
 
-    def store_bytes(
-        self,
-        data: bytes,
-        *,
-        role: str,
-        logical_name: str,
-        media_type: str = "application/octet-stream",
-        metadata: Mapping[str, Any] | None = None,
-    ) -> ArtifactRef: ...
 
-    def get_bytes(
-        self,
-        artifact: ArtifactRef | str,
-        *,
-        size_bytes: int | None = None,
-    ) -> bytes: ...
-
-    def store_object(self, data: bytes) -> ContentObjectRef: ...
+    def store_object(self, data: Buffer | Sequence[Buffer]) -> ContentObjectRef: ...
 
     def get_object(
         self,
@@ -413,16 +385,7 @@ class ArtifactBlobProvider(Protocol):
 
     def acquire_lease(self, lease: ContentLeaseRecord) -> ContentLeaseRecord: ...
 
-    def renew_lease(self, lease_id: str, *, expires_at: datetime) -> ContentLeaseRecord: ...
-
     def release_lease(self, lease_id: str) -> ContentLeaseRecord: ...
-
-    def schedule_lease_release(
-        self,
-        lease_id: str,
-        *,
-        expires_at: datetime,
-    ) -> ContentLeaseRecord: ...
 
     def get_tree(self, tree_ref: ContentTreeRef) -> ContentTree: ...
 
@@ -435,27 +398,6 @@ class ArtifactBlobProvider(Protocol):
         nonterminal: bool = False,
         restartable: bool = False,
     ) -> tuple[ContentTreeRef, ContentRootRecord]: ...
-
-
-class ImmutableArtifactBlobProviderConfig(StrictModel):
-    """Portable configuration for the fixed local SHA-256 CAS provider."""
-
-    storage_backend: Literal["feedbax-local"] = IMMUTABLE_ARTIFACT_BLOB_STORAGE_BACKEND
-
-
-class ImmutableArtifactBlobProviderSpec(StrictModel):
-    """Root-free portable specification for immutable artifact blob custody."""
-
-    schema_id: Literal["feedbax.spec.immutable_artifact_blob_provider"] = (
-        IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_ID
-    )
-    schema_version: Literal["feedbax.spec.immutable_artifact_blob_provider.v1"] = (
-        IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION
-    )
-    kind: Literal["feedbax-local-sha256-cas"] = IMMUTABLE_ARTIFACT_BLOB_PROVIDER_KIND
-    config: ImmutableArtifactBlobProviderConfig = Field(
-        default_factory=ImmutableArtifactBlobProviderConfig
-    )
 
 
 __all__ = [
@@ -480,10 +422,6 @@ __all__ = [
     "CONTENT_TREE_REF_PREFIX",
     "CONTENT_TREE_SCHEMA_ID",
     "CONTENT_TREE_SCHEMA_VERSION",
-    "IMMUTABLE_ARTIFACT_BLOB_PROVIDER_KIND",
-    "IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_ID",
-    "IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION",
-    "IMMUTABLE_ARTIFACT_BLOB_STORAGE_BACKEND",
     "ArtifactBlobContainmentError",
     "ArtifactBlobCustodyError",
     "ArtifactBlobIntegrityError",
@@ -504,7 +442,4 @@ __all__ = [
     "ContentTree",
     "ContentTreeFile",
     "ContentTreeRef",
-    "ImmutableArtifactBlobProviderConfig",
-    "ImmutableArtifactBlobProviderSpec",
-    "LegacyContentFormatError",
 ]

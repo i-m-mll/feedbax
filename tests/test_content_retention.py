@@ -6,16 +6,13 @@ from pathlib import Path
 import pytest
 
 from feedbax.contracts.artifact_custody import (
-    ContentHoldRecord,
     ContentLeaseRecord,
     ContentRetentionTarget,
     ContentRootRecord,
 )
-from feedbax.persistence import ContentRetentionError, ImmutableArtifactBlobProvider
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.content_retention import ContentRetentionError
 from tests.support.store_walk import walked
-
-
-pytestmark = pytest.mark.feedbax_contract
 
 
 def _object_target(reference) -> ContentRetentionTarget:
@@ -23,12 +20,8 @@ def _object_target(reference) -> ContentRetentionTarget:
 
 
 def test_tree_root_holds_its_full_closure_and_nothing_else(tmp_path: Path) -> None:
-    source = tmp_path / "source"
-    source.mkdir()
-    (source / "one").write_bytes(b"one")
-    (source / "two").write_bytes(b"two")
     provider = ImmutableArtifactBlobProvider(tmp_path / "store")
-    tree_ref = provider.ingest_tree(source)
+    tree_ref = provider.store_tree_members({"one": provider.store_object(b"one"), "two": provider.store_object(b"two")})
     orphan = provider.store_object(b"orphan")
     provider.register_root(
         ContentRootRecord(
@@ -63,86 +56,6 @@ def test_expired_lease_still_holds_until_explicit_release(tmp_path: Path) -> Non
     assert reference.sha256 not in walked(provider)
 
 
-def test_release_on_expiry_lease_stops_holding_but_an_explicit_hold_wins(tmp_path: Path) -> None:
-    provider = ImmutableArtifactBlobProvider(tmp_path / "store")
-    reference = provider.store_object(b"bounded-intermediate")
-    target = _object_target(reference)
-    now = datetime.now(UTC)
-    provider.acquire_lease(
-        ContentLeaseRecord(
-            lease_id="lease:bounded",
-            owner="evaluation",
-            targets=(target,),
-            expires_at=now - timedelta(seconds=1),
-            expiry_disposition="release",
-        )
-    )
-    provider.place_hold(
-        ContentHoldRecord(
-            hold_id="hold:review",
-            hold_kind="scientific",
-            reason="review is incomplete",
-            targets=(target,),
-        )
-    )
-
-    assert reference.sha256 in walked(provider, now=now)
-    provider.release_hold("hold:review")
-    assert reference.sha256 not in walked(provider, now=now)
-
-
-def test_scheduled_release_is_idempotent_and_cannot_be_extended_by_retry(
-    tmp_path: Path,
-) -> None:
-    provider = ImmutableArtifactBlobProvider(tmp_path / "store")
-    reference = provider.store_object(b"retry-stable")
-    now = datetime.now(UTC)
-    provider.acquire_lease(
-        ContentLeaseRecord(
-            lease_id="lease:retry",
-            owner="evaluation",
-            targets=(_object_target(reference),),
-            expires_at=now + timedelta(hours=1),
-        )
-    )
-    first = provider.schedule_lease_release("lease:retry", expires_at=now + timedelta(minutes=5))
-    retried = provider.schedule_lease_release("lease:retry", expires_at=now + timedelta(hours=2))
-    reacquired = provider.acquire_lease(
-        ContentLeaseRecord(
-            lease_id="lease:retry",
-            owner="evaluation",
-            targets=(_object_target(reference),),
-            expires_at=now + timedelta(hours=3),
-        )
-    )
-
-    assert retried == first
-    assert reacquired == first
-    assert first.expiry_disposition == "release"
-
-
-def test_nonterminal_restartable_run_requires_durable_terminal_release(tmp_path: Path) -> None:
-    provider = ImmutableArtifactBlobProvider(tmp_path / "store")
-    reference = provider.store_object(b"checkpoint")
-    provider.register_root(
-        ContentRootRecord(
-            root_id="run:one",
-            root_kind="run",
-            targets=(_object_target(reference),),
-            nonterminal=True,
-            restartable=True,
-        )
-    )
-    with pytest.raises(ContentRetentionError, match="cannot be released"):
-        provider.release_root("run:one")
-    gaps: list[str] = []
-    assert reference.sha256 in walked(provider, retention_gaps=gaps)
-    assert any("run:one is still open" in gap for gap in gaps)
-    provider.set_run_state("run:one", nonterminal=False, restartable=False)
-    provider.release_root("run:one")
-    assert reference.sha256 not in walked(provider)
-
-
 def test_incomplete_migration_root_is_a_gap_in_the_evidence(tmp_path: Path) -> None:
     provider = ImmutableArtifactBlobProvider(tmp_path / "store")
     migrating = provider.store_object(b"migrating")
@@ -159,17 +72,9 @@ def test_incomplete_migration_root_is_a_gap_in_the_evidence(tmp_path: Path) -> N
     assert any("migration:legacy-custody is still open" in gap for gap in gaps)
 
 
-def test_holds_and_remote_cache_non_authority_are_explicit(tmp_path: Path) -> None:
+def test_remote_cache_is_not_an_authority_for_a_root(tmp_path: Path) -> None:
     provider = ImmutableArtifactBlobProvider(tmp_path / "store")
     reference = provider.store_object(b"scientific-evidence")
-    provider.place_hold(
-        ContentHoldRecord(
-            hold_id="hold:science",
-            hold_kind="scientific",
-            reason="awaiting owner disposition",
-            targets=(_object_target(reference),),
-        )
-    )
     with pytest.raises(ContentRetentionError, match="non-authoritative"):
         provider.register_root(
             ContentRootRecord(
@@ -179,4 +84,4 @@ def test_holds_and_remote_cache_non_authority_are_explicit(tmp_path: Path) -> No
                 targets=(_object_target(reference),),
             )
         )
-    assert reference.sha256 in walked(provider)
+    assert reference.sha256 not in walked(provider)

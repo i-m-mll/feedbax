@@ -5,6 +5,7 @@ import { regionPendingMs } from '@/components/activity/StudioRegion';
 import type { EvaluationResult, EvaluationRow } from './shownPlan';
 import { savedRunId } from './projectWindowPlan';
 import { focusedResult, SavedResults } from './SavedResults';
+import { studioName } from '@/components/activity/studioVocabulary';
 
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => {
@@ -49,7 +50,7 @@ it('heads an evaluation of a synthesized model with its origin and the step that
   render(<SavedResults shown={plan} current project="project" onReplay={vi.fn()}
     stepLabel={(step) => step === 'synthesize' ? 'Controller' : step} onShowStep={onShowStep}
     result={focusedResult(plan, 'validation', null, new Set([savedRunId(key)]), undefined)} />);
-  expect(screen.getByText('Synthesized')).toBeTruthy();
+  expect(screen.getByText(studioName('synthesized'))).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Controller' }));
   expect(onShowStep).toHaveBeenCalledWith('synthesize');
 });

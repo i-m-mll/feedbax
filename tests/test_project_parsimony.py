@@ -1,7 +1,6 @@
 """A stored key must affect what the project reads, and each write must be stable."""
 
 from copy import deepcopy
-from dataclasses import replace
 from functools import partial, reduce
 import json
 from operator import getitem
@@ -14,14 +13,13 @@ from fastapi.testclient import TestClient
 from pydantic import Field
 import pytest
 
-from feedbax.application import stored_regions
-from feedbax.application.composition import load_application
 from feedbax.application.project_parsimony import authored_key_paths, without_authored_key
-from feedbax.application.project_writer import dump_text_project, stored_defaults_manifest, write_project_file
-from feedbax.application.stored_regions import StoredRegionRegistries, compose_document
+from feedbax.application.bundle import BootstrapState
+from feedbax.application.stored_regions import StoredRegionRegistries, stored_defaults_manifest
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import CanonicalJsonError, canonical_json_v2_bytes
+from feedbax.contracts.document_kinds import document_kinds
 from feedbax.contracts.jobs import GPU_COMPUTE_SLOTS
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, StoredFigureDocument
@@ -30,11 +28,9 @@ from feedbax.contracts.project import (
     BasedDocument, Project, RootDocument, Step, StepKind, apply_differences, diff, json_pointer_parts, step_keep,
     step_set_fields,
 )
-from feedbax.contracts.project_io import ProjectConfiguration, parse_text_project_files, TextProjectManifest
-from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCode
-from feedbax.contracts.project_storage import (
-    stored_document_models, stored_keyed_collection, stored_project_value,
-)
+from feedbax.contracts.project_io import ProjectConfiguration, dump_text_project, parse_text_project_files, TextProjectManifest
+from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCode, compose_document
+from feedbax.contracts.project_storage import stored_keyed_collection, stored_project_value, write_project_file
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.rollout import ROLLOUT_TYPE
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
@@ -47,13 +43,15 @@ from feedbax.desktop.machines import MACHINES_SCHEMA, Machines
 from feedbax.desktop.venue_release import RUNPOD_PLATFORM
 from feedbax.examples import load_shipped_projects
 from feedbax.planner.project_plan import compile_project, project_variants
+from feedbax.project_retention import _document_roots
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
 from feedbax.runtime.graph import Graph
 from feedbax.studio.authoring import project_train_fields
 from feedbax.studio.selection import StoredEdit, TrainSelection
 from feedbax.training.method_runtime import initialize_method
-from feedbax.training.methods import TrainingMethodRegistry, TrainingState, training_method
+from feedbax.training.methods import TrainingMethodRegistry, TrainingState, register_training_method, training_method
 from feedbax.web import app as studio_app
+from tests.support.application_registry import application_regions, application_registries
 from tests.support.checked_runs import whole_train_runs
 from tests.support.python_task import REACHING_TASK, reaching_python_task  # noqa: F401
 from tests.support import project_parsimony as parsimony
@@ -163,20 +161,15 @@ _STEP_FIXTURES = {
 
 
 def _variants(project: Project) -> dict[str, Project]:
-    global _bundle
-    if _bundle is None:
-        _bundle = load_application().bundle
-    return project_variants(project, python_tasks=_bundle.python_tasks, training_methods=_bundle.training_methods)
-
-_bundle = None
+    return project_variants(project, application_registries())
 
 
 @pytest.fixture(autouse=True)
-def _installed_regions():
+def _installed_regions(request, monkeypatch):
     """Read each test with the application it installs: some install the reaching task or a training method."""
-    global _bundle
-    parsimony.regions = StoredRegionRegistries()
-    _bundle = None
+    if "reaching_python_task" in request.fixturenames:
+        request.getfixturevalue("reaching_python_task")
+    monkeypatch.setattr(parsimony, "regions", application_regions())
 
 
 class _PriceSettings(StrictModel):
@@ -199,21 +192,20 @@ def _sequence_update(state, _context):
 
 @pytest.fixture
 def sequence_method(monkeypatch):
-    registry = TrainingMethodRegistry()
+    registry = TrainingMethodRegistry("training method")
     key = "sequence_fixture.update"
-    registry.register_declaration(
-        _sequence_update, callable_declaration(_sequence_update),
+    register_training_method(
+        registry, _sequence_update, callable_declaration(_sequence_update),
         key=key, source=DistributionSource("sequence_fixture", "sequence-fixture", "0.0.1"),
     )
-    app = load_application()
-    registered = replace(app, bundle=replace(app.bundle, training_methods=registry))
+    registered = application_registries(training_methods=registry)
 
     async def supply_application():
-        return registered
+        return BootstrapState(registered)
 
-    monkeypatch.setattr(stored_regions, "load_application", lambda: registered)
+    monkeypatch.setattr(parsimony, "regions", StoredRegionRegistries(registered))
     monkeypatch.setattr(studio_app, "compose_application", supply_application)
-    return key, registry
+    return key, registered
 
 
 @pytest.mark.parametrize("placement", ["step", "document"])
@@ -250,7 +242,7 @@ def _sequence_project(key, knots):
 
 
 def test_train_sequence_rule_runs_as_the_same_typed_values_as_a_list(sequence_method):
-    key, registry = sequence_method
+    key, registries = sequence_method
     spelling = "geomspace(0.25, 1, 3)"
     with_rule = _sequence_project(key, spelling)
     writes = []
@@ -260,7 +252,7 @@ def test_train_sequence_rule_runs_as_the_same_typed_values_as_a_list(sequence_me
         return StoredEdit([])
 
     projection = project_train_fields(
-        with_rule, "train", registry, StudioAuthoringChange(field="/settings/prices/knots", value="1..3"),
+        with_rule, "train", registries, StudioAuthoringChange(field="/settings/prices/knots", value="1..3"),
         TrainSelection((), None, None, False, store),
     )
     field = next(field for field in projection.fields if field.id == "/settings/prices/knots")
@@ -269,13 +261,13 @@ def test_train_sequence_rule_runs_as_the_same_typed_values_as_a_list(sequence_me
     edit, = writes
     assert (edit.path, edit.value) == ("settings.prices.knots", "1..3")
 
-    ruled = compile_project(with_rule, training_methods=registry)
-    listed = compile_project(_sequence_project(key, [0.25, 0.5, 1.0]), training_methods=registry)
+    ruled = compile_project(with_rule, registries)
+    listed = compile_project(_sequence_project(key, [0.25, 0.5, 1.0]), registries)
     assert not ruled.diagnostics and not listed.diagnostics
     run, = ruled.runs
     assert run.request_id == listed.runs[0].request_id
     spec = decode_request(ruled.requests[run.request_id], ruled.documents.__getitem__).spec
-    _, method, settings = normalize_train_method(spec, registry)
+    _, method, settings = normalize_train_method(spec, registries.training_methods)
     initialized = initialize_method(method, settings, models=(Graph(nodes={}),), seed=0, replica_ids=("0",))
     np.testing.assert_array_equal(initialized.extra, [4.25])
 
@@ -316,15 +308,33 @@ def test_train_refuses_invalid_rule_and_scalar_edits_and_locates_seeded_values(t
 
 
 @pytest.mark.usefixtures("reaching_python_task")
-@pytest.mark.parametrize("schema", sorted(stored_document_models()))
+@pytest.mark.parametrize("schema", sorted(document_kinds()))
 def test_each_registered_document_has_a_parsimonious_file(tmp_path, schema):
-    assert stored_document_models()[schema] is not None, f"{schema} has no stored payload model"
     assert schema in _DOCUMENT_FIXTURES, f"Register a document harness fixture for {schema}."
     document = RootDocument(schema=schema, label="Fixture", payload=_DOCUMENT_FIXTURES[schema])
     files = verify_parsimony(tmp_path, Project(documents={"fixture": document}))
     if schema == STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID:
         term = json.loads(files["documents/fixture.json"])["payload"]["terms"]["effort"]
         assert type(term["measure"]) is int and term["measure"] == 2
+
+
+@pytest.mark.usefixtures("reaching_python_task")
+def test_documents_name_only_the_store_objects_their_payloads_pin():
+    """A Store report sees no gap for a document that names nothing, and a Loaded Model's model and weights as roots."""
+    documents = {
+        "model" if schema == STORED_MODEL_DOCUMENT_SCHEMA_ID else f"fixture-{index}": RootDocument(
+            schema=schema, label=f"Fixture {index}", payload=payload,
+        )
+        for index, (schema, payload) in enumerate(_DOCUMENT_FIXTURES.items())
+    }
+    errors = []
+    roots = _document_roots(Project(documents=documents), parsimony.regions, errors)
+    assert errors == []
+    loaded = next(name for name, document in documents.items() if document.schema_id == LOADED_MODEL_SCHEMA_ID)
+    assert [
+        (root.name, [(target.ref_kind, (target.object or target.tree.descriptor).sha256) for target in root.targets])
+        for root in roots
+    ] == [(f"document:{loaded}", [("object", _SHA), ("tree", "e" * 64)])]
 
 
 def test_a_model_that_lists_trained_values_stores_the_list_as_written(tmp_path):
@@ -570,7 +580,7 @@ def test_a_based_objective_retains_the_expression_and_default_it_writes(tmp_path
     }})
 
     def observe(project: Project):
-        document = compose_document(project.documents.get, "alternative")
+        document = compose_document(project.documents.get, "alternative", regions=parsimony.regions)
         return _meaning(document) if isinstance(document, RootDocument) else document
 
     files = verify_parsimony(tmp_path, project, observe=observe)
@@ -608,7 +618,7 @@ def test_the_harness_refuses_a_restated_registry_default(tmp_path, family, name,
 
 def test_stored_defaults_have_a_pinned_schema_contract():
     path = Path(__file__).resolve().parents[1] / "feedbax/contracts/stored_defaults_contract.json"
-    assert canonical_json_v2_bytes(stored_defaults_manifest()) == canonical_json_v2_bytes(json.loads(path.read_bytes()))
+    assert canonical_json_v2_bytes(stored_defaults_manifest(application_registries())) == canonical_json_v2_bytes(json.loads(path.read_bytes()))
 
 
 def test_a_based_figure_writes_one_layer_edit_and_keeps_member_order(tmp_path):
@@ -644,7 +654,7 @@ def test_a_based_figure_writes_one_layer_edit_and_keeps_member_order(tmp_path):
     })
 
     def observe(project):
-        composed = compose_document(project.documents.get, "with-bounds")
+        composed = compose_document(project.documents.get, "with-bounds", regions=parsimony.regions)
         if isinstance(composed, ProjectDiagnostic):
             return composed
         return StoredFigureDocument.model_validate(composed.payload).lower()
@@ -696,7 +706,7 @@ def test_a_default_retains_its_presence_when_other_files_observe_it(tmp_path):
     })
 
     def observe(project: Project):
-        derived = compose_document(project.documents.get, "derived")
+        derived = compose_document(project.documents.get, "derived", regions=parsimony.regions)
         variants = _variants(project)
         changed = variants.get("longer")
         limit = changed.documents["base"].payload["fixed_steps"] if changed is not None else None
@@ -724,9 +734,9 @@ def test_based_and_variant_patches_read_stored_objective_expressions(tmp_path):
         "sweep": {"rows": {"larger": {"patches": {path: {"op": "replace", "value": 3}}}}},
     })
     def observe(project):
-        derived = compose_document(project.documents.get, "derived")
+        derived = compose_document(project.documents.get, "derived", regions=parsimony.regions)
         variant = _variants(project).get("larger")
-        varied = compose_document(variant.documents.get, "base") if variant is not None else None
+        varied = compose_document(variant.documents.get, "base", regions=parsimony.regions) if variant is not None else None
         return tuple(_meaning(value) if isinstance(value, RootDocument) else value for value in (derived, varied))
 
     derived, varied = observe(project)
@@ -743,7 +753,7 @@ def test_based_and_variant_patches_read_stored_objective_expressions(tmp_path):
 def test_project_numbers_round_trip_without_rounding_or_accepting_unsafe_integers():
     fields = {"near": 0.00030000000000000003, "large": 1e20, "whole_real": 1.0, "zero": -0.0, "flag": False}
     manifest = TextProjectManifest(schema_version="feedbax.project.v1", store="results", settings=fields)
-    encoded = write_project_file(manifest)
+    encoded = write_project_file(manifest, registries=parsimony.regions)
     reopened = TextProjectManifest.model_validate(json.loads(encoded))
     assert reopened.settings == fields
     assert type(reopened.settings["large"]) is float
@@ -765,7 +775,7 @@ def test_project_layout_counts_code_points_and_keeps_long_strings_intact():
         "long": "λ" * 110,
     }
     manifest = TextProjectManifest(schema_version="feedbax.project.v1", store="results", settings=settings)
-    encoded = write_project_file(manifest).decode()
+    encoded = write_project_file(manifest, registries=parsimony.regions).decode()
     assert json.loads(encoded)["settings"] == settings
     assert list(json.loads(encoded)["settings"]) == list(settings)
 
@@ -801,16 +811,16 @@ def test_each_registered_based_document_reads_defaults_without_rewriting_its_bas
         base_payload["operations"]["summary"]["params"] = {}
     base = RootDocument(schema=schema, label="Base", payload=base_payload)
     configuration = ProjectConfiguration(project="fixture", store="results")
-    before = dump_text_project(Project(documents={"base": base}), configuration)
+    before = dump_text_project(Project(documents={"base": base}), configuration, registries=parsimony.regions)
     canonical = parse_text_project_files(tmp_path, before).project
     canonical.documents["derived"] = BasedDocument(
         schema=schema, label="Derived", base={"document": "base"}, differences={path: {"value": value}},
     )
-    files = dump_text_project(canonical, configuration)
+    files = dump_text_project(canonical, configuration, registries=parsimony.regions)
     assert files["documents/base.json"] == before["documents/base.json"]
     assert json.loads(files["documents/derived.json"])["differences"] == {path: {"value": value}}
     saved = parse_text_project_files(tmp_path, files).project
-    document = compose_document(saved.documents.get, "derived")
+    document = compose_document(saved.documents.get, "derived", regions=parsimony.regions)
     assert isinstance(document, RootDocument), document
     assert reduce(getitem, json_pointer_parts(path), document.payload) == value
 
@@ -828,7 +838,7 @@ def test_based_defaults_do_not_create_missing_members_or_descend_into_atomic_arr
             schema=schema, label="Derived", base={"document": "base"}, differences={path: {"value": {}}},
         ),
     }
-    problem = compose_document(documents.get, "derived")
+    problem = compose_document(documents.get, "derived", regions=parsimony.regions)
     assert isinstance(problem, ProjectDiagnostic)
     assert problem.code == ResolutionCode.INVALID_DELTA
 
@@ -847,7 +857,7 @@ def test_based_default_objects_preserve_authored_overrides_through_a_chain():
         differences={"/settings/optimizer/b2": {"value": 0.98}},
     )
     assert root.payload["settings"]["optimizer"] == {"type": "adam", "b1": 0.8}
-    result = compose_document({"base": root, "rate": first, "momentum": second}.get, "momentum")
+    result = compose_document({"base": root, "rate": first, "momentum": second}.get, "momentum", regions=parsimony.regions)
     assert isinstance(result, RootDocument), result
     assert result.payload["settings"]["optimizer"] == {
         "type": "adam", "b1": 0.8, "b2": 0.98, "learning_rate": {"type": "constant_schedule", "value": 0.003},
@@ -870,11 +880,11 @@ def test_known_analysis_defaults_do_not_resolve_opaque_operation_shapes():
             differences={"/operations/unavailable/params/filter/value": {"value": 2}},
         ),
     }
-    composed = compose_document(documents.get, "known")
+    composed = compose_document(documents.get, "known", regions=parsimony.regions)
     assert isinstance(composed, RootDocument), composed
     assert composed.payload["operations"]["summary"]["params"] == {"bounds_scale": 2}
     assert composed.payload["operations"]["unavailable"] == operations["unavailable"]
-    problem = compose_document(documents.get, "unknown")
+    problem = compose_document(documents.get, "unknown", regions=parsimony.regions)
     assert isinstance(problem, ProjectDiagnostic)
     assert problem.code == ResolutionCode.INVALID_DELTA
 
@@ -898,11 +908,11 @@ def test_a_based_type_switch_with_new_shape_replaces_the_typed_object():
             differences={"/settings/optimizer": {"value": optimizer}},
         ),
     }
-    problem = compose_document(documents.get, "sibling-edits")
+    problem = compose_document(documents.get, "sibling-edits", regions=parsimony.regions)
     assert isinstance(problem, ProjectDiagnostic)
     assert problem.code == ResolutionCode.INVALID_DELTA
     assert problem.document_path == "differences./settings/optimizer/learning_rate/value"
-    result = compose_document(documents.get, "replacement")
+    result = compose_document(documents.get, "replacement", regions=parsimony.regions)
     assert isinstance(result, RootDocument), result
     assert result.payload["settings"]["optimizer"] == optimizer
 

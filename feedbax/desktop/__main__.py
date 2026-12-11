@@ -14,13 +14,13 @@ import socket
 import stat
 import sys
 from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from feedbax.desktop.control import CONTROL_ROUTE, Endpoint, bind_studio
 from feedbax.desktop.release import SERVICE_PROTOCOL, AppPaths, Release, ServiceRuntime
 from feedbax.host import HostClient, HostError
-from feedbax.host.platform import end_with
 
 if TYPE_CHECKING:
     from feedbax.desktop.transport import ScriptedWindows
@@ -111,6 +111,41 @@ async def _serve_until_stopped(
         await asyncio.gather(serving, stopping, return_exceptions=True)
 
 
+@dataclass(frozen=True)
+class Starter:
+    """The process that started a Service at a home other than the installed one, and its channel to the Service."""
+
+    pid: int
+    channel: socket.socket
+
+
+async def _end_after_starter(starter: Starter, server, windows: ScriptedWindows) -> None:
+    """Stop the Service once its starter has shut its side of the channel and no other client holds a window.
+
+    The starter hears ``ending`` when that is at once, and ``staying`` when the Service serves held windows first."""
+    loop = asyncio.get_running_loop()
+    channel = starter.channel
+    with channel:
+        while await loop.sock_recv(channel, 64):
+            pass
+        async with windows.deciding:
+            ending = all(window["pid"] == starter.pid for window in windows.listed())
+            if ending:
+                server.should_exit = True
+                windows.end()
+        try:
+            await loop.sock_sendall(channel, b"ending\n" if ending else b"staying\n")
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # The starter has exited, so nobody waits on the reply.
+    while not ending:
+        await windows.vacated()
+        async with windows.deciding:
+            ending = not windows.listed()
+            if ending:
+                server.should_exit = True
+                windows.end()
+
+
 def _installed_runtime(release: Release) -> dict[str, object]:
     """Check the installed release against the running interpreter, and describe what it runs."""
     from hashlib import sha256
@@ -156,9 +191,11 @@ def _installed_runtime(release: Release) -> dict[str, object]:
 
 
 async def _serve(
-    service: ServiceRuntime, paths: AppPaths, studio_socket: socket.socket, rules: str, ready: int | None = None,
+    service: ServiceRuntime, paths: AppPaths, studio_socket: socket.socket, rules: str,
+    starter: Starter | None = None,
 ) -> None:
-    """Serve Studio until stopped; a ``ready`` descriptor receives one line once the Service answers, then closes."""
+    """Serve Studio until stopped. A ``starter`` channel hears ``ready`` once the Service answers, and the Service ends
+    once its starter has shut that channel and no other client holds a window."""
     import uvicorn
     from starlette.staticfiles import StaticFiles
 
@@ -194,9 +231,10 @@ async def _serve(
 
         async def startup(self, sockets=None):
             await super().startup(sockets)
-            if ready is not None and self.started:
-                os.write(ready, b"ready\n")
-                os.close(ready)
+            if starter is not None and self.started:
+                starter.channel.sendall(b"ready\n")
+                starter.channel.setblocking(False)
+                self.ending = asyncio.create_task(_end_after_starter(starter, self, windows))
 
     server = Server(
         uvicorn.Config(
@@ -298,26 +336,30 @@ def main() -> None:
     parser.add_argument("--frontend", type=Path, help="with --home, the built Studio to serve")
     parser.add_argument("--disposition", choices=("defer", "checkpoint", "force", "interrupt"), default="defer")
     parser.add_argument("--owner-fd", type=int)
-    parser.add_argument("--owner-pid", type=int, help="with --home, end when this process exits")
-    parser.add_argument("--ready-fd", type=int, help="write one line to this inherited descriptor once ready")
+    parser.add_argument(
+        "--starter-fd", type=int,
+        help="with --home, a socket to the process that started this Service, which hears when it is ready and which "
+        "the Service ends after once the starter shuts it and no other client holds a window",
+    )
+    parser.add_argument("--starter-pid", type=int, help="with --starter-fd, the starter's process id")
     parser.add_argument("--wait", type=float)
     args = parser.parse_args()
     if args.disposition == "interrupt" and args.action != "retire-host":
         parser.error("the interrupt disposition is reserved for runtime retirement")
     if (args.wait is None) == (args.action == "retire-host"):
         parser.error("--wait is required for retire-host and accepted by nothing else")
-    if args.home is not None and (args.action != "serve" or args.owner_fd is not None):
-        parser.error("--home serves without a release: it takes no other action and no launchd lock")
+    if args.home is not None and args.action != "serve":
+        parser.error("--home serves without a release: it takes no other action")
     if args.frontend is not None and args.home is None:
         parser.error("--frontend is for --home; an installed release serves its own")
-    if args.owner_pid is not None and args.home is None:
-        parser.error("--owner-pid is for --home; launchd owns an installed release")
+    if args.starter_fd is not None and args.home is None:
+        parser.error("--starter-fd is for --home; launchd owns an installed release")
+    if (args.starter_fd is None) != (args.starter_pid is None):
+        parser.error("--starter-fd and --starter-pid name one starter together")
     os.umask(0o077)
     if args.home is not None:
         paths = AppPaths.resolve(instance_root=args.home.expanduser().resolve())
         service = ServiceRuntime.checkout(args.frontend.resolve() if args.frontend is not None else None)
-        if args.owner_pid is not None:
-            end_with(args.owner_pid)
     else:
         release = Release.load(args.contents)
         if Path(sys.executable).resolve(strict=True) != release.resource("python"):
@@ -351,7 +393,12 @@ def main() -> None:
     with _service_lock(paths.control, args.owner_fd), bind_studio(paths) as studio_socket, rules_process(
         {Endpoint.create(studio_socket.getsockname()[1]).origin},
     ) as rules:
-        asyncio.run(_serve(service, paths, studio_socket, rules, args.ready_fd))
+        starter = (
+            Starter(args.starter_pid, socket.socket(fileno=args.starter_fd)) if args.starter_fd is not None else None
+        )
+        if starter is not None:
+            starter.channel.set_inheritable(False)
+        asyncio.run(_serve(service, paths, studio_socket, rules, starter))
 
 
 if __name__ == "__main__":

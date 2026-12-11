@@ -262,7 +262,7 @@ def test_lower_cuts_command_before_fanout_and_keeps_the_plant_delay():
         assert isinstance(model, PreparedTrialExecution), model
         problem = lower(model, _CONTROLLER)
         assert isinstance(problem, LinearProblem), problem
-        assert (problem.reference_rank, problem.steps) == (1, 3)
+        assert problem.steps == 3
         np.testing.assert_allclose(problem.A, [[0.5]], rtol=0, atol=1e-12)
         np.testing.assert_allclose(problem.B, [[1.0]], rtol=0, atol=1e-12)
         np.testing.assert_allclose(problem.H, [[0.5]], rtol=0, atol=1e-12)

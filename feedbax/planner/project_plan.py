@@ -15,7 +15,6 @@ from pydantic import BaseModel, Field, JsonValue, TypeAdapter, ValidationError
 from pydantic_core import to_json, to_jsonable_python
 
 from feedbax._recent import Recent
-from feedbax.application.composition import application_python_tasks, load_application
 from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.checkpoint_coordinates import MAX_CHECKPOINT_COORDINATE
 from feedbax.planner.collection import collect_less_often
@@ -42,7 +41,7 @@ from feedbax.contracts.matrix_core import apply_stored_patch_in_place, apply_val
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
-from feedbax.contracts.stored_regions import StoredRegionResolver, step_inline_model
+from feedbax.contracts.stored_regions import step_inline_model
 from feedbax.contracts.model_input import (
     DocumentInput, InitialModelSource, authored_document_input, decode_document_input, encode_document_input,
     model_port_reference,
@@ -61,7 +60,7 @@ from feedbax.contracts.project import (
     DifferenceNotApplied, Differences, Document, DocumentReference, InlineBase, LoadedModelDocument, Payload, Project, RootDocument, Step,
     StepBase, StepKind,
     apply_differences, base_chain, diff, json_pointer_parts, member_name, nearest_shared_base, step_keep, step_set_fields,
-    step_text,
+    step_text, value_at,
 )
 from feedbax.contracts.run_rule import RuleRefusal, bind_metric_conditions, not_swept, swept_values
 from feedbax.contracts.project_storage import (
@@ -114,7 +113,6 @@ from feedbax.contracts.project_resolution import (
     composed_document_sources,
     compose_step,
     reference_write_target,
-    _select,
 )
 from feedbax.contracts.result_address import (
     AddressProblem, ElementHolders, analyze_cards, payload_elements, shared_element_keys,
@@ -204,7 +202,7 @@ from feedbax.contracts.request_specs import (
     saved_updates,
 )
 from feedbax.contracts.synthesis import SynthesisStepPayload
-from feedbax.contracts.task_document import (
+from feedbax.contracts.task_document import (TaskSource, 
     ValidationTrialProblem,
     PYTHON_TASK_SCHEMA_ID, STORED_TASK_DOCUMENT_SCHEMA_ID, PythonTaskSelection, StoredTaskDocument, StoredTaskDraftError,
     TaskAdditions, TaskDocument, Variable, add_to_task,
@@ -231,7 +229,7 @@ if TYPE_CHECKING:
     from feedbax.compiler.set_fields import SetFieldProblem, SetOrigins
     from feedbax.tasks.document import TrialSource
     from feedbax.execution.trial_resolution import ResolvedTrialExecution
-    from feedbax.analysis.operations import OperationRegistry, RegisteredOperation
+    from feedbax.analysis.operations import RegisteredOperation
     from feedbax.contracts.effective_success import TerminalTrainSubject
     from feedbax.contracts.request_specs import RequestSpec, TrialDocuments
     from feedbax.contracts.trial_bindings import InputDriver
@@ -240,18 +238,8 @@ if TYPE_CHECKING:
     from feedbax.training.methods import RegisteredTrainingMethod, TrainingMethodRegistry
     from feedbax.component_registry import ComponentRegistry
     from feedbax.compiler.model_document import LoweredModelDocument
-    from feedbax.contracts.expression_registry import FunctionRegistry
-    from feedbax.plot.templates import FigureTemplateRegistry
     from feedbax.synthesis.methods import SynthesisMethodRegistry
-
-
-@cache
-def _builtin_model_registry() -> ComponentRegistry:
-    from feedbax.component_registry import ComponentRegistry
-
-    registry = ComponentRegistry()
-    registry.seal()
-    return registry
+    from feedbax.application.bundle import ApplicationRegistryBundle
 
 
 @dataclass(frozen=True)
@@ -457,19 +445,19 @@ class PlannedInput:
 
 def plan_document_input(
     reference: DocumentInputReference, document: RootDocument, objects: MutableMapping[str, bytes],
-    *, python_tasks: PythonTaskRegistry | None = None, components: ComponentRegistry | None = None,
+    *, python_tasks: PythonTaskRegistry, components: ComponentRegistry,
 ) -> PlannedInput:
     source = authored_document_input(reference, document, python_tasks=python_tasks, components=components)
     return _plan_document_content(source, objects, components=components)
 
 
 def _plan_document_content(
-    value: DocumentInput, objects: MutableMapping[str, bytes], *, components: ComponentRegistry | None = None,
+    value: DocumentInput, objects: MutableMapping[str, bytes], *, components: ComponentRegistry,
 ) -> PlannedInput:
     if isinstance(value, InitialModelSource):
         from feedbax.compiler.model_document import complete_model_fields
 
-        model = complete_model_fields(value.document, components or _builtin_model_registry())
+        model = complete_model_fields(value.document, components)
         value = value.model_copy(update={"document": model})
     content, raw = encode_document_input(value)
     objects[content.sha256] = raw
@@ -492,7 +480,7 @@ def _upstream_source(binding: PlannedInput) -> ValueSource | None:
 class TrainFacts:
     """What a Train row's Task and run controls say, whether or not its request lowers."""
 
-    task: TaskDocument | PythonTaskSelection | None
+    task: TaskSource | None
     """None when the Task does not resolve."""
     origin: int | None
     """The completed-update count the run starts from: 0 when fresh; None when the run controls do not resolve."""
@@ -516,7 +504,7 @@ def _train_facts(payload: Payload, python_tasks: PythonTaskRegistry) -> TrainFac
     from feedbax.tasks.registry import resolve_python_task_instance
 
     trial = payload.get("trial_documents")
-    task: TaskDocument | PythonTaskSelection | None = None
+    task: TaskSource | None = None
     bindings = {}
     names = None
     if isinstance(trial, dict):
@@ -826,9 +814,7 @@ class SourceSnapshot:
     project: Project
     variant_sites: dict[str, bool]
     sweeps: dict[tuple[str, str], SourceSweep]
-    operations: OperationRegistry = field(repr=False, compare=False)
-    training_methods: TrainingMethodRegistry = field(repr=False, compare=False)
-    stored_regions: StoredRegionResolver | None = field(default=None, repr=False, compare=False)
+    registries: ApplicationRegistryBundle = field(repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -839,13 +825,8 @@ class PlanSourceIndex:
 
     @cached_property
     def _resolver(self) -> _Compiler:
-        readers = BaseReaders(
-            external=self.externals.get, figure_external=self.externals.get, stored_regions=self.snapshot.stored_regions,
-        )
-        return _Compiler(
-            self.snapshot.project, readers, (), python_tasks=application_python_tasks(),
-            operations=self.snapshot.operations, training_methods=self.snapshot.training_methods,
-        )
+        readers = BaseReaders(external=self.externals.get, figure_external=self.externals.get)
+        return _Compiler(self.snapshot.project, readers, (), self.snapshot.registries)
 
     def variant_project(self, variant: str) -> Project:
         """The saved authored project after applying the named variant."""
@@ -868,7 +849,7 @@ class PlanSourceIndex:
             project = self.variant_project(variant)
             template = compose_step(
                 project, step, readers=compiler.readers, track_sources=True,
-                variant_sources=compiler.variant_sources.get(variant), training_methods=compiler.training_methods,
+                variant_sources=compiler.variant_sources.get(variant), training_methods=compiler.registries.training_methods,
             )
             if isinstance(template, ProjectDiagnostic):
                 raise ValueError(f"Cannot resolve saved source for {variant}/{step}: {template.detail}")
@@ -913,11 +894,11 @@ class PlanSourceIndex:
         if isinstance(payload, ProjectDiagnostic):
             raise ValueError(payload.detail)
         if model is not None:
-            definition = _producer_model_definition(definition, model, components=self._resolver.components)
+            definition = _producer_model_definition(definition, model, components=self._resolver.registries.components)
         return definition.sources.get(pointer(parts))
 
 
-def own_task_variation(subject_task: TaskDocument | PythonTaskSelection, task: Any, variation: Any) -> list[Any] | None:
+def own_task_variation(subject_task: TaskSource, task: Any, variation: Any) -> list[Any] | None:
     """The variation an Evaluate step that names its own Task, of content ``task``, runs: its authored ``variation``
     after a replacement of the subject's Task, or None when ``task`` is the subject's."""
     try:
@@ -966,7 +947,7 @@ def resolve_authored_evaluation_task(
 
 
 def _lower_evaluation_task_edits(
-    raw: dict, source: TaskDocument | PythonTaskSelection,
+    raw: dict, source: TaskSource,
     stored_source: StoredTaskDocument | None, *, step_seconds: float | UnresolvedValue,
     selected: StoredTaskDocument | PythonTaskSelection | None = None,
 ) -> tuple[dict, dict[tuple[str, ...], str], StoredTaskDocument | None]:
@@ -1179,11 +1160,6 @@ class ProjectPlan:
             **{run.key: run for run in self.runs if run.kind in {"report", "synthesize"}},
             **self.elements,
         }))
-
-    @cached_property
-    def evaluated_models(self) -> frozenset[tuple[str, str]]:
-        """Each Model document an Evaluate row names, paired with its subject run's Model document."""
-        return frozenset(row.evaluated_model for row in self.rows if row.evaluated_model is not None)
 
     def document_users(self, variant: str, document: str) -> frozenset[str]:
         """The steps of ``variant`` whose rows read ``document``. The plan must hold every step of ``variant``: a
@@ -1478,8 +1454,10 @@ def _composed_digest(step: Step) -> str:
 
 
 class _AuthoredInputs:
-    def __init__(self, project: Project):
+    def __init__(self, project: Project, computed: Counter[tuple[str, str]]):
         self.project = project
+        self.computed = computed
+        """The compile's count of entries computed, by step; `_work` adds to it."""
 
     def document_stamp(self, name: str) -> str | None:
         return optional_digest(self.project.documents.get(name))
@@ -1505,7 +1483,7 @@ class _WorkEntry[T]:
     result: T
 
 
-def _work[K, T](
+def _work[K: RunKey | tuple[str, str], T](
     previous: Mapping[K, _WorkEntry[T]],
     current: dict[K, _WorkEntry[T]],
     key: K,
@@ -1514,8 +1492,9 @@ def _work[K, T](
     compute: Callable[[Callable[[str], Document | None], T | None], T],
 ) -> T:
     """The result kept for ``key``, this compile's or else ``previous``'s, while its stamp and every document it read
-    are unchanged; else computed and kept in ``current``. A result is computed at most once per compile, so a stamp
-    that holds it (a composition, compared by identity) matches it in this compile and in the next."""
+    are unchanged; else computed and kept in ``current``, and counted in ``inputs.computed`` under its step. A result
+    is computed at most once per compile, so a stamp that holds it (a composition, compared by identity) matches it in
+    this compile and in the next."""
     entry = current.get(key)
     if entry is None or entry.stamp != stamp:
         entry = previous.get(key)
@@ -1532,6 +1511,7 @@ def _work[K, T](
 
     result = compute(read_document, entry.result if entry is not None else None)
     current[key] = _WorkEntry(stamp, tuple(dependencies.items()), result)
+    inputs.computed[(key.variant, key.step) if isinstance(key, RunKey) else key] += 1
     return result
 
 
@@ -1634,18 +1614,6 @@ def _planned_bindings(row: PlannedRow | None) -> Mapping[str, tuple[PlannedInput
     return None
 
 
-def _payload_at(payload: object, path: str) -> tuple[bool, JsonValue]:
-    value = payload
-    for part in path.split("."):
-        if isinstance(value, dict) and part in value:
-            value = value[part]
-        elif isinstance(value, list) and part.isdigit() and int(part) < len(value):
-            value = value[int(part)]
-        else:
-            return False, None
-    return True, cast(JsonValue, value)
-
-
 def _followed_value_shape(value: object) -> FollowedValue | None:
     """A composed value of exactly the followed shape, which is never a literal where a value may follow."""
     if isinstance(value, FollowedValue):
@@ -1730,7 +1698,7 @@ def _authored_graph_variation_problem(key: RunKey, payload: Payload) -> ProjectD
 
 def _with_producer_model(
     payload: Payload, model: _ModelSource, document_ids: Mapping[str, str],
-    document_pointers: Mapping[str, str], *, components: ComponentRegistry | None = None,
+    document_pointers: Mapping[str, str], *, components: ComponentRegistry,
 ) -> Payload:
     data = StoredModelDocument.from_lowered(model.model, components).model_dump(mode="json", exclude_unset=True)
     draft = dict(payload)
@@ -1741,7 +1709,9 @@ def _with_producer_model(
             continue
         path = tuple(slot.removeprefix("payload.").split("."))
         if path != main:
-            selected = _select(data, json_pointer_parts(document_pointers.get(slot)))
+            found, selected = value_at(data, json_pointer_parts(document_pointers.get(slot)))
+            if not found:
+                raise KeyError(slot)
             apply_value_patch_in_place(draft, path, "replace", selected, path=slot)
     return draft
 
@@ -1758,7 +1728,7 @@ def _model_with_stored_differences(
 
 
 def _producer_model_definition(
-    definition: SelectedRunDefinition, model: _ModelSource, *, components: ComponentRegistry | None,
+    definition: SelectedRunDefinition, model: _ModelSource, *, components: ComponentRegistry,
 ) -> SelectedRunDefinition:
     payload = _with_producer_model(
         definition.payload, model, definition.document_ids, definition.document_pointers, components=components,
@@ -1938,7 +1908,7 @@ def _integer_schema_site(segments: Sequence[str], annotation: type) -> bool:
 
 
 def _integer_subject_task_site(
-    path: str, tasks: Iterable[TaskDocument | PythonTaskSelection | None], python_tasks: PythonTaskRegistry,
+    path: str, tasks: Iterable[TaskSource | None], python_tasks: PythonTaskRegistry,
 ) -> bool:
     """Whether ``path`` names an integer parameter of the Python Task an Evaluate runs from every subject."""
     from feedbax.tasks.registry import python_task_parameter_site
@@ -2080,7 +2050,7 @@ def _task_field_labels(
     return TaskFieldLabels(variables | dict(set_variables), signals)
 
 
-def _task_signal_labels(task: TaskDocument | PythonTaskSelection, labels: TaskFieldLabels) -> dict[str, str]:
+def _task_signal_labels(task: TaskSource, labels: TaskFieldLabels) -> dict[str, str]:
     names = dict(labels.signals)
     if isinstance(task, TaskDocument):
         for signal in task.signals:
@@ -2095,7 +2065,7 @@ def _task_signal_labels(task: TaskDocument | PythonTaskSelection, labels: TaskFi
 def _evaluation_field_port(
     pairing: TrialPair, model: ModelDocument, retention: Retention, update_axis: UpdateAxis | None, *,
     components: ComponentRegistry, objective: ObjectiveDocument | None,
-    compiled: ObjectiveExecutor | tuple[Problem, ...] | None, trials: tuple[str, ...], task: TaskDocument | PythonTaskSelection,
+    compiled: ObjectiveExecutor | tuple[Problem, ...] | None, trials: tuple[str, ...], task: TaskSource,
     task_labels: TaskFieldLabels, variable_labels: Mapping[str, str],
     value_labels: Mapping[str, Mapping[str, str]], replicate: FieldDescriptor | None, copies: int,
 ) -> tuple[DatasetPort, Mapping[str, str], KeptSize]:
@@ -2203,17 +2173,6 @@ class _PreparedTrainRow:
 class _TrainRows:
     resolution: _TrialResolution = field(default_factory=_TrialResolution)
     prepared: tuple[Payload, _PreparedTrainRow] | None = None
-
-
-@cache
-def _builtin_expression_registry():
-    from feedbax.expression_builtins import register_builtins
-    from feedbax.contracts.expression_registry import FunctionRegistry
-
-    registry = FunctionRegistry()
-    register_builtins(registry)
-    registry.seal()
-    return registry
 
 
 def _trial_place(problem: Problem) -> tuple[str, tuple[str, ...]]:
@@ -2422,7 +2381,7 @@ def _place_trial(
 
 def _synthesis_request(
     payload: Payload, methods: SynthesisMethodRegistry, python_tasks: PythonTaskRegistry,
-    *, components: ComponentRegistry | None, placed: tuple[ModelDocument, TaskDocument] | None = None,
+    *, components: ComponentRegistry, placed: tuple[ModelDocument, TaskDocument] | None = None,
 ) -> SynthesisRequestSpec:
     from feedbax.tasks.registry import resolve_python_task_instance
 
@@ -2512,20 +2471,20 @@ def _encode_row(
     document_ids: Mapping[str, str],
     python_tasks: PythonTaskRegistry,
     training_methods: TrainingMethodRegistry,
+    components: ComponentRegistry,
+    synthesis_methods: SynthesisMethodRegistry,
     model_source: _ModelSource | None = None,
     prepared_train: _PreparedTrainRow | None = None,
     remember_train: Callable[[_PreparedTrainRow], None] | None = None,
     previous: _LoweredRow | None = None,
     document_pointers: Mapping[str, str] = MappingProxyType({}),
     checkpoint_source: _TrainedSource | None = None,
-    components: ComponentRegistry | None = None,
-    synthesis_methods: SynthesisMethodRegistry | None = None,
     placed: tuple[ModelDocument, TaskDocument] | None = None,
     printed_names: ReportPrintedNames | None = None,
     repeated: Mapping[str, tuple[PlannedInput, ...]] = MappingProxyType({}),
     repeat_names: Mapping[str, Mapping[str, str]] = MappingProxyType({}),
 ) -> _LoweredRow:
-    if components is not None and kind in ("train", "synthesize") and (
+    if kind in ("train", "synthesize") and (
         unregistered := _unregistered_component(payload, components)
     ) is not None:
         place = f"payload.{unregistered.path}"
@@ -2636,7 +2595,6 @@ def _encode_row(
                 repeat_names={role: dict(names) for role, names in repeat_names.items()},
             )
         elif kind == "synthesize":
-            assert synthesis_methods is not None
             spec = _synthesis_request(
                 payload, synthesis_methods, python_tasks, components=components, placed=placed,
             )
@@ -2746,7 +2704,7 @@ def _encode_row(
             from feedbax.compiler.model_document import complete_model_fields
 
             documents = spec.trial_documents
-            registry = components or _builtin_model_registry()
+            registry = components
             model = complete_model_fields(documents.model, registry)
             task = documents.task.with_paired_epoch_steps(model.step_seconds) if documents.task is not None else None
             documents = documents.model_copy(update={"model": model, "task": task})
@@ -2801,7 +2759,6 @@ def _encode_row(
                 preparation.graph, spec.method, spec.training_config.replicates,
             ))
             if checkpoint_problem is None and checkpoint_source is not None:
-                assert components is not None
                 checkpoint_problem = _checkpoint_fit_problem(checkpoint_source, preparation, spec, components)
         documents = spec.trial_documents if isinstance(spec, (DocumentTrainingRequestSpec, SynthesisRequestSpec)) else None
         if pairing_problems:
@@ -2887,6 +2844,8 @@ class _PlanWork:
     request_documents: RequestDocumentMemo = field(default_factory=RequestDocumentMemo)
     initial_rows: dict[RunKey, _WorkEntry[_InitialEvaluate]] = field(default_factory=dict)
     external_reads: dict[str, dict[object, object]] = field(default_factory=dict)
+    computed: Counter[tuple[str, str]] = field(default_factory=Counter)
+    """The work entries this compile computed rather than took from earlier work, by step. Not kept."""
 
     def copy(self) -> _PlanWork:
         """The work so far, in containers the compile that goes on writing this work does not change."""
@@ -2961,19 +2920,11 @@ class ProjectPlanMemo:
                 self._work = work
 
 
-def compiler_authority(
-    components: ComponentRegistry | None, operations: OperationRegistry | None,
-    functions: FunctionRegistry | None, python_tasks: PythonTaskRegistry | None,
-    training_methods: TrainingMethodRegistry | None,
-    figure_templates: FigureTemplateRegistry | None,
-    synthesis_methods: SynthesisMethodRegistry | None = None,
-    *, stored_regions: StoredRegionResolver | None = None,
-) -> tuple[object, ...]:
+def compiler_authority(registries: ApplicationRegistryBundle) -> tuple[object, ...]:
     """Identify the compiler code and registries whose output a memoized plan depends on."""
     return (
         compose_step, StepTemplate.resolve, expand_sweep, source_shape, tuple(_ROLES.items()),
-        request_identity.request_codec_authority(), components, operations, functions, python_tasks, training_methods,
-        figure_templates, synthesis_methods, id(stored_regions),
+        request_identity.request_codec_authority(), registries,
     )
 
 
@@ -2983,32 +2934,17 @@ class _Compiler:
         project: Project,
         readers: BaseReaders,
         source_runs: Iterable[RunKey],
+        registries: ApplicationRegistryBundle,
         previous: _PlanWork | None = None,
-        components: ComponentRegistry | None = None,
-        functions: FunctionRegistry | None = None,
         *,
-        operations: OperationRegistry,
-        python_tasks: PythonTaskRegistry,
-        training_methods: TrainingMethodRegistry,
-        figure_templates: FigureTemplateRegistry | None = None,
-        synthesis_methods: SynthesisMethodRegistry | None = None,
         capture_sources: bool = False,
         retain_definitions: bool = False,
     ):
         self.project = project
-        self.regions = readers.stored_regions if readers.stored_regions is not None else StoredRegionRegistries(
-            training_methods=training_methods, synthesis_methods=synthesis_methods, operations=operations,
-            python_tasks=python_tasks, components=components,
-        )
+        self.registries = registries
+        self.regions = StoredRegionRegistries(registries)
         self.readers = replace(readers, stored_regions=self.regions)
         self.previous = previous
-        self.operations = operations
-        self.figure_templates = figure_templates
-        self.components = components
-        self.functions = functions
-        self.python_tasks = python_tasks
-        self.training_methods = training_methods
-        self.synthesis_methods = synthesis_methods
         self.source_sweeps: dict[tuple[str, str], SourceSweep] | None = {} if capture_sources else None
         self.variant_sites: dict[str, bool] = {}
         self.source_variants: frozenset[str] = frozenset()
@@ -3065,7 +3001,7 @@ class _Compiler:
         return TrialPairs()
 
     def expand_variants(self, known_sites: Mapping[str, bool] | None = None) -> None:
-        components = self.components or _builtin_model_registry()
+        components = self.registries.components
 
         def integer_site(path: str) -> bool:
             if (target := model_field_target(path)) is not None:
@@ -3105,7 +3041,7 @@ class _Compiler:
             if len(parts) == 5 and parts[0] == "steps" and parts[2:4] == ["base", "inline"]:
                 step = self.project.steps.get(parts[1])
                 if step is not None and step.kind == "train" and isinstance(step.base, InlineBase):
-                    return _integer_train_site(parts[4], step.base.inline, self.python_tasks, self.training_methods)
+                    return _integer_train_site(parts[4], step.base.inline, self.registries.python_tasks, self.registries.training_methods)
             return False
 
         def capture_site(path: str) -> bool:
@@ -3138,13 +3074,13 @@ class _Compiler:
     def apply_variant(self, row: ExpandedRow, *, track: bool) -> tuple[Project, Any] | ProjectDiagnostic:
         from feedbax.compiler.model_attachment import lower_model_difference_values, resolve_effective_model
 
-        components = self.components or _builtin_model_registry()
+        components = self.registries.components
 
         def write_model_field(data: JsonValue, patch: SetField) -> JsonValue:
             model = read_payload(StoredModelDocument, data).lower(components)
             model = resolve_effective_model(
                 model, components, lower_model_difference_values(model, components, (patch,)),
-                functions=self.functions,
+                functions=self.registries.expression_functions,
             )
             return StoredModelDocument.from_lowered(model, components).model_dump(mode="json", exclude_unset=True)
 
@@ -3301,7 +3237,7 @@ class _Compiler:
         self.expand_variants()
         if self.previous is not None:
             self.authored_inputs.update(
-                (variant, _AuthoredInputs(project)) for variant, project in self.variants.items()
+                (variant, _AuthoredInputs(project, self.work.computed)) for variant, project in self.variants.items()
             )
         self.diagnostics.extend(self.shared_key_diagnostics())
 
@@ -3350,8 +3286,7 @@ class _Compiler:
                 self.project.model_copy(update={
                     "documents": dict(self.project.documents),
                     "steps": {name: step.model_copy(deep=True) for name, step in self.project.steps.items()},
-                }), self.variant_sites, self.source_sweeps,
-                operations=self.operations, training_methods=self.training_methods, stored_regions=self.regions,
+                }), self.variant_sites, self.source_sweeps, self.registries,
             ) if self.source_sweeps is not None else None,
             MappingProxyType(dict(self.exception_matches)),
             MappingProxyType(dict(self.variants)),
@@ -3580,22 +3515,22 @@ class _Compiler:
                 target = model_field_target(path)
                 if target is None:
                     if kind == "evaluate":
-                        return _integer_subject_task_site(path, subject_tasks, self.python_tasks)
+                        return _integer_subject_task_site(path, subject_tasks, self.registries.python_tasks)
                     if kind not in {"train", "synthesize"}:
                         return False
                     resolved = resolved_definition()
                     if kind == "synthesize" and isinstance(resolved, ResolvedStep):
                         segments = path.split(".")
                         method = resolved.payload.get("method")
-                        if segments[0] == "settings" and isinstance(method, str) and self.synthesis_methods is not None:
+                        if segments[0] == "settings" and isinstance(method, str):
                             try:
-                                settings = self.synthesis_methods.resolve(method).declaration.settings_model
+                                settings = self.registries.synthesis_methods.resolve(method).declaration.settings_model
                             except KeyError:
                                 return False
                             return _integer_schema_site(segments[1:], settings)
                         return False
                     return isinstance(resolved, ResolvedStep) and _integer_train_site(
-                        path, resolved.payload, self.python_tasks, self.training_methods,
+                        path, resolved.payload, self.registries.python_tasks, self.registries.training_methods,
                     )
                 if target.scope is not None:
                     raise ValueError("Use an unscoped Model field target in a step sweep")
@@ -3605,7 +3540,7 @@ class _Compiler:
                     site_documents[path] = documents.pop()
                 types = {
                     _integer_model_site(
-                        model, target.address, self.components or _builtin_model_registry(),
+                        model, target.address, self.registries.components,
                     )
                     for _, model in sources
                 }
@@ -3644,7 +3579,7 @@ class _Compiler:
                         method = resolved.payload.get("method") if isinstance(resolved, ResolvedStep) else None
                         if isinstance(method, str):
                             try:
-                                schema = _json_schema(self.training_methods.resolve(method).settings_model)
+                                schema = _json_schema(self.registries.training_methods.resolve(method).settings_model)
                             except KeyError:
                                 return None
                             return setting_field_title(schema, parts[1:], resolved.payload.get("settings"))
@@ -3656,7 +3591,7 @@ class _Compiler:
                             )
                     return None
                 labels = {
-                    _model_field_title(model, target.address, self.components or _builtin_model_registry())
+                    _model_field_title(model, target.address, self.registries.components)
                     for _, model in model_sites()
                 }
                 return labels.pop() if len(labels) == 1 else None
@@ -3667,7 +3602,7 @@ class _Compiler:
                 if target is None:
                     return None
                 units = {
-                    draft.field_unit(target.address, functions=self.functions) for draft in model_drafts()
+                    draft.field_unit(target.address, functions=self.registries.expression_functions) for draft in model_drafts()
                 }
                 return units.pop() if len(units) == 1 else None
 
@@ -3855,7 +3790,7 @@ class _Compiler:
             project,
             readers=self.readers,
             variant_sources=self.variant_sources.get(key.variant),
-            read_document=reader, training_methods=self.training_methods,
+            read_document=reader, training_methods=self.registries.training_methods,
         ).resolve(
             row, include_sources=sources, partial_figures=project.steps[key.step].kind == "analyze",
             trial_resolution=trial_resolution, check_requires=check_requires,
@@ -4000,7 +3935,7 @@ class _Compiler:
             assert isinstance(reference, ProductRef)
             terminal = self.terminal_sources[reference.request_id]
             documents = terminal.train.trial_documents.product_documents()
-            _, method, settings = normalize_train_method(terminal.train, self.training_methods)
+            _, method, settings = normalize_train_method(terminal.train, self.registries.training_methods)
             preparation = self.prepare_train_trial(documents, verify_objective=False, input_driver=method.input_driver(settings))
             if isinstance(preparation, tuple):
                 return _LoweredRow(None, tuple(ProjectDiagnostic(
@@ -4056,7 +3991,7 @@ class _Compiler:
             prepared_train = None
             remember_train = None
             placed = None
-            train = _train_facts(payload, self.python_tasks) if kind == "train" else None
+            train = _train_facts(payload, self.registries.python_tasks) if kind == "train" else None
             has_differences = MODEL_ATTACHMENTS in payload
             objective = None
             document_inputs: dict[str, PlannedInput] = {}
@@ -4067,7 +4002,9 @@ class _Compiler:
                     if payload.get("evaluation_type") != ROLLOUT_TYPE:
                         raise ValueError("An Objective document scores a rollout Evaluate.")
                     objective = _EvaluationObjective.lower(entry)
-                    document_inputs["objective"] = _plan_document_content(objective.lowered, input_objects)
+                    document_inputs["objective"] = _plan_document_content(
+                        objective.lowered, input_objects, components=self.registries.components,
+                    )
                 except FamilyProblem as error:
                     return _LoweredRow(None, (_objective_family_problem(
                         key, error, slot, document_ids, document_pointers,
@@ -4143,8 +4080,8 @@ class _Compiler:
                         stored_task = read_payload(StoredTaskDocument, trial.get("task"))
                         model, task, set_origins = lower_trial_sets(
                             authored_model.model, stored_task.lower(), fields,
-                            read, self.components or _builtin_model_registry(),
-                            functions=self.functions or _builtin_expression_registry(),
+                            read, self.registries.components,
+                            functions=self.registries.expression_functions,
                         )
                     except StoredTaskDraftError as error:
                         problem = _task_draft_problem(
@@ -4219,11 +4156,11 @@ class _Compiler:
             lowered = _encode_row(
                 key, kind, payload, bound_inputs, lowering_stamp,
                 self.work.request_documents, self.prepare_train_trial, document_ids,
-                self.python_tasks, self.training_methods, model_source=authored_model, document_pointers=document_pointers,
+                self.registries.python_tasks, self.registries.training_methods, model_source=authored_model, document_pointers=document_pointers,
                 prepared_train=prepared_train, remember_train=remember_train,
                 previous=previous,
-                checkpoint_source=checkpoint_source, components=self.components or _builtin_model_registry(),
-                synthesis_methods=self.synthesis_methods, placed=placed, printed_names=printed_names,
+                checkpoint_source=checkpoint_source, components=self.registries.components,
+                synthesis_methods=self.registries.synthesis_methods, placed=placed, printed_names=printed_names,
                 repeated=repeated, repeat_names=repeat_names,
             )
             if kind == "synthesize" and trial_names is None and isinstance(lowered.encoded_spec, SynthesisRequestSpec):
@@ -4274,8 +4211,8 @@ class _Compiler:
         import jax
 
         shared = None if isinstance(documents.task_source, PythonTaskSelection) else (
-            self.components or _builtin_model_registry(), self.functions or _builtin_expression_registry(),
-            self.python_tasks, jax.config.jax_enable_x64, *identity,
+            self.registries.components, self.registries.expression_functions,
+            self.registries.python_tasks, jax.config.jax_enable_x64, *identity,
         )
         if shared is None or (prepared := TRAIN_PREPARATIONS.get(shared)) is None:
             prepared = self._prepare_train_trial(documents, verify_objective, input_driver)
@@ -4301,13 +4238,13 @@ class _Compiler:
         from feedbax.compiler.model_document import complete_model_fields
         from feedbax.execution.trial_resolution import resolve_trial_execution
 
-        components = self.components or _builtin_model_registry()
-        functions = self.functions or _builtin_expression_registry()
+        components = self.registries.components
+        functions = self.registries.expression_functions
 
         def pair(trial: TrialDocuments, objective: ObjectiveDocument | None) -> ResolvedTrialExecution | tuple[Problem, ...]:
             return resolve_trial_execution(
                 complete_model_fields(trial.model, components), trial.task_source, components, functions,
-                python_tasks=self.python_tasks, objective=objective, input_bindings=trial.input_bindings,
+                python_tasks=self.registries.python_tasks, objective=objective, input_bindings=trial.input_bindings,
                 keyed_root_ports=True, input_driver=input_driver, pairs=self.trial_pairs,
             )
 
@@ -4363,7 +4300,7 @@ class _Compiler:
         document = document_ids.get("payload." + ".".join(slot))
         address = None
         has_differences = MODEL_ATTACHMENTS in payload
-        components = self.components or _builtin_model_registry()
+        components = self.registries.components
         try:
             payload, differences = _model_differences(payload)
             if not isinstance(model_payload, dict) or "interior" not in model_payload:
@@ -4375,7 +4312,7 @@ class _Compiler:
             if differences:
                 model = resolve_effective_model(
                     model, components, lower_model_difference_values(model, components, differences),
-                    functions=self.functions,
+                    functions=self.registries.expression_functions,
                 )
             model_source = _ModelSource(
                 document, model, sha256_bytes(to_json((document, model.model_dump(mode="json")))),
@@ -4555,14 +4492,14 @@ class _Compiler:
     ) -> InitialModelSource:
         from feedbax.compiler.model_attachment import lower_model_difference_values, resolve_effective_model
 
-        components = self.components or _builtin_model_registry()
+        components = self.registries.components
         source = authored_document_input(reference, document, components=components)
         assert isinstance(source, InitialModelSource)
         if not differences:
             return source
         model = resolve_effective_model(
             source.document, components, lower_model_difference_values(source.document, components, differences),
-            functions=self.functions,
+            functions=self.registries.expression_functions,
         )
         return source.model_copy(update={"document": model})
 
@@ -4630,7 +4567,7 @@ class _Compiler:
         fields = resolved.set_fields
         document_ids = resolved.document_ids
         document_uses = resolved.document_uses | frozenset(field.axis.set for field in fields.values())
-        components = self.components or _builtin_model_registry()
+        components = self.registries.components
         followed = frozenset()
         replica_ids = ()
         pinned = None
@@ -4690,8 +4627,8 @@ class _Compiler:
                 assert isinstance(base.payload, dict)
                 changes = diff(base.payload, slots["model"])
                 effective_model = _model_with_stored_differences(model, changes, components)
-            functions = self.functions or _builtin_expression_registry()
-            tasks = self.python_tasks
+            functions = self.registries.expression_functions
+            tasks = self.registries.python_tasks
             path = "inputs.task"
             task_ref = template.inputs.get("task")
             if not isinstance(task_ref, TaskDocumentReference):
@@ -4786,10 +4723,11 @@ class _Compiler:
             trials = resolve_trial_ids(raw["trial_set"], cohort, python_conditions=conditions)
             assert isinstance(trials, tuple)
             payload = payload | {"params": raw}
-            inputs = {role: _plan_document_content(value, objects, components=self.components) for role, value in sources.items()}
+            inputs = {role: _plan_document_content(value, objects, components=self.registries.components) for role, value in sources.items()}
             narrowed = _encode_row(
                 key, "evaluate", payload, inputs, None, self.work.request_documents,
-                self.prepare_train_trial, document_ids, self.python_tasks, self.training_methods,
+                self.prepare_train_trial, document_ids, self.registries.python_tasks, self.registries.training_methods,
+                self.registries.components, self.registries.synthesis_methods,
             )
             problems = (*refusals, *narrowed.problems) if narrowed.request is not None else narrowed.problems
             labels = {}
@@ -5000,16 +4938,16 @@ class _Compiler:
                 documents = documents.model_copy(update={"task": authored.task, "input_bindings": authored.input_bindings})
             variant = resolve_evaluation_variant(
                 model_source.evaluation_graph, documents.task_source, settings.variation,
-                components=self.components or _builtin_model_registry(),
+                components=self.registries.components,
             )
             if task_origins:
                 variant = _restore_evaluation_task_origins(variant, task_origins)
             refusals = ()
             paired_task = None
-            functions = self.functions or _builtin_expression_registry()
+            functions = self.registries.expression_functions
             pairing = self.trial_pairs.pair(
-                documents.model, variant.task, self.components or _builtin_model_registry(), functions,
-                python_tasks=self.python_tasks, input_bindings=documents.input_bindings | settings.input_bindings,
+                documents.model, variant.task, self.registries.components, functions,
+                python_tasks=self.registries.python_tasks, input_bindings=documents.input_bindings | settings.input_bindings,
                 graph_override=variant.graph, task_labels=task_labels,
             )
             problems = pairing if isinstance(pairing, tuple) else pairing.problems
@@ -5043,7 +4981,7 @@ class _Compiler:
             elif isinstance(variant.task, TaskDocument):
                 conditions, signals = variant.task.condition_ids, variant.task.signals
             else:
-                template = resolve_python_task(variant.task, self.python_tasks)
+                template = resolve_python_task(variant.task, self.registries.python_tasks)
                 if isinstance(template, tuple):
                     if refusals:
                         return _EvaluatePayload(None, refusals)
@@ -5124,7 +5062,7 @@ class _Compiler:
                     read,
                     lambda _: (pairing, _evaluation_field_port(
                         pairing, documents.model, settings.retention, update_axis,
-                        components=self.components or _builtin_model_registry(),
+                        components=self.registries.components,
                         objective=scored, compiled=compiled, trials=trials, task=variant.task,
                         task_labels=task_labels, variable_labels=labels, replicate=replicate,
                         copies=replicates * updates, value_labels=value_labels,
@@ -5171,7 +5109,7 @@ class _Compiler:
 
     def evaluate_model_variation(
         self, key: RunKey, payload: Payload, settings: RolloutSettings, source: ModelDocument, evaluated: ModelDocument,
-        differences: tuple[ModelDifference, ...], task: TaskDocument | PythonTaskSelection,
+        differences: tuple[ModelDifference, ...], task: TaskSource,
         read: Callable[[str], Document | None], *, source_graph: GraphSpec | None, task_labels: TaskFieldLabels,
         fields: Mapping[str, TrialSetField],
     ) -> tuple[Payload, RolloutSettings, LoweredEvaluateAttachments]:
@@ -5189,7 +5127,7 @@ class _Compiler:
         if fields and not isinstance(chosen_task, TaskDocument):
             axis, field = next(iter(fields.items()))
             raise SetFieldProblem(axis, field.axis.set, None, "A Set field needs a Task document.")
-        components = self.components or _builtin_model_registry()
+        components = self.registries.components
 
         def attach(read: Callable[[str], Document | None]):
             labels = TaskFieldLabels(
@@ -5198,7 +5136,7 @@ class _Compiler:
             attached = lower_evaluate_attachments(
                 source.with_keyed_root_ports(), evaluated.with_keyed_root_ports(), None,
                 components, lower_model_difference_values(evaluated, components, differences),
-                functions=self.functions or _builtin_expression_registry(),
+                functions=self.registries.expression_functions,
                 source_graph=source_graph,
                 trained_task=task if isinstance(task, TaskDocument) else None,
                 evaluated_task=chosen_task if isinstance(chosen_task, TaskDocument) else None,
@@ -5260,7 +5198,7 @@ class _Compiler:
                 raise ValueError("Attachment differences require a model-producing request")
             if model_source is None:
                 raise ValueError("Attachment differences need a saved Model document")
-            components = self.components or _builtin_model_registry()
+            components = self.registries.components
             evaluated = model_source.model
             if model is not None:
                 try:
@@ -5281,7 +5219,7 @@ class _Compiler:
             except ValueError as error:
                 if model is not None and not isinstance(error, (ModelCompilationProblem, SetFieldProblem)):
                     address = _refused_difference(
-                        model, model_source.model, components, self.functions, model_source.evaluation_graph,
+                        model, model_source.model, components, self.registries.expression_functions, model_source.evaluation_graph,
                     )
                 raise
             if not attached.edits and settings is params:
@@ -5292,7 +5230,7 @@ class _Compiler:
                 effective = resolve_evaluation_variant(
                     attached.before.graph, source_task, settings.variation, components=components,
                 )
-                signals = model_task_signals(effective.task, self.python_tasks)
+                signals = model_task_signals(effective.task, self.registries.python_tasks)
                 bound = matched_task_inputs(attached.model, signals, bindings)
                 prototypes = model_input_prototypes(effective.graph, attached.model, {
                     port.name: signal.type for port, signal in bound
@@ -5787,7 +5725,7 @@ class _Compiler:
         if inputs.pinned_model is not None:
             definition = replace(definition, pinned_model=inputs.pinned_model)
         if (model := inputs.producer_model) is not None and MODEL_ATTACHMENTS in definition.payload:
-            definition = _producer_model_definition(definition, model, components=self.components)
+            definition = _producer_model_definition(definition, model, components=self.registries.components)
         return definition
 
     def not_kept_inputs(
@@ -6093,10 +6031,10 @@ class _Compiler:
             method = template.bind(self.variants[variant]).authored_payload().get("method")
         except ValueError:
             return ()
-        if not isinstance(method, str) or self.training_methods is None:
+        if not isinstance(method, str):
             return ()
         try:
-            return tuple(self.training_methods.resolve(method).inputs)
+            return tuple(self.registries.training_methods.resolve(method).inputs)
         except UnknownDeclaration:
             return ()
 
@@ -6106,10 +6044,10 @@ class _Compiler:
             method = template.bind(self.variants[variant]).authored_payload().get("method")
         except ValueError:
             return ()
-        if not isinstance(method, str) or self.synthesis_methods is None:
+        if not isinstance(method, str):
             return ()
         try:
-            return tuple(self.synthesis_methods.resolve(method).declaration.inputs)
+            return tuple(self.registries.synthesis_methods.resolve(method).declaration.inputs)
         except UnknownDeclaration:
             return ()
 
@@ -6434,7 +6372,7 @@ class _Compiler:
                     continue
                 try:
                     source = authored_document_input(
-                        reference, resolved.input_documents[role], python_tasks=self.python_tasks, components=self.components,
+                        reference, resolved.input_documents[role], python_tasks=self.registries.python_tasks, components=self.registries.components,
                     )
                     ids = None
                     model_document = None
@@ -6445,7 +6383,7 @@ class _Compiler:
                     elif isinstance(reference, InitialModelReference):
                         ids = ("0",)
                     binding = replace(
-                        _plan_document_content(source, self.documents, components=self.components), model_replicas=ids,
+                        _plan_document_content(source, self.documents, components=self.registries.components), model_replicas=ids,
                         model_document=model_document,
                     )
                 except (OSError, ValueError) as error:
@@ -6544,7 +6482,7 @@ class _Compiler:
             ("objective in trials", content_key(objective), content_key(model), id(pairing), use), read,
             lambda _: (pairing, compile_trial_objective(
                 objective, model_measure_scope(model, pairing.model.signals), pairing.task,
-                self.functions or _builtin_expression_registry(), use=use,
+                self.registries.expression_functions, use=use,
             )),
         )
         return compiled
@@ -6581,10 +6519,9 @@ class _Compiler:
         spec = self.decoded_spec(request_id)
         row = cast(PlannedRun, self.rows[producer])
         if isinstance(spec, SynthesisRequestSpec):
-            assert self.synthesis_methods is not None
-            ports = self.synthesis_methods.resolve(spec.method).declaration.outputs
+            ports = self.registries.synthesis_methods.resolve(spec.method).declaration.outputs
         elif isinstance(spec, DocumentTrainingRequestSpec):
-            _, method, settings = normalize_train_method(spec, self.training_methods)
+            _, method, settings = normalize_train_method(spec, self.registries.training_methods)
             ports = {"metrics": metric_dataset_port(
                 method.metric_descriptions(spec.trial_documents.objective, settings),
                 tuple(map(str, range(spec.training_config.replicates))),
@@ -6626,7 +6563,7 @@ class _Compiler:
         assert isinstance(reference, ContentRef)
         task = decode_document_input(reference, self.documents[reference.sha256])
         assert isinstance(task, TaskDocument)
-        components = self.components or _builtin_model_registry()
+        components = self.registries.components
         document = self.analyze_model_document(model)
         input_bindings = {}
         if model.producer is not None:
@@ -6635,7 +6572,7 @@ class _Compiler:
                 input_bindings = spec.trial_documents.product_documents().bindings_for_same_task(task)
         paired = self.trial_pairs.pair(
             complete_model_fields(document, components), task, components,
-            self.functions or _builtin_expression_registry(), python_tasks=self.python_tasks,
+            self.registries.expression_functions, python_tasks=self.registries.python_tasks,
             input_bindings=input_bindings, keyed_root_ports=True, input_driver=driver,
         )
         problems = paired if isinstance(paired, tuple) else paired.problems
@@ -6700,7 +6637,7 @@ class _Compiler:
         from feedbax.planner.project_analyze import lower_analyze
         from feedbax.trial_dataset_coordinates import planned_trial_variable_fields
 
-        authority = ModelRegistryPorts(self.components or _builtin_model_registry())
+        authority = ModelRegistryPorts(self.registries.components)
 
         def shared[T](
             kind: str, role: str, parts: tuple[Hashable, ...], compute: Callable[[Callable[[str], Document | None]], T],
@@ -6756,7 +6693,7 @@ class _Compiler:
                 if not isinstance(loaded, ProjectDiagnostic):
                     authored = loaded
             if authored is not None and authored.schema_id == STORED_MODEL_DOCUMENT_SCHEMA_ID:
-                display = read_payload(StoredModelDocument, authored.payload).lower(self.components)
+                display = read_payload(StoredModelDocument, authored.payload).lower(self.registries.components)
             return display
 
         def state_field(
@@ -6816,8 +6753,9 @@ class _Compiler:
                 for sources in inputs.values() for source in sources
                 if (producer := source.element) is not None
             },
-            self.operations,
-            figure_templates=self.figure_templates,
+            self.registries.operations,
+            self.regions,
+            figure_templates=self.registries.figure_templates,
             objective_bound=objective_bound,
             keep=step_keep(self.variants[key.variant].steps, key.step),
             task_trial_fields=trial_fields,
@@ -7164,15 +7102,15 @@ class _Compiler:
         payload = self.followed_payload(producer)
         if payload is None:
             return f"{self.row_title(producer)} has a Problem, so its {value.value} is not known."
-        found, read = _payload_at(payload, value.value)
+        found, read = value_at(payload, value.value.split("."))
         if not found:
             kind = self.variants[producer.variant].steps[producer.step].kind
             basis = (
-                train_sweep_basis(payload, value.value, self.training_methods) if kind == "train"
+                train_sweep_basis(payload, value.value, self.registries.training_methods) if kind == "train"
                 else declared_basis(step_inline_model(kind, payload), payload, (tuple(value.value.split(".")),),
                                     registries=self.regions)
             )
-            found, read = _payload_at(basis, value.value)
+            found, read = value_at(basis, value.value.split("."))
         if not found:
             return f"{self.row_title(producer)} has no {value.value}."
         return read
@@ -7368,7 +7306,7 @@ class _Compiler:
                 self.read_imported_model(reference, document, source)
             except (OSError, ValueError) as error:
                 return ProjectDiagnostic(ResolutionCode.BAD_REFERENCE, path, diagnostic_detail(error), name)
-            return ((_plan_document_content(source, self.documents), None),), {}, None
+            return ((_plan_document_content(source, self.documents, components=self.registries.components), None),), {}, None
         if not isinstance(reference, StepReference):
             return ProjectDiagnostic(
                 ResolutionCode.UNSUPPORTED_PLAN,
@@ -7696,64 +7634,37 @@ class _Compiler:
         return tuple(members), {}, subset
 
 
-def project_variants(
-    project: Project,
-    *,
-    components: ComponentRegistry | None = None,
-    functions: FunctionRegistry | None = None,
-    python_tasks: PythonTaskRegistry | None = None,
-    training_methods: TrainingMethodRegistry | None = None,
-) -> dict[str, Project]:
+def project_variants(project: Project, registries: ApplicationRegistryBundle) -> dict[str, Project]:
     """Resolve authored variants without planning their runs or reading Store artifacts."""
     if project.sweep is None:
         return {DEFAULT_SWEEP_ROW: project}
-    if python_tasks is None:
-        python_tasks = application_python_tasks()
-    if training_methods is None:
-        training_methods = load_application().bundle.training_methods
-    compiler = _Compiler(
-        project, BaseReaders(), (), operations=load_application().bundle.operations, components=components, functions=functions,
-        python_tasks=python_tasks, training_methods=training_methods,
-    )
+    compiler = _Compiler(project, BaseReaders(), (), registries)
     compiler.expand_variants()
     return compiler.variants
 
 
 def compile_project(
     project: Project,
+    registries: ApplicationRegistryBundle,
     *,
     readers: BaseReaders = BaseReaders(),
     source_runs: Iterable[RunKey] = (),
     memo: ProjectPlanMemo | None = None,
-    operations: OperationRegistry | None = None,
-    components: ComponentRegistry | None = None,
-    functions: FunctionRegistry | None = None,
-    python_tasks: PythonTaskRegistry | None = None,
-    training_methods: TrainingMethodRegistry | None = None,
-    figure_templates: FigureTemplateRegistry | None = None,
-    synthesis_methods: SynthesisMethodRegistry | None = None,
     capture_sources: bool = False,
     retain_definitions: bool = False,
     steps: Collection[tuple[str, str]] | None = None,
 ) -> ProjectPlan:
-    """Plan static requests and value sources with the supplied declaration registries.
+    """Plan static requests and value sources with the application's declaration registries.
 
     With ``steps``, the plan holds only those steps and the steps they read, and the compile publishes nothing to
     ``memo``: its work covers only part of the project.
     """
-    registries = CompilerRegistries.of(
-        project, operations=operations, components=components, functions=functions, python_tasks=python_tasks,
-        training_methods=training_methods, figure_templates=figure_templates, synthesis_methods=synthesis_methods,
-    )
     if capture_sources or memo is None or readers.run is not None:
         return _Compiler(
             project, replace(readers, **{kind: cache(reader) for kind, reader in readers.inputs().items()}),
-            source_runs, operations=registries.operations, components=components,
-            functions=functions, python_tasks=registries.python_tasks, figure_templates=figure_templates,
-            training_methods=registries.training_methods, synthesis_methods=registries.synthesis_methods,
-            capture_sources=capture_sources, retain_definitions=retain_definitions,
+            source_runs, registries, capture_sources=capture_sources, retain_definitions=retain_definitions,
         ).plan()
-    authority = registries.authority(readers.stored_regions)
+    authority = compiler_authority(registries)
     ticket, previous = memo._begin(authority)
     compiler = open_compiler(
         project, readers, registries, previous, source_runs=source_runs, retain_definitions=retain_definitions,
@@ -7767,66 +7678,14 @@ def compile_project(
         compiler.previous = None
         return plan if retain_definitions else plan.with_definitions(compiler.wanted_sources)
     plan = compiler.plan()
-    if authority == registries.authority(readers.stored_regions):
+    if authority == compiler_authority(registries):
         memo._publish(ticket, authority, compiler.work)
     compiler.previous = None
     return plan
 
 
-@dataclass(frozen=True)
-class CompilerRegistries:
-    """The declaration registries one compile reads, with the application's where none was given."""
-
-    operations: OperationRegistry
-    python_tasks: PythonTaskRegistry
-    training_methods: TrainingMethodRegistry
-    components: ComponentRegistry | None = None
-    functions: FunctionRegistry | None = None
-    figure_templates: FigureTemplateRegistry | None = None
-    synthesis_methods: SynthesisMethodRegistry | None = None
-
-    @classmethod
-    def of(
-        cls, project: Project, *, operations: OperationRegistry | None = None,
-        components: ComponentRegistry | None = None, functions: FunctionRegistry | None = None,
-        python_tasks: PythonTaskRegistry | None = None, training_methods: TrainingMethodRegistry | None = None,
-        figure_templates: FigureTemplateRegistry | None = None, synthesis_methods: SynthesisMethodRegistry | None = None,
-    ) -> CompilerRegistries:
-        if synthesis_methods is None and any(step.kind == "synthesize" for step in project.steps.values()):
-            synthesis_methods = load_application().bundle.synthesis_methods
-        return cls(
-            operations if operations is not None else load_application().bundle.operations,
-            python_tasks if python_tasks is not None else application_python_tasks(),
-            training_methods if training_methods is not None else load_application().bundle.training_methods,
-            components, functions, figure_templates, synthesis_methods,
-        )
-
-    def declarations(self) -> Iterator[tuple[str, str, object]]:
-        """Every registered value as its family, its key and itself; a renamed value once, by its current key."""
-        registries = (
-            self.components._components if self.components is not None else None, self.python_tasks._declarations,
-            self.training_methods._declarations, self.operations._entries,
-            self.figure_templates._declarations if self.figure_templates is not None else None,
-            self.synthesis_methods._declarations if self.synthesis_methods is not None else None,
-        )
-        for registry in registries:
-            if registry is not None:
-                for family, key, declaration in registry.bindings():
-                    if key == declaration.key:
-                        yield family, key, declaration.value
-        if self.functions is not None:
-            for key in self.functions.keys():
-                yield "expression function", key, self.functions.resolve(key)
-
-    def authority(self, stored_regions: StoredRegionResolver | None) -> tuple[object, ...]:
-        return compiler_authority(
-            self.components, self.operations, self.functions, self.python_tasks, self.training_methods,
-            self.figure_templates, self.synthesis_methods, stored_regions=stored_regions,
-        )
-
-
 def open_compiler(
-    project: Project, readers: BaseReaders, registries: CompilerRegistries, previous: _PlanWork | None, *,
+    project: Project, readers: BaseReaders, registries: ApplicationRegistryBundle, previous: _PlanWork | None, *,
     source_runs: Iterable[RunKey] = (), retain_definitions: bool = True,
 ) -> _Compiler:
     """A compiler that reuses ``previous`` work whose external reads still read the same, and records in its work its
@@ -7839,10 +7698,7 @@ def open_compiler(
         for kind, reads in previous.external_reads.items():
             external_reads[kind].update(reads)
     compiler = _Compiler(
-        project, readers, source_runs, previous or _PlanWork(), registries.components, registries.functions,
-        operations=registries.operations, python_tasks=registries.python_tasks,
-        training_methods=registries.training_methods, figure_templates=registries.figure_templates,
-        synthesis_methods=registries.synthesis_methods, retain_definitions=retain_definitions,
+        project, readers, source_runs, registries, previous or _PlanWork(), retain_definitions=retain_definitions,
     )
     compiler.work.external_reads = external_reads
     return compiler

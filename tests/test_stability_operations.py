@@ -2,12 +2,10 @@
 
 import jax
 import numpy as np
-import pytest
 
 from feedbax.analysis.operations import computed
 from feedbax.analysis.linear_dataset import linearization_dataset
 from feedbax.analysis.operation_inputs import sample_operation_task
-from feedbax.application.composition import load_application
 from feedbax.builtins.dynamics_operations import FixedPointParameters, fixed_points
 from feedbax.builtins.linear_operations import (
     InducedGainParameters, LinearizeFixedPointsParameters, LinearizeParameters, SpectrumParameters,
@@ -23,11 +21,7 @@ from tests.support.checked_runs import whole_train_runs
 from tests.support.linearize import _port
 from tests.support.saved_project import save_project
 from tests.support.stability_operations import _model, _pair, _task, _validation_task
-
-
-@pytest.fixture
-def host(inline_host):
-    return inline_host
+from tests.support.application_registry import application_registries
 
 
 _FOLLOWER = semantic_key("model", "state", ("follower",), "vector")
@@ -115,7 +109,7 @@ def test_linearization_and_induced_gain_keep_each_validation_member():
     np.testing.assert_allclose(gains.data("gamma"), [1, 1, 1], atol=1e-9, rtol=0)
 
 
-def test_loaded_replicas_keep_finite_candidates_with_different_acceptance(host, tmp_path, monkeypatch):
+def test_loaded_replicas_keep_finite_candidates_with_different_acceptance(inline_host, tmp_path, monkeypatch):
     import equinox as eqx
     import jax.numpy as jnp
     from fastapi.testclient import TestClient
@@ -130,9 +124,9 @@ def test_loaded_replicas_keep_finite_candidates_with_different_acceptance(host, 
     from tests.support.host import job_row, token, wait_until
     from tests.support.native_model_archive import publish_model_archive
 
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    host.policy(compute=1, light=1)
+    inline_host.policy(compute=1, light=1)
 
     model, task = _model(), _task()
     model["interior"]["components"]["drive"] = {
@@ -154,7 +148,7 @@ def test_loaded_replicas_keep_finite_candidates_with_different_acceptance(host, 
         weight = graph.nodes["drive"].layer.weight
         return eqx.tree_at(lambda model: model.nodes["drive"].layer.weight, graph, jnp.full_like(weight, 2.0))
 
-    registry = load_application().bundle
+    registry = application_registries()
     _, _, archive, _ = publish_model_archive(
         StoredModelDocument.model_validate(model).lower(registry.components),
         StoredTaskDocument.model_validate(task).lower(),
@@ -203,7 +197,7 @@ def test_loaded_replicas_keep_finite_candidates_with_different_acceptance(host, 
             "task": {"kind": "task", "source": {"document": "drive"}},
         },
     }}})
-    save_project(ProjectFolderService(tmp_path / "projects").root / "stability", project)
+    save_project(ProjectFolderService(tmp_path / "projects", application_registries()).root / "stability", project)
     url = "/api/projects/stability"
 
     def expect(response, status=200):
@@ -223,7 +217,7 @@ def test_loaded_replicas_keep_finite_candidates_with_different_acceptance(host, 
         assert len(submission["items"]) == 5
         for item in submission["items"]:
             result = wait_until(lambda: (
-                row if (row := job_row(host, item["job_id"])) and row["outcome"] is not None else None
+                row if (row := job_row(inline_host, item["job_id"])) and row["outcome"] is not None else None
             ))
             assert result["state"] == "succeeded", result["outcome"]
         window = whole_train_runs(client, "stability", revision)["window_map"]
@@ -279,7 +273,8 @@ def _plan_stability(model, *, states=None):
             "inputs": {"linearisation": {"element": "trajectory", "product": "linearisation"}},
             "params": {"states": states},
         }
-    return compile_project(Project.model_validate({
+    return compile_project(
+        Project.model_validate({
         "documents": {
             "model": {"label": "Model", "schema": STORED_MODEL_DOCUMENT_SCHEMA_ID, "payload": model},
             "task": {"label": "Task", "schema": STORED_TASK_DOCUMENT_SCHEMA_ID, "payload": _task()},
@@ -294,7 +289,8 @@ def _plan_stability(model, *, states=None):
                 "task": {"kind": "task", "source": {"document": "task"}},
             },
         }},
-    }))
+    }), application_registries(),
+    )
 
 
 def test_plan_exposes_state_components_and_refuses_unknown_spectrum_settings():

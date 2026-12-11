@@ -3,8 +3,10 @@ import type {
   StudioProjectDocument, StudioProjectSnapshot, StudioSavedTrainKey, } from '../../../src/generated/studioContracts';
 import { mapStep } from './canonicalTrain';
 import { applyTo } from './controls';
-import { activate, activateMenuItem, chooseStepKind, createdFiles, number, openView } from './studioKeyboard';
+import { openView } from './page';
+import { activate, activateMenuItem, chooseStepKind, createdFiles, number } from './studioKeyboard';
 import { trainPlan } from './stored';
+import { studioName } from '../../../src/components/activity/studioVocabulary';
 
 /** Create a shared Evaluate from the current Train selection and author its numeric condition axis. */
 export async function authorEvaluateConditions({
@@ -45,7 +47,7 @@ export async function authorEvaluateConditions({
   await expect(mapStep(page, stepId)).toHaveAttribute('aria-pressed', 'true');
   await openView(page, 'model');
   await selectComponent();
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const inspector = page.getByRole('complementary', { name: studioName('windowInspector'), exact: true });
   const control = inspector.getByRole('region', { name: field + ' field', exact: true });
   const value = control.getByRole('textbox', { name: field, exact: true });
   const edit = async (gesture: () => Promise<void>) => {
@@ -59,7 +61,7 @@ export async function authorEvaluateConditions({
 
   await expect(value).toBeEditable();
   await activate(page, control.getByRole('button', { name: field + ' kind: Value', exact: true }));
-  await activateMenuItem(page, page.getByRole('menuitemradio', { name: 'Sweep', exact: true }));
+  await activateMenuItem(page, page.getByRole('menuitemradio', { name: studioName('sweep'), exact: true }));
   await expect(control.getByRole('button', { name: field + ' kind: Sweep', exact: true })).toBeVisible();
   await expect(value).toBeEditable();
   // The project's other variant reads this Evaluate too, so the sweep's reach is asked at the field.

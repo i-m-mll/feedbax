@@ -11,7 +11,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from feedbax import _secure_fs, result_accounts
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.code_validity import AttemptProvenance, CodeTrace, ReceiptEvidence, SourcePath, SourceSnapshot
 from feedbax.contracts.effective_success import Product
@@ -32,11 +31,8 @@ from tests.support.host import job_row, token, wait_until
 from tests.support.object_memo import forget_read_objects, in_host_process
 from tests.support.saved_project import save_project
 from web.e2e.studio.fixtures.report_task_names import report_task_names_project
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 
-
-@pytest.fixture
-def host(inline_host):
-    return inline_host
 
 @contextmanager
 def opened_objects(store: ImmutableArtifactBlobProvider):
@@ -123,11 +119,11 @@ class _SavedReports:
     def backend(self) -> PlanJobReader:
         """A new backend's reader, which has kept nothing."""
         result_accounts._store_accounts.cache_clear()
-        host = SimpleNamespace(
+        inline_host = SimpleNamespace(
             jobs_snapshot=lambda **_: JobsSnapshot(cursor=1, oldest_cursor=0, jobs=self.jobs),
             touched_requests=lambda **_: {"cursor": 1, "requests": []},
         )
-        self.reader = PlanJobReader(host, registries=new_application_registry_bundle())
+        self.reader = PlanJobReader(inline_host, registries=new_application_registry_bundle())
         return self.reader
 
     def read(self):
@@ -301,12 +297,12 @@ def test_a_change_observes_again_only_the_results_that_read_it(tmp_path, monkeyp
     assert (published["observe_files"], published["observe_notice"]) == (1, 0), published
 
 
-def test_a_figure_read_and_a_run_read_only_the_results_they_need(host, tmp_path, monkeypatch):
+def test_a_figure_read_and_a_run_read_only_the_results_they_need(inline_host, tmp_path, monkeypatch):
     """One product must not cost a whole Plan read, and a Run must not read a result once per request."""
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    save_project(ProjectFolderService(tmp_path).root / "reports", report_task_names_project())
+    save_project(ProjectFolderService(tmp_path, application_registries()).root / "reports", report_task_names_project())
     store = ImmutableArtifactBlobProvider(tmp_path / "reports" / "results")
     path = "/api/projects/reports"
 
@@ -327,7 +323,7 @@ def test_a_figure_read_and_a_run_read_only_the_results_they_need(host, tmp_path,
         """The receipts of this Store's jobs, on a Host that other tests also use."""
         return [
             ContentObjectRef.model_validate(job["outcome"]["store_success"])
-            for job in host.jobs() if job["data"].get("manifest_root") == str(store.root)
+            for job in inline_host.jobs() if job["data"].get("manifest_root") == str(store.root)
         ]
 
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
@@ -342,7 +338,7 @@ def test_a_figure_read_and_a_run_read_only_the_results_they_need(host, tmp_path,
             for item in items:
                 if item["disposition"] == "admitted":
                     job = wait_until(lambda: (
-                        row if (row := job_row(host, item["job_id"])) and row["outcome"] is not None else None
+                        row if (row := job_row(inline_host, item["job_id"])) and row["outcome"] is not None else None
                     ))
                     assert job["state"] == "succeeded", job["outcome"]
             return items
@@ -389,4 +385,4 @@ def test_a_figure_read_and_a_run_read_only_the_results_they_need(host, tmp_path,
             service.folders, settled, run_keys=keys, token=token("damaged"),
         )
         admitted = [item.job_id for item in rerun.items if item.disposition == "admitted"]
-        assert figure.request_id in {job_row(host, job_id)["request"] for job_id in admitted}
+        assert figure.request_id in {job_row(inline_host, job_id)["request"] for job_id in admitted}

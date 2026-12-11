@@ -11,7 +11,6 @@ import jax.numpy as jnp
 import jax.random as jr
 import pytest
 
-from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler import GraphCompilationError
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from feedbax.compiler.serialization import graph_to_spec
@@ -24,6 +23,7 @@ from feedbax.builtins.mechanics.force_fields import (
     ThresholdLatchedForceParams,
 )
 from feedbax.runtime.state import CartesianState
+from tests.support.application_registry import installed_component_registry
 
 
 REVISION = 3
@@ -282,7 +282,8 @@ def test_inactive_nonfinite_target_has_zero_position_gradient() -> None:
 
 
 def test_graphspec_round_trip_preserves_trigger_latch_ramp_and_selector_identity() -> None:
-    graph = spec_to_graph(_graph_spec(), ComponentRegistry())
+    registry = installed_component_registry()
+    graph = spec_to_graph(_graph_spec(), registry)
     component = graph.nodes["load"]
 
     assert isinstance(component, ThresholdLatchedForce)
@@ -290,7 +291,7 @@ def test_graphspec_round_trip_preserves_trigger_latch_ramp_and_selector_identity
     assert component.direction == "increasing"
     assert component.dt == pytest.approx(0.1)
 
-    roundtrip = graph_to_spec(graph)
+    roundtrip = graph_to_spec(graph, registry)
     node = roundtrip.nodes["load"]
     assert node.type == "feedbax.ThresholdLatchedForce"
     assert node.revision == REVISION
@@ -308,14 +309,15 @@ def test_graphspec_round_trip_preserves_trigger_latch_ramp_and_selector_identity
 
 
 def test_target_relative_graphspec_round_trip_preserves_frame_selectors() -> None:
-    graph = spec_to_graph(_target_relative_graph_spec(), ComponentRegistry())
+    registry = installed_component_registry()
+    graph = spec_to_graph(_target_relative_graph_spec(), registry)
     component = graph.nodes["load"]
 
     assert component.state_selector == PlanarTargetRelativeSelector(
         position_path=("pos",),
         target_path=("goal",),
     )
-    node = graph_to_spec(graph).nodes["load"]
+    node = graph_to_spec(graph, registry).nodes["load"]
     assert node.revision == REVISION
     assert node.params["state_selector"] == {
         "kind": "planar_target_relative",
@@ -327,7 +329,7 @@ def test_target_relative_graphspec_round_trip_preserves_frame_selectors() -> Non
 
 @pytest.fixture(scope="module")
 def compiled_target_relative_rollout():
-    graph = spec_to_graph(_target_relative_graph_spec(), ComponentRegistry())
+    graph = spec_to_graph(_target_relative_graph_spec(), installed_component_registry())
     initial_position = jnp.zeros(2)
     targets = jnp.broadcast_to(initial_position, (3, 2))
     incoming_force = jnp.array([0.5, 0.25])
@@ -397,18 +399,18 @@ def test_revision_one_fixed_selector_migrates_to_current() -> None:
     del raw["input_bindings"]["target"]
     spec = GraphSpec.model_validate(raw)
 
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     graph = spec_to_graph(spec, registry)
 
     assert graph.nodes["load"].state_selector == StateSelector(("pos", 0))
-    migrated = graph_to_spec(graph).nodes["load"]
+    migrated = graph_to_spec(graph, registry).nodes["load"]
     assert migrated.revision == REVISION
     assert migrated.params["state_selector"] == {"kind": "fixed", "path": ["pos", 0]}
     assert migrated.params["lateral_force"] == pytest.approx(0.0)
 
 
 def test_unknown_parameter_schema_version_is_rejected_without_a_migration() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
 
     with pytest.raises(GraphCompilationError, match="No component migration registered") as exc:
         spec_to_graph(
@@ -424,7 +426,7 @@ def test_unknown_parameter_schema_version_is_rejected_without_a_migration() -> N
 
 @pytest.mark.parametrize("dt", [0.0, -0.01, float("inf"), float("nan")])
 def test_python_and_registry_share_positive_finite_timestep(dt) -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     with pytest.raises(ValueError):
         ThresholdLatchedForce(dt=dt)
     with pytest.raises(ValueError):
@@ -434,7 +436,7 @@ def test_python_and_registry_share_positive_finite_timestep(dt) -> None:
 def test_portable_defaults_reset_edits_and_legacy_evidence_share_contract() -> None:
     from feedbax.builtins.mechanics.force_fields import CurlField
 
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     direct = ThresholdLatchedForce().prepare()
     built = registry.get("feedbax.ThresholdLatchedForce").params.build({})
     assert direct.configuration() == built.configuration()

@@ -21,9 +21,10 @@ from uuid import UUID
 
 import httpx
 
-from feedbax.application.project_writer import dump_text_project
+from feedbax.application.composition import load_application
+from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.contracts.project import Project
-from feedbax.contracts.project_io import ProjectConfiguration
+from feedbax.contracts.project_io import ProjectConfiguration, dump_text_project
 from feedbax.desktop.connection import Window
 from feedbax.examples import load_shipped_projects
 
@@ -64,7 +65,9 @@ def subject_project(*, updates: int, interval: int) -> Project:
 def write_project(folder: Path, project: Project) -> None:
     """Write ``project`` into the new ``folder``, whose Store is its own ``results`` directory."""
     folder.mkdir(parents=True)
-    for name, data in dump_text_project(project, ProjectConfiguration(project=folder.name, store="results")).items():
+    configuration = ProjectConfiguration(project=folder.name, store="results")
+    regions = StoredRegionRegistries(load_application().bundle)
+    for name, data in dump_text_project(project, configuration, registries=regions).items():
         path = folder / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)

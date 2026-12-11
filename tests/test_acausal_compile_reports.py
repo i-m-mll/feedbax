@@ -12,22 +12,14 @@ from feedbax.contracts.domain import (
     DomainDiagnostic,
     derive_compile_status,
 )
-from feedbax.contracts.graph import (
-    ComponentSpec,
-    GraphProject,
-    GraphSpec,
-    SemanticAnchor,
-    WorkspaceDocument,
-)
+from feedbax.contracts.graph import ComponentSpec
 from feedbax.compiler.acausal_compiler import compile_acausal_authoring_report
 from feedbax.builtins.templates.mechanics_templates import two_link_arm_6muscle_template_graph
-
-
-pytestmark = pytest.mark.feedbax_contract
+from tests.support.application_registry import installed_component_registry
 
 
 def _registry() -> ComponentRegistry:
-    return ComponentRegistry()
+    return installed_component_registry()
 
 
 def _report(graph: AcausalGraphSpec) -> DomainCompileReport:
@@ -341,37 +333,6 @@ def test_nested_unbalanced_composite_reports_local_offender() -> None:
     assert "spring" in diagnostic.message
     assert diagnostic.counts is not None
     assert diagnostic.counts["equations"] != diagnostic.counts["unknowns"]
-
-
-def test_graph_project_drops_old_compile_report_versions() -> None:
-    project = GraphProject.model_validate(
-        {
-            "metadata": {
-                "name": "demo",
-                "created_at": "2026-01-01T00:00:00+00:00",
-                "updated_at": "2026-01-01T00:00:00+00:00",
-            },
-            "graph": GraphSpec().model_dump(mode="json"),
-            "workspace_document": WorkspaceDocument(
-                semantic_root=SemanticAnchor(
-                    semantic_document_sha256="0" * 64,
-                    authored_path="/graph",
-                )
-            ).model_dump(mode="json"),
-            "compile_reports": {
-                "plant": {
-                    "schema_id": "feedbax.spec.domain_compile_report",
-                    "schema_version": "feedbax.spec.domain_compile_report.v0",
-                    "status": "ok",
-                    "interior_content_hash": "abc",
-                    "diagnostics": [],
-                    "summary": {},
-                }
-            },
-        }
-    )
-
-    assert project.compile_reports is None
 
 
 def test_compile_report_is_stale_after_an_interior_edit() -> None:

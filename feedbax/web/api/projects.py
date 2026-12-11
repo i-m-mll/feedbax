@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Annotated
+from typing import Annotated, NamedTuple
 
 from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Query, Request, Response
 
@@ -26,7 +26,6 @@ from feedbax.contracts.studio_loaded_model import (
 from feedbax.contracts.studio_removed_runs import StudioRemovedRuns, StudioRemovedRunsRequest
 from feedbax.contracts.studio_authoring import (
     StudioAuthoringCatalog,
-    StudioAuthoringSurface,
     StudioInputBindingEdit,
     StudioInputBindingRequest,
     StudioTrainAuthoring,
@@ -120,13 +119,6 @@ def _project_response[Result](response: Response, operation: Callable[[], Result
     return snapshot
 
 
-@router.get("/authoring/schema")
-def read_authoring_surface(request: Request, response: Response) -> StudioAuthoringSurface:
-    from feedbax.studio.authoring import authoring_surface
-
-    return _project_response(response, lambda: authoring_surface(request.app.state.bootstrap_state))
-
-
 @router.get("/authoring/catalog")
 def read_authoring_catalog(request: Request, response: Response) -> StudioAuthoringCatalog:
     from feedbax.studio.authoring import studio_authoring_catalog
@@ -165,7 +157,7 @@ def read_train_authoring(
         step = snapshot.project.steps.get(step_id)
         try:
             projection = project_train_fields(
-                snapshot.project, step_id, bundle.training_methods, body.change, selection,
+                snapshot.project, step_id, bundle, body.change, selection,
                 read_plan=(
                     lambda keys: plans.read(keys).plan
                 ) if planned or (step is not None and step.kind == "evaluate") else None,
@@ -232,7 +224,7 @@ def project_train_numeric_fields(
         )
         try:
             projection = project_numeric_fields(
-                snapshot.project, step_id, bundle.training_methods, bundle.expression_functions, body, selection,
+                snapshot.project, step_id, bundle, bundle.expression_functions, body, selection,
                 (lambda keys: plans.read(keys).plan)
                 if planned else None,
             )
@@ -403,7 +395,7 @@ def read_scene_geometry(
                 except ValueError as error:
                     planned = diagnostic_detail(error)
             drawn = prepare_scene_geometry(
-                snapshot.project, body.document_id, body.draw, bundle.components,
+                snapshot.project, body.document_id, body.draw, bundle,
                 planned=planned, retained=retained,
             )
         except JobNotFound as error:
@@ -441,7 +433,7 @@ def patch_project(
     background: BackgroundTasks,
 ) -> StudioProjectSnapshot:
     folders = request.app.state.project_folders
-    snapshot = _project_response(response, lambda: folders.patch(project_id, body))
+    snapshot = _project_response(response, lambda: folders.patch_snapshot(project_id, body))
     background.add_task(_compile_saved_revision, folders, project_id, snapshot.revision)
     return snapshot
 
@@ -467,9 +459,8 @@ def replay_project(
 def review_model_connections(
     project_id: ProjectName, body: ModelConnectionReviewRequest, request: Request, response: Response,
 ) -> ModelConnectionReview:
-    bundle = request.app.state.bootstrap_state.bundle
     return _project_response(
-        response, lambda: request.app.state.project_folders.review_model_connections(project_id, body, bundle)
+        response, lambda: request.app.state.project_folders.review_model_connections(project_id, body)
     )
 
 
@@ -489,9 +480,8 @@ def read_model_projection(
 def edit_model(
     project_id: ProjectName, body: ModelEditRequest, request: Request, response: Response,
 ) -> ModelEditResponse:
-    components = request.app.state.bootstrap_state.bundle.components
     return _project_response(
-        response, lambda: request.app.state.project_folders.edit_model(project_id, body, components)
+        response, lambda: request.app.state.project_folders.edit_model(project_id, body)
     )
 
 
@@ -539,7 +529,7 @@ def read_evaluate_model(
     try:
         return _project_response(
             response, lambda: read_evaluate_model(
-                request.app.state.project_folders, project_id, body, request.app.state.bootstrap_state.bundle.components,
+                request.app.state.project_folders, project_id, body,
             ).state,
         )
     except (KeyError, ValueError) as error:
@@ -667,6 +657,13 @@ def command_project_member(
     )
 
 
+class FolderChanges(NamedTuple):
+    revisions: list[StudioProjectRevision]
+    """The folders whose saved revision changed."""
+    unreadable: list[str]
+    """The folders that could be read and now cannot."""
+
+
 class ProjectRevisionWatch:
     """Reconcile one connection's folder revisions against current file observations."""
 
@@ -675,9 +672,10 @@ class ProjectRevisionWatch:
         self._folders = folders
         self._fingerprints: dict[str, object] = {}
         self._revisions: dict[str, StudioProjectRevision] = {}
+        self._unreadable: set[str] = set()
 
-    def changed(self) -> list[StudioProjectRevision]:
-        revisions = []
+    def changed(self) -> FolderChanges:
+        revisions, unreadable = [], []
         for folder in self._folders:
             try:
                 fingerprint = self._service.fingerprint(folder)
@@ -686,9 +684,13 @@ class ProjectRevisionWatch:
                 revision = self._service.revision(folder)
             except (ProjectFolderInvalid, OSError):
                 self._fingerprints.pop(folder, None)
+                if folder not in self._unreadable:
+                    self._unreadable.add(folder)
+                    unreadable.append(folder)
                 continue
+            self._unreadable.discard(folder)
             self._fingerprints[folder] = fingerprint
             if revision != self._revisions.get(folder):
                 self._revisions[folder] = revision
                 revisions.append(revision)
-        return revisions
+        return FolderChanges(revisions, unreadable)

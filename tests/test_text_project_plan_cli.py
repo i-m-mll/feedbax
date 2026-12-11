@@ -11,8 +11,7 @@ from feedbax.contracts.base import sha256_bytes
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import STUDIO_WRITE_LOCK_FILENAME
 from feedbax.planner.project_plan import PlanRequest, PlanRequests, RunKey, compile_project, diff_plan_requests
-from feedbax.application.composition import load_application
-from feedbax.planner.project_plan_io import dump_plan_requests, load_plan_requests
+from feedbax.planner.plan_requests import dump_plan_requests, load_plan_requests
 from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.request_specs import EvaluationRequestSpec
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -22,6 +21,7 @@ from tests.support.managed_train_fixture import managed_evaluation_step, managed
 from tests.support.project_analyze_plan import _operations
 from tests.support.text_project_plan_cli import _edit, _files, write_walkthrough
 from tests.support.saved_project import save_project
+from tests.support.application_registry import application_registries
 
 
 def test_cli_review_keeps_managed_source_addresses(tmp_path, capsys):
@@ -89,9 +89,11 @@ def test_cli_review_keeps_managed_source_addresses(tmp_path, capsys):
     baseline = tmp_path / "baseline.json"
     assert main(["plan", str(root), "--out", str(baseline)]) == 0
     capsys.readouterr()
-    archived, scope = load_plan_requests(baseline.read_bytes(), load_application().bundle)
+    archived, scope = load_plan_requests(baseline.read_bytes(), application_registries())
     assert dump_plan_requests(archived, scope) == baseline.read_bytes()
-    assert replace(archived, source_index=None) == PlanRequests.from_plan(compile_project(Project.model_validate(base)))
+    assert replace(archived, source_index=None) == PlanRequests.from_plan(compile_project(
+        Project.model_validate(base), application_registries(),
+    ))
     for path, value, key, before, after in cases:
         edited = deepcopy(base)
         target = edited
@@ -112,7 +114,7 @@ def test_cli_review_keeps_managed_source_addresses(tmp_path, capsys):
 
 def test_saved_source_snapshot_does_not_follow_project_mutations():
     project = managed_train_project()
-    original = PlanRequests.from_plan(compile_project(project, capture_sources=True))
+    original = PlanRequests.from_plan(compile_project(project, application_registries(), capture_sources=True))
     original_bytes = dump_plan_requests(original, None)
     with editing(project, "point-mass") as model:
         model["step_seconds"] = "20 ms"
@@ -224,8 +226,8 @@ def test_cli_review_matches_studio_authoring_and_detects_report_drift(
     saved = root / "plan.json"
     files["plan.json"] = saved.read_bytes()
     assert _files(root) == files
-    review, scope = load_plan_requests(files["plan.json"], load_application().bundle)
-    folders = ProjectFolderService(tmp_path, operations=_operations())
+    review, scope = load_plan_requests(files["plan.json"], application_registries())
+    folders = ProjectFolderService(tmp_path, application_registries(operations=_operations()))
     api = folders.read_plan(root.name, revision=None).plan
     assert not api.diagnostics and scope is None
     assert replace(review, source_index=None) == PlanRequests.from_plan(api)
@@ -263,7 +265,7 @@ def test_saved_plan_keeps_figure_edges_and_reports_removed_requests(tmp_path, ca
     assert main([*plan, "--out", str(baseline)]) == 0
     capsys.readouterr()
     initial = baseline.read_bytes()
-    _, scope = load_plan_requests(initial, load_application().bundle)
+    _, scope = load_plan_requests(initial, application_registries())
     assert scope == ("default",)
     _edit(root, files, "velocity-figure", lambda document: document.update(theme="plotly_dark"))
     assert main(["plan", str(root), "--check", str(baseline)]) == 1
@@ -349,8 +351,8 @@ def test_cli_and_managed_plan_share_a_project_relative_figure_pin(tmp_path, caps
     assert main(["plan", str(root), "--out", str(shared)]) == 2
     assert "review file overlaps an authored project file" in capsys.readouterr().err
     assert shared.read_bytes() == raw
-    review, _ = load_plan_requests(baseline.read_bytes(), load_application().bundle)
-    folders = ProjectFolderService(tmp_path, operations=_operations())
+    review, _ = load_plan_requests(baseline.read_bytes(), application_registries())
+    folders = ProjectFolderService(tmp_path, application_registries(operations=_operations()))
     settled = folders.read_plan("reaching", revision=None)
     assert not settled.plan.diagnostics
     assert PlanRequests.from_plan(settled.plan) == replace(review, source_index=None)
@@ -390,7 +392,7 @@ def test_portable_review_factors_nested_fields_and_keeps_null_and_arrays():
     assert data["schema_version"] == "feedbax.project-plan.v2"
     assert group["common"]["spec"]["params"]["nested"] == {"shared": [None, True]}
     assert group["requests"][first.id]["spec"]["params"]["nested"] == {"choice": None}
-    restored, scope = load_plan_requests(encoded, load_application().bundle)
+    restored, scope = load_plan_requests(encoded, application_registries())
     assert restored == original
     assert scope == ("default",)
     assert list(restored.entries) == list(original.entries)
@@ -402,17 +404,17 @@ def test_portable_review_factors_nested_fields_and_keeps_null_and_arrays():
     residual = shared_override["request_groups"][0]["requests"][first.id]
     residual["spec"]["params"]["nested"]["shared"] = [None, True]
     with pytest.raises(ValueError, match="repeats shared field"):
-        load_plan_requests(json.dumps(shared_override).encode(), load_application().bundle)
+        load_plan_requests(json.dumps(shared_override).encode(), application_registries())
 
     changed_identity = deepcopy(data)
     residual = changed_identity["request_groups"][0]["requests"][first.id]
     residual["spec"]["params"]["nested"]["choice"] = False
     with pytest.raises(ValueError, match="does not match"):
-        load_plan_requests(json.dumps(changed_identity).encode(), load_application().bundle)
+        load_plan_requests(json.dumps(changed_identity).encode(), application_registries())
 
     old = {"schema_version": "feedbax.project-plan.v1", "entries": [], "requests": {}, "documents": {}}
     with pytest.raises(ValueError, match="schema_version"):
-        load_plan_requests(json.dumps(old).encode(), load_application().bundle)
+        load_plan_requests(json.dumps(old).encode(), application_registries())
 
 
 @pytest.mark.parametrize(("before", "after"), (
@@ -437,9 +439,9 @@ def test_review_attributes_opaque_parameter_edits(before, after):
             },
             "documents": authored.documents,
         })
-        plan = compile_project(project, capture_sources=True)
+        plan = compile_project(project, application_registries(), capture_sources=True)
         assert not plan.diagnostics
-        return load_plan_requests(dump_plan_requests(PlanRequests.from_plan(plan), None), load_application().bundle)[0]
+        return load_plan_requests(dump_plan_requests(PlanRequests.from_plan(plan), None), application_registries())[0]
 
     result = diff_plan_requests(review(before), review(after))[key]
     assert result.path == "payload.params.a.b/x"

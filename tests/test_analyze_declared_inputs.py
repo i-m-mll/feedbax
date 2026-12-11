@@ -13,6 +13,7 @@ from feedbax.web.services.trial_scope import preview_stored
 from tests.support.saved_project import save_project
 from tests.support.managed_dynamics_operations import dynamics_project
 from tests.support.project_analyze_plan import _operations
+from tests.support.application_registry import application_regions, application_registries
 
 _KEY = RunKey("default", "analyze", "default")
 _TASK = {"kind": "task", "source": {"document": "simple-reaches-task"}}
@@ -33,15 +34,17 @@ def _undeclared(*, twice: bool = False) -> Project:
 
 def _declare(project, operations, element, role, binding, chosen=("analyze",)):
     change = StudioAnalyzeDeclare(kind="declare", element=element, role=role, binding=binding)
+    registries = application_registries(operations=operations)
     stored, _ = analyze_edit(
-        project, compile_project(project, operations=operations), _KEY, "dynamics-analysis", change,
-        frozenset(chosen), operations, None,
+        project, compile_project(project, registries), _KEY, "dynamics-analysis", change,
+        frozenset(chosen), operations, None, application_regions(),
+        compile_candidate=lambda candidate: compile_project(candidate, registries),
     )
     return preview_stored(project, stored)
 
 
 def _roots_problems(project, operations, step="analyze"):
-    plan = compile_project(project, operations=operations)
+    plan = compile_project(project, application_registries(operations=operations))
     return [problem.detail for problem in plan.diagnostics if problem.step == step and problem.element == "roots"]
 
 
@@ -77,7 +80,7 @@ def test_each_declared_input_is_named_by_what_it_reads(tmp_path):
     project["steps"]["rollout"]["label"] = "Swept rollout"
     project["documents"]["simple-reaches-task"]["label"] = "Reaches task"
     project["documents"]["dynamics-analysis"]["payload"]["inputs"]["spare"] = {"kind": "model"}
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     save_project(folders.root / "dynamics", Project.model_validate(project))
     with TestClient(create_app(projects_dir=folders.root, automatic_run="off")) as client:
         response = client.post("/api/projects/dynamics/authoring/analyze", json={

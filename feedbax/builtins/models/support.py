@@ -2,9 +2,7 @@
 
 from itertools import chain, zip_longest
 
-from feedbax._vendor.jax_cookbook import identity as identity_func
-
-__all__ = ["identity_func", "interleave_unequal"]
+__all__ = ["interleave_unequal"]
 
 
 def interleave_unequal(*args):

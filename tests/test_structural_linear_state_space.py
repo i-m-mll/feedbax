@@ -6,7 +6,6 @@ import jax.numpy as jnp
 import jax.random as jr
 import pytest
 
-from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.graph import (
     ComponentSpec,
     GraphSpec,
@@ -23,6 +22,7 @@ from feedbax.builtins.mechanics.linear_state_space import (
     structural_linear_transition,
 )
 from feedbax.runtime.graph import init_state_from_component
+from tests.support.application_registry import installed_component_registry
 
 
 def _spec(*, active: bool = False) -> GraphSpec:
@@ -193,10 +193,10 @@ def test_signed_and_nominal_structural_variants(
 
 
 def test_graphspec_round_trip_preserves_structural_identity() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     graph = spec_to_graph(_spec(active=True), registry)
     graph = eqx.tree_at(lambda model: model.nodes["plant"].state_index.init.vector, graph, jnp.array([3.0, 4.0]))
-    round_tripped = graph_to_spec(graph)
+    round_tripped = graph_to_spec(graph, registry)
     node = round_tripped.nodes["plant"]
 
     assert node.type == "feedbax.StructuralLinearStateSpace"
@@ -207,7 +207,7 @@ def test_graphspec_round_trip_preserves_structural_identity() -> None:
 
 
 def test_sparse_graphspec_round_trip_preserves_canonical_entry_identity() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     graph = spec_to_graph(_sparse_spec(), registry)
     component = graph.nodes["plant"]
     assert isinstance(component, StructuralLinearStateSpace)
@@ -222,7 +222,7 @@ def test_sparse_graphspec_round_trip_preserves_canonical_entry_identity() -> Non
         key=jr.PRNGKey(0),
     )
 
-    round_tripped = graph_to_spec(graph)
+    round_tripped = graph_to_spec(graph, registry)
     node = round_tripped.nodes["plant"]
 
     assert jnp.allclose(outputs["state"], jnp.asarray([0.0, 0.0, 1.0, 0.75]))
@@ -238,7 +238,7 @@ def test_sparse_graphspec_round_trip_preserves_canonical_entry_identity() -> Non
     }
     assert (
         graph_to_spec(
-            spec_to_graph(GraphSpec.model_validate_json(round_tripped.model_dump_json()), registry)
+            spec_to_graph(GraphSpec.model_validate_json(round_tripped.model_dump_json()), registry), registry,
         )
         .nodes["plant"]
         .params["delta_A"]
@@ -247,7 +247,7 @@ def test_sparse_graphspec_round_trip_preserves_canonical_entry_identity() -> Non
 
     edited_A = component.A.at[0, 0].set(2.0)
     edited_model = eqx.tree_at(lambda model: model.nodes["plant"].A, graph, edited_A)
-    edited_model_spec = graph_to_spec(edited_model).nodes["plant"]
+    edited_model_spec = graph_to_spec(edited_model, registry).nodes["plant"]
     assert edited_model_spec.params["A"] == edited_A.tolist()
     assert edited_model_spec.params["delta_A"] == node.params["delta_A"]
 
@@ -256,7 +256,7 @@ def test_sparse_graphspec_round_trip_preserves_canonical_entry_identity() -> Non
         graph,
         edited_delta,
     )
-    edited_spec = graph_to_spec(edited)
+    edited_spec = graph_to_spec(edited, registry)
     assert edited_spec.nodes["plant"].params["delta_A"] == edited_delta.tolist()
     reloaded = spec_to_graph(edited_spec, registry).nodes["plant"]
     assert jnp.array_equal(
@@ -301,8 +301,9 @@ def test_nested_component_revision_migration_preserves_sparse_precision() -> Non
             )
         },
     )
+    registry = installed_component_registry()
     with jax.enable_x64(True):
-        graph = spec_to_graph(spec, ComponentRegistry())
+        graph = spec_to_graph(spec, registry)
         component = graph.nodes["wrapper"].nodes["plant"]
 
     assert (
@@ -313,7 +314,7 @@ def test_nested_component_revision_migration_preserves_sparse_precision() -> Non
         )
         == high_precision
     )
-    round_tripped = graph_to_spec(graph)
+    round_tripped = graph_to_spec(graph, registry)
     node = round_tripped.subgraphs["wrapper"].nodes["plant"]
     assert node.revision == 3
     assert node.params["delta_A"] == nested_delta
@@ -382,6 +383,6 @@ def test_sparse_graphspec_rejects_invalid_entries(
     )
 
     with pytest.raises(ValueError, match=match):
-        spec_to_graph(invalid, ComponentRegistry())
+        spec_to_graph(invalid, installed_component_registry())
 
 

@@ -20,17 +20,13 @@ from feedbax.contracts.objective_document import StoredObjectiveDocument
 from feedbax.contracts.project import Project
 from feedbax.contracts.stored_model import StoredModelDocument
 from feedbax.planner.project_plan import RunKey, compile_project
-from feedbax.tasks.document import TaskParameters
 from tests.support.checked_runs import whole_train_runs
 from tests.support.hang import HANG_SECONDS
 from tests.support.linearize import _port
 from tests.support.trial_gain import DRIVE, MODULATION, RESPONSE, _model, _pair, _task, component, managed_project, wire
+from tests.support.rollout_evaluation import evaluate_trials
 from tests.support.saved_project import save_project
-
-
-@pytest.fixture
-def host(inline_host):
-    return inline_host
+from tests.support.application_registry import application_registries
 
 
 _APPLIED = _port("outputs", "applied", "output")
@@ -39,8 +35,8 @@ _APPLIED = _port("outputs", "applied", "output")
 def _evaluate(pair, ids, seed):
     graph = pair.executable.graph
     plant = graph.get_node(("plant",))
-    return pair.execution.evaluate(
-        graph, None, TaskParameters(), key=jax.random.key(seed), trial_ids=ids,
+    return evaluate_trials(
+        pair.execution, None, graph, seed=seed, trial_ids=ids,
         capture_state=lambda state, carry: plant.state_view(state).vector,
     )
 
@@ -207,7 +203,7 @@ def test_trial_gain_held_to_a_smaller_limit_stays_within_it_and_keeps_every_gain
 def test_plan_names_holdable_model_signals_without_making_display_names_part_of_the_request():
     raw = managed_project()
     key = RunKey("default", "analyze", "default")
-    first = compile_project(Project.model_validate(raw)).row(key)
+    first = compile_project(Project.model_validate(raw), application_registries()).row(key)
     (gain,) = first.requests("gain")
     address = MODULATION.model_dump(mode="json")
     choices = first.model_selector_choices["gain"]["hold"]
@@ -218,7 +214,7 @@ def test_plan_names_holdable_model_signals_without_making_display_names_part_of_
 
     renamed = deepcopy(raw)
     renamed["documents"]["model"]["payload"]["interior"]["components"]["modulation"]["label"] = "Command disturbance"
-    second = compile_project(Project.model_validate(renamed)).row(key)
+    second = compile_project(Project.model_validate(renamed), application_registries()).row(key)
     (same_gain,) = second.requests("gain")
     assert gain.request_id == same_gain.request_id
     new_label = next(label for value, label in second.model_selector_choices["gain"]["hold"] if value == address)
@@ -233,7 +229,7 @@ def test_plan_names_holdable_model_signals_without_making_display_names_part_of_
     operations["invalid-about"] = deepcopy(operations["gain"]) | {
         "label": "Requested one step", "params": parameters | {"about": 0},
     }
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     refused = plan.row(key)
     assert not refused.requests("invalid-hold") and not refused.requests("invalid-about")
     assert {problem.path for problem in plan.diagnostics} == {
@@ -242,18 +238,18 @@ def test_plan_names_holdable_model_signals_without_making_display_names_part_of_
     }
 
 
-def test_saved_trial_gain_returns_one_gain_per_task_member_in_studio(host, tmp_path, monkeypatch):
+def test_saved_trial_gain_returns_one_gain_per_task_member_in_studio(inline_host, tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
     from feedbax.web.app import create_app
     from feedbax.web.services.project_folder import ProjectFolderService
     from tests.support.host import job_row, token, wait_until
 
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    host.policy(compute=1, light=1)
-    folders = ProjectFolderService(tmp_path)
+    inline_host.policy(compute=1, light=1)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "gain", Project.model_validate(managed_project()))
     url = "/api/projects/gain"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
@@ -266,7 +262,7 @@ def test_saved_trial_gain_returns_one_gain_per_task_member_in_studio(host, tmp_p
         (item,) = admitted.json()["items"]
         assert item["disposition"] == "admitted", item
         job = wait_until(lambda: (
-            row if (row := job_row(host, item["job_id"])) and row["outcome"] is not None else None
+            row if (row := job_row(inline_host, item["job_id"])) and row["outcome"] is not None else None
         ))
         assert job["state"] == "succeeded", job["outcome"]
         window = whole_train_runs(client, "gain", revision)["window_map"]

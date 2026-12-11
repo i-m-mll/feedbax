@@ -18,11 +18,11 @@ import pytest
 from feedbax.host import HostClient, HostError
 from feedbax.host.client import StdioAttachment
 from feedbax.orchestration.runpod import SubprocessRunPodTransport
-from feedbax.orchestration.session_jobs import SessionJobs
 from feedbax.persistence.ssh_store import SSHStoreConnection
-from tests.support.session_venue import LocalVenueProvider
+from tests.support.session_venue import LocalVenueProvider, venue_attach
+from tests.support.store_transport import loopback_store
 from tests.support.host import admit, held_until_released, job_row, run_job, wait_until
-from tests.support.session_rehearsal import _authorization, _driver, _jobs, _request
+from tests.support.session_rehearsal import _authorization, _driver, _request
 from tests.support.hang import HANG_SECONDS
 
 
@@ -88,7 +88,7 @@ def _relay(listener, server_port, stalled, finished) -> bool:
     "OpenSSH's own stall timers expire a silent link, 8 to 18 s, and the stream is replayed."
 )
 @pytest.mark.skipif(sys.platform != "darwin", reason="uses an unprivileged macOS OpenSSH server")
-def test_silent_runpod_ssh_stall_expires_and_replays_the_same_stream(tmp_path, monkeypatch, record_property):
+def test_silent_runpod_ssh_stall_expires_and_replays_the_same_stream(tmp_path, monkeypatch):
     provider = LocalVenueProvider(tmp_path / "venue")
     driver = _driver(tmp_path / "controller", provider)
     request = _request(provider)
@@ -122,7 +122,8 @@ def test_silent_runpod_ssh_stall_expires_and_replays_the_same_stream(tmp_path, m
             listener.listen(1)
             listener.settimeout(HANG_SECONDS)
             monkeypatch.setattr(provider, "client", lambda _resource, _access: ssh_client(port))
-            jobs = SessionJobs(driver, request.id, _jobs)
+            attach = venue_attach(provider, loopback_store(tmp_path / "transfer", tmp_path / "ssh").endpoint.connection)
+            jobs = attach(driver, request.id)
             worker = run_job("held", held_until_released(release) + 'print("finished", flush=True)\n')
             admit(jobs.host, "one-job", worker)
             wait_until(lambda: job_row(jobs.host, worker.id, "running"))
@@ -142,7 +143,6 @@ def test_silent_runpod_ssh_stall_expires_and_replays_the_same_stream(tmp_path, m
                 with pytest.raises(HostError, match="exited with status 255") as error:
                     call.result(timeout=HANG_SECONDS)
                 elapsed = monotonic() - started
-                record_property("ssh_stall_seconds", round(elapsed, 3))
                 assert error.value.code == "disconnected" and 8 < elapsed <= 18  # real clock: OpenSSH's stall timers end the call 8 to 18 s after the freeze
                 assert relay.result(timeout=HANG_SECONDS), "The peer closed before the SSH client detected the stall."
                 assert jobs.history.observation(request.id) == before
@@ -151,7 +151,7 @@ def test_silent_runpod_ssh_stall_expires_and_replays_the_same_stream(tmp_path, m
 
             release.touch()
             wait_until(lambda: job_row(jobs.host, worker.id, "succeeded"))
-            reattached = SessionJobs(driver, request.id, _jobs)
+            reattached = attach(driver, request.id)
             page = reattached.poll()
             assert page["events"] and page["cursor"] > before[1]
             assert all(event["cursor"] > before[1] and event["job_id"] == worker.id for event in page["events"])
@@ -161,9 +161,6 @@ def test_silent_runpod_ssh_stall_expires_and_replays_the_same_stream(tmp_path, m
             )
             assert list(replayed) == page["events"]
             assert reattached.poll()["events"] == []
-            record_property("cursor_before_stall", before[1])
-            record_property("cursor_after_replay", page["cursor"])
-            record_property("replayed_events", len(replayed))
     finally:
         release.touch(exist_ok=True)
         monkeypatch.setattr(provider, "client", local_attach)

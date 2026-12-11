@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import fcntl
 import hashlib
 import os
@@ -14,17 +13,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from subprocess import CalledProcessError, PIPE, run as subprocess_run
-from typing import Any, Literal
+from typing import Any
 
-from pydantic import Field, model_validator
+from pydantic import Field
 
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.execution_schema import (
-    REPO_SNAPSHOT_MANIFEST_SCHEMA_ID,
-    REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION,
-    REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V1 as REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V1,
-    REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V2 as REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V2,
-)
 from feedbax.orchestration.repo_tree import RepoSnapshotError, hash_field, snapshot_tree_identity
 from feedbax._distribution_provenance import (
     PROVENANCE_PATH,
@@ -32,9 +25,6 @@ from feedbax._distribution_provenance import (
     build_provenance_from_git,
     verify_provenance_bytes,
 )
-
-
-REPO_SNAPSHOT_CACHE_DIR_ENV = "FEEDBAX_REPO_SNAPSHOT_CACHE_DIR"
 
 
 class RepoSnapshotSourceFault(RepoSnapshotError):
@@ -67,31 +57,6 @@ class RepoSnapshotRecord(StrictModel):
     )
 
 
-class RepoSnapshotManifest(StrictModel):
-    """Versioned transfer authority for all configured local repositories."""
-
-    schema_id: Literal["feedbax.orchestration.repo_snapshot_manifest"] = (
-        REPO_SNAPSHOT_MANIFEST_SCHEMA_ID
-    )
-    schema_version: Literal["feedbax.orchestration.repo_snapshot_manifest.v3"] = (
-        REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION
-    )
-    repos: dict[str, RepoSnapshotRecord] = Field(default_factory=dict)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _reject_unsupported_version(cls, value: Any) -> Any:
-        if isinstance(value, Mapping):
-            version = value.get("schema_version", REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION)
-            if version != REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION:
-                raise ValueError(
-                    "unsupported repo snapshot manifest schema_version "
-                    f"{version!r}; older manifests cannot prove stable working-tree "
-                    "source provenance and are intentionally not migrated"
-                )
-        return value
-
-
 @dataclass(frozen=True)
 class SealedRepoSnapshot:
     """Local immutable bytes plus their durable transfer record."""
@@ -103,14 +68,6 @@ class SealedRepoSnapshot:
 
 
 @dataclass(frozen=True)
-class SealedRepoSnapshots:
-    """One producer result shared by orchestration and execution planning."""
-
-    manifest: RepoSnapshotManifest
-    snapshots: Mapping[str, SealedRepoSnapshot]
-
-
-@dataclass(frozen=True)
 class _TrackedEntry:
     mode: bytes
     object_id: bytes
@@ -119,52 +76,6 @@ class _TrackedEntry:
     @property
     def path(self) -> Path:
         return Path(os.fsdecode(self.path_bytes))
-
-
-def default_repo_snapshot_cache_dir() -> Path:
-    """Return the per-checkout parent directory for sealed repo-snapshot bytes.
-
-    The sealed cache is a durable content-addressed store, so it must not live in the
-    machine-global temporary directory: every checkout, worktree, test worker, and
-    unrelated process on the host would share one tree, and the operating system's
-    periodic temporary-file reaper is entitled to delete files out of it while leaving
-    the read-only entry directories behind.
-
-    Resolution follows the persistent JAX compilation cache: an explicit
-    `FEEDBAX_REPO_SNAPSHOT_CACHE_DIR` override first, then the Git common directory of
-    the running Feedbax checkout, which keeps sibling checkouts apart while letting
-    worktrees of one checkout share. When Feedbax is not installed from a Git checkout
-    there is no common directory, so the fall-back is a per-installation namespace under
-    the user cache directory.
-    """
-    override = os.environ.get(REPO_SNAPSHOT_CACHE_DIR_ENV)
-    if override:
-        return Path(override).expanduser()
-    package_root = Path(__file__).resolve().parents[2]
-    common_dir = git_common_dir(package_root)
-    if common_dir is not None:
-        return common_dir / "feedbax_repo_snapshots"
-    cache_home = Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser()
-    namespace = hashlib.sha256(os.fsencode(package_root)).hexdigest()[:16]
-    return cache_home / "feedbax" / "repo-snapshots" / namespace
-
-
-def seal_repo_snapshots(
-    repos: Mapping[str, Path | str],
-    *,
-    snapshot_parent: Path | str,
-) -> SealedRepoSnapshots:
-    """Seal exactly the tracked working-tree bytes for configured Git roots."""
-    snapshots = {
-        name: seal_repo_snapshot(name, root, snapshot_parent=snapshot_parent)
-        for name, root in sorted(repos.items())
-    }
-    return SealedRepoSnapshots(
-        manifest=RepoSnapshotManifest(
-            repos={name: snapshot.record for name, snapshot in snapshots.items()}
-        ),
-        snapshots=snapshots,
-    )
 
 
 def seal_repo_snapshot(
@@ -336,44 +247,6 @@ def repo_snapshot_path(parent: Path, name: str, content_sha256: str) -> Path:
     return parent / name_key / content_sha256
 
 
-def restore_repo_snapshots(
-    repos: Mapping[str, Path | str],
-    manifest: RepoSnapshotManifest,
-    *,
-    snapshot_parent: Path | str,
-) -> SealedRepoSnapshots:
-    """Restore and verify sealed local snapshot authority from durable state."""
-    if set(repos) != set(manifest.repos):
-        raise RepoSnapshotError("persisted repo snapshot names do not match configured repos")
-    parent = Path(snapshot_parent).expanduser().resolve()
-    snapshots: dict[str, SealedRepoSnapshot] = {}
-    for name, root in sorted(repos.items()):
-        record = manifest.repos[name]
-        staging_root = repo_snapshot_path(parent, name, record.content_sha256)
-        if not staging_root.is_dir():
-            raise RepoSnapshotCacheFault(f"sealed repo snapshot is unavailable: {staging_root}")
-        if not _cache_entry_matches(staging_root, record.content_sha256, record.file_count):
-            raise RepoSnapshotCacheFault(
-                "sealed snapshot cache entry is damaged: its bytes no longer match the "
-                f"content address holding them: {staging_root}"
-            )
-        _verify_distribution_provenance(staging_root, record)
-        _seal_tree_modes(staging_root)
-        snapshots[name] = SealedRepoSnapshot(
-            name=name,
-            source_root=Path(root).expanduser().resolve(),
-            staging_root=staging_root,
-            record=record,
-        )
-    return SealedRepoSnapshots(manifest=manifest, snapshots=snapshots)
-
-
-def snapshot_manifest_digest(manifest: RepoSnapshotManifest) -> str:
-    """Return the stable identity used to bind snapshot bytes into reuse keys."""
-    payload = manifest.model_dump_json(exclude_none=True, by_alias=True)
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-
 def verify_repo_snapshot(
     root: Path | str,
     *,
@@ -429,60 +302,6 @@ def _add_distribution_provenance(
         )
     destination.write_bytes(encoded)
     return hashlib.sha256(encoded).hexdigest()
-
-
-def _verify_distribution_provenance(root: Path, record: RepoSnapshotRecord) -> None:
-    if record.distribution_provenance_sha256 is None:
-        return
-    path = root.joinpath(*PurePosixPath(PROVENANCE_PATH).parts)
-    try:
-        metadata = path.lstat()
-        if not stat.S_ISREG(metadata.st_mode):
-            raise OSError("not a regular file")
-        encoded = path.read_bytes()
-    except OSError as exc:
-        raise RepoSnapshotCacheFault(
-            f"sealed snapshot distribution provenance is unavailable: {path}"
-        ) from exc
-    if hashlib.sha256(encoded).hexdigest() != record.distribution_provenance_sha256:
-        raise RepoSnapshotCacheFault(
-            f"sealed snapshot distribution provenance digest mismatch: {path}"
-        )
-    try:
-        revision = verify_provenance_bytes(root / "feedbax", encoded)
-    except DistributionProvenanceError as exc:
-        raise RepoSnapshotCacheFault(
-            f"sealed Feedbax distribution provenance is invalid: {exc}"
-        ) from exc
-    if revision != record.commit:
-        raise RepoSnapshotCacheFault(
-            "sealed Feedbax distribution provenance does not match its recorded commit"
-        )
-
-
-def git_common_dir(root: Path) -> Path | None:
-    """Return the Git common directory of a checkout, or None when there is no checkout."""
-    try:
-        result = subprocess_run(
-            [
-                "git",
-                "-C",
-                os.fspath(root),
-                "rev-parse",
-                "--path-format=absolute",
-                "--git-common-dir",
-            ],
-            check=False,
-            stdout=PIPE,
-            stderr=PIPE,
-            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
-        )
-    except OSError:
-        return None
-    if result.returncode != 0:
-        return None
-    common_dir = os.fsdecode(result.stdout).strip()
-    return Path(common_dir).resolve() if common_dir else None
 
 
 def _git(root: Path, *args: str) -> bytes:
@@ -869,21 +688,3 @@ def _remove_tree(root: Path) -> None:
             if not path.is_symlink():
                 path.chmod(0o755 if path.is_dir() else 0o644)
     shutil.rmtree(root)
-
-
-def _main() -> None:
-    parser = argparse.ArgumentParser(description="Verify a sealed Feedbax repo snapshot")
-    parser.add_argument("command", choices=("verify",))
-    parser.add_argument("--root", required=True)
-    parser.add_argument("--content-sha256", required=True)
-    parser.add_argument("--file-count", required=True, type=int)
-    args = parser.parse_args()
-    verify_repo_snapshot(
-        args.root,
-        content_sha256=args.content_sha256,
-        file_count=args.file_count,
-    )
-
-
-if __name__ == "__main__":
-    _main()

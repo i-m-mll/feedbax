@@ -1,14 +1,14 @@
 import { expect, test } from './fixtures/studio';
 import { type APIRequestContext, type CDPSession, type Locator, type Page } from '@playwright/test';
-import { type ModelEditResponse, type ModelFieldResponse, type StudioJobSubmission, type StudioProjectSnapshot } from '../../src/generated/studioContracts';
+import { type ModelEditResponse, type ModelFieldResponse, type StudioJobSubmission } from '../../src/generated/studioContracts';
 import { replayOf } from './fixtures/replay';
 import { summarizeStudioTrace } from './fixtures/studioTrace';
 import { fixture, mapStep, runName, shownRunLabel, runProjectFixture, seedManagedProject, mapCard, stepTrials } from './fixtures/canonicalTrain';
 import { pickRecordedTrial } from './fixtures/controls';
 import { profileProject } from './fixtures/seeds/responsiveness';
 import { trainPlan } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
+import { readSaved, runsTable, tab, windowInspector } from './fixtures/page';
 
 type Samples = { callbacks: number[]; updates: number[]; longTasks: { duration: number; startTime: number }[] };
 type SampleWindow = Window & {
@@ -94,8 +94,8 @@ function statistics(samples: number[]) {
 }
 
 async function measureField(page: Page, context: CDPSession, projectPath: string, modelDocument: string) {
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  const field = inspector.getByRole('textbox', { name: 'Step', exact: true });
+  const inspector = windowInspector(page);
+  const field = inspector.getByRole('textbox', { name: studioName('step'), exact: true });
   await expect(field).toBeEditable({ timeout: 8_000 });
   await field.selectText();
   const value = '0.02 s';
@@ -139,7 +139,7 @@ async function measureField(page: Page, context: CDPSession, projectPath: string
   const cannotRunMarks = planCard.locator(`button[data-result-run][aria-label$=" · Can't run"]`);
   await expect(cannotRunMarks.first()).toBeVisible();
   // The map is busy from the new revision until its plan is shown; the time it settles is recorded in the page.
-  await page.getByRole('region', { name: 'Pipeline Map', exact: true }).last().evaluate((map) => {
+  await page.getByRole('region', { name: studioName('pipelineMap'), exact: true }).last().evaluate((map) => {
     let busy = false;
     const observer = new MutationObserver(() => {
       if (map.getAttribute('aria-busy') === 'true') busy = true;
@@ -174,7 +174,7 @@ async function measureField(page: Page, context: CDPSession, projectPath: string
     const commitWork = chromeWork(beforeCommit, await chromeMetrics(context));
     const commit = await endSamples(page);
     await expect(cannotRunMarks).toHaveCount(cannotRun!);
-    await expect(page.getByRole('region', { name: 'Pipeline Map', exact: true }).last()).not.toHaveAttribute('aria-busy', 'true');
+    await expect(page.getByRole('region', { name: studioName('pipelineMap'), exact: true }).last()).not.toHaveAttribute('aria-busy', 'true');
     const mapSettledAt = await page.evaluate(() => (window as SampleWindow).mapSettledAt);
     if (mapSettledAt === undefined) throw new Error('The map was not busy while the plan of the new revision was read');
     return { keys: value.length, typing, typingWork, commit, commitWork,
@@ -201,8 +201,8 @@ async function measureScroll(page: Page, request: APIRequestContext, context: CD
   expect(planned.every((row) => row.status === 'not_run' && row.request_id)).toBe(true);
   expect(new Set(planned.map((row) => row.request_id)).size).toBe(rowCount);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Runs', exact: true }).click();
-  const table = page.getByRole('table', { name: 'Runs', exact: true });
+  await tab(page, 'runs').click();
+  const table = runsTable(page);
   await expect(table).toHaveAttribute('aria-rowcount', String(rowCount + 1));
   const rows = table.locator('tbody tr[data-index]');
   await expect(rows.first()).toHaveAttribute('data-index', '0');
@@ -294,12 +294,12 @@ async function bringIntoReach(page: Page, model: Locator, header: Locator) {
 }
 
 async function measureDrag(page: Page, model: Locator, context: CDPSession, projectPath: string) {
-  const lock = model.getByRole('button', { name: 'Lock', exact: true });
+  const lock = model.getByRole('button', { name: studioName('lock'), exact: true });
   const card = model.locator('.react-flow__node[data-id="sum-5"]');
   const header = card.locator('header');
   const edge = model.locator('.react-flow__edge[data-id="wire-5-in_0"] .react-flow__edge-path');
   await expect(lock).toBeEnabled();
-  await model.getByRole('button', { name: 'Fit View', exact: true }).click();
+  await model.getByRole('button', { name: studioName('fitView'), exact: true }).click();
   await bringIntoReach(page, model, header);
   const observations = [];
   for (let repetition = 0; repetition < 4; repetition++) {
@@ -340,29 +340,27 @@ async function measureReplay(page: Page, request: APIRequestContext, context: CD
     'web.e2e.studio.fixtures.canonical_evaluate', 'seed', home, 'playback-cadence',
   ));
   const path = '/api/projects/' + project;
-  const opened = await request.get(path);
-  expect(opened.ok()).toBe(true);
-  const saved = await opened.json() as StudioProjectSnapshot;
+  const saved = await readSaved(request, path);
   await page.goto('/?project=' + encodeURIComponent(project));
-  const table = page.getByRole('table', { name: 'Runs', exact: true });
-  const tabs = page.getByRole('tablist', { name: 'Details' });
+  const table = runsTable(page);
+  const tabs = page.getByRole('tablist', { name: studioName('details') });
   const footer = page.locator('[data-studio-focus-region="bottom"]');
   async function selectStep(step: string) {
     await mapStep(page, step).click();
-    await tabs.getByRole('tab', { name: 'Runs', exact: true }).click();
+    await tabs.getByRole('tab', { name: studioName('runs'), exact: true }).click();
   }
   async function run(step: string) {
     await selectStep(step);
     const accepted = page.waitForResponse((response) =>
       response.request().method() === 'POST' && new URL(response.url()).pathname === path + '/train-runs');
     void accepted.catch(() => {});
-    await page.getByRole('button', { name: 'Run', exact: true }).click();
+    await page.getByRole('button', { name: studioName('run'), exact: true }).click();
     const response = await accepted;
     expect(response.status(), await response.text()).toBe(202);
     const [item] = (await response.json() as StudioJobSubmission).items;
     // A run of the seeded project may already hold its result, which the replay reads all the same.
     expect(['admitted', 'reused']).toContain(item.disposition);
-    await expect(table.getByText('Done', { exact: true })).toBeVisible({ timeout: 24_000 });
+    await expect(table.getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible({ timeout: 24_000 });
     return item;
   }
   const train = await run('train');
@@ -375,8 +373,8 @@ async function measureReplay(page: Page, request: APIRequestContext, context: CD
   const trial = recorded[results[result!.result!.job_id]][1].id;
   const row = plan.window_map!.rows.find(({ key }) => key.step === 'baseline')!;
   await table.getByRole('button', { name: runName(shownRunLabel(row)) }).click();
-  await tabs.getByRole('tab', { name: 'Scene', exact: true }).click();
-  const scene = page.getByRole('tabpanel', { name: 'Scene', exact: true });
+  await tabs.getByRole('tab', { name: studioName('scene'), exact: true }).click();
+  const scene = page.getByRole('tabpanel', { name: studioName('scene'), exact: true });
   const cursor = scene.locator('[data-scene-cursor]');
   const responded = page.waitForResponse((response) => response.request().method() === 'POST' &&
     new URL(response.url()).pathname === path + '/evaluate-replay' && response.request().postDataJSON().show?.id === trial);
@@ -390,27 +388,27 @@ async function measureReplay(page: Page, request: APIRequestContext, context: CD
   expect(replay.receipt).toEqual(result?.result?.receipt);
   expect(replay.state_time.length).toBe(81);
   await expect(cursor).toBeVisible();
-  const clock = footer.getByRole('group', { name: 'Clock', exact: true });
-  const scrubber = clock.getByRole('slider', { name: 'Playback Position' });
+  const clock = footer.getByRole('group', { name: studioName('clock'), exact: true });
+  const scrubber = clock.getByRole('slider', { name: studioName('playbackPosition') });
   await expect(scrubber).toHaveValue('0');
   await startSamples(cursor, 'replay', 'replay');
   const before = await chromeMetrics(context);
-  const play = clock.getByRole('button', { name: 'Play', exact: true });
+  const play = clock.getByRole('button', { name: studioName('play'), exact: true });
   await play.evaluate((button) => {
     button.addEventListener('click', () => performance.mark('studio-playing-start'), { once: true });
   });
   await play.click();
-  await expect(clock.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+  await expect(clock.getByRole('button', { name: studioName('pause'), exact: true })).toBeVisible();
   await cursor.evaluate(() => new Promise<void>((done) => {
     let frames = 120;
     requestAnimationFrame(function sample() { if (--frames) requestAnimationFrame(sample); else done(); });
   }));
-  const pause = clock.getByRole('button', { name: 'Pause', exact: true });
+  const pause = clock.getByRole('button', { name: studioName('pause'), exact: true });
   await pause.evaluate((button) => {
     button.addEventListener('click', () => performance.mark('studio-playing-end'), { once: true });
   });
   await pause.click();
-  await expect(clock.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
+  await expect(clock.getByRole('button', { name: studioName('play'), exact: true })).toBeVisible();
   const work = chromeWork(before, await chromeMetrics(context));
   const raw = await endSamples(page);
   const [start, end] = await page.evaluate(() => ['studio-playing-start', 'studio-playing-end'].map(
@@ -435,11 +433,11 @@ test('measures mounted Model, Runs and Scene responsiveness @responsiveness', as
   const { snapshot, projectPath } = await seedManagedProject(request, await profileProject(100));
   await page.goto('/?project=' + encodeURIComponent(snapshot.project_id));
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
-  const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
+  await tab(page, 'model').click();
+  const model = page.getByRole('tabpanel', { name: studioName('model'), exact: true });
   await expect(model.locator('.react-flow__node')).toHaveCount(102);
   await expect(model.locator('.react-flow__edge')).toHaveCount(300);
-  await expect(model.getByRole('button', { name: 'Lock', exact: true })).toBeEnabled();
+  await expect(model.getByRole('button', { name: studioName('lock'), exact: true })).toBeEnabled();
   const context = await page.context().newCDPSession(page);
   await context.send('Performance.enable');
   const trace = info.outputPath('studio-responsiveness-chrome.json');

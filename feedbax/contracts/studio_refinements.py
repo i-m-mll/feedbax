@@ -340,25 +340,6 @@ CROSS_FIELD_REFINEMENTS: dict[str, tuple[CrossFieldRefinement, ...]] = {
             "value.value_form === 'distribution' && value.variation.scope === 'replicate' && value.variation.stochastic_policy != null && value.variation.stochastic_policy !== 'resample_per_replicate'",
         ),
     ),
-
-
-    "WorkspaceDocument": (
-        CrossFieldRefinement(
-            "workspace-document.semantic-root",
-            "WorkspaceDocument semantic_root must target /graph",
-            lambda value: value.semantic_root.authored_path != "/graph",
-            "value.semantic_root.authored_path !== '/graph'",
-        ),
-        CrossFieldRefinement(
-            "workspace-document.anchor-revision",
-            "WorkspaceDocument semantic anchors must target the semantic root revision",
-            lambda value: any(
-                anchor.semantic_document_sha256 != value.semantic_root.semantic_document_sha256
-                for anchor in value.semantic_anchors.values()
-            ),
-            "Object.values(value.semantic_anchors).some((anchor) => anchor.semantic_document_sha256 !== value.semantic_root.semantic_document_sha256)",
-        ),
-    ),
 }
 
 
@@ -548,13 +529,6 @@ CROSS_FIELD_REFINEMENTS.update(
                 "hasDuplicate(value.anchors.map((anchor) => anchor.id)) || hasDuplicate(value.elements.map((element) => element.id)) || (value.reachability != null && !value.anchors.some((anchor) => anchor.id === value.reachability?.origin_anchor)) || value.elements.some((element) => (element.anchors ?? []).some((anchor) => !value.anchors.some((candidate) => candidate.id === anchor)))",
             ),
         ),
-        "DomainMeta": (
-            _typescript_refinement(
-                "domain-meta.identifiers",
-                "domain ids must use the feedbax.domain namespace with non-empty parts",
-                "!validDomainId(value.id) || value.nestable_domains.some((domainId) => !validDomainId(domainId))",
-            ),
-        ),
         "DomainCompileReport": (
             _typescript_refinement(
                 "domain-report.status",
@@ -574,13 +548,6 @@ CROSS_FIELD_REFINEMENTS.update(
                 "workspace-replay.track-dim",
                 "track samples must match dim",
                 "value.samples.some((sample) => sample.length !== value.dim)",
-            ),
-        ),
-        "BatchScheduleOriginSpec": (
-            _typescript_refinement(
-                "batch-schedule.origin",
-                "batch is required only for an absolute schedule origin",
-                "(value.kind === 'absolute' && value.batch == null) || (value.kind !== 'absolute' && value.batch != null)",
             ),
         ),
         "ModelEditRequest": (
@@ -605,87 +572,12 @@ CROSS_FIELD_REFINEMENTS.update(
                 " patch.path === 'model_attachments' || patch.path.startsWith('model_attachments.')))",
             ),
         ),
-        "SelectionSpec": (
-            _typescript_refinement(
-                "selection.identity",
-                "unsupported SelectionSpec schema identity",
-                "value.schema_id !== 'feedbax.spec.selection' || value.schema_version !== 'feedbax.spec.selection.v2'",
-            ),
-            _typescript_refinement(
-                "selection.mode",
-                "selection fields must match selection mode",
-                "(value.mode === 'explicit' && (value.query != null || value.frozen_refs.length > 0 || value.frozen_at != null)) || (value.mode === 'query' && (value.query == null || value.ids.length > 0 || value.frozen_refs.length > 0 || value.frozen_at != null)) || (value.mode === 'frozen' && (value.query == null || value.frozen_refs.length === 0 || value.ids.length > 0))",
-            ),
-        ),
     }
 )
-
-
-REGISTERED_CONSTRAINT_VALIDATORS: dict[str, frozenset[str]] = {
-    "SceneRest": frozenset({"_validate_element_coverage"}),
-    "ScenePlanned": frozenset({"_validate_element_coverage"}),
-    "SceneUnposed": frozenset({"_validate_element_coverage"}),
-    "SceneRecorded": frozenset({"_validate_element_coverage"}),
-    "StudioTrainMetricHistory": frozenset({"_intervals"}),
-    "StudioSetFieldEntry": frozenset({"_entry_label"}),
-    "PlaceCard": frozenset({"_places"}),
-    "SessionTargetProfile": frozenset({"_remote_id"}),
-    "SessionTarget": frozenset({"_remote_id"}),
-    "AddModelAttachment": frozenset({"_attachment", "_wire_hold"}),
-    "ChangeModelAttachment": frozenset({"_attachment"}),
-    "RemoveModelAttachment": frozenset({"_attachment"}),
-    "ModelPorts": frozenset({"_unique_ports"}),
-    "StoredModelPorts": frozenset({"_unique_ports"}),
-    "GraphInterior": frozenset({"_unique_elements"}),
-    "PhysicalInterior": frozenset({"_unique_elements"}),
-    "StoredGraphInterior": frozenset({"_unique_elements"}),
-    "StoredPhysicalInterior": frozenset({"_unique_elements"}),
-    "CompositeComponent": frozenset({"_physical_interface"}),
-    "StoredCompositeComponent": frozenset({"_physical_interface"}),
-    "ModelDocument": frozenset({"_physical_interface"}),
-    "StoredModelDocument": frozenset({"_physical_interface"}),
-    "SparseCooArrayValueSpec": frozenset({"validate_entries"}),
-    "ConstantArrayValueSpec": frozenset({"validate_value"}),
-    "AcausalConnectionSpec": frozenset({"validate_and_canonicalize"}),
-    "TaskTrialSampleRequest": frozenset({"_one_task"}),
-    "TrialDocuments": frozenset({"_one_task"}),
-    "PortableContentObjectRef": frozenset({"_validate_identity"}),
-    "AcausalGraphSpec": frozenset(
-        {"validate_subgraph_family", "reject_component_param_array_values"}
-    ),
-    "AdditiveGraphChannelTargetSpec": frozenset({"validate_target"}),
-    "GraphSpec": frozenset({"validate_subgraph_schema_family", "_unique_wire_ids"}),
-    "StudioValueEnumerableSpec": frozenset({"validate_form_payload"}),
-    "StudioValueVariationSpec": frozenset({"validate_scope_payload"}),
-    "StudioValueSpec": frozenset({"validate_value_variation"}),
-    "WorkspaceDocument": frozenset({"validate_semantic_anchors"}),
-    "DynamicPortPolicy": frozenset({"validate_port_namespace"}),
-    "RepresentationStateAnchorSelectorBinding": frozenset({"validate_anchor_subpath_namespace"}),
-    "RepresentationPlanarChainSpec": frozenset({"validate_frame_ids"}),
-    "RepresentationMusclePathGeometrySpec": frozenset({"validate_unique_ids"}),
-    "RepresentationFrameProvider": frozenset({"validate_provider"}),
-    "RepresentationStyleSpec": frozenset({"validate_style_source"}),
-    "RepresentationElementSpec": frozenset({"validate_registered_renderer"}),
-    "RepresentationSpec": frozenset({"canonicalize_and_validate"}),
-    "DomainMeta": frozenset({"_validate_id", "_validate_nestable_domains"}),
-    "DomainCompileReport": frozenset({"validate_status_matches_diagnostics"}),
-    "StudioTrajectorySampleAxis": frozenset({"validate_values_length"}),
-    "StudioTrajectoryTrack": frozenset({"validate_samples_shape"}),
-    "BatchScheduleOriginSpec": frozenset({"_validate_origin"}),
-    "SelectionSpec": frozenset({"_validate_selection_spec"}),
-    "ModelEditRequest": frozenset({"_variant_has_step"}),
-    "AddSetEntry": frozenset({"_one_set"}),
-    "SetEntryTask": frozenset({"_one_set"}),
-    "ModelProjectionRequest": frozenset({"_entry_scope"}),
-    "ModelConnectionReviewRequest": frozenset({"_entry_scope"}),
-    "ModelAttachmentDefaultsRequest": frozenset({"_entry_scope"}),
-    "Step": frozenset({"_no_model_difference"}),
-}
 
 
 __all__ = [
     "CROSS_FIELD_REFINEMENTS",
     "CrossFieldRefinement",
-    "REGISTERED_CONSTRAINT_VALIDATORS",
     "validate_cross_field_refinements",
 ]

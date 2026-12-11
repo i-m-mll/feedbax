@@ -6,8 +6,8 @@ import { modelSelectionDelayedFeedback, modelSelectionScaledDecode } from './fix
 import { thaw, payloadOf as seedPayload, type Seed } from './fixtures/seeds/registry';
 import { payloadOf } from './fixtures/stored';
 import { wireRoute } from './fixtures/newModel';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { windowInspector } from './fixtures/page';
 
 async function openModel(page: Page, request: Parameters<typeof seedManagedProject>[0], seeded?: Promise<readonly Seed[]>) {
   const files = await (seeded ?? fixture('ordinary-files', '2'));
@@ -18,10 +18,10 @@ async function openModel(page: Page, request: Parameters<typeof seedManagedProje
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
   await page.keyboard.press('Meta+2');
-  const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: 'Model', exact: true });
+  const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: studioName('model'), exact: true });
   await expect(model.locator('.react-flow__node').first()).toBeVisible();
   // Cards and attachments take presses once the Model is editable, which Lock follows.
-  await expect(model.getByRole('button', { name: 'Lock', exact: true })).toBeEnabled();
+  await expect(model.getByRole('button', { name: studioName('lock'), exact: true })).toBeEnabled();
   const edit = () => page.waitForResponse((response) =>
     response.request().method() === 'POST' && new URL(response.url()).pathname === `${projectPath}/model/edit`);
   return { model, errors, edit, saved: Object.keys(saved.interior.components ?? {}).sort() };
@@ -188,10 +188,10 @@ test('Add Hold puts a Hold on the selected wire', async ({ page, request }) => {
   const { model, errors, edit } = await openModel(page, request);
   const [, middle] = await wireRoute(model.locator('.react-flow__edge[data-id="decode"]'));
   await page.mouse.click(middle.x, middle.y);
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  await inspector.getByRole('button', { name: 'Add Attachment', exact: true }).click();
+  const inspector = windowInspector(page);
+  await inspector.getByRole('button', { name: studioName('addAttachment'), exact: true }).click();
   const added = edit();
-  await page.getByRole('menuitem', { name: 'Add Hold', exact: true }).click();
+  await page.getByRole('menuitem', { name: studioName('addHold'), exact: true }).click();
   const response = await added;
   expect(response.request().postDataJSON().command.operation.difference.attachment).toMatchObject({ kind: 'hold' });
   const { result } = await response.json() as ModelEditResponse;

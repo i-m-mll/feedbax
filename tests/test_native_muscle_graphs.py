@@ -5,7 +5,6 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler.serialization import graph_to_spec
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from feedbax.mechanics.geometry import PointMassRadialGeometry, TwoLinkArmMuscleGeometry
@@ -13,12 +12,13 @@ from feedbax.builtins.mechanics.muscles.relu_muscle import ReluMuscle
 from feedbax.builtins.mechanics.muscles.thelen_muscle import RigidTendonHillMuscleThelen
 from feedbax.mechanics.templates import Arm6MuscleRigidTendon, PointMass8MuscleRelu
 from feedbax.runtime.graph import Graph, init_state_from_component
+from tests.support.application_registry import application_registries, installed_component_registry
 from tests.support.graph_compiler_test_support import spec_to_graph
 
 
 @pytest.fixture(scope="module")
 def registry():
-    return ComponentRegistry()
+    return installed_component_registry()
 
 
 @pytest.mark.parametrize("custom", [False, True])
@@ -34,7 +34,7 @@ def test_native_muscles_match_independent_actuator_steps(registry, custom, arm):
                 [0.23, 0.22, 0.25],
             )
             params.update(optimal_muscle_length=0.11, tendon_slack_length=0.0)
-        graph = Arm6MuscleRigidTendon(**params, geometry=geometry)
+        graph = Arm6MuscleRigidTendon(**params, geometry=geometry, components=application_registries().components)
         reference = RigidTendonHillMuscleThelen(**params)
         if not custom:
             portable = registry.get("feedbax.RigidTendonHillMuscleThelen").params.build({})
@@ -51,7 +51,7 @@ def test_native_muscles_match_independent_actuator_steps(registry, custom, arm):
             params.update(tau_activation=0.024, tau_deactivation=0.039)
         n_pairs = 3 if custom else 4
         geometry = PointMassRadialGeometry(n_pairs)
-        graph = PointMass8MuscleRelu(**params, n_pairs=n_pairs)
+        graph = PointMass8MuscleRelu(**params, n_pairs=n_pairs, components=application_registries().components)
         reference = ReluMuscle(**params)
         output = "force_2d"
 

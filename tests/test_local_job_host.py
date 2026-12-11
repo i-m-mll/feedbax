@@ -13,6 +13,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -22,6 +23,7 @@ import pytest
 
 from feedbax.host import AdmissionItem, Edge, HostClient, HostError, Job, Launch
 from tests.support import minimal_worker
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import (
     HELD_UNTIL_STOPPED, admit, held_until_released, job_row, restart, run_job, until_exists, wait_until,
@@ -176,7 +178,6 @@ def test_warm_entrypoint_reports_checkpoint_stop_and_typed_error(local_host, tmp
 
 def test_studio_resume_retires_only_the_continued_attempt(local_host):
     from feedbax.jobs import JobService
-    from feedbax.application.bundle import new_application_registry_bundle
 
     worker = "import os\n" + until_exists('os.environ["FEEDBAX_HOST_STOP_FILE"]') + """
 import json
@@ -681,7 +682,6 @@ def test_real_studio_worker_resume_binds_completion_after_daemon_restart(
     from feedbax.persistence.completion import read_completion_bindings
     from feedbax.host.job_completion import verify_bound_training_completion
     from feedbax.jobs import JobService
-    from feedbax.application.bundle import new_application_registry_bundle
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.effective_success import SuccessView
     from feedbax.persistence.method_checkpoint import LATEST_NAME, retain_checkpoint_evidence
@@ -744,7 +744,7 @@ TrainingLoop.run_block = pause_first_update
 
     request.addfinalizer(close_studio)
     app.state.remote_runs = None
-    app.state.project_folders = ProjectFolderService(tmp_path / "projects")
+    app.state.project_folders = ProjectFolderService(tmp_path / "projects", application_registries())
     app.state.project_plan = ProjectPlanService(app.state.project_folders, service)
     client = TestClient(app)
     raw = document_project(authored_documents())
@@ -822,10 +822,6 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
         visible_consumer,
         _completion_gate(tmp_path, project=project),
     )
-    listed = client.get("/api/submissions", params={"project": project})
-    assert listed.status_code == 200, listed.text
-    assert listed.json() == [submitted.json()]
-    assert client.get(f"/api/submissions/{internal['id']}").status_code == 404
     collision = client.post(run_path, json=submission | {"token": "real-completion"})
     assert collision.status_code == 409, collision.text
     hidden_stop = client.post("/api/jobs/stop", json={"job_ids": [consumer.id], "mode": "force"})
@@ -1466,7 +1462,7 @@ def test_a_read_that_writes_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(Store, "submissions", submissions)
 
     async def probe(host, task):
-        failed = await asyncio.to_thread(_request, host, "submissions", id=None, token=None, project=None)
+        failed = await asyncio.to_thread(_request, host, "submissions", id=None, token=None)
         return failed["error"]["code"], await asyncio.to_thread(_request, host, "record_get", key="written")
 
     assert _run_host(tmp_path, probe) == ("host_failed", {"value": None})

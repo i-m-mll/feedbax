@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from feedbax.application.project_writer import dump_text_project
+from feedbax.contracts.project_io import dump_text_project
+from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.contracts.project_io import ProjectConfiguration, ProjectReadError, parse_text_project_files
 from feedbax.contracts.studio_project import PresentationDocument
 from feedbax.examples import load_shipped_projects
@@ -16,11 +17,12 @@ from feedbax.planner.project_plan import RunKey, compile_project
 from tests.support.compile_projects import (
     analyzed_model, branching, kept_runs, listed_subjects, repeated_report, set_entries, shared_rows,
 )
+from tests.support.application_registry import application_registries
 
 
 def _identities(project):
     """Every request the project's plan makes: each run's, each Analyze element's and render's, and each Report's."""
-    plan = compile_project(project)
+    plan = compile_project(project, application_registries())
     assert not plan.diagnostics
     return plan, {row.key: row.request_id for row in plan.runs} | {
         key: element.request_id for key, element in plan.elements.items()
@@ -29,7 +31,10 @@ def _identities(project):
 
 def _files():
     project = load_shipped_projects()["point-mass-reaching"]
-    files = dump_text_project(project, ProjectConfiguration(project="reaching", store="results"))
+    files = dump_text_project(
+        project, ProjectConfiguration(project="reaching", store="results"),
+        registries=StoredRegionRegistries(application_registries()),
+    )
     return project, files, sorted(name for name in files if name.startswith("steps/"))
 
 
@@ -43,7 +48,10 @@ def _campaign(second_label: str):
     """The set campaign with a second Evaluate of label ``second_label`` beside "Kick check", both read by the
     analysis, whose table prints each run's source step; the Report shows that table."""
     project = load_shipped_projects()["point-mass-set-campaign"]
-    files = dump_text_project(project, ProjectConfiguration(project="campaign", store="results"))
+    files = dump_text_project(
+        project, ProjectConfiguration(project="campaign", store="results"),
+        registries=StoredRegionRegistries(application_registries()),
+    )
     files["steps/kick-check-2.json"] = files["steps/kick-check.json"]
     files = _edited(files, "steps/kick-check-2.json", lambda step: step.update(label=second_label))
 

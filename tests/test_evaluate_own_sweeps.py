@@ -2,8 +2,6 @@
 
 import numpy as np
 import pytest
-
-from feedbax.application.composition import load_application
 from feedbax.contracts.project import Project
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.task_document import TaskDocument
@@ -14,6 +12,7 @@ from tests.support.host import job_row, token, wait_until
 from tests.support.python_task import REACHING_TASK, reaching_python_task  # noqa: F401
 from tests.support.saved_project import save_project
 from tests.support.canonical_evaluate_admission import managed_evaluation_definition
+from tests.support.application_registry import application_registries
 
 pytestmark = pytest.mark.usefixtures("reaching_python_task")
 
@@ -50,9 +49,10 @@ def _project(seeds, axes):
 
 
 def _compile(project):
-    bundle = load_application().bundle
+    bundle = application_registries()
     return compile_project(
-        project, components=bundle.components, functions=bundle.expression_functions, python_tasks=bundle.python_tasks,
+        project,
+        application_registries(components=bundle.components, expression_functions=bundle.expression_functions, python_tasks=bundle.python_tasks),
     )
 
 
@@ -92,13 +92,13 @@ def test_a_task_field_value_reaches_the_evaluated_states(inline_host, tmp_path, 
     """Catches a planned Task axis whose value the Host never applies to the rollout."""
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     save_project(folders.root / "own-sweeps", _project([], {"x": _axis(X, [0.2, 0.3])}))
     plan = folders.read_plan("own-sweeps", revision=None)
     train = next(run for run in plan.plan.runs if run.kind == "train")
     row = next(run for run in plan.plan.runs if run.kind == "evaluate" and run.key.row.endswith("x=v1"))
     host = inline_host
-    jobs = JobService(host, load_application().bundle)
+    jobs = JobService(host, application_registries())
     started = jobs.admit_plan(folders, plan, run_keys=(train.key, row.key), token=token("own-sweeps")).items
     assert all(item.disposition == "admitted" for item in started)
     job = started[-1].job_id
@@ -120,7 +120,7 @@ def test_a_task_document_field_edit_on_some_evaluate_runs_reaches_their_requests
     evaluate["sweep"] = {"axes": {"probe": {"values": {"near": {"value": 1}, "far": {"value": 2}}}}}
     raw["steps"] = {"train": raw["steps"]["train"], "baseline": evaluate}
     target = "vector(0.25 m, -0.1 m)"
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "fields", Project.model_validate(raw))
     before = folders.read_plan("fields", revision=None)
     far = next(run.key for run in before.plan.runs if run.kind == "evaluate" and run.key.row.endswith("far"))
@@ -172,7 +172,7 @@ def test_a_list_typed_in_an_evaluate_s_trials_sweeps_them_across_its_subjects(tm
 
     from feedbax.web.app import create_app
 
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "trials", _project([0, 1, 2], {}))
     before = folders.read_plan("trials", revision=None)
     assert sum(run.kind == "evaluate" for run in before.plan.runs) == 3
@@ -227,7 +227,7 @@ def test_a_sweep_typed_in_an_evaluate_s_task_field_leaves_its_subject_alone(tmp_
 
     raw = managed_evaluation_definition()
     raw["steps"] = {"train": raw["steps"]["train"], "baseline": raw["steps"]["baseline"]}
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "task-sweep", Project.model_validate(raw))
     before = folders.read_plan("task-sweep", revision=None)
     (run,) = (run.key for run in before.plan.runs if run.kind == "evaluate")

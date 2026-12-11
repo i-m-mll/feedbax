@@ -2,27 +2,16 @@
 
 from __future__ import annotations
 
-import os
-import subprocess
-from pathlib import Path
-
 import pytest
 
-from tests.support.hang import HANG_SECONDS
-
-
-def git(root: Path, *args: str) -> str:
-    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
-           "GIT_COMMITTER_EMAIL": "t@t"}
-    return subprocess.run(
-        ["git", "-c", "commit.gpgsign=false", *args], cwd=root, env=env, check=True, capture_output=True, text=True,
-        timeout=HANG_SECONDS,
-    ).stdout.strip()
+from tests.support.git_fixtures import isolate_git, run_fixture_git
 
 
 @pytest.fixture
-def root(tmp_path):
+def root(tmp_path, monkeypatch):
+    """An empty repository on develop; this test's Git, and Git in every process it starts, read no host configuration."""
+    isolate_git(monkeypatch, tmp_path / "home")
     root = tmp_path / "repo"
     root.mkdir()
-    git(root, "init", "-q", "-b", "develop")
+    run_fixture_git(root, "init", "-q", "-b", "develop")
     return root

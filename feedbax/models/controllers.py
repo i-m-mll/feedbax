@@ -11,12 +11,12 @@ import jax.random as jr
 from equinox import Module
 from jaxtyping import PRNGKeyArray
 
-from feedbax._vendor.jax_cookbook import identity as identity_func
 from feedbax.builtins.runtime.components import GRU, LSTM, named_activation
 from feedbax.runtime.graph import Graph
 
 if TYPE_CHECKING:
     from feedbax.builtins.models.networks import PopulationStructure
+    from feedbax.component_registry import ComponentRegistry
 
 
 def recurrent_controller(
@@ -28,11 +28,12 @@ def recurrent_controller(
     hidden_type: str | type[Module] = eqx.nn.GRUCell,
     cell_params: Mapping[str, object] | None = None,
     use_bias: bool = True,
-    hidden_nonlinearity: str | Callable = identity_func,
-    out_nonlinearity: str | Callable = identity_func,
+    hidden_nonlinearity: str | Callable = "identity",
+    out_nonlinearity: str | Callable = "identity",
     hidden_noise_std: float | None = None,
     population_structure: PopulationStructure | Mapping[str, object] | None = None,
     dtype: object = jnp.float32,
+    components: ComponentRegistry,
     key: PRNGKeyArray,
 ) -> Graph:
     """Compile a staged recurrent controller from the built-in graph template.
@@ -46,7 +47,6 @@ def recurrent_controller(
     """
     from feedbax.compiler.graph import GraphDocument, compile_graph
     from feedbax.builtins.templates.templates import recurrent_controller_template_graph
-    from feedbax.component_registry import ComponentRegistry
     from feedbax.builtins.models.networks import (
         LeakyRNNCell,
         VanillaRNN,
@@ -65,8 +65,6 @@ def recurrent_controller(
         raise TypeError("hidden_type must be a built-in recurrent cell name or constructor")
 
     def activation_name(value: str | Callable) -> str:
-        if value is identity_func:
-            return "identity"
         if value is jnp.tanh:
             return "tanh"
         return named_activation(value)
@@ -88,9 +86,8 @@ def recurrent_controller(
         dtype=jnp.dtype(dtype if dtype is not None else jnp.float32).name,
     )
     keys = dict(zip(("cell", "encoder", "readout"), jr.split(key, 3), strict=True))
-    registry = ComponentRegistry()
     return compile_graph(
         GraphDocument(graph=spec),
-        registry,
+        components,
         initialization_keys={name: keys[name] for name in keys if name in spec.nodes},
     ).graph

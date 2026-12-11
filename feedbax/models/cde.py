@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import equinox as eqx
 import jax.numpy as jnp
@@ -10,6 +10,9 @@ import jax.random as jr
 from jaxtyping import PRNGKeyArray
 
 from feedbax.runtime.graph import Graph
+
+if TYPE_CHECKING:
+    from feedbax.component_registry import ComponentRegistry
 
 
 def cde_controller(
@@ -23,12 +26,12 @@ def cde_controller(
     alpha: float = 1.0,
     dtype: Any = jnp.float32,
     *,
+    components: ComponentRegistry,
     key: PRNGKeyArray,
 ) -> Graph:
-    """Compile and initialize a native neural CDE controller."""
+    """Compile and initialize a native neural CDE controller from the given component registry."""
     from feedbax.compiler import GraphDocument, compile_graph
     from feedbax.builtins.templates.cde_templates import cde_controller_spec
-    from feedbax.component_registry import ComponentRegistry
 
     spec = cde_controller_spec(
         obs_dim, hidden_dim, out_size, vf_width, vf_depth, decay, use_anti_nf, alpha, dtype
@@ -39,7 +42,7 @@ def cde_controller(
         keys[("gru_gate",)] = gate_key
     graph = compile_graph(
         GraphDocument(graph=spec),
-        ComponentRegistry(),
+        components,
         initialization_keys=keys,
     ).graph
     return eqx.tree_at(

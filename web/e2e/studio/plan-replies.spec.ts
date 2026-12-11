@@ -1,15 +1,14 @@
-import type { Page } from '@playwright/test';
 import { expect, test } from './fixtures/studio';
 import { mapCard, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { reveal } from './fixtures/controls';
-import { palette } from './fixtures/studioKeyboard';
+import { palette, windowInspector } from './fixtures/page';
 import { holdSource } from './fixtures/stepConditions';
+import { studioName } from '../../src/components/activity/studioVocabulary';
 
 // Every Train fails at once on this backend, so a Run starts no training.
-test.use({ viewport: { width: 1440, height: 900 }, studioBackend: 'conditions' });
+test.use({ studioBackend: 'conditions' });
 
 const module = 'web.e2e.studio.fixtures.populated';
-const inspectorOf = (page: Page) => page.getByRole('complementary', { name: 'Inspector', exact: true });
 
 /** The generated project, whose Evaluate, analyses and Report have saved results and whose Train has never run. */
 async function populated(home: string, name: string) {
@@ -29,13 +28,13 @@ test('after an edit, unchanged runs keep their statuses, changed ones have none,
   });
   await page.goto(`/?project=${encodeURIComponent(project)}`);
   await mapStep(page, 'train-0').click();
-  await reveal(page, 'Inspector');
+  await reveal(page, 'inspector');
   const done = mapCard(page, 'evaluate-0').locator('[data-status-mark="succeeded"]');
   const unread = mapCard(page, 'train-0').locator('[data-status-unread]');
   await expect(done.first()).toBeVisible();
   await expect(unread).toHaveCount(0);
   const marks = await done.count();
-  const batches = inspectorOf(page).getByRole('textbox', { name: 'Batches', exact: true });
+  const batches = windowInspector(page).getByRole('textbox', { name: studioName('batches'), exact: true });
   const checks = await holdSource(studio, 'check-gate');
   await batches.fill('5');
   await batches.press('Enter');
@@ -63,16 +62,16 @@ test('a plan whose results fail to read keeps its map, and is one Problem of the
   await expect(page.locator('[data-map-card]')).toHaveCount(5);
   await expect(mapCard(page, 'train-0').locator('[data-status-unread]').first()).toBeVisible();
   await expect(page.locator('[data-map-card] [data-status-mark]')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Run', exact: true }).first()).toBeDisabled();
+  await expect(page.getByRole('button', { name: studioName('run'), exact: true }).first()).toBeDisabled();
   await expect(page.getByRole('alert')).toHaveCount(0);
   await problems.click();
-  const panel = page.getByRole('dialog', { name: 'Problems', exact: true });
+  const panel = page.getByRole('dialog', { name: studioName('problems'), exact: true });
   await expect(panel.getByRole('listitem')).toHaveCount(1);
   const sizes = () => page.locator('[data-map-card]').evaluateAll((cards) =>
     cards.map((card) => [(card as HTMLElement).offsetWidth, (card as HTMLElement).offsetHeight]));
   const unreadSizes = await sizes();
   await fault();
-  await panel.getByRole('button', { name: 'Retry', exact: true }).click();
+  await panel.getByRole('button', { name: studioName('retry'), exact: true }).click();
   await expect(mapCard(page, 'train-0').locator('[data-status-unread]')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Problems 0', exact: true })).toBeVisible();
   expect(await sizes()).toEqual(unreadSizes);
@@ -84,18 +83,18 @@ test('a clicked step shows its authored fields while the plan is read', async ({
   const compiles = await holdSource(studio, 'compile-gate');
   await page.goto(`/?project=${encodeURIComponent(project)}`);
   await expect(mapCard(page, 'train-0')).toHaveAttribute('aria-busy', 'true');
-  const inspector = inspectorOf(page);
+  const inspector = windowInspector(page);
   await mapStep(page, 'train-0').click();
-  await reveal(page, 'Inspector');
+  await reveal(page, 'inspector');
   await expect(inspector.locator('h3')).toHaveText('Train 0');
-  await expect(inspector.getByRole('textbox', { name: 'Batches', exact: true })).toBeEditable();
+  await expect(inspector.getByRole('textbox', { name: studioName('batches'), exact: true })).toBeEditable();
   await mapStep(page, 'evaluate-0').click();
   await expect(inspector.locator('h3')).toHaveText('Evaluate 0');
-  await expect(inspector.getByRole('combobox', { name: 'Subject', exact: true })).toBeVisible();
-  await expect(inspector.getByRole('textbox', { name: 'Seed', exact: true })).toHaveValue('0');
+  await expect(inspector.getByRole('combobox', { name: studioName('subject'), exact: true })).toBeVisible();
+  await expect(inspector.getByRole('textbox', { name: studioName('seed'), exact: true })).toHaveValue('0');
   await compiles();
   await expect(inspector.locator('[aria-busy="true"]')).toHaveCount(0);
-  await expect(inspector.getByRole('textbox', { name: 'Seed', exact: true })).toHaveValue('0');
+  await expect(inspector.getByRole('textbox', { name: studioName('seed'), exact: true })).toHaveValue('0');
 });
 
 // Catches: a reopened project with no runs until its plan is read, or whose map, step list or marks move as the plan
@@ -112,8 +111,8 @@ test('a reopened project shows the runs it last had, and acts on none until they
   await expect(checked.first()).toBeVisible();
   await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), `feedbax.studio.last-seen.${project}`)).not.toBeNull();
   const marks = await checked.count();
-  const steps = page.getByRole('navigation', { name: 'Steps', exact: true });
-  if (!await steps.isVisible()) await palette(page, 'showSteps', 'Show Steps');
+  const steps = page.getByRole('navigation', { name: studioName('steps'), exact: true });
+  if (!await steps.isVisible()) await palette(page, 'showSteps');
   const boxes = () => page.locator(['[data-map-card]', 'nav [role="treeitem"]', ...['[data-map-card]', 'nav'].flatMap((place) =>
     [`${place} [data-status-mark]`, `${place} [data-status-seen]`])].join(', '))
     .evaluateAll((elements) => elements.map((element) => {
@@ -133,7 +132,7 @@ test('a reopened project shows the runs it last had, and acts on none until they
   page.on('request', (sent) => {
     if (sent.method() === 'POST' && new URL(sent.url()).pathname === `/api/projects/${project}/train-runs`) submitted.push(sent.url());
   });
-  const run = page.getByRole('button', { name: 'Run', exact: true }).first();
+  const run = page.getByRole('button', { name: studioName('run'), exact: true }).first();
   await expect(run).toBeEnabled();
   await run.click();
   // The cards are drawn once the map is placed.
@@ -180,7 +179,7 @@ test('a reopened project shows the runs it last had, and acts on none until they
   await expect(run).toBeDisabled();
   await fault();
   await problems.click();
-  await page.getByRole('dialog', { name: 'Problems', exact: true }).getByRole('button', { name: 'Retry', exact: true }).click();
+  await page.getByRole('dialog', { name: studioName('problems'), exact: true }).getByRole('button', { name: studioName('retry'), exact: true }).click();
   await expect(seen).toHaveCount(0);
   await expect(compact.locator('[data-status-mark]')).toHaveCount(cards);
   await expect(steps.locator('[data-status-mark]')).toHaveCount(listed);

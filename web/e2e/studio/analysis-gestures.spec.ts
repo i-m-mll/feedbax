@@ -3,8 +3,8 @@ import type { Locator, Page } from '@playwright/test';
 import type { StudioProjectDocument } from '../../src/generated/studioContracts';
 import { appendManagedFiles, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { analysisChoicesAnalyze, analysisGesturesAnalyze } from './fixtures/seeds/analysisCanvasLayout';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { tab } from './fixtures/page';
 
 const centre = async (locator: Locator) => {
   const box = (await locator.boundingBox())!;
@@ -16,8 +16,8 @@ const place = (card: Locator) => card.evaluate((node) => (node as HTMLElement).s
 async function openAnalysis(page: Page, project: string, wires: number) {
   await page.goto('/?project=' + encodeURIComponent(project));
   await mapStep(page, 'analyze').click();
-  await page.getByRole('tab', { name: 'Analysis', exact: true }).click();
-  const analysis = page.getByRole('tabpanel', { name: 'Analysis', exact: true });
+  await tab(page, 'analysis').click();
+  const analysis = page.getByRole('tabpanel', { name: studioName('analysis'), exact: true });
   await expect(analysis.locator('.react-flow__edge')).toHaveCount(wires);
   return analysis;
 }
@@ -87,7 +87,7 @@ test('an open Analyze step takes its Evaluate\'s data once it is Done, with no e
   const { snapshot: initial } = await opened.json() as StudioProjectDocument;
   const { snapshot } = await appendManagedFiles(request, initial, await analysisChoicesAnalyze());
 
-  const finished = page.getByRole('log', { name: 'Status', exact: true });
+  const finished = page.getByRole('log', { name: studioName('status'), exact: true });
   const run = async (step: string, message: string) => {
     const submitted = await request.post(path + '/train-runs', { data: {
       token: `${step}-${project}`, revision: snapshot.revision, run_keys: [{ variant: 'default', step, row: 'default' }],

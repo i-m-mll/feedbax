@@ -13,8 +13,9 @@ from pathlib import Path
 
 import pytest
 from tests.support.hang import HANG_SECONDS
-from tests.support.desktop_deploy import git
-from tests.support.desktop_deploy import root  # noqa: F401 -- pytest fixture
+from tests.support.git_fixtures import commit_files
+
+pytest_plugins = ["tests.support.desktop_deploy"]
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="kqueue process and directory events")
 
@@ -38,10 +39,7 @@ def restarts(deploy, monkeypatch):
 
 
 def merge(root: Path, name: str) -> str:
-    (root / name).write_text(name)
-    git(root, "add", "-A")
-    git(root, "commit", "-qm", name)
-    return git(root, "rev-parse", "HEAD")
+    return commit_files(root, {name: name}, message=name)
 
 
 @dataclass

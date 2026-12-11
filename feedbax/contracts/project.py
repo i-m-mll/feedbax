@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Annotated, Any, Literal, Protocol
 
 from pydantic import Field, JsonValue, StringConstraints, TypeAdapter, field_validator, model_validator
@@ -49,6 +49,26 @@ def json_pointer_parts(pointer: str | None) -> tuple[str, ...]:
     if not pointer:
         return ()
     return tuple(token.replace("~1", "/").replace("~0", "~") for token in pointer[1:].split("/"))
+
+
+def value_at(root: object, parts: Iterable[str]) -> tuple[bool, Any]:
+    """Whether a JSON value holds a member at the decoded path ``parts``, and that member, or ``None``.
+
+    A list member is named by its index without leading zeros, as in a JSON Pointer.
+    """
+    value = root
+    for part in parts:
+        if isinstance(value, dict) and part in value:
+            value = value[part]
+        elif isinstance(value, list) and _is_index(part) and int(part) < len(value):
+            value = value[int(part)]
+        else:
+            return False, None
+    return True, value
+
+
+def _is_index(part: str) -> bool:
+    return part == "0" or (part.isascii() and part.isdigit() and not part.startswith("0"))
 
 
 class SetProjectValue(StrictModel):
@@ -159,9 +179,9 @@ class LoadedModelDocument(StrictModel):
 
 
 def check_document_schema(schema_id: str) -> None:
-    from feedbax.contracts.project_storage import stored_document_models
+    from feedbax.contracts.document_kinds import document_kinds
 
-    registry = stored_document_models()
+    registry = document_kinds()
     if schema_id in registry:
         return
     family = schema_id.rsplit(".v", 1)[0]
@@ -172,16 +192,13 @@ def check_document_schema(schema_id: str) -> None:
 
 
 def check_typed_payload(schema_id: str, payload: JsonValue) -> None:
-    from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID
-    from feedbax.contracts.project_storage import stored_document_models
-    from feedbax.contracts.report_document import ReportDocument
+    from feedbax.contracts.document_kinds import document_kinds
 
     check_document_schema(schema_id)
     if schema_id == ANALYSIS_SCHEMA:
         check_analysis_labels(payload)
-    elif schema_id not in ("subset", STORED_FIGURE_DOCUMENT_SCHEMA_ID, ReportDocument.model_fields["schema_version"].default):
-        if (model := stored_document_models()[schema_id]) is not None:
-            model.model_validate(payload)
+    elif not (kind := document_kinds()[schema_id]).drafts:
+        kind.stored.model_validate(payload)
 
 
 class RootDocument(SharedModel):

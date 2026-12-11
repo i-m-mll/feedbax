@@ -6,11 +6,8 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
-import pytest
 
-from feedbax.application.bundle import new_application_registry_bundle
-from feedbax.application.composition import application_python_tasks
-from feedbax.component_registry import ComponentRegistry
+from tests.support.application_registry import application_registries, installed_component_registry, new_application_registry_bundle
 from feedbax.compiler.checkpoint_fit import Misfit, checkpoint_transfer, checkpoint_projection
 from feedbax.compiler.set_fields import lower_trial_sets
 from feedbax.contracts.project import Project, RootDocument
@@ -31,16 +28,11 @@ from feedbax.jobs import JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.planner.project_plan import RunKey
 from feedbax.runtime._graph_key_schedule import model_initialization_key
-from feedbax.tasks.document import TaskParameters
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import job_row, token, wait_until
+from tests.support.rollout_evaluation import evaluate_trials
 from tests.support.saved_project import save_project
 from tests.support.document_train_pair import authored_documents, document_project
-
-
-@pytest.fixture
-def host(inline_host):
-    return inline_host
 
 
 def _curl_bank():
@@ -65,7 +57,7 @@ def _curl_bank():
 def _curl_trial_documents():
     authored = authored_documents()
     functions, _, task, objective = authored
-    components = ComponentRegistry()
+    components = installed_component_registry()
     raw = document_project(authored)
     model = StoredModelDocument.model_validate(raw["documents"]["reach-model"]["payload"]).lower(components)
     placement = TrialSetField.model_validate({"axis": {"set": "bank"}, "sampling": {"kind": "weighted"}})
@@ -75,7 +67,7 @@ def _curl_trial_documents():
 
     def prepare(model, task):
         paired = compile_trial_execution(
-            model, task, components, functions, python_tasks=application_python_tasks(),
+            model, task, components, functions, python_tasks=application_registries().python_tasks,
             objective=objective, input_bindings={"task-input": "target_pos"},
             initialization_key=model_initialization_key(3),
         )
@@ -205,10 +197,10 @@ def _curl_evaluation_project(authored, bank, trial, placement):
     return Project.model_validate(raw)
 
 
-def test_saved_evaluates_use_their_own_trials_and_the_placing_trains_weights(host, tmp_path):
+def test_saved_evaluates_use_their_own_trials_and_the_placing_trains_weights(inline_host, tmp_path):
     registry = new_application_registry_bundle()
-    jobs = JobService(host, registry)
-    folders = ProjectFolderService(tmp_path / "projects", components=registry.components, functions=registry.expression_functions)
+    jobs = JobService(inline_host, registry)
+    folders = ProjectFolderService(tmp_path / "projects", registry)
     authored = authored_documents()
     functions, model, task, objective = authored
     bank = _curl_bank()
@@ -227,7 +219,7 @@ def test_saved_evaluates_use_their_own_trials_and_the_placing_trains_weights(hos
         return admitted
 
     def finished(job):
-        row = wait_until(lambda: job_row(host, job.job_id, "succeeded") or job_row(host, job.job_id, "failed"))
+        row = wait_until(lambda: job_row(inline_host, job.job_id, "succeeded") or job_row(inline_host, job.job_id, "failed"))
         assert row["state"] == "succeeded", row["outcome"]
         return row["outcome"]
 
@@ -260,8 +252,8 @@ def test_saved_evaluates_use_their_own_trials_and_the_placing_trains_weights(hos
         template = paired.executable
         graph = slot.restore(plain.executable.graph, target=ModelRestoreTarget(template.resolved.graph, template.graph, {}))
         plant_index = graph.nodes["plant"].state_index
-        direct = paired.execution.evaluate(
-            graph, paired.objective, TaskParameters(), key=jax.random.PRNGKey(731), trial_ids=trial_ids,
+        direct = evaluate_trials(
+            paired.execution, paired.objective, graph, seed=731, trial_ids=trial_ids,
             capture_state=lambda state, _: {"velocity": state.get(plant_index).effector.vel},
         )
         assert direct.objective is not None and direct.history is not None

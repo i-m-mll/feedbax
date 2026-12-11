@@ -504,12 +504,8 @@ class RecurrentController(GraphTemplate):
 
     input_port_labels = {"input": "Input", "feedback": "Feedback"}
     config = RecurrentControllerConfig
-    component_options = ComponentOptions(
-        is_composite=True,
-        trainable_by_default=True,
-        template_id="feedbax.templates.recurrent_controller",
-        template_kind="executable",
-    )
+    template_id = "feedbax.templates.recurrent_controller"
+    component_options = ComponentOptions(trainable_by_default=True)
 
     @classmethod
     def expand(cls, config):
@@ -521,12 +517,8 @@ class SimpleFeedbackLoop(GraphTemplate):
 
     input_port_labels = {"input": "Input"}
     config = SimpleFeedbackConfig
-    component_options = ComponentOptions(
-        is_composite=True,
-        trainable_by_default=True,
-        template_id="feedbax.templates.simple_feedback",
-        template_kind="executable",
-    )
+    template_id = "feedbax.templates.simple_feedback"
+    component_options = ComponentOptions(trainable_by_default=True)
 
     @classmethod
     def expand(cls, config):

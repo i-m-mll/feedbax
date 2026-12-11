@@ -1,12 +1,12 @@
 import { expect, test } from './fixtures/studio';
-import { modelDocumentSchemaId, type StudioProjectSnapshot } from '../../src/generated/studioContracts';
+import { modelDocumentSchemaId } from '../../src/generated/studioContracts';
 import { appendManagedFiles, enter, fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
 import { rowBasedTrain, rowedTrain } from './fixtures/seeds/trainStart';
 import { stepKeys, storedStep, trainPlan } from './fixtures/stored';
 import { chooseStepKind } from './fixtures/studioKeyboard';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { readSaved, tab, windowInspector } from './fixtures/page';
 
 test('a continuation started from its Model keeps its definition and continues again, and a step based on a row shows its refusal', { tag: '@slow' }, async ({ page, request }) => {
   const files = await rowedTrain();
@@ -14,11 +14,7 @@ test('a continuation started from its Model keeps its definition and continues a
   if (modelFile?.kind !== 'document') throw new Error('The seed has no Model');
   const model = modelFile.document.label;
   const { snapshot, projectPath } = await seedManagedProject(request, files);
-  async function saved() {
-    const response = await request.get(projectPath);
-    expect(response.ok()).toBe(true);
-    return await response.json() as StudioProjectSnapshot;
-  }
+  const saved = () => readSaved(request, projectPath);
   async function requests(step: string) {
     const { rows } = await trainPlan(request, projectPath);
     return rows.filter(({ key }) => key.step === step).map(({ request_id }) => request_id).sort();
@@ -26,19 +22,19 @@ test('a continuation started from its Model keeps its definition and continues a
 
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Runs', exact: true }).click();
+  await tab(page, 'runs').click();
   await page.getByRole('button', { name: 'New Step Train', exact: true }).click();
   await chooseStepKind(page, 'Train');
   await expect(mapStep(page, 'train-2')).toHaveAttribute('aria-pressed', 'true');
   const continuation = storedStep(await saved(), 'train-2')!;
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  const start = inspector.getByRole('combobox', { name: 'Start', exact: true });
-  await expect(start).toHaveText('Train');
+  const inspector = windowInspector(page);
+  const start = inspector.getByRole('combobox', { name: studioName('start'), exact: true });
+  await expect(start).toHaveText(studioName('train'));
 
   await pick(start, model);
   await expect.poll(() => requests('train-2')).toEqual(await requests('train'));
   await expect(start).toHaveText(model);
-  await expect(inspector.getByRole('textbox', { name: 'Batches', exact: true })).toHaveValue('2');
+  await expect(inspector.getByRole('textbox', { name: studioName('batches'), exact: true })).toHaveValue('2');
 
   await pick(start, 'Train');
   const startStep = async () => {
@@ -50,14 +46,14 @@ test('a continuation started from its Model keeps its definition and continues a
   expect(restored.inputs).toEqual(continuation.inputs);
   expect(restored.sweep).toBeUndefined();
   expect(restored.deltas?.flatMap(({ patches }) => patches)).toEqual(continuation.deltas?.flatMap(({ patches }) => patches));
-  await expect(inspector.getByRole('textbox', { name: 'Batches', exact: true })).toHaveValue('2');
+  await expect(inspector.getByRole('textbox', { name: studioName('batches'), exact: true })).toHaveValue('2');
 
   const { snapshot: based } = await appendManagedFiles(request, await saved(), await rowBasedTrain());
   await page.reload();
   await mapStep(page, 'row-based').click();
   const refusal = page.locator('[aria-description="Train step \'row-based\' takes its definition from row \'slow\' of step \'train\'"]');
   await expect(refusal.first()).toBeVisible();
-  await expect(inspector.getByRole('combobox', { name: 'Start', exact: true })).toHaveCount(0);
+  await expect(inspector.getByRole('combobox', { name: studioName('start'), exact: true })).toHaveCount(0);
   expect(stepKeys(based)).toContain('row-based');
 });
 
@@ -70,22 +66,22 @@ test('a Train step started at update 500 of another plans a continuation from th
 
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Runs', exact: true }).click();
+  await tab(page, 'runs').click();
   await page.getByRole('button', { name: 'New Step Train', exact: true }).click();
   await chooseStepKind(page, 'Train');
   await expect(mapStep(page, 'train-2')).toHaveAttribute('aria-pressed', 'true');
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  await expect(inspector.getByRole('combobox', { name: 'Start', exact: true })).toHaveText('Train');
+  const inspector = windowInspector(page);
+  await expect(inspector.getByRole('combobox', { name: studioName('start'), exact: true })).toHaveText(studioName('train'));
   const last = await requestOf();
 
-  await pick(inspector.getByRole('combobox', { name: 'Checkpoint', exact: true }), 'At');
+  await pick(inspector.getByRole('combobox', { name: studioName('checkpoint'), exact: true }), 'At');
   const saving = page.waitForResponse((response) => response.request().method() === 'PATCH' && new URL(response.url()).pathname === projectPath);
-  await enter(inspector.getByRole('textbox', { name: 'Update', exact: true }), '500');
+  await enter(inspector.getByRole('textbox', { name: studioName('update'), exact: true }), '500');
   expect((await saving).ok()).toBe(true);
   const planned = await trainPlan(request, projectPath);
   expect(planned.window_map!.problems.filter(({ step }) => step === 'train-2')).toEqual([]);
   expect(planned.window_map!.steps.find(({ step_id }) => step_id === 'train-2')!.inputs)
     .toEqual([expect.objectContaining({ source_step_id: 'train', checkpoint: { at: 500 } })]);
   expect(await requestOf()).not.toEqual(last);
-  await expect(inspector.getByRole('textbox', { name: 'Update', exact: true })).toHaveValue('500');
+  await expect(inspector.getByRole('textbox', { name: studioName('update'), exact: true })).toHaveValue('500');
 });

@@ -5,26 +5,22 @@ from __future__ import annotations
 import errno
 import fcntl
 import hashlib
-import json
 import os
 import re
 import stat
 import sys
 import threading
 import time
-import unicodedata
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable, Hashable, Mapping
+from collections.abc import Buffer, Callable, Hashable, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass
-from datetime import datetime
 from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Iterator, Literal, Optional
+from typing import Any, Iterator, Literal
 
 from pydantic import JsonValue
-from pydantic import ValidationError as PydanticValidationError
 
 from feedbax._secure_fs import (
     SecurePathRigor,
@@ -39,10 +35,6 @@ from feedbax._secure_fs import (
     require_secure_path_capabilities,
 )
 from feedbax.contracts.artifact_custody import (
-    IMMUTABLE_ARTIFACT_BLOB_PROVIDER_KIND,
-    IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_ID,
-    IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION,
-    IMMUTABLE_ARTIFACT_BLOB_STORAGE_BACKEND,
     ArtifactBlobContainmentError,
     ArtifactBlobCustodyError,
     ArtifactBlobIntegrityError,
@@ -51,7 +43,6 @@ from feedbax.contracts.artifact_custody import (
     CONTENT_OBJECT_REF_PREFIX,
     ContentManifestConflictError,
     ContentManifestRef,
-    ContentHoldRecord,
     ContentLeaseRecord,
     ContentObjectRef,
     ContentRetentionTarget,
@@ -59,38 +50,19 @@ from feedbax.contracts.artifact_custody import (
     ContentTree,
     ContentTreeFile,
     ContentTreeRef,
-    ImmutableArtifactBlobProviderSpec,
 )
-from feedbax.contracts.base import ArtifactRef, default_manifest_root, diagnostic_detail
 from feedbax.contracts.canonical_json import canonical_json_v1_bytes, canonical_json_v2_bytes
 from feedbax.contracts.strict_json import strict_json_loads
-from feedbax.persistence._store_metadata import sync_directory, write_store_metadata
+from feedbax._atomic import sync_directory
+from feedbax.persistence._store_metadata import write_store_metadata
 from feedbax.persistence.store_damage import (
     EVALUATION_DETAIL, ObjectVerificationError, checking_explicitly, clear_damage, inspect_without_recording,
     observe_failure, occurrence, read_damage, record_damage, require_sound,
 )
 
-if TYPE_CHECKING:
-    from feedbax.contracts.project_io import TextProject
 
-
-_ARTIFACT_ID_PREFIX = "artifact://sha256/"
 _DIGEST_LENGTH = 64
-_STORAGE_BACKEND = IMMUTABLE_ARTIFACT_BLOB_STORAGE_BACKEND
 _READ_CHUNK_SIZE = 1024 * 1024
-_RESERVED_METADATA_KEYS = frozenset(
-    {
-        "artifact_id",
-        "original_uri",
-        "path",
-        "relative_path",
-        "sha256",
-        "size_bytes",
-        "source_path",
-        "storage_backend",
-        "uri",
-    }
-)
 _canonicalize_trusted_system_aliases = canonicalize_trusted_system_aliases
 _store_lock_state = threading.local()
 _REF_COMPONENT = re.compile(r"[a-z0-9_][a-z0-9_:-]*")
@@ -150,23 +122,6 @@ def _exclusive_store_lock(root: Path, *, create: bool = True) -> Iterator[None]:
         os.close(descriptor)
 
 
-def _parse_artifact_id(artifact_id: object) -> str:
-    if not isinstance(artifact_id, str):
-        raise ArtifactBlobReferenceError("artifact_id must be a string")
-    if not artifact_id.startswith(_ARTIFACT_ID_PREFIX):
-        raise ArtifactBlobReferenceError(
-            "artifact_id must use canonical artifact://sha256/<digest> syntax"
-        )
-    digest = artifact_id.removeprefix(_ARTIFACT_ID_PREFIX)
-    if len(digest) != _DIGEST_LENGTH or any(
-        character not in "0123456789abcdef" for character in digest
-    ):
-        raise ArtifactBlobReferenceError(
-            "artifact_id must contain exactly 64 lowercase hexadecimal characters"
-        )
-    return digest
-
-
 def _validate_digest(digest: object) -> str:
     if not isinstance(digest, str):
         raise ArtifactBlobReferenceError("artifact sha256 must be a string")
@@ -206,27 +161,6 @@ def _validate_explicit_root(root: object) -> Path:
     return root_path
 
 
-def _validate_explicit_destination(destination: object) -> Path:
-    if not isinstance(destination, (Path, str)):
-        raise ArtifactBlobReferenceError("materialization destination must be an absolute path")
-    raw_destination = os.fspath(destination)
-    if not raw_destination or "\0" in raw_destination:
-        raise ArtifactBlobReferenceError(
-            "materialization destination must be non-empty and NUL-free"
-        )
-    destination_path = Path(raw_destination)
-    if not destination_path.is_absolute():
-        raise ArtifactBlobReferenceError(
-            "materialization destination must be absolute; cwd, user, and environment "
-            "expansion are forbidden"
-        )
-    if ".." in destination_path.parts:
-        raise ArtifactBlobReferenceError(
-            "materialization destination must not contain lexical '..' components"
-        )
-    return destination_path
-
-
 def _file_state(file_stat: os.stat_result) -> tuple[int, ...]:
     return (
         file_stat.st_dev,
@@ -256,7 +190,7 @@ class _VerifiedObjects:
     ) -> None:
         self._entries_limit = entries
         self._kept_limit = kept_bytes
-        self._kept_object = kept_object
+        self.kept_object = kept_object
         self._lock = threading.Lock()
         self._entries: OrderedDict[Path, tuple[tuple[int, ...], bytes | None]] = OrderedDict()
         self._kept = 0
@@ -280,7 +214,7 @@ class _VerifiedObjects:
     def add(self, path: Path, state: tuple[int, ...] | None, started_ns: int, data: bytes | None = None) -> None:
         if state is None or state[_CTIME] >= started_ns:
             return
-        if data is not None and len(data) > self._kept_object:
+        if data is not None and len(data) > self.kept_object:
             data = None
         with self._lock:
             if (previous := self._entries.pop(path, None)) is not None:
@@ -344,7 +278,7 @@ _recheck_directory_chain = partial(
 )
 
 
-def _write_file_descriptor(file_descriptor: int, data: bytes) -> None:
+def _write_file_descriptor(file_descriptor: int, data: Buffer) -> None:
     remaining = memoryview(data)
     while remaining:
         written = os.write(file_descriptor, remaining)
@@ -456,6 +390,14 @@ def _write_staged_file(parent: int, name: str, *, write_payload: Callable[[int],
         raise
 
 
+def _verified_clone(parent: int, name: str, *, source: int, identity: tuple[str, int]) -> int:
+    descriptor = _clone_staged_file(parent, name, source=source)
+    if _stream_file_descriptor(descriptor) != identity:
+        os.close(descriptor)
+        raise ArtifactBlobIntegrityError(f"cloned blob failed verification: {name}")
+    return descriptor
+
+
 def _clone_staged_file(parent: int, name: str, *, source: int) -> int:
     if sys.platform == "darwin":
         import ctypes
@@ -514,8 +456,6 @@ def _stage_blob(
                 validate(_descriptor_path(temporary_descriptor))
             _remove_write_permissions(temporary_descriptor, os.fstat(temporary_descriptor))
             os.fsync(temporary_descriptor)
-            if _stream_file_descriptor(temporary_descriptor) != expected_identity:
-                raise ArtifactBlobIntegrityError(f"staged blob failed verification: {destination}")
             try:
                 _publish_materialized_file_no_replace(
                     temporary_name,
@@ -533,7 +473,11 @@ def _stage_blob(
                 context=f"canonical blob {destination}",
                 dir_fd=parent_descriptor,
             )
-            stored_identity = _stream_file_descriptor(final_descriptor)
+            staged = os.fstat(temporary_descriptor)
+            stored_identity = (
+                expected_identity if installed and (before.st_dev, before.st_ino) == (staged.st_dev, staged.st_ino)
+                else _stream_file_descriptor(final_descriptor)
+            )
             after = os.fstat(final_descriptor)
             path_stat = os.stat(destination.name, dir_fd=parent_descriptor, follow_symlinks=False)
             if _file_state(before) != _file_state(after) or _file_state(path_stat) != _file_state(after):
@@ -591,17 +535,37 @@ def _stage_blob(
                     os.close(staging_descriptor)
 
 
+def _payload_identity(chunks: Sequence[memoryview]) -> tuple[str, int]:
+    digest = hashlib.sha256()
+    for chunk in chunks:
+        digest.update(chunk)
+    return digest.hexdigest(), sum(chunk.nbytes for chunk in chunks)
+
+
+def _payload_chunks(data: Buffer | Sequence[Buffer]) -> tuple[memoryview, ...]:
+    if isinstance(data, Buffer):
+        return (memoryview(data).cast("B"),)
+    return tuple(memoryview(chunk).cast("B") for chunk in data)
+
+
 def _stage_blob_bytes(
-    data: bytes,
+    data: Buffer | Sequence[Buffer],
     destination: Path,
     *,
     identity: tuple[str, int] | None = None,
     validate: Callable[[Path], None] | None = None,
     on_corrupt: Callable[[Exception], None] | None = None,
 ) -> os.stat_result:
+    """Write bytes already hashed in memory; the staged file is not read back."""
+    chunks = _payload_chunks(data)
     if identity is None:
-        identity = hashlib.sha256(data).hexdigest(), len(data)
-    writer = partial(_write_staged_file, write_payload=partial(_write_file_descriptor, data=data))
+        identity = _payload_identity(chunks)
+
+    def write_payload(descriptor: int) -> None:
+        for chunk in chunks:
+            _write_file_descriptor(descriptor, chunk)
+
+    writer = partial(_write_staged_file, write_payload=write_payload)
     return _stage_blob(destination, identity, writer, validate=validate, on_corrupt=on_corrupt)
 
 
@@ -845,15 +809,6 @@ def copy_content_file(source: Path, destination: Path, object_ref: ContentObject
         raise
 
 
-def read_content_tree_descriptor(path: Path, tree_ref: ContentTreeRef) -> ContentTree:
-    """Read and parse a stable file containing a pinned canonical tree descriptor."""
-    if not isinstance(tree_ref, ContentTreeRef):
-        raise ArtifactBlobReferenceError("tree_ref must be a ContentTreeRef")
-    digest, expected_size = _object_identity(tree_ref.descriptor)
-    raw = _read_content_object(_validate_explicit_root(path), digest, expected_size)
-    return decode_content_tree_descriptor(raw, tree_ref)
-
-
 def decode_content_tree_descriptor(raw: bytes, tree_ref: ContentTreeRef) -> ContentTree:
     """Parse canonical content-tree bytes after checking their pinned identity."""
     if len(raw) != tree_ref.descriptor.size_bytes or hashlib.sha256(raw).hexdigest() != (
@@ -880,9 +835,8 @@ class ImmutableArtifactBlobProvider:
     """Explicit local provider for suffixless immutable artifact blobs."""
 
     root: Path
-    storage_backend: str
 
-    def __init__(self, root: Path | str, storage_backend: str = _STORAGE_BACKEND) -> None:
+    def __init__(self, root: Path | str) -> None:
         root_path = _validate_explicit_root(root)
         try:
             if stat.S_ISLNK(root_path.lstat().st_mode):
@@ -891,10 +845,6 @@ class ImmutableArtifactBlobProvider:
                 )
         except FileNotFoundError:
             pass
-        if storage_backend != _STORAGE_BACKEND:
-            raise ArtifactBlobReferenceError(
-                f"unsupported immutable blob storage backend: {storage_backend!r}"
-            )
         require_secure_path_capabilities(
             SecurePathRigor.SINGLE_LINK_FILE_IDENTITY,
             error_factory=ArtifactBlobContainmentError,
@@ -902,7 +852,6 @@ class ImmutableArtifactBlobProvider:
             require_link_no_follow=True,
         )
         object.__setattr__(self, "root", _canonicalize_trusted_system_aliases(root_path))
-        object.__setattr__(self, "storage_backend", storage_backend)
 
     def _exclusive_lock(self, *, create: bool = True) -> AbstractContextManager[None]:
         """Return the one store lock shared by references and retention state."""
@@ -1015,7 +964,6 @@ class ImmutableArtifactBlobProvider:
         return True
 
     def _require_named_objects(self, value: dict[str, JsonValue]) -> None:
-        from feedbax.contracts.code_validity import CheckpointEvidenceRoot
         from feedbax.contracts.store_closure import STORE_CLOSURE_REF_SCHEMA, ReceiptRoot, StoreClosureRef
 
         if value.get("schema_version") != STORE_CLOSURE_REF_SCHEMA:
@@ -1023,8 +971,6 @@ class ImmutableArtifactBlobProvider:
         for root in StoreClosureRef.model_validate(value).roots:
             if isinstance(root, ReceiptRoot):
                 ref = root.receipt
-            elif isinstance(root, CheckpointEvidenceRoot):
-                ref = root.evidence
             elif isinstance(root, ContentTreeRef):
                 ref = root.descriptor
             else:
@@ -1042,40 +988,11 @@ class ImmutableArtifactBlobProvider:
 
         register_roots(self, (root,))
 
-    def set_run_state(
-        self,
-        root_id: str,
-        *,
-        nonterminal: bool,
-        restartable: bool,
-    ) -> ContentRootRecord:
-        """Record whether a run root remains nonterminal or restartable."""
-        from feedbax.persistence.content_retention import set_run_state
-
-        return set_run_state(
-            self,
-            root_id,
-            nonterminal=nonterminal,
-            restartable=restartable,
-        )
-
     def release_root(self, root_id: str) -> ContentRootRecord:
         """Release one terminal non-restartable root."""
         from feedbax.persistence.content_retention import release_root
 
         return release_root(self, root_id)
-
-    def place_hold(self, hold: ContentHoldRecord) -> ContentHoldRecord:
-        """Place one explicit scientific or owner hold."""
-        from feedbax.persistence.content_retention import place_hold
-
-        return place_hold(self, hold)
-
-    def release_hold(self, hold_id: str) -> ContentHoldRecord:
-        """Release one explicit hold."""
-        from feedbax.persistence.content_retention import release_hold
-
-        return release_hold(self, hold_id)
 
     def acquire_lease(self, lease: ContentLeaseRecord) -> ContentLeaseRecord:
         """Acquire one exact lease under the store transaction lock."""
@@ -1083,46 +1000,26 @@ class ImmutableArtifactBlobProvider:
 
         return acquire_lease(self, lease)
 
-    def renew_lease(self, lease_id: str, *, expires_at: datetime) -> ContentLeaseRecord:
-        """Renew one exact active lease using a caller-selected expiry."""
-        from feedbax.persistence.content_retention import renew_lease
-
-        return renew_lease(self, lease_id, expires_at=expires_at)
-
     def release_lease(self, lease_id: str) -> ContentLeaseRecord:
         """Durably release one lease; expiry is never implicit release."""
         from feedbax.persistence.content_retention import release_lease
 
         return release_lease(self, lease_id)
 
-    def release_owned_lease(self, lease_id: str, *, owner: str) -> ContentLeaseRecord | None:
-        """Release an owner's exact lease if it was acquired."""
-        from feedbax.persistence.content_retention import release_owned_lease
-
-        return release_owned_lease(self, lease_id, owner=owner)
-
-    def schedule_lease_release(
-        self,
-        lease_id: str,
-        *,
-        expires_at: datetime,
-    ) -> ContentLeaseRecord:
-        """Convert one in-flight lease to bounded automatic-release semantics."""
-        from feedbax.persistence.content_retention import schedule_lease_release
-
-        return schedule_lease_release(self, lease_id, expires_at=expires_at)
-
     def store_object(
         self,
-        data: bytes,
+        data: Buffer | Sequence[Buffer],
         *,
         expected: ContentObjectRef | None = None,
         validate: Callable[[Path], None] | None = None,
     ) -> ContentObjectRef:
-        """Check the supplied identity and staged contents before publication."""
-        if not isinstance(data, bytes):
-            raise TypeError("content object data must be bytes")
-        identity = hashlib.sha256(data).hexdigest(), len(data)
+        """Store the object whose bytes are ``data``, or its chunks in order, hashing them once in memory.
+
+        The bytes are written and not read back: the installed file is the one written, and this process enters it
+        as verified. Only an occupant already at the object's path is read, to verify it.
+        """
+        chunks = _payload_chunks(data)
+        identity = _payload_identity(chunks)
         if expected is not None and identity != _object_identity(expected):
             raise ArtifactBlobIntegrityError(f"content bytes do not match {expected.object_id}")
         digest, _ = identity
@@ -1131,10 +1028,14 @@ class ImmutableArtifactBlobProvider:
         with self._exclusive_lock():
             self._validate_store_target(destination)
             ref = _content_ref(*identity)
-            _stage_blob_bytes(
-                data, destination, identity=identity,
+            installed = _stage_blob_bytes(
+                chunks, destination, identity=identity,
                 validate=self._replacement_validator(ref, validate),
                 on_corrupt=partial(self._record_publication_damage, ref),
+            )
+            _verified.add(
+                destination, _file_state(installed), time.time_ns(),
+                chunks[0].tobytes() if len(chunks) == 1 and identity[1] <= _verified.kept_object else None,
             )
             self._settle_install(ref)
             return ref
@@ -1347,29 +1248,31 @@ class ImmutableArtifactBlobProvider:
     def _clone_object_from(
         self, source: ImmutableArtifactBlobProvider, object_ref: ContentObjectRef
     ) -> bool:
-        """Clone into canonical custody, or reuse a verified object, with both Stores locked."""
+        """Clone into canonical custody, or reuse a verified object. The source's objects are immutable, so only the
+        destination's lock is taken, for the install."""
         digest, size_bytes = _object_identity(object_ref)
         target = self._canonical_path(digest)
         source.verify_observed_object(object_ref, verifier="transfer source")
         validate = self._replacement_validator(object_ref)
         if self._reuse_object(object_ref, validate):
-            self._settle_install(object_ref)
+            with self._exclusive_lock():
+                self._settle_install(object_ref)
             return False
 
         self._validate_store_target(target)
-        with _open_blob_for_read(source.object_path(object_ref), size_bytes) as descriptor:
+        with self._exclusive_lock(), _open_blob_for_read(source.object_path(object_ref), size_bytes) as descriptor:
             _stage_blob(
-                target, (digest, size_bytes), partial(_clone_staged_file, source=descriptor),
+                target, (digest, size_bytes), partial(_verified_clone, source=descriptor, identity=(digest, size_bytes)),
                 on_corrupt=partial(self._record_publication_damage, object_ref),
                 validate=validate,
             )
-        self._settle_install(object_ref)
+            self._settle_install(object_ref)
         return True
 
     def _reuse_object(
         self, ref: ContentObjectRef, validate: Callable[[Path], None] | None,
     ) -> bool:
-        """Reuse sound canonical bytes under the publication lock."""
+        """Whether sound canonical bytes are already installed; a caller settles their damage record under the lock."""
         target = self.object_path(ref)
         try:
             _verify_blob(target, sha256=ref.sha256, size_bytes=ref.size_bytes, freeze=True)
@@ -1380,46 +1283,6 @@ class ImmutableArtifactBlobProvider:
             with self._borrow_object(ref) as path:
                 validate(path)
         return True
-
-    def ingest_tree(self, source_root: Path | str) -> ContentTreeRef:
-        """Ingest a canonical regular-file tree with identity independent of its role."""
-        with self._exclusive_lock():
-            return self._ingest_tree_locked(source_root)
-
-    def _ingest_tree_locked(self, source_root: Path | str) -> ContentTreeRef:
-        """Ingest a tree while publication and GC share one store transaction."""
-        source = _canonicalize_trusted_system_aliases(_validate_explicit_root(source_root))
-        try:
-            source_stat = source.stat(follow_symlinks=False)
-            resolved = source.resolve(strict=True)
-        except OSError as exc:
-            raise ArtifactBlobContainmentError("content-tree source root is unavailable") from exc
-        if resolved != source or not stat.S_ISDIR(source_stat.st_mode):
-            raise ArtifactBlobContainmentError(
-                "content-tree source root must be a canonical non-symlink directory"
-            )
-        directories: list[str] = []
-        files: list[ContentTreeFile] = []
-        root_descriptor = open_existing_directory(
-            source,
-            error_factory=ArtifactBlobContainmentError,
-            context="content-tree source root",
-        )
-        try:
-            self._ingest_tree_directory(root_descriptor, (), directories, files)
-            after = os.stat(source, follow_symlinks=False)
-            opened_after = os.fstat(root_descriptor)
-            if _file_state(source_stat) != _file_state(after) or _file_state(
-                source_stat
-            ) != _file_state(opened_after):
-                raise ArtifactBlobIntegrityError("content-tree source changed during ingest")
-        finally:
-            os.close(root_descriptor)
-        tree = ContentTree(
-            directories=tuple(sorted(directories)),
-            files=tuple(sorted(files, key=lambda entry: entry.relative_path)),
-        )
-        return self.store_tree(tree)
 
     def store_tree(self, tree: ContentTree) -> ContentTreeRef:
         """Store a canonical descriptor whose members already have exact content references."""
@@ -1645,330 +1508,11 @@ class ImmutableArtifactBlobProvider:
             raise ArtifactBlobIntegrityError(f"manifest reference must be one regular file: {path}")
         return self._read_canonical_blob(path, path_stat.st_size)
 
-    def _ingest_tree_directory(
-        self,
-        directory_descriptor: int,
-        relative: tuple[str, ...],
-        directories: list[str],
-        files: list[ContentTreeFile],
-    ) -> None:
-        children = sorted(
-            os.scandir(directory_descriptor), key=lambda entry: os.fsencode(entry.name)
-        )
-        for child in children:
-            name = child.name
-            if unicodedata.normalize("NFC", name) != name:
-                raise ArtifactBlobContainmentError(
-                    "content-tree member names must use NFC Unicode normalization"
-                )
-            before = child.stat(follow_symlinks=False)
-            path = PurePosixPath(*relative, name).as_posix()
-            if stat.S_ISDIR(before.st_mode):
-                child_descriptor = open_existing_directory(
-                    name,
-                    error_factory=ArtifactBlobContainmentError,
-                    context=f"content-tree directory {path}",
-                    dir_fd=directory_descriptor,
-                )
-                directories.append(path)
-                try:
-                    self._ingest_tree_directory(
-                        child_descriptor,
-                        (*relative, name),
-                        directories,
-                        files,
-                    )
-                    after = os.fstat(child_descriptor)
-                    current = os.stat(name, dir_fd=directory_descriptor, follow_symlinks=False)
-                    if _file_state(before) != _file_state(after) or _file_state(
-                        before
-                    ) != _file_state(current):
-                        raise ArtifactBlobIntegrityError(
-                            f"content-tree directory changed during ingest: {path}"
-                        )
-                finally:
-                    os.close(child_descriptor)
-            elif stat.S_ISREG(before.st_mode):
-                if before.st_nlink != 1:
-                    raise ArtifactBlobContainmentError(
-                        f"content-tree files must have exactly one hard link: {path}"
-                    )
-                descriptor, opened = open_existing_file(
-                    name,
-                    rigor=SecurePathRigor.SINGLE_LINK_FILE_IDENTITY,
-                    error_factory=ArtifactBlobContainmentError,
-                    context=f"content-tree file {path}",
-                    dir_fd=directory_descriptor,
-                )
-                try:
-                    data = _read_file_descriptor(descriptor)
-                    after = os.fstat(descriptor)
-                    current = os.stat(name, dir_fd=directory_descriptor, follow_symlinks=False)
-                    if (
-                        _file_state(before) != _file_state(opened)
-                        or _file_state(opened) != _file_state(after)
-                        or _file_state(before) != _file_state(current)
-                    ):
-                        raise ArtifactBlobIntegrityError(
-                            f"content-tree file changed during ingest: {path}"
-                        )
-                finally:
-                    os.close(descriptor)
-                files.append(ContentTreeFile(relative_path=path, object=self.store_object(data)))
-            else:
-                raise ArtifactBlobContainmentError(
-                    f"content-tree members must be regular files or directories: {path}"
-                )
 
-    def store_bytes(
-        self,
-        data: bytes,
-        *,
-        role: str,
-        logical_name: str,
-        media_type: str = "application/octet-stream",
-        metadata: Mapping[str, Any] | None = None,
-    ) -> ArtifactRef:
-        """Store exact bytes once and return their canonical artifact reference."""
-        if not isinstance(data, bytes):
-            raise TypeError("immutable artifact data must be bytes")
-        artifact_metadata = dict(metadata or {})
-        self._reject_reserved_metadata(artifact_metadata)
-
-        object_ref = self.store_object(data)
-        digest = object_ref.sha256
-        artifact_id = f"{_ARTIFACT_ID_PREFIX}{digest}"
-        artifact = ArtifactRef(
-            role=role,
-            logical_name=logical_name,
-            artifact_id=artifact_id,
-            sha256=digest,
-            size_bytes=object_ref.size_bytes,
-            storage_backend=_STORAGE_BACKEND,
-            uri=artifact_id,
-            media_type=media_type,
-            metadata=artifact_metadata,
-        )
-        stored_data = self.get_bytes(artifact)
-        if stored_data != data:
-            raise ArtifactBlobIntegrityError(
-                f"pre-existing artifact bytes differ from stored payload: {artifact_id}"
-            )
-        return artifact
-
-    def get_bytes(
-        self,
-        artifact: ArtifactRef | str,
-        *,
-        size_bytes: int | None = None,
-    ) -> bytes:
-        """Read and validate exact bytes from a canonical artifact reference."""
-        digest, expected_size = self._validated_reference(artifact, size_bytes=size_bytes)
-        try:
-            return self.get_object(_content_ref(digest, expected_size))
-        except ObjectVerificationError as error:
-            if error.found_sha256 is None:
-                raise
-            raise ArtifactBlobIntegrityError(
-                f"artifact sha256 mismatch: expected {digest}, found {error.found_sha256}"
-            ) from error
-
-    def canonical_relative_path(
-        self,
-        artifact: ArtifactRef | str,
-        *,
-        size_bytes: int | None = None,
-    ) -> Path:
-        """Return the provider-owned relative location after validating exact bytes."""
-        digest, expected_size = self._validated_reference(artifact, size_bytes=size_bytes)
-        self.get_bytes(artifact, size_bytes=size_bytes)
-        return Path("artifacts") / "sha256" / digest[:2] / digest
-
-    def materialize(
-        self,
-        artifact: ArtifactRef | str,
-        destination: Path | str,
-        *,
-        size_bytes: int | None = None,
-    ) -> Path:
-        """Copy validated bytes atomically to a new independent destination."""
-        data = self.get_bytes(artifact, size_bytes=size_bytes)
-        requested_destination = _validate_explicit_destination(destination)
-        destination_path = _canonicalize_trusted_system_aliases(requested_destination)
-        self._validate_materialization_destination(destination_path)
-
-        with _directory_chain(destination_path.parent, create=True) as records:
-            parent_descriptor = records[-1][1]
-            destination_name = destination_path.name
-            temporary_name = f"payload-{uuid.uuid4().hex}"
-            staging_descriptor: int | None = None
-            temporary_descriptor: int | None = None
-            final_descriptor: int | None = None
-            temporary_identity: tuple[int, int] | None = None
-            try:
-                try:
-                    os.stat(destination_name, dir_fd=parent_descriptor, follow_symlinks=False)
-                except FileNotFoundError:
-                    pass
-                else:
-                    raise FileExistsError(
-                        f"materialization destination already exists: {destination_path}"
-                    )
-
-                staging_descriptor = _open_materialization_staging_container(
-                    parent_descriptor=parent_descriptor
-                )
-                temporary_descriptor = os.open(
-                    temporary_name,
-                    _file_flags(writable=True) | os.O_CREAT | os.O_EXCL,
-                    0o600,
-                    dir_fd=staging_descriptor,
-                )
-                _write_file_descriptor(temporary_descriptor, data)
-                os.fsync(temporary_descriptor)
-                temporary_stat = os.fstat(temporary_descriptor)
-                temporary_identity = (temporary_stat.st_dev, temporary_stat.st_ino)
-                if (
-                    temporary_stat.st_size != len(data)
-                    or _read_file_descriptor(temporary_descriptor) != data
-                ):
-                    raise ArtifactBlobIntegrityError(
-                        f"materialization temporary bytes failed verification: {destination_path}"
-                    )
-                os.close(temporary_descriptor)
-                temporary_descriptor = None
-
-                try:
-                    _publish_materialized_file_no_replace(
-                        temporary_name,
-                        destination_name,
-                        temporary_parent_descriptor=staging_descriptor,
-                        parent_descriptor=parent_descriptor,
-                    )
-                except FileExistsError as exc:
-                    raise FileExistsError(
-                        f"materialization destination already exists: {destination_path}"
-                    ) from exc
-                _remove_private_materialization_staging_name(
-                    directory_descriptor=staging_descriptor,
-                    temporary_name=temporary_name,
-                )
-                staging_descriptor = None
-
-                final_descriptor, final_stat_before = open_existing_file(
-                    destination_name,
-                    rigor=SecurePathRigor.SINGLE_LINK_FILE_IDENTITY,
-                    error_factory=ArtifactBlobIntegrityError,
-                    context=f"materialized artifact {destination_path}",
-                    dir_fd=parent_descriptor,
-                )
-                if (
-                    final_stat_before.st_dev,
-                    final_stat_before.st_ino,
-                ) != temporary_identity or final_stat_before.st_size != len(data):
-                    raise ArtifactBlobIntegrityError(
-                        f"materialized artifact identity is invalid: {destination_path}"
-                    )
-                materialized_data = _read_file_descriptor(final_descriptor)
-                final_stat_after = os.fstat(final_descriptor)
-                if (
-                    _file_state(final_stat_before) != _file_state(final_stat_after)
-                    or materialized_data != data
-                    or hashlib.sha256(materialized_data).digest() != hashlib.sha256(data).digest()
-                ):
-                    raise ArtifactBlobIntegrityError(
-                        f"materialized artifact bytes failed verification: {destination_path}"
-                    )
-                path_stat = os.stat(
-                    destination_name,
-                    dir_fd=parent_descriptor,
-                    follow_symlinks=False,
-                )
-                if (path_stat.st_dev, path_stat.st_ino) != temporary_identity:
-                    raise ArtifactBlobIntegrityError(
-                        f"materialized artifact path identity changed: {destination_path}"
-                    )
-                _recheck_directory_chain(records)
-                external_stat = os.stat(destination_path, follow_symlinks=False)
-                if (external_stat.st_dev, external_stat.st_ino) != temporary_identity:
-                    raise ArtifactBlobContainmentError(
-                        f"materialization destination mapping changed: {destination_path}"
-                    )
-                self._validate_materialization_destination(destination_path)
-                return requested_destination
-            except OSError as exc:
-                if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
-                    raise ArtifactBlobContainmentError(
-                        f"materialization traversed a symlink or non-directory: {destination_path}"
-                    ) from exc
-                raise
-            finally:
-                if temporary_descriptor is not None:
-                    os.close(temporary_descriptor)
-                if final_descriptor is not None:
-                    os.close(final_descriptor)
-                if staging_descriptor is not None:
-                    try:
-                        _remove_private_materialization_staging_name(
-                            directory_descriptor=staging_descriptor,
-                            temporary_name=temporary_name,
-                        )
-                    except OSError:
-                        # Preserve an exceptional private orphan for diagnosis.
-                        # Never widen cleanup to a public destination name.
-                        os.close(staging_descriptor)
 
     def _canonical_path(self, digest: str) -> Path:
         return self.root / content_object_relative_path(digest)
 
-    def _validated_reference(
-        self,
-        artifact: ArtifactRef | str,
-        *,
-        size_bytes: int | None,
-    ) -> tuple[str, int]:
-        if isinstance(artifact, str):
-            digest = _parse_artifact_id(artifact)
-            if size_bytes is None:
-                raise ArtifactBlobReferenceError(
-                    "size_bytes is required when reading a raw artifact identifier"
-                )
-            return digest, _validate_size(size_bytes, field="size_bytes")
-
-        if not isinstance(artifact, ArtifactRef):
-            raise ArtifactBlobReferenceError("artifact must be an ArtifactRef or artifact ID")
-        digest = _parse_artifact_id(artifact.artifact_id)
-        reference_digest = _validate_digest(artifact.sha256)
-        if reference_digest != digest:
-            raise ArtifactBlobReferenceError("artifact_id digest does not match ArtifactRef.sha256")
-        uri_digest = _parse_artifact_id(artifact.uri)
-        if artifact.uri != artifact.artifact_id or uri_digest != digest:
-            raise ArtifactBlobReferenceError(
-                "ArtifactRef.uri must equal its exact canonical artifact_id"
-            )
-        reference_size = _validate_size(artifact.size_bytes, field="ArtifactRef.size_bytes")
-        if artifact.storage_backend != _STORAGE_BACKEND:
-            raise ArtifactBlobReferenceError(
-                "artifact storage_backend is unsupported by this custody provider"
-            )
-        if not isinstance(artifact.metadata, Mapping):
-            raise ArtifactBlobReferenceError("ArtifactRef.metadata must be a mapping")
-        self._reject_reserved_metadata(artifact.metadata)
-        if size_bytes is not None:
-            override_size = _validate_size(size_bytes, field="size_bytes")
-            if override_size != reference_size:
-                raise ArtifactBlobReferenceError(
-                    "size_bytes override does not match ArtifactRef.size_bytes"
-                )
-        return digest, reference_size
-
-    @staticmethod
-    def _reject_reserved_metadata(metadata: Mapping[str, Any]) -> None:
-        reserved = sorted(_RESERVED_METADATA_KEYS.intersection(metadata))
-        if reserved:
-            raise ArtifactBlobReferenceError(
-                "artifact metadata contains reserved locator fields: " + ", ".join(reserved)
-            )
 
     def _validate_store_target(self, target: Path) -> None:
         self._validate_lexical_containment(target)
@@ -2017,81 +1561,6 @@ class ImmutableArtifactBlobProvider:
         self._validate_lexical_containment(target)
         _verify_blob(target, sha256=sha256, size_bytes=size_bytes)
 
-    def _validate_materialization_destination(self, destination: Path) -> None:
-        if not destination.name:
-            raise ArtifactBlobReferenceError("materialization destination must name a file")
-        custody_store = self.root / "artifacts" / "sha256"
-        try:
-            destination.relative_to(custody_store)
-        except ValueError:
-            return
-        raise ArtifactBlobContainmentError(
-            f"materialization destination must be outside custody CAS: {destination}"
-        )
-
-
-def open_project_store(project: TextProject) -> ImmutableArtifactBlobProvider:
-    """Bind the existing object owner to the store declared by a text project."""
-    store = ImmutableArtifactBlobProvider(root=project.store_path)
-    with store._exclusive_lock():
-        store._ensure_store_id_locked()
-    return store
-
-
-def open_immutable_artifact_blob_provider(
-    spec: ImmutableArtifactBlobProviderSpec | Mapping[str, Any],
-    *,
-    explicit_root: Path | str,
-) -> ImmutableArtifactBlobProvider:
-    """Bind a portable provider spec to one explicit machine-local custody root."""
-    if isinstance(spec, ImmutableArtifactBlobProviderSpec):
-        provider_spec = spec
-    elif isinstance(spec, Mapping):
-        try:
-            provider_spec = ImmutableArtifactBlobProviderSpec.model_validate(spec)
-        except PydanticValidationError as exc:
-            raise ArtifactBlobReferenceError(
-                "unsupported immutable artifact blob provider spec; expected "
-                f"schema_id={IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_ID!r}, "
-                "current_version="
-                f"{IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION!r}, "
-                f"kind={IMMUTABLE_ARTIFACT_BLOB_PROVIDER_KIND!r}, "
-                f"storage_backend={IMMUTABLE_ARTIFACT_BLOB_STORAGE_BACKEND!r}: {diagnostic_detail(exc)}"
-            ) from exc
-    else:
-        raise ArtifactBlobReferenceError(
-            "provider spec must be ImmutableArtifactBlobProviderSpec or a mapping"
-        )
-
-    root_path = _validate_explicit_root(explicit_root)
-    if provider_spec.schema_id != IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_ID:
-        raise ArtifactBlobReferenceError(
-            "unsupported immutable artifact blob provider schema_id; expected "
-            f"{IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_ID!r}; "
-            f"current_version={IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION!r}"
-        )
-    if provider_spec.schema_version != IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION:
-        raise ArtifactBlobReferenceError(
-            "unsupported immutable artifact blob provider schema_version; "
-            f"current_version={IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION!r}"
-        )
-    if provider_spec.kind != IMMUTABLE_ARTIFACT_BLOB_PROVIDER_KIND:
-        raise ArtifactBlobReferenceError(
-            "unsupported immutable artifact blob provider kind; expected "
-            f"{IMMUTABLE_ARTIFACT_BLOB_PROVIDER_KIND!r}; "
-            f"current_version={IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION!r}"
-        )
-    if provider_spec.config.storage_backend != IMMUTABLE_ARTIFACT_BLOB_STORAGE_BACKEND:
-        raise ArtifactBlobReferenceError(
-            "unsupported immutable artifact blob storage_backend; expected "
-            f"{IMMUTABLE_ARTIFACT_BLOB_STORAGE_BACKEND!r}; "
-            f"current_version={IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION!r}"
-        )
-    return ImmutableArtifactBlobProvider(
-        root=root_path,
-        storage_backend=provider_spec.config.storage_backend,
-    )
-
 
 __all__ = [
     "ArtifactBlobContainmentError",
@@ -2105,133 +1574,7 @@ __all__ = [
     "ContentTreeFile",
     "ContentTreeRef",
     "ImmutableArtifactBlobProvider",
-    "open_immutable_artifact_blob_provider",
 ]
-
-
-def _artifact_path(root: Path, digest: str) -> Path:
-    return root / "artifacts" / "sha256" / digest[:2] / digest
-
-
-def store_artifact(
-    source_path: Path | str,
-    *,
-    root: Path | str | None = None,
-    role: str,
-    logical_name: Optional[str] = None,
-    media_type: str = "application/octet-stream",
-    metadata: Optional[dict[str, Any]] = None,
-    include_original_uri: bool = True,
-) -> ArtifactRef:
-    """Copy an artifact into the local content-addressed store and return its ref.
-
-    The published canonical bytes are read back and verified against the source
-    content identity before the reference is returned, so the returned digest and
-    size always describe the bytes actually stored. A source that changes during
-    the copy, or a canonical destination that already holds different bytes,
-    fails closed without overwriting the existing canonical file.
-
-    Set `include_original_uri=False` when the source is a temporary staging
-    file and its location is not artifact provenance.
-    """
-    source = Path(source_path)
-    if not source.exists():
-        raise FileNotFoundError(source)
-    root_path = Path(root) if root is not None else default_manifest_root()
-    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-
-    object_ref = ImmutableArtifactBlobProvider(root_path.absolute())._store_file(source)
-    artifact_metadata = dict(metadata or {})
-    if include_original_uri:
-        artifact_metadata.setdefault("original_uri", str(source))
-    return _stored_artifact_ref(
-        object_ref,
-        root_path=root_path,
-        role=role,
-        logical_name=logical_name or source.name,
-        media_type=media_type,
-        metadata=artifact_metadata,
-    )
-
-
-def store_json_artifact(
-    value: Any,
-    *,
-    root: Path | str | None = None,
-    role: str,
-    logical_name: str,
-    metadata: Optional[dict[str, Any]] = None,
-) -> ArtifactRef:
-    """Write stable JSON into the local content-addressed store.
-
-    The serialized bytes are published through the same verified byte store as
-    :func:`store_bytes_artifact`, so the canonical file is read back and compared
-    against the serialized payload, including when the canonical name already exists.
-    """
-    data = json.dumps(value, indent=2, sort_keys=True).encode() + b"\n"
-    return store_bytes_artifact(
-        data,
-        root=root,
-        role=role,
-        logical_name=logical_name,
-        media_type="application/json",
-        metadata=metadata,
-    )
-
-
-def store_bytes_artifact(
-    data: bytes,
-    *,
-    root: Path | str | None = None,
-    role: str,
-    logical_name: str,
-    media_type: str = "application/octet-stream",
-    metadata: Optional[dict[str, Any]] = None,
-) -> ArtifactRef:
-    """Atomically write opaque bytes into the local content-addressed store.
-
-    The canonical name is published only after the exact temporary bytes are
-    flushed and verified. Platforms without descriptor-relative, no-follow
-    operations fail closed at the common BlobStore boundary.
-    """
-    if not isinstance(data, bytes):
-        raise TypeError("artifact data must be bytes")
-    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-
-    root_path = Path(root) if root is not None else default_manifest_root()
-    object_ref = ImmutableArtifactBlobProvider(Path(root_path).absolute()).store_object(data)
-    return _stored_artifact_ref(
-        object_ref,
-        root_path=root_path,
-        role=role,
-        logical_name=logical_name,
-        media_type=media_type,
-        metadata=metadata,
-    )
-
-
-def _stored_artifact_ref(
-    object_ref: ContentObjectRef,
-    *,
-    root_path: Path,
-    role: str,
-    logical_name: str,
-    media_type: str,
-    metadata: dict[str, Any] | None,
-) -> ArtifactRef:
-    dest = _artifact_path(root_path, object_ref.sha256)
-    artifact_metadata = dict(metadata or {})
-    artifact_metadata.setdefault("relative_path", str(dest.relative_to(root_path)))
-    return ArtifactRef(
-        role=role,
-        logical_name=logical_name,
-        artifact_id=f"artifact://sha256/{object_ref.sha256}",
-        sha256=object_ref.sha256,
-        media_type=media_type,
-        size_bytes=object_ref.size_bytes,
-        uri=str(dest),
-        metadata=artifact_metadata,
-    )
 
 
 class RootedImports:

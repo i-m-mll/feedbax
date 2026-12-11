@@ -14,7 +14,6 @@ import pytest
 from pydantic import ValidationError
 from fastapi.testclient import TestClient
 
-from feedbax.application.project_writer import dump_text_project
 from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.project import BasedDocument, Project
@@ -22,6 +21,7 @@ from feedbax.contracts.project_io import (
     STUDIO_PRESENTATION_FILENAME,
     ProjectConfiguration,
     TextProject,
+    dump_text_project,
     parse_text_project_files,
     read_text_project_snapshot,
 )
@@ -41,6 +41,7 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_plan import plan_structure
 from tests.support.browser_seed_actions import FileSeed, FolderSeed, HomeSeed, NonSeed
 from tests.support.hang import HANG_SECONDS
+from tests.support.application_registry import application_registries
 
 
 _REPO = Path(__file__).resolve().parents[1]
@@ -80,7 +81,7 @@ def _action_cases():
 
 @pytest.fixture(scope="module")
 def registries():
-    return StoredRegionRegistries()
+    return StoredRegionRegistries(application_registries())
 
 
 @pytest.fixture(autouse=True)
@@ -135,7 +136,7 @@ def _check_map(text: TextProject, plan: ProjectPlan) -> None:
 
 
 def _check_planned_requests(text: TextProject, *, require_runnable: bool = False) -> None:
-    plan = compile_project(text.project)
+    plan = compile_project(text.project, application_registries())
     _check_map(text, plan)
     if require_runnable:
         assert plan.requests and not plan.diagnostics, plan.diagnostics
@@ -211,9 +212,9 @@ def _verify_folder(registries: StoredRegionRegistries, root: Path) -> None:
     presentation = root / STUDIO_PRESENTATION_FILENAME
     if presentation.is_file():
         model = PresentationDocument.model_validate_json(presentation.read_bytes())
-        written = write_project_file(model, source=STUDIO_PRESENTATION_FILENAME)
+        written = write_project_file(model, registries=registries, source=STUDIO_PRESENTATION_FILENAME)
         assert written == write_project_file(
-            PresentationDocument.model_validate_json(written), source=STUDIO_PRESENTATION_FILENAME,
+            PresentationDocument.model_validate_json(written), registries=registries, source=STUDIO_PRESENTATION_FILENAME,
         )
 
 

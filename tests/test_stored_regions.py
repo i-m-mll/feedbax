@@ -5,24 +5,30 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-
-from feedbax.application.composition import load_application
-from feedbax.application.project_writer import dump_text_project, write_project_file
 from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.contracts.project import RootDocument, Step
-from feedbax.contracts.project_io import ProjectConfiguration, parse_text_project_files
+from feedbax.contracts.project_io import ProjectConfiguration, dump_text_project, parse_text_project_files
+from feedbax.contracts.project_storage import write_project_file
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.result_address import ANALYSIS_SCHEMA
-from feedbax.contracts.rollout import ROLLOUT_TYPE, authored_rollout_settings
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.task_document import PYTHON_TASK_SCHEMA_ID
 from feedbax.contracts.training_document import TRAINING_DOCUMENT_KEYS, TRAINING_DOCUMENT_SCHEMA_ID
 from feedbax.planner.project_plan import PlanRequests, RunKey, compile_project
-from feedbax.planner.project_plan_io import dump_plan_requests, load_plan_requests
+from feedbax.planner.plan_requests import dump_plan_requests, load_plan_requests
 from feedbax.web.app import create_app
 from tests.support.documents import editing
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.python_task import REACHING_TASK, reaching_python_task  # noqa: F401
+from tests.support.application_registry import application_registries
+
+
+def _regions():
+    return StoredRegionRegistries(application_registries())
+
+
+def _write(model, **options):
+    return write_project_file(model, registries=_regions(), **options)
 
 
 def _inline(kind, body):
@@ -33,40 +39,18 @@ def _document(schema, payload):
     return RootDocument(schema=schema, label="Fixture", payload=payload)
 
 
-def test_registered_train_and_synthesis_settings_omit_defaults():
-    training = load_application().bundle.training_methods.resolve("feedbax.supervised_gradient")
-    settings = training.settings_model().model_dump(mode="json")
-    written = write_project_file(_inline("train", {"method": training.key, "settings": settings}))
-    assert written == write_project_file(_inline("train", {"method": training.key, "settings": {}}))
-    assert json.loads(written)["base"]["inline"]["settings"] == {}
-
-    synthesis = {"method": "feedbax.constant_parameters"}
-    written = write_project_file(_inline("synthesize", synthesis | {"settings": {"value": 0}}))
-    assert written == write_project_file(_inline("synthesize", synthesis))
-    assert "settings" not in json.loads(written)["base"]["inline"]
-
-
-def test_evaluate_inline_defaults_omit_without_changing_the_rollout():
-    body = {"evaluation_type": ROLLOUT_TYPE}
-    control = {"seed": 7, "trial_set": {"kind": "every_condition"}}
-    authored = control | {"variation": [], "trial_policy": "paired"}
-    written = write_project_file(_inline("evaluate", body | {"params": authored}))
-    assert written == write_project_file(_inline("evaluate", body | {"params": control}))
-    assert authored_rollout_settings(json.loads(written)["base"]["inline"]["params"]) == authored_rollout_settings(authored)
-
-
 def test_rewritten_evaluate_defaults_keep_its_request_identity(tmp_path):
     project = managed_train_project()
     step = Step.model_validate(managed_evaluation_step("train"))
     step.base.inline["params"].update(retention="raw_states", input_bindings={})
     project.steps["check"] = step
     configuration = ProjectConfiguration(project="fixture", store="results")
-    written = dump_text_project(project, configuration)
+    written = dump_text_project(project, configuration, registries=_regions())
     reopened = parse_text_project_files(tmp_path, written).project
     params = reopened.steps["check"].base.inline["params"]
     assert not params.keys() & {"retention", "trial_policy", "variation", "input_bindings"}
     key = RunKey("default", "check", "default")
-    original, canonical = (compile_project(source).row(key) for source in (project, reopened))
+    original, canonical = (compile_project(source, application_registries()).row(key) for source in (project, reopened))
     assert original.request_id is not None and canonical.request_id == original.request_id
 
 
@@ -81,25 +65,24 @@ def test_analysis_operation_and_python_task_use_the_installed_models():
     default_params = parameters | {"bounds_scale": 1, "by": []}
     explicit = _document(ANALYSIS_SCHEMA, {"operations": {"summary": operation | {"params": default_params}}})
     implicit = _document(ANALYSIS_SCHEMA, {"operations": {"summary": operation | {"params": parameters}}})
-    assert write_project_file(explicit) == write_project_file(implicit)
-    assert json.loads(write_project_file(explicit))["payload"]["operations"]["summary"]["params"] == parameters
+    assert _write(explicit) == _write(implicit)
+    assert json.loads(_write(explicit))["payload"]["operations"]["summary"]["params"] == parameters
 
     incomplete = _document(ANALYSIS_SCHEMA, {
         "operations": {"summary": operation | {"params": {"bounds_scale": 1}}},
     })
-    assert json.loads(write_project_file(incomplete))["payload"]["operations"]["summary"]["params"] == {"bounds_scale": 1}
+    assert json.loads(_write(incomplete))["payload"]["operations"]["summary"]["params"] == {"bounds_scale": 1}
 
-    registries = StoredRegionRegistries(python_tasks=load_application().bundle.python_tasks)
     explicit = _document(PYTHON_TASK_SCHEMA_ID, {"type": REACHING_TASK, "params": {"x": 0.15}})
     implicit = _document(PYTHON_TASK_SCHEMA_ID, {"type": REACHING_TASK})
-    assert write_project_file(explicit, registries=registries) == write_project_file(implicit, registries=registries)
-    assert "params" not in json.loads(write_project_file(explicit, registries=registries))["payload"]
+    assert _write(explicit) == _write(implicit)
+    assert "params" not in json.loads(_write(explicit))["payload"]
 
 
 def test_model_duration_is_written_in_the_authored_unit():
     component = {"kind": "leaf", "type": "feedbax.VanillaRNN", "label": "Cell", "fields": {"tau": "200   ms"}}
     payload = {"step_seconds": "0.01 s", "ports": {}, "interior": {"components": {"cell": component}}}
-    written = json.loads(write_project_file(_document(STORED_MODEL_DOCUMENT_SCHEMA_ID, payload)))
+    written = json.loads(_write(_document(STORED_MODEL_DOCUMENT_SCHEMA_ID, payload)))
     assert written["payload"]["interior"]["components"]["cell"]["fields"]["tau"] == "200 ms"
 
 
@@ -107,9 +90,9 @@ def test_model_default_elision_compares_lowered_expressions():
     component = {"kind": "leaf", "type": "feedbax.PointMass", "label": "Plant", "fields": {"mass": "1.0"}}
     payload = {"step_seconds": "0.01 s", "ports": {}, "interior": {"components": {"plant": component}}}
     document = _document(STORED_MODEL_DOCUMENT_SCHEMA_ID, payload)
-    assert "fields" not in json.loads(write_project_file(document))["payload"]["interior"]["components"]["plant"]
+    assert "fields" not in json.loads(_write(document))["payload"]["interior"]["components"]["plant"]
     protected = [("payload", "interior", "components", "plant", "fields", "mass")]
-    written = json.loads(write_project_file(document, protected=protected))
+    written = json.loads(_write(document, protected=protected))
     assert written["payload"]["interior"]["components"]["plant"]["fields"]["mass"] == 1
 
 
@@ -119,20 +102,20 @@ def test_component_defaults_and_training_settings_have_one_request_identity(tmp_
     with editing(project, name) as model:
         model["interior"]["components"]["plant"]["fields"]["mass"] = 1
     step = project.steps["train"]
-    settings = load_application().bundle.training_methods.resolve(
+    settings = application_registries().training_methods.resolve(
         "feedbax.supervised_gradient",
     ).settings_model().model_dump(mode="json")
     step.base.inline["settings"] = settings
     configuration = ProjectConfiguration(project="fixture", store="results")
-    written = dump_text_project(project, configuration)
+    written = dump_text_project(project, configuration, registries=_regions())
     reopened = parse_text_project_files(tmp_path, written).project
-    assert dump_text_project(reopened, configuration) == written
+    assert dump_text_project(reopened, configuration, registries=_regions()) == written
     model = next(doc.payload for doc in reopened.documents.values() if doc.schema_id == STORED_MODEL_DOCUMENT_SCHEMA_ID)
     assert "mass" not in model["interior"]["components"]["plant"].get("fields", {})
     assert not reopened.steps["train"].base.inline["settings"]
 
     key = RunKey("default", "train", "default")
-    original, canonical = (compile_project(source).row(key) for source in (project, reopened))
+    original, canonical = (compile_project(source, application_registries()).row(key) for source in (project, reopened))
     assert original.request_id is not None and canonical.request_id == original.request_id
 
 
@@ -141,15 +124,17 @@ def test_missing_declaration_keeps_parameters_and_is_a_plan_problem():
     inline = project.steps["train"].base.inline
     inline["method"] = "example.missing_method"
     inline["settings"] = {"opaque": {"numbers": [1.0, True, 1]}}
-    raw = json.loads(write_project_file(project.steps["train"]))["base"]["inline"]
+    raw = json.loads(_write(project.steps["train"]))["base"]["inline"]
     assert raw["settings"] == inline["settings"]
     assert type(raw["settings"]["opaque"]["numbers"][0]) is float
-    assert any(problem.missing_key == inline["method"] for problem in compile_project(project).diagnostics)
+    assert any(problem.missing_key == inline["method"] for problem in compile_project(
+        project, application_registries(),
+    ).diagnostics)
 
 
 def test_missing_python_task_keeps_its_explicit_empty_parameters():
     task = _document(PYTHON_TASK_SCHEMA_ID, {"type": "example.missing_task", "params": {}})
-    assert json.loads(write_project_file(task))["payload"]["params"] == {}
+    assert json.loads(_write(task))["payload"]["params"] == {}
 
 
 def test_installed_registry_rejects_invalid_authored_fields():
@@ -158,12 +143,12 @@ def test_installed_registry_rejects_invalid_authored_fields():
         "settings": {"grad_clip": "not-a-number"},
     })
     with pytest.raises(ValidationError, match="grad_clip"):
-        write_project_file(request)
+        _write(request)
 
 
 def _save_fixture(root, project):
     configuration = ProjectConfiguration(project="fixture", store="results")
-    for relative, raw in dump_text_project(project, configuration).items():
+    for relative, raw in dump_text_project(project, configuration, registries=_regions()).items():
         path = root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(raw)
@@ -306,8 +291,8 @@ def test_studio_sweeps_a_train_setting_omitted_at_its_default(tmp_path, settings
         rate = "/payload/settings/optimizer/learning_rate/value"
         assert all(definition.sources[rate].kind == "sweep_value" for definition in selected.selected_definitions.values())
 
-        captured = compile_project(folders.read("fixture").project, capture_sources=True)
-        reviewed, _ = load_plan_requests(dump_plan_requests(PlanRequests.from_plan(captured), ("default",)), load_application().bundle)
+        captured = compile_project(folders.read("fixture").project, application_registries(), capture_sources=True)
+        reviewed, _ = load_plan_requests(dump_plan_requests(PlanRequests.from_plan(captured), ("default",)), application_registries())
         for row in plan.rows:
             source = reviewed.source_index.source(row.key, tuple(rate[1:].split("/")))
             assert source == selected.selected_definitions[row.key].sources[rate]

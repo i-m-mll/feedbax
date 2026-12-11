@@ -481,6 +481,20 @@ class GraphTemplate(ComponentOwner, ABC):
     """Nodes whose fields the placed composite's Inspector shows."""
     boundary_wire_ids: ClassVar[Mapping[str, str]] = {}
     """Ids of the placed composite's wires that bind its boundary ports, by port."""
+    template_id: ClassVar[str | None] = None
+    """The id a placed template records; a template with one expands to an executable graph."""
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        declared = cls.__dict__.get("component_options")
+        if declared is not None and (declared.template_id is not None or declared.template_kind is not None):
+            raise TypeError(f"{cls.__name__} declares its template id as template_id")
+        cls.component_options = replace(
+            cls.component_options or ComponentOptions(),
+            is_composite=True,
+            template_id=cls.template_id,
+            template_kind=None if cls.template_id is None else "executable",
+        )
 
     @classmethod
     @abstractmethod

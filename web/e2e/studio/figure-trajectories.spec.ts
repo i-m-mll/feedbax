@@ -1,18 +1,15 @@
-import { expect, test, jobTimeout } from './fixtures/studio';
-import type { Locator, Page } from '@playwright/test';
-import {
-  analysisDocumentSchemaId, type StoredFigureDocument, type StudioJobSubmission, type StudioProjectDocument, type StudioProjectSnapshot,
-} from '../../src/generated/studioContracts';
+import { expect, test } from './fixtures/studio';
+import type { Locator } from '@playwright/test';
+import { analysisDocumentSchemaId, type StoredFigureDocument, type StudioProjectDocument, type StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { enter, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { pick, popupListbox } from './fixtures/controls';
 import { analyzeCatalog, choiceLabel } from './fixtures/serviceViews';
-import { payloadOf, submittedFor } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { payloadOf } from './fixtures/stored';
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { editsSaved, runStep, tab, windowInspector } from './fixtures/page';
 
 const position = '/v1/model/state/plant/effector~1position';
 const target = '/v1/task/output/target_pos';
-const tab = (page: Page, name: string) => page.getByRole('tab', { name, exact: true });
 
 // Catches trajectories, colour and dash channels, scales or 3D panels that the inspector does not save, that the Service
 // does not draw as authored (no colour bar, one dash for every condition, no dash guide, no scene), or that a reopened
@@ -22,9 +19,9 @@ test('authors coloured hand paths and 3D hidden-state trajectories in the figure
     'web.e2e.studio.fixtures.figure_trajectories', 'seed', studio.home, 'figure-trajectories',
   ));
   const path = '/api/projects/' + project;
-  const figures = page.getByRole('tabpanel', { name: 'Figures', exact: true });
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  const layers = inspector.getByRole('tree', { name: 'Layers', exact: true });
+  const figures = page.getByRole('tabpanel', { name: studioName('figures'), exact: true });
+  const inspector = windowInspector(page);
+  const layers = inspector.getByRole('tree', { name: studioName('layers'), exact: true });
   const choice = (name: string) => inspector.getByRole('combobox', { name, exact: true });
   const box = (name: string) => inspector.getByRole('textbox', { name, exact: true });
   /** A channel's selection of the coordinate `label` names. */
@@ -36,7 +33,7 @@ test('authors coloured hand paths and 3D hidden-state trajectories in the figure
     await action();
     const response = await saving;
     expect(response.ok(), await response.text()).toBe(true);
-    await expect(page.getByText('Edited', { exact: true })).toBeHidden();
+    await editsSaved(page);
     return await response.json() as StudioProjectSnapshot;
   }
   const figureOf = (saved: StudioProjectSnapshot, document: string, view: string): StoredFigureDocument => {
@@ -45,39 +42,26 @@ test('authors coloured hand paths and 3D hidden-state trajectories in the figure
     if (!figure || !('layers' in figure)) throw new Error(`The Analysis ${document} has no inline figure ${view}`);
     return figure;
   };
-  async function run(step: string) {
-    await mapStep(page, step).click();
-    await tab(page, 'Runs').click();
-    const admitted = mutation('POST', path + '/train-runs');
-    await page.getByRole('tabpanel', { name: 'Runs', exact: true }).getByRole('button', { name: 'Run', exact: true }).click();
-    const admission = await admitted;
-    expect(admission.status()).toBe(202);
-    // An Analyze run answers with an item for each of its elements.
-    const runs = new Set(submittedFor((await admission.json() as StudioJobSubmission).items, step)
-      .map(({ run_key }) => run_key.split('/elements/')[0]));
-    await expect(page.getByRole('table', { name: 'Runs', exact: true }).getByText('Done', { exact: true }).nth(runs.size - 1))
-      .toBeVisible({ timeout: jobTimeout });
-  }
   const row = (name: string) => layers.getByRole('treeitem', { name: new RegExp(`^${name}\\b`) });
   async function removeRow(name: string) {
     await row(name).click({ button: 'right' });
-    await edit(() => page.getByRole('menuitem', { name: 'Remove', exact: true }).click());
+    await edit(() => page.getByRole('menuitem', { name: studioName('remove'), exact: true }).click());
   }
   async function openFigure(step: string, name: string) {
     await mapStep(page, step).click();
-    await tab(page, 'Figures').click();
+    await tab(page, 'figures').click();
     await figures.getByRole('button', { name, exact: true }).click();
   }
   async function addTrajectory() {
-    await inspector.getByRole('button', { name: 'Add Mark', exact: true }).click();
-    await edit(() => page.getByRole('menuitem', { name: 'Trajectory', exact: true }).click());
+    await inspector.getByRole('button', { name: studioName('addMark'), exact: true }).click();
+    await edit(() => page.getByRole('menuitem', { name: studioName('trajectory'), exact: true }).click());
   }
   const drawn = (name: string): Locator => figures.getByRole('img', { name: `Figure ${name}`, exact: true });
 
   await page.goto('/?project=' + encodeURIComponent(project));
-  await run('train');
-  await run('masses');
-  await run('baseline');
+  await runStep(page, path, 'train');
+  await runStep(page, path, 'masses');
+  await runStep(page, path, 'baseline');
 
   await openFigure('hands', 'Hand paths');
   await addTrajectory();
@@ -153,8 +137,8 @@ test('authors coloured hand paths and 3D hidden-state trajectories in the figure
   expect(new Set([labels.x, labels.y, labels.z, 'Position (m)']).size).toBe(4);
   expect([labels.x, labels.y, labels.z].every(Boolean)).toBe(true);
 
-  await run('dynamics');
-  await run('hands');
+  await runStep(page, path, 'dynamics');
+  await runStep(page, path, 'hands');
   const draws = async () => {
     await openFigure('dynamics', 'Hidden');
     await expect(drawn('Hidden').locator('.gl-container')).toHaveCount(1);
@@ -196,7 +180,7 @@ test('authors coloured hand paths and 3D hidden-state trajectories in the figure
   await page.keyboard.press('Escape');
   await expect(inspector).not.toContainText('/v1/');
   await openFigure('hands', 'Cues');
-  await expect(inspector.getByRole('tree', { name: 'Columns', exact: true }).getByRole('treeitem')).toHaveText('Cue place (m)');
+  await expect(inspector.getByRole('tree', { name: studioName('columns'), exact: true }).getByRole('treeitem')).toHaveText('Cue place (m)');
   await expect(choice('Value')).toHaveText('Cue place');
   await expect(inspector).not.toContainText('/v1/');
 });

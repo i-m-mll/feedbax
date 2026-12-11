@@ -5,20 +5,16 @@ import { captureStudioWindow, chooseSweepValue, enter, mapCard, mapStep, seedMan
 import { modelEdit, outlineRow } from './fixtures/controls';
 import { setViewSteps } from './fixtures/seeds/setView';
 import { baseOf, differencesOf, payloadOf, storedStep } from './fixtures/stored';
-import { readSaved } from './fixtures/studioKeyboard';
+import { detailsDrawer, editsSaved, readSaved, runsPanel, runsTable, windowInspector } from './fixtures/page';
+import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 
-test.use({ viewport: { width: 1440, height: 900 } });
-
-const rail = (page: Page) => page.getByRole('navigation', { name: 'Details', exact: true });
+const rail = (page: Page) => page.getByRole('navigation', { name: studioName('details'), exact: true });
 const railTab = (page: Page, name: string) => rail(page).getByRole('tab', { name, exact: true });
 const slot = (page: Page, name: 'primary' | 'secondary') => page.locator(`[data-slot="${name}"]`);
-const drawer = (page: Page) => page.getByRole('complementary', { name: 'Details Drawer', exact: true });
-const inspector = (page: Page) => page.getByRole('complementary', { name: 'Inspector', exact: true });
-const setNode = (page: Page, set: string) => drawer(page).locator(`[role="treeitem"][data-node="${set}"]`);
+const setNode = (page: Page, set: string) => detailsDrawer(page).locator(`[role="treeitem"][data-node="${set}"]`);
 const entryRow = (table: Locator, entry: string) => table.locator(`tr[data-member="${entry}"]`);
 /** Selects an entry's row by its Over cell, which edits nothing. */
 const chooseRow = (row: Locator) => row.getByRole('cell').first().click();
-const saved = (page: Page) => expect(page.getByText('Edited', { exact: true })).toBeHidden();
 
 async function showSet(page: Page, step: string) {
   await mapStep(page, step).click();
@@ -75,7 +71,7 @@ test('the Set view on two steps that use one Set across runs and in trials', { t
   const use = slot(page, 'primary').locator('[data-set-use="kicks"]');
   await expect(use.getByRole('combobox')).toHaveText(/Weighted/);
   await use.getByRole('cell').last().click();
-  const weights = inspector(page).locator('tr[data-entry]');
+  const weights = windowInspector(page).locator('tr[data-entry]');
   const weight = (entry: string) => weights.and(page.locator(`[data-entry="${entry}"]`));
   await expect(weights).toHaveCount(3);
   for (const [entry, part, chance] of [['still', '1', '10%'], ['pulse', '1', '10%'], ['', '5', '50%']]) {
@@ -86,7 +82,7 @@ test('the Set view on two steps that use one Set across runs and in trials', { t
   await use.locator('[data-opens-set="kicks"]').click();
   await expect(railTab(page, 'Set')).toHaveAttribute('aria-selected', 'true');
   await expect(kicks).toBeVisible();
-  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await page.getByRole('button', { name: studioName('back'), exact: true }).click();
   await expect(railTab(page, 'Task')).toHaveAttribute('aria-selected', 'true');
 
   // Add Sweep lists no Set; Use Set uses Spare across runs, one run per entry.
@@ -94,7 +90,7 @@ test('the Set view on two steps that use one Set across runs and in trials', { t
   const marks = trainCard.locator('.studio-map-run-mark');
   await expect(marks).toHaveCount(1);
   await trainCard.getByRole('button', { name: 'Add Sweep Kicked training', exact: true }).click();
-  const sweepMenu = page.getByRole('menu', { name: 'Add Sweep' });
+  const sweepMenu = page.getByRole('menu', { name: studioName('newSweep') });
   await expect(sweepMenu).toBeVisible();
   await expect(sweepMenu.getByRole('menuitem', { name: /^(Kicks|Spare)$/ })).toHaveCount(0);
   await page.keyboard.press('Escape');
@@ -110,16 +106,16 @@ test('the Set view on two steps that use one Set across runs and in trials', { t
 test('a family built by hand in a Set no step uses, then used in trials', { tag: '@slow' }, async ({ page, request }, info) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await setViewSteps());
   const spare = slot(page, 'primary').getByRole('table', { name: 'Set Spare', exact: true });
-  const over = inspector(page).getByRole('region', { name: 'Over', exact: true });
+  const over = windowInspector(page).getByRole('region', { name: studioName('over'), exact: true });
   const header = slot(page, 'primary').locator('.studio-window-slot__header');
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await showSet(page, 'swept');
   await setNode(page, 'spare').click();
   await expect(spare).toBeVisible();
-  await expect(header.getByRole('button', { name: 'Use in Trials', exact: true })).toBeVisible();
+  await expect(header.getByRole('button', { name: studioName('useSetInTrials'), exact: true })).toBeVisible();
 
-  await spare.getByRole('button', { name: 'Add Entry', exact: true }).click();
-  await enter(spare.getByRole('textbox', { name: 'Add Entry', exact: true }), 'Process force');
+  await spare.getByRole('button', { name: studioName('addEntry'), exact: true }).click();
+  await enter(spare.getByRole('textbox', { name: studioName('addEntry'), exact: true }), 'Process force');
   const row = spare.getByRole('row').filter({ has: page.getByRole('textbox', { name: 'Rename Process force', exact: true }) });
   await expect(row).toHaveAttribute('aria-selected', 'true');
 
@@ -130,8 +126,8 @@ test('a family built by hand in a Set no step uses, then used in trials', { tag:
     await expect(over.getByRole('textbox', { name, exact: true })).toHaveValue(value);
   };
   const addIndex = async (name: string) => {
-    await over.getByRole('button', { name: 'Add Index', exact: true }).click();
-    await enter(over.getByRole('textbox', { name: 'Add Index', exact: true }), name);
+    await over.getByRole('button', { name: studioName('addIndex'), exact: true }).click();
+    await enter(over.getByRole('textbox', { name: studioName('addIndex'), exact: true }), name);
   };
   await addIndex('axis');
   await addValue('axis', 'x', '[1, 0]');
@@ -142,15 +138,15 @@ test('a family built by hand in a Set no step uses, then used in trials', { tag:
   await addValue('sign', '−', '-1');
   await addValue('sign', '+', '1');
   await expect(row.getByRole('rowheader')).toContainText('× 4');
-  await expect(over.getByRole('combobox', { name: 'Combination', exact: true })).toHaveText(/Cross/);
+  await expect(over.getByRole('combobox', { name: studioName('combination'), exact: true })).toHaveText(/Cross/);
 
-  await spare.getByRole('button', { name: 'Add Variable', exact: true }).click();
-  await enter(spare.getByRole('textbox', { name: 'Add Variable', exact: true }), 'Amplitude');
+  await spare.getByRole('button', { name: studioName('addVariable'), exact: true }).click();
+  await enter(spare.getByRole('textbox', { name: studioName('addVariable'), exact: true }), 'Amplitude');
   const amplitude = row.getByRole('textbox', { name: 'Set Value Process force Amplitude', exact: true });
   await enter(amplitude, '0.01 * sign * axis');
   await expect(amplitude).toHaveValue('0.01 * sign * axis');
   await expect(row.getByRole('rowheader')).toContainText('× 4');
-  await saved(page);
+  await editsSaved(page);
   await captureStudioWindow(page, info, 'set-view-entry-inspector');
 
   await row.getByRole('button', { name: 'Members Process force', exact: true }).click();
@@ -165,9 +161,9 @@ test('a family built by hand in a Set no step uses, then used in trials', { tag:
     return bound && new Set(bound.filter((line) => !/sign|axis/.test(line))).size;
   }).toBe(4);
 
-  await header.getByRole('button', { name: 'Use in Trials', exact: true }).click();
-  await expect(setNode(page, 'spare')).toContainText('In trials');
-  await saved(page);
+  await header.getByRole('button', { name: studioName('useSetInTrials'), exact: true }).click();
+  await expect(setNode(page, 'spare')).toContainText(studioName('inTrials'));
+  await editsSaved(page);
   expect(Object.values(storedStep(await readSaved(request, projectPath), 'swept')?.set_fields ?? {}).map((field) => field?.axis.set))
     .toEqual(['spare']);
 });
@@ -179,16 +175,16 @@ test('a Model edit under a Set entry is stored on the entry, or with Selected Re
   const { snapshot, projectPath } = await seedManagedProject(request, await setViewSteps());
   const kicks = slot(page, 'primary').getByRole('table', { name: 'Set Kicks', exact: true });
   const alters = entryRow(kicks, 'pulse').getByRole('list', { name: 'Alters Command pulse', exact: true });
-  const changes = drawer(page).getByRole('tree', { name: 'Changes', exact: true }).getByRole('treeitem');
+  const changes = detailsDrawer(page).getByRole('tree', { name: studioName('changes'), exact: true }).getByRole('treeitem');
   const scope = slot(page, 'secondary').locator('[data-entry-scope]');
-  const runs = page.getByRole('table', { name: 'Runs', exact: true });
+  const runs = runsTable(page);
   const focusModel = () => slot(page, 'secondary').locator('> section').focus();
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
 
   await mapStep(page, 'train').click();
   await railTab(page, 'Runs').click();
-  await page.getByRole('tabpanel', { name: 'Runs', exact: true }).getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(runs.getByText('Done', { exact: true })).toHaveCount(1, { timeout: 90_000 });
+  await runsPanel(page).getByRole('button', { name: studioName('run'), exact: true }).click();
+  await expect(runs.getByText(studioRunStatus('succeeded'), { exact: true })).toHaveCount(1, { timeout: 90_000 });
   const failed = (await (await request.get('/api/jobs', { params: { project: snapshot.project_id } })).json() as StudioJobSnapshot).jobs
     .filter(({ status }) => status === 'failed');
   expect(failed).toEqual([]);
@@ -201,14 +197,14 @@ test('a Model edit under a Set entry is stored on the entry, or with Selected Re
   await expect(scope).toBeVisible();
   await focusModel();
   await expect(changes).toHaveCount(1);
-  await drawer(page).getByRole('region', { name: 'Outline', exact: true })
+  await detailsDrawer(page).getByRole('region', { name: studioName('outline'), exact: true })
     .getByRole('treeitem', { name: /^Recurrent controller\.[^→]+ → Motor command\./ }).click();
   const added = await modelEdit(page, projectPath, async () => {
-    await inspector(page).getByRole('button', { name: 'Add Attachment', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Add Intervention', exact: true }).click();
+    await windowInspector(page).getByRole('button', { name: studioName('addAttachment'), exact: true }).click();
+    await page.getByRole('menuitem', { name: studioName('addIntervention'), exact: true }).click();
   }, 'Set Entry');
   expect(added.ok(), await added.text()).toBe(true);
-  await saved(page);
+  await editsSaved(page);
   await expect(alters.getByRole('listitem')).toHaveCount(2);
   await expect(changes).toHaveCount(2);
   await captureStudioWindow(page, info, 'set-view-model-entry');
@@ -217,15 +213,15 @@ test('a Model edit under a Set entry is stored on the entry, or with Selected Re
   expect(Object.keys(payloadOf(stored, 'kicks', setDocumentSchemaId).entries.pulse?.differences ?? {})).toHaveLength(2);
 
   // Leaving the entry shows the Model's own view, without the entry's changes.
-  await scope.getByRole('button', { name: 'Leave Entry', exact: true }).click();
+  await scope.getByRole('button', { name: studioName('leaveEntry'), exact: true }).click();
   await expect(scope).toBeHidden();
   await focusModel();
-  await expect(drawer(page).getByRole('tree', { name: 'Changes', exact: true })).toBeHidden();
+  await expect(detailsDrawer(page).getByRole('tree', { name: studioName('changes'), exact: true })).toBeHidden();
 
   // Kicked training reads Kicks in its trials, so its run is out of date.
   await mapStep(page, 'train').click();
   await railTab(page, 'Runs').click();
-  await expect(runs.getByText('Out of date', { exact: true })).toHaveCount(1);
+  await expect(runs.getByText(studioRunStatus('stale'), { exact: true })).toHaveCount(1);
 
   // Selected Readers repoints Swept training alone to a Set based on Kicks, and leaves Kicks and Kicked training as they were.
   await showSet(page, 'swept');
@@ -235,9 +231,9 @@ test('a Model edit under a Set entry is stored on the entry, or with Selected Re
   const before = await readSaved(request, projectPath);
   await outlineRow(page, 'Point mass').click();
   const narrowed = await modelEdit(page, projectPath,
-    () => enter(inspector(page).getByRole('textbox', { name: 'Mass', exact: true }), '3'), 'Selected Readers');
+    () => enter(windowInspector(page).getByRole('textbox', { name: 'Mass', exact: true }), '3'), 'Selected Readers');
   expect(narrowed.ok(), await narrowed.text()).toBe(true);
-  await saved(page);
+  await editsSaved(page);
   const after = await readSaved(request, projectPath);
   expect(payloadOf(after, 'kicks', setDocumentSchemaId)).toEqual(payloadOf(before, 'kicks', setDocumentSchemaId));
   expect(storedStep(after, 'train')).toEqual(storedStep(before, 'train'));

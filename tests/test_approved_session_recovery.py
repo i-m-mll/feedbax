@@ -16,7 +16,6 @@ import signal
 import subprocess
 import sys
 import threading
-from time import perf_counter_ns
 from uuid import UUID, uuid4
 
 import httpx
@@ -53,6 +52,7 @@ from tests.support.document_train_pair import authored_documents, document_proje
 from tests.support.host import wait_until
 from tests.support.session_rehearsal import EVALUATE, PROJECT, TRAIN
 from tests.support.hang import HANG_SECONDS
+from tests.support.application_registry import application_registries
 
 
 PROFILE = "recovery"
@@ -105,7 +105,7 @@ def _app(root: Path, action: str, native_proof=None):
         venue = driver.record(session_id).venue
         assert venue is not None
         directory = provider.directory(venue)
-        return SessionJobs(driver, session_id, venue_jobs=VenueJobs(
+        return SessionJobs(driver, session_id, VenueJobs(
             transport, python=sys.executable, cwd=Path.cwd(), host_root=directory / "host",
             projects_root=directory / "projects", stores_root=directory / "stores",
         ))
@@ -159,7 +159,7 @@ def _local_project(tmp_path: Path, monkeypatch, host):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     raw = document_project(authored_documents(), evaluation=True)
     save_project(folders.root / PROJECT, Project.model_validate(raw))
     foreign = ProviderResource(id="foreign", kind="venue", intent=None)
@@ -224,7 +224,7 @@ def test_an_opening_that_cannot_deliver_says_so_on_its_runs(tmp_path, monkeypatc
     app, _ = _app(tmp_path, "recover", lambda _launcher, challenge, _reason: challenge)
     failures = iter(())
 
-    def resume(folders, session_id, **kwargs):
+    def resume(session_id):
         if next(failures, None):
             raise OSError("Connection reset by peer")
         raise SessionError("The approved machine is closing.")
@@ -240,7 +240,7 @@ def test_an_opening_that_cannot_deliver_says_so_on_its_runs(tmp_path, monkeypatc
         assert client.post(f"{API}/approve", json={"quote": quote.json()["id"]}).status_code == 202
 
         def reasons():
-            remote.advance_openings(folders)
+            remote.advance_openings()
             return [row.reason for opening in remote.state().openings for row in opening.rows]
 
         stalled = [OPENING_STALLED] * len(RUNS)
@@ -251,9 +251,7 @@ def test_an_opening_that_cannot_deliver_says_so_on_its_runs(tmp_path, monkeypatc
         assert OPENING_STALLED not in reasons(), "a delivered opening drops the reason"
 
 
-def test_staging_one_hundred_saved_runs_replies_before_provider_acquisition(
-    tmp_path, monkeypatch, local_host, record_property,
-):
+def test_staging_one_hundred_saved_runs_replies_before_provider_acquisition(tmp_path, monkeypatch, local_host):
     folders, foreign = _local_project(tmp_path, monkeypatch, local_host)
     raw = document_project(authored_documents())
     base = raw["steps"].pop("train")
@@ -265,27 +263,24 @@ def test_staging_one_hundred_saved_runs_replies_before_provider_acquisition(
     reviewed = folders.read_plan(PROJECT, revision=None)
     selected = [run for run in reviewed.plan.runs if run.key.step.startswith("train-")]
     assert len(selected) == 100
-    attested_ns = None
-    staged_ns = None
+    staged = False
     quote_id = None
 
     def native_proof(_launcher, challenge, _reason):
-        nonlocal attested_ns
-        attested_ns = perf_counter_ns()
         return challenge
 
     app, driver = _app(tmp_path, "refuse", native_proof)
 
     async def check_response(scope, receive, send):
         async def observe(message):
-            nonlocal staged_ns
+            nonlocal staged
             if scope.get("path") == f"{API}/approve" and message["type"] == "http.response.body":
-                staged_ns = perf_counter_ns()
+                staged = True
                 assert _approval_row(driver, quote_id) == (None, None)
                 assert not await asyncio.to_thread(
                     app.state.remote_runs.approve, app.state.project_folders, PROJECT, UUID(quote_id),
                 )
-                await asyncio.to_thread(app.state.remote_runs.advance_openings, app.state.project_folders)
+                await asyncio.to_thread(app.state.remote_runs.advance_openings)
                 assert driver.records() == () and driver.inventory() == (foreign,)
             await send(message)
         await app(scope, receive, observe)
@@ -299,9 +294,7 @@ def test_staging_one_hundred_saved_runs_replies_before_provider_acquisition(
         quote_id = quote.json()["id"]
         reply = client.post(f"{API}/approve", json={"quote": quote_id})
         assert reply.status_code == 202 and reply.json() == {"session_id": quote_id}
-        assert staged_ns is not None and attested_ns is not None
-        elapsed_ms = (staged_ns - attested_ns) / 1e6
-        record_property("approval_stage_ms", round(elapsed_ms, 3))
+        assert staged
         with driver.connection() as db:
             (stored,) = db.execute("SELECT request FROM session_delegations WHERE session=?", (quote_id,)).fetchone()
         delegation = json.loads(stored)
@@ -771,7 +764,7 @@ def test_a_machine_that_is_still_opening_does_not_hold_up_the_next(tmp_path, mon
     first_saw_second: list[bool] = []
     calls: list[UUID] = []
 
-    def resume(_folders, session_id, **_kwargs):
+    def resume(session_id):
         calls.append(session_id)
         if session_id == second:
             second_acquired.set()
@@ -782,9 +775,9 @@ def test_a_machine_that_is_still_opening_does_not_hold_up_the_next(tmp_path, mon
     monkeypatch.setattr(openings, "pending", lambda: (first, second))
     monkeypatch.setattr(openings, "resume", resume)
     try:
-        remote.advance_openings(None)
+        remote.advance_openings()
         assert wait_until(lambda: first_saw_second) == [True]
-        remote.advance_openings(None)
+        remote.advance_openings()
         assert calls.count(first) == 1, "an opening already advancing is not started again"
     finally:
         first_released.set()

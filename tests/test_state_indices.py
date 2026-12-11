@@ -2,7 +2,7 @@ from equinox.nn import StateIndex
 import jax.numpy as jnp
 import pytest
 
-from feedbax.runtime import align_state_indices_like
+from feedbax.runtime.state_indices import align_state_indices_like
 
 
 def test_align_state_indices_like_aligns_markers_and_preserves_target_init() -> None:

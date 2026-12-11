@@ -1,11 +1,10 @@
 import { expect, test } from './fixtures/studio';
-import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { fixture, mapStep, openResultsSlot, seedManagedProject } from './fixtures/canonicalTrain';
 import { metricPlot } from './fixtures/metricPlot';
 import { sequencePrices } from './fixtures/seeds/sharedTrainField';
 import { trainPlan } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
+import { readSaved } from './fixtures/page';
 
 async function trainToDone(request: Parameters<typeof seedManagedProject>[0], files: Parameters<typeof seedManagedProject>[1]) {
   const { snapshot, projectPath } = await seedManagedProject(request, files);
@@ -23,14 +22,14 @@ test('a Done Train shows its completed updates and charts its declared metrics i
   const { snapshot } = await trainToDone(request, await fixture('ordinary-files', '3'));
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();
-  const table = page.getByRole('table', { name: 'Runs' });
-  const row = table.getByRole('row').filter({ has: page.getByText('Done', { exact: true }) });
+  const table = page.getByRole('table', { name: studioName('runs') });
+  const row = table.getByRole('row').filter({ has: page.getByText(studioRunStatus('succeeded'), { exact: true }) });
   await expect(row).toBeVisible({ timeout: 20_000 });
   await expect(row.getByRole('cell').last()).toHaveText('3');
 
   await table.getByRole('button').first().click();
   await openResultsSlot(page);
-  const results = page.getByRole('tabpanel', { name: 'Results', exact: true });
+  const results = page.getByRole('tabpanel', { name: studioName('results'), exact: true });
   await expect(metricPlot(results, 'train_loss')).toBeVisible();
   const order = await results.locator('section[data-metric]').evaluateAll((plots) =>
     plots.map((plot) => JSON.parse(plot.getAttribute('data-metric')!)[0] as string));
@@ -44,17 +43,17 @@ test('a metric the method does not declare is a Problem on the method and has no
   const { snapshot, projectPath } = await trainToDone(request, await sequencePrices());
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();
-  const table = page.getByRole('table', { name: 'Runs' });
-  await expect(table.getByText('Done', { exact: true })).toBeVisible({ timeout: 20_000 });
+  const table = page.getByRole('table', { name: studioName('runs') });
+  await expect(table.getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible({ timeout: 20_000 });
 
-  const { revision } = await (await request.get(projectPath)).json() as StudioProjectSnapshot;
+  const { revision } = await readSaved(request, projectPath);
   const runs = await trainPlan(request, projectPath, revision);
   const undeclared = runs.window_map?.problems.filter(({ code }) => code === 'undeclared_metric') ?? [];
   expect(undeclared.map(({ step, place }) => [step, place?.part])).toEqual([['train', 'method']]);
 
   await table.getByRole('button').first().click();
   await openResultsSlot(page);
-  const results = page.getByRole('tabpanel', { name: 'Results', exact: true });
+  const results = page.getByRole('tabpanel', { name: studioName('results'), exact: true });
   await expect(metricPlot(results, 'price')).toBeVisible();
   await expect(metricPlot(results, 'spread')).toHaveCount(0);
 });

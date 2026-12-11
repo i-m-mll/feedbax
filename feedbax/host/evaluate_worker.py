@@ -27,7 +27,6 @@ from feedbax.contracts.loaded_model import ImportedModelSource, decode_imported_
 from feedbax.contracts.model_input import CheckpointModelSource, InitialModelSource, SynthesizedModelSource, read_document_input
 from feedbax.contracts.model_origin import InitialModelOrigin, LoadedModelOrigin, SynthesizedModelOrigin
 from feedbax.contracts.objective_document import ObjectiveDocument
-from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
 from feedbax.contracts.project_sources import pointer as json_pointer
 from feedbax.contracts.request_refs import (
     BestRank, ContentRef, LastMember, ProductRef, UpdateSeriesMember, is_synthesized_model_product,
@@ -81,7 +80,7 @@ if TYPE_CHECKING:
     from feedbax.execution.trial_resolution import PreparedTrialExecution
     from feedbax.contracts.graph import GraphSpec
     from feedbax.contracts.receipt_validity import ResultReplay, ValidityCheckEvidence
-    from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
+    from feedbax.contracts.task_document import TaskSource
     from feedbax.contracts.training import DocumentTrainingRequestSpec, TrialDocuments
     from feedbax.contracts.trial_bindings import InputDriver
     from feedbax.dataset import Dataset
@@ -153,15 +152,8 @@ def _bound_native_subject(
 
 
 
-def score_paired_validation(
-    graph, task_execution, objective, parameters, *, key,
-):
-    """Score the fixed evaluation trials through the same objective as training."""
-    return task_execution.validation(graph, objective, parameters, key=key)
-
-
 def resolve_rollout(
-    initial: InitialModelSource, task: TaskDocument | PythonTaskSelection,
+    initial: InitialModelSource, task: TaskSource,
     objective: ObjectiveDocument | None, source_graph: GraphSpec | None, params: RolloutParameters,
     *, registry: ApplicationRegistryBundle, model_assets: ImmutableArtifactBlobProvider,
     input_bindings: dict[str, str | None],
@@ -275,7 +267,7 @@ def _prepare_model_rollout(
 
 
 def _prepare_weighted_rollout(
-    initial: InitialModelSource, task_source: TaskDocument | PythonTaskSelection,
+    initial: InitialModelSource, task_source: TaskSource,
     objective: ObjectiveDocument | None, input_bindings: dict[str, str | None],
     params: RolloutParameters, slot: SemanticModelSlot, *, registry: ApplicationRegistryBundle,
     coordinate: int | None = None, imported_subject_sha256: str | None = None,

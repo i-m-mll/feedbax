@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from feedbax.planner.compile_counts import Derivation, counting, distinct_arguments
 from feedbax.planner.project_plan import compile_project
 from tests.support.compile_projects import BRANCHES, CHAIN, branching, shared_rows
+from tests.support.application_registry import application_registries
 
 
 class _Document(BaseModel):
@@ -40,12 +41,12 @@ def test_counts_outermost_copies_and_inputs_by_content_and_leaves_no_observer():
 
 def test_count_projects_compile_cleanly_with_one_row_per_shared_input_value():
     """Caught: a count test passes because its project no longer compiles the rows it is meant to."""
-    shared = compile_project(shared_rows(3))
+    shared = compile_project(shared_rows(3), application_registries())
     assert not shared.diagnostics
     assert Counter(row.key.step for row in shared.rows) == dict.fromkeys(
         ("train", "evaluate", "conditions", "velocity", "wide"), 3,
     )
-    branched = compile_project(branching())
+    branched = compile_project(branching(), application_registries())
     assert not branched.diagnostics
     assert {row.key.step for row in branched.rows} == {*CHAIN, "wide", *(step for branch in BRANCHES for step in branch)}
 
@@ -92,5 +93,5 @@ def test_every_work_stamp_is_data(monkeypatch):
     for project in (shared_rows(2), branching()):
         memo = project_plan.ProjectPlanMemo()
         for _ in range(2):
-            compile_project(project, memo=memo)
+            compile_project(project, application_registries(), memo=memo)
     assert stamps and not held

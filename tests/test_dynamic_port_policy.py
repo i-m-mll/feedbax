@@ -10,8 +10,6 @@ from feedbax.contracts.portable import Ports
 
 import pytest
 from pydantic import ValidationError
-
-from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler.model_ports import ModelRegistryPorts
 from feedbax.contracts.component import (
     COMPONENT_DEFINITION_SCHEMA_ID,
@@ -23,6 +21,7 @@ from feedbax.contracts.component import (
     derive_dynamic_port_layout,
     validate_dynamic_port_layout,
 )
+from tests.support.application_registry import installed_component_registry
 
 
 def test_builtin_concatenate_and_split_policies_preserve_dynamic_port_layouts() -> None:
@@ -36,7 +35,7 @@ def test_builtin_concatenate_and_split_policies_preserve_dynamic_port_layouts() 
     assert direct_input.input_ports == ("input",)
     assert direct_input.output_ports == ("renamed",)
 
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     concatenate = registry.get("feedbax.Concatenate")
     split = registry.get("feedbax.Split")
 
@@ -133,7 +132,7 @@ def test_external_dynamic_ports_publish_the_declared_labels_after_resizing() -> 
     module.VariableFanIn = VariableFanIn
     direct = VariableFanIn(fan_in=3)
     assert direct.input_ports == ("source_0", "source_1", "source_2")
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     register_owners(registry, "example", VariableFanIn)
 
     definition = next(item for item in registry.list_all() if item.name == "example.VariableFanIn")

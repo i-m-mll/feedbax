@@ -4,8 +4,6 @@ from copy import deepcopy
 
 import pytest
 from fastapi.testclient import TestClient
-
-from feedbax.application.composition import load_application
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import Product, TerminalTrainSubject
 from feedbax.contracts.model_address import ModelAddress
@@ -20,6 +18,7 @@ from feedbax.planner.project_plan import compile_project
 from feedbax.web.app import create_app
 from tests.support.saved_project import save_project
 from web.e2e.studio.fixtures.canonical_train import hold_campaign_files, successor_file
+from tests.support.application_registry import application_registries
 
 
 @pytest.fixture
@@ -38,14 +37,12 @@ def campaign(tmp_path, request):
             "kick-bank": {"axis": {"set": "command-kicks"}, "sampling": {"kind": "listed"}},
         }
     project = Project.model_validate({"documents": documents, "steps": steps})
-    app = create_app(projects_dir=tmp_path)
-    folders = app.state.project_folders
-    save_project(folders.root / "hold-campaign", project)
-    snapshot = folders.read("hold-campaign")
-    authored_model = compose_document(snapshot.project.documents.get, "heavy-point-mass").payload
-    entries = snapshot.project.documents["command-kicks"].payload["entries"]
-    unbound = snapshot.project.documents["level-task"].base.document
-    with TestClient(app) as client:
+    save_project(tmp_path / "hold-campaign", project)
+    with TestClient(create_app(projects_dir=tmp_path)) as client:
+        snapshot = client.app.state.project_folders.read("hold-campaign")
+        authored_model = compose_document(snapshot.project.documents.get, "heavy-point-mass").payload
+        entries = snapshot.project.documents["command-kicks"].payload["entries"]
+        unbound = snapshot.project.documents["level-task"].base.document
         yield client, snapshot.revision, unbound, authored_model, entries
 
 
@@ -199,11 +196,8 @@ def _campaign_with_listed_bank():
 
 
 def _compile_campaign(documents, steps, *, readers=BaseReaders()):
-    bundle = load_application().bundle
-    return compile_project(
-        Project.model_validate({"documents": documents, "steps": steps}),
-        readers=readers, components=bundle.components, functions=bundle.expression_functions,
-    )
+    bundle = application_registries()
+    return compile_project(Project.model_validate({"documents": documents, "steps": steps}), bundle, readers=readers)
 
 
 def _campaign_request(plan, step):

@@ -5,7 +5,6 @@ from functools import partial
 import json
 import os
 from pathlib import Path
-import secrets
 import signal
 import sys
 import time
@@ -31,33 +30,32 @@ from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.ssh_store import SSHStoreConnection
 from feedbax.persistence.train_job import held_train_job_ref, read_held_lineage, read_train_job
 from feedbax.persistence.train_metrics import metric_segments, read_metric_prefix, train_metrics_ref
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.remote_runs import ProjectRemoteRuns, StudioRemoteRuns, StudioVenue, StudioVenueQuote
-from tests.support.host import private_host as host_fixture, restart, wait_until
+from tests.support.application_registry import application_registries, new_application_registry_bundle
+from tests.support.host import restart, wait_until
 from tests.support.publication_gate import publication_gate
-from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, evidence, verify_authorization
+from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, evidence, open_approved, verify_authorization
 from tests.support.store_damage import writable_store_object
 from tests.support.store_transport import loopback_store
 from tests.support.canonical_train_admission import saved_chain
 from tests.support.host import no_guards
 
-host = host_fixture
 ISSUER_KEY = b"fixture issuing key for portable Train collection"
 
 
 @pytest.mark.real_process(
     "A Train on a machine sends each checkpoint home while it runs, and resumes on this Mac after the machine is lost."
 )
-def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp_path, monkeypatch):
+def test_collect_train_and_resume_a_lost_successor_after_venue_removal(private_host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(private_host.root))
     registries = new_application_registry_bundle()
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     reviewed, prefix, child = saved_chain(folders, updates=64, every=16)
     project = reviewed.project_id
     destination = ImmutableArtifactBlobProvider(reviewed.store_path)
-    local_jobs = JobService(host, registries)
+    local_jobs = JobService(private_host, registries)
 
     gate = tmp_path / "gate"
     provider = LocalVenueProvider(tmp_path / "provider", host_environment=publication_gate(gate))
@@ -71,7 +69,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
     def venue_jobs(driver, session_id):
         attached.append(session_id)
         directory = provider.directory(driver.record(session_id).venue)
-        return SessionJobs(driver, session_id, venue_jobs=VenueJobs(
+        return SessionJobs(driver, session_id, VenueJobs(
             transport, python=sys.executable, cwd=Path.cwd(), host_root=directory / "host",
             projects_root=directory / "projects", stores_root=directory / "stores",
         ))
@@ -80,24 +78,36 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
         kind="session", id="cpu-rehearsal", label="CPU rehearsal", driver=provider.target,
         resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=120_000,
     )
-    request = TargetRegistry((profile,), (provider,)).session_request(
-        profile.id, session_id=uuid4(), environment=ENVIRONMENT,
-    )
-    fields = {
-        "operator": "local-operator", "method": "test-issuer", "request_digest": request.digest,
-        "expires_at_ms": time.time_ns() // 1_000_000 + 600_000, "ceiling_microusd": request.maximum_microusd,
-    }
-    authorization = SessionAuthorization(**fields, evidence=evidence(fields, ISSUER_KEY))
+
+    def authorize(request):
+        fields = {
+            "operator": "local-operator", "method": "test-issuer", "request_digest": request.digest,
+            "expires_at_ms": time.time_ns() // 1_000_000 + 600_000, "ceiling_microusd": request.maximum_microusd,
+        }
+        return SessionAuthorization(**fields, evidence=evidence(fields, ISSUER_KEY))
+
     owner = StudioRemoteRuns(
         (profile,), (StudioVenue(driver, ENVIRONMENT, venue_jobs, 90, lambda _: StudioVenueQuote(provider.rate)),),
-        attest=lambda _, __: authorization,
+        attest=lambda _, request: authorize(request),
     )
     remote = ProjectRemoteRuns(owner)
+
+    def machine(run_keys):
+        """Open a machine for ``run_keys`` as an approved quote does: its request, record, jobs, Store and items."""
+        request = TargetRegistry((profile,), (provider,)).session_request(
+            profile.id, session_id=uuid4(), environment=ENVIRONMENT,
+        )
+        session, submission = open_approved(
+            driver, venue_jobs, folders, reviewed, run_keys, request=request, authorization=authorize(request),
+        )
+        state = driver.record(request.id)
+        source = ImmutableArtifactBlobProvider(provider.directory(state.venue) / "stores" / project)
+        return request, state, session, source, submission.items
 
     def observe():
         remote.observe(folders, local_jobs)
 
-    def venue_row(job):
+    def venue_row(session, job):
         (row,) = session.host.jobs(job_id=job, include_launch=True)
         return row
 
@@ -115,21 +125,20 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
     with ExitStack() as cleanup:
         cleanup.callback(owner.stop_collection)
         cleanup.callback(lambda: [provider.remove(resource) for resource in provider.inventory()])
-        state = driver.open(request, authorization, adoption_token=secrets.token_urlsafe())
-        session = venue_jobs(driver, request.id)
-        source = ImmutableArtifactBlobProvider(provider.directory(state.venue) / "stores" / project)
+        # The prefix trains here: a Train collected from a machine keeps no checkpoint another machine could start from.
+        (producer_item,) = local_jobs.admit_plan(folders, reviewed, run_keys=(prefix,), token="producer").items
+        wait_until(lambda: [row["state"] for row in private_host.jobs(job_id=producer_item.job_id)] == ["succeeded"])
 
-        (producer_item, control_item) = session.delegate(folders, reviewed, run_keys=(prefix, child), token="control").items
-        assert {producer_item.disposition, control_item.disposition} == {"admitted"}
-        wait_until(lambda: venue_row(control_item.job_id)["outcome"])
-        wait_until(lambda: observe() or {row["state"] for row in host.jobs(project=project)} == {"succeeded"} and len(host.jobs(project=project)) == 2)
-        control_row = host.jobs(job_id=control_item.job_id)[0]
+        _, _, session, source, (control_item,) = machine((child,))
+        assert control_item.disposition == "admitted"
+        wait_until(lambda: venue_row(session, control_item.job_id)["outcome"])
+        wait_until(lambda: observe() or {row["state"] for row in private_host.jobs(project=project)} == {"succeeded"} and len(private_host.jobs(project=project)) == 2)
+        control_row = private_host.jobs(job_id=control_item.job_id)[0]
         control = SuccessView(destination).read_owned_success(ContentObjectRef.model_validate(control_row["outcome"]["store_success"])).receipt
         control_metrics = recorded_metrics(destination, control)
-        for item in (producer_item, control_item):
-            final = read_train_job(destination, item.job_id, expected=ContentObjectRef.model_validate(venue_row(item.job_id)["train_entry"]))
-            assert [c.pointer.completed_updates for c in final.checkpoints] == [0, 16, 32, 48, 64]
-            assert read_held_lineage(destination, final.request.id)[0] == final
+        final = read_train_job(destination, control_item.job_id, expected=ContentObjectRef.model_validate(venue_row(session, control_item.job_id)["train_entry"]))
+        assert [c.pointer.completed_updates for c in final.checkpoints] == [0, 16, 32, 48, 64]
+        assert read_held_lineage(destination, final.request.id)[0] == final
 
         # Observation keeps one attachment to an open machine, and attaches again after a pass that failed.
         observe()
@@ -146,9 +155,9 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
 
         # A Train that fails after a publication leaves an entry; the machine cannot close until it is collected.
         (gate / "fail-16").touch()
-        (failed_item,) = session.delegate(folders, reviewed, run_keys=(child,), token="fail", again=(child,)).items
+        _, _, session, source, (failed_item,) = machine((child,))
         failed_id = failed_item.job_id
-        failed = wait_until(lambda: (row := venue_row(failed_id))["outcome"] and row)
+        failed = wait_until(lambda: (row := venue_row(session, failed_id))["outcome"] and row)
         (gate / "fail-16").unlink()
         assert failed["state"] == "failed" and failed["train_entry"] is not None
         assert session.host.session_status()["pending"] == {failed_id: failed["train_entry"][0]}
@@ -179,7 +188,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
             interrupted.setattr(ImmutableArtifactBlobProvider, "_clone_object_from", interrupt_after_checkpoint_descriptor)
             with pytest.raises(InterruptedError, match="connection interrupted"):
                 collect(failed)
-        assert held_train_job_ref(destination, failed_id) is None and not host.jobs(job_id=failed_id)
+        assert held_train_job_ref(destination, failed_id) is None and not private_host.jobs(job_id=failed_id)
 
         entry = read_train_job(source, failed_id)
         members = {file.relative_path: file.object for file in source.get_tree(entry.recovery.content.tree).files}
@@ -193,16 +202,16 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
                 collect(failed)
             path.write_bytes(raw)
             source.verify_object(damaged)
-        assert held_train_job_ref(destination, failed_id) is None and not host.jobs(job_id=failed_id)
+        assert held_train_job_ref(destination, failed_id) is None and not private_host.jobs(job_id=failed_id)
 
         with monkeypatch.context() as disconnected:
             def lose_controller(*args, **kwargs):
                 raise ConnectionError("controller disconnected before acknowledgement")
 
-            disconnected.setattr(host, "mirror_collected_train", lose_controller)
+            disconnected.setattr(private_host, "mirror_collected_train", lose_controller)
             with pytest.raises(ConnectionError, match="before acknowledgement"):
                 collect(failed)
-        assert held_train_job_ref(destination, failed_id) == failed_ref and not host.jobs(job_id=failed_id)
+        assert held_train_job_ref(destination, failed_id) == failed_ref and not private_host.jobs(job_id=failed_id)
         assert session.host.session_status()["pending"], "the machine still holds an unacknowledged entry"
 
         copies = []
@@ -216,7 +225,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
             counted.setattr(SSHStoreConnection, "copy_objects", count)
             wait_until(lambda: observe() or not session.host.session_status()["pending"])
         assert not copies, "a held entry is not transferred again"
-        mirrored = wait_until(lambda: observe() or host.jobs(job_id=failed_id))
+        mirrored = wait_until(lambda: observe() or private_host.jobs(job_id=failed_id))
         assert [row["state"] for row in mirrored] == ["failed"] and mirrored[0]["checkpoint"]["completed_updates"] == 16
         other_root = tmp_path / "other-project"
         other_root.mkdir()
@@ -226,7 +235,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
         # The successor is held after each publication; what reaches this Mac while it runs is collected.
         for update in (16, 32, 48, 64):
             (gate / f"hold-{update}").touch()
-        (cut_item,) = session.delegate(folders, reviewed, run_keys=(child,), token="cut", again=(child,)).items
+        request, state, session, source, (cut_item,) = machine((child,))
         cut = cut_item.job_id
         wait_until(lambda: (gate / "at-16").exists())
 
@@ -247,12 +256,12 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
                 return copy(connection, source_root, target, objects, pull=pull)
 
             advancing.setattr(SSHStoreConnection, "copy_objects", advance_during_collection)
-            wait_until(lambda: venue_row(cut)["train_entry"])
+            wait_until(lambda: venue_row(session, cut)["train_entry"])
             observe()
             wait_until(lambda: advanced)
             wait_until(lambda: entry_at(cut, 32))
             wait_until(lambda: not owner._collecting)
-        assert venue_row(cut)["state"] == "running"
+        assert venue_row(session, cut)["state"] == "running"
         held = read_train_job(destination, cut)
         assert wait_until(lambda: session.history.custody(request.id).get(cut)) == held.object_ref.sha256
         earlier = {
@@ -265,7 +274,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
         observed = ContentObjectRef.model_validate(observed_row["train_entry"])
         released(32)
         wait_until(lambda: (gate / "at-48").exists())
-        wait_until(lambda: venue_row(cut)["train_entry"] != observed.model_dump(mode="json"))
+        wait_until(lambda: venue_row(session, cut)["train_entry"] != observed.model_dump(mode="json"))
         copies.clear()
         with monkeypatch.context() as counted:
             counted.setattr(SSHStoreConnection, "copy_objects", count)
@@ -284,25 +293,25 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
         os.kill(venue_host, signal.SIGKILL)
         for _ in range(2):
             observe()
-        assert owner.state().machines[0].reachable is False
-        assert not host.jobs(job_id=cut)
+        assert [listed.reachable for listed in owner.state().machines if listed.session.id == request.id] == [False]
+        assert not private_host.jobs(job_id=cut)
         with pytest.raises(JobNotFound):
             remote.resume(local_jobs, cut, "early-resume", guards=no_guards)
 
         # The provider removes the machine without Stop or Close: the run is interrupted here at its held entry.
         provider.remove(state.venue)
         released(64)
-        (lost,) = wait_until(lambda: observe() or host.jobs(job_id=cut))
+        (lost,) = wait_until(lambda: observe() or private_host.jobs(job_id=cut))
         assert lost["state"] == "interrupted" and lost["outcome"]["error"]["code"] == "machine_lost"
         assert lost["checkpoint"]["completed_updates"] == 48
-        cursor = host.jobs_snapshot()["cursor"]
+        cursor = private_host.jobs_snapshot()["cursor"]
         observe()
-        assert host.jobs(job_id=cut) == [lost] and host.jobs_snapshot()["cursor"] == cursor
+        assert private_host.jobs(job_id=cut) == [lost] and private_host.jobs_snapshot()["cursor"] == cursor
 
-        restart(host)
+        restart(private_host)
         resumed = remote.resume(local_jobs, cut, "local-resume", guards=no_guards)
         assert resumed.continues == cut
-        (row,) = wait_until(lambda: (rows := host.jobs(job_id=resumed.job_id)) and rows[0]["outcome"] and rows)
+        (row,) = wait_until(lambda: (rows := private_host.jobs(job_id=resumed.job_id)) and rows[0]["outcome"] and rows)
         assert row["state"] == "succeeded", row["outcome"]
         result = SuccessView(destination).read_owned_success(ContentObjectRef.model_validate(row["outcome"]["store_success"])).receipt
         assert read_result_evidence(destination, result) is not None

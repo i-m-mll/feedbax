@@ -2,41 +2,14 @@ from __future__ import annotations
 
 import ast
 import re
-import subprocess
 import sys
-import textwrap
 import tomllib
 from dataclasses import dataclass
 from importlib.metadata import packages_distributions
 from pathlib import Path
 
 import pytest
-from tests.support.hang import HANG_SECONDS
 
-
-IMPORT_TO_DISTRIBUTION_OVERRIDES = {
-    "ruamel": "ruamel-yaml",
-    "sklearn": "scikit-learn",
-}
-
-# Existing optional namespaces have many import-time dependencies. Keep this list shrink-only:
-# remove entries as those modules move optional imports behind lazy loaders or ImportError guards.
-OPTIONAL_NAMESPACE_IMPORT_ALLOWLIST = {
-    ("feedbax.analysis", "dill"): "analysis extra module imports dill at module import time",
-    ("feedbax.analysis", "pyperclip"): "analysis extra module imports pyperclip at module import time",
-    ("feedbax.analysis", "scikit-learn"): "analysis extra module imports sklearn at module import time",
-    ("feedbax.persistence", "matplotlib"): (
-        "persistence extra module imports matplotlib at module import time"
-    ),
-    ("feedbax.persistence", "pyexiv2"): "persistence extra module imports pyexiv2 at module import time",
-    ("feedbax.plot", "matplotlib"): "viz extra module imports matplotlib at module import time",
-    ("feedbax.plot", "pandas"): "viz extra module imports pandas at module import time",
-    ("feedbax.plot", "polars"): "viz extra module imports polars at module import time",
-    ("feedbax.plot", "pyexiv2"): "viz extra module imports pyexiv2 at module import time",
-    ("feedbax.plot", "pyperclip"): "viz extra module imports pyperclip at module import time",
-    ("feedbax.plot", "scikit-learn"): "viz extra module imports sklearn at module import time",
-    ("feedbax.plot", "seaborn"): "viz extra module imports seaborn at module import time",
-}
 
 #: Namespaces that are the web runtime: the desktop host serves the same FastAPI transport.
 WEB_NAMESPACES = (("feedbax", "web"), ("feedbax", "desktop"))
@@ -115,45 +88,6 @@ def test_unconditional_feedbax_imports_are_declared_for_their_namespace() -> Non
     assert findings == []
 
 
-def test_base_cli_imports_do_not_require_web_runtime_dependencies() -> None:
-    script = textwrap.dedent(
-        """
-        import importlib
-        import importlib.abc
-        import sys
-
-        blocked_roots = {"anyio", "fastapi", "httpx", "starlette", "uvicorn"}
-        blocked_modules = {
-            "feedbax.web.app",
-        }
-
-        class BlockWebRuntimeImports(importlib.abc.MetaPathFinder):
-            def find_spec(self, fullname, path=None, target=None):
-                if fullname.partition(".")[0] in blocked_roots or fullname in blocked_modules:
-                    raise ModuleNotFoundError(fullname)
-                return None
-
-        sys.meta_path.insert(0, BlockWebRuntimeImports())
-        importlib.import_module("feedbax.cli")
-        importlib.import_module("feedbax.__main__")
-        importlib.import_module("feedbax.orchestration.repo_snapshot")
-
-        assert not blocked_modules.intersection(sys.modules)
-        assert not blocked_roots.intersection(sys.modules)
-        """
-    )
-
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=HANG_SECONDS,
-    )
-
-    assert result.returncode == 0, result.stderr
-
-
 @pytest.mark.parametrize(
     ("module_path", "web_dependencies", "allowed"),
     [
@@ -204,7 +138,7 @@ def _find_unapproved_imports(
             if import_name in stdlib_modules or import_name == "feedbax":
                 continue
             distribution = _distribution_name(import_name, import_to_distributions)
-            if distribution in dependencies or _allowlist_rationale(module, distribution):
+            if distribution in dependencies:
                 continue
             findings.append(
                 ImportFinding(
@@ -240,8 +174,6 @@ def _distribution_name(
     import_name: str,
     import_to_distributions: dict[str, list[str]],
 ) -> str:
-    if import_name in IMPORT_TO_DISTRIBUTION_OVERRIDES:
-        return _normalize_distribution(IMPORT_TO_DISTRIBUTION_OVERRIDES[import_name])
     distributions = import_to_distributions.get(import_name)
     if not distributions:
         return _normalize_distribution(import_name)
@@ -268,14 +200,3 @@ def _is_import_error_type(node: ast.expr) -> bool:
     if isinstance(node, ast.Tuple):
         return any(_is_import_error_type(element) for element in node.elts)
     return False
-
-
-def _allowlist_rationale(module: str, distribution: str) -> str | None:
-    matches = [
-        rationale
-        for (module_prefix, allowed_distribution), rationale in OPTIONAL_NAMESPACE_IMPORT_ALLOWLIST.items()
-        if distribution == allowed_distribution
-        and (module == module_prefix or module.startswith(f"{module_prefix}."))
-    ]
-    assert len(matches) <= 1
-    return matches[0] if matches else None

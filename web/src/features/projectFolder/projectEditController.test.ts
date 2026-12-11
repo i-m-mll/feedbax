@@ -407,7 +407,7 @@ it('does not widen a selected Train row to an unselected variant', async () => {
     },
   };
   const project = { steps: { train: { kind: 'train' as const, label: 'Train', base: { inline: {} } } } };
-  const names = { documents: {}, steps: { train: 'Train' }, elements: {} };
+  const names = { documents: {}, steps: { train: 'Train' } };
   await expect(createCheckpointTrain(editor, {
     stepId: 'train', selection: { kind: 'rows', stepId: 'train', runIds: [savedRunId(rows[1].key)] },
   }, projectWindowPlan(project, { baseline: names, compare: names }, projection, 'compare'), projection)).rejects.toBeInstanceOf(ProjectEditConflictError);

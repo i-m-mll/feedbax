@@ -3,11 +3,13 @@ import type { StudioActivityJob, StudioJobSnapshot, StudioJobSubmission } from '
 import { jobTimeout } from './studio';
 import { drawnRunLabel, mapStep, runName, runProjectFixture } from './canonicalTrain';
 import { authorFirstTrain } from './firstTrainAuthoring';
-import { activate, palette, post, tabTo } from './studioKeyboard';
+import { palette, post } from './page';
+import { activate, tabTo } from './studioKeyboard';
 import { storedMembers } from './stored';
 import { pointedIntervals, metricPlot } from './metricPlot';
 import { hostPid, processExists } from './studioRecovery';
 import type { Studio } from './studio';
+import { studioName } from '../../../src/components/activity/studioVocabulary';
 
 export async function authorAndRecoverTrain(page: Page, request: APIRequestContext, info: TestInfo, studio: Studio) {
   const totalUpdates = 6000;
@@ -20,7 +22,7 @@ export async function authorAndRecoverTrain(page: Page, request: APIRequestConte
     JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.managed_lifecycle', action, home, project, ...args));
   const declared = await observe('declare-variants', saved.revision);
   await page.reload();
-  await expect(page.getByRole('combobox', { name: 'Variant', exact: true })).toHaveText('Baseline');
+  await expect(page.getByRole('combobox', { name: studioName('variant'), exact: true })).toHaveText('Baseline');
   const current = await savedProject();
   expect(current.revision).toBe(declared.revision);
   expect(storedMembers(current)).toEqual(storedMembers(saved));
@@ -35,24 +37,24 @@ export async function authorAndRecoverTrain(page: Page, request: APIRequestConte
     return (await response.json() as StudioJobSnapshot).jobs;
   };
   const job = async (id: string) => (await jobs()).find(({ job_id }) => job_id === id);
-  const runs = page.getByRole('tabpanel', { name: 'Runs', exact: true });
-  const results = page.getByRole('tabpanel', { name: 'Results', exact: true });
+  const runs = page.getByRole('tabpanel', { name: studioName('runs'), exact: true });
+  const results = page.getByRole('tabpanel', { name: studioName('results'), exact: true });
   const loss = metricPlot(results, 'train_loss').getByRole('img');
   const marks = (id: string) => loss.locator(`path[data-attempt="${id}"]`);
   const intervalCount = async (id: string) => (await pointedIntervals(loss)).filter(({ attempt }) => attempt === id).length;
   const selectRun = async () => {
     await activate(page, mapStep(page, 'train'));
     await page.keyboard.press('Meta+1');
-    await activate(page, runs.getByRole('table', { name: 'Runs', exact: true }).getByRole('button', { name: runName(drawnRunLabel(settled.window_map!, row.key)) }));
+    await activate(page, runs.getByRole('table', { name: studioName('runs'), exact: true }).getByRole('button', { name: runName(drawnRunLabel(settled.window_map!, row.key)) }));
   };
   const openRun = async () => {
-    await expect(runs.getByRole('button', { name: 'Open Run', exact: true })).toBeEnabled();
-    await palette(page, 'openRun', 'Open Run');
+    await expect(runs.getByRole('button', { name: studioName('openRun'), exact: true })).toBeEnabled();
+    await palette(page, 'openRun');
   };
 
   await selectRun();
   const submitting = post(page, projectPath + '/train-runs');
-  await palette(page, 'run', 'Run');
+  await palette(page, 'run');
   const admission = await submitting;
   expect(admission.status(), await admission.text()).toBe(202);
   expect(admission.request().postDataJSON()).toMatchObject({ revision: current.revision, run_keys: [row.key] });
@@ -76,9 +78,9 @@ export async function authorAndRecoverTrain(page: Page, request: APIRequestConte
 
   const activityButton = page.getByRole('button', { name: /^Activity( \d+)?$/ });
   await activate(page, activityButton);
-  const activity = page.getByRole('region', { name: 'Activity', exact: true });
+  const activity = page.getByRole('region', { name: studioName('activity'), exact: true });
   const resuming = post(page, `/api/jobs/${initial}/resume`);
-  await activate(page, activity.getByRole('button', { name: 'Resume', exact: true }));
+  await activate(page, activity.getByRole('button', { name: studioName('resume'), exact: true }));
   const resume = await resuming;
   expect(resume.status(), await resume.text()).toBe(202);
   const continued = await resume.json() as StudioActivityJob;
@@ -87,14 +89,14 @@ export async function authorAndRecoverTrain(page: Page, request: APIRequestConte
   const resumed = continued.job_id;
   const binding = await observe('resume', initial, resumed);
   expect(binding.checkpoint).toEqual(checkpoint);
-  await activate(page, activity.getByRole('button', { name: 'Close', exact: true }));
+  await activate(page, activity.getByRole('button', { name: studioName('close'), exact: true }));
   await expect.poll(async () => (await job(resumed))?.status, { timeout: jobTimeout }).toBe('running');
 
   await studio.stopBackend();
   const footer = page.locator('[data-studio-focus-region="bottom"]');
   await expect(footer.getByRole('alert').filter({ hasText: 'Service unreachable' })).toBeVisible();
   await expect(page.getByRole('alert').filter({ hasText: 'Service unreachable' })).toHaveCount(1);
-  const retry = footer.getByRole('alert').getByRole('button', { name: 'Retry', exact: true });
+  const retry = footer.getByRole('alert').getByRole('button', { name: studioName('retry'), exact: true });
   await activate(page, retry);
   await expect(page.getByRole('alert').filter({ hasText: 'Service unreachable' })).toHaveCount(1);
   await tabTo(page, retry);

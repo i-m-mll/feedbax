@@ -4,7 +4,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from feedbax.contracts.base import diagnostic_detail
-from feedbax.application.stored_regions import compose_document
 from feedbax.analysis.operations import OperationRegistry
 from feedbax.builtins.figure_templates import VelocitySummary, VelocitySummarySettings
 from feedbax.component_registry import ComponentRegistry
@@ -31,7 +30,8 @@ from feedbax.contracts.project import (
 )
 from feedbax.contracts.project_io import project_declaration_name
 from feedbax.contracts.project_inputs import StepReference
-from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCode
+from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCode, compose_document
+from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.project_storage import stored_project_value
 from feedbax.contracts.studio_analyze import (
@@ -55,7 +55,7 @@ from feedbax.contracts.studio_place import path_parts
 from feedbax.contracts.table_document import table_default_format, table_field_dtype, table_header
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch
 from feedbax.jobs import JobConflict, JobNotFound
-from feedbax.planner.project_plan import EVALUATION_MODEL, PlannedAnalyzeRun, ProjectPlan, RunKey, compile_project
+from feedbax.planner.project_plan import EVALUATION_MODEL, PlannedAnalyzeRun, ProjectPlan, RunKey
 from feedbax.plot.templates import FigureTemplateRegistry
 from feedbax.project_members import figure_role_names, generated_name
 from feedbax.web.services.analyze_choices import setting_choices
@@ -99,23 +99,23 @@ def _port(
         raise ValueError(f"Unknown dataset output {source.element}.{source.product}.") from error
 
 
-def _analysis(project: Project, document: str) -> AnalysisDocument:
-    composed = compose_document(project.documents.get, document)
+def _analysis(project: Project, document: str, regions: StoredRegionResolver) -> AnalysisDocument:
+    composed = compose_document(project.documents.get, document, regions=regions)
     if isinstance(composed, ProjectDiagnostic):
         raise ValueError(composed.detail)
     return AnalysisDocument.model_validate(composed.payload)
 
 
-def _composed_payload(project: Project, document: str) -> Payload:
-    composed = compose_document(project.documents.get, document)
+def _composed_payload(project: Project, document: str, regions: StoredRegionResolver) -> Payload:
+    composed = compose_document(project.documents.get, document, regions=regions)
     if isinstance(composed, ProjectDiagnostic) or not isinstance(composed.payload, dict):
         raise ValueError(f"{member_name(project.documents, document)} cannot be composed.")
     return composed.payload
 
 
-def _catalog_analysis(project: Project, document: str) -> AnalysisDocument | None:
+def _catalog_analysis(project: Project, document: str, regions: StoredRegionResolver) -> AnalysisDocument | None:
     try:
-        return _analysis(project, document)
+        return _analysis(project, document, regions)
     except ValueError:
         # The window map already carries the diagnostics of a document that cannot be composed.
         return None
@@ -126,6 +126,7 @@ _KIND_NAMES = {"dataset": "Dataset", "model": "Model", "task": "Task", "definiti
 
 def _input_names(
     project: Project, step: str, analysis: AnalysisDocument | None, registry: OperationRegistry,
+    regions: StoredRegionResolver,
 ) -> dict[str, str]:
     """Each declared input's name: the steps, card outputs or document the step binds it to, or its kind."""
     if analysis is None:
@@ -138,7 +139,7 @@ def _input_names(
             if reference.element is None or reference.product is None:
                 return card
             base = project.steps[reference.step].base if reference.step in project.steps else None
-            source = _catalog_analysis(project, base.document) if isinstance(base, DocumentReference) else None
+            source = _catalog_analysis(project, base.document, regions) if isinstance(base, DocumentReference) else None
             if source is None or (element := source.operations.get(reference.element)) is None:
                 return None
             try:
@@ -495,8 +496,9 @@ def analyze_edit(
     chosen: frozenset[str],
     registry: OperationRegistry,
     states: OfferedDataset | None,
+    regions: StoredRegionResolver,
     *,
-    compile_candidate: Callable[[Project], ProjectPlan] | None = None,
+    compile_candidate: Callable[[Project], ProjectPlan],
 ) -> tuple[StoredEdit, ProjectPlan]:
     """Store ``change`` of ``document``, which ``key``'s step reads, for the ``chosen`` steps by the document rule.
 
@@ -514,26 +516,28 @@ def analyze_edit(
     declared = None
     bindings: list[StudioProjectFilePatch] = []
     if isinstance(change, StudioAnalyzeWire):
-        analysis = _analysis(project, document)
+        analysis = _analysis(project, document, regions)
         family, edit = _wire_edit(analysis, change, registry, states)
         edits: list[DocumentEdit] = [edit]
     elif isinstance(change, StudioAnalyzeDeclare):
         declared, edits, bindings = _declaration(
-            project, _composed_payload(project, document), _analysis(project, document), change, chosen, registry,
+            project, _composed_payload(project, document, regions), _analysis(project, document, regions), change, chosen,
+            registry,
         )
     elif isinstance(change, StudioAnalyzeEdit):
         edits = list(change.edits)
     elif isinstance(change, StudioAnalyzeRemove):
-        edits = _removal(_analysis(project, document), change.element)
+        edits = _removal(_analysis(project, document, regions), change.element)
     else:
-        edits = base_value_edits(project, document, change.paths)
+        edits = base_value_edits(project, document, change.paths, regions=regions)
     stored = document_write(
         project, document, edits, chosen, users, adapt=lambda payload: _parameter_edits(payload, edits, registry),
+        regions=regions,
     ).then(bindings)
     if not (stored.files or stored.created):
         return stored, plan
     candidate = preview_stored(project, stored)
-    reviewed = compile_candidate(candidate) if compile_candidate is not None else compile_project(candidate, operations=registry)
+    reviewed = compile_candidate(candidate)
     if family is not None:
         _review_wire(reviewed, key, analysis, family, change, states.port if states is not None else None)
     if declared is not None:
@@ -542,15 +546,15 @@ def analyze_edit(
 
 
 def _add_figure_layer(
-    project: Project, document: str, change: StudioAnalyzeAddFigureLayer,
+    project: Project, document: str, change: StudioAnalyzeAddFigureLayer, regions: StoredRegionResolver,
 ) -> tuple[str, StudioAnalyzeEdit]:
-    view = _analysis(project, document).views.get(change.view)
+    view = _analysis(project, document, regions).views.get(change.view)
     if not isinstance(view, FigureElement) or not isinstance(view.figure, StoredFigureDocument):
         raise ValueError("Select a view with an inline Figure.")
     used = set(view.figure.layers)
     for name in project.documents:
         if name != document and document in base_chain(project.documents, name):
-            based = _catalog_analysis(project, name)
+            based = _catalog_analysis(project, name, regions)
             child = based.views.get(change.view) if based is not None else None
             if isinstance(child, FigureElement) and isinstance(child.figure, StoredFigureDocument):
                 used.update(child.figure.layers)
@@ -637,7 +641,8 @@ def _states_port(
 
 
 def _state_models(
-    project: Project, plan: ProjectPlan, row: PlannedAnalyzeRun, components: ComponentRegistry | None,
+    project: Project, plan: ProjectPlan, row: PlannedAnalyzeRun, components: ComponentRegistry,
+    regions: StoredRegionResolver,
 ) -> list[ModelDocument]:
     members = {binding.producer for binding in row.inputs.get("states", ())}
     documents = dict.fromkeys(
@@ -646,10 +651,10 @@ def _state_models(
     )
     models = []
     for name in documents:
-        document = compose_document(project.documents.get, name)
+        document = compose_document(project.documents.get, name, regions=regions)
         if not isinstance(document, ProjectDiagnostic) and document.schema_id == LOADED_MODEL_SCHEMA_ID:
             loaded = LoadedModelDocument.model_validate(document.payload)
-            document = compose_document(project.documents.get, loaded.model.document)
+            document = compose_document(project.documents.get, loaded.model.document, regions=regions)
         if not isinstance(document, ProjectDiagnostic) and document.schema_id == STORED_MODEL_DOCUMENT_SCHEMA_ID:
             models.append(StoredModelDocument.model_validate(document.payload).lower(components))
     return models
@@ -658,6 +663,7 @@ def _state_models(
 def analyze_authoring(
     service: ProjectPlanService, project_id: str, body: StudioAnalyzeRequest
 ) -> StudioAnalyzeAuthoring:
+    regions = service.folders.regions
     snapshot = service.folders.read(project_id, revision=body.revision)
     project = snapshot.project
     key = RunKey(body.key.variant, body.key.step, body.key.row)
@@ -711,12 +717,12 @@ def analyze_authoring(
         change = body.change
         created_layer = None
         if isinstance(change, StudioAnalyzeAddFigureLayer):
-            created_layer, change = _add_figure_layer(project, saved_document, change)
+            created_layer, change = _add_figure_layer(project, saved_document, change, regions)
         if change:
             # The edit chooses its document by the steps that read it, which every step of the variant may.
             users_plan = service.folders.read_variant_plan(project_id, revision=body.revision, variant=key.variant).plan
             stored, plan = analyze_edit(
-                project, users_plan, key, saved_document, change, frozenset(body.chosen_steps), registry, states,
+                project, users_plan, key, saved_document, change, frozenset(body.chosen_steps), registry, states, regions,
                 compile_candidate=lambda candidate: preview_plan(service.folders, settled, candidate),
             )
             if stored.files or stored.created:
@@ -726,7 +732,7 @@ def analyze_authoring(
                 saved_document = base.document
                 candidate = plan.row(key)
                 row = candidate if isinstance(candidate, PlannedAnalyzeRun) else None
-        analysis = _catalog_analysis(project, saved_document)
+        analysis = _catalog_analysis(project, saved_document, regions)
         sources = _sources(analysis, registry, states, row, templates) if analysis is not None else {}
         figures = _resolved_figures(analysis, row, templates) if analysis is not None else {}
         figure_roles = {name: figure_role_names(figure.data) for name, figure in figures.items()} | {
@@ -740,8 +746,8 @@ def analyze_authoring(
         )
         choices = setting_choices(
             analysis, registry, row,
-            _state_models(project, plan, row, service.folders.components),
-            ModelRegistryPorts(service.folders.components),
+            _state_models(project, plan, row, service.folders.registries.components, regions),
+            ModelRegistryPorts(service.folders.registries.components),
         ) if analysis is not None and row is not None else {}
     except (JobConflict, JobNotFound, KeyError, ValueError) as error:
         raise ProjectFolderInvalid(diagnostic_detail(error)) from error
@@ -791,9 +797,9 @@ def analyze_authoring(
         figure_inputs=figure_inputs,
         figure_outputs={name: {role: figure_port(port) for role, port in ports.items()} for name, ports in outputs.items()},
         figure_bindings=binding_status,
-        input_names=_input_names(project, key.step, analysis, registry),
+        input_names=_input_names(project, key.step, analysis, registry, regions),
         created_layer=created_layer if stored.files or stored.created else None,
-        changed=changed_from_base(project, saved_document),
+        changed=changed_from_base(project, saved_document, regions=regions),
         files=stored.files,
         created=list(stored.created),
         problems=[

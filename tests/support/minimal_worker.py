@@ -14,9 +14,8 @@ import os
 from pathlib import Path
 import sys
 import threading
-import time
 
-from tests.support.hang import HANG_SECONDS
+from tests.support.hang import hold_until
 
 ENTRYPOINT = "tests.support.minimal_worker:main"
 CHECKPOINT = {"completed_updates": 1}
@@ -74,10 +73,6 @@ def main(args):
             emit("result", {"outcome": "failed", "error": {"code": "update_failed", "message": "Update failed."}})
             return 1
         emit("publication", {"key": "checkpoint:1", "checkpoint": CHECKPOINT})
-        deadline = time.monotonic() + HANG_SECONDS
-        while not released.exists() and not stop.exists():
-            if time.monotonic() >= deadline:
-                raise TimeoutError(f"Neither {released} nor the stop file appeared.")
-            time.sleep(0.01)
+        hold_until(lambda: released.exists() or stop.exists(), f"{released} or the stop file")
         emit("result", {"outcome": "stopped", "checkpoint": CHECKPOINT} if stop.exists() else {"outcome": "succeeded"})
     return 0

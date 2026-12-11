@@ -50,6 +50,11 @@ from feedbax.runtime.graph import Graph
 from feedbax.builtins.runtime.graph_channel_adapters import materialize_additive_channel_adapters
 from feedbax.runtime.parameter_constraints import apply_parameter_constraints
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from feedbax.component_registry import ComponentRegistry
+
 
 GRAPH_COMPILER_ID = "feedbax.graph.compiler"
 GRAPH_COMPILER_VERSION = "6"
@@ -274,7 +279,7 @@ class GraphResolution:
     """Process-local graph semantics and construction inputs before realization."""
 
     document: GraphDocument
-    component_registry: Any
+    component_registry: ComponentRegistry
     authored_graph: GraphSpec
     graph: GraphSpec
     parameters: GraphParameterResolution
@@ -310,7 +315,7 @@ def _require_version(family: str, value: str, current: str) -> str:
 
 
 def migrate_graph_spec(
-    payload: GraphSpec | Mapping[str, Any], *, component_registry: Any | None = None
+    payload: GraphSpec | Mapping[str, Any], *, component_registry: ComponentRegistry
 ) -> Any:
     """Call the public migration boundary without creating an import cycle."""
     from feedbax.contracts.migrations import migrate_graph_spec as migrate
@@ -540,7 +545,7 @@ def _map_component_nodes(
 
 def compile_graph(
     document: GraphDocument,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
     input_prototypes: Mapping[tuple[str, str], Any] | None = None,
     *,
     initialization_key: PRNGKeyArray | None = None,
@@ -568,7 +573,7 @@ def compile_graph(
 
 def resolve_graph(
     document: GraphDocument,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
     input_prototypes: Mapping[tuple[str, str], Any] | None = None,
 ) -> GraphResolution:
     """Resolve the semantic graph without constructing a seeded model."""

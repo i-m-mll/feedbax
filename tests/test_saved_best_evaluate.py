@@ -2,35 +2,35 @@
 
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import PlanRequests, compile_project
-from feedbax.application.composition import load_application
-from feedbax.planner.project_plan_io import dump_plan_requests, load_plan_requests
+from feedbax.planner.plan_requests import dump_plan_requests, load_plan_requests
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import BestRank
 from feedbax.contracts.rollout import RolloutParameters
 from tests.support.saved_best_evaluate import authored_best
+from tests.support.application_registry import application_registries
 
 
 def test_best_plan_identity_changes_with_candidates_and_refuses_unsupported_rules():
     raw = authored_best()
-    before = compile_project(Project.model_validate(raw))
+    before = compile_project(Project.model_validate(raw), application_registries())
     assert not before.diagnostics
     plan_requests = PlanRequests.from_plan(before)
-    decoded, _ = load_plan_requests(dump_plan_requests(plan_requests, None), load_application().bundle)
+    decoded, _ = load_plan_requests(dump_plan_requests(plan_requests, None), application_registries())
     assert decoded == plan_requests
     leaf = raw["steps"]["train"]["sweep"]["axes"]["rate"]["values"]
     edit = "settings.optimizer.learning_rate.value"
     leaf["d"] = {"patches": {edit: {"value": .004}}}
-    after = compile_project(Project.model_validate(raw))
+    after = compile_project(Project.model_validate(raw), application_registries())
     assert not after.diagnostics
     old = {row.key: row.request_id for row in before.runs}
     new = {row.key: row.request_id for row in after.runs}
     assert all((old[run.key] == new[run.key]) == (run.kind == "train") for run in before.runs)
     subject = raw["steps"]["baseline"]["inputs"]["subject"]
     subject["where"]["rule"] += " per missing"
-    refused = compile_project(Project.model_validate(raw))
+    refused = compile_project(Project.model_validate(raw), application_registries())
     assert [item.path for item in refused.diagnostics] == ["inputs.subject.where.rule"]
     subject["where"] = {"rule": "highest 1 missing_metric"}
-    [refused] = compile_project(Project.model_validate(raw)).diagnostics
+    [refused] = compile_project(Project.model_validate(raw), application_registries()).diagnostics
     assert refused.path == "inputs.subject.where.rule"
 
 
@@ -43,7 +43,7 @@ def test_best_preserves_each_producers_task_when_applying_the_same_keyed_edit():
         "extend-cue": {"op": "replace", "path": "task.epochs.cue.end.max_steps", "value": 22},
     }
 
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert not plan.diagnostics, plan.diagnostics
     evaluated = [run for run in plan.runs if run.kind == "evaluate"]
     assert len(evaluated) == 2

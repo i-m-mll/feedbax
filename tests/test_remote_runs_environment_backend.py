@@ -36,9 +36,9 @@ from feedbax.web.app import create_app
 from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote
 from tests.support import external_method_witness
 from tests.support.checked_runs import checked_train_runs
-from tests.support.git_fixtures import run_fixture_git
+from tests.support.git_fixtures import git_repository
 from tests.support.hang import HANG_SECONDS
-from tests.support.host import private_host as host_fixture, until_exists, wait_until
+from tests.support.host import until_exists, wait_until
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider
 from tests.support.store_transport import loopback_store
@@ -46,7 +46,6 @@ from tests.support.uvicorn_thread import serving
 from tests.support.run_project_runtime import _interpreter
 from tests.support.saved_project import save_project
 
-host = host_fixture
 PROJECT = "remote_probe_project"
 PROFILE = "environment-machine"
 PACKAGE = "remote_method_probe"
@@ -88,11 +87,7 @@ def _project(folder: Path, store: Path) -> None:
 
 def _lock(root: Path) -> ProjectLock:
     source = root / "sealed"
-    source.mkdir(parents=True)
-    run_fixture_git(source, "init")
-    (source / "pyproject.toml").write_text('[project]\nname = "sealed"\nversion = "0"\n')
-    run_fixture_git(source, "add", "pyproject.toml")
-    run_fixture_git(source, "commit", "-m", "Sealed fixture")
+    git_repository(source, {"pyproject.toml": '[project]\nname = "sealed"\nversion = "0"\n'})
     snapshot = seal_repo_snapshot("sealed", source, snapshot_parent=root / "snapshots")
     return ProjectLock(project_dir=".", snapshot=snapshot.record, feedbax="0" * 40)
 
@@ -172,15 +167,15 @@ def _project_backend(root: Path, interpreter: Path, environment: Path, location:
     "Two Studio backends, the app's and a project environment's with a Train method only it has, share one owner"
     " of a fake machine: quote, one approval, live rows, Stop, custody while the project backend is down, and Close."
 )
-def test_a_project_in_its_own_environment_trains_on_the_apps_machine(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_a_project_in_its_own_environment_trains_on_the_apps_machine(private_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(private_host.root))
     monkeypatch.setenv("FEEDBAX_WEB_DATA", str(tmp_path / "web"))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     with TemporaryDirectory(prefix="fbx-", dir="/tmp") as short:
-        _run(host, tmp_path, Path(short).resolve())
+        _run(private_host, tmp_path, Path(short).resolve())
 
 
-def _run(host: HostClient, tmp_path: Path, short: Path) -> None:
+def _run(private_host: HostClient, tmp_path: Path, short: Path) -> None:
     release = tmp_path / "release"
     repository = tmp_path / "repository"
     interpreter = _environment(repository, release)
@@ -210,7 +205,7 @@ def _run(host: HostClient, tmp_path: Path, short: Path) -> None:
 
     def jobs(driver, session_id):
         directory = provider.directory(driver.record(session_id).venue)
-        return SessionJobs(driver, session_id, venue_jobs=VenueJobs(
+        return SessionJobs(driver, session_id, VenueJobs(
             transfer.endpoint.connection, python=str(interpreter), cwd=repository, host_root=directory / "host",
             projects_root=directory / "projects", stores_root=directory / "stores",
         ))
@@ -271,11 +266,11 @@ def _run(host: HostClient, tmp_path: Path, short: Path) -> None:
             release.touch()
             collected = wait_until(lambda: venue.session_status()["collections"].get(trained))
             assert SuccessView(ImmutableArtifactBlobProvider(store)).attempt_ref(trained).sha256 == collected
-            assert not host.jobs(job_id=trained)
+            assert not private_host.jobs(job_id=trained)
             transfers = len(rsyncs())
 
             with _project_backend(backend, interpreter, repository, location, address) as (call, checked):
-                (mirrored,) = wait_until(lambda: host.jobs(job_id=trained))
+                (mirrored,) = wait_until(lambda: private_host.jobs(job_id=trained))
                 assert mirrored["state"] == "succeeded"
                 assert Path(mirrored["data"]["runtime"]) == interpreter
                 assert len(rsyncs()) == transfers

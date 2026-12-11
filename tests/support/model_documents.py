@@ -5,8 +5,8 @@ from typing import Any
 from feedbax.compiler.model_attachment import resolve_effective_model
 from feedbax.contracts.model_attachment import MODEL_DIFFERENCE_BATCHES
 from feedbax.contracts.project import Project, diff
-from feedbax.planner.project_plan import _builtin_model_registry
 from feedbax.contracts.project_resolution import compose_document
+from tests.support.application_registry import application_registries
 from feedbax.contracts.stored_model import (
     STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument, model_keyed_collection,
 )
@@ -16,7 +16,8 @@ def changed_model(payload: dict[str, Any], records: list[dict[str, Any]], compon
     """``payload`` with the addressed Model ``records`` applied, in its normalized spelling."""
     differences = MODEL_DIFFERENCE_BATCHES.validate_python({"records": records})["records"]
     return StoredModelDocument.from_lowered(resolve_effective_model(
-        StoredModelDocument.model_validate(payload).lower(), components or _builtin_model_registry(), tuple(differences),
+        StoredModelDocument.model_validate(payload).lower(), components or application_registries().components,
+        tuple(differences),
     )).model_dump(mode="json", exclude_defaults=True)
 
 

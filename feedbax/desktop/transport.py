@@ -103,12 +103,24 @@ class ScriptedWindows:
     deciding: asyncio.Lock = field(default_factory=asyncio.Lock)
     _open: set[_ScriptedWindow] = field(default_factory=set)
     _ended: asyncio.Event = field(default_factory=asyncio.Event)
+    _vacant: asyncio.Event = field(default_factory=asyncio.Event)
 
     def listed(self) -> list[dict]:
         return [
             {"client": window.client.name, "pid": window.client.pid, "project": window.project}
             for window in self._open
         ]
+
+    async def vacated(self) -> None:
+        """Return once no window is open."""
+        while self._open:
+            self._vacant.clear()
+            await self._vacant.wait()
+
+    def _close(self, window: _ScriptedWindow) -> None:
+        self._open.discard(window)
+        if not self._open:
+            self._vacant.set()
 
     def end(self) -> None:
         """Close every held window, so that a stopping server need not wait for its clients."""
@@ -147,7 +159,7 @@ class _HeldTicket(Response):
             if closed not in done:
                 await send({"type": "http.response.body", "body": b"", "more_body": False})
         finally:
-            self.windows._open.discard(self.window)
+            self.windows._close(self.window)
 
     async def _stream(self, send: Callable[[dict], Awaitable[None]]) -> None:
         await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})

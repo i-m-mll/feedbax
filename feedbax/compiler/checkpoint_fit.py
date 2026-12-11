@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from operator import attrgetter
 from typing import TYPE_CHECKING
 
+from feedbax.contracts.canonical_json import canonical_json_v1_bytes
 from feedbax.contracts.model_attachment import is_generated_attachment_node
 from feedbax.contracts.model_occurrence import graph_leaf_specs
 from feedbax.contracts.model_values import component_model_facts, model_owner_class, model_value_schema
@@ -51,12 +52,12 @@ class CheckpointProjection:
     product_only: frozenset[tuple[str, ...]]
 
 
-_traced: dict[tuple[str, str, int | None, str], LearnedShapes | BuildRefusal] = {}
+_traced: dict[tuple[str, str, int | None, bytes], LearnedShapes | BuildRefusal] = {}
 
 
 def learned_shapes(name: str, node: ComponentSpec, components: ComponentRegistry) -> LearnedShapes | BuildRefusal:
     """The shape of each learned value of a resolved leaf, memoised for the life of the process."""
-    key = (name, node.type, node.revision, json.dumps(node.params, sort_keys=True, separators=(",", ":")))
+    key = (name, node.type, node.revision, canonical_json_v1_bytes(node.params))
     if (known := _traced.get(key)) is None:
         known = _traced[key] = _trace(name, node, components)
     return known
@@ -74,7 +75,7 @@ def _trace(name: str, node: ComponentSpec, components: ComponentRegistry) -> Lea
     assert meta is not None and facts is not None
 
     def build():
-        params, _ = _split_lowering_metadata(node, components)
+        params, _ = _split_lowering_metadata(node, meta)
         params = {
             field: _materialize_component_param_value(value, declarations={}, path=(field,))
             for field, value in params.items()

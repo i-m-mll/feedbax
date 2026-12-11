@@ -17,8 +17,8 @@ from feedbax.contracts.project_sweep import (
 from feedbax.contracts.request_identity import decode_request, encode_request
 from feedbax.contracts.request_refs import BatchMember, InputMember, LastMember, ProductRef
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
-from feedbax.application.composition import load_application
 from feedbax.compiler.model_document import complete_model_fields
+from tests.support.application_registry import application_registries
 from tests.support.managed_train_fixture import (
     managed_evaluation_step,
     managed_train_payload,
@@ -42,12 +42,12 @@ def _expected_train():
     payload["settings"] = StandardTrainingSettings.model_validate(payload["settings"]).model_dump(mode="json")
     spec = DocumentTrainingRequestSpec.model_validate(payload)
     documents = spec.trial_documents
-    model = complete_model_fields(documents.model, load_application().bundle.components)
+    model = complete_model_fields(documents.model, application_registries().components)
     return encode_request(spec.model_copy(update={"trial_documents": documents.model_copy(update={"model": model})}), {})
 
 
 def test_a_train_and_its_evaluation_plan_before_any_results():
-    plan = compile_project(Project.model_validate(_project_data()))
+    plan = compile_project(Project.model_validate(_project_data()), application_registries())
     assert not plan.diagnostics
     train, evaluation = plan.runs
     assert train.key == RunKey("default", "fit", "default")
@@ -84,7 +84,7 @@ def test_named_document_difference_reaches_steps_based_on_it_and_updates_memoize
     }
     project = Project.model_validate(data)
     memo = ProjectPlanMemo()
-    first = compile_project(project, memo=memo)
+    first = compile_project(project, application_registries(), memo=memo)
     fit = next(run for run in first.runs if run.key.step == "fit")
     sibling = next(run for run in first.runs if run.key.step == "sibling")
     keys = [fit.key, sibling.key]
@@ -99,8 +99,8 @@ def test_named_document_difference_reaches_steps_based_on_it_and_updates_memoize
     slots = data["steps"]["fit"]["base"]["inline"]["trial_documents"]
     slots["model"] = {"document": "point-mass-2"}
     scoped = Project.model_validate(data)
-    plan = compile_project(scoped, source_runs=keys, memo=memo)
-    assert plan == compile_project(scoped, source_runs=keys)
+    plan = compile_project(scoped, application_registries(), source_runs=keys, memo=memo)
+    assert plan == compile_project(scoped, application_registries(), source_runs=keys)
     requests = {run.key: run.request_id for run in plan.runs}
     assert requests[fit.key] != fit.request_id
     assert requests[sibling.key] != sibling.request_id
@@ -115,8 +115,8 @@ def test_named_document_difference_reaches_steps_based_on_it_and_updates_memoize
     slots["model"] = {"document": "point-mass"}
     del data["documents"]["point-mass-2"]
     shared = Project.model_validate(data)
-    plan = compile_project(shared, source_runs=keys, memo=memo)
-    assert plan == compile_project(shared, source_runs=keys)
+    plan = compile_project(shared, application_registries(), source_runs=keys, memo=memo)
+    assert plan == compile_project(shared, application_registries(), source_runs=keys)
     assert plan.sources[fit.key][slot + path].name == "point-mass"
 
 
@@ -140,7 +140,7 @@ def test_a_project_variant_changes_a_model_through_a_document_only():
         "composites": [], "element": {"kind": "field", "parent": {"kind": "component", "id": "plant"}, "path": ["fields", "mass"]},
     }))
     data["sweep"] = {"rows": {"base": {}, "heavy": {"patches": {f"steps.fit.{mass}": {"value": 2.0}}}}}
-    plan = compile_project(Project.model_validate(data))
+    plan = compile_project(Project.model_validate(data), application_registries())
     (problem,) = plan.diagnostics
     assert (problem.code, problem.variant, problem.step) == (ResolutionCode.INVALID_SWEEP, "heavy", "fit")
     assert {run.key.variant for run in plan.runs} == {"base"}
@@ -162,12 +162,12 @@ def test_fanout_selects_rows_and_requires_a_valid_static_subject():
         }
     }
     evaluation = data["steps"]["evaluate"]
-    ambiguous = compile_project(Project.model_validate(data))
+    ambiguous = compile_project(Project.model_validate(data), application_registries())
     [problem] = ambiguous.diagnostics
     assert (problem.step, problem.row, problem.path) == ("evaluate", "default", "inputs.subject")
 
     evaluation["sweep"] = {"axes": {"subject": {"input": "subject"}}}
-    plan = compile_project(Project.model_validate(data))
+    plan = compile_project(Project.model_validate(data), application_registries())
     assert not plan.diagnostics
     assert len(plan.runs) == len(plan.requests) == 4
     producers = {run.key: run for run in plan.runs if run.kind == "train"}
@@ -229,7 +229,7 @@ def test_train_continuation_from_an_exact_update_reads_that_checkpoint_of_each_p
     data = _chained_train_data()
     data["steps"]["fit"]["base"]["inline"]["training_config"]["n_batches"] = 600
     data["steps"]["flat"]["inputs"]["checkpoint"] = {"step": "fit", "checkpoint": {"at": 500}}
-    plan = compile_project(Project.model_validate(data))
+    plan = compile_project(Project.model_validate(data), application_registries())
     assert not plan.diagnostics
     continued = [run for run in plan.runs if run.key.step == "flat"]
     assert continued
@@ -254,7 +254,7 @@ def test_chained_train_pairs_named_and_generated_rows_before_and_after_suffix_ed
     }
     memo = ProjectPlanMemo()
     selected = RunKey("alternate", "flat", "rate=fast--seed=b")
-    before = compile_project(Project.model_validate(data), memo=memo, source_runs=[selected])
+    before = compile_project(Project.model_validate(data), application_registries(), memo=memo, source_runs=[selected])
     assert not before.diagnostics
     runs = {run.key: run for run in before.runs}
     assert len(runs) == 2 * (3 + 5 + 3)
@@ -289,8 +289,8 @@ def test_chained_train_pairs_named_and_generated_rows_before_and_after_suffix_ed
         }
     }
     edited = Project.model_validate(data)
-    after = compile_project(edited, memo=memo, source_runs=[selected])
-    assert after == compile_project(edited, source_runs=[selected])
+    after = compile_project(edited, application_registries(), memo=memo, source_runs=[selected])
+    assert after == compile_project(edited, application_registries(), source_runs=[selected])
     assert not after.diagnostics
     assert {run.key for run in after.runs} == set(runs)
     assert {
@@ -304,7 +304,7 @@ def test_chained_train_requires_a_row_match_or_explicit_checkpoint_mapping():
     flat = data["steps"]["flat"]
     flat["sweep"]["axes"]["seed"] = None
     flat["sweep"]["inherit_rows"] = False
-    plan = compile_project(Project.model_validate(data))
+    plan = compile_project(Project.model_validate(data), application_registries())
     assert {
         (problem.step, problem.variant, problem.row, problem.path) for problem in plan.diagnostics
     } == {
@@ -315,7 +315,7 @@ def test_chained_train_requires_a_row_match_or_explicit_checkpoint_mapping():
 
     flat["inputs"]["checkpoint"]["where"] = {"clauses": [{"seed": [{"id": "b", "label": "b"}]}]}
     flat["sweep"]["axes"]["parent"] = {"input": "checkpoint"}
-    mapped = compile_project(Project.model_validate(data))
+    mapped = compile_project(Project.model_validate(data), application_registries())
     assert not mapped.diagnostics
     parents = [
         run.inputs["checkpoint"].producer.row for run in mapped.runs if run.key.step == "flat"
@@ -332,7 +332,7 @@ def test_checkpoint_subset_pairs_surviving_ids_even_with_one_candidate():
     checkpoint = data["steps"]["flat"]["inputs"]["checkpoint"]
     checkpoint["where"] = {"rule": "seed=b"}
     memo = ProjectPlanMemo()
-    plan = compile_project(Project.model_validate(data), memo=memo)
+    plan = compile_project(Project.model_validate(data), application_registries(), memo=memo)
     assert not plan.diagnostics
     flat = [run for run in plan.runs if run.key.step == "flat"]
     assert {run.key.row for run in flat} == {"rate=fast--seed=b", "rate=slow--seed=b"}
@@ -343,8 +343,8 @@ def test_checkpoint_subset_pairs_surviving_ids_even_with_one_candidate():
     assert [run.inputs["checkpoint"].producer for run in rewarm] == [run.key for run in flat]
 
     checkpoint["where"] = {"clauses": [{"seed": [{"id": "b", "label": "b"}]}]}
-    explicit = compile_project(Project.model_validate(data), memo=memo)
-    assert explicit == compile_project(Project.model_validate(data))
+    explicit = compile_project(Project.model_validate(data), application_registries(), memo=memo)
+    assert explicit == compile_project(Project.model_validate(data), application_registries())
     assert not explicit.diagnostics
     flat = [run for run in explicit.runs if run.key.step == "flat"]
     assert {run.key.row for run in flat} == {"rate=fast--seed=b", "rate=slow--seed=b"}
@@ -359,7 +359,7 @@ def test_only_an_unswept_checkpoint_defaults_across_suffix_local_axes():
     data["steps"]["flat"]["sweep"]["axes"]["seed"] = {
         "values": {"a": None, "new": {"patches": {"seed": {"value": 2}}}}
     }
-    plan = compile_project(Project.model_validate(data))
+    plan = compile_project(Project.model_validate(data), application_registries())
     assert {problem.row for problem in plan.diagnostics} == {
         "rate=fast--seed=new", "rate=slow--seed=new"
     }
@@ -368,7 +368,7 @@ def test_only_an_unswept_checkpoint_defaults_across_suffix_local_axes():
 
     del prefix["sweep"]
     del data["steps"]["flat"]["sweep"]["axes"]["seed"]
-    default = compile_project(Project.model_validate(data))
+    default = compile_project(Project.model_validate(data), application_registries())
     assert not default.diagnostics
     flat = [run for run in default.runs if run.key.step == "flat"]
     assert {run.key.row for run in flat} == {"rate=fast", "rate=slow"}
@@ -383,7 +383,7 @@ def test_invalid_row_is_diagnosed_without_rebinding_the_consumer():
             "bad": {"patches": {"seed": {"value": "text"}}},
         }
     }
-    plan = compile_project(Project.model_validate(data))
+    plan = compile_project(Project.model_validate(data), application_registries())
     assert [run.key for run in plan.runs] == [RunKey("default", "fit", "good")]
     invalid, dependent = plan.diagnostics
     assert (invalid.code, invalid.step, invalid.row, invalid.path) == (
@@ -398,7 +398,7 @@ def test_invalid_row_is_diagnosed_without_rebinding_the_consumer():
 def test_an_invalid_setting_inside_a_class_is_diagnosed_at_its_field_not_its_class():
     data = _project_data()
     data["steps"]["fit"]["base"]["inline"]["settings"]["optimizer"] = {"type": "adam", "b1": "text"}
-    plan = compile_project(Project.model_validate(data))
+    plan = compile_project(Project.model_validate(data), application_registries())
     assert ("fit", "payload.settings.optimizer.b1") in {(problem.step, problem.path) for problem in plan.diagnostics}
 
 
@@ -409,7 +409,7 @@ def test_duplicate_specs_share_one_request_without_losing_run_keys():
     data["steps"]["fit"]["sweep"] = {
         "rows": {"repeat": {"label": "Again"}, "original": {"label": "First"}}
     }
-    plan = compile_project(Project.model_validate(data))
+    plan = compile_project(Project.model_validate(data), application_registries())
     assert not plan.diagnostics
     assert [run.label for run in plan.runs] == ["Again", "First"]
     assert {run.key.row for run in plan.runs} == {"repeat", "original"}
@@ -428,7 +428,7 @@ def test_variants_keep_run_keys_separate_and_deduplicate_unchanged_requests():
     }
     project = Project.model_validate(data)
     requested = RunKey("seed8", "fit", "default")
-    plan = compile_project(project, source_runs=[requested])
+    plan = compile_project(project, application_registries(), source_runs=[requested])
     assert not plan.diagnostics
     runs = {run.key: run for run in plan.runs}
     assert len(runs) == 6
@@ -445,11 +445,11 @@ def test_variants_keep_run_keys_separate_and_deduplicate_unchanged_requests():
         "seed8",
         "/steps/fit/base/inline/seed",
     )
-    assert compile_project(project).sources == {}
+    assert compile_project(project, application_registries()).sources == {}
 
     data["steps"]["evaluate"]["inputs"]["subject"]["variants"] = ["base", "seed8"]
     data["steps"]["evaluate"]["sweep"] = {"axes": {"subject": {"input": "subject"}}}
-    cross = compile_project(Project.model_validate(data))
+    cross = compile_project(Project.model_validate(data), application_registries())
     assert not cross.diagnostics
     for variant in ("base", "copy", "seed8"):
         readers = [
@@ -465,7 +465,7 @@ def test_variants_keep_run_keys_separate_and_deduplicate_unchanged_requests():
         evaluation.sweep,
         inputs={"subject": [SweepInputMember("base/default"), SweepInputMember("seed8/default")]},
     )
-    assert compile_project(project) == cross
+    assert compile_project(project, application_registries()) == cross
 
 
 def test_generated_variant_ids_can_be_named_in_references():
@@ -474,7 +474,7 @@ def test_generated_variant_ids_can_be_named_in_references():
     project = Project.model_validate(data)
     first, second = expand_sweep(project.sweep)
     data["steps"]["evaluate"]["inputs"]["subject"]["variants"] = [first.id]
-    plan = compile_project(Project.model_validate(data))
+    plan = compile_project(Project.model_validate(data), application_registries())
     assert not plan.diagnostics
     [reader] = [run for run in plan.runs if run.key == RunKey(second.id, "evaluate", "default")]
     assert reader.inputs["subject"].producer.variant == first.id
@@ -501,7 +501,7 @@ def test_axis_clauses_choose_current_rows_and_rank_binding_keeps_exact_keys():
         "rule": "seed=a,c",
         "clauses": [{"seed": [{"id": key, "label": key} for key in ("c", "a")]}],
     }
-    plan = compile_project(Project.model_validate(data))
+    plan = compile_project(Project.model_validate(data), application_registries())
     assert not plan.diagnostics
     evaluation_runs = [run for run in plan.runs if run.kind == "evaluate"]
     assert [run.coordinates["seed"].value_id for run in evaluation_runs] == ["a", "c"]
@@ -511,25 +511,25 @@ def test_axis_clauses_choose_current_rows_and_rank_binding_keeps_exact_keys():
 
     data["documents"]["selected"] = {"label": "Selected", "schema": "subset", "payload": reference["where"]}
     reference["where"] = {"subset": "selected"}
-    named = compile_project(Project.model_validate(data))
+    named = compile_project(Project.model_validate(data), application_registries())
     assert named.runs == plan.runs and named.requests == plan.requests
     assert named.subsets["default", "baseline", "subject"].document == "selected"
 
     measured = SubsetTerms.model_validate({"rule": "lowest 1 train_loss"})
     reference["where"] = measured.model_dump(exclude_unset=True)
-    ranked = compile_project(Project.model_validate(data))
+    ranked = compile_project(Project.model_validate(data), application_registries())
     assert not ranked.diagnostics, ranked.diagnostics
     assert ranked.subsets["default", "baseline", "subject"].ranks == ("rank-1",)
     reference["where"] = subset_to_rows(measured, [
         BoundRank(key="rank-1", variant="default", row="seed=c"),
     ]).model_dump(exclude_unset=True)
-    frozen = compile_project(Project.model_validate(data))
+    frozen = compile_project(Project.model_validate(data), application_registries())
     assert not frozen.diagnostics
     [reader] = [run for run in frozen.runs if run.kind == "evaluate"]
     assert reader.inputs["subject"].producer.row == "seed=c"
     assert reader.inputs["subject"].member.key == "rank-1"
     reference["where"] = {"rule": "seed=typo"}
-    [problem] = compile_project(Project.model_validate(data)).diagnostics
+    [problem] = compile_project(Project.model_validate(data), application_registries()).diagnostics
     assert problem.path == "inputs.subject.where.rule"
 
 
@@ -540,7 +540,7 @@ def test_invalid_named_subset_problem_identifies_the_input_and_the_bad_field():
     }
     data["steps"]["evaluate"]["inputs"]["subject"]["where"] = {"subset": "picked"}
 
-    [problem] = compile_project(Project.model_validate(data)).diagnostics
+    [problem] = compile_project(Project.model_validate(data), application_registries()).diagnostics
 
     assert problem.code == ResolutionCode.INVALID_DOCUMENT
     assert (problem.step, problem.document, problem.path) == ("evaluate", "picked", "inputs.subject.where")
@@ -561,16 +561,16 @@ def test_sweep_conversions_preserve_requests_and_editing_keeps_run_identity():
     }
     data["steps"]["evaluate"]["sweep"] = {"axes": {"subject": {"input": "subject"}}}
     project = Project.model_validate(data)
-    before = compile_project(project)
+    before = compile_project(project, application_registries())
     assert not before.diagnostics
     sweep = project.steps["fit"].sweep
     listed = axis_to_list(sweep.axes["seed"])
     project.steps["fit"].sweep = sweep_to_rows(sweep.model_copy(update={"axes": {"seed": listed}}))
-    converted = compile_project(project)
+    converted = compile_project(project, application_registries())
     assert converted == before
     listed.values["second"].patches["seed"].value = 9
     listed.values["second"].value = 9
-    edited = compile_project(project)
+    edited = compile_project(project, application_registries())
     assert not edited.diagnostics
     assert {run.key for run in edited.runs} == {run.key for run in before.runs}
     changed = {
@@ -588,7 +588,7 @@ def test_exception_changes_only_selected_run_requests_and_exclusion_removes_run_
     del data["steps"]["evaluate"]
     fit = data["steps"]["fit"]
     fit["sweep"] = {"axes": {"seed": {"path": "seed", "values": [1, 2, 3]}}}
-    base = compile_project(Project.model_validate(data))
+    base = compile_project(Project.model_validate(data), application_registries())
     assert not base.diagnostics
     first, changed, excluded = base.runs
     fit["sweep"]["exceptions"] = {
@@ -598,7 +598,7 @@ def test_exception_changes_only_selected_run_requests_and_exclusion_removes_run_
         },
         "omit": {"where": {"rows": [excluded.key.row]}, "exclude": True},
     }
-    amended = compile_project(Project.model_validate(data))
+    amended = compile_project(Project.model_validate(data), application_registries())
     assert not amended.diagnostics
     assert len(amended.runs) == 2
     assert amended.runs[0] == first
@@ -637,7 +637,7 @@ def test_source_projection_uses_last_writer_and_only_the_requested_run_keys():
     requested = RunKey("default", "child", "seed=a")
     consumer = RunKey("default", "evaluate", "default")
     project = Project.model_validate(data)
-    plan = compile_project(project, source_runs=[requested, consumer])
+    plan = compile_project(project, application_registries(), source_runs=[requested, consumer])
     assert not plan.diagnostics
     assert set(plan.sources) == {requested, consumer}
     sources = plan.sources[requested]
@@ -657,5 +657,5 @@ def test_source_projection_uses_last_writer_and_only_the_requested_run_keys():
         "child",
         "seed=a",
     )
-    without_sources = compile_project(project)
+    without_sources = compile_project(project, application_registries())
     assert plan.runs == without_sources.runs and plan.requests == without_sources.requests

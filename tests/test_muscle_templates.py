@@ -18,7 +18,7 @@ import pytest
 
 from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.compiler.serialization import graph_to_spec
-from feedbax.component_registry import ComponentRegistry
+from tests.support.application_registry import application_registries, installed_component_registry
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
 from feedbax.runtime.graph import init_state_from_component
 from feedbax.builtins.mechanics.muscles.relu_muscle import ReluMuscle
@@ -60,12 +60,12 @@ def thelen_muscle():
 
 @pytest.fixture
 def arm_template():
-    return Arm6MuscleRigidTendon(dt=0.01)
+    return Arm6MuscleRigidTendon(dt=0.01, components=application_registries().components)
 
 
 @pytest.fixture
 def pointmass_template():
-    return PointMass8MuscleRelu(dt=0.01)
+    return PointMass8MuscleRelu(dt=0.01, components=application_registries().components)
 
 
 # ============================================================================
@@ -179,7 +179,7 @@ def test_thelen_graph_rollout_and_roundtrip_match_independent_muscles(key):
             "delayed_force": ("delay", "output"),
         },
     )
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     input_prototypes = {
         ("muscle", port): jnp.zeros_like(values[0]) for port, values in inputs.items()
     }
@@ -373,7 +373,7 @@ class TestArm6MuscleRigidTendon:
                 ),
             )
         )
-        arm = Arm6MuscleRigidTendon(geometry=geometry)
+        arm = Arm6MuscleRigidTendon(geometry=geometry, components=application_registries().components)
         state = init_state_from_component(arm)
         angular_velocities = jnp.array([-0.2, 0.4], dtype=dtype)
         poses = jnp.array([[0.1, q] for q in (0.3, -0.3, 0.005, -0.005, 0.0)], dtype=dtype)

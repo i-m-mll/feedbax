@@ -2,7 +2,6 @@
 
 from copy import deepcopy
 
-import jax
 import numpy as np
 import pytest
 
@@ -12,7 +11,6 @@ from feedbax.contracts.objective_document import StoredObjectiveDocument
 from feedbax.host.method_checkpoint import read_method_checkpoint
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.runtime._graph_key_schedule import model_initialization_key
-from feedbax.tasks.document import TaskParameters
 from feedbax.contracts.graph import GraphSpec
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem
@@ -26,7 +24,6 @@ from feedbax.contracts.task_document import PythonTaskSelection, StoredTaskDocum
 from feedbax.host import HostClient
 from feedbax.jobs import JobService, PlanJobReader
 from feedbax.persistence.array_container import ArrayContainerReader
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.persistence.canonical_evaluate import RAW_STATES_SCHEMA
 from feedbax.contracts.rollout import CannotRun
 from feedbax.examples import load_shipped_projects
@@ -38,12 +35,8 @@ from tests.support.canonical_evaluate_admission import managed_evaluation_defini
 from tests.support.model_documents import read_changed_model
 from tests.support.host import job_row, token, wait_until
 from tests.support.model_document_plan import add_attachment, attachment_owner
-
-
-
-@pytest.fixture
-def host(inline_host):
-    return inline_host
+from tests.support.application_registry import application_registries, new_application_registry_bundle
+from tests.support.rollout_evaluation import evaluate_trials
 
 
 def _patch(path, value, *, op="replace"):
@@ -125,7 +118,7 @@ def test_two_crossed_wire_insertions_compose_through_saved_plan(tmp_path):
     project = Project.model_validate(definition | {"steps": {
         "train": definition["steps"]["train"], "crossed": baseline,
     }})
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     save_project(folders.root / "crossed", project)
     plan = folders.read_plan("crossed", revision=None).plan
     assert not plan.diagnostics
@@ -174,7 +167,7 @@ def test_saved_raw_graph_edit_refuses_at_its_exact_author(tmp_path, scope, site,
             "where": {"rule": ""},
             "patches": {f"params.variation.{site}": {"op": "add", "value": edit}},
         }}}
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     save_project(folders.root / "raw", Project.model_validate(raw))
     target = folders.root / "raw" / "steps" / "baseline.json"
     saved = target.read_bytes()
@@ -207,7 +200,6 @@ def _short_reaches(steps):
     target = payload["variables"]["target"]
     target["value"] = "vector(0.1 m, 0 m)"
     return task
-
 
 
 def _selected_task_variants():
@@ -260,12 +252,12 @@ def _selected_task_variants():
     return Project.model_validate(raw), addresses
 
 
-def test_saved_task_field_and_timed_intervention_use_each_selected_train(host, tmp_path, monkeypatch):
+def test_saved_task_field_and_timed_intervention_use_each_selected_train(inline_host, tmp_path, monkeypatch):
     from feedbax.contracts.project_sources import pointer
 
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "task-fields"
     authored, addresses = _selected_task_variants()
     save_project(folders.root / project, authored)
@@ -278,13 +270,13 @@ def test_saved_task_field_and_timed_intervention_use_each_selected_train(host, t
     assert [
         [problem.path for problem in run.problems] for run in plan.plan.runs if run.key.step == "refused"
     ] == [["/params/variation/bad-length"]] * 2
-    jobs = JobService(host, new_application_registry_bundle())
+    jobs = JobService(inline_host, new_application_registry_bundle())
     refused = jobs.admit_plan(
         folders, plan, run_keys=tuple(row.key for row in plan.plan.rows if row.key.step == "refused"),
         token=token("refused-task-patch"),
     ).items
     assert len(refused) == 2 and all(item.disposition == "rejected" and item.job_id is None for item in refused)
-    assert not host.jobs(project=plan.project_id)
+    assert not inline_host.jobs(project=plan.project_id)
 
     pulsed = [next(run for run in plan.plan.runs if run.key.step == name) for name in ("unpulsed", *addresses)]
     started = jobs.admit_plan(
@@ -293,15 +285,15 @@ def test_saved_task_field_and_timed_intervention_use_each_selected_train(host, t
     ).items
     assert all(item.disposition == "admitted" for item in started)
     trains = {
-        key: wait_until(lambda: job_row(host, item.job_id, "succeeded") or job_row(host, item.job_id, "failed"))
+        key: wait_until(lambda: job_row(inline_host, item.job_id, "succeeded") or job_row(inline_host, item.job_id, "failed"))
         for key, item in zip(producers, started, strict=False)
     }
     assert all(row["state"] == "succeeded" for row in trains.values()), trains
     settled = {}
     for run, item in zip((*selected, *pulsed), started[len(producers):], strict=True):
         row = wait_until(lambda: (
-            job_row(host, item.job_id, "succeeded") or job_row(host, item.job_id, "failed")
-            or job_row(host, item.job_id, "blocked")
+            job_row(inline_host, item.job_id, "succeeded") or job_row(inline_host, item.job_id, "failed")
+            or job_row(inline_host, item.job_id, "blocked")
         ))
         assert row["state"] == "succeeded", row["outcome"]
         producer = run.inputs["subject"].producer
@@ -355,12 +347,12 @@ def test_python_task_field_patch_respects_existing_variation_order_and_overlap()
     assert refusal.value.path == "/params/variation/absent"
 
 
-def test_saved_task_replacement_and_scale_use_one_exact_trained_checkpoint(host, tmp_path, monkeypatch):
+def test_saved_task_replacement_and_scale_use_one_exact_trained_checkpoint(inline_host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     registry = new_application_registry_bundle()
-    jobs = JobService(host, registry)
-    folders = ProjectFolderService(tmp_path / "projects")
+    jobs = JobService(inline_host, registry)
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "compatibility"
     save_project(folders.root / project, _saved_variants())
     reviewed = folders.read_plan(project, revision=None)
@@ -396,7 +388,7 @@ def test_saved_task_replacement_and_scale_use_one_exact_trained_checkpoint(host,
 
     def settled(job_id):
         return wait_until(lambda: (
-            job_row(host, job_id, "succeeded") or job_row(host, job_id, "failed")
+            job_row(inline_host, job_id, "succeeded") or job_row(inline_host, job_id, "failed")
         ))
 
     trained = settled(train.job_id)
@@ -475,9 +467,9 @@ def test_saved_task_replacement_and_scale_use_one_exact_trained_checkpoint(host,
         initialization_key=model_initialization_key(spec.seed or 0), artifact_provider=slot.provider,
     )
     assert isinstance(paired, PreparedTrialExecution), paired
-    reference = paired.execution.evaluate(
-        slot.restore(paired.executable.graph), paired.objective, TaskParameters(),
-        key=jax.random.PRNGKey(731), trial_ids=documents.task_source.condition_ids,
+    reference = evaluate_trials(
+        paired.execution, paired.objective, slot.restore(paired.executable.graph), seed=731,
+        trial_ids=documents.task_source.condition_ids,
     )
     with results["check"].open_states() as dataset:
         np.testing.assert_allclose(dataset.data("objective/trial_loss")[0, 0], reference.objective.trial_losses, atol=1e-7)
@@ -514,7 +506,7 @@ def test_an_evaluate_variation_edits_a_task_document_field_by_id():
     missing = deepcopy(evaluate)
     missing["base"]["inline"]["params"]["variation"] = {"absent": _patch("task.variables.goal.value", target)}
     raw["steps"] = {"train": raw["steps"]["train"], "baseline": evaluate, "missing": missing}
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert [(problem.step, problem.path) for problem in plan.diagnostics] == [("missing", "/params/variation/absent")]
     runs = {run.key: run for run in plan.runs}
     (evaluated,) = (run for run in plan.runs if run.key.step == "baseline")

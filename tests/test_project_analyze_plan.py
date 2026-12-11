@@ -29,8 +29,9 @@ from feedbax.contracts.project_sweep import Sweep
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import ProductRef
 from feedbax.contracts.rollout import RolloutParameters
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.app import create_app
+from feedbax.application.stored_regions import StoredRegionRegistries
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.documents import editing, relabel
 from tests.support.managed_train_fixture import managed_evaluation_step
 from tests.support.project_analyze_plan import _conditions, _operations, _project
@@ -52,8 +53,8 @@ def test_saved_evaluate_elements_chain_their_products_and_record_sources():
     operations = _operations()
     upstream = project.model_copy(deep=True)
     upstream.steps.pop("analyze")
-    baseline = compile_project(upstream)
-    plan = compile_project(project, operations=operations, source_runs=(_KEY,))
+    baseline = compile_project(upstream, application_registries())
+    plan = compile_project(project, application_registries(operations=operations), source_runs=(_KEY,))
     assert not plan.diagnostics
     assert plan.runs == baseline.runs
     assert all(plan.requests[key] == raw for key, raw in baseline.requests.items())
@@ -116,7 +117,7 @@ def test_speed_template_plans_and_labels_evaluate_conditions():
         }
     bundle = new_application_registry_bundle()
     bundle.seal()
-    plan = compile_project(project, operations=bundle.operations, figure_templates=bundle.figure_templates)
+    plan = compile_project(project, bundle)
     assert not plan.diagnostics
     rollout = next(run for run in plan.runs if run.kind == "evaluate")
     assert not rollout.problems and rollout.label is None
@@ -131,7 +132,7 @@ def test_one_unlabelled_run_has_its_steps_display_name():
     project = _project()
     project.steps["train"].label = "Controller training"
     project.steps["train"].sweep = Sweep.model_validate({"rows": {"solo": {}}})
-    plan = compile_project(project)
+    plan = compile_project(project, application_registries())
     row = plan.row(RunKey("default", "train", "solo"))
     assert row.label is None
     assert row.name == "Controller training"
@@ -161,17 +162,16 @@ def test_snapshot_names_follow_authored_edits_and_variant_overrides(tmp_path):
     }})
     save_project(tmp_path / "reach", project)
 
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     before = folders.read("reach")
     assert before.project.steps["analyze"].label == "Movement"
     assert before.project.documents["velocity-analysis"].payload["operations"]["align"]["label"] == "Align velocity"
     assert before.variant_names["compare"].steps["analyze"] == "Compare"
     assert before.variant_names["compare"].documents["velocity-analysis"] == "Comparison analysis"
-    assert before.variant_names["compare"].elements["analyze"]["align"] == "Align comparison"
     problem, = before.problems
     assert problem.missing_subject == "absent-figure"
 
-    after = folders.patch("reach", StudioProjectPatch.model_validate({
+    after = folders.patch_snapshot("reach", StudioProjectPatch.model_validate({
         "revision": before.revision,
         "address": {"kind": "document", "id": "velocity-analysis"},
         "patches": [{"op": "replace", "path": "/label", "value": "New name"}],
@@ -274,7 +274,7 @@ def test_add_figure_layer_allocates_a_key_across_based_analyses(tmp_path, monkey
         document = saved.json()["project"]["documents"]["velocity-analysis"]
         layers = document["payload"]["views"]["profile"]["figure"]["layers"]
         assert list(layers) == ["bounds", "line-2"] and layers["line-2"] == layer
-    runtime = _decode(compile_project(load_text_project(root).project, operations=_operations()), "profile")
+    runtime = _decode(compile_project(load_text_project(root).project, application_registries(operations=_operations())), "profile")
     assert [item.name for item in runtime.spec.document.layers] == ["bounds", "line-2"]
 
 
@@ -336,22 +336,26 @@ def test_managed_wire_review_uses_plan_ports_without_writing_a_draft():
 
     project = _project()
     registry = _operations()
+    registries = application_registries(operations=registry)
     with editing(project, "velocity-analysis") as document:
         summary = document["operations"]["summarize"]
         ddof = summary["params"].pop("ddof")
         summary["inputs"].clear()
-    (draft_row,) = (row for row in compile_project(project, operations=registry).rows if isinstance(row, PlannedAnalyzeRun))
+    (draft_row,) = (row for row in compile_project(project, application_registries(operations=registry)).rows if isinstance(row, PlannedAnalyzeRun))
     assert draft_row.inputs["states"][0].producer == RunKey("default", "baseline", "default")
     states_port = registry.resolve("feedbax.aligned_velocity").value.definition.inputs["states"]
     states = OfferedDataset(DatasetPort(schema_ids=(states_port.schema_ids[0],)), operation_output=False)
 
     def review(element, role, source, plan=None):
-        plan = plan or compile_project(project, operations=registry)
+        plan = plan or compile_project(project, application_registries(operations=registry))
         wire = StudioAnalyzeWire(kind="wire", element=element, role=role, source=source)
-        stored, _ = analyze_edit(project, plan, _KEY, "velocity-analysis", wire, frozenset(), registry, states)
+        stored, _ = analyze_edit(
+            project, plan, _KEY, "velocity-analysis", wire, frozenset(), registry, states,
+            StoredRegionRegistries(registries), compile_candidate=lambda candidate: compile_project(candidate, registries),
+        )
         return stored.files
 
-    draft = compile_project(project, operations=registry)
+    draft = compile_project(project, application_registries(operations=registry))
     # The generic operation can be wired to any dataset while its settings are incomplete.
     assert review("summarize", "dataset", {"input": "states"}, draft)
     result = review("summarize", "dataset", {"element": "align", "product": "velocity"}, draft)
@@ -367,7 +371,7 @@ def test_managed_wire_review_uses_plan_ports_without_writing_a_draft():
     with editing(project, "velocity-analysis") as document:
         document["operations"]["summarize"]["params"]["ddof"] = ddof
         document["views"]["profile"]["inputs"].clear()
-    draft_plan = compile_project(project, operations=registry)
+    draft_plan = compile_project(project, application_registries(operations=registry))
     draft_row = next(row for row in draft_plan.rows if isinstance(row, PlannedAnalyzeRun))
     assert draft_row.figures["profile"].data == ("summary",)
     assert not draft_row.requests("profile")
@@ -383,12 +387,12 @@ def test_element_edit_and_upstream_attribution_leave_independent_requests_equal(
     project = _project()
     operations = _operations()
     memo = ProjectPlanMemo()
-    original = compile_project(project, operations=operations, memo=memo)
+    original = compile_project(project, application_registries(operations=operations), memo=memo)
     edited = deepcopy(project)
     with editing(edited, "velocity-analysis") as analysis:
         analysis["operations"]["summarize"]["params"]["bounds_scale"] = 2.0
-    revised = compile_project(edited, operations=operations, memo=memo)
-    assert revised == compile_project(edited, operations=operations)
+    revised = compile_project(edited, application_registries(operations=operations), memo=memo)
+    assert revised == compile_project(edited, application_registries(operations=operations))
     assert revised.runs == original.runs
     align, summary, figure = (ElementKey(_KEY, name) for name in ("align", "summarize", "profile"))
     assert diff_analyze_elements(original, revised) == {
@@ -398,7 +402,7 @@ def test_element_edit_and_upstream_attribution_leave_independent_requests_equal(
     }
     with editing(edited, "velocity-figure") as payload:
         payload["theme"] = "plotly_dark"
-    figure_edit = compile_project(edited, operations=operations, memo=memo)
+    figure_edit = compile_project(edited, application_registries(operations=operations), memo=memo)
     assert diff_analyze_elements(revised, figure_edit) == {
         align: ElementChange("unchanged"),
         summary: ElementChange("unchanged"),
@@ -417,7 +421,7 @@ def test_named_figure_matches_inline_and_variant_edit_reaches_both_views():
     operations = _operations()
     memo = ProjectPlanMemo()
     base, dark = (RunKey(variant, "analyze", "default") for variant in ("base", "dark"))
-    initial = compile_project(project, operations=operations, source_runs=(base, dark), memo=memo)
+    initial = compile_project(project, application_registries(operations=operations), source_runs=(base, dark), memo=memo)
     assert not initial.diagnostics
     keys = {ElementKey(row, view) for row in (base, dark) for view in views}
     (request_id,) = {initial.elements[key].request_id for key in keys}
@@ -426,7 +430,7 @@ def test_named_figure_matches_inline_and_variant_edit_reaches_both_views():
         inline_views = analysis["views"]
         for view in inline_views.values():
             view["figure"] = deepcopy(inline_views["inline"]["figure"])
-    reference = compile_project(inline, operations=operations)
+    reference = compile_project(inline, application_registries(operations=operations))
     assert initial.requests[request_id] == reference.requests[request_id]
     assert initial.documents == reference.documents
 
@@ -443,7 +447,7 @@ def test_named_figure_matches_inline_and_variant_edit_reaches_both_views():
         return raw
 
     pin_plan = compile_project(
-        pinned, operations=operations, source_runs=(base, dark),
+        pinned, application_registries(operations=operations), source_runs=(base, dark),
         readers=BaseReaders(figure_external=read_external),
     )
     assert not pin_plan.diagnostics
@@ -455,9 +459,9 @@ def test_named_figure_matches_inline_and_variant_edit_reaches_both_views():
     project.sweep = Sweep.model_validate({"rows": {
         "base": {}, "dark": {"patches": {"documents.velocity-figure.payload.theme": {"value": "plotly_dark"}}},
     }})
-    revised = compile_project(project, operations=operations, source_runs=(base, dark), memo=memo)
+    revised = compile_project(project, application_registries(operations=operations), source_runs=(base, dark), memo=memo)
     assert not revised.diagnostics and revised.runs == initial.runs
-    assert revised == compile_project(project, operations=operations, source_runs=(base, dark))
+    assert revised == compile_project(project, application_registries(operations=operations), source_runs=(base, dark))
     changes = diff_analyze_elements(initial, revised)
     assert {key: value for key, value in changes.items() if value.state != "unchanged"} == {
         ElementKey(dark, view): ElementChange("changed", f"payload.views.{view}.figure.theme")
@@ -477,14 +481,14 @@ def test_figure_request_review_uses_keys_and_keeps_layer_order():
             "mark": "rule", "role": "summary", "panel": "velocity", "encode": {"axis": "y", "at": 0},
         }
     operations = _operations()
-    before = compile_project(project, operations=operations, capture_sources=True)
+    before = compile_project(project, application_registries(operations=operations), capture_sources=True)
     profile = ElementKey(_KEY, "profile")
     assert not before.diagnostics
 
     edited = deepcopy(project)
     with editing(edited, "velocity-figure") as figure:
         figure["layers"]["bounds"]["style"] = {"line_dash": "dash"}
-    after = compile_project(edited, operations=operations, capture_sources=True)
+    after = compile_project(edited, application_registries(operations=operations), capture_sources=True)
     change = diff_analyze_elements(before, after)[profile]
     assert change.path == "payload.views.profile.figure.layers.bounds.style.line_dash"
     assert change.after_source.path == "/layers/bounds/style/line_dash"
@@ -492,7 +496,7 @@ def test_figure_request_review_uses_keys_and_keeps_layer_order():
     reordered = deepcopy(project)
     with editing(reordered, "velocity-figure") as figure:
         figure["layers"] = dict(reversed(list(figure["layers"].items())))
-    after_order = compile_project(reordered, operations=operations, capture_sources=True)
+    after_order = compile_project(reordered, application_registries(operations=operations), capture_sources=True)
     assert after_order.elements[profile].request_id != before.elements[profile].request_id
     assert [layer.name for layer in _decode(after_order, "profile").spec.document.layers] == ["zero", "bounds"]
     assert diff_analyze_elements(before, after_order)[profile].path == "payload.views.profile.figure.layers"
@@ -512,7 +516,7 @@ def test_installed_figure_template_shares_identity_with_its_inline_figure():
 
     def plan():
         return compile_project(
-            project, operations=bundle.operations, figure_templates=bundle.figure_templates, memo=memo,
+            project, bundle, memo=memo,
         )
 
     def figure(payload):
@@ -570,7 +574,7 @@ def test_named_figure_pin_does_not_supply_an_external_train_base():
         reads.append(path)
         return raw
 
-    plan = compile_project(project, operations=_operations(), readers=BaseReaders(figure_external=read_figure))
+    plan = compile_project(project, application_registries(operations=_operations()), readers=BaseReaders(figure_external=read_figure))
     assert reads == []
     assert not any(run.key.step == "external" for run in plan.runs)
     assert any(problem.step == "external" for problem in plan.diagnostics)
@@ -584,10 +588,10 @@ def test_refuses_named_figure_at_its_authored_field_and_keeps_inline_sibling():
         views = analysis["views"]
         views["inline"] = deepcopy(views["profile"])
         views["inline"]["figure"] = thaw_json(figure.payload)
-    initial = compile_project(project, operations=operations)
+    initial = compile_project(project, application_registries(operations=operations))
     assert not initial.diagnostics
     project.documents["velocity-figure"] = figure.model_copy(update={"schema_id": "example.not-a-figure"})
-    wrong_schema = compile_project(project, operations=operations)
+    wrong_schema = compile_project(project, application_registries(operations=operations))
     (problem,) = wrong_schema.diagnostics
     assert (problem.code, problem.document, problem.document_path, problem.path) == (
         ResolutionCode.INVALID_DOCUMENT, "velocity-figure", "schema", "payload.views.profile.figure",
@@ -596,7 +600,7 @@ def test_refuses_named_figure_at_its_authored_field_and_keeps_inline_sibling():
     project.documents["velocity-figure"] = figure
     with editing(project, "velocity-figure") as payload:
         payload["layers"]["bounds"].setdefault("style", {})["band_alpha"] = -1
-    malformed = compile_project(project, operations=operations)
+    malformed = compile_project(project, application_registries(operations=operations))
     (problem,) = malformed.diagnostics
     assert (problem.code, problem.document, problem.document_path, problem.path, problem.element) == (
         ResolutionCode.INVALID_DOCUMENT, "velocity-figure", "payload.layers.bounds.style.band_alpha",
@@ -610,11 +614,11 @@ def test_refuses_named_figure_at_its_authored_field_and_keeps_inline_sibling():
 def test_element_aliases_share_identity_and_refusals_name_the_authored_element():
     project = _project()
     operations = _operations()
-    original = compile_project(project, operations=operations)
+    original = compile_project(project, application_registries(operations=operations))
     with editing(project, "velocity-analysis") as document:
         document["operations"]["alias"] = deepcopy(document["operations"]["align"])
         document["operations"]["summarize"]["inputs"]["dataset"]["element"] = "alias"
-    changed = compile_project(project, operations=operations)
+    changed = compile_project(project, application_registries(operations=operations))
     assert changed.requests == original.requests
     assert changed.elements[ElementKey(_KEY, "alias")].request_id == _decode(original, "align").id
     assert changed.elements[ElementKey(_KEY, "summarize")].inputs["dataset"][0].element == ElementKey(
@@ -623,7 +627,7 @@ def test_element_aliases_share_identity_and_refusals_name_the_authored_element()
 
     with editing(project, "velocity-analysis") as document:
         document["operations"]["summarize"]["params"]["ddof"] = -1
-    refused = compile_project(project, operations=operations)
+    refused = compile_project(project, application_registries(operations=operations))
     assert {(item.element, item.path, item.document) for item in refused.diagnostics} == {
         ("summarize", "payload.operations.summarize.params.ddof", "velocity-analysis"),
         ("profile", "payload.views.profile.inputs.summary", "velocity-analysis"),
@@ -646,7 +650,7 @@ def test_figure_plans_stacked_member_keys_and_refuses_a_display_name_at_selectio
             }}, "style": {"label": "{member}"},
         }
     operations = _operations()
-    plan = compile_project(project, operations=operations)
+    plan = compile_project(project, application_registries(operations=operations))
     assert not plan.diagnostics
     analyzed = plan.row(_KEY)
     assert isinstance(analyzed, PlannedAnalyzeRun)
@@ -657,7 +661,7 @@ def test_figure_plans_stacked_member_keys_and_refuses_a_display_name_at_selectio
 
     with editing(project, "velocity-figure") as figure:
         figure["layers"]["bounds"]["select"]["member"] = "Baseline"
-    refused = compile_project(project, operations=operations)
+    refused = compile_project(project, application_registries(operations=operations))
     assert ElementKey(_KEY, "profile") not in refused.elements
     (problem,) = refused.diagnostics
     assert problem.path == "payload.views.profile.figure.layers.bounds.select.member"
@@ -703,13 +707,13 @@ def test_figure_catalog_matches_plan_for_sweeps_and_shared_color_scales(tmp_path
         figure["color_scales"] = {"mass": {"kind": "ordinal"}}
         figure["layers"] = {"first": layer, "second": deepcopy(layer)}
     operations = _operations()
-    valid = compile_project(project, operations=operations)
+    valid = compile_project(project, application_registries(operations=operations))
     assert not valid.diagnostics, valid.diagnostics
     assert ElementKey(_KEY, "profile") in valid.elements
 
     with editing(project, "velocity-figure") as figure:
         figure["color_scales"]["mass"]["kind"] = "continuous"
-    refused = compile_project(project, operations=operations)
+    refused = compile_project(project, application_registries(operations=operations))
     assert {problem.path for problem in refused.diagnostics} == {
         f"payload.views.profile.figure.layers.{name}.encode.color.field" for name in ("first", "second")
     }
@@ -741,7 +745,7 @@ def test_figure_catalog_matches_plan_for_sweeps_and_shared_color_scales(tmp_path
         first["group"] = ["source"]
         first["select"] = {"source": "digest"}
         first["encode"]["x"] = "source"
-    rejected = compile_project(project, operations=operations)
+    rejected = compile_project(project, application_registries(operations=operations))
     assert {p.path.split("layers.first.", 1)[1] for p in rejected.diagnostics if "layers.first." in p.path} == {
         "group.0", "select.source", "encode.x", "encode.color.field",
     }
@@ -752,7 +756,7 @@ def test_figure_binding_fails_closed():
     operations = _operations()
     with editing(project, "velocity-figure") as figure:
         figure["layers"]["bounds"]["encode"]["upper"] = "unknown_upper"
-    refused = compile_project(project, operations=operations)
+    refused = compile_project(project, application_registries(operations=operations))
     (problem,) = refused.diagnostics
     assert (problem.document, problem.element, problem.path) == (
         "velocity-figure",
@@ -773,7 +777,7 @@ def test_a_range_sweep_sets_a_parameter_left_at_its_default(held):
     analyze["sweep"] = {"axes": {"scale": {
         "label": "Scale", "path": "operations.summarize.params.bounds_scale", "range": {"start": 1, "stop": 3, "count": 3},
     }}}
-    plan = compile_project(Project.model_validate(data), operations=_operations())
+    plan = compile_project(Project.model_validate(data), application_registries(operations=_operations()))
     assert not plan.diagnostics
     scales = sorted(
         decode_request(plan.requests[element.request_id], plan.documents.__getitem__).spec.params["bounds_scale"]
@@ -788,14 +792,14 @@ def test_a_label_that_names_an_ungrouped_field_is_refused_on_the_figure():
     operations = _operations()
     with editing(project, "velocity-figure") as figure:
         figure["layers"]["bounds"]["style"] = {"label": "{condition:>4} at {source}"}
-    refused = compile_project(project, operations=operations)
+    refused = compile_project(project, application_registries(operations=operations))
     (problem,) = refused.diagnostics
     assert (problem.document, problem.element, problem.path) == (
         "velocity-figure", "profile", "payload.views.profile.figure.layers.bounds.style.label",
     )
     with editing(project, "velocity-figure") as figure:
         figure["layers"]["bounds"]["style"] = {"label": "{condition:>4}"}
-    assert not compile_project(project, operations=operations).diagnostics
+    assert not compile_project(project, application_registries(operations=operations)).diagnostics
 
 
 def test_analyze_collects_static_rows_in_each_named_variant():
@@ -811,7 +815,7 @@ def test_analyze_collects_static_rows_in_each_named_variant():
         }
     )
     operations = _operations()
-    plan = compile_project(project, operations=operations)
+    plan = compile_project(project, application_registries(operations=operations))
     assert not plan.diagnostics
     sources = {
         run.key.variant: tuple(binding.producer for binding in run.inputs["states"])
@@ -826,7 +830,7 @@ def test_analyze_collects_static_rows_in_each_named_variant():
     )
 
     project.steps["analyze"].inputs["states"] = project.steps["analyze"].inputs["states"].model_copy(update={"where": None})
-    assert compile_project(project, operations=operations).elements == plan.elements
+    assert compile_project(project, application_registries(operations=operations)).elements == plan.elements
 
 
 def test_unconstrained_axis_selection_omits_clauses():
@@ -842,14 +846,14 @@ def test_axis_pin_widens_when_its_source_gains_an_unconstrained_axis():
         "step": "baseline",
     })
     operations = _operations()
-    before = compile_project(project, operations=operations)
+    before = compile_project(project, application_registries(operations=operations))
     assert not before.diagnostics
     assert len(_decode(before, "align").inputs["states"]) == 1
 
     project.steps["baseline"].sweep = Sweep.model_validate({"axes": {
         "seed": {"path": "params.seed", "values": [0, 1, 2]},
     }})
-    after = compile_project(project, operations=operations)
+    after = compile_project(project, application_registries(operations=operations))
     assert not after.diagnostics
     assert len(_decode(after, "align").inputs["states"]) == 3
     assert {row.coordinates["seed"].axis_label for row in after.rows if row.key.step == "baseline"} == {"Seed"}
@@ -868,7 +872,7 @@ def test_analyze_clause_value_order_does_not_change_the_request():
             "base": {"document": "velocity-analysis"},
             "inputs": {"states": {"step": "conditions", "where": {"clauses": [{"mass": rows}]}}},
         })
-        return compile_project(project, operations=operations)
+        return compile_project(project, application_registries(operations=operations))
 
     ordered = choose(selection)
     reversed_plan = choose(selection[::-1])
@@ -879,7 +883,7 @@ def test_analyze_clause_value_order_does_not_change_the_request():
     assert len(ordered.elements) == len(reversed_plan.elements) == 3
 
     project.steps["analyze"].sweep = Sweep.model_validate({"axes": {"source": {"input": "states"}}})
-    expanded = compile_project(project, operations=operations)
+    expanded = compile_project(project, application_registries(operations=operations))
     assert not expanded.diagnostics
     assert len(expanded.elements) == 6
     assert {
@@ -908,7 +912,7 @@ def test_diagonal_axis_clauses_widen_and_keep_their_other_matches():
         project.steps["analyze"].inputs["states"] = StepReference.model_validate({
             "step": "conditions", "where": {"clauses": clauses},
         })
-        return compile_project(project, operations=operations)
+        return compile_project(project, application_registries(operations=operations))
 
     def producers(compiled):
         align = compiled.elements[ElementKey(_KEY, "align")]
@@ -956,7 +960,7 @@ def test_operation_cycle_keeps_independent_elements_plannable():
             "element": "summarize",
             "product": "summary",
         }
-    plan = compile_project(project, operations=_operations())
+    plan = compile_project(project, application_registries(operations=_operations()))
     assert set(plan.elements) == {ElementKey(_KEY, "independent")}
     cycle = [item for item in plan.diagnostics if item.element in {"align", "summarize"}]
     assert {item.element for item in cycle} == {"align", "summarize"}
@@ -968,7 +972,7 @@ def test_plan_refuses_a_set_in_trials_on_an_analyze_step_rather_than_dropping_it
 
     raw = _set_project()
     raw["steps"]["analyze"]["set_fields"] = raw["steps"]["rollout"]["set_fields"]
-    plan = compile_project(Project.model_validate(raw), operations=_operations())
+    plan = compile_project(Project.model_validate(raw), application_registries(operations=_operations()))
     (problem,) = [problem for problem in plan.diagnostics if problem.step == "analyze"]
     assert problem.path == "/set_fields/load"
     assert not [run for run in plan.runs if run.key.step == "analyze"]

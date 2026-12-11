@@ -28,7 +28,6 @@ from feedbax.contracts.execution_target import SessionTargetProfile, attempt_tar
 from feedbax.contracts.jobs import GPU_COMPUTE_SLOTS
 from feedbax.contracts.project import Project
 from feedbax.host.protocol import HostError
-from feedbax.jobs import JobService
 from feedbax.orchestration.repo_snapshot import seal_repo_snapshot
 from feedbax.orchestration.repo_tree import snapshot_tree_identity
 from feedbax.orchestration.runpod import SubprocessRunPodTransport
@@ -36,10 +35,10 @@ from feedbax.orchestration.runpod_cutoff import NativeRunPodCutoff
 from feedbax.orchestration.runpod_session import RunPodEnvironment, RunPodSessionProvider
 from feedbax.orchestration.runpod_session_provider import RunPodAcquisition, SshIdentity
 from feedbax.orchestration.session import KeepOpen, SessionDriver, SessionError, SessionRequest
+from feedbax.orchestration.session_jobs import ApprovedSessionRuns, freeze_saved_delegation
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote, remote_opening_rows
@@ -52,6 +51,7 @@ from tests.support.session_rehearsal import EVALUATE, ISSUER_KEY, PROJECT, TRAIN
 from tests.support.host import wait_until
 from tests.support.hang import HANG_SECONDS
 from tests.support.saved_project import save_project
+from tests.support.application_registry import application_registries
 
 
 
@@ -200,7 +200,7 @@ def test_approved_runpod_offer_opens_in_another_region_and_projects_its_stages(
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     projects = run.controller / "projects"
     save_project(projects / PROJECT, Project.model_validate(document_project(authored_documents(), evaluation=True)), store=str(run.controller / "results"))
-    folders = ProjectFolderService(projects)
+    folders = ProjectFolderService(projects, application_registries())
     reviewed = folders.read_plan(PROJECT, revision=None)
     profile = SessionTargetProfile(
         kind="session", id="runpod-witness", label="RunPod witness", driver=provider.target,
@@ -279,7 +279,7 @@ def test_approved_runpod_offer_opens_in_another_region_and_projects_its_stages(
 def test_remote_train_syncs_the_project_lock_at_the_quoted_commit(host, native_execution, monkeypatch):
     from feedbax.persistence.train_metrics import read_final_train_metrics
     from feedbax.project_environment import ENVIRONMENT_VARIABLE
-    from tests.support.git_fixtures import run_fixture_git
+    from tests.support.git_fixtures import git_repository, run_fixture_git
     from tests.support.managed_train_fixture import managed_train_project
 
     run = native_execution
@@ -335,10 +335,7 @@ def observe(state, ctx):
         ["uv", "lock", "--python", sys.executable], cwd=project, env=os.environ | {"VIRTUAL_ENV": ""},
         check=True, capture_output=True, text=True, timeout=HANG_SECONDS,
     )
-    run_fixture_git(repository, "init")
-    run_fixture_git(repository, "add", ".")
-    run_fixture_git(repository, "commit", "-m", "Locked training method")
-    commit = run_fixture_git(repository, "rev-parse", "HEAD").strip()
+    commit = git_repository(repository, message="Locked training method")
 
     site = run.controller / "package-site"
     subprocess.run(
@@ -453,7 +450,7 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
     with pytest.raises(SessionError):
         driver.open(request.model_copy(update={"profile": "runpod-other"}), authorization, adoption_token=adoption)
     assert all(method != "POST" for method, _ in fake.requests)
-    local_folders = ProjectFolderService(controller / "projects")
+    local_folders = ProjectFolderService(controller / "projects", application_registries())
     project_root = local_folders.root / PROJECT
     local_store = project_root / "local-results"
     save_project(project_root, Project.model_validate(document_project(authored_documents(), evaluation=True)), name=PROJECT, store=str(local_store))
@@ -461,8 +458,17 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
     assert approved.store_path == local_store
     project_id = approved.project_id
     approved_files = local_folders.read_authored_snapshot(project_id, revision=approved.revision).files
+    openings = ApprovedSessionRuns(driver, provider.jobs)
+    openings.stage(
+        freeze_saved_delegation(local_folders, approved, (TRAIN, EVALUATE), environment=None),
+        request=request, authorization=authorization, hourly_microusd=provider.hourly_microusd(request),
+    )
 
-    opened = driver.open(request, authorization, adoption_token=adoption)
+    lost_reply.touch()
+    with pytest.raises(OSError, match="exited 74"):
+        openings.resume(request.id)
+    assert not lost_reply.exists()
+    opened = driver.record(request.id)
     assert fake.boot_armed.is_file()
     assert opened.realization.probe["running_cutoff"] == {
         "version": 1, "pod_id": fake.pod_id, "intent": opened.launch.intent, "ends_at_ms": opened.launch.ends_at_ms,
@@ -475,19 +481,6 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
     session = provider.jobs(driver, request.id)
     assert session.host.policy()["compute"] == 6
     assert opened.realization.probe["placement"]["compute_slots"] == 6
-
-    def submit_to_venue(selected, folders, reviewed, *, run_keys, token, again):
-        assert selected == profile and not again
-        return session.delegate(folders, reviewed, run_keys=run_keys, token=token)
-
-    typed_jobs = JobService(
-        host, new_application_registry_bundle(), targets=targets, submit_session=submit_to_venue,
-    )
-    lost_reply.touch()
-    with pytest.raises(OSError, match="exited 74"):
-        typed_jobs.submit_plan(local_folders, approved, target=profile.id,
-                               run_keys=(TRAIN, EVALUATE), token="saved-chain")
-    assert not lost_reply.exists()
     changed_file = next(name for name in approved_files if name.endswith(".json"))
     (project_root / changed_file).write_bytes(approved_files[changed_file] + b"\n")
     assert local_folders.read_plan(project_id, revision=None).revision != approved.revision
@@ -497,10 +490,7 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
     gate.unlink()
 
     reconnected = provider.jobs(driver, request.id)
-    reconnected.replay(local_folders)
-    submitted = reconnected.delegate(
-        local_folders, approved, run_keys=(TRAIN, EVALUATE), token="saved-chain",
-    )
+    submitted = openings.resume(request.id)
     assert all(item.disposition == "admitted" for item in submitted.items), submitted.items
     assert submitted.project_id == project_id
     assert submitted.target == opened.placement and submitted.target.profile == profile.id
@@ -509,9 +499,7 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
     first = session.poll(limit=1)
     second = reconnected.poll(limit=1)
     assert second["events"][0]["cursor"] > first["cursor"]
-    assert reconnected.delegate(
-        local_folders, approved, run_keys=(TRAIN, EVALUATE), token="saved-chain",
-    ) == submitted
+    assert openings.resume(request.id) == submitted
     train_id, evaluate_id = (item.job_id for item in submitted.items)
     venue_rows = reconnected.host.jobs_snapshot(include_launch=True)["jobs"]
     assert len(venue_rows) == 2
@@ -533,17 +521,20 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
     assert len(original) == 2
     assert reconnected.host.session_status()["pending"]
 
-    gate.touch()
     local_jobs = _jobs(host)
-    copied = reconnected.collect_project(approved, observed_only=True)
-    assert {item.attempt_id for item in copied} == {train_id, evaluate_id}
-    gate.unlink()
-    assert set(reconnected.host.session_status()["pending"]) == {train_id, evaluate_id}
-    assert reconnected.collect_project(approved) == copied
+    reconnected.poll()
+    collected = reconnected.collect_delegated(
+        project=project_id, store=local_store, pending={row["id"]: ref.sha256 for row, (ref, _) in zip(venue_rows, original)},
+    )
+    assert {item.attempt_id for item in collected} == {train_id, evaluate_id}
     assert not reconnected.host.session_status()["pending"]
     assert "rsync" in trace.read_text().splitlines()
     assert snapshot_tree_identity(venue / "repo") == (seal.content_sha256, seal.file_count)
 
+    with driver.connection() as db:
+        (adoption,) = db.execute(
+            "SELECT adoption_token FROM session_openings WHERE session=?", (str(request.id),),
+        ).fetchone()
     adopted = SessionDriver(controller / "adopted", provider, verify_authorization=verifier)
     assert adopted.adopt(request, authorization, adoption_token=adoption).epoch == 1
     with pytest.raises(HostError) as stale:

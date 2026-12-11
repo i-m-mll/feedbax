@@ -19,10 +19,10 @@ from feedbax.persistence.array_container import ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evidence import read_result_evidence
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.training.validation_placement import ValidationBudget, ValidationQualification, validation_runtime
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.managed_train_fixture import managed_train_payload
 from tests.support.saved_project import save_project
 from tests.support.host import job_row, restart, token, wait_until
@@ -43,7 +43,7 @@ def test_live_evaluate_replays_prefix_and_backfills_exact_interrupted_checkpoint
     raw["steps"]["other"] = deepcopy(raw["steps"]["baseline"])
     raw["steps"]["other"]["base"]["inline"]["params"]["seed"] += 1
     project = "delegated-evaluate"
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     save_project(folders.root / project, Project.model_validate(raw))
     plan = folders.read_plan(project, revision=None)
     assert not plan.plan.diagnostics

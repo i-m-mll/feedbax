@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { studioName } from '../src/components/activity/studioVocabulary';
 
 test.use({ trace: 'off' });
 
@@ -11,12 +12,12 @@ test('draws the Task view mockup and the shelf for both fixtures without a conso
 
   for (const name of ['Delayed reaches', 'Three reaches']) {
     const states = page.getByRole('region', { name, exact: true });
-    await expect(states.getByRole('region', { name: 'Shelf' })).toHaveCount(3);
+    await expect(states.getByRole('region', { name: studioName('shelf') })).toHaveCount(3);
     await expect(states.getByRole('img', { name: /^Plot / })).toHaveCount(2);
   }
   const window = page.locator('.studio-project-window');
   await window.getByRole('button', { name: 'Task Delayed reaches' }).click();
   await page.getByRole('menuitemradio', { name: 'Three reaches' }).click();
-  await expect(window.getByRole('table', { name: 'Epochs' }).getByRole('textbox', { name: /^Absent / })).toHaveCount(2);
+  await expect(window.getByRole('table', { name: studioName('epochs') }).getByRole('textbox', { name: /^Absent / })).toHaveCount(2);
   expect(errors).toEqual([]);
 });

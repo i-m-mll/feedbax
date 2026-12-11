@@ -3,9 +3,8 @@
 import json
 
 import numpy as np
-import pytest
 
-from feedbax.application.bundle import new_application_registry_bundle
+from tests.support.application_registry import new_application_registry_bundle
 from feedbax.builtins.operations import TrialSpeedParameters, trial_speed
 from feedbax.compiler.model_signals import boundary_signal_port
 from feedbax.contracts.model_input import InitialModelSource, encode_document_input
@@ -25,11 +24,7 @@ from tests.support.environment_project import rollout_project
 from tests.support.model_input_defaults import _wire
 from tests.support.evaluate_observations import _model, _task
 from tests.support.saved_project import save_project
-
-
-@pytest.fixture
-def host(inline_host):
-    return inline_host
+from tests.support.rollout_evaluation import evaluate
 
 
 _STATE = semantic_key("model", "state", ("plant",), "vector")
@@ -79,7 +74,7 @@ def _evaluate(tmp_path, *selections, model=None):
     for retention in ("raw_states", "observations", *selections):
         params = RolloutParameters(seed=0, trial_set={"kind": "sample", "count": 1}, retention=retention)
         prepared = _prepare_initial_rollout(refs, params, registry=registry, store=store)
-        evaluation = prepared.scorer.evaluate(prepared.graph, capture_state=prepared.layout.capture)
+        evaluation = evaluate(prepared.scorer, prepared.graph, capture_state=prepared.layout.capture)
         yield prepared.layout, evaluation, rollout_dataset(prepared, evaluation, params, update_axis=None)
 
 
@@ -134,7 +129,7 @@ def test_planned_observations_refuse_a_figure_bound_to_hidden_state():
         },
     }
     memo = ProjectPlanMemo()
-    plan = compile_project(Project.model_validate(raw), operations=registry.operations, memo=memo)
+    plan = compile_project(Project.model_validate(raw), registry, memo=memo)
     rollout = next(run for run in plan.runs if run.kind == "evaluate")
     variables = rollout.dataset_port.variables
     assert _STATE not in variables
@@ -151,21 +146,21 @@ def test_planned_observations_refuse_a_figure_bound_to_hidden_state():
     assert {key.name for key in plan.elements} == {"speed"}
 
     raw["documents"]["point-mass"]["payload"]["ports"]["outputs"]["velocity"]["label"] = "Hand velocity"
-    renamed = compile_project(Project.model_validate(raw), operations=registry.operations, memo=memo)
+    renamed = compile_project(Project.model_validate(raw), registry, memo=memo)
     current = next(run for run in renamed.runs if run.kind == "evaluate")
     assert current.request_id == rollout.request_id
     assert renamed.requests[current.request_id] == plan.requests[rollout.request_id]
     assert current.dataset_port.variables[_output("velocity")].label == "Hand velocity"
 
     del raw["steps"]["rollout"]["base"]["inline"]["params"]["retention"]
-    with_state = compile_project(Project.model_validate(raw), operations=registry.operations, memo=memo)
+    with_state = compile_project(Project.model_validate(raw), registry, memo=memo)
     raw_port = next(run.dataset_port for run in with_state.runs if run.kind == "evaluate")
     field = raw_port.variables[_STATE]
     assert field.dtype == "float"
     assert raw_port.coordinates[field.dims[-1]].dtype == "int"
 
 
-def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path, host, monkeypatch):
+def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path, inline_host, monkeypatch):
     from copy import deepcopy
 
     from fastapi.testclient import TestClient
@@ -194,7 +189,7 @@ def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path, 
     )
     save_project(tmp_path / "scenes", Project.model_validate(raw))
 
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         revision = client.get("/api/projects/scenes").json()["revision"]
         route = "/api/projects/scenes/scene/geometry"
@@ -245,7 +240,7 @@ def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path, 
         assert launched.is_success, launched.text
         (item,) = launched.json()["items"]
         job_id = item["job_id"]
-        finished = wait_until(lambda: job_row(host, job_id, "succeeded") or job_row(host, job_id, "failed"))
+        finished = wait_until(lambda: job_row(inline_host, job_id, "succeeded") or job_row(inline_host, job_id, "failed"))
         assert finished["state"] == "succeeded", finished.get("outcome")
         recorded = {"kind": "recorded", "result": job_id, "poses": [{}]}
         forbidden = recorded | {
@@ -276,7 +271,7 @@ def test_a_listed_retention_keeps_those_fields_and_every_per_trial_field(tmp_pat
 
     def plan(retention):
         params["retention"] = retention
-        return compile_project(Project.model_validate(raw), operations=registry.operations)
+        return compile_project(Project.model_validate(raw), registry)
 
     full = next(run for run in plan("raw_states").runs if run.kind == "evaluate").dataset_port.variables
     kept = [_STATE, _output("velocity"), signal]
@@ -363,7 +358,7 @@ def test_a_retention_list_keeps_a_recurrent_network_s_hidden_state(tmp_path):
 
     def plan(retention):
         params["retention"] = retention
-        return compile_project(Project.model_validate(raw), operations=registry.operations)
+        return compile_project(Project.model_validate(raw), registry)
 
     full = next(run for run in plan("raw_states").runs if run.kind == "evaluate").dataset_port.variables
     narrowed = plan(kept)
@@ -424,7 +419,7 @@ def test_plan_states_the_bytes_an_evaluate_will_keep(tmp_path):
 
     def planned(count, retention):
         params.update(trial_set={"kind": "sample", "count": count}, retention=retention)
-        plan = compile_project(Project.model_validate(raw), operations=registry.operations)
+        plan = compile_project(Project.model_validate(raw), registry)
         assert not plan.diagnostics
         return next(run for run in plan.runs if run.kind == "evaluate").kept_size
 
@@ -446,7 +441,7 @@ def test_plan_states_the_bytes_an_evaluate_will_keep(tmp_path):
         store.store_object(encoded)
     rollout = RolloutParameters(seed=0, trial_set={"kind": "sample", "count": 64}, retention=[_HIDDEN, _output("velocity")])
     prepared = _prepare_initial_rollout(refs, rollout, registry=registry, store=store)
-    evaluation = prepared.scorer.evaluate(prepared.graph, capture_state=prepared.layout.capture)
+    evaluation = evaluate(prepared.scorer, prepared.graph, capture_state=prepared.layout.capture)
     stored = _stored_bytes(rollout_dataset(prepared, evaluation, rollout, update_axis=None))
     assert abs(both.total - stored) < 0.05 * stored
 
@@ -462,7 +457,7 @@ def test_plan_states_the_bytes_an_evaluate_will_keep(tmp_path):
         assert all(isinstance(size, int) and size > 0 for size in sizes.values())
 
 
-def test_admission_refuses_an_evaluate_larger_than_the_store_s_free_space(tmp_path, host, monkeypatch):
+def test_admission_refuses_an_evaluate_larger_than_the_store_s_free_space(tmp_path, inline_host, monkeypatch):
     """Catches an Evaluate admitted, and left to fill the disk, although Plan expects it to keep more than is free."""
     from fastapi.testclient import TestClient
 
@@ -478,7 +473,7 @@ def test_admission_refuses_an_evaluate_larger_than_the_store_s_free_space(tmp_pa
     )
     save_project(tmp_path / "full", Project.model_validate(raw))
     monkeypatch.setattr(feedbax.jobs, "free_space", lambda store: 100)
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         revision = client.get("/api/projects/full").json()["revision"]
         launched = client.post("/api/projects/full/train-runs", json={

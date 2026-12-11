@@ -2,6 +2,8 @@ import { expect, test } from './fixtures/studio';
 import type { Page } from '@playwright/test';
 import { fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
 import { modelViewDelayStart } from './fixtures/seeds/modelViewSigns';
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { tab } from './fixtures/page';
 
 test.use({ viewport: { width: 1400, height: 1200 } });
 
@@ -75,9 +77,9 @@ test('with the middle section folded, either border beside it resizes the two op
   const primary = page.locator('[data-slot="primary"]');
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Task', exact: true }).click();
+  await tab(page, 'task').click();
   await primary.locator('.studio-window-slot__header').getByRole('button', { name: /^Task Document / }).click();
-  await page.getByRole('menu', { name: 'Task Document', exact: true }).getByRole('menuitem', { name: 'New', exact: true }).click();
+  await page.getByRole('menu', { name: studioName('taskDocument'), exact: true }).getByRole('menuitem', { name: studioName('new'), exact: true }).click();
   await page.getByRole('menuitem', { name: 'Delayed reaches', exact: true }).click();
   await page.keyboard.press('Escape');
   const stack = page.locator('[data-studio-focus-region="drawer"] [data-section-stack]');

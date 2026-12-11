@@ -6,7 +6,6 @@ from dataclasses import dataclass, replace
 from pydantic import JsonValue
 
 from feedbax.contracts.base import diagnostic_detail
-from feedbax.application.stored_regions import compose_document
 from feedbax.builtins.runtime.components import DRAW_PARAMETER_DEFAULTS
 from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler.model_attachment import resolve_effective_model
@@ -30,7 +29,8 @@ from feedbax.contracts.model_edit import (
 )
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.project import BasedDocument, InlineBase, SetProjectValue
-from feedbax.contracts.project_resolution import ProjectDiagnostic
+from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document
+from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.project_sources import ValueSource, pointer
 from feedbax.contracts.project_sweep import NamedAxis, SetValue, model_field_path, model_field_target
@@ -322,6 +322,7 @@ def _addressed(value: JsonValue) -> list[SetProjectValue]:
 
 def _kept_writes(
     project, step_id: str, writes: list[OverridePatch], model: ModelDocument, components: ComponentRegistry,
+    regions: StoredRegionResolver,
 ) -> tuple[list[StudioProjectFilePatch], SetField | None] | Problem:
     """What gives ``step_id`` a removed sweep's kept value: its Model field as a document write, the rest in its
     definition."""
@@ -336,15 +337,17 @@ def _kept_writes(
         raise ProjectFolderInvalid("A sweep value removes a Model field.")
     if len(fields) > 1:
         return Problem(code=ProblemCode.STRUCTURE, reason="This sweep value sets more than one Model field.")
-    files = scoped_file(project, step_id, StepRuns(kind="step"), rest).files if rest else []
+    files = scoped_file(project, step_id, StepRuns(kind="step"), rest, regions=regions).files if rest else []
     field = next((SetField(
         op="set_field", address=address, value=lower_model_field_value(model, address, write.value, components),
     ) for address, write in fields), None)
     return files, field
 
 
-def _reference_model(project, restored: str | None, components: ComponentRegistry) -> ModelDocument | None:
-    document = compose_document(project.documents.get, restored) if restored is not None else None
+def _reference_model(
+    project, restored: str | None, components: ComponentRegistry, regions: StoredRegionResolver,
+) -> ModelDocument | None:
+    document = compose_document(project.documents.get, restored, regions=regions) if restored is not None else None
     if document is None or isinstance(document, ProjectDiagnostic):
         return None
     return StoredModelDocument.model_validate(document.payload).lower(components)
@@ -352,9 +355,10 @@ def _reference_model(project, restored: str | None, components: ComponentRegistr
 
 def _reset_text(
     project, restored: str | None, owner: ModelAddress, address: ModelAddress, components: ComponentRegistry,
+    regions: StoredRegionResolver,
 ) -> str | Problem:
     """The text of the field at ``address`` in ``restored``, the document a Reset gives the field its value from."""
-    model = _reference_model(project, restored, components)
+    model = _reference_model(project, restored, components, regions)
     if model is None:
         return Problem(code=ProblemCode.STRUCTURE, reason="This value is not changed from another document.")
     field = next((
@@ -449,9 +453,10 @@ def model_fields(
     folders: ProjectFolderService, project_id: str, body: ModelFieldRequest,
     components: ComponentRegistry, functions: FunctionRegistry,
 ) -> ModelFieldResponse:
+    regions = folders.regions
     snapshot = folders.read(project_id, revision=body.revision)
     project = snapshot.project
-    document = compose_document(project.documents.get, body.document)
+    document = compose_document(project.documents.get, body.document, regions=regions)
     if isinstance(document, ProjectDiagnostic):
         raise ProjectFolderInvalid(f"The Model document cannot be read: {document.detail}")
     if document.schema_id != STORED_MODEL_DOCUMENT_SCHEMA_ID:
@@ -473,7 +478,7 @@ def model_fields(
             project_id, revision=body.revision, source_runs=(key,), steps={(key.variant, key.step)},
         ).plan
         reading = read_evaluate_model(
-            folders, project_id, evaluate, components, selected=plan, model_document=body.document,
+            folders, project_id, evaluate, selected=plan, model_document=body.document,
         )
         effective_model = reading.model
         changes, restored = reading.differences, reading.shared
@@ -517,7 +522,7 @@ def model_fields(
     if body.entry is not None and body.run is not None:
         scoped = SelectedValue("", body.entry.entry, body.entry.set)
         effective_model = StoredModelDocument.model_validate(
-            value_model(project, body.run.step, scoped, body.document),
+            value_model(project, body.run.step, scoped, body.document, regions=regions),
         ).lower(components)
         step, runs, held, variant = None, None, {}, None
         entry = read_set(project.documents.get, body.entry.set).entries[body.entry.entry]
@@ -542,7 +547,7 @@ def model_fields(
     } if effective_model is not None else {}
     authored_fields = {field.address.to_text(): field for field in _fields(model, body.owner, components, names)}
     visible_fields = effective_fields if evaluate or variant is not None else effective_fields | authored_fields
-    reference = _reference_model(project, restored, components) if changes else None
+    reference = _reference_model(project, restored, components, regions) if changes else None
     reference_fields = {
         field.address.to_text(): field for field in _fields(reference, body.owner, components, names)
     } if reference is not None else {}
@@ -629,7 +634,7 @@ def model_fields(
         scope = selection_scope(project, plan, key, tuple(body.rows), body.axes)
     edit = body.edit
     if isinstance(edit, FieldResetEdit):
-        reset = _reset_text(project, restored, body.owner, field.address, components)
+        reset = _reset_text(project, restored, body.owner, field.address, components, regions)
         if isinstance(reset, Problem):
             return ModelFieldResponse(problems=[reset])
         edit = FieldTextEdit(kind="text", text=reset)
@@ -674,7 +679,7 @@ def model_fields(
             )
     if prepared is not None and isinstance(result, list):
         assert body.run is not None
-        kept = (_kept_writes(project, body.run.step, prepared.keep, model, components)
+        kept = (_kept_writes(project, body.run.step, prepared.keep, model, components, regions)
                 if prepared.keep and step is not None else ([], None))
         if isinstance(kept, Problem):
             return ModelFieldResponse(problems=[kept])
@@ -734,7 +739,7 @@ def model_fields(
                 }[source.kind]
                 alternatives.append((kind, label, f"{source.name}:{source.path}", StoredEdit([file])))
         destination = ListedRuns(kind="rows", rows=tuple(sorted(writable))) if sources and writable else scope
-        files = scoped_file(project, body.run.step, destination, [write]).files if writable else []
+        files = scoped_file(project, body.run.step, destination, [write], regions=regions).files if writable else []
         return _field_store(
             folders, project_id, project, plan, body, ModelFieldResponse(files=files, problems=problems), kind="other_runs",
             label="Other Runs", alternatives=alternatives,
@@ -758,8 +763,10 @@ def model_fields(
                 changed = resolve_effective_model(model, components, (difference,), functions=functions)
             except ValueError as error:
                 raise ProjectFolderInvalid(diagnostic_detail(error)) from error
-            edits = model_content_edits(document.payload, authored_model_payload(changed, components))
-            narrowed = evaluation_document_write(project, users_plan, owner_name, edits, chosen_steps, "model", variant)
+            edits = model_content_edits(document.payload, authored_model_payload(changed, components), regions=regions)
+            narrowed = evaluation_document_write(
+                project, users_plan, owner_name, edits, chosen_steps, "model", variant, regions=regions,
+            )
             alternatives.append(("selected_readers", "Selected Readers", variant, narrowed))
         return _field_store(
             folders, project_id, project, plan, body,

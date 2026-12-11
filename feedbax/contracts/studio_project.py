@@ -16,7 +16,6 @@ from feedbax.contracts.project import SetProjectValue as SetProjectValue
 from feedbax.contracts.project_inputs import NonemptyText, ProjectName
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.report_document import ReportCompleteness
-from feedbax.contracts.result_address import analysis_elements, analyze_cards, authored_analysis_payload
 
 
 class PresentationPosition(StrictModel):
@@ -101,21 +100,12 @@ class StudioAuthoredDeclaration(StrictModel):
 class StudioProjectMemberNames(StrictModel):
     documents: dict[str, str]
     steps: dict[str, str]
-    elements: dict[str, dict[str, str]]
 
     @classmethod
     def from_project(cls, project: Project) -> StudioProjectMemberNames:
-        elements = {}
-        for card in analyze_cards(project):
-            elements[card] = {
-                key: member["label"]
-                for key, member in analysis_elements(authored_analysis_payload(project, card)).items()
-                if isinstance(member, dict) and isinstance(member.get("label"), str)
-            }
         return cls(
             documents={key: document.label for key, document in project.documents.items()},
             steps={key: step.label for key, step in project.steps.items()},
-            elements=elements,
         )
 
 
@@ -241,8 +231,18 @@ class StudioProjectListEntry(StrictModel):
     """The browser-served project window URL, when the launcher assigns its origin."""
 
 
+class StudioUnreadableProject(StrictModel):
+    """A listed project folder whose project cannot be read; opening it states why."""
+
+    project_id: ProjectName
+    folder: str
+    place: Literal["home", "opened"]
+    location: str | None = None
+    unreadable: Literal[True]
+
+
 class StudioProjectList(StrictModel):
-    projects: list[StudioProjectListEntry]
+    projects: list[StudioProjectListEntry | StudioUnreadableProject]
     open_folder: bool
     """Whether the Service shows the system's folder dialog to open a folder in place."""
 

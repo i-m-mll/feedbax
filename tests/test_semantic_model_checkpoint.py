@@ -18,7 +18,6 @@ from feedbax.builtins.training import StandardTrainingSettings, _init_supervised
 from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.compiler.model_assets import model_asset_refs
 from feedbax.compiler.model_document import lower_model_document, model_input_prototypes
-from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from feedbax.contracts.method_checkpoint import (
     CheckpointLatestPointer,
@@ -54,10 +53,11 @@ from feedbax.host.model_checkpoint import (
     SemanticModelWriter,
 )
 from tests.support.hang import HANG_SECONDS
+from tests.support.application_registry import installed_component_registry
 
 
 def _publish(root, graph, models, templates, *, extra=(), assets=None, replica_ids=("0",), completed=2, model_store=None):
-    writer = SemanticModelWriter.for_graph(graph, assets, ComponentRegistry())
+    writer = SemanticModelWriter.for_graph(graph, assets, installed_component_registry())
     assert writer is not None
     return write_method_checkpoint(
         root,
@@ -75,11 +75,11 @@ def _publish(root, graph, models, templates, *, extra=(), assets=None, replica_i
 
 
 def _open(root, pointer):
-    return read_method_checkpoint(root, pointer, components=ComponentRegistry())
+    return read_method_checkpoint(root, pointer, components=installed_component_registry())
 
 
 def test_ten_checkpoints_share_one_graph_and_the_last_transfers_independently(tmp_path):
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     store = ImmutableArtifactBlobProvider(tmp_path / "store")
     root = store.root / "checkpoints" / "selected-model"
     graph = GraphSpec(nodes={"linear": ComponentSpec(
@@ -133,7 +133,7 @@ def test_model_document_checkpoints_command_multiplied_by_noise(tmp_path):
             },
         },
     })
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     graph = lower_model_document(model, registry).graph
     problem = model_owner_problem(graph, "evaluate", registry)
     assert problem is None, problem
@@ -148,13 +148,13 @@ def test_model_document_checkpoints_command_multiplied_by_noise(tmp_path):
     key = jax.random.key(82)
 
     def rollout(graph):
-        return graph.rollout_with_trace(
+        return graph.rollout_with_trace_and_history(
             {"command": commands}, graph.init_state(key=key), key=key, n_steps=3,
             trace=(GraphTraceRequest("port", "noise", node="noise", port="output"),),
         )
 
-    outputs, _, traces = rollout(compiled)
-    restored_outputs, _, _ = rollout(restored)
+    outputs, _, traces, _ = rollout(compiled)
+    restored_outputs, _, _, _ = rollout(restored)
     np.testing.assert_array_equal(outputs["product"], commands * traces["noise"])
     np.testing.assert_array_equal(restored_outputs["product"], outputs["product"])
 
@@ -173,7 +173,7 @@ def test_recover_replicated_method_state_and_read_model_without_extra(tmp_path):
             input_ports=["input"], output_ports=["output"],
         ),
     })
-    template = compile_graph(GraphDocument(graph=graph), ComponentRegistry()).graph
+    template = compile_graph(GraphDocument(graph=graph), installed_component_registry()).graph
     extra = _AdaptiveState(
         b"adam", jnp.stack((jnp.asarray(3.5), jnp.asarray(-2.25))),
         jax.random.split(jax.random.key(912), 2),
@@ -232,7 +232,7 @@ def test_stateful_graph_adam_checkpoint_preserves_the_optimizer_abi(tmp_path):
             input_ports=["input", "hidden"], output_ports=["output", "hidden"],
         ),
     })
-    model = compile_graph(GraphDocument(graph=graph), ComponentRegistry()).graph
+    model = compile_graph(GraphDocument(graph=graph), installed_component_registry()).graph
 
     def optimizer_state(**params):
         settings = StandardTrainingSettings(
@@ -275,9 +275,9 @@ def test_thelen_model_slot_rebuilds_owner_from_restored_source_values(tmp_path, 
     }
     graph = _thelen_graph(structural)
     source = compile_graph(
-        GraphDocument(graph=_thelen_graph(structural | final_values)), ComponentRegistry(),
+        GraphDocument(graph=_thelen_graph(structural | final_values)), installed_component_registry(),
     ).graph
-    template = compile_graph(GraphDocument(graph=graph), ComponentRegistry()).graph
+    template = compile_graph(GraphDocument(graph=graph), installed_component_registry()).graph
     inconsistent = eqx.tree_at(
         lambda model: model.nodes["muscle"].state_index.init,
         source,
@@ -364,7 +364,7 @@ def test_asset_backed_model_slot_round_trips_from_checkpoint_closure(tmp_path):
     imported = ImmutableArtifactBlobProvider(tmp_path / "imported")
     graph = _document(spatial(imported)).graph
     model = compile_graph(
-        GraphDocument(graph=graph), ComponentRegistry(), artifact_provider=imported,
+        GraphDocument(graph=graph), installed_component_registry(), artifact_provider=imported,
     ).graph
     written = _publish(tmp_path / "checkpoint", graph, (model,), (model,), assets=imported)
     pointer = tmp_path / "selected.json"

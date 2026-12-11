@@ -11,23 +11,17 @@ from feedbax.contracts.trial_record import TrialRecord
 from feedbax.execution.trial_record import shared_trial_records
 from feedbax.examples import load_shipped_projects
 from feedbax.web.app import create_app
-from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import job_row, token, wait_until
 from tests.support.trial_replay import trial_rows
 from tests.support.saved_project import save_project
 
 
-@pytest.fixture
-def host(inline_host):
-    return inline_host
-
-
 @pytest.fixture(params=["simple-reaches"])
-def shipped_replay(host, tmp_path, monkeypatch, request):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def shipped_replay(inline_host, tmp_path, monkeypatch, request):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    host.policy(compute=1, light=1)
+    inline_host.policy(compute=1, light=1)
     definition = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
     definition["steps"] = {
         "train": definition["steps"][request.param],
@@ -41,7 +35,7 @@ def shipped_replay(host, tmp_path, monkeypatch, request):
         },
     }
     project = "replay-reaching"
-    save_project(ProjectFolderService(tmp_path).root / project, Project.model_validate(definition))
+    save_project(tmp_path / project, Project.model_validate(definition))
     url = f"/api/projects/{project}"
     key = {"variant": "default", "step": "rollout", "row": "default"}
 
@@ -58,7 +52,7 @@ def shipped_replay(host, tmp_path, monkeypatch, request):
         assert [item["disposition"] for item in start["items"]] == ["admitted", "admitted"]
 
         def finished():
-            rows = [job_row(host, item["job_id"]) for item in start["items"]]
+            rows = [job_row(inline_host, item["job_id"]) for item in start["items"]]
             return rows if all(row is not None and row["outcome"] is not None for row in rows) else None
 
         rows = wait_until(finished)
@@ -82,7 +76,7 @@ def test_shared_trial_records_follow_the_common_leaves_fixture():
         assert wire.model_dump(mode="json") == case["wire"]
 
 
-def test_shipped_replay_response_budgets(shipped_replay, record_property):
+def test_shipped_replay_response_budgets(shipped_replay):
     client, path, body, step = shipped_replay
     draws = {}
     measured = {}
@@ -92,7 +86,6 @@ def test_shipped_replay_response_budgets(shipped_replay, record_property):
     ):
         response = _read(client, path, body, show=show)
         size = len(response.content)
-        record_property(f"{mode}_bytes", size)
         measured[mode] = size, budget
         draws[mode] = response.json()
 

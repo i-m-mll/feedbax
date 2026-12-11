@@ -14,16 +14,10 @@ The principle has three observable requirements:
 Assertions are made on the *built artifact* (the constructed ``Graph`` and its
 component instances) rather than on intermediate plumbing, so they keep their
 meaning as the build internals change.
-
-Tests marked ``xfail(strict=True)`` pin invariants the current code violates.
-They are real tests: they run, and they fail loudly (XPASS) the moment the
-underlying bug is fixed. See Mandible issue ``8378254`` for the known silent
-default substitutions.
 """
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 
 import jax
@@ -34,18 +28,17 @@ from feedbax.compiler import GraphCompilationError
 from feedbax.component_registry import ComponentRegistry, required_interior_domain
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
 from feedbax.compiler.serialization import graph_to_spec
+from tests.support.application_registry import installed_component_registry
 from tests.support.graph_compiler_test_support import spec_to_graph
 from feedbax.builtins.templates.templates import network_template_graph
 from feedbax.runtime.graph import Graph
-# Outcomes that count as "the build refused to guess". A fix for any of the
-# xfailed invariants may legitimately take the form of a loud rejection, so the
-# xfail tests treat these as conformant.
+# Outcomes that count as "the build refused to guess".
 REFUSALS = (ValueError, TypeError, KeyError, GraphCompilationError)
 
 
 def _registry() -> ComponentRegistry:
     """A fresh registry per test; nothing process-global is mutated."""
-    return ComponentRegistry()
+    return installed_component_registry()
 
 
 def _gain_interior(gain: float, *, in_port: str, out_port: str) -> GraphSpec:
@@ -349,7 +342,7 @@ def test_linear_zero_initialization_is_compiled_executed_and_serialized() -> Non
     )
     assert jnp.array_equal(outputs["output"], jnp.zeros((2,), dtype=jnp.float32))
 
-    serialized = graph_to_spec(graph).nodes["linear"]
+    serialized = graph_to_spec(graph, _registry()).nodes["linear"]
     assert serialized.revision == 2
     assert serialized.params["initialization"] == "zeros"
 
@@ -369,7 +362,7 @@ def test_linear_zero_initialization_is_compiled_executed_and_serialized() -> Non
 def test_round_trip_preserves_node_types_and_topology() -> None:
     graph = spec_to_graph(_two_node_spec(), _registry())
 
-    round_tripped = graph_to_spec(graph)
+    round_tripped = graph_to_spec(graph, _registry())
 
     assert {name: node.type for name, node in round_tripped.nodes.items()} == {
         "gain": "feedbax.Gain",
@@ -389,113 +382,6 @@ def test_unknown_component_type_is_rejected_not_defaulted() -> None:
 
     message = str(exc_info.value)
     assert "NoSuchComponent" in message
-
-
-# ---------------------------------------------------------------------------
-# Worker-path fixtures (kept local so this module has no cross-test coupling)
-# ---------------------------------------------------------------------------
-
-
-def _worker_linear_graph_spec(input_size: int = 1) -> dict:
-    return GraphSpec(
-        nodes={
-            "readout": ComponentSpec(
-                type="feedbax.Linear",
-                params={
-                    "input_size": input_size,
-                    "output_size": 1,
-                    "activation": "identity",
-                    "trainable": True,
-                },
-                input_ports=["input"],
-                output_ports=["output"],
-            )
-        },
-        output_ports=["output"],
-        output_bindings={"output": ("readout", "output")},
-    ).model_dump(mode="json", exclude_none=True)
-
-
-def _worker_task_binding_spec(
-    *,
-    value_spec: dict | None,
-    expected_shape: list | None = None,
-) -> dict:
-    exposed: dict[str, Any] = {
-        "id": "model_input",
-        "label": "Model input",
-        "kind": "signal",
-        "role": "model_input",
-        "path": "inputs.model",
-        "bindable": True,
-        "expected_shape": expected_shape or ["time", 1],
-        "metadata": {},
-    }
-    if value_spec is not None:
-        exposed["value_spec"] = value_spec
-    return {
-        "schema_version": "feedbax.spec.studio.task_bindings.v3",
-        "exposed_data": [exposed],
-        "bindings": [
-            {
-                "id": "task:model_input->readout:input",
-                "source_data_id": "model_input",
-                "target_node_id": "readout",
-                "target_port": "input",
-                "role": "model_input",
-                "metadata": {},
-            }
-        ],
-        "metadata": {},
-    }
-
-
-def _constant_task_binding_spec() -> dict:
-    return _worker_task_binding_spec(
-        value_spec={
-            "mode": "constant",
-            "value": [1.0],
-            "dtype": "float32",
-            "shape": ["time", 1],
-        }
-    )
-
-
-def _training_spec(**overrides) -> dict:
-    spec: dict[str, Any] = {
-        "optimizer": {"type": "adam", "learning_rate": {"type": "constant_schedule", "value": 0.1}},
-        "loss": {
-            "type": "TargetStateLoss",
-            "label": "output_zero",
-            "selector": "graph_output:output",
-            "target_value": [0.0],
-            "weight": 1.0,
-            "norm": "squared_l2",
-        },
-        "n_batches": 2,
-        "batch_size": 1,
-    }
-    spec.update(overrides)
-    return spec
-
-
-def _worker_cfg(**overrides) -> SimpleNamespace:
-    values: dict[str, Any] = {
-        "n_reach_steps": 4,
-        "learning_rate": 0.1,
-        "grad_clip": 1.0,
-        "checkpoints": [{"every": 10}],
-    }
-    values.update(overrides)
-    return SimpleNamespace(**values)
-
-
-# ---------------------------------------------------------------------------
-# Invariants the current code violates (issue 8378254 and two new findings).
-#
-# Each is xfail(strict=True): it fails today, and it will fail loudly as XPASS
-# the moment the underlying substitution is removed.
-# ---------------------------------------------------------------------------
 
 
 def test_unknown_activation_name_is_not_silently_relu() -> None:
@@ -539,7 +425,7 @@ def test_leaky_rnn_cell_vocabulary_builds_a_leaky_cell() -> None:
         }
     )
     first = spec_to_graph(spec, _registry())
-    second = spec_to_graph(graph_to_spec(first), _registry())
+    second = spec_to_graph(graph_to_spec(first, _registry()), _registry())
 
     values = jnp.array([-2.0, 0.0, 3.0])
     for graph in (first, second):

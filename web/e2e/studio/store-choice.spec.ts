@@ -1,14 +1,14 @@
 import { expect, test } from './fixtures/studio';
-import type { StudioProjectSnapshot, StudioTrialAuthoring } from '../../src/generated/studioContracts';
+import type { StudioTrialAuthoring } from '../../src/generated/studioContracts';
 import { fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { readSaved, tab } from './fixtures/page';
 
 test('renaming a term two Trains read asks at its cell where the name applies, and Escape leaves the cell as it was', async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('history-files'));
   /** The first term's name in the Objective each Train reads. */
   const names = async () => {
-    const { revision } = await (await request.get(projectPath)).json() as StudioProjectSnapshot;
+    const { revision } = await readSaved(request, projectPath);
     return Promise.all(['train', 'sibling'].map(async (step) => {
       const response = await request.post(projectPath + '/authoring/trials', {
         data: { revision, run: { variant: 'default', step, row: 'default' } },
@@ -18,13 +18,13 @@ test('renaming a term two Trains read asks at its cell where the name applies, a
     }));
   };
   const primary = page.locator('[data-slot="primary"]').getByRole('tabpanel');
-  const table = primary.getByRole('table', { name: 'Objective Terms', exact: true });
+  const table = primary.getByRole('table', { name: studioName('objectiveTerms'), exact: true });
   const name = table.getByRole('textbox', { name: /^Rename / }).first();
-  const menu = page.getByRole('menu', { name: 'Apply To', exact: true });
+  const menu = page.getByRole('menu', { name: studioName('applyTo'), exact: true });
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Objective', exact: true }).click();
+  await tab(page, 'objective').click();
   await expect(name).toBeEditable();
   await mapStep(page, 'sibling').click({ modifiers: ['Shift'] });
   await expect(primary.locator('.studio-window-slot__header').getByRole('button', { name: /^Objective Document / }))

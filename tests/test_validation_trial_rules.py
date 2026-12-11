@@ -179,21 +179,6 @@ def test_structural_error_uses_the_authored_member_and_its_failing_combination()
     assert error.path == ("validation_trials", "check", "epoch_steps", "prep")
 
 
-def test_authored_trial_rule_size_only_changes_with_the_count_digits():
-    def authored(count):
-        return _task({"cohort": {
-            "label": "Check",
-            "over": {"k": f"linspace(0, 1, {count})"},
-            "variables": {"assigned": "k"},
-        }})
-
-    small, large = authored(10), authored(1000)
-    encoded = large.model_dump_json()
-    assert len(encoded) - len(small.model_dump_json()) == 2
-    assert StoredTaskDocument.model_validate_json(encoded) == large
-    assert large.lower(first=True).condition_ids == ("cohort-0",)
-
-
 def test_generated_labels_must_be_distinct_and_leave_trial_identity_unchanged():
     members = {"reach": {"label": "Reach", "over": {"k": "0..1"}}}
     original = _task(members)

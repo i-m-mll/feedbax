@@ -24,9 +24,9 @@ from feedbax.persistence.content_retention import _read_index
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.store_sync import sync_store
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.persistence.canonical_evaluate import evaluation_manifest_id, states_ref
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.trial_replay import trial_rows
 from tests.support.saved_project import save_project
 from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until, run_rows
@@ -36,11 +36,6 @@ from tests.support.store_damage import writable_store_object
 PROJECT = "evaluate-store"
 
 
-@pytest.fixture
-def host(inline_host):
-    return inline_host
-
-
 def _definition():
     """`definition` whose Train saves only its start and its last update, which the Evaluate reads."""
     raw = definition("last")
@@ -48,12 +43,12 @@ def _definition():
     return raw
 
 
-def _trained(host, tmp_path, monkeypatch):
+def _trained(inline_host, tmp_path, monkeypatch):
     """A saved project whose Train has succeeded on `host`."""
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    jobs = JobService(host, new_application_registry_bundle())
-    folders = ProjectFolderService(tmp_path / "projects")
+    jobs = JobService(inline_host, new_application_registry_bundle())
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     save_project(folders.root / PROJECT, Project.model_validate(_definition()))
     plan = folders.read_plan(PROJECT, revision=None)
     runs = {run.kind: run for run in plan.plan.runs}
@@ -68,29 +63,29 @@ def _trained(host, tmp_path, monkeypatch):
 )
 @pytest.mark.parametrize("damage", [False, True], ids=["replay", "damaged"])
 def test_accepted_saved_evaluate_recovers_committed_store_attempt(private_host, tmp_path, monkeypatch, damage):
-    host = private_host
-    jobs, folders, plan, runs, train = _trained(host, tmp_path, monkeypatch)
+    inline_host = private_host
+    jobs, folders, plan, runs, train = _trained(inline_host, tmp_path, monkeypatch)
     project = PROJECT
-    host.policy(compute=1)
+    inline_host.policy(compute=1)
     release = tmp_path / "release"
     gate = run_job(
         "gate",
         held_until_released(release),
         project=project,
     )
-    admit(host, token("gate"), gate)
-    wait_until(lambda: job_row(host, gate.id, "running"))
+    admit(inline_host, token("gate"), gate)
+    wait_until(lambda: job_row(inline_host, gate.id, "running"))
 
     def submit(name):
         return jobs.admit_plan(folders, plan, run_keys=(runs["evaluate"].key,), token=token(name), again=(runs["evaluate"].key,))
 
     first = submit("prior")
     release.touch()
-    prior = wait_until(lambda: job_row(host, first.items[0].job_id, "succeeded"))
+    prior = wait_until(lambda: job_row(inline_host, first.items[0].job_id, "succeeded"))
     release.unlink()
     gate = run_job("retry-gate", gate.launch.argv[2], project=project)
-    admit(host, token("retry-gate"), gate)
-    wait_until(lambda: job_row(host, gate.id, "running"))
+    admit(inline_host, token("retry-gate"), gate)
+    wait_until(lambda: job_row(inline_host, gate.id, "running"))
     store = ImmutableArtifactBlobProvider(plan.store_path)
     from feedbax.contracts.effective_success import INDEX_REF
 
@@ -135,7 +130,7 @@ def test_accepted_saved_evaluate_recovers_committed_store_attempt(private_host, 
     """))
     with monkeypatch.context() as env:
         env.setenv("PYTHONPATH", os.pathsep.join((str(probe), str(Path.cwd()), os.environ.get("PYTHONPATH", ""))))
-        restart(host)
+        restart(inline_host)
         release.touch()
         wait_until(marker.exists)
         view = SuccessView(store)
@@ -149,7 +144,7 @@ def test_accepted_saved_evaluate_recovers_committed_store_attempt(private_host, 
 
         def recovered():
             try:
-                return job_row(host, attempt, "failed" if damage else "succeeded")
+                return job_row(inline_host, attempt, "failed" if damage else "succeeded")
             except HostError as error:
                 if error.code != "disconnected":
                     raise
@@ -171,10 +166,10 @@ def test_accepted_saved_evaluate_recovers_committed_store_attempt(private_host, 
         assert dataset.data("checkpoint").tolist() == [4]
 
 
-def test_committed_evaluate_damage_is_found_by_check_and_recomputed(host, tmp_path, monkeypatch, capsys):
+def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host, tmp_path, monkeypatch, capsys):
     from feedbax.contracts.effective_success import INDEX_REF
 
-    jobs, folders, plan, runs, train = _trained(host, tmp_path, monkeypatch)
+    jobs, folders, plan, runs, train = _trained(inline_host, tmp_path, monkeypatch)
     project = PROJECT
     store = ImmutableArtifactBlobProvider(plan.store_path)
 
@@ -182,10 +177,10 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(host, tmp_pa
         return jobs.admit_plan(folders, plan, run_keys=(runs["evaluate"].key,), token=token(name), again=(runs["evaluate"].key,))
 
     (first,) = submit("prior").items
-    prior = wait_until(lambda: job_row(host, first.job_id, "succeeded"))
+    prior = wait_until(lambda: job_row(inline_host, first.job_id, "succeeded"))
     (evaluate,) = submit("evaluate").items
     attempt = evaluate.job_id
-    result = wait_until(lambda: job_row(host, attempt, "succeeded"))
+    result = wait_until(lambda: job_row(inline_host, attempt, "succeeded"))
     committed = SuccessView(store).read_attempt(attempt)
     assert committed.receipt.supersedes.model_dump(mode="json") == prior["outcome"]["store_success"]
     attempt_roots = {evaluation_manifest_id(first.job_id), evaluation_manifest_id(attempt)}
@@ -255,7 +250,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(host, tmp_pa
         new_evaluate = next(run for run in new_plan.plan.runs if run.kind == "evaluate")
         (new_reader,) = jobs.admit_plan(folders, new_plan, run_keys=(new_evaluate.key,), token=token("blocked")).items
         assert new_reader.disposition == "admitted"
-        blocked = wait_until(lambda: job_row(host, new_reader.job_id, "blocked"))
+        blocked = wait_until(lambda: job_row(inline_host, new_reader.job_id, "blocked"))
         assert blocked["delivery"] == 0 and model_array.sha256 in blocked["outcome"]["error"]["message"]
         requests = {runs["train"].request_id, runs["evaluate"].request_id}
         attempts = jobs.read_plan_attempts(project=plan.project_id, store=plan.store_path, requests=requests)
@@ -362,7 +357,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(host, tmp_pa
             pytest.fail("known damaged result was opened")
     (recomputed,) = submit("recompute-damaged").items
     assert recomputed.disposition == "admitted" and recomputed.job_id != attempt
-    verified = wait_until(lambda: job_row(host, recomputed.job_id, "succeeded"))
+    verified = wait_until(lambda: job_row(inline_host, recomputed.job_id, "succeeded"))
     latest = SuccessView(store).read_receipt(ContentObjectRef.model_validate(verified["outcome"]["store_success"]))
     assert latest.supersedes == committed.ref and latest.products == committed.receipt.products
     assert read_damage(store, states.content.sha256) is None
@@ -380,15 +375,15 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(host, tmp_pa
         assert copied.data("checkpoint").tolist() == [4]
 
 
-def test_a_store_check_derives_each_receipt_once_however_many_roots_reach_it(host, tmp_path, monkeypatch, capsys):
+def test_a_store_check_derives_each_receipt_once_however_many_roots_reach_it(inline_host, tmp_path, monkeypatch, capsys):
     from collections import Counter
 
     from feedbax.persistence import array_container, artifact_custody, receipt_closure, store_check
     from feedbax.persistence.store_check import check_store
 
-    jobs, folders, plan, runs, _ = _trained(host, tmp_path, monkeypatch)
+    jobs, folders, plan, runs, _ = _trained(inline_host, tmp_path, monkeypatch)
     (evaluate,) = jobs.admit_plan(folders, plan, run_keys=(runs["evaluate"].key,), token=token("evaluate")).items
-    wait_until(lambda: job_row(host, evaluate.job_id, "succeeded"))
+    wait_until(lambda: job_row(inline_host, evaluate.job_id, "succeeded"))
     store = ImmutableArtifactBlobProvider(plan.store_path)
     receipt = SuccessView(store).read_attempt(evaluate.job_id).ref
     hold = StoreClosureRef(roots=(ReceiptRoot(receipt=receipt),), include_ancestry=True).model_dump(mode="json")

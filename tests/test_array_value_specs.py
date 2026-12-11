@@ -16,7 +16,6 @@ from feedbax.contracts.array_values import (
     SparseCooEntrySpec,
     materialize_array_value,
 )
-from feedbax.contracts.value_identity import authored_value_sha256, semantic_value_sha256
 from feedbax.contracts.graph import ComponentSpec
 
 
@@ -100,53 +99,6 @@ def test_explicit_nonfinite_policy_uses_json_safe_tokens() -> None:
     materialized = materialize_array_value(spec)
     assert np.isneginf(materialized).all()
     assert json.loads(spec.model_dump_json())["value"] == "-inf"
-
-
-def test_dense_sparse_and_dense_constant_share_semantic_identity() -> None:
-    dense_sparse = np.asarray([[0.0, 2.0], [0.0, 0.0]], dtype=np.float32)
-    sparse = SparseCooArrayValueSpec(
-        schema_id=ARRAY_VALUE_SCHEMA_ID,
-        schema_version=ARRAY_VALUE_SCHEMA_VERSION,
-        encoding="sparse_coo",
-        shape=(2, 2),
-        dtype="float32",
-        nonfinite="forbid",
-        fill=0.0,
-        entries=(SparseCooEntrySpec(coordinate=(0, 1), value=2.0),),
-    )
-    dense_constant = np.full((2, 3), 1.25, dtype=np.float32)
-    constant = ConstantArrayValueSpec(
-        schema_id=ARRAY_VALUE_SCHEMA_ID,
-        schema_version=ARRAY_VALUE_SCHEMA_VERSION,
-        encoding="constant",
-        shape=(2, 3),
-        dtype="float32",
-        nonfinite="forbid",
-        value=1.25,
-    )
-
-    assert semantic_value_sha256(dense_sparse, dtype="float32") == semantic_value_sha256(
-        materialize_array_value(sparse), dtype="float32"
-    )
-    assert semantic_value_sha256(dense_constant, dtype="float32") == semantic_value_sha256(
-        materialize_array_value(constant), dtype="float32"
-    )
-    dense_authored = authored_value_sha256(
-        encoding_kind="dense",
-        encoding_schema_id=ARRAY_VALUE_SCHEMA_ID,
-        encoding_schema_version=ARRAY_VALUE_SCHEMA_VERSION,
-        arguments={"value": dense_sparse.tolist(), "dtype": "float32"},
-    )
-    sparse_authored = authored_value_sha256(
-        encoding_kind=sparse.encoding,
-        encoding_schema_id=sparse.schema_id,
-        encoding_schema_version=sparse.schema_version,
-        arguments=sparse.model_dump(
-            mode="json",
-            exclude={"schema_id", "schema_version", "encoding"},
-        ),
-    )
-    assert dense_authored != sparse_authored
 
 
 def test_component_params_canonicalize_nested_array_declarations_and_round_trip() -> None:

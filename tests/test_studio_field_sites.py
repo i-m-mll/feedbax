@@ -4,13 +4,15 @@ from fastapi.testclient import TestClient
 
 from feedbax import project_folder
 from feedbax.contracts.project import Project
-from feedbax.application.project_writer import dump_text_project
+from feedbax.contracts.project_io import dump_text_project
+from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.planner.project_plan import compile_project
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.app import create_app
 from feedbax.web.services import authored_scope, trial_authoring
 from tests.support.document_train_pair import authored_documents, document_project
+from tests.support.application_registry import application_registries
 
 
 def _project_with_choice(folder, count, *, alternatives=()):
@@ -25,7 +27,10 @@ def _project_with_choice(folder, count, *, alternatives=()):
         candidate["payload"]["id"] = key
         del candidate["payload"]["signals"]["target_pos"]
         raw["documents"][key] = candidate
-    files = dump_text_project(Project.model_validate(raw), ProjectConfiguration(project=folder.name, store="results"))
+    files = dump_text_project(
+        Project.model_validate(raw), ProjectConfiguration(project=folder.name, store="results"),
+        registries=StoredRegionRegistries(application_registries()),
+    )
     for relative, data in files.items():
         path = folder / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -109,8 +114,8 @@ def test_a_warm_task_view_reuses_choices_and_compiles_one_field_edit(tmp_path, m
             choices.append(documents.task_source.id)
         return project_view(documents, bundle, **kwargs)
 
-    def counted_sweep_source(*args):
-        source = read_sweep_source(*args)
+    def counted_sweep_source(*args, **kwargs):
+        source = read_sweep_source(*args, **kwargs)
         if source is not None:
             sweep_sources.append(source.document)
         return source

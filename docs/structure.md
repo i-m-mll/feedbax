@@ -59,21 +59,6 @@ hardlinked fork trees.
 
 Checkpoint replay uses the recorded producer revision and model structure. The native graph factories use different state and parameter paths from the former staged recurrent and CDE runtime classes. To bring a checkpoint from one of those classes into a native graph, load it with its producer revision and explicitly map the parameters into the new graph. Resuming an optimizer or a trial also requires a mapping of its optimizer state or recurrent carry. GraphSpec describes the topology and its initializers, while the checkpoint retains trained values and continuation state.
 
-### Artifact publication
-
-`feedbax.contracts.publication` is the storage-neutral authority for blob,
-artifact-version, provenance, publication, and checkpoint-set records. Every
-portable reference includes an identity, SHA-256 digest, and byte size. The local
-`BlobStore` keeps one suffixless content-addressed file per digest; logical names
-and media types live in artifact records rather than filesystem aliases.
-
-Publication stages and verifies immutable blobs first, then commits the artifact,
-checkpoint, provenance, and receipt rows in one transaction. Replaying the same
-idempotency key and canonical request returns the committed receipt; reusing a key
-for different bytes fails closed. The durable catalog accepts only
-`feedbax.publication.v1`; unsupported versions are rejected before the current
-tables are created or changed.
-
 ## Interventions
 
 A core feature of Feedbax is the ability to modify models and tasks with [interventions](/feedbax/examples/3_intervening). Interventions are regular components inserted into graphs via graph surgery, and their parameters live in the unified `State`.

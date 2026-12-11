@@ -5,6 +5,7 @@ import { afterEach, expect, it } from 'vitest';
 import type { StoredFigureDocument, StoredPointsLayer, StudioFigureBinding, StudioFigurePort } from '@/generated/studioContracts';
 import { FigureLayers, figureEdits, type FigureEdit } from './FigureLayers';
 import { heldBindings, heldPartNames, type BindingStatus } from './figureNames';
+import { studioName } from '@/components/activity/studioVocabulary';
 
 afterEach(cleanup);
 
@@ -76,7 +77,7 @@ async function chosenLayer(read: Read = {}, reason?: (path: readonly string[]) =
     await userEvent.click(await screen.findByRole('option', { name: label }));
   }
   async function add(label: string) {
-    await userEvent.click(screen.getByRole('button', { name: 'Add Selection' }));
+    await userEvent.click(screen.getByRole('button', { name: studioName('addSelection') }));
     await userEvent.click(await screen.findByRole('menuitem', { name: label }));
   }
   return { edits, stored, choose, add, container, show: (...next: Parameters<typeof shown>) => rerender(shown(...next)) };
@@ -129,7 +130,7 @@ it('a channel takes a typed number along a coordinate whose values are known onl
 // Catches a stored selection by position that is hidden, or that an edit turns into a selection by value.
 it('a selection by position is shown and stays one when it is changed', async () => {
   const { edits, stored } = await chosenLayer({ select: { step: { index: 2 } } });
-  const step = screen.getByRole('textbox', { name: 'Step' });
+  const step = screen.getByRole('textbox', { name: studioName('step') });
   expect((step as HTMLInputElement).value).toBe('2');
   await userEvent.clear(step);
   await userEvent.type(step, '-1{Enter}');
@@ -144,14 +145,14 @@ it('a selection added by position is stored once its position is typed', async (
   const { edits, stored, add } = await chosenLayer();
   await add('Step');
   expect(edits).toEqual([]);
-  await userEvent.type(screen.getByRole('textbox', { name: 'Step' }), '0{Enter}');
+  await userEvent.type(screen.getByRole('textbox', { name: studioName('step') }), '0{Enter}');
   await stored({ select: { step: { index: 0 } } });
 });
 
 // Catches a colour that is stored before its field is chosen, and a list that is not of the new scale's kind.
 it('an uncoloured layer stores a new scale with the field that its kind offers', async () => {
   const { edits, choose } = await chosenLayer();
-  expect(screen.queryByRole('combobox', { name: 'Color By' })).toBeNull();
+  expect(screen.queryByRole('combobox', { name: studioName('colorBy') })).toBeNull();
   await choose('Color Scale', 'New Ordinal');
   expect(edits).toEqual([]);
   await choose('Color By', 'Load');
@@ -168,7 +169,7 @@ it('a layer keeps its colour field when its scale changes, and shows the Problem
   const { stored, choose } = await chosenLayer({ encode },
     (path) => path.join('/') === 'layers/points/encode/color/field' ? 'Takes numbers' : undefined,
     { ids: { kind: 'ordinal' }, amounts: { kind: 'continuous' } });
-  expect(screen.getByRole('combobox', { name: 'Color By' }).getAttribute('aria-describedby')).toBeTruthy();
+  expect(screen.getByRole('combobox', { name: studioName('colorBy') }).getAttribute('aria-describedby')).toBeTruthy();
   await choose('Color Scale', 'Amount');
   await stored({ encode: { ...encode, color: { field: 'load', scale: 'amounts' } } });
 });
@@ -198,7 +199,7 @@ const status = (path: string, value: string, binding: StudioFigureBinding) => ({
 // Catches a stored key shown while its name is read, a blank field, or one that cannot be changed meanwhile.
 it('a field whose name is still being read shows no key and can be changed', async () => {
   const { stored, choose, container } = await chosenLayer({}, undefined, undefined, { ...points, encode: { x: 'hidden-key', y: 'load.value' } });
-  expect(screen.getByRole('combobox', { name: 'X' }).querySelector('[aria-busy="true"]')).toBeTruthy();
+  expect(screen.getByRole('combobox', { name: studioName('xAxis') }).querySelector('[aria-busy="true"]')).toBeTruthy();
   expect(container.textContent).not.toContain('hidden-key');
   await choose('X', 'Hand position');
   await stored({ encode: { x: 'position', y: 'load.value' } });
@@ -229,7 +230,7 @@ it('a group removes a name known only at run', async () => {
   const { stored } = await chosenLayer({ group: ['hidden-key', 'member'] }, undefined, undefined, undefined, statuses({
     ...status('group', 'hidden-key', { kind: 'at_run' }), ...status('group', 'member', { kind: 'named', label: 'Member' }),
   }));
-  const [first, second] = within(screen.getByRole('group', { name: 'Group' })).getAllByRole('listitem');
+  const [first, second] = within(screen.getByRole('group', { name: studioName('group') })).getAllByRole('listitem');
   expect([first.textContent, second.textContent]).toEqual([expect.stringContaining('Unnamed'), expect.stringContaining('Member')]);
   await userEvent.click(within(first).getByRole('button', { name: 'Remove Unnamed' }));
   await stored({ group: ['member'] });
@@ -241,9 +242,9 @@ it('a choice is shown by its label until the Service names it', async () => {
   await choose('X', 'Load');
   const chosen = { ...points, encode: { ...points.encode, x: 'load.value' } };
   show(() => undefined, chosen);
-  expect(screen.getByRole('combobox', { name: 'X' }).textContent).toContain('Load');
+  expect(screen.getByRole('combobox', { name: studioName('xAxis') }).textContent).toContain('Load');
   show(statuses(status('encode/x', 'load.value', { kind: 'named', label: 'Load (kg)' })), chosen);
-  expect(screen.getByRole('combobox', { name: 'X' }).textContent).toContain('Load (kg)');
+  expect(screen.getByRole('combobox', { name: studioName('xAxis') }).textContent).toContain('Load (kg)');
 });
 
 // Catches a refusal that leaves the author to find which field it is about.
@@ -251,7 +252,7 @@ it('a refused edit shows its refusal on the field edited', async () => {
   const { choose, show } = await chosenLayer();
   await choose('X', 'Load');
   show(() => undefined, points, 'The file is read-only');
-  const x = screen.getByRole('combobox', { name: 'X' });
+  const x = screen.getByRole('combobox', { name: studioName('xAxis') });
   expect(document.getElementById(x.getAttribute('aria-describedby')!)?.textContent).toBe('The file is read-only');
   expect(screen.queryByRole('alert')).toBeNull();
 });
@@ -320,7 +321,7 @@ it('a layer the catalog does not name yet has a row and its fields', async () =>
   const { container } = await chosenLayer({}, undefined, undefined, undefined, undefined, { 'hidden-key': rule });
   const rows = screen.getAllByRole('treeitem');
   await userEvent.click(rows[1]);
-  expect(screen.getByRole('combobox', { name: 'At' })).toBeTruthy();
+  expect(screen.getByRole('combobox', { name: studioName('at') })).toBeTruthy();
   expect(container.textContent).not.toContain('hidden-key');
 });
 
@@ -328,7 +329,7 @@ it('a layer the catalog does not name yet has a row and its fields', async () =>
 it('a field with nothing stored shows its Problem', async () => {
   await chosenLayer({}, (path) => path.join('/') === 'layers/points/encode/x' ? 'X is required' : undefined, undefined,
     { ...points, encode: { x: '', y: 'load.value' } });
-  const x = screen.getByRole('combobox', { name: 'X' });
+  const x = screen.getByRole('combobox', { name: studioName('xAxis') });
   expect(document.getElementById(x.getAttribute('aria-describedby')!)?.textContent).toBe('X is required');
 });
 
@@ -356,7 +357,7 @@ it('a stored selection is titled by the name the Service gives its coordinate', 
 it('a stored selection of a refused coordinate is titled Absent with the coordinate\'s Problem', async () => {
   await chosenLayer({ select: { member: 'a/default' } }, undefined, undefined, undefined,
     statuses(status('select/member', 'a/default', { kind: 'at_run', coordinate: { kind: 'problem', detail: 'No such coordinate' } })));
-  const row = screen.getByRole('combobox', { name: 'Absent' });
+  const row = screen.getByRole('combobox', { name: studioName('absent') });
   expect(document.getElementById(row.getAttribute('aria-describedby')!)?.textContent).toBe('No such coordinate');
 });
 

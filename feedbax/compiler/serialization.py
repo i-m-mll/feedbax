@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from dataclasses import replace
 from hashlib import sha256
-import json
 from typing import Any, Mapping, Sequence
 
 from jaxtyping import PRNGKeyArray
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.artifact_custody import ArtifactBlobProvider
+from feedbax.contracts.canonical_json import canonical_json_v1_bytes
 from feedbax.compiler.state_outputs import classify_state_outputs, has_state_sample_routes
 
 from feedbax.models.feedback import feedback_state_view
@@ -61,6 +61,12 @@ from feedbax.compiler.prototypes import (
 )
 from feedbax.component_registry import builtin_domain_registry
 from feedbax.contracts.domain import CAUSAL_DOMAIN_ID
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from feedbax.component_registry import ComponentRegistry
+    from feedbax.component_registry.declarations import DeclaredComponent
 
 
 __all__ = ["graph_to_spec", "prototypes_from_task_bindings"]
@@ -150,7 +156,7 @@ def _array_encoding_slot(
 
 
 def _serialized_value_digest(value: Any) -> bytes:
-    return sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).digest()
+    return sha256(canonical_json_v1_bytes(value)).digest()
 
 
 def _capture_authored_arrays(
@@ -176,16 +182,12 @@ def _restore_authored_arrays(
                 container[key] = encoding.declaration.model_dump(mode="json")
 
 
-def graph_to_spec(graph: Any, component_registry: Any | None = None) -> GraphSpec:
+def graph_to_spec(graph: Any, component_registry: ComponentRegistry) -> GraphSpec:
     """Serialize a runtime graph through its component declarations."""
 
     if not isinstance(graph, Graph):
         raise TypeError("graph_to_spec requires feedbax.runtime.graph.Graph")
     registry = component_registry
-    if registry is None:
-        from feedbax.component_registry import ComponentRegistry
-
-        registry = ComponentRegistry()
 
     from feedbax.mechanics.authored_mechanics import AuthoredMechanics
 
@@ -290,7 +292,7 @@ def _subgraph_leaf_keys(
     return keys
 
 
-def refuse_unbuildable_leaves(spec: GraphSpec, component_registry: Any) -> None:
+def refuse_unbuildable_leaves(spec: GraphSpec, component_registry: ComponentRegistry) -> None:
     """Raise the registry refusal of the first causal leaf that `_instantiate_graph` could not build.
 
     It follows the same dispatch: interiors of other domains belong to their domain compilers, and causal
@@ -312,7 +314,7 @@ def refuse_unbuildable_leaves(spec: GraphSpec, component_registry: Any) -> None:
 
 def _instantiate_graph(
     spec: GraphSpec,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
     resolution: GraphParameterResolution,
     *,
     construction_key: PRNGKeyArray,
@@ -353,7 +355,7 @@ def _instantiate_graph(
     for node_name, node_spec in spec.nodes.items():
         node_keys = keys_by_node.pop(node_name, {})
         node_type = node_spec.type
-        node_params, lowering_metadata = _split_lowering_metadata(node_spec, metadata_registry)
+        node_params, lowering_metadata = _split_lowering_metadata(node_spec, metadata_registry.get(node_type))
         if node_spec.revision is not None:
             from feedbax.compiler.trainability import component_training_mode
 
@@ -388,7 +390,7 @@ def _instantiate_graph(
             params,
             node_spec.input_ports,
             node_spec.output_ports,
-            component_registry=metadata_registry,
+            declaration=metadata_registry.get(node_type),
         )
 
         if required_domain is not None:
@@ -586,11 +588,10 @@ def _instantiate_graph(
 
 
 def _split_lowering_metadata(
-    node_spec: ComponentSpec,
-    component_registry: Any,
+    node_spec: ComponentSpec, declaration: DeclaredComponent | None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Separate graph-level controls from the component's own parameters."""
-    return split_lowering_metadata(node_spec.type, node_spec.params, component_registry.get(node_spec.type))
+    return split_lowering_metadata(node_spec.type, node_spec.params, declaration)
 
 
 def _validate_dynamic_component_ports(
@@ -600,9 +601,9 @@ def _validate_dynamic_component_ports(
     input_ports: Sequence[str],
     output_ports: Sequence[str],
     *,
-    component_registry: Any,
+    declaration: DeclaredComponent | None,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    meta = component_registry.get(node_type)
+    meta = declaration
     if meta is None or meta.dynamic_port_policy is None:
         return tuple(input_ports), tuple(output_ports)
     layout = derive_dynamic_port_layout(meta.dynamic_port_policy, params)

@@ -1,7 +1,6 @@
 """A project's code comes from the environment of the uv project around its folder, and its absence is one Problem."""
 
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys

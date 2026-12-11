@@ -20,9 +20,10 @@ from feedbax.persistence.reachability import store_roots
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.receipt_content import ClosureVisitors
 from feedbax.persistence.store_damage import (
-    EVALUATION_DETAIL, READ_FAILURES, ObjectVerificationError, clear_damage, damage_records, explicit_check,
-    observe_failure, occurrence, read_damage, record_damage,
+    EVALUATION_DETAIL, READ_FAILURES, DamageObservation, ObjectVerificationError, clear_damage, damage_records,
+    explicit_check, observe_failure, occurrence, read_damage, record_damage,
 )
+from feedbax.persistence.store_snapshot import read_unlocked
 
 
 _THREADS = min(8, os.cpu_count() or 1)
@@ -106,11 +107,17 @@ def _verify_bytes(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, d
 class _Check:
     def __init__(self, store: ImmutableArtifactBlobProvider) -> None:
         self.store = store
+        self.verdicts: dict[str, _Verdict] = {}
+        self.visitors = ClosureVisitors(object=self.record, array=self.record_array)
+        self.restart()
+
+    def restart(self) -> None:
+        """Forget what a walk recorded, keeping the verdicts: objects are immutable, so a sound one stays sound."""
         self.objects: dict[str, ContentObjectRef] = {}
         self.arrays: dict[str, set[str]] = {}
         self.sound: dict[str, bool] = {}
+        self.observed: dict[str, DamageObservation] = {}
         self.findings: list[StoreCheckFinding] = []
-        self.visitors = ClosureVisitors(object=self.record, array=self.record_array)
 
     def record(self, ref: ContentObjectRef) -> None:
         if (previous := self.objects.get(ref.sha256)) is None:
@@ -123,24 +130,40 @@ class _Check:
         self.arrays.setdefault(ref.sha256, set()).add(descriptor)
 
     def verify(self) -> None:
-        """Verify every recorded object not yet verified, in parallel, and settle its damage records."""
-        observed = {
-            observation.expected.sha256: observation for observation in damage_records(self.store)
-            if observation.expected.sha256 in self.objects and observation.expected.sha256 not in self.sound
-        }
-        for digest, observation in observed.items():
-            if observation.descriptor_sha256 is not None:
-                self.arrays.setdefault(digest, set()).add(observation.descriptor_sha256)
-        pending = [ref for digest, ref in self.objects.items() if digest not in self.sound]
+        """Hash, in parallel, every recorded object not yet judged in this walk and not found sound before."""
+        judging = {digest: ref for digest, ref in self.objects.items() if digest not in self.sound}
+        for observation in damage_records(self.store):
+            if (digest := observation.expected.sha256) in judging:
+                self.observed[digest] = observation
+                if observation.descriptor_sha256 is not None:
+                    self.arrays.setdefault(digest, set()).add(observation.descriptor_sha256)
+        pending = [ref for digest, ref in judging.items() if not isinstance(self.verdicts.get(digest), _Sound)]
         with ThreadPoolExecutor(_THREADS) as pool:
             # The largest objects start first, so that none of them is left running alone at the end.
             verdicts = {
                 ref.sha256: pool.submit(_verify_bytes, self.store, ref, sorted(self.arrays.get(ref.sha256, ())))
                 for ref in sorted(pending, key=lambda ref: ref.size_bytes, reverse=True)
             }
-            for ref in pending:
-                self.settle(ref, verdicts[ref.sha256].result())
-        for digest, observation in observed.items():
+            for digest, verdict in verdicts.items():
+                self.verdicts[digest] = verdict.result()
+        for digest in judging:
+            self.sound[digest] = isinstance(self.verdicts[digest], _Sound)
+
+    def settle(self) -> None:
+        """Record each verdict's damage, and clear what a sound object's earlier observation recorded, under the lock."""
+        for digest, ref in self.objects.items():
+            match self.verdicts[digest]:
+                case _Sound():
+                    pass
+                case _Damaged(error, before):
+                    observe_failure(self.store, ref, before, error, verifier="check")
+                    self.damaged(ref, error)
+                case _DamagedTensors(error, descriptor):
+                    record_damage(self.store, ref, error, verifier="check", descriptor_sha256=descriptor)
+                    self.damaged(ref, error)
+                case _Unverifiable(error):
+                    self.incomplete(ref.object_id, str(error))
+        for digest, observation in self.observed.items():
             if self.sound[digest] and observation.verifier != EVALUATION_DETAIL:
                 clear_damage(self.store, digest)
 
@@ -163,25 +186,13 @@ class _Check:
             except READ_FAILURES:
                 continue
             except (TypeError, KeyError, ValueError) as error:
-                record_damage(self.store, manifest, error, verifier=EVALUATION_DETAIL)
+                with self.store._exclusive_lock(create=False):
+                    record_damage(self.store, manifest, error, verifier=EVALUATION_DETAIL)
                 self.damaged(manifest, error)
                 continue
             if (observation := read_damage(self.store, manifest.sha256)) and observation.verifier == EVALUATION_DETAIL:
-                clear_damage(self.store, manifest.sha256)
-
-    def settle(self, ref: ContentObjectRef, verdict: _Verdict) -> None:
-        self.sound[ref.sha256] = isinstance(verdict, _Sound)
-        match verdict:
-            case _Sound():
-                pass
-            case _Damaged(error, before):
-                observe_failure(self.store, ref, before, error, verifier="check")
-                self.damaged(ref, error)
-            case _DamagedTensors(error, descriptor):
-                record_damage(self.store, ref, error, verifier="check", descriptor_sha256=descriptor)
-                self.damaged(ref, error)
-            case _Unverifiable(error):
-                self.incomplete(ref.object_id, str(error))
+                with self.store._exclusive_lock(create=False):
+                    clear_damage(self.store, manifest.sha256)
 
     def damaged(self, ref: ContentObjectRef, error: Exception) -> None:
         self.findings.append(StoreCheckFinding(
@@ -283,19 +294,33 @@ class _Check:
 def check_store(store: ImmutableArtifactBlobProvider, *, attempt: str | None = None) -> CheckResult:
     """Check exact Store bytes without changing refs, receipts, or object contents.
 
-    The closure walk records what to verify; one parallel pass then reads each object once.
+    The closure walk records what to verify; one parallel pass then reads each object once. Both run without the
+    Store lock, which is taken only to record what they found.
     """
     check = _Check(store)
-    scope: StoreScope | AttemptScope
-    with store._exclusive_lock(create=False), explicit_check(store):
+
+    def read() -> ContentObjectRef | None:
+        check.restart()
+        receipt = None
         if attempt is None:
             check.inventory()
-            check.verify()
+        else:
+            receipt = check.receipt(attempt)
+        check.verify()
+        return receipt
+
+    def settle(receipt: ContentObjectRef | None) -> ContentObjectRef | None:
+        check.settle()
+        return receipt
+
+    scope: StoreScope | AttemptScope
+    with explicit_check(store):
+        receipt = read_unlocked(store, read, settle)
+        if attempt is None:
             check.details(tuple(decode_success_index(store.read_ref(INDEX_REF)).attempts.values()))
             scope = StoreScope(kind="store", verified_objects=check.verified_objects(), verified_bytes=check.verified_bytes())
         else:
-            receipt = check.receipt(attempt)
-            check.verify()
+            assert receipt is not None
             check.details((receipt,))
             scope = AttemptScope(
                 kind="attempt", attempt=attempt, receipt=receipt,

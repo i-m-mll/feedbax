@@ -11,8 +11,7 @@ from feedbax.contracts.project_resolution import ResolutionCode
 from feedbax.contracts.project_sources import pointer
 from feedbax.studio.library import first_train_task
 from feedbax.jobs import JobService, PlanJobAttempts, PlanJobReader, _planned_checkpoint_catalogs
-from feedbax.application.bundle import new_application_registry_bundle
-from feedbax.application.composition import application_python_tasks
+from tests.support.application_registry import application_regions, application_registries, new_application_registry_bundle
 from feedbax.web.app import create_app
 from feedbax.web.services import project_plan as window_service
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -25,13 +24,8 @@ from tests.support.python_task import reaching_python_task  # noqa: F401
 from tests.support.blocked_inputs import BAD_LINEAR, one_bad_train_row
 
 
-@pytest.fixture
-def host(inline_host):
-    return inline_host
-
-
 def test_one_bad_train_row_blocks_only_the_evaluate_row_that_reads_it():
-    plan = compile_project(Project.model_validate(one_bad_train_row()), memo=ProjectPlanMemo())
+    plan = compile_project(Project.model_validate(one_bad_train_row()), application_registries(), memo=ProjectPlanMemo())
     bad = RunKey("default", "train", "rate=low")
     (train,) = [row for row in plan.rows if row.key == bad]
     assert isinstance(train, PlannedRun) and train.admission_problem is not None
@@ -57,7 +51,7 @@ def test_an_evaluate_of_an_unadmissible_train_keeps_its_own_problem():
     original = controller["wires"]["read"]
     original["target"], output = _end("passthrough", "input"), original["target"]
     controller["wires"]["read-output"] = {"source": _end("passthrough", "output"), "target": output}
-    plan = compile_project(Project.model_validate(raw), memo=ProjectPlanMemo())
+    plan = compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
     (train,) = [run for run in plan.runs if run.key.step == "train"]
     assert train.admission_problem is not None and "no enabled terms" in train.admission_problem.detail
     problems = [problem for problem in plan.diagnostics if problem.step == "baseline"]
@@ -68,10 +62,10 @@ def test_an_evaluate_of_an_unadmissible_train_keeps_its_own_problem():
 
 
 def test_window_keeps_conditions_and_batches_of_a_train_row_that_cannot_run(tmp_path):
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "blocked", Project.model_validate(one_bad_train_row()))
     view = window_service.ProjectPlanRead.without_history(folders.read_plan("blocked", revision=None))
-    window = view.window_map(evaluation_tasks=application_python_tasks())
+    window = view.window_map(evaluation_tasks=application_registries().python_tasks)
     trains = {row.key.row: row for row in window.rows if row.key.step == "train"}
     assert trains["rate=low"].status == "cannot_run"
     assert trains["rate=low"].evaluation_conditions
@@ -105,7 +99,7 @@ def _at(at: int, *, origin: int = 0):
         }
         source = "successor"
     raw["steps"]["baseline"]["inputs"]["subject"] = {"step": source, "checkpoint": {"at": at}}
-    return compile_project(Project.model_validate(raw), memo=ProjectPlanMemo())
+    return compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
 
 
 def test_a_checkpoint_in_the_subjects_range_plans_and_is_demanded_of_the_train():
@@ -132,7 +126,7 @@ def test_a_blocked_evaluate_still_reports_an_update_outside_its_train():
     raw = one_bad_train_row()
     raw["steps"]["train"]["base"]["inline"]["training_config"]["n_batches"] = 4
     raw["steps"]["baseline"]["inputs"]["subject"]["checkpoint"] = {"at": 9}
-    plan = compile_project(Project.model_validate(raw), memo=ProjectPlanMemo())
+    plan = compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
     blocked = next(row for row in plan.rows if isinstance(row, BlockedRow))
     problems = {
         (problem.code, problem.path) for problem in plan.diagnostics
@@ -157,7 +151,7 @@ class _FinishedTrain(PlanJobReader):
 
 
 def test_an_update_a_finished_train_did_not_save_is_a_problem_on_the_checkpoint_before_anything_runs(tmp_path):
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     raw = document_project(authored_documents(), evaluation=True)
     raw["steps"]["train"]["base"]["inline"]["training_config"].update(n_batches=4, checkpoints=[{"every": 2}])
     for at, expected in ((3, True), (4, False)):
@@ -166,7 +160,7 @@ def test_an_update_a_finished_train_did_not_save_is_a_problem_on_the_checkpoint_
         settled = folders.read_plan("missing", revision=None)
         (train,) = [run for run in settled.plan.runs if run.key.step == "train"]
         read = window_service.read_settled_project_plan(settled, _FinishedTrain(train.request_id, (2, 4)))
-        window = read.window_map(evaluation_tasks=application_python_tasks())
+        window = read.window_map(evaluation_tasks=application_registries().python_tasks)
         missing = [
             problem for problem in window.problems
             if problem.step == "baseline" and problem.path == "/inputs/subject/checkpoint"
@@ -181,7 +175,7 @@ def test_an_update_a_finished_train_did_not_save_is_a_problem_on_the_checkpoint_
 def test_objective_expressions_stay_editable_when_the_model_does_not_pair(tmp_path):
     raw = document_project(authored_documents())
     raw["documents"]["reach-model"]["payload"]["interior"]["components"]["left"] = BAD_LINEAR
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "unpaired", Project.model_validate(raw))
     settled = folders.read_plan("unpaired", revision=None)
     (row,) = [row for row in settled.plan.rows if row.key.step == "train"]
@@ -202,8 +196,8 @@ def test_objective_expressions_stay_editable_when_the_model_does_not_pair(tmp_pa
 
 
 @pytest.mark.usefixtures("reaching_python_task")
-def test_a_lowered_row_waiting_on_its_producer_cannot_run_and_is_never_submitted(host, tmp_path):
-    folders = ProjectFolderService(tmp_path / "projects")
+def test_a_lowered_row_waiting_on_its_producer_cannot_run_and_is_never_submitted(inline_host, tmp_path):
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     save_project(folders.root / "waiting", Project.model_validate(python_project()))
     snapshot = folders.read_plan("waiting", revision=None)
     (train,) = [run for run in snapshot.plan.runs if run.key.step == "train"]
@@ -211,17 +205,17 @@ def test_a_lowered_row_waiting_on_its_producer_cannot_run_and_is_never_submitted
     assert train.admission_problem is not None
     view = window_service.ProjectPlanRead.without_history(snapshot)
     assert next(row for row in view.status_rows() if row.key == evaluate.key).status == "cannot_run"
-    jobs = JobService(host, new_application_registry_bundle())
+    jobs = JobService(inline_host, new_application_registry_bundle())
     (item,) = jobs.admit_plan(folders, snapshot, run_keys=(evaluate.key,), token=token("waiting")).items
     assert item.disposition == "rejected" and "inputs.subject" in (item.reason or ""), item
-    assert not host.jobs(project=snapshot.project_id)
+    assert not inline_host.jobs(project=snapshot.project_id)
 
 
 def test_a_first_train_whose_task_does_not_pair_with_its_model_is_planned_and_cannot_run(tmp_path):
     """A new project's first Train reads simple reaches beside a blank Model, whose plant the Task's link names."""
-    task = first_train_task().model_dump(mode="json", by_alias=True)
+    task = first_train_task(application_regions()).model_dump(mode="json", by_alias=True)
     (reset_address,) = task["payload"]["links"]
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     save_project(folders.root / "first", Project.model_validate({
         "documents": {
             "model": {"label": "Model", "schema": STORED_MODEL_DOCUMENT_SCHEMA_ID, "payload": {"step_seconds": "10 ms", "ports": {}, "interior": {}}},
@@ -257,7 +251,7 @@ def test_an_initial_evaluate_whose_python_task_is_not_installed_keeps_its_row_an
     use_initial_evaluation(raw)
     raw["documents"]["missing-task"] = {"label": "Missing task", "schema": "feedbax.spec.python_task", "payload": {"type": "absent.Task", "params": {}}}
     raw["steps"]["baseline"]["inputs"]["task"]["source"] = {"document": "missing-task"}
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     save_project(folders.root / "uninstalled", Project.model_validate(raw))
     snapshot = folders.read_plan("uninstalled", revision=None)
     (evaluate,) = [row for row in snapshot.plan.rows if row.key.step == "baseline"]

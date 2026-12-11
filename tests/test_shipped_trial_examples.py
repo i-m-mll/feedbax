@@ -5,7 +5,6 @@ from math import isfinite
 from pathlib import Path
 
 import equinox as eqx
-import jax.random as jr
 import numpy as np
 import pytest
 
@@ -26,13 +25,13 @@ from feedbax.contracts.train_settings import normalize_train_method
 from feedbax.examples import load_shipped_projects
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.model_tree import MODEL_CHECKPOINT_STORE
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.runtime._graph_key_schedule import model_initialization_key
-from feedbax.tasks.document import TaskParameters
 from feedbax.training.method_runtime import TrainingLoop, initialize_method, replica_value
 from feedbax.host.method_checkpoint import validate_method_extra
 from feedbax.host.model_checkpoint import SemanticModelSlot, SemanticModelWriter
 from tests.support.documents import editing
+from tests.support.rollout_evaluation import evaluate_trials
+from tests.support.application_registry import new_application_registry_bundle
 
 
 _VALIDATION_COUNTS = {"simple-reaches": 28, "delayed-reaches": 28, "stabilization": 4}
@@ -73,11 +72,7 @@ def test_shipped_trial_documents_have_unique_keys_and_catalog_labels():
 def test_shipped_trial_examples_plan_train_and_score_validation(tmp_path):
     project = load_shipped_projects()["point-mass-reaching"]
     registries = new_application_registry_bundle()
-    plan = compile_project(
-        project, components=registries.components, functions=registries.expression_functions,
-        python_tasks=registries.python_tasks, training_methods=registries.training_methods,
-        synthesis_methods=registries.synthesis_methods,
-    )
+    plan = compile_project(project, registries)
     assert not plan.diagnostics, plan.diagnostics
     train = [run for run in plan.runs if run.kind == "train"]
     assert {run.key.step for run in train} == _VALIDATION_COUNTS.keys()
@@ -110,8 +105,9 @@ def test_shipped_trial_examples_plan_train_and_score_validation(tmp_path):
         completed = 0
         if name == "simple-reaches":
             first = loop.run_block(state, completed=0, count=1)
-            first_validation = paired.execution.validation(
-                replica_value(first.state.model, 0), paired.objective, TaskParameters(), key=jr.key(27),
+            first_validation = evaluate_trials(
+                paired.execution, paired.objective, replica_value(first.state.model, 0), seed=27,
+                trial_ids=paired.execution.task.condition_ids,
             )
             paths = paired.signal_scope.paths
             values = {paths[address]: array for address, array in first_validation.retained.items()}
@@ -137,8 +133,8 @@ def test_shipped_trial_examples_plan_train_and_score_validation(tmp_path):
         restored = slot.restore(initial_model)
         assert eqx.tree_equal(restored, model)
 
-        result = paired.execution.validation(
-            restored, paired.objective, TaskParameters(), key=jr.key(27),
+        result = evaluate_trials(
+            paired.execution, paired.objective, restored, seed=27, trial_ids=paired.execution.task.condition_ids,
         )
         expected_terms = _REACH_TERMS | (
             {"effector_fixation"} if name == "delayed-reaches" else set()
@@ -170,11 +166,7 @@ def test_each_reader_of_an_omitted_set_signal_gets_a_problem_at_every_use():
     registries = new_application_registry_bundle()
 
     def campaign():
-        return compile_project(
-            Project.model_validate(data), components=registries.components, functions=registries.expression_functions,
-            python_tasks=registries.python_tasks, training_methods=registries.training_methods,
-            operations=registries.operations,
-        )
+        return compile_project(Project.model_validate(data), registries)
 
     original = campaign()
     assert not original.diagnostics
@@ -245,11 +237,7 @@ def test_plan_and_the_worker_name_a_differently_labelled_signal_alike():
     analysis = RunKey("default", "kick-analysis", "default")
 
     def campaign():
-        return compile_project(
-            Project.model_validate(data), components=registries.components, functions=registries.expression_functions,
-            python_tasks=registries.python_tasks, training_methods=registries.training_methods,
-            operations=registries.operations,
-        )
+        return compile_project(Project.model_validate(data), registries)
 
     plan = campaign()
     assert not plan.diagnostics, plan.diagnostics
@@ -287,11 +275,7 @@ def test_shipped_kick_report_binds_one_table_to_the_four_command_pulses():
     registries = new_application_registry_bundle()
 
     def compile_campaign():
-        return compile_project(
-            project, components=registries.components, functions=registries.expression_functions,
-            python_tasks=registries.python_tasks, training_methods=registries.training_methods,
-            operations=registries.operations,
-        )
+        return compile_project(project, registries)
 
     plan = compile_campaign()
     assert not plan.diagnostics, plan.diagnostics

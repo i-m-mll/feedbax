@@ -141,7 +141,7 @@ def model_differences(folders, project_id, body, snapshot, shown, layout):
     from_base = from_value = ()
     entry = project.documents[body.document]
     if isinstance(entry, BasedDocument):
-        base, base_layout = model_edit_source(snapshot, entry.base.document)
+        base, base_layout = model_edit_source(snapshot, entry.base.document, folders.regions)
         from_base = structural_differences(_dumped(base), shown, base_layout.get("positions", {}))
     named = None
     if body.entry is not None:
@@ -152,7 +152,7 @@ def model_differences(folders, project_id, body, snapshot, shown, layout):
         named = selected_value(project, key.step, runs_scope(project, plan, key, tuple(body.rows), body.axes or {}))
     if named is not None:
         from_value = structural_differences(
-            shown, _dumped(value_model(project, body.run.step, named, body.document)), layout.get("positions", {}),
+            shown, _dumped(value_model(project, body.run.step, named, body.document, regions=folders.regions)), layout.get("positions", {}),
         )
     return {"base_differences": from_base, "value_differences": from_value}
 
@@ -207,20 +207,20 @@ def evaluate_projection(folders, project_id, body, bundle):
     reading = read_evaluate_model(
         folders, project_id, EvaluateModelRequest(
             revision=body.revision, run=body.run, scope=body.evaluate_scope or StepRuns(kind="step"),
-        ), bundle.components, selected=plan, model_document=body.document,
+        ), selected=plan, model_document=body.document,
     )
     model = reading.model
     definition = plan.selected_definitions.get(key)
     if definition is None:
         return model, (), None, {}, None
     try:
-        documents, _, _ = _pairing(plan, key, bundle, definition=definition)
+        documents, _, _ = _pairing(plan, key, bundle, folders.regions, definition=definition)
     except ValueError:
         return model, (), None, {}, None
     if definition.document_ids.get("inputs.subject") == body.document:
         model = documents.model
     source = documents.task_source
-    return model, model_task_signals(source, folders.python_tasks), documents.objective, documents.input_bindings, source
+    return model, model_task_signals(source, bundle.python_tasks), documents.objective, documents.input_bindings, source
 
 
 def _model_signal_selection(folders, project_id, body, bundle, snapshot, authored):
@@ -237,7 +237,7 @@ def _model_signal_selection(folders, project_id, body, bundle, snapshot, authore
     if body.entry is not None:
         named = SelectedValue("", body.entry.entry, body.entry.set)
         model = StoredModelDocument.model_validate(
-            value_model(snapshot.project, body.run.step, named, body.document),
+            value_model(snapshot.project, body.run.step, named, body.document, regions=folders.regions),
         ).lower(bundle.components)
     bound = matched_task_inputs(model, task, overrides)
     supplied = {port.name: signal.type for port, signal in bound}
@@ -249,7 +249,7 @@ def _model_signal_selection(folders, project_id, body, bundle, snapshot, authore
 
 def model_attachment_defaults(folders, project_id, body: ModelAttachmentDefaultsRequest, bundle) -> ModelAttachmentDefaults:
     snapshot = folders.read(project_id, revision=body.revision)
-    payload, _ = model_edit_source(snapshot, body.document)
+    payload, _ = model_edit_source(snapshot, body.document, folders.regions)
     try:
         authored = StoredModelDocument.model_validate(payload).lower(bundle.components)
         model, _, _, _, table = _model_signal_selection(folders, project_id, body, bundle, snapshot, authored)
@@ -261,7 +261,7 @@ def model_attachment_defaults(folders, project_id, body: ModelAttachmentDefaults
 
 def model_projection(folders, project_id, body, bundle):
     snapshot = folders.read(project_id, revision=body.revision)
-    payload, layout = model_edit_source(snapshot, body.document)
+    payload, layout = model_edit_source(snapshot, body.document, folders.regions)
     stored = StoredModelDocument.model_validate(payload)
     authored = stored.lower(bundle.components)
     differences = model_differences(folders, project_id, body, snapshot, stored.model_dump(mode="json"), layout)

@@ -10,25 +10,17 @@ from typing import Literal
 from pydantic import BaseModel, ValidationError
 from pydantic_core import to_jsonable_python
 
+from feedbax.contracts.document_kinds import document_kinds
 from feedbax.contracts.expression_values import LiteralValue, UnresolvedValue
 from feedbax.contracts.member_family import StoredFamilyMember
-from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID, StoredObjectiveDocument
 from feedbax.contracts.project import (
     BasedDocument, OrderDocumentMembers, Project, RootDocument, Step, json_pointer_parts, step_set_fields, step_text,
 )
-from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document, compose_step
+from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic, compose_document, compose_step
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.project_sweep import input_target
-from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID, SetDocument
 from feedbax.contracts.store_check import UnrolledFamilyAdvice
-from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID, StoredTaskDocument
-
-
-_COLLECTIONS = {
-    STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID: (StoredObjectiveDocument, "terms", "Objective terms"),
-    SET_DOCUMENT_SCHEMA_ID: (SetDocument, "entries", "Set entries"),
-    STORED_TASK_DOCUMENT_SCHEMA_ID: (StoredTaskDocument, "validation_trials", "validation trials"),
-}
+from feedbax.contracts.stored_regions import StoredRegionResolver
 
 
 class _DraftMember(ValueError):
@@ -77,24 +69,25 @@ def _local_writes(document: BasedDocument, collection: str) -> dict[str | None, 
     return paths
 
 
-def unrolled_family_advice(project: Project) -> tuple[UnrolledFamilyAdvice, ...]:
+def unrolled_family_advice(project: Project, regions: StoredRegionResolver) -> tuple[UnrolledFamilyAdvice, ...]:
     advice = []
     for name, document in project.documents.items():
-        if (entry := _COLLECTIONS.get(document.schema_id)) is None:
+        kind = document_kinds()[document.schema_id]
+        if kind.collection is None:
             continue
-        schema, collection, plural = entry
+        collection, plural = kind.collection.field, kind.collection.label
         if isinstance(document, BasedDocument):
             local = _local_writes(document, collection)
             if not local:
                 continue
-            composed = compose_document(project.documents.get, name)
+            composed = compose_document(project.documents.get, name, regions=regions)
         else:
             local = {None: pointer(("payload", collection))}
             composed = document
         if not isinstance(composed, RootDocument):
             continue
         try:
-            members = getattr(schema.model_validate(composed.payload), collection)
+            members = getattr(kind.stored.model_validate(composed.payload), collection)
         except ValidationError:
             continue
         for group in _groups(members):
@@ -149,10 +142,10 @@ class _StepShape:
     """The value keys of each axis with authored values, including values that carry only a label."""
 
 
-def _step_shapes(project: Project) -> dict[str, _StepShape]:
+def _step_shapes(project: Project, regions: StoredRegionResolver) -> dict[str, _StepShape]:
     shapes = {}
     for name, step in project.steps.items():
-        template = compose_step(project, name)
+        template = compose_step(project, name, readers=BaseReaders(stored_regions=regions))
         if isinstance(template, ProjectDiagnostic):
             continue
         try:
@@ -544,12 +537,12 @@ def _followable_advice(project: Project, members: tuple[str, ...], edges: list[_
     )
 
 
-def step_family_advice(project: Project) -> tuple[UnrolledFamilyAdvice, ...]:
+def step_family_advice(project: Project, regions: StoredRegionResolver) -> tuple[UnrolledFamilyAdvice, ...]:
     """Steps that one step across runs could replace: a followable family, whose members stand for a producer's runs
     and differ otherwise in what that producer states and at most one thing a sweep states, and sibling steps, which
     differ in one place. A sibling group inside a followable family is not reported; groups sharing a step are one."""
     order = {name: index for index, name in enumerate(project.steps)}
-    shapes = _step_shapes(project)
+    shapes = _step_shapes(project, regions)
     siblings = _sibling_groups(shapes)
     pairs = _followable_pairs(shapes, siblings)
     families = _components(pairs, order)

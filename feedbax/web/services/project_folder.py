@@ -41,18 +41,11 @@ from feedbax.project_folder import (
 )
 
 if TYPE_CHECKING:
-    from feedbax.analysis.operations import OperationRegistry
     from feedbax.application.bundle import ApplicationRegistryBundle
-    from feedbax.plot.templates import FigureTemplateRegistry
-    from feedbax.component_registry import ComponentRegistry
     from feedbax.contracts.model_edit import (
         ModelConnectionReview, ModelConnectionReviewRequest, ModelEditRequest, ModelEditResponse, ModelUndoRequest,
     )
-    from feedbax.contracts.expression_registry import FunctionRegistry
     from feedbax.contracts.expression_values import Problem
-    from feedbax.tasks.registry import PythonTaskRegistry
-from feedbax.synthesis.methods import SynthesisMethodRegistry
-from feedbax.training.methods import TrainingMethodRegistry
 from feedbax.web.services.trial_views import TrialViews
 
 
@@ -71,23 +64,14 @@ class ProjectFolderService(ProjectFolder):
     """Add window-specific operations to the shared text project folder."""
 
     def __init__(
-        self, root: Path, *, operations: OperationRegistry | None = None,
-        components: ComponentRegistry | None = None,
-        functions: FunctionRegistry | None = None,
-        python_tasks: PythonTaskRegistry | None = None,
-        training_methods: TrainingMethodRegistry | None = None,
-        synthesis_methods: SynthesisMethodRegistry | None = None,
-        figure_templates: FigureTemplateRegistry | None = None,
+        self, root: Path, registries: ApplicationRegistryBundle, *,
         load_examples: Callable[[], Mapping[str, ShippedExample]] = dict,
         packages: PackageAvailability | None = None,
         recorded_folders: Callable[[], Iterable[ProjectFolderLocation]] = tuple,
         compile_cache: Path | None = None,
     ) -> None:
         super().__init__(
-            root, operations=operations, components=components, functions=functions,
-            python_tasks=python_tasks, figure_templates=figure_templates, training_methods=training_methods,
-            synthesis_methods=synthesis_methods,
-            load_examples=load_examples, packages=packages, compile_cache=compile_cache,
+            root, registries, load_examples=load_examples, packages=packages, compile_cache=compile_cache,
         )
         self._model_undo_key = token_bytes(32)
         self.trial_views = TrialViews()
@@ -123,19 +107,11 @@ class ProjectFolderService(ProjectFolder):
                 self._task_choice_problems.popitem(last=False)
         return problems
 
-    def open_selected_folder(self, folder: Path) -> StudioProjectDocument:
-        """Open a folder selected through the private native control socket."""
-        return self.open_native_folder(folder)[0]
-
     def open_native_folder(
         self, folder: Path, expected_inode: int | None = None,
     ) -> tuple[StudioProjectDocument, ProjectFolderLocation]:
         location = self.select_native_folder(folder, expected_inode)
         return self.open_native_selection(location), location
-
-    def open_native_document(self, file: Path) -> tuple[StudioProjectDocument, ProjectFolderLocation]:
-        location = self.select_native_document(file)
-        return self.open_native_selection(location, declaration=file.name), location
 
     def select_native_document(self, file: Path, expected_inode: int | None = None) -> ProjectFolderLocation:
         if not file.is_absolute() or ".." in file.parts or not file.name.endswith(PROJECT_DECLARATION_SUFFIX):
@@ -180,10 +156,10 @@ class ProjectFolderService(ProjectFolder):
         read_pin = TextProjectExternalInputs(
             text, authority=location.path, authority_inode=location.inode,
         ).read
-        return BaseReaders(external=read_pin, figure_external=read_pin, stored_regions=self._stored_regions)
+        return BaseReaders(external=read_pin, figure_external=read_pin, stored_regions=self.regions)
 
     def review_model_connections(
-        self, project_id: str, body: ModelConnectionReviewRequest, bundle: ApplicationRegistryBundle,
+        self, project_id: str, body: ModelConnectionReviewRequest,
     ) -> ModelConnectionReview:
         from feedbax.compiler.model_document import inspect_model_signals
         from feedbax.contracts.model_edit import TaskSignalSource
@@ -196,7 +172,8 @@ class ProjectFolderService(ProjectFolder):
         from feedbax.web.services.trial_scope import selection_scope
 
         snapshot = self.read(project_id, revision=body.revision)
-        payload, _ = model_edit_source(snapshot, body.document)
+        payload, _ = model_edit_source(snapshot, body.document, self.regions)
+        bundle = self.registries
         components = bundle.components
         model = StoredModelDocument.model_validate(payload).lower(components)
         task, overrides, source = (), {}, None
@@ -252,7 +229,7 @@ class ProjectFolderService(ProjectFolder):
             raise ProjectFolderInvalid(diagnostic_detail(error)) from error
 
     def edit_model(
-        self, project_id: str, body: ModelEditRequest, components: ComponentRegistry,
+        self, project_id: str, body: ModelEditRequest,
     ) -> ModelEditResponse:
         from feedbax.contracts.model_edit import (
             ModelEditApplied, ModelEditAsked, ModelEditProblem, ModelEditRefused, ModelEditResponse,
@@ -266,7 +243,7 @@ class ProjectFolderService(ProjectFolder):
         if body.entry is not None:
             row = entry_row_model(
                 self.read(project_id, revision=body.revision).project, body.step, body.document,
-                body.entry.set, body.entry.entry,
+                body.entry.set, body.entry.entry, regions=self.regions,
             )
         elif body.rows:
             if body.files:
@@ -277,7 +254,7 @@ class ProjectFolderService(ProjectFolder):
             return model_edit_store(self, project_id, project, body, before, after, row)
 
         result = self.apply_model_command(
-            project_id, body, components, store, source=row.content if row is not None else None,
+            project_id, body, store, source=row.content if row is not None else None,
         )
         if isinstance(result, ModelEditAsked):
             return ModelEditResponse(result=result)
@@ -312,7 +289,7 @@ class ProjectFolderService(ProjectFolder):
             raise ProjectFolderInvalid("The model edit history entry belongs to another project")
         snapshot = self.read(project_id, revision=body.revision)
         check_revision("presentation", body.presentation_revision, snapshot.presentation_revision)
-        current = model_edit_source(snapshot, edit.document)
+        current = model_edit_source(snapshot, edit.document, self.regions)
         if self._model_edit_digest(current) != edit.before:
             raise ProjectRevisionConflict("project", snapshot.revision)
         payload = apply_differences(current[0], edit.payload, keyed_collection=model_keyed_collection)
@@ -323,14 +300,13 @@ class ProjectFolderService(ProjectFolder):
             snapshot, edit.document, payload, layout,
             had_entry=edit.had_entry, had_documents=edit.had_documents,
         )
-        problems = ()
-        if self.components is not None:
-            model = StoredModelDocument.model_validate(payload).lower(self.components)
-            found = (
-                *ModelRegistryPorts(self.components).problems(model),
-                *inspect_model_signals(model, self.components).problems,
-            )
-            problems = tuple({(item.address.to_text(), item.reason): item for item in found}.values())
+        components = self.registries.components
+        model = StoredModelDocument.model_validate(payload).lower(components)
+        found = (
+            *ModelRegistryPorts(components).problems(model),
+            *inspect_model_signals(model, components).problems,
+        )
+        problems = tuple({(item.address.to_text(), item.reason): item for item in found}.values())
         return ModelEditResponse(result=ModelEditApplied(
             status="applied", snapshot=snapshot, changed=edit.changed, undo_token=token, problems=problems,
         ))

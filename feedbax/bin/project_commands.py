@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 import os
 from dataclasses import dataclass
 from importlib import import_module
@@ -14,8 +14,6 @@ from typing import TYPE_CHECKING, TextIO
 if TYPE_CHECKING:
     from pydantic import BaseModel
     from starlette.datastructures import State
-
-    from feedbax.host import HostClient
 
     from feedbax.contracts.jobs import StudioProjectWindowMapProblem
     from feedbax.contracts.model_address import ModelAddress
@@ -36,7 +34,8 @@ class ProjectCommand:
     summary: str
     configure: str = "configure_parser"
     execute: str = "run"
-    delegated: bool = False
+    intermixed: bool = False
+    """Selectors and options may alternate on the command line."""
     backend: bool = False
     """The command runs in the project's backend: this module configures its parser, so that a client parses its
     arguments without importing ``module``, and ``execute`` takes the backend's state."""
@@ -51,11 +50,11 @@ PROJECT_COMMANDS = {
     ),
     "run": ProjectCommand(
         "run", "Submit saved project rows for local admission and print their dispositions.",
-        configure="configure_run_parser", execute="run_saved_project", delegated=True, backend=True,
+        configure="configure_run_parser", execute="run_saved_project", intermixed=True, backend=True,
     ),
     "resume": ProjectCommand(
         "resume", "Resume the latest attempt of saved Train rows and print the attempts it starts.",
-        configure="configure_resume_parser", execute="resume_saved_project", delegated=True, backend=True,
+        configure="configure_resume_parser", execute="resume_saved_project", intermixed=True, backend=True,
     ),
     "side-run": ProjectCommand(
         "side_run", "List, promote or dismiss the side runs of a project.",
@@ -91,31 +90,42 @@ class CommandBackend:
     environment: Mapping[str, str]
 
     def read_project(
-        self, project_dir: Path, selectors: Sequence[str] = (), *, status: Callable[[str], None] = lambda text: None,
+        self, project_dir: Path, selectors: Sequence[str] = (), *, variants: Collection[str] | None = None,
+        status: Callable[[str], None] = lambda text: None,
     ) -> ProjectPlanRead:
         """The settled plan of the project at or above ``project_dir``, opened in this backend: of the steps
-        ``selectors`` name in every variant that has them and the steps they read, or of every step when there are
-        none. A selector that does not parse names no step. ``status`` hears what the read waits for."""
-        from feedbax.contracts.result_address import ResultAddress
+        ``selectors`` name, as a step or by an element it holds, in every variant that has them (in ``variants`` only,
+        when given) and the steps they read, or of every step when there are none. A selector that does not parse
+        names no step. ``status`` hears what the read waits for."""
+        from feedbax.contracts.result_address import AddressProblem, ResultAddress, project_holders
         from feedbax.jobs import counted, listed
         from feedbax.phases import mark
 
         project = self.open_project(project_dir)
         before = self.state.project_folders.read_plan(project, revision=None, steps=())
         mark("open")
-        variants = before.plan.variant_projects
-        if not selectors:
-            status(f"Compiling every step ({len({name for authored in variants.values() for name in authored.steps})})")
+        authored_variants = {
+            variant: authored for variant, authored in before.plan.variant_projects.items()
+            if variants is None or variant in variants
+        }
+        if not selectors and variants is None:
+            status(f"Compiling every step ({len({name for authored in authored_variants.values() for name in authored.steps})})")
             return self.state.project_plan.read(project, revision=before.revision, status=status)
-        names = set()
+        steps = set() if selectors else {
+            (variant, name) for variant, authored in authored_variants.items() for name in authored.steps
+        }
         for selector in selectors:
             try:
-                names.add(ResultAddress.parse(selector).name)
+                address = ResultAddress.parse(selector)
             except ValueError:
                 continue
-        steps = {
-            (variant, name) for variant, authored in variants.items() for name in names if name in authored.steps
-        }
+            for variant, authored in authored_variants.items():
+                if address.card is None and address.name in authored.steps:
+                    steps.add((variant, address.name))
+                elif not isinstance(found := project_holders(
+                    authored, regions=self.state.project_folders.regions,
+                ).card_of(address.card, address.name), AddressProblem):
+                    steps.add((variant, found))
         if steps:
             asked = sorted({name for _, name in steps})
             read = len({name for at in steps for _, name in before.plan.closure(at)} - set(asked))
@@ -132,6 +142,16 @@ class CommandBackend:
         location = folders.select_native_folder(root)
         folders.open_native_selection(location, declaration=declaration)
         return location.project_id
+
+
+def project_failures() -> tuple[type[Exception], ...]:
+    """What a command that reads a project and submits to its Host reports with `CommandOutput.failure`."""
+    from feedbax.contracts.project_io import ProjectReadError
+    from feedbax.host import HostError
+    from feedbax.jobs import JobConflict
+    from feedbax.project_folder import ProjectFolderInvalid
+
+    return HostError, JobConflict, OSError, ProjectFolderInvalid, ProjectReadError
 
 
 class CommandOutput:
@@ -219,35 +239,6 @@ def add_home_argument(parser: argparse.ArgumentParser) -> None:
         "--home", type=Path,
         help="Address the Studio of this home (default: the home FEEDBAX_HOME names, else the installed Studio).",
     )
-
-
-def studio_host(home: Path | None, *, start: bool) -> HostClient:
-    """A client of the Host the command addresses; it may start that Host only when ``start`` and the home is not
-    the installed Studio's, whose service alone starts its Host."""
-    from feedbax.desktop.release import addressed_home
-    from feedbax.host import HostClient
-
-    addressed = addressed_home(home)
-    return HostClient(
-        addressed.paths.host, interpreter=Path(sys.executable) if start and not addressed.installed else None,
-    )
-
-
-def not_running(host: HostClient) -> str:
-    return f"Studio is not running at {host.root}; --home names another home."
-
-
-def reached(host: HostClient) -> HostClient:
-    """``host``, once its Host answers, starting it if the client may."""
-    from feedbax.host import HostError
-
-    try:
-        host.ping()
-    except HostError as error:
-        if error.code == "disconnected":
-            raise HostError("studio_not_running", not_running(host)) from error
-        raise
-    return host
 
 
 class UsageError(ValueError):
@@ -472,13 +463,12 @@ def _module(command: ProjectCommand):
 
 def register_engine_commands(subparsers) -> None:
     for name, command in PROJECT_COMMANDS.items():
-        if not command.delegated:
-            parser = subparsers.add_parser(
-                name, prog=f"feedbax {name}", help=command.summary,
-                allow_abbrev=False, epilog=EXIT_CODES,
-                formatter_class=argparse.RawDescriptionHelpFormatter,
-            )
-            _configure(parser, command)
+        parser = subparsers.add_parser(
+            name, prog=f"feedbax {name}", help=command.summary,
+            allow_abbrev=False, epilog=EXIT_CODES,
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+        )
+        _configure(parser, command)
 
 
 def _parse(
@@ -492,7 +482,7 @@ def _parse(
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     _configure(parser, command)
-    parse = parser.parse_known_intermixed_args if command.delegated else parser.parse_known_args
+    parse = parser.parse_known_intermixed_args if command.intermixed else parser.parse_known_args
     try:
         args, extras = parse(argv)
     except (argparse.ArgumentError, UsageError) as error:

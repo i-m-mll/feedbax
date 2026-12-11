@@ -16,6 +16,7 @@ from feedbax.contracts.studio_project import StudioProjectReplay
 from feedbax.persistence.reachability import DEFAULT_SUPERSEDED_DAYS
 from feedbax.web.api import jobs
 from feedbax.web.app import create_app
+from tests.support.application_registry import application_registries
 from tests.support.event_stream import frames_until
 from tests.support.project_history_replay import DECLARATION, URL, _files, read_file_bytes, replay_body
 
@@ -51,7 +52,8 @@ def study(tmp_path):
     _write(root, "documents/model.json", _model("10 ms"))
     _write(root, "documents/notes.json", _model("20 ms") | {"label": "Café"})
     _write(root, "presentation.json", {})
-    return root, TestClient(create_app(projects_dir=tmp_path))
+    with TestClient(create_app(projects_dir=tmp_path)) as client:
+        yield root, client
 
 
 def _snapshot(client):
@@ -130,21 +132,20 @@ def test_reading_a_revision_keeps_it_ahead_of_older_reads_under_churn(study, mon
     other_files = sum(len(value) for name, value in load_text_project(root).files.items()
                       if name != "documents/model.json")
     monkeypatch.setattr(project_folder, "_AUTHORED_FILE_CACHE_BYTES", other_files + 2 * (len(original) + 100))
-    client = TestClient(create_app(projects_dir=root.parent))
+    with TestClient(create_app(projects_dir=root.parent)) as client:
+        def write_revision(period):
+            template.write_bytes(original.replace(b"10 ms", period) + b" " * 100)
+            return _files(_snapshot(client))[MODEL]
 
-    def write_revision(period):
-        template.write_bytes(original.replace(b"10 ms", period) + b" " * 100)
-        return _files(_snapshot(client))[MODEL]
-
-    first = write_revision(b"11 ms")
-    second = write_revision(b"12 ms")
-    read_file_bytes(client, URL, first)
-    latest = write_revision(b"13 ms")
-    first_bytes, current_bytes = read_file_bytes(client, URL, first, latest)
-    assert b"11 ms" in b64decode(first_bytes["data"])
-    assert b"13 ms" in b64decode(current_bytes["data"])
-    failed = client.post(f"{URL}/files/read", json={"files": [second]})
-    assert failed.status_code == 409, failed.text
+        first = write_revision(b"11 ms")
+        second = write_revision(b"12 ms")
+        read_file_bytes(client, URL, first)
+        latest = write_revision(b"13 ms")
+        first_bytes, current_bytes = read_file_bytes(client, URL, first, latest)
+        assert b"11 ms" in b64decode(first_bytes["data"])
+        assert b"13 ms" in b64decode(current_bytes["data"])
+        failed = client.post(f"{URL}/files/read", json={"files": [second]})
+        assert failed.status_code == 409, failed.text
 
 
 def test_snapshot_reports_retention_default_separately_from_authored_null(study):
@@ -213,7 +214,7 @@ def test_replay_restores_exact_model_bytes_and_emits_one_revision(study, monkeyp
     def until(frames):
         revisions = [frame for frame in frames if frame.event == "project_revision"]
         if len(revisions) == 1 and frames[-1] is revisions[0]:
-            restored = project_folder.ProjectFolder(root.parent).replay(
+            restored = project_folder.ProjectFolder(root.parent, application_registries()).replay(
                 root.name, StudioProjectReplay.model_validate(body),
             )
             assert restored.revision == before["revision"]

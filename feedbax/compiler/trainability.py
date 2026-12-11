@@ -1,5 +1,12 @@
 """Resolve which graph parameters the optimizer may update."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from feedbax.component_registry import ComponentRegistry
+
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
@@ -37,7 +44,7 @@ def component_training_mode(
     return "frozen"
 
 
-def trainable_selection_problem(name: str, node: ComponentSpec, components: Any) -> str | None:
+def trainable_selection_problem(name: str, node: ComponentSpec, components: ComponentRegistry) -> str | None:
     """Why a component cannot train only the Model values its ``trainable`` lists, or None."""
     from feedbax.compiler.checkpoint_fit import BuildRefusal, learned_shapes
 
@@ -131,7 +138,7 @@ def model_trainability(graph: Graph) -> tuple[tuple[str, ...], Any]:
     return _graph_trainability(graph, None, components)
 
 
-def compile_trainability(graph_spec: GraphSpec, graph: Graph, registry: Any) -> tuple[tuple[str, ...], Any]:
+def compile_trainability(graph_spec: GraphSpec, graph: Graph, registry: ComponentRegistry) -> tuple[tuple[str, ...], Any]:
     """Select trainable parameters against an explicit specification for a programmatic graph."""
     def components(runtime: Graph, spec: GraphSpec):
         subgraphs = spec.subgraphs or {}

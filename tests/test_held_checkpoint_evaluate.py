@@ -2,7 +2,6 @@
 
 import json
 import os
-import secrets
 import signal
 import sys
 import time
@@ -15,10 +14,9 @@ from uuid import uuid4
 import numpy as np
 import pytest
 
-from feedbax.application.bundle import new_application_registry_bundle
-from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.execution_target import SessionTargetProfile
 from feedbax.contracts.project import Project
+from feedbax.contracts.project_io import dump_text_project
 from feedbax.contracts.project_io import read_text_project_snapshot
 from feedbax.host import HostClient
 from feedbax.host.current_checkpoints import CurrentCheckpoints
@@ -39,23 +37,23 @@ from feedbax.web.services.remote_runs import (
     StudioVenue,
     StudioVenueQuote,
 )
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.finite_train import install_finite_gate
-from tests.support.host import private_host as host_fixture
 from tests.support.host import token, wait_until
 from tests.support.publication_gate import publication_gate
 from tests.support.session_venue import (
     ENVIRONMENT,
     LocalVenueProvider,
     evidence,
+    open_approved,
     verify_authorization,
 )
 from tests.support.store_transport import loopback_store
 from tests.support.saved_project import save_project
 from tests.support.document_train_pair import authored_documents, document_project
 from tests.support.host import no_guards
-from tests.support.exact_operation_checkpoint import probe  # noqa: F401 -- pytest fixture
 
-host = host_fixture
+pytest_plugins = ["tests.support.exact_operation_checkpoint"]
 
 
 def _project() -> Project:
@@ -72,19 +70,19 @@ def _project() -> Project:
 
 
 @pytest.mark.real_process("A collected Train's held checkpoint is evaluated on another Host and stays current after Resume.")
-def test_evaluate_reads_a_held_checkpoint_of_a_collected_train(host, tmp_path, monkeypatch):
+def test_evaluate_reads_a_held_checkpoint_of_a_collected_train(private_host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     registries = new_application_registry_bundle()
     venue = HostClient(tmp_path / "venue-host", interpreter=Path(sys.executable))
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "held"
     save_project(folders.root / project, _project())
     reviewed = folders.read_plan(project, revision=None)
     by_step = {run.key.step: run for run in reviewed.plan.runs}
     source = ImmutableArtifactBlobProvider(reviewed.store_path)
     venue_jobs = JobService(venue, registries)
-    local_jobs = JobService(host, registries)
+    local_jobs = JobService(private_host, registries)
 
     def terminal(client, job, expected):
         def read():
@@ -132,7 +130,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_collected_train(host, tmp_path, m
         _, location = folders.open_native_id(reviewed.project_id)
         saved = read_text_project_snapshot(location.path)
         configuration = saved.configuration.model_copy(update={"store": str(destination)})
-        (location.path / saved.declaration).write_bytes(dump_text_project(saved.project, configuration)[saved.declaration])
+        (location.path / saved.declaration).write_bytes(dump_text_project(saved.project, configuration, registries=folders.regions)[saved.declaration])
         local = folders.read_plan(reviewed.project_id, revision=None)
         take_custody(source, stopped, project=local.project_id, store=local.store_path)
         local_jobs.mirror_session_attempt(
@@ -147,7 +145,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_collected_train(host, tmp_path, m
 
         train_request = by_step["train"].request_id
         view = SuccessView(ImmutableArtifactBlobProvider(local.store_path))
-        database = Store(host.root / "host.sqlite")
+        database = Store(private_host.root / "host.sqlite")
         cleanup.callback(database.db.close)
 
         def producer_reads():
@@ -169,7 +167,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_collected_train(host, tmp_path, m
         before = producer_reads()
         evaluated = launch(local_jobs, local, "held", "local-held")
         assert evaluated.disposition == "admitted", evaluated.reason
-        terminal(host, evaluated.job_id, "succeeded")
+        terminal(private_host, evaluated.job_id, "succeeded")
         assert producer_reads() == before, "the producer lookup grows with the project's results and attempts"
 
         assert subject(local.store_path, evaluated.job_id) == subject(source.root, control.job_id)
@@ -180,7 +178,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_collected_train(host, tmp_path, m
         assert settled_state(service, project, local, by_step["held"]) == "current"
 
         resumed = local_jobs.resume(train.job_id, token("local-resume"), guards=no_guards)
-        terminal(host, resumed.job_id, "succeeded")
+        terminal(private_host, resumed.job_id, "succeeded")
         assert settled_state(service, project, local, by_step["held"]) == "current"
 
 
@@ -190,13 +188,12 @@ def settled_state(service, project, plan, run):
 
 @pytest.mark.real_process("A collected Train's held checkpoint is the model an Analyze reads on another Host.")
 def test_analyze_reads_a_held_checkpoint_of_a_collected_train(probe, tmp_path):
-    from feedbax.application.composition import load_application
     from feedbax.contracts.artifact_custody import ContentObjectRef
     from feedbax.host.light_jobs import dataset_member
     from feedbax.persistence.dataset import open_stored_dataset
     from feedbax.web.services.project_plan import read_settled_project_plan
 
-    registries = load_application().bundle
+    registries = application_registries()
     venue = HostClient(tmp_path / "venue-host", interpreter=Path(sys.executable))
     probe.raw["steps"]["train"]["base"]["inline"]["training_config"]["n_batches"] = 6
     probe.document("read-model", "read_weight")
@@ -293,7 +290,7 @@ class _Machines:
 
     def venue_jobs(self, driver, session_id):
         directory = self.provider.directory(driver.record(session_id).venue)
-        return SessionJobs(driver, session_id, venue_jobs=VenueJobs(
+        return SessionJobs(driver, session_id, VenueJobs(
             self.transport, python=sys.executable, cwd=Path.cwd(), host_root=directory / "host",
             projects_root=directory / "projects", stores_root=directory / "stores",
         ))
@@ -303,6 +300,14 @@ class _Machines:
             self.profile.id, session_id=uuid4(), environment=ENVIRONMENT,
         )
         return request, _authorization(request, expires_at_ms=time.time_ns() // 1_000_000 + 600_000)
+
+    def open(self, folders, plan, run_keys):
+        """Open a machine for ``run_keys`` of ``plan`` and deliver them; its record and the delivered items."""
+        request, authorization = self.request()
+        _, submission = open_approved(
+            self.driver, self.venue_jobs, folders, plan, run_keys, request=request, authorization=authorization,
+        )
+        return self.driver.record(request.id), submission.items
 
 def _authorization(request, *, expires_at_ms):
     fields = {
@@ -316,7 +321,7 @@ def _authorization(request, *, expires_at_ms):
     "An Evaluate here reads a checkpoint of a Train still running on a machine, and stays current after the Train "
     "succeeds there, or is lost and resumed here."
 )
-def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(host, tmp_path, monkeypatch):
+def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(private_host, tmp_path, monkeypatch):
 
     from feedbax.contracts.execution_target import LOCAL_TARGET_ID
     from feedbax.persistence.train_job import held_train_job_ref, read_train_job
@@ -324,10 +329,10 @@ def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(host, 
 
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(private_host.root))
     registries = new_application_registry_bundle()
-    folders = ProjectFolderService(tmp_path / "projects")
-    local_jobs = JobService(host, registries)
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
+    local_jobs = JobService(private_host, registries)
     plans = {}
     for name in ("control", "finish", "lost"):
         save_project(folders.root / name, _project())
@@ -336,9 +341,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(host, 
 
     gate = tmp_path / "gate"
     machines = _Machines(tmp_path, gate)
-    provider, driver, owner, remote = machines.provider, machines.driver, machines.owner, machines.remote
-    request, authorization = machines.request()
-    venue_jobs = machines.venue_jobs
+    provider, owner, remote = machines.provider, machines.owner, machines.remote
     service = ProjectPlanService(folders, local_jobs, remote.project_attempts, remote.opening_rows)
 
     def observe():
@@ -350,7 +353,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(host, 
         return ref is not None and read_train_job(store, job, expected=ref).recovery.pointer.completed_updates == update
 
     def local_terminal(job):
-        return wait_until(lambda: (rows := host.jobs(job_id=job)) and rows[0]["outcome"] and rows[0])
+        return wait_until(lambda: (rows := private_host.jobs(job_id=job)) and rows[0]["outcome"] and rows[0])
 
     def evaluate_here(name, step):
         (item,) = local_jobs.admit_plan(folders, plans[name], run_keys=(by_step[step].key,), token=token(f"{name}-{step}")).items
@@ -366,7 +369,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(host, 
         with local_jobs.read_evaluation_result(store=plans[name].store_path, job_id=job).open_states() as dataset:
             return dataset.data("checkpoint").tolist(), np.asarray(dataset.data("objective/total"))
 
-    host.policy(compute=1)
+    private_host.policy(compute=1)
     (control_train,) = local_jobs.admit_plan(folders, plans["control"], run_keys=(by_step["train"].key,), token=token("control")).items
     assert local_terminal(control_train.job_id)["state"] == "succeeded"
     control = evaluate_here("control", "held")
@@ -374,24 +377,21 @@ def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(host, 
     with ExitStack() as cleanup:
         cleanup.callback(owner.stop_collection)
         cleanup.callback(lambda: [provider.remove(resource) for resource in provider.inventory()])
-        state = driver.open(request, authorization, adoption_token=secrets.token_urlsafe())
-        session = venue_jobs(driver, request.id)
-
         # A Train held after update 2 on the machine: its update 2 is evaluated here while it runs, then it succeeds.
         (gate / "hold-2").touch()
-        (finishing,) = session.delegate(folders, plans["finish"], run_keys=(by_step["train"].key,), token="finish").items
+        _, (finishing,) = machines.open(folders, plans["finish"], (by_step["train"].key,))
         wait_until(lambda: (gate / "at-2").exists())
         wait_until(lambda: observe() or held_at("finish", finishing.job_id, 2))
         evaluate_here("finish", "held")
         assert validity("finish") == "current"
         (gate / "hold-2").unlink()
-        wait_until(lambda: observe() or ((rows := host.jobs(job_id=finishing.job_id)) and rows[0]["state"] == "succeeded"))
+        wait_until(lambda: observe() or ((rows := private_host.jobs(job_id=finishing.job_id)) and rows[0]["state"] == "succeeded"))
         assert validity("finish") == "current"
 
         # A Train held at update 4 after update 2 reached this Mac: 2 runs here, 4 waits on the machine.
         for update in (2, 4):
             (gate / f"hold-{update}").touch()
-        (cut,) = session.delegate(folders, plans["lost"], run_keys=(by_step["train"].key,), token="lost").items
+        state, (cut,) = machines.open(folders, plans["lost"], (by_step["train"].key,))
         wait_until(lambda: (gate / "at-2").exists())
         wait_until(lambda: observe() or held_at("lost", cut.job_id, 2))
         (gate / "hold-2").unlink()
@@ -410,7 +410,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(host, 
 
         machines.provider.lose(state.venue)
         (gate / "hold-4").unlink()
-        (lost,) = wait_until(lambda: observe() or host.jobs(job_id=cut.job_id))
+        (lost,) = wait_until(lambda: observe() or private_host.jobs(job_id=cut.job_id))
         assert lost["state"] == "interrupted"
         assert validity("lost") == "current"
         resumed = remote.resume(local_jobs, cut.job_id, "local-resume", guards=no_guards)
@@ -422,7 +422,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(host, 
     "While a Train resumed on a second machine runs, an Evaluate here of an update before the loss reads the lost "
     "attempt's checkpoint, and the lost attempt's entry, collected late, does not displace its continuation."
 )
-def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machine(host, tmp_path, monkeypatch):
+def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machine(private_host, tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
     from feedbax.contracts.execution_target import LOCAL_TARGET_ID
@@ -437,8 +437,8 @@ def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machin
 
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    local_jobs = JobService(host, new_application_registry_bundle())
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(private_host.root))
+    local_jobs = JobService(private_host, new_application_registry_bundle())
     gate = tmp_path / "gate"
     machines = _Machines(tmp_path, gate)
 
@@ -464,17 +464,13 @@ def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machin
             read = service.read("continued", revision=plan.revision)
             return by_step[step].key not in run_refusals(run_selection(read, (by_step[step].key,)), LOCAL_TARGET_ID)
 
-        request, authorization = machines.request()
-        state = machines.driver.open(request, authorization, adoption_token=secrets.token_urlsafe())
         (gate / "hold-2").touch()
-        (lost,) = machines.venue_jobs(machines.driver, request.id).delegate(
-            folders, plan, run_keys=(by_step["train"].key,), token="lost",
-        ).items
+        state, (lost,) = machines.open(folders, plan, (by_step["train"].key,))
         wait_until(lambda: observe() or held_at(lost.job_id, 2))
         machines.provider.lose(state.venue)
         (gate / "hold-4").touch()
         (gate / "hold-2").unlink()
-        wait_until(lambda: observe() or [row["state"] for row in host.jobs(job_id=lost.job_id)] == ["interrupted"])
+        wait_until(lambda: observe() or [row["state"] for row in private_host.jobs(job_id=lost.job_id)] == ["interrupted"])
 
         key = {"variant": by_step["train"].key.variant, "step": "train", "row": by_step["train"].key.row}
         quoted = client.post("/api/projects/continued/train-runs/quote", json={
@@ -485,7 +481,7 @@ def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machin
         assert approved.status_code == 202, approved.text
 
         def continuation():
-            machines.owner.advance_openings(folders)
+            machines.owner.advance_openings()
             observe()
             jobs = [job.job_id for machine in machines.owner.state().machines for job in machine.jobs
                     if job.continues == lost.job_id]
@@ -495,7 +491,7 @@ def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machin
         assert runnable("held") and runnable("unheld"), "update 2 is held by the lost attempt, update 4 by its continuation"
         (item,) = local_jobs.admit_plan(folders, plan, run_keys=(by_step["held"].key,), token=token("held")).items
         assert item.disposition == "admitted", item.reason
-        (row,) = wait_until(lambda: (rows := host.jobs(job_id=item.job_id, include_launch=True)) and rows[0]["outcome"] and rows)
+        (row,) = wait_until(lambda: (rows := private_host.jobs(job_id=item.job_id, include_launch=True)) and rows[0]["outcome"] and rows)
         assert row["state"] == "succeeded", row["outcome"]
         (checkpoint,) = row["launch"]["payload"]["canonical_request"]["held"]["checkpoints"]
         assert checkpoint["pointer"]["run_id"] == lost.job_id, "update 2 is the lost attempt's checkpoint"
@@ -508,19 +504,18 @@ def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machin
         assert validity.state == "current"
 
 
-
 @pytest.mark.real_process("A Train that succeeded on another Host is collected here and evaluated by a Run that includes it.")
-def test_run_with_a_collected_succeeded_train_evaluates_its_last_checkpoint(host, tmp_path, monkeypatch):
+def test_run_with_a_collected_succeeded_train_evaluates_its_last_checkpoint(private_host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     registries = new_application_registry_bundle()
     venue = HostClient(tmp_path / "venue-host", interpreter=Path(sys.executable))
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "collected"
     save_project(folders.root / project, Project.model_validate(document_project(authored_documents(), evaluation=True)))
     reviewed = folders.read_plan(project, revision=None)
     keys = {run.key.step: run.key for run in reviewed.plan.runs}
-    local_jobs = JobService(host, registries)
+    local_jobs = JobService(private_host, registries)
 
     def settled(client, job):
         def read():
@@ -541,7 +536,7 @@ def test_run_with_a_collected_succeeded_train_evaluates_its_last_checkpoint(host
         _, location = folders.open_native_id(reviewed.project_id)
         saved = read_text_project_snapshot(location.path)
         configuration = saved.configuration.model_copy(update={"store": str(tmp_path / "collected-results")})
-        (location.path / saved.declaration).write_bytes(dump_text_project(saved.project, configuration)[saved.declaration])
+        (location.path / saved.declaration).write_bytes(dump_text_project(saved.project, configuration, registries=folders.regions)[saved.declaration])
         local = folders.read_plan(reviewed.project_id, revision=None)
         take_custody(ImmutableArtifactBlobProvider(reviewed.store_path), trained, project=local.project_id, store=local.store_path)
         local_jobs.mirror_session_attempt(
@@ -560,7 +555,7 @@ def test_run_with_a_collected_succeeded_train_evaluates_its_last_checkpoint(host
 
         evaluated = evaluate("evaluate")
         assert evaluated.disposition == "admitted", evaluated.reason
-        assert settled(host, evaluated.job_id)["state"] == "succeeded"
+        assert settled(private_host, evaluated.job_id)["state"] == "succeeded"
         assert evaluate("again").disposition == "reused"
 
 
@@ -568,13 +563,12 @@ def test_run_with_a_collected_succeeded_train_evaluates_its_last_checkpoint(host
     "A Train that succeeded on another Host is collected here, and a Run that reuses it reads its saved updates."
 )
 def test_run_that_reuses_a_collected_train_reads_its_held_updates(probe, tmp_path):
-    from feedbax.application.composition import load_application
     from feedbax.contracts.artifact_custody import ContentObjectRef
     from feedbax.host.light_jobs import dataset_member
     from feedbax.persistence.dataset import open_stored_dataset
     from tests.support.managed_train_fixture import managed_evaluation_step
 
-    registries = load_application().bundle
+    registries = application_registries()
     venue = HostClient(tmp_path / "venue-host", interpreter=Path(sys.executable))
     probe.raw["steps"]["train"]["base"]["inline"]["training_config"]["n_batches"] = 6
     probe.document("read-model", "read_weight")

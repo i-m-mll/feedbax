@@ -418,7 +418,7 @@ class OperationRegistry:
         return self._entries.keys()
 
     def resolve(self, key: str) -> ResolvedDeclaration[RegisteredOperation]:
-        return self._entries.resolve(key)
+        return self._entries.record(key)
 
     def definitions(self) -> tuple[OperationDefinition, ...]:
         return tuple(self.resolve(key).value.definition for key in self.keys())

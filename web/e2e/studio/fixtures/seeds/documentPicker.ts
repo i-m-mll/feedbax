@@ -1,4 +1,4 @@
-import type { JsonValue, NamedFileCreation } from '../../../../src/generated/studioContracts';
+import type { NamedFileCreation } from '../../../../src/generated/studioContracts';
 import { canonical, seed, stepOf, thaw } from './registry';
 
 const trainingKeys = ['method', 'settings', 'training_config'] as const;
@@ -30,15 +30,4 @@ export const sharedTraining = seed<[continued: boolean]>('document-picker-shared
     return [training, ...files, ...continued ? [continuation] : []];
   },
   samples: [[false], [true]],
-});
-
-/** The history project with `sibling`'s Objective reference naming a document `missing` that the project lacks. */
-export const danglingObjective = seed('document-picker-dangling-objective', {
-  bases: () => [canonical('history-files')],
-  files: ([history]) => {
-    const files = thaw(history!);
-    const documents = inlineOf(files, 'sibling').trial_documents as Record<string, JsonValue>;
-    documents.objective = { document: 'missing' };
-    return files;
-  },
 });

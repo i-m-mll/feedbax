@@ -8,7 +8,6 @@ from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
 
-from feedbax.application.stored_regions import StoredRegionRegistries, compose_document
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.matrix_core import apply_override_patches
@@ -22,13 +21,13 @@ from feedbax.contracts.project import (
     SetDocumentValue, SetProjectValue, StepBase,
     apply_differences,
     apply_document_edit, based_on, diff,
-    document_edit_value, json_pointer_parts, member_name, same_json, set_field_changes, step_set_fields,
+    document_edit_value, json_pointer_parts, member_name, same_json, set_field_changes, step_set_fields, value_at,
 )
 from feedbax.contracts.project_inputs import ObjectiveDocumentReference, SweepExceptionTerms, TaskDocumentReference
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.project_resolution import (
-    BaseReaders, ProjectDiagnostic, StepTemplate, compose_step, document_write_target,
+    BaseReaders, ProjectDiagnostic, StepTemplate, compose_document, compose_step, document_write_target,
 )
 from feedbax.contracts.project_sources import ValueSource, pointer
 from feedbax.contracts.project_storage import (
@@ -136,12 +135,15 @@ def set_fields_file(project: Project, step: str, fields: Mapping[str, TrialSetFi
             patches.append(RemoveProjectValue(op="remove", path=at))
         else:
             assert isinstance(difference, SetDocumentValue)
-            stored = _member(raw["set_fields"], json_pointer_parts(path)) is not _ABSENT
+            stored = value_at(raw["set_fields"], json_pointer_parts(path))[0]
             patches.append(SetProjectValue(op="replace" if stored else "add", path=at, value=difference.value))
     return StudioProjectFilePatch(address=address, patches=patches)
 
 
-def trial_uses_file(project: Project, plan, key: RunKey, scope: RunScope, uses: Mapping[str, TrialSetField]) -> StoredEdit:
+def trial_uses_file(
+    project: Project, plan, key: RunKey, scope: RunScope, uses: Mapping[str, TrialSetField], *,
+    regions: StoredRegionResolver,
+) -> StoredEdit:
     """Make ``uses`` the Sets the runs ``scope`` selects use in trials, as ``key``, the first of them, has them now.
 
     For the step they are its ``set_fields``. For an axis value, values or rows they are sweep patches at
@@ -162,7 +164,7 @@ def trial_uses_file(project: Project, plan, key: RunKey, scope: RunScope, uses: 
         writes.append(OverridePatch(path=path, op="remove") if after is None else OverridePatch(
             path=path, op="replace" if name in step else "add", value=after.model_dump(mode="json", exclude_unset=True),
         ))
-    return scoped_file(project, key.step, scope, writes) if writes else StoredEdit([])
+    return scoped_file(project, key.step, scope, writes, regions=regions) if writes else StoredEdit([])
 
 
 def source_value_file(project: Project, origin: ValueSource, before, after) -> StudioProjectFilePatch | None:
@@ -190,7 +192,7 @@ def source_value_file(project: Project, origin: ValueSource, before, after) -> S
         location = parts
     else:
         return None
-    if not _holds(raw, location):
+    if not value_at(raw, location)[0]:
         return None
     value = raw
     for part in location:
@@ -352,7 +354,7 @@ def preview_stored(project: Project, stored: StoredEdit) -> Project:
     return preview_authored_files(project, stored.files)
 
 
-def _composed(project: Project, name: str, *, regions: StoredRegionResolver | None = None) -> Payload:
+def _composed(project: Project, name: str, *, regions: StoredRegionResolver) -> Payload:
     entry = compose_document(project.documents.get, name, regions=regions)
     if isinstance(entry, ProjectDiagnostic):
         raise ProjectFolderInvalid(entry.detail)
@@ -408,7 +410,7 @@ class _DocumentStores:
 def _document_stores(
     project: Project, shown: str, edits: Sequence[DocumentEdit], chosen: frozenset[str] | None, readers: DocumentUsers,
     taken: set[str], adapt: Callable[[Payload], Sequence[DocumentEdit]] | None = None, *, fork_ordered: bool = False,
-    regions: StoredRegionResolver | None = None,
+    regions: StoredRegionResolver,
 ) -> _DocumentStores:
     """Where ``edits`` of ``shown`` are stored for the ``chosen`` steps, every step when None.
 
@@ -421,8 +423,6 @@ def _document_stores(
         name = member_name(documents, shown)
         raise ProjectFolderInvalid(f"A chosen step does not read {name} or a document based on it.")
     stores = _DocumentStores([], [], {}, {})
-    if regions is None:
-        regions = StoredRegionRegistries()
     before: dict[str, Payload] = {}
     after: dict[str, Payload] = {}
 
@@ -509,8 +509,10 @@ def _references(payload: Any, at: tuple[str, ...] = ()) -> Iterator[tuple[tuple[
             yield from _references(value, (*at, str(index)))
 
 
-def _step_references(project: Project, step: str) -> dict[tuple[str, ...], DocumentReference]:
-    payload = authored_payload(project, step)
+def _step_references(
+    project: Project, step: str, *, regions: StoredRegionResolver,
+) -> dict[tuple[str, ...], DocumentReference]:
+    payload = authored_payload(project, step, regions=regions)
     return dict(_references(payload)) if payload is not None else {}
 
 
@@ -539,8 +541,8 @@ class _Store:
     variant's row. ``view`` is the project the edit reads, the variant's with its row applied, kept up to date with
     what has been stored."""
 
-    def __init__(self, project: Project, variant: str | None, view: Project):
-        self.project, self.variant, self.view = project, variant, view
+    def __init__(self, project: Project, variant: str | None, view: Project, regions: StoredRegionResolver):
+        self.project, self.variant, self.view, self.regions = project, variant, view, regions
         self.files: list[StudioProjectFilePatch] = []
         self.created: list[CreateNamedDocument] = []
         self.row: list[OverridePatch] = []
@@ -558,7 +560,7 @@ class _Store:
                 OverridePatch(path=".".join(("documents", name, "payload", *json_pointer_parts(edit.path))), op="remove")
                 if isinstance(edit, RemoveProjectValue) else OverridePatch(
                     path=".".join(("documents", name, "payload", *json_pointer_parts(edit.path))),
-                    op="replace" if _holds(before, json_pointer_parts(edit.path)) else "add", value=edit.value,
+                    op="replace" if value_at(before, json_pointer_parts(edit.path))[0] else "add", value=edit.value,
                 )
                 for name, (before, after) in stores.written.items()
                 for edit in content_edits(before, after, dotted=True)
@@ -605,7 +607,8 @@ class _Store:
         current = self.view.steps[step]
         if self.variant is None:
             file = _step_file(self.view, step, AuthoredFileAddress(kind="step", id=step),
-                              current.model_dump(mode="json", by_alias=True, exclude_unset=True), current, writes)
+                              current.model_dump(mode="json", by_alias=True, exclude_unset=True), current, writes,
+                              regions=self.regions)
             if file is not None:
                 self.files.append(file)
                 self.view = preview_authored_files(self.view, [file])
@@ -618,7 +621,9 @@ class _Store:
             count = len(authored.deltas)
             prior = [patch for layer in current.deltas[count:] for patch in layer.patches]
             bare = current.model_copy(update={"deltas": current.deltas[:count]})
-            before = authored_payload(self.view.model_copy(update={"steps": self.view.steps | {step: bare}}), step)
+            before = authored_payload(
+                self.view.model_copy(update={"steps": self.view.steps | {step: bare}}), step, regions=self.regions,
+            )
             patches = normalized_patches(before, [*prior, *writes])
             layers = [MatrixCompositionDelta(
                 layer_id=_VARIANT_LAYER, patches=patches, acknowledges_ancestor_paths=[patch.path for patch in patches],
@@ -640,7 +645,7 @@ class _Store:
         moved = {old for mapping in pointing.values() for old in mapping}
         desired: dict[str, dict[tuple[str, ...], DocumentReference]] = {}
         for step in before.steps:
-            references = _step_references(before, step)
+            references = _step_references(before, step, regions=self.regions)
             if any(reference.document in moved for reference in references.values()):
                 mapping = pointing.get(step, {})
                 desired[step] = {
@@ -673,25 +678,29 @@ class _Store:
             names = ", ".join(member_name(before.steps, step) for step in sorted(missing))
             raise ProjectFolderInvalid(f"{names} read the document only through their sweeps.")
         for step in sorted(desired.keys() | slots.keys(), key=lambda name: (_step_chain(before, name), name)):
-            composed = _step_references(self.view, step)
+            composed = _step_references(self.view, step, regions=self.regions)
             writes = [
                 OverridePatch(path=".".join(path), op="replace" if path in composed else "add",
                               value=reference.model_dump(mode="json", exclude_none=True))
                 for path, reference in desired.get(step, {}).items() if composed.get(path) != reference
             ]
             if step in slots:
-                writes.append(_slot_write(authored_payload(self.view, step), *slots[step]))
+                writes.append(_slot_write(authored_payload(self.view, step, regions=self.regions), *slots[step]))
             if writes:
                 self.step(step, writes)
 
     def stored(self, reached: frozenset[str]) -> StoredEdit:
         if self.variant is None:
             return StoredEdit(merged_files(self.files), tuple(self.created), reached)
-        return StoredEdit(_row_file(self.project, self.variant, self.row, self.layers), tuple(self.created), reached)
+        return StoredEdit(
+            _row_file(self.project, self.variant, self.row, self.layers, regions=self.regions), tuple(self.created),
+            reached,
+        )
 
 
 def _row_file(
     project: Project, variant: str, writes: Sequence[OverridePatch], layers: Mapping[str, list[dict[str, Any]]],
+    *, regions: StoredRegionResolver,
 ) -> list[StudioProjectFilePatch]:
     """The variant's row with ``writes``, which compose with its writes, and ``layers``, which replace its layer of
     each step. A write that leaves a value as the default variant has it is dropped from the row."""
@@ -710,18 +719,18 @@ def _row_file(
     kept = {
         path: value for path, value in patches.items()
         if not (path in appended and not appended[path])
-        and not (path in touched and value is not None and _as_default(project, path, value))
+        and not (path in touched and value is not None and _as_default(project, path, value, regions=regions))
     }
     if kept == previous:
         return []
     return [file_value(AuthoredFileAddress(kind="variant", id=variant), raw, ("patches",), kept)]
 
 
-def _as_default(project: Project, path: str, write: Any) -> bool:
+def _as_default(project: Project, path: str, write: Any, *, regions: StoredRegionResolver) -> bool:
     """Whether the row's ``write`` at ``path`` leaves the value the default variant has there."""
     parts = path.split(".")
     if parts[0] == "documents" and len(parts) > 3 and parts[2] == "payload" and parts[1] in project.documents:
-        content: Any = _composed(project, parts[1])
+        content: Any = _composed(project, parts[1], regions=regions)
     elif parts[0] == "steps" and parts[2:4] == ["base", "inline"] and parts[1] in project.steps and isinstance(
         project.steps[parts[1]].base, InlineBase,
     ):
@@ -729,7 +738,7 @@ def _as_default(project: Project, path: str, write: Any) -> bool:
     else:
         return False
     rest = parts[4:] if parts[0] == "steps" else parts[3:]
-    present = _holds(content, rest)
+    present = value_at(content, rest)[0]
     if write.get("op") == "remove":
         return not present
     if not present:
@@ -752,7 +761,7 @@ def variant_view(plan, project: Project, variant: str | None) -> Project:
 def document_write(
     project: Project, shown: str, edits: Sequence[DocumentEdit], chosen: Collection[str], readers: DocumentUsers,
     variant: str | None = None, named: Mapping[str, tuple[str, str]] = {}, view: Project | None = None,
-    *, adapt: Callable[[Payload], Sequence[DocumentEdit]] | None = None,
+    *, adapt: Callable[[Payload], Sequence[DocumentEdit]] | None = None, regions: StoredRegionResolver,
 ) -> StoredEdit:
     """Store ``edits`` of the document ``shown`` for the ``chosen`` steps, which read it or a document based on it.
 
@@ -763,9 +772,9 @@ def document_write(
     chosen = frozenset(chosen)
     if variant is not None and view is None:
         raise ValueError("An edit in a variant reads the variant's project.")
-    store = _Store(project, variant, view or project)
+    store = _Store(project, variant, view or project, regions)
     stores = _document_stores(
-        store.view, shown, edits, chosen, readers, set(), adapt, fork_ordered=variant is not None,
+        store.view, shown, edits, chosen, readers, set(), adapt, fork_ordered=variant is not None, regions=regions,
     )
     store.documents(stores)
     store.point(stores.pointing, named)
@@ -794,7 +803,7 @@ def content_edits(
         replacement = next((parts[:index] for index in range(len(parts) + 1) if parts[:index] in whole), None)
         if replacement is not None:
             if replacement not in written:
-                edits.append(SetProjectValue(op="replace", path=pointer(replacement), value=_member(after, replacement)))
+                edits.append(SetProjectValue(op="replace", path=pointer(replacement), value=value_at(after, replacement)[1]))
                 written.add(replacement)
         elif isinstance(difference, OrderDocumentMembers):
             edits.append(OrderProjectValue(op="order", path=path, order=difference.order))
@@ -805,21 +814,21 @@ def content_edits(
     return edits
 
 
-def changed_from_base(project: Project, document: str | None) -> list[str]:
+def changed_from_base(project: Project, document: str | None, *, regions: StoredRegionResolver) -> list[str]:
     """The pointers, at every depth, whose value in ``document`` differs from its base's, when it has a base.
 
     A list is compared item by item, as the edits that address its items do, though a difference stores it whole.
     """
     entry = project.documents.get(document) if document is not None else None
-    if not isinstance(entry, BasedDocument):
+    if document is None or not isinstance(entry, BasedDocument):
         return []
-    composed = [compose_document(project.documents.get, name) for name in (entry.base.document, document)]
+    composed = [compose_document(project.documents.get, name, regions=regions) for name in (entry.base.document, document)]
     if any(isinstance(item, ProjectDiagnostic) for item in composed):
         return []
     old, new = composed[0].payload, composed[1].payload
     if isinstance(old, dict):
         old = document_difference_basis(
-            entry.schema_id, old, difference_parent_paths(entry.differences), registries=StoredRegionRegistries(),
+            entry.schema_id, old, difference_parent_paths(entry.differences), registries=regions,
         )
     paths = set(_differing(old, new))
     if isinstance(old, dict) and isinstance(new, dict):
@@ -843,36 +852,29 @@ def _differing(before, after, at: str = ""):
             yield from _differing(inherited, item, f"{at}/{index}")
 
 
-def base_value_edits(project: Project, document: str, paths: Sequence[str]) -> list[DocumentEdit]:
+def base_value_edits(
+    project: Project, document: str, paths: Sequence[str], *, regions: StoredRegionResolver,
+) -> list[DocumentEdit]:
     """The edits that give each of ``paths`` in ``document`` the value of its base, removing what the base lacks."""
     entry = project.documents[document]
     if not isinstance(entry, BasedDocument):
         raise ProjectFolderInvalid(f"{member_name(project.documents, document)} is not based on another document.")
-    base = _composed(project, entry.base.document)
+    base = _composed(project, entry.base.document, regions=regions)
     base = document_difference_basis(
-        entry.schema_id, base, (json_pointer_parts(path)[:-1] for path in paths), registries=StoredRegionRegistries(),
+        entry.schema_id, base, (json_pointer_parts(path)[:-1] for path in paths), registries=regions,
     )
     edits: list[DocumentEdit] = []
     for path in paths:
-        value: Any = base
-        for part in json_pointer_parts(path):
-            if isinstance(value, dict):
-                value = value.get(part, _ABSENT)
-            elif isinstance(value, list) and part.isdigit() and int(part) < len(value):
-                value = value[int(part)]
-            else:
-                value = _ABSENT
-        edits.append(RemoveProjectValue(op="remove", path=path) if value is _ABSENT
-                     else SetProjectValue(op="replace", path=path, value=value))
+        found, value = value_at(base, json_pointer_parts(path))
+        edits.append(SetProjectValue(op="replace", path=path, value=value) if found
+                     else RemoveProjectValue(op="remove", path=path))
     return edits
-
-
-_ABSENT = object()
 
 
 def evaluation_document_write(
     project: Project, plan, shown: str, edits: Sequence[DocumentEdit], chosen: Collection[str], slot: str,
     variant: str | None = None, *, adapt: Callable[[Payload], Sequence[DocumentEdit]] | None = None,
+    regions: StoredRegionResolver,
 ) -> StoredEdit:
     """:func:`document_write` of ``shown`` for the ``chosen`` steps of ``variant``, among which an Evaluate step may
     read it through its subject at ``trial_documents.<slot>``.
@@ -901,18 +903,8 @@ def evaluation_document_write(
 
     return document_write(
         project, shown, edits, chosen, readers, variant, named, variant_view(plan, project, variant), adapt=adapt,
+        regions=regions,
     )
-
-
-def _holds(payload: Any, parts: Sequence[str]) -> bool:
-    for part in parts:
-        if isinstance(payload, dict) and part in payload:
-            payload = payload[part]
-        elif isinstance(payload, list) and part.isdigit() and int(part) < len(payload):
-            payload = payload[int(part)]
-        else:
-            return False
-    return True
 
 
 def _in_form_of(before: Payload, after: Payload, reference: Payload | None = None) -> Payload:
@@ -949,49 +941,45 @@ def _in_form_of(before: Payload, after: Payload, reference: Payload | None = Non
         return result
     spelled = deepcopy(result)
     for parts in lacked:
-        if (member := _member(reference, parts)) is not _ABSENT:
-            _member(spelled, parts[:-1])[parts[-1]] = deepcopy(member)
+        found, member = value_at(reference, parts)
+        if found:
+            value_at(spelled, parts[:-1])[1][parts[-1]] = deepcopy(member)
     return result if diff(normalized(spelled), normalized(result), keyed_collection=model_keyed_collection) else spelled
 
 
-def _member(payload: Any, parts: Sequence[str]) -> Any:
-    for part in parts:
-        if not isinstance(payload, dict) or part not in payload:
-            return _ABSENT
-        payload = payload[part]
-    return payload
+_ABSENT = object()
 
 
 def model_content_edits(
-    before: Payload, after: Payload, base: Payload | None = None, *, components=None,
+    before: Payload, after: Payload, base: Payload | None = None, *, regions: StoredRegionResolver,
 ) -> list[DocumentEdit]:
     target = _in_form_of(before, after, base)
     for path, change in diff(before, target).items():
         parts = json_pointer_parts(path)
         if (
             isinstance(change, SetDocumentValue) and change.value is False and parts[-3:-2] == ("components",)
-            and parts[-1] == "exposed" and (base is None or _member(base, parts) is _ABSENT)
+            and parts[-1] == "exposed" and (base is None or not value_at(base, parts)[0])
         ):
             # A member that is not exposed stores no exposure.
-            del _member(target, parts[:-1])["exposed"]
+            del value_at(target, parts[:-1])[1]["exposed"]
     if base is not None:
         restored = [
             parts for path, change in diff(before, target).items()
             if isinstance(change, SetDocumentValue)
             and (parts := json_pointer_parts(path))[-4:-3] == ("components",)
             and parts[-2:-1] == ("fields",)
-            and _member(base, parts) is _ABSENT
+            and not value_at(base, parts)[0]
         ]
         if restored:
             canonical = stored_project_value(
-                StoredModelDocument.model_validate(target), registries=StoredRegionRegistries(components=components),
+                StoredModelDocument.model_validate(target), registries=regions,
             )
             for parts in restored:
-                if _member(canonical, parts) is _ABSENT:
-                    fields = _member(target, parts[:-1])
+                if not value_at(canonical, parts)[0]:
+                    fields = value_at(target, parts[:-1])[1]
                     del fields[parts[-1]]
-                    if not fields and _member(base, parts[:-1]) is _ABSENT:
-                        del _member(target, parts[:-2])["fields"]
+                    if not fields and not value_at(base, parts[:-1])[0]:
+                        del value_at(target, parts[:-2])[1]["fields"]
     return content_edits(before, target, schema_id=STORED_MODEL_DOCUMENT_SCHEMA_ID)
 
 
@@ -1000,13 +988,16 @@ def model_document_store(folders, project_id: str, project: Project, body, befor
     head = StoredEdit(list(body.files), reached=frozenset(file.address.id for file in body.files))
     project = preview_authored_files(project, body.files)
     entry = project.documents[body.document]
-    base = _composed(project, entry.base.document) if isinstance(entry, BasedDocument) else None
-    edits = model_content_edits(before, after, base, components=folders.components)
+    regions = folders.regions
+    base = _composed(project, entry.base.document, regions=regions) if isinstance(entry, BasedDocument) else None
+    edits = model_content_edits(before, after, base, regions=regions)
     if body.step is None:
-        return head.then(_document_stores(project, body.document, edits, None, lambda name: (), set()).files)
+        return head.then(
+            _document_stores(project, body.document, edits, None, lambda name: (), set(), regions=regions).files,
+        )
     plan = folders.read_plan(project_id, revision=body.revision).plan
     return head + evaluation_document_write(
-        project, plan, body.document, edits, {body.step, *body.chosen_steps}, "model", body.variant,
+        project, plan, body.document, edits, {body.step, *body.chosen_steps}, "model", body.variant, regions=regions,
     )
 
 
@@ -1021,7 +1012,7 @@ def _document_edit(patch: OverridePatch, document_path: str, payload) -> Documen
     return SetProjectValue(op="replace" if exists else "add", path=pointer(parts), value=patch.value)
 
 
-def authored_payload(project: Project, step_id: str, *, regions: StoredRegionResolver | None = None):
+def authored_payload(project: Project, step_id: str, *, regions: StoredRegionResolver):
     authored = project.steps[step_id]
     if isinstance(authored.base, InlineBase):
         return authored.base.inline
@@ -1031,7 +1022,7 @@ def authored_payload(project: Project, step_id: str, *, regions: StoredRegionRes
 
 def scoped_file(
     project, step_id, scope: RunScope, writes, *, chosen: Collection[str] = (), users: DocumentUsers | None = None,
-    view: Project | None = None, regions: StoredRegionResolver | None = None,
+    view: Project | None = None, regions: StoredRegionResolver,
 ) -> StoredEdit:
     """What stores ``writes``, paths in the step's definition, for the runs ``scope`` selects.
 
@@ -1048,7 +1039,7 @@ def scoped_file(
     variant = scope.variant if isinstance(scope, VariantRuns) else None
     if variant is not None and view is None:
         raise ValueError("An edit in a variant reads the variant's project.")
-    store = _Store(project, variant, view or project)
+    store = _Store(project, variant, view or project, regions)
     payload = authored_payload(store.view, step_id, regions=regions)
     through: dict[str, list[tuple[OverridePatch, str]]] = {}
     direct = []
@@ -1095,7 +1086,9 @@ def _selection_file(address, raw, authored, scope, writes) -> StudioProjectFileP
 _STUDIO_LAYER = "trial-authoring"
 
 
-def _step_file(project, step_id, address, raw, authored, writes) -> StudioProjectFilePatch | None:
+def _step_file(
+    project, step_id, address, raw, authored, writes, *, regions: StoredRegionResolver,
+) -> StudioProjectFilePatch | None:
     """The step's file with ``writes`` stored: in its own definition, or else in Studio's delta layer.
 
     Studio's layer is the trailing run of its layers, kept as one: one patch per path, none that writes the value the
@@ -1111,7 +1104,7 @@ def _step_file(project, step_id, address, raw, authored, writes) -> StudioProjec
     stored = [patch for layer in authored.deltas[kept:] for patch in layer.patches]
     before = authored_payload(project.model_copy(update={"steps": project.steps | {
         step_id: authored.model_copy(update={"deltas": prior}),
-    }}), step_id)
+    }}), step_id, regions=regions)
     patches = normalized_patches(before, [*stored, *writes])
     deltas = [layer.model_dump(mode="json", exclude_unset=True) for layer in prior]
     if patches:
@@ -1149,7 +1142,7 @@ def train_selection(
         view = variant_view(settled.plan, project, scope.variant if variant else None)
         stored = scoped_file(
             project, step_id, scope, writes, chosen=tuple(chosen_steps), users=users, view=view,
-            regions=settled.readers.stored_regions,
+            regions=plans.folders.regions,
         )
         if not defer_scope and (stored.files or stored.created):
             candidate = preview_plan(plans.folders, settled, preview_stored(project, stored))
@@ -1285,14 +1278,16 @@ def row_model(folders, project_id: str, project: Project, body) -> RowModel:
     if isinstance(content, dict):
         return RowModel(content, scope, False, named)
     if row is not None and body.document in row.followed_documents:
-        content = _composed(project, body.document)
+        content = _composed(project, body.document, regions=folders.regions)
         if named is not None:
-            content = value_model(project, body.step, named, body.document)
+            content = value_model(project, body.step, named, body.document, regions=folders.regions)
         return RowModel(content, scope, True, named)
     raise ProjectFolderInvalid(f"The selected runs do not read {member_name(project.documents, body.document)}.")
 
 
-def entry_row_model(project: Project, step: str, document: str, set_name: str, entry: str) -> RowModel:
+def entry_row_model(
+    project: Project, step: str, document: str, set_name: str, entry: str, *, regions: StoredRegionResolver,
+) -> RowModel:
     """The Model a Model edit under a Set entry's scope on ``step`` is applied to: ``document`` with the entry applied.
 
     The step need not use the Set; the step's own reference to ``document`` is kept as it is.
@@ -1300,7 +1295,7 @@ def entry_row_model(project: Project, step: str, document: str, set_name: str, e
     if step not in project.steps:
         raise ProjectFolderInvalid("The step no longer exists.")
     named = SelectedValue("", entry, set_name)
-    return RowModel(value_model(project, step, named, document), StepRuns(kind="step"), False, named)
+    return RowModel(value_model(project, step, named, document, regions=regions), StepRuns(kind="step"), False, named)
 
 
 def _value_differences(project: Project, step: str, named: SelectedValue, document: str) -> Differences:
@@ -1328,10 +1323,12 @@ def _value_differences(project: Project, step: str, named: SelectedValue, docume
     }
 
 
-def value_model(project: Project, step: str, named: SelectedValue, document: str) -> Payload:
+def value_model(
+    project: Project, step: str, named: SelectedValue, document: str, *, regions: StoredRegionResolver,
+) -> Payload:
     try:
         return apply_document_differences(
-            project.documents[document].schema_id, _composed(project, document),
+            project.documents[document].schema_id, _composed(project, document, regions=regions),
             _value_differences(project, step, named, document),
         )
     except DifferenceNotApplied as error:
@@ -1350,14 +1347,16 @@ def _value_patches(base: Payload, document: str, differences: Differences) -> di
     """``differences`` of ``document``'s composed content ``base`` as sweep patches into its payload."""
     return {
         _payload_target(document, path): (
-            {"op": "replace" if _holds(base, json_pointer_parts(path)) else "add", "value": record.value}
+            {"op": "replace" if value_at(base, json_pointer_parts(path))[0] else "add", "value": record.value}
             if isinstance(record, SetDocumentValue) else {"op": "remove"}
         )
         for path, record in differences.items()
     }
 
 
-def scoped_model_store(project: Project, body, row: RowModel, after: Payload) -> StoredEdit:
+def scoped_model_store(
+    project: Project, body, row: RowModel, after: Payload, *, regions: StoredRegionResolver,
+) -> StoredEdit:
     """Store a Model edit of the selected runs' copy of ``body.document``, ``row.content`` before it and ``after``.
 
     On one value of a named axis the value holds its differences from the document: on its patches when the axis is
@@ -1369,7 +1368,7 @@ def scoped_model_store(project: Project, body, row: RowModel, after: Payload) ->
     step = body.step
     document = body.document
     delta = diff(
-        row.content, _in_form_of(row.content, after, _composed(project, document)),
+        row.content, _in_form_of(row.content, after, _composed(project, document, regions=regions)),
         keyed_collection=model_keyed_collection,
     )
     address = AuthoredFileAddress(kind="step", id=step)
@@ -1384,14 +1383,14 @@ def scoped_model_store(project: Project, body, row: RowModel, after: Payload) ->
             OverridePatch(path=_payload_target(document, path), op="remove") if isinstance(record, RemoveDocumentValue)
             else OverridePatch(
                 path=_payload_target(document, path), value=record.value,
-                op="replace" if _holds(row.content, json_pointer_parts(path)) else "add",
+                op="replace" if value_at(row.content, json_pointer_parts(path))[0] else "add",
             )
             for path, record in delta.items()
         ]
         if writes:
             stored = stored.then([_selection_file(address, raw, authored, row.scope, writes)])
     else:
-        base = _composed(project, document)
+        base = _composed(project, document, regions=regions)
         previous = _value_differences(project, step, named, document)
         try:
             edited = apply_differences(
@@ -1420,23 +1419,27 @@ def scoped_model_store(project: Project, body, row: RowModel, after: Payload) ->
                 patches | _value_patches(base, document, differences),
             )])
         else:
-            stored = stored + set_entry_write(project, named.set, named.value, differences, {step, *body.chosen_steps})
+            stored = stored + set_entry_write(
+                project, named.set, named.value, differences, {step, *body.chosen_steps}, regions=regions,
+            )
     if row.follows:
         stored = stored.then([_step_file(
-            project, step, address, raw, authored, [_slot_write(authored_payload(project, step), "model", document)],
+            project, step, address, raw, authored,
+            [_slot_write(authored_payload(project, step, regions=regions), "model", document)], regions=regions,
         )])
     return stored
 
 
 def set_entry_write(
     project: Project, name: str, entry: str, differences: Differences, chosen: Collection[str],
+    *, regions: StoredRegionResolver,
 ) -> StoredEdit:
     """Give the set ``name``'s ``entry`` ``differences`` for the ``chosen`` steps among those that read it.
 
     The set holds the edit when every step it would change is chosen; otherwise a set based on it holds it, and the
     chosen steps' axes read that set.
     """
-    content = _composed(project, name)
+    content = _composed(project, name, regions=regions)
     entries = content.get("entries", {})
     if entry not in entries:
         raise ProjectFolderInvalid(f"{member_name(project.documents, name)} has no entry {entry}.")
@@ -1444,22 +1447,25 @@ def set_entry_write(
         path: value.model_dump(mode="json", exclude_unset=True) for path, value in differences.items()
     }}
     edits = content_edits(content, content | {"entries": entries | {entry: updated}})
-    return set_document_write(project, name, edits, chosen)
+    return set_document_write(project, name, edits, chosen, regions=regions)
 
 
-def set_document_write(project: Project, name: str, edits: Sequence[DocumentEdit], chosen: Collection[str]) -> StoredEdit:
+def set_document_write(
+    project: Project, name: str, edits: Sequence[DocumentEdit], chosen: Collection[str], *,
+    regions: StoredRegionResolver,
+) -> StoredEdit:
     """Store ``edits`` of the Set document ``name`` for the ``chosen`` steps by the document rule; a step pointed at a
     new set has its axis read it. Chosen steps that do not read the Set are not asked about; when none does, the Set
     holds the edit."""
     readers = lambda document: set_readers(project, document)  # noqa: E731
     chosen = frozenset(chosen) & lit_steps(project.documents, readers, name)
-    stores = _document_stores(project, name, edits, chosen or None, readers, set())
+    stores = _document_stores(project, name, edits, chosen or None, readers, set(), regions=regions)
     files = list(stores.files)
     view = preview_stored(project, StoredEdit(files, tuple(stores.created)))
     for step, mapping in stores.pointing.items():
         authored = view.steps[step]
         raw = authored.model_dump(mode="json", by_alias=True, exclude_unset=True)
-        template = compose_step(view, step)
+        template = compose_step(view, step, readers=BaseReaders(stored_regions=regions))
         sweep = template.sweep if isinstance(template, StepTemplate) else None
         axes = {
             axis: read.model_copy(update={"set": mapping[read.set]}).model_dump(mode="json", exclude_unset=True)

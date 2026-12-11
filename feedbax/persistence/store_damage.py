@@ -13,7 +13,8 @@ from typing import TYPE_CHECKING
 from feedbax.contracts.artifact_custody import ArtifactBlobIntegrityError, ContentObjectRef
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.request_refs import Sha256
-from feedbax.persistence._store_metadata import sync_directory, write_store_metadata
+from feedbax._atomic import sync_directory
+from feedbax.persistence._store_metadata import write_store_metadata
 
 if TYPE_CHECKING:
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider

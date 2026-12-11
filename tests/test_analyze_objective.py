@@ -7,11 +7,10 @@ import jax
 import numpy as np
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
-import pytest
 
 from feedbax.analysis.operation_inputs import SampledTask
 from feedbax.analysis.operations import DatasetOutput, OperationDeclaration
-from feedbax.application.bundle import new_application_registry_bundle
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.operation import DatasetPort, JaxOperation, ModelPort, TaskPort
@@ -34,11 +33,6 @@ from tests.support.linearize import _port
 from tests.support.managed_dynamics_operations import dynamics_project
 
 
-@pytest.fixture
-def host(inline_host):
-    return inline_host
-
-
 class _ProbeParameters(BaseModel):
     pass
 
@@ -59,11 +53,11 @@ def _objective_probe(
     )
 
 
-def test_loaded_analyze_reads_and_tracks_only_the_objective_its_operation_requests(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_loaded_analyze_reads_and_tracks_only_the_objective_its_operation_requests(inline_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    host.policy(compute=1, light=1)
+    inline_host.policy(compute=1, light=1)
     raw = dynamics_project()
     train = raw["steps"]["train"]["base"]["inline"]
     train["training_config"]["n_batches"] = 1
@@ -91,7 +85,7 @@ def test_loaded_analyze_reads_and_tracks_only_the_objective_its_operation_reques
         "inputs": analyze["inputs"] | {"model": {"kind": "loaded_model", "source": {"document": "imported"}}},
     }
     project = "analysis-objective"
-    save_project(ProjectFolderService(tmp_path).root / project, Project.model_validate(raw))
+    save_project(ProjectFolderService(tmp_path, application_registries()).root / project, Project.model_validate(raw))
     url = f"/api/projects/{project}"
 
     def expect(response, status=200):
@@ -112,7 +106,7 @@ def test_loaded_analyze_reads_and_tracks_only_the_objective_its_operation_reques
             for item in items:
                 assert item["disposition"] in ("admitted", "reused"), item
                 job = wait_until(lambda: (
-                    row if (row := job_row(host, item["job_id"])) and row["outcome"] is not None else None
+                    row if (row := job_row(inline_host, item["job_id"])) and row["outcome"] is not None else None
                 ))
                 assert job["state"] == "succeeded", job["outcome"]
                 jobs[item["job_id"]] = job

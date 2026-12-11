@@ -1,8 +1,8 @@
 import { expect, test } from './fixtures/studio';
 import { fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
 import { stepKeys } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { windowInspector } from './fixtures/page';
 
 // Catches editor reads of steps the window has not shown, whose cost grows with the project, and a step read again
 // each time it is shown.
@@ -20,8 +20,8 @@ test('a step\'s editor is read when the step is first shown, and not again at th
     reads.push(step ?? (sent.postDataJSON() as { run: { step: string } }).run.step);
   });
   page.on('requestfinished', (sent) => { if (isRead(sent.url())) answered += 1; });
-  const definition = page.getByRole('complementary', { name: 'Inspector', exact: true })
-    .getByRole('region', { name: 'Definition', exact: true });
+  const definition = windowInspector(page)
+    .getByRole('region', { name: studioName('definition'), exact: true });
   /** Waits for `step` to be shown with every read answered, since leaving a step abandons a read in flight. */
   const shown = async (step: string) => {
     await expect(mapStep(page, step)).toHaveAttribute('aria-current', 'step');

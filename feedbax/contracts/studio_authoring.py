@@ -48,14 +48,6 @@ class StudioAuthoringDeclaration(StrictModel):
     outputs: dict[str, DatasetPort] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 
-class StudioAuthoringSurface(StrictModel):
-    project_grammar: dict[str, JsonValue]
-    step_payloads: dict[str, dict[str, JsonValue]]
-    document_schemas: dict[str, dict[str, JsonValue]]
-    training_methods: list[StudioAuthoringDeclaration]
-    synthesis_methods: list[StudioAuthoringDeclaration]
-
-
 class StudioAuthoredDocumentFamily(StrictModel):
     schema_id: str | None
     payload_schema: dict[str, JsonValue]

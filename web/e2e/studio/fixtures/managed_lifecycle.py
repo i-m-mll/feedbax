@@ -10,6 +10,7 @@ import time
 from feedbax.desktop.release import AppPaths
 from feedbax.host import HostClient, HostError
 from tests.support.browser_seed_actions import NonSeed
+from tests.support.application_registry import application_regions, application_registries
 
 
 def read_job(host, project, attempt):
@@ -29,7 +30,7 @@ def stopped_checkpoint(paths, host, project, attempt):
     row = read_job(host, project, attempt)
     assert row["state"] == "stopped", row
     checkpoint = PublishedTrainingCheckpoint.model_validate(row["checkpoint"])
-    _, location = ProjectFolderService(paths.web / "projects").open_native_id(project)
+    _, location = ProjectFolderService(paths.web / "projects", application_registries()).open_native_id(project)
     assert checkpoint.checkpoint_root.is_relative_to(location.path)
     pointer = checkpoint.pointer
     transaction = read_method_checkpoint_manifest(checkpoint.checkpoint_root, pointer)
@@ -72,19 +73,19 @@ def resume(host, project, attempt, successor):
 
 
 def declare_variants(paths, project, revision):
-    from feedbax.application.project_writer import dump_text_project
+    from feedbax.contracts.project_io import dump_text_project
     from feedbax.contracts.project_io import load_text_project
     from feedbax.contracts.project_sweep import Sweep
     from feedbax.web.services.project_folder import ProjectFolderService
 
-    _, location = ProjectFolderService(paths.web / "projects").open_native_id(project)
+    _, location = ProjectFolderService(paths.web / "projects", application_registries()).open_native_id(project)
     root = location.path
     saved = load_text_project(root)
     assert saved.revision == revision and saved.project.sweep is None
     updated = saved.project.model_copy(update={
         "sweep": Sweep.model_validate({"rows": {"base": {"label": "Baseline"}, "compare": {"from": "base", "label": "Comparison"}}}),
     })
-    authored = dump_text_project(updated, saved.configuration)
+    authored = dump_text_project(updated, saved.configuration, registries=application_regions())
     for name in ("variants/base.json", "variants/compare.json", saved.declaration):
         destination = root / name
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -98,7 +99,7 @@ def completed_train(paths, host, project, attempt, successor):
 
     completed = read_job(host, project, successor)
     assert completed["continues"] == attempt
-    store = ProjectFolderService(paths.web / "projects").read_plan(project, revision=None).store_path
+    store = ProjectFolderService(paths.web / "projects", application_registries()).read_plan(project, revision=None).store_path
     verify_bound_training_completion(store, completed["outcome"]["completion"])
     return completed
 
@@ -112,11 +113,11 @@ def result(paths, host, project, attempt, successor, revision, evaluation, trial
     from feedbax.jobs import JobService
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.effective_success import SuccessView
-    from feedbax.application.bundle import new_application_registry_bundle
+    from tests.support.application_registry import new_application_registry_bundle
     from feedbax.web.services.project_folder import ProjectFolderService
 
     train = completed_train(paths, host, project, attempt, successor)
-    folders = ProjectFolderService(paths.web / "projects")
+    folders = ProjectFolderService(paths.web / "projects", application_registries())
     plan = folders.read_plan(project, revision=revision)
     jobs = JobService(host, new_application_registry_bundle())
     result = jobs.read_evaluation_result(store=plan.store_path, job_id=evaluation)

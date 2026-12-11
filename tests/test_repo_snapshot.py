@@ -6,7 +6,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -15,31 +14,19 @@ import feedbax
 import feedbax.orchestration.repo_snapshot as repo_snapshot_module
 from feedbax._distribution_provenance import PROVENANCE_PATH, provenance_for_distribution_build
 from feedbax.orchestration.repo_snapshot import (
-    REPO_SNAPSHOT_CACHE_DIR_ENV,
-    REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V1,
-    REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V2,
     RepoSnapshotCacheFault,
     RepoSnapshotError,
-    RepoSnapshotManifest,
     RepoSnapshotSourceFault,
-    default_repo_snapshot_cache_dir,
-    restore_repo_snapshots,
     seal_repo_snapshot,
     verify_repo_snapshot,
 )
-from tests.support.git_fixtures import run_fixture_git
+from tests.support.git_fixtures import git_repository, run_fixture_git
 from tests.support.hang import HANG_SECONDS
 
 
 def _repo(tmp_path: Path) -> Path:
     root = tmp_path / "tracked repo"
-    root.mkdir()
-    run_fixture_git(root, "init")
-    (root / ".gitignore").write_text("*.secret\nignored-dir/\n", encoding="utf-8")
-    (root / "tracked.txt").write_text("committed\n", encoding="utf-8")
-    (root / "space name.txt").write_text("space\n", encoding="utf-8")
-    run_fixture_git(root, "add", ".gitignore", "tracked.txt", "space name.txt")
-    run_fixture_git(root, "commit", "-m", "fixture")
+    git_repository(root, {".gitignore": "*.secret\nignored-dir/\n", "tracked.txt": "committed\n", "space name.txt": "space\n"})
     return root
 
 
@@ -65,16 +52,10 @@ def test_snapshot_contains_only_tracked_working_tree_bytes(tmp_path: Path) -> No
 
 def test_feedbax_snapshot_carries_verified_distribution_provenance(tmp_path: Path) -> None:
     root = tmp_path / "feedbax"
-    package = root / "feedbax"
-    package.mkdir(parents=True)
-    run_fixture_git(root, "init")
-    (root / "pyproject.toml").write_text(
-        '[project]\nname = "feedbax"\nversion = "0.0.0"\n',
-        encoding="utf-8",
-    )
-    (package / "__init__.py").write_text('VALUE = "sealed"\n', encoding="utf-8")
-    run_fixture_git(root, "add", "pyproject.toml", "feedbax/__init__.py")
-    run_fixture_git(root, "commit", "-m", "Feedbax fixture")
+    git_repository(root, {
+        "pyproject.toml": '[project]\nname = "feedbax"\nversion = "0.0.0"\n',
+        "feedbax/__init__.py": 'VALUE = "sealed"\n',
+    })
 
     snapshot = seal_repo_snapshot("provider", root, snapshot_parent=tmp_path / "snapshots")
     provenance = snapshot.staging_root.joinpath(*PROVENANCE_PATH.split("/"))
@@ -86,34 +67,6 @@ def test_feedbax_snapshot_carries_verified_distribution_provenance(tmp_path: Pat
         == hashlib.sha256(provenance.read_bytes()).hexdigest()
     )
     assert json.loads(provenance.read_bytes())["revision"] == run_fixture_git(root, "rev-parse", "HEAD")
-
-    mismatched = snapshot.record.model_copy(update={"distribution_provenance_sha256": "0" * 64})
-    with pytest.raises(RepoSnapshotCacheFault, match="distribution provenance digest mismatch"):
-        restore_repo_snapshots(
-            {"provider": root},
-            RepoSnapshotManifest(repos={"provider": mismatched}),
-            snapshot_parent=tmp_path / "snapshots",
-        )
-
-
-@pytest.mark.parametrize(
-    "version",
-    [REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V1, REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V2],
-)
-def test_old_manifest_is_rejected_because_it_lacks_complete_source_provenance(
-    version: str,
-) -> None:
-    payload = {
-        "schema_id": "feedbax.orchestration.repo_snapshot_manifest",
-        "schema_version": version,
-        "repos": {},
-    }
-
-    with pytest.raises(
-        ValueError,
-        match=r"cannot prove stable working-tree source provenance.*not migrated",
-    ):
-        RepoSnapshotManifest.model_validate(payload)
 
 
 def test_snapshot_rejects_file_swapped_to_symlink_before_open(
@@ -266,24 +219,6 @@ def test_snapshot_preserves_unstaged_working_tree_type_and_executable_edits(
     assert not regular.staging_root.joinpath("tracked.txt").is_symlink()
 
 
-def test_restored_snapshot_rejects_staging_byte_mutation(tmp_path: Path) -> None:
-    root = _repo(tmp_path)
-    snapshot_parent = tmp_path / "snapshots"
-    snapshot = seal_repo_snapshot("repo", root, snapshot_parent=snapshot_parent)
-    snapshot.staging_root.chmod(0o755)
-    tracked = snapshot.staging_root / "tracked.txt"
-    tracked.chmod(0o644)
-    tracked.write_text("tampered\n", encoding="utf-8")
-    manifest = RepoSnapshotManifest(repos={"repo": snapshot.record})
-
-    with pytest.raises(RepoSnapshotCacheFault, match="cache entry is damaged"):
-        restore_repo_snapshots(
-            {"repo": root},
-            manifest,
-            snapshot_parent=snapshot_parent,
-        )
-
-
 def test_transferred_content_mismatch_is_not_reported_as_a_cache_fault(tmp_path: Path) -> None:
     """A transfer destination that disagrees with its record is a real content mismatch."""
     root = _repo(tmp_path)
@@ -353,7 +288,6 @@ Path(result).write_text(json.dumps(payload), encoding="utf-8")
 def _bulky_repo(root: Path) -> Path:
     """Build a repo whose seal takes long enough for concurrent sealers to interleave."""
     root.mkdir(parents=True)
-    run_fixture_git(root, "init")
     for index in range(48):
         package = root / f"package {index % 6}"
         package.mkdir(exist_ok=True)
@@ -361,8 +295,7 @@ def _bulky_repo(root: Path) -> Path:
         module.write_text(f"VALUE = {index}\n" + "# padding\n" * 64, encoding="utf-8")
         if index % 8 == 0:
             module.chmod(0o755)
-    run_fixture_git(root, "add", "-A")
-    run_fixture_git(root, "commit", "-m", "concurrent fixture")
+    git_repository(root)
     return root
 
 
@@ -490,30 +423,3 @@ def test_damaged_cache_entry_is_repaired_by_a_later_run(tmp_path: Path, keep: in
         file_count=second.record.file_count,
     )
     assert not list(second.staging_root.parent.glob(".damaged-*"))
-
-
-def test_default_cache_dir_is_per_checkout_and_overridable(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv(REPO_SNAPSHOT_CACHE_DIR_ENV, str(tmp_path / "explicit cache"))
-    assert default_repo_snapshot_cache_dir() == tmp_path / "explicit cache"
-
-    monkeypatch.delenv(REPO_SNAPSHOT_CACHE_DIR_ENV)
-    default = default_repo_snapshot_cache_dir()
-    package_root = Path(feedbax.__file__).resolve().parents[1]
-    common_dir = Path(
-        subprocess.run(
-            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-            cwd=package_root,
-            check=True,
-            capture_output=True,
-            text=True,
-            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
-        ).stdout.strip()
-    ).resolve()
-
-    assert default == common_dir / "feedbax_repo_snapshots"
-    system_temporary_root = Path(tempfile.gettempdir()).resolve()
-    assert system_temporary_root not in default.parents
-    assert default != system_temporary_root / "feedbax-repo-snapshots"

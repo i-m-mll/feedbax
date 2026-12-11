@@ -5,7 +5,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from feedbax.application.bundle import new_application_registry_bundle
+from tests.support.application_registry import new_application_registry_bundle
 from feedbax.builtins.training import StandardTrainingSettings
 from feedbax.contracts.expression_values import Level, ScopedValue, ValueBase, ValueType
 from feedbax.contracts.model_address import ModelAddress

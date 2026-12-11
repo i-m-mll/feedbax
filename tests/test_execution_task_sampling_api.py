@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from feedbax.examples import load_shipped_projects
 from feedbax.host.io import JAX_CACHE_ENV
 from feedbax.web.app import create_app
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.hang import HANG_SECONDS
 from tests.support.trial_replay import trial_rows
 from tests.support.document_task_parity import model_payload, pair_model, example
@@ -166,7 +167,6 @@ def test_preview_returns_active_samples_at_the_source_intervention_address(clien
 
 
 def test_a_saved_evaluate_sample_uses_its_own_window(tmp_path):
-    from feedbax.application.bundle import new_application_registry_bundle
     from feedbax.contracts.project import Project
     from feedbax.web.services.project_folder import ProjectFolderService
     from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
@@ -187,7 +187,7 @@ def test_a_saved_evaluate_sample_uses_its_own_window(tmp_path):
             }]},
         },
     }], base="point-mass", components=new_application_registry_bundle().components)
-    save_project(ProjectFolderService(tmp_path).root / "timed", Project.model_validate(raw))
+    save_project(ProjectFolderService(tmp_path, application_registries()).root / "timed", Project.model_validate(raw))
     with TestClient(create_app(projects_dir=tmp_path)) as studio:
         revision = studio.get("/api/projects/timed").json()["revision"]
         body = {

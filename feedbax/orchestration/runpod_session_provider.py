@@ -37,7 +37,6 @@ from feedbax.orchestration.runpod import (
     _decode_runpod_pod_inventory,
     _run_command,
     classify_pod_state,
-    project_runpod_provision_facts,
 )
 from feedbax.orchestration.session import (
     Nonempty, Positive, ProviderBill, ProviderMachineObservation, ProviderResource, ProviderUnreachable, SessionError,
@@ -742,7 +741,7 @@ class RunPodAcquisition:
             state = "starting"
         else:
             raise SessionError("RunPod did not report the venue's current power state.")
-        started = project_runpod_provision_facts(pod)["billing_started_at"]
+        started = _canonical_runpod_timestamp(pod.get("createdAt"))
         return ProviderMachineObservation(
             state=state, observed_at_ms=observed,
             bill=self._bill(resource) if state == "off" else None,
@@ -908,13 +907,10 @@ class RunPodAcquisition:
             if pod is None:
                 raise SessionOpeningFailed("RunPod venue is absent.")
             status = classify_pod_state(pod)
-            ssh = pod.get("ssh")
             # RunPod can report RUNNING before it publishes the direct SSH mapping.
             ip, port = status.ip, status.port
-            published = pod.get("status") == "RUNNING" and isinstance(ssh, Mapping) and "direct" in ssh
-            venue = _venue_observation(
-                pod, "published" if published and ip is not None and port is not None else "unpublished",
-            )
+            published = pod.get("status") == "RUNNING" and ip is not None and port is not None
+            venue = _venue_observation(pod, "published" if published else "unpublished")
             observe(venue)
             if status.status == "dead":
                 raise SessionOpeningFailed("RunPod venue exited during SSH readiness.")
@@ -1003,13 +999,12 @@ class RunPodAcquisition:
             UUID(device_id.removeprefix("GPU-"))
         except ValueError:
             raise SessionOpeningFailed("RunPod device probe did not report a GPU UUID.") from None
-        facts = project_runpod_provision_facts(pod)
         return RunPodEndpoint(host, transport.pinned_ssh_argv(), {
             "pod_id": resource.id, "intent": resource.intent, "device": name, "device_uuid": device_id,
             "driver": driver, "compute_capability": capability, "region": region,
             "cuda_version": cuda, "image": config.image, "ephemeral_disk_gb": config.ephemeral_disk_gb,
             "hourly_microusd": config.hourly_microusd, "realized_hourly_usd": hourly,
-            "billing_started_at": facts["billing_started_at"],
+            "billing_started_at": _canonical_runpod_timestamp(pod.get("createdAt")),
         })
 
     def remove(self, resource: ProviderResource) -> None:

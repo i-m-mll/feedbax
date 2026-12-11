@@ -5,10 +5,9 @@ import {
   authorLearningRateSweep, enter, fixture, mapStep, openResultsSlot, seedManagedProject, sweepLabel, mapCard } from './fixtures/canonicalTrain';
 import { trainSettings } from './fixtures/serviceViews';
 import { mappedStep, trainPlan } from './fixtures/stored';
-import { readSaved } from './fixtures/studioKeyboard';
+import { readSaved, windowInspector } from './fixtures/page';
 import { metricPlot } from './fixtures/metricPlot';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 
 async function readPlan(request: APIRequestContext, path: string): Promise<{ snapshot: StudioProjectSnapshot; plan: StudioSavedTrainRuns }> {
   const response = await request.get(path);
@@ -27,7 +26,7 @@ test('the saved Train field, map and Runs share sweep values and row identity', 
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
   const card = mapCard(page, 'train');
-  const table = page.getByRole('table', { name: 'Runs' });
+  const table = page.getByRole('table', { name: studioName('runs') });
   const rate = page.getByRole('region', { name: 'Learning Rate field', exact: true });
   const rows = table.locator('tbody tr[data-index]');
   await expect(table).toHaveAttribute('aria-rowcount', '2');
@@ -39,7 +38,7 @@ test('the saved Train field, map and Runs share sweep values and row identity', 
     await expect(page.getByRole('menuitem', { name, exact: true })).toBeVisible();
     await expect(table.getByRole('cell', { name, exact: true })).toBeVisible();
   }
-  await expect(table.getByText('Not run', { exact: true })).toHaveCount(3);
+  await expect(table.getByText(studioRunStatus('not_run'), { exact: true })).toHaveCount(3);
   await page.getByRole('menuitem', { name: '0.002', exact: true }).click();
   await expect(rate.getByRole('button', { name: 'Select Learning Rate 0.002', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await mapStep(page, 'train').click();
@@ -56,21 +55,21 @@ test('the saved Train field, map and Runs share sweep values and row identity', 
 
   const admission = page.waitForResponse((response) => response.request().method() === 'POST'
     && new URL(response.url()).pathname === `${projectPath}/train-runs`);
-  await page.getByRole('button', { name: 'Run', exact: true }).click();
+  await page.getByRole('button', { name: studioName('run'), exact: true }).click();
   const accepted = await admission;
   expect(accepted.status(), await accepted.text()).toBe(202);
-  await expect(table.getByText('Done', { exact: true })).toHaveCount(3, { timeout: jobTimeout });
+  await expect(table.getByText(studioRunStatus('succeeded'), { exact: true })).toHaveCount(3, { timeout: jobTimeout });
   const done = (await readPlan(request, projectPath)).plan.rows;
 
   await enter(rateText, '0.001, 0.00275, 0.003');
-  await expect(table.getByText('Out of date', { exact: true })).toHaveCount(1);
+  await expect(table.getByText(studioRunStatus('stale'), { exact: true })).toHaveCount(1);
   await expect(card.locator('[data-status-mark="stale"]')).toHaveCount(1);
-  await table.getByRole('row').filter({ hasText: 'Out of date' }).getByRole('button').click();
-  await expect(page.getByRole('complementary', { name: 'Inspector', exact: true })
+  await table.getByRole('row').filter({ hasText: studioRunStatus('stale') }).getByRole('button').click();
+  await expect(windowInspector(page)
     .getByText('0.0025 → 0.00275', { exact: false })).toBeVisible();
   await page.reload();
   await expect(rateText).toHaveValue('0.001, 0.00275, 0.003');
-  await expect(table.getByText('Done', { exact: true })).toHaveCount(2);
+  await expect(table.getByText(studioRunStatus('succeeded'), { exact: true })).toHaveCount(2);
   const { plan: reopened } = await readPlan(request, projectPath);
   expect(reopened.rows.map(({ key }) => key)).toEqual(done.map(({ key }) => key));
   for (const [i, row] of reopened.rows.entries()) {
@@ -85,9 +84,9 @@ test('the saved Train field, map and Runs share sweep values and row identity', 
   }
 
   await card.getByRole('button', { name: 'Add Sweep Train' }).click();
-  await page.getByRole('menu', { name: 'Add Sweep' }).getByRole('menuitem', { name: 'Seed', exact: true }).click();
+  await page.getByRole('menu', { name: studioName('newSweep') }).getByRole('menuitem', { name: studioName('seed'), exact: true }).click();
   const seed = page.getByRole('region', { name: 'Seed field', exact: true });
-  const seedText = seed.getByRole('textbox', { name: 'Seed', exact: true });
+  const seedText = seed.getByRole('textbox', { name: studioName('seed'), exact: true });
   await expect(seedText).toBeFocused();
   await expect(seedText).toHaveValue(/^\d+$/);
   await enter(seedText, `${await seedText.inputValue()}, 9`);
@@ -100,9 +99,9 @@ test('the saved Train field, map and Runs share sweep values and row identity', 
   await expect(page.locator('body')).not.toContainText(/value-\w|=value\b/);
   const runsSlot = page.locator('[data-slot="primary"]');
   const runsHeader = runsSlot.locator('.studio-window-slot__header');
-  const run = runsHeader.getByRole('button', { name: 'Run', exact: true });
-  const stop = runsHeader.getByRole('button', { name: 'Stop', exact: true });
-  await expect(runsHeader.getByRole('combobox', { name: 'Machine' })).toBeVisible();
+  const run = runsHeader.getByRole('button', { name: studioName('run'), exact: true });
+  const stop = runsHeader.getByRole('button', { name: studioName('stop'), exact: true });
+  await expect(runsHeader.getByRole('combobox', { name: studioName('machine') })).toBeVisible();
   await expect(run).toBeVisible();
   await expect(runsHeader.getByRole('button', { name: /^(Check|Accept|New Step)/ })).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath('runs-wide.png') });
@@ -114,18 +113,18 @@ test('the saved Train field, map and Runs share sweep values and row identity', 
   await page.screenshot({ path: test.info().outputPath('runs-narrow.png') });
   await page.setViewportSize({ width: 520, height: 900 });
   await expect.poll(() => runsSlot.evaluate((node) => node.getBoundingClientRect().width)).toBe(260);
-  const more = runsHeader.getByRole('button', { name: 'More', exact: true });
+  const more = runsHeader.getByRole('button', { name: studioName('more'), exact: true });
   await expect(run).toBeVisible();
   await expect(stop).toBeVisible();
   await expect(more).toBeVisible();
   expect(await runsHeader.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
   await page.screenshot({ path: test.info().outputPath('runs-minimum.png') });
   await more.click();
-  const menu = page.getByRole('menu', { name: 'More' });
+  const menu = page.getByRole('menu', { name: studioName('more') });
   // The machine picker leaves the bar last, so at the minimum width only commands are rows of More.
-  await expect(runsHeader.getByRole('combobox', { name: 'Machine' })).toBeVisible();
+  await expect(runsHeader.getByRole('combobox', { name: studioName('machine') })).toBeVisible();
   await expect(menu.getByRole('menuitem').first()).toBeVisible();
-  await expect(menu.getByRole('menuitem', { name: 'Run', exact: true })).toHaveCount(0);
+  await expect(menu.getByRole('menuitem', { name: studioName('run'), exact: true })).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath('runs-minimum-menu.png') });
   await page.keyboard.press('Escape');
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -146,17 +145,17 @@ test('the saved Train field, map and Runs share sweep values and row identity', 
   await mapStep(page, 'train').click();
   const removal = page.getByRole('dialog', { name: 'Remove 4 training runs?', exact: true });
   await enter(rateText, '0.00275');
-  await removal.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await removal.getByRole('button', { name: studioName('cancel'), exact: true }).click();
   await expect(rateText).toHaveValue('0.001, 0.00275, 0.003');
   await expect(table).toHaveAttribute('aria-rowcount', '7');
   await enter(rateText, '0.00275');
-  await removal.getByRole('button', { name: 'Remove', exact: true }).click();
+  await removal.getByRole('button', { name: studioName('remove'), exact: true }).click();
   await expect(rateText).toHaveValue('0.00275');
   await expect(rate.getByRole('button', { name: 'Learning Rate kind: Value', exact: true })).toBeVisible();
   await expect(table).toHaveAttribute('aria-rowcount', '3');
   await expect(sweepLabel(card, 'Learning Rate')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Back', exact: true }).click();
-  await page.getByRole('button', { name: 'Forward', exact: true }).click();
+  await page.getByRole('button', { name: studioName('back'), exact: true }).click();
+  await page.getByRole('button', { name: studioName('forward'), exact: true }).click();
   await expect(mapStep(page, 'train')).toHaveAttribute('aria-pressed', 'true');
   await expect(selected).toHaveCount(2);
   const { plan: reduced } = await readPlan(request, projectPath);
@@ -182,7 +181,7 @@ test('Add Sweep goes to a nested field and sweeps it only by the text it commits
   const text = b1.getByRole('textbox', { name: 'B1', exact: true });
   const chooseB1 = async () => {
     await card.getByRole('button', { name: 'Add Sweep Train' }).click();
-    await page.getByRole('menu', { name: 'Add Sweep' }).getByRole('menuitem', { name: 'Optimizer', exact: true }).click();
+    await page.getByRole('menu', { name: studioName('newSweep') }).getByRole('menuitem', { name: 'Optimizer', exact: true }).click();
     await page.getByRole('menu', { name: 'Optimizer' }).getByRole('menuitem', { name: 'B1', exact: true }).click();
     await expect(text).toBeFocused();
     await expect(b1.getByRole('button', { name: 'B1 kind: Sweep', exact: true })).toBeVisible();
@@ -213,7 +212,7 @@ test("a field's kind menu puts it in Sweep kind and writes nothing until its tex
   const value = await text.inputValue();
   const before = await train();
   await b2.getByRole('button', { name: 'B2 kind: Value', exact: true }).click();
-  await page.getByRole('menuitemradio', { name: 'Sweep', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: studioName('sweep'), exact: true }).click();
   await expect(text).toBeFocused();
   await expect(b2.getByRole('button', { name: 'B2 kind: Sweep', exact: true })).toBeVisible();
   await expect(text).toHaveValue(value);
@@ -228,16 +227,16 @@ test('an addressed Model numeric field authors a step sweep from the inspector',
   const { snapshot, projectPath } = await seedManagedProject(request, [model, task, objective, train]);
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('navigation', { name: 'Details', exact: true }).getByRole('tab', { name: 'Model', exact: true }).click();
+  await page.getByRole('navigation', { name: studioName('details'), exact: true }).getByRole('tab', { name: studioName('model'), exact: true }).click();
   // The inspector first projects the authored fields, then the selected run's; only the latter can sweep.
   const runFields = page.waitForResponse((response) => response.url().endsWith('/model/fields')
     && 'run' in JSON.parse(response.request().postData() ?? '{}'));
-  await page.getByRole('tabpanel', { name: 'Model', exact: true })
+  await page.getByRole('tabpanel', { name: studioName('model'), exact: true })
     .getByRole('article', { name: 'Point mass', exact: true }).locator('header').click();
   const field = page.getByRole('region', { name: 'Mass field', exact: true });
   await runFields;
   await field.getByRole('button', { name: 'Mass kind: Value', exact: true }).click();
-  await page.getByRole('menuitemradio', { name: 'Sweep', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: studioName('sweep'), exact: true }).click();
   const text = field.getByRole('textbox', { name: 'Mass', exact: true });
   await expect(text).toBeFocused();
   await enter(text, '1, 2');
@@ -254,15 +253,15 @@ test('an authored component range reopens as its exact rule and To List keeps ro
   await page.goto(`/?project=${snapshot.project_id}`);
   await page.reload();
   await mapStep(page, 'train').click();
-  await page.getByRole('navigation', { name: 'Details', exact: true }).getByRole('tab', { name: 'Model', exact: true }).click();
-  await page.getByRole('tabpanel', { name: 'Model', exact: true })
+  await page.getByRole('navigation', { name: studioName('details'), exact: true }).getByRole('tab', { name: studioName('model'), exact: true }).click();
+  await page.getByRole('tabpanel', { name: studioName('model'), exact: true })
     .getByRole('article', { name: 'Point mass', exact: true }).locator('header').click();
   const field = page.getByRole('region', { name: 'Mass field', exact: true });
-  await expect(field.getByRole('textbox', { name: 'First', exact: true })).toHaveValue('1.000123456789');
-  await expect(field.getByRole('textbox', { name: 'Last', exact: true })).toHaveValue('2.000987654321');
-  await expect(field.getByRole('textbox', { name: 'Count', exact: true })).toHaveValue('3');
+  await expect(field.getByRole('textbox', { name: studioName('first'), exact: true })).toHaveValue('1.000123456789');
+  await expect(field.getByRole('textbox', { name: studioName('rangeLast'), exact: true })).toHaveValue('2.000987654321');
+  await expect(field.getByRole('textbox', { name: studioName('rangeCount'), exact: true })).toHaveValue('3');
   const { plan: authored } = await readPlan(request, projectPath);
-  await field.getByRole('button', { name: 'To List', exact: true }).click();
+  await field.getByRole('button', { name: studioName('toList'), exact: true }).click();
   await expect(field.getByRole('textbox', { name: 'Mass', exact: true })).toHaveValue(/^1\.000123456789, .+, 2\.000987654321$/);
   const { plan: listed } = await readPlan(request, projectPath);
   expect(listed.rows).toEqual(authored.rows);
@@ -272,23 +271,23 @@ test('a press on a run\'s row shows that run\'s Results, and a reload keeps it',
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
-  const table = page.getByRole('table', { name: 'Runs' });
+  const table = page.getByRole('table', { name: studioName('runs') });
   const rate = page.getByRole('region', { name: 'Learning Rate field', exact: true });
   await authorLearningRateSweep(rate);
   await enter(rate.getByRole('textbox', { name: 'Learning Rate Value', exact: true }), '0.001, 0.003');
   await expect(table).toHaveAttribute('aria-rowcount', '3');
   const admission = page.waitForResponse((response) => response.request().method() === 'POST'
     && new URL(response.url()).pathname === `${projectPath}/train-runs`);
-  await page.getByRole('button', { name: 'Run', exact: true }).click();
+  await page.getByRole('button', { name: studioName('run'), exact: true }).click();
   const accepted = await admission;
   expect(accepted.status(), await accepted.text()).toBe(202);
   const jobs = ((await accepted.json()) as { items: { job_id: string }[] }).items.map(({ job_id }) => job_id);
-  await expect(table.getByText('Done', { exact: true })).toHaveCount(2, { timeout: jobTimeout });
+  await expect(table.getByText(studioRunStatus('succeeded'), { exact: true })).toHaveCount(2, { timeout: jobTimeout });
 
-  const status = (index: number) => table.locator('tbody tr[data-index]').nth(index).getByRole('cell').filter({ hasText: 'Done' });
+  const status = (index: number) => table.locator('tbody tr[data-index]').nth(index).getByRole('cell').filter({ hasText: studioRunStatus('succeeded') });
   await status(0).click();
   await openResultsSlot(page);
-  const results = page.locator('[data-slot="secondary"]').getByRole('region', { name: 'Results', exact: true }).last();
+  const results = page.locator('[data-slot="secondary"]').getByRole('region', { name: studioName('results'), exact: true }).last();
   const shown = async () => {
     const history = metricPlot(results, 'train_loss').getByRole('img').locator('[data-result-attempt]');
     await expect(history.locator('polyline')).toBeAttached({ timeout: jobTimeout });

@@ -3,9 +3,8 @@ import type {
   StudioJobSubmission, StudioProjectDocument, } from '../../src/generated/studioContracts';
 import { enter, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { submittedFor, trainPlan } from './fixtures/stored';
-import { written } from './fixtures/studioKeyboard';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { runsPanel, tab, windowInspector, written } from './fixtures/page';
+import { studioName } from '../../src/components/activity/studioVocabulary';
 
 test('saves and runs managed optimizer and attachment sweeps', { tag: '@jobs' }, async ({ page, request, studio }, info) => {
   const { snapshot, projectPath, configuration } = await seedManagedProject(request, []);
@@ -23,8 +22,8 @@ test('saves and runs managed optimizer and attachment sweeps', { tag: '@jobs' },
   };
   await page.goto(url);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Runs', exact: true }).click();
-  const training = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  await tab(page, 'runs').click();
+  const training = windowInspector(page);
   const rate = training.getByRole('textbox', { name: 'Learning Rate Value', exact: true });
   await expect(rate).toHaveValue('0.001');
   /** The values the Train's runs take on each of its axes, by axis, as the plan gives them. */
@@ -43,9 +42,9 @@ test('saves and runs managed optimizer and attachment sweeps', { tag: '@jobs' },
   await written(page, projectPath, () => enter(rate, 'geomspace(0.001, 0.004, 2)'));
   expect((await swept())['learning-rate']).toEqual([0.001, 0.004]);
 
-  const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
+  const model = page.getByRole('tabpanel', { name: studioName('model'), exact: true });
+  const inspector = windowInspector(page);
+  await tab(page, 'model').click();
   await model.locator('[data-id="wrapper"] header').dblclick();
   await model.locator('[data-id="controller"] header').dblclick();
   const fieldResponse = (hasEdit: boolean) => page.waitForResponse((response) => {
@@ -60,7 +59,7 @@ test('saves and runs managed optimizer and attachment sweeps', { tag: '@jobs' },
   const factor = inspector.getByRole('textbox', { name: 'Factor', exact: true });
   await expect(factor).toHaveValue('1');
   await inspector.getByRole('button', { name: 'Factor kind: Value', exact: true }).click();
-  await page.getByRole('menuitemradio', { name: 'Sweep', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: studioName('sweep'), exact: true }).click();
   const factorEdit = fieldResponse(true);
   await written(page, projectPath, () => enter(factor, 'linspace(0.5, 1, 2)'));
   const prepared = await factorEdit;
@@ -76,21 +75,21 @@ test('saves and runs managed optimizer and attachment sweeps', { tag: '@jobs' },
   expect(new Set(before.rows.map(({ request_id }) => request_id)).size).toBe(4);
   await page.reload();
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Runs', exact: true }).click();
+  await tab(page, 'runs').click();
   await expect(rate).toHaveValue('geomspace(0.001, 0.004, 2)');
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
+  await tab(page, 'model').click();
   // The reloaded window reopens the Model where it was left, inside the controller.
-  await expect(model.getByRole('navigation', { name: 'Model Path', exact: true }).getByRole('button'))
+  await expect(model.getByRole('navigation', { name: studioName('modelPath'), exact: true }).getByRole('button'))
     .toHaveText(['', '› Wrapper', '› Controller']);
   await model.getByRole('button', { name: 'Attachment Scale', exact: true }).click();
   await expect(factor).toHaveValue('linspace(0.5, 1, 2)');
-  await page.getByRole('tab', { name: 'Runs', exact: true }).click();
-  const runs = page.getByRole('tabpanel', { name: 'Runs', exact: true });
+  await tab(page, 'runs').click();
+  const runs = runsPanel(page);
   const first = before.rows[0];
-  await runs.getByRole('table', { name: 'Runs' }).getByRole('button').first().click();
+  await runs.getByRole('table', { name: studioName('runs') }).getByRole('button').first().click();
   const response = page.waitForResponse((response) =>
     response.request().method() === 'POST' && new URL(response.url()).pathname === runsPath);
-  await runs.getByRole('button', { name: 'Run', exact: true }).click();
+  await runs.getByRole('button', { name: studioName('run'), exact: true }).click();
   const admitted = await response;
   expect(admitted.status(), await admitted.text()).toBe(202);
   const items = submittedFor((await admitted.json() as StudioJobSubmission).items, first.key.step);

@@ -136,7 +136,7 @@ from feedbax.planner.project_plan import (
 )
 from feedbax.planner.compile_session import CompiledSteps, StepAt
 from feedbax.planner.figure_names import dataset_view_names
-from feedbax.planner.project_plan_io import run_key
+from feedbax.planner.plan_requests import run_key
 from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts, trial_labels
 from feedbax.contracts.project_resolution import ProjectDiagnostic
 from feedbax.contracts.project_sources import pointer
@@ -158,7 +158,7 @@ from feedbax.contracts.request_refs import (
 from feedbax.contracts.request_specs import (
     DocumentTrainingRequestSpec, EvaluationRequestSpec, RenderRequestSpec, SynthesisRequestSpec,
 )
-from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
+from feedbax.contracts.task_document import TaskSource
 from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.dataset import Dataset
@@ -1151,7 +1151,7 @@ def plan_map(
         analysis_elements=[
             StudioPlanElement(
                 key=StudioSavedTrainKey.model_validate(run, from_attributes=True),
-                name=name, kind=requests[0].kind,
+                name=name, label=requests[0].label, kind=requests[0].kind,
                 view=view_reference(run, name, requests[0].outputs),
                 requests=[
                     StudioPlanElementRequest(
@@ -1177,7 +1177,7 @@ def plan_map(
     )
 
 
-def _synthesis_task(plan: ProjectPlan, run: PlannedRun) -> TaskDocument | PythonTaskSelection | None:
+def _synthesis_task(plan: ProjectPlan, run: PlannedRun) -> TaskSource | None:
     spec = decode_request(plan.requests[run.request_id], plan.documents.__getitem__).spec
     return spec.trial_documents.task_source if isinstance(spec, SynthesisRequestSpec) else None
 
@@ -1858,9 +1858,11 @@ class ProjectPlanService:
         """Read one saved revision and its request-scoped attempt evidence: of ``steps`` and the steps they read, or
         of every step. Waits for the compile of those steps only. ``status`` hears when the results check starts."""
         settled = self.folders.read_plan(project_id, revision=revision, source_runs=source_runs, steps=steps)
-        phases.mark("compile", steps=len(
-            settled.plan.steps if steps is None else {at for step in steps for at in settled.plan.closure(step)}
-        ))
+        phases.mark(
+            "compile",
+            steps=len(settled.plan.steps if steps is None else {at for step in steps for at in settled.plan.closure(step)}),
+            computed=sum(settled.computed.values()),
+        )
         checked = None if steps is None else admission_steps(settled.plan, steps)
         runs = sum(
             isinstance(row, PlannedAnalyzeRun | PlannedRun)
@@ -2390,7 +2392,7 @@ class ProjectPlanService:
         try:
             return result.replay(
                 body.show, checkpoint=body.checkpoint, replicate=body.replicate,
-                components=self.folders.components, set_choices=choices or None,
+                components=self.folders.registries.components, set_choices=choices or None,
             )
         except CannotRun as error:
             raise ProjectFolderInvalid(str(error)) from error

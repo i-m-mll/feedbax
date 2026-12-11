@@ -1,8 +1,6 @@
 """Choose exact Train products by final metrics through saved Plan and Host."""
 
-import pytest
 
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.contracts.jobs import JobStatus
 from feedbax.contracts.project import Project
 from feedbax.contracts.run_rule import metric_condition_holds
@@ -17,19 +15,15 @@ from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.host import job_row, token, wait_until
 from tests.support.saved_project import save_project
 from tests.support.saved_update_series import definition
+from tests.support.application_registry import new_application_registry_bundle
 
 
-@pytest.fixture
-def host(inline_host):
-    return inline_host
-
-
-def test_final_metric_condition_excludes_one_replicated_candidate(host, tmp_path, monkeypatch):
+def test_final_metric_condition_excludes_one_replicated_candidate(inline_host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     bundle = new_application_registry_bundle()
-    folders = ProjectFolderService(tmp_path / "projects", operations=bundle.operations)
-    jobs = JobService(host, bundle)
+    folders = ProjectFolderService(tmp_path / "projects", bundle)
+    jobs = JobService(inline_host, bundle)
     service = ProjectPlanService(folders, jobs)
     raw = definition("last")
     train = raw["steps"]["train"]
@@ -88,7 +82,7 @@ def test_final_metric_condition_excludes_one_replicated_candidate(host, tmp_path
         for item in admitted.items:
             assert item.disposition == "admitted", item
             row = wait_until(lambda: (
-                current if (current := job_row(host, item.job_id))["outcome"] is not None else None
+                current if (current := job_row(inline_host, item.job_id))["outcome"] is not None else None
             ))
             attempts[row["request"]] = row
         return attempts
@@ -110,7 +104,7 @@ def test_final_metric_condition_excludes_one_replicated_candidate(host, tmp_path
         folders, saved, run_keys=(pass_run.key, gathered.key.run), token=token("metric-chosen-only"),
     ))
     assert not any(row["request"] == next(run.request_id for run in evaluations if run.key == zero)
-                   for row in host.jobs(project=saved.project_id))
+                   for row in inline_host.jobs(project=saved.project_id))
     results.update(settle(jobs.admit_plan(folders, saved, run_keys=(zero,), token=token("metric-false"))))
     view = SuccessView(ImmutableArtifactBlobProvider(saved.store_path))
     rows = {row.key: row for row in service.read(project, revision=None).status_rows()}
@@ -124,7 +118,7 @@ def test_final_metric_condition_excludes_one_replicated_candidate(host, tmp_path
         else:
             assert result["state"] == "not_chosen", result["outcome"]
             assert rows[run.key].status is JobStatus.NOT_CHOSEN
-            assert not any(event["kind"] == "assigned" for event in host.events(projects=[saved.project_id], limit=1000)["events"]
+            assert not any(event["kind"] == "assigned" for event in inline_host.events(projects=[saved.project_id], limit=1000)["events"]
                            if event["job_id"] == result["id"])
         assert metric_condition_holds(
             run.inputs["subject"].member.reference.conditions, lambda _: 0.1,

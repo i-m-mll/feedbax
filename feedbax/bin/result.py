@@ -6,14 +6,12 @@ from __future__ import annotations
 import argparse
 from uuid import uuid4
 
-from .project_commands import CommandBackend, CommandOutput
+from .project_commands import CommandBackend, CommandOutput, project_failures
 
 
 def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
-    from feedbax.contracts.project_io import ProjectReadError
-    from feedbax.host import HostError
-    from feedbax.jobs import JobConflict, RunsUnconfirmed
-    from feedbax.project_folder import ProjectFolderInvalid, ProjectRevisionConflict
+    from feedbax.jobs import RunsUnconfirmed
+    from feedbax.project_folder import ProjectRevisionConflict
     from feedbax.web.services.result_keeping import ResultKeepingRefused
 
     try:
@@ -31,14 +29,13 @@ def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend
     except ProjectRevisionConflict as error:
         output.error("project_changed", f"{error} Run the command again.", path=args.project_dir, address=args.project_dir)
         return 2
-    except (HostError, JobConflict, OSError, ProjectFolderInvalid, ProjectReadError) as error:
+    except project_failures() as error:
         output.failure(error, path=args.project_dir)
         return 2
 
 
 def _keep(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend, *, keep: bool) -> int:
-    from feedbax.application.stored_regions import project_holders
-    from feedbax.contracts.result_address import AddressProblem, ResultAddress
+    from feedbax.contracts.result_address import AddressProblem, ResultAddress, project_holders
     from feedbax.contracts.jobs import StudioSubmissionActor
     from feedbax.contracts.result_keeping import StudioKeptRemoved, StudioResultKeepSaved
     from feedbax.web.services.result_keeping import KeptResults, MarkedNotKept, kept_results
@@ -49,7 +46,9 @@ def _keep(args: argparse.Namespace, output: CommandOutput, backend: CommandBacke
     targets = []
     for text in args.addresses:
         try:
-            target = project_holders(project).resolve(ResultAddress.parse(text), project.steps)
+            target = project_holders(
+                project, regions=backend.state.project_folders.regions,
+            ).resolve(ResultAddress.parse(text), project.steps)
         except ValueError as error:
             output.error("unknown_address", str(error), path=text, address=text)
             return 2
@@ -106,7 +105,7 @@ def _recompute(args: argparse.Namespace, output: CommandOutput, backend: Command
 
     view = backend.read_project(args.project_dir, args.addresses, status=output.status)
     plan = view.settled.plan
-    targets = _targets(output, plan, args.addresses, None)
+    targets = _targets(output, plan, args.addresses, None, backend.state.project_folders.regions)
     if isinstance(targets, int):
         return targets
     runs: dict = {}

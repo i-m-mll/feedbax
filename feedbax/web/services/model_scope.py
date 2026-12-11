@@ -5,13 +5,13 @@ from dataclasses import replace
 
 from pydantic import JsonValue
 
-from feedbax.application.stored_regions import compose_document
 from feedbax.contracts.project_sweep import patched_set_fields
 from feedbax.contracts.model_edit import ListedRuns, ModelEditAsked, ModelEditRequest, SetField
-from feedbax.contracts.project import Project, SetDocumentValue, step_set_fields
-from feedbax.contracts.project_resolution import ProjectDiagnostic, RunKey
+from feedbax.contracts.project import Project, SetDocumentValue, step_set_fields, value_at
+from feedbax.contracts.project_resolution import ProjectDiagnostic, RunKey, compose_document
 from feedbax.contracts.project_sources import ValueSource, pointer
 from feedbax.contracts.result_address import family_documents
+from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.set_document import read_set
 from feedbax.contracts.studio_scope import StoreKind
 from feedbax.contracts.stored_model import model_member_order
@@ -26,7 +26,9 @@ from feedbax.web.services.trial_scope import (
 )
 
 
-def _observed_model(plan: ProjectPlan, project: Project, key: RunKey, document: str) -> object:
+def _observed_model(
+    plan: ProjectPlan, project: Project, key: RunKey, document: str, regions: StoredRegionResolver,
+) -> object:
     row = plan.row(key)
     if row is None:
         return None
@@ -41,10 +43,12 @@ def _observed_model(plan: ProjectPlan, project: Project, key: RunKey, document: 
     if document in row.followed_documents:
         subject = next((run.inputs.get("subject") for run in plan.runs if run.key == key), None)
         if subject is not None and subject.producer is not None and subject.producer != key:
-            return _observed_model(plan, project, subject.producer, document)
+            return _observed_model(plan, project, subject.producer, document, regions)
     if document not in row.document_uses:
         return row.problems
-    composed = compose_document(plan.variant_projects.get(key.variant, project).documents.get, document)
+    composed = compose_document(
+        plan.variant_projects.get(key.variant, project).documents.get, document, regions=regions,
+    )
     return (composed.detail if isinstance(composed, ProjectDiagnostic) else composed.payload, row.problems)
 
 
@@ -58,25 +62,13 @@ def _selected(plan: ProjectPlan, body: ModelEditRequest, variant: str) -> frozen
     return frozenset(row.key for row in plan.rows if row.key.variant == variant and row.key.step in steps)
 
 
-def _read_field(model: object, parts: tuple[str, ...]) -> JsonValue:
-    value = model
-    for part in parts:
-        if isinstance(value, dict):
-            value = value.get(part)
-        elif isinstance(value, list) and part.isdigit() and int(part) < len(value):
-            value = value[int(part)]
-        else:
-            return None
-    return value
-
-
 def _overridden_fields(
     project: Project, plan: ProjectPlan, body: ModelEditRequest, selected: frozenset[RunKey],
-    operation: SetField, after: dict,
+    operation: SetField, after: dict, regions: StoredRegionResolver,
 ) -> tuple[frozenset[RunKey], list[tuple[StoreKind, str, str, StoredEdit]]]:
     parts = operation.address.stored_path()
     path = pointer(parts)
-    value = _read_field(after, parts)
+    value = value_at(after, parts)[1]
     field = f"/payload/trial_documents/model{path}"
     remaining = set(selected)
     sources: dict[ValueSource, JsonValue] = {}
@@ -88,7 +80,7 @@ def _overridden_fields(
             or origin.kind == "document" and origin.axis is not None and origin.value is not None
         ):
             remaining.discard(key)
-            sources[origin] = _read_field(_observed_model(plan, project, key, body.document), parts)
+            sources[origin] = value_at(_observed_model(plan, project, key, body.document, regions), parts)[1]
     alternatives = []
     for source, before in sources.items():
         if source.kind == "document":
@@ -96,6 +88,7 @@ def _overridden_fields(
             stored = set_entry_write(
                 project, source.name, source.value,
                 entry.differences | {path: SetDocumentValue(value=value)}, set_readers(project, source.name),
+                regions=regions,
             )
             alternatives.append(("set_entry", "Set Entry", f"{source.name}:{source.value}", stored))
         elif (file := source_value_file(project, source, before, value)) is not None:
@@ -115,6 +108,7 @@ def model_edit_store(
         if body.store_choice is not None:
             raise ProjectRevisionConflict("project", body.revision)
         return model_document_store(folders, project_id, project, body, before, after)
+    regions = folders.regions
     settled = folders.read_plan(project_id, revision=body.revision)
     plan = settled.plan
     selected = _selected(plan, body, body.variant or plan.variants[0])
@@ -137,7 +131,7 @@ def model_edit_store(
     tracked = folders.read_plan(project_id, revision=body.revision, source_runs=observed).plan
 
     def observation(plan: ProjectPlan, project: Project, key: RunKey) -> tuple[object, list]:
-        value = _observed_model(plan, project, key, body.document)
+        value = _observed_model(plan, project, key, body.document, regions)
         payload = value[0] if isinstance(value, tuple) and value else value
         return value, sorted(model_member_order(payload))
 
@@ -185,30 +179,32 @@ def model_edit_store(
                 readers = set_readers(project, named.set)
 
                 def set_reach(stored: StoredEdit) -> frozenset[RunKey]:
-                    return reach(stored) | _trial_reach(project, plan, stored)
+                    return reach(stored) | _trial_reach(project, plan, stored, regions)
 
-                broad = scoped_model_store(project, only_readers(readers), row, after)
+                broad = scoped_model_store(project, only_readers(readers), row, after, regions=regions)
                 preferred = EditStore("set_entry", "Set Entry", named.set, set_reach(broad), broad)
-                narrow = scoped_model_store(project, body, row, after) if body.step in readers else broad
+                narrow = scoped_model_store(project, body, row, after, regions=regions) if body.step in readers else broad
                 options = [
                     EditStore("selected_readers", "Selected Readers", named.set, set_reach(narrow), narrow),
                 ] if narrow != broad else []
                 if body.entry is not None and not preferred.runs and body.store_choice is None:
                     return preferred.value
             else:
-                stored = scoped_model_store(project, body, row, after)
+                stored = scoped_model_store(project, body, row, after, regions=regions)
                 preferred = EditStore("sweep_value", "Sweep Value", f"{body.step}:{named.axis}:{named.value}", reach(stored), stored)
                 options = []
         else:
             remaining = selected
             alternatives = []
             if isinstance(body.command.operation, SetField) and isinstance(row.scope, ListedRuns):
-                remaining, alternatives = _overridden_fields(project, tracked, body, selected, body.command.operation, after)
+                remaining, alternatives = _overridden_fields(
+                    project, tracked, body, selected, body.command.operation, after, regions,
+                )
             recipient = (
                 replace(row, scope=ListedRuns(kind="rows", rows=tuple(sorted(key.row for key in remaining))))
                 if remaining and remaining != selected else row
             )
-            stored = scoped_model_store(project, body, recipient, after) if remaining else StoredEdit([])
+            stored = scoped_model_store(project, body, recipient, after, regions=regions) if remaining else StoredEdit([])
             preferred = EditStore("other_runs", "Other Runs", body.step, reach(stored), stored)
             options = [EditStore(kind, label, source, reach(edit), edit) for kind, label, source, edit in alternatives]
             if not preferred.runs and len(options) == 1 and options[0].runs == selected:
@@ -221,7 +217,9 @@ def model_edit_store(
     return ModelEditAsked(status="asked", store_choices=chosen) if isinstance(chosen, list) else chosen.value
 
 
-def _trial_reach(project: Project, plan: ProjectPlan, stored: StoredEdit) -> frozenset[RunKey]:
+def _trial_reach(
+    project: Project, plan: ProjectPlan, stored: StoredEdit, regions: StoredRegionResolver,
+) -> frozenset[RunKey]:
     """The runs of the steps whose Sets in trials read other entries once ``stored`` is made: their Model is the same
     document, so the observed Model does not show them."""
     if not (stored.files or stored.created):
@@ -229,7 +227,7 @@ def _trial_reach(project: Project, plan: ProjectPlan, stored: StoredEdit) -> fro
     candidate = preview_stored(project, stored)
 
     def content(of: Project, name: str) -> object:
-        composed = compose_document(of.documents.get, name)
+        composed = compose_document(of.documents.get, name, regions=regions)
         return composed if isinstance(composed, ProjectDiagnostic) else composed.payload
 
     def uses(of: Project, step: str) -> set[tuple[str, str]]:

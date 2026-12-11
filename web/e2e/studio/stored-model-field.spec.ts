@@ -1,21 +1,21 @@
 import { expect, test } from './fixtures/studio';
 import type { ModelFieldResponse } from '../../src/generated/studioContracts';
 import { enter, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
-import { chooseStepKind, readSaved, written } from './fixtures/studioKeyboard';
+import { readSaved, windowInspector, written } from './fixtures/page';
+import { chooseStepKind } from './fixtures/studioKeyboard';
 import { placeFromLibrary } from './fixtures/controls';
 import { modelField, modelFields } from './fixtures/serviceViews';
 import { trainPlan } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
 
 test('reopens a Model duration range and an integer sample in their saved forms', { tag: '@slow' }, async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, []);
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
-  await page.getByRole('button', { name: 'New Step', exact: true }).click();
+  await page.getByRole('button', { name: studioName('newStep'), exact: true }).click();
   await chooseStepKind(page, 'Train');
   await mapStep(page, 'train').click();
-  const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const model = page.getByRole('tabpanel', { name: studioName('model'), exact: true });
+  const inspector = windowInspector(page);
   const tau = inspector.getByRole('region', { name: 'Tau field', exact: true });
   const tauText = tau.getByRole('textbox', { name: 'Tau', exact: true });
   const hidden = inspector.getByRole('textbox', { name: 'Hidden size', exact: true });
@@ -26,7 +26,7 @@ test('reopens a Model duration range and an integer sample in their saved forms'
   await expect(tauText).toHaveValue('0.03 s');
   await save(() => enter(tauText, 'linspace(20 ms, 40 ms, 3)'));
   await expect(tauText).toHaveValue('linspace(0.02 s, 0.04 s, 3)');
-  await save(() => enter(tau.getByRole('textbox', { name: 'Count', exact: true }), '4'));
+  await save(() => enter(tau.getByRole('textbox', { name: studioName('rangeCount'), exact: true }), '4'));
   await expect(tauText).toHaveValue('linspace(0.02 s, 0.04 s, 4)');
   await save(() => enter(hidden, 'sample(choice(8, 12), 4)'));
   await expect(hidden).toHaveValue('sample(choice(8, 12, per=run), 4)');
@@ -48,12 +48,12 @@ test('reopens a Model duration range and an integer sample in their saved forms'
 test('edits and reopens a stored Model field sweep through project history', { tag: '@slow' }, async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, []);
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
-  await page.getByRole('button', { name: 'New Step', exact: true }).click();
+  await page.getByRole('button', { name: studioName('newStep'), exact: true }).click();
   await chooseStepKind(page, 'Train');
   await mapStep(page, 'train').click();
 
-  const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: 'Model', exact: true });
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: studioName('model'), exact: true });
+  const inspector = windowInspector(page);
   const hidden = inspector.getByRole('textbox', { name: 'Hidden size', exact: true });
   await placeFromLibrary(page, 'GRU');
   const gru = await model.locator('.react-flow__node').filter({ hasText: 'GRU' }).getAttribute('data-id');
@@ -78,7 +78,7 @@ test('edits and reopens a stored Model field sweep through project history', { t
   const valueMenu = inspector.getByRole('button', { name: 'Hidden size kind: Value' });
   await valueMenu.click();
   await expect(page.getByRole('menuitemradio')).toHaveText(['Value', 'Sweep']);
-  await page.getByRole('menuitemradio', { name: 'Sweep', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: studioName('sweep'), exact: true }).click();
   await expect(hidden).toBeFocused();
   await save(() => enter(hidden, '64, 96, 128'));
   await expect(inspector.getByText('128', { exact: true })).toBeVisible();

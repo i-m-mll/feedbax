@@ -13,23 +13,6 @@ function alternateModel(files: readonly NamedFileCreation[], id: string): NamedF
   return copies.map((file, index) => ({ ...file, id: keys[index]! }));
 }
 
-/** Trains `alpha` and `beta` copied from the managed Train, `gamma` based on `alpha`, and `other` with its own Model. */
-export const sharedModelUsers = seed('project-window-keyboard-shared-model-users', {
-  bases: () => [canonical('managed-files')],
-  files: ([managed]) => {
-    const files = thaw(managed!);
-    const [model, task, objective, train] = files;
-    if (train?.kind !== 'step') throw new Error('The managed project has no Train fourth');
-    return [
-      model!, task!, objective!,
-      { ...train, id: 'alpha', step: { ...train.step, label: 'Alpha' } },
-      { ...train, id: 'beta', step: { ...train.step, label: 'Beta' } },
-      { kind: 'step', id: 'gamma', step: { kind: 'train', label: 'Gamma', base: { step: 'alpha' } } },
-      ...alternateModel(files, 'other'),
-    ];
-  },
-});
-
 /** The managed project and a Train `third` with a Model, Task and Objective of its own. */
 export const thirdModel = seed('project-window-keyboard-third-model', {
   bases: () => [canonical('managed-files')],

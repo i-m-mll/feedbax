@@ -1,7 +1,6 @@
 import pytest
 
 from feedbax.contracts.validation import is_sha256_digest, validate_sha256
-from feedbax.contracts.spec_storage import validate_sha256 as storage_validate_sha256
 
 
 @pytest.mark.parametrize(
@@ -18,4 +17,3 @@ def test_sha256_digest_accepts_and_returns_lowercase_hex() -> None:
 
     assert is_sha256_digest(digest)
     assert validate_sha256(digest, field_name="identity") == digest
-    assert storage_validate_sha256(digest, field_name="identity") == digest

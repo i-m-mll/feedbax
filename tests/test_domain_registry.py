@@ -1,15 +1,11 @@
 from __future__ import annotations
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
-from feedbax.component_registry import ComponentRegistry, DomainRegistry, builtin_domain_registry
+from feedbax.component_registry import DomainRegistry
 from feedbax.contracts.domain import (
     ACAUSAL_DOMAIN_ID,
     CAUSAL_DOMAIN_ID,
-    DOMAIN_REGISTRY_PAYLOAD_SCHEMA_ID,
-    DOMAIN_REGISTRY_PAYLOAD_SCHEMA_VERSION,
     PENZAI_DOMAIN_ID,
     DomainMeta,
     EditorCapability,
@@ -17,8 +13,7 @@ from feedbax.contracts.domain import (
 )
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from tests.support.graph_compiler_test_support import spec_to_graph
-from feedbax.contracts.migrations import UnsupportedSpecVersion, default_spec_registry
-from feedbax.web.api import domains as domains_api
+from tests.support.application_registry import installed_component_registry
 
 
 def _domain(domain_id: str) -> DomainMeta:
@@ -46,24 +41,8 @@ def test_domain_registry_rejects_duplicate_and_invalid_ids() -> None:
         _domain("feedbax.spec.not-a-domain")
 
 
-def test_domains_api_returns_versioned_builtin_payload() -> None:
-    app = FastAPI()
-    app.include_router(domains_api.router, prefix="/api/domains")
-    client = TestClient(app)
-
-    response = client.get("/api/domains")
-
-    assert response.status_code == 200
-    payload = response.json()["data"]
-    assert payload["schema_id"] == DOMAIN_REGISTRY_PAYLOAD_SCHEMA_ID
-    assert payload["schema_version"] == DOMAIN_REGISTRY_PAYLOAD_SCHEMA_VERSION
-    assert [domain["id"] for domain in payload["domains"]] == [
-        domain.id for domain in builtin_domain_registry().list_all()
-    ]
-
-
 def test_component_definitions_carry_domain_metadata() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
 
     for definition in registry.list_all():
         assert definition.domain.startswith("feedbax.domain.")
@@ -86,7 +65,7 @@ def test_acausal_missing_interior_error_names_domain() -> None:
     )
 
     with pytest.raises(ValueError) as exc_info:
-        spec_to_graph(graph, ComponentRegistry())
+        spec_to_graph(graph, installed_component_registry())
 
     message = str(exc_info.value)
     assert "requires an acausal interior" in message
@@ -106,16 +85,5 @@ def test_subgraph_missing_interior_behavior_remains_unchanged() -> None:
     )
 
     with pytest.raises(ValueError, match="Subgraph node 'nested' requires a subgraph"):
-        spec_to_graph(graph, ComponentRegistry())
+        spec_to_graph(graph, installed_component_registry())
 
-
-def test_domain_payload_schema_rejects_unknown_old_version() -> None:
-    with pytest.raises(UnsupportedSpecVersion, match="migration_intentionally_absent=yes"):
-        default_spec_registry.migrate(
-            "DomainRegistryPayload",
-            {
-                "schema_id": DOMAIN_REGISTRY_PAYLOAD_SCHEMA_ID,
-                "schema_version": "feedbax.spec.domain.v0",
-                "domains": [],
-            },
-        )

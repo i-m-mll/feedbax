@@ -69,16 +69,12 @@ class TemplateBuilderIssue:
 
 class ComponentRegistry:
     def __init__(
-        self, declarations: Iterable[tuple[type[ComponentOwner], DistributionSource]] | None = None,
+        self, declarations: Iterable[tuple[type[ComponentOwner], DistributionSource]],
     ) -> None:
         self._components = DeclarationRegistry[DeclaredComponent]("component")
         self._component_migrations: Dict[tuple[str, int | str | None], ComponentMigration] = {}
         self._migration_owners: Dict[str, set[str]] = {}
         self._history_names: dict[str, type] = {}
-        if declarations is None:
-            from feedbax.plugins.bootstrap import installed_declarations
-
-            declarations = installed_components(installed_declarations())
         self.register_declarations(declarations)
 
     def register_declarations(
@@ -147,7 +143,7 @@ class ComponentRegistry:
             {name: meta.revision for name, meta in components.items()},
         )
         for target in changed_targets.intersection(components.keys()):
-            state = components.resolve(target).value
+            state = components.record(target).value
             components.replace_value(
                 target, self._with_migrations(state, self._migration_infos_for_target(target, migrations.values())),
             )
@@ -195,7 +191,7 @@ class ComponentRegistry:
         self._components.seal()
 
     def declaration_record(self, key: str) -> ResolvedDeclaration[DeclaredComponent]:
-        return self._components.resolve(key)
+        return self._components.record(key)
 
     def _component(self, key: str) -> DeclaredComponent | None:
         try:
@@ -366,32 +362,11 @@ class ComponentRegistry:
             meta = self.declaration_record(matches[0].name).value
         return meta.name, meta.params.dump(component), meta.revision
 
-    def component_classification(self) -> dict[str, str]:
-        """Return the registry-wide parameter-contract classification."""
-
-        return {
-            name: ("subgraph" if meta.is_composite else meta.params.classification)
-            for name, meta in sorted(self._components.items())
-        }
-
     def names(self) -> List[str]:
         return list(self._components.keys())
 
-    def executable_names(self) -> List[str]:
-        return sorted(
-            name
-            for name, meta in self._components.items()
-            if meta.params.classification != "unsupported"
-        )
-
     def list_all(self) -> List[ComponentDefinition]:
         return [self._to_definition(meta) for meta in self._components.values()]
-
-    def list_by_category(self) -> Dict[str, List[ComponentDefinition]]:
-        by_category: Dict[str, List[ComponentDefinition]] = {}
-        for meta in self._components.values():
-            by_category.setdefault(meta.category, []).append(self._to_definition(meta))
-        return by_category
 
     def template_builder_issues(
         self,
