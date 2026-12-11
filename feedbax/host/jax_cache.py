@@ -1,11 +1,11 @@
 """The Feedbax-managed persistent JAX compilation cache.
 
-Entries use `<key>-<codec>-cache` names in one directory, a `feedbax.cache.JAX` cache. A write is staged through
-`feedbax.cache.stage`, so a reader sees a whole entry or none and neither takes a lock. A hit touches the entry. A
-worker only writes; the Host collects the cache after a worker exits.
+Entries use `<key>-<codec>-cache` names in one directory, a `cache.JAX` cache. A write is staged through
+`cache.stage`, so a reader sees a whole entry or none and neither takes a lock. A hit touches the entry. A worker only
+writes; the Host collects the cache after a worker exits.
 
 This module is also loaded from the Host's installation into a project's interpreter, so
-it imports only the standard library, `feedbax.cache`, its sibling `io`, and JAX.
+it imports only the standard library, its siblings `cache` and `io`, and JAX.
 """
 
 import importlib.abc
@@ -14,7 +14,7 @@ import os
 from pathlib import Path
 import sys
 
-from feedbax import cache
+from . import cache
 from .io import JAX_CACHE_ENV, private_directory
 
 _ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"

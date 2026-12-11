@@ -11,8 +11,8 @@ hold one whose parts (a metric's local function) pickle by no name of their own.
 pickled is logged as an error naming it, and has no file.
 
 The files are what this computer derived, not project documents: they are never in the project folder or the Store,
-and deleting them changes nothing but time. The folder is a `feedbax.cache.KEPT_COMPILES` cache whose entries are the
-``<project id>/<code key>/`` folders: a session's read touches its folder, and the writer counts what it writes.
+and deleting them changes nothing but time. The folder is a `feedbax.host.cache.KEPT_COMPILES` cache whose entries are
+the ``<project id>/<code key>/`` folders: a session's read touches its folder, and the writer counts what it writes.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from feedbax import cache as caches
+from feedbax.host import cache as caches
 from feedbax.application.bundle import ApplicationRegistryBundle
 from feedbax.planner.project_plan import _PlanWork, _StepWork, _WorkEntry
 

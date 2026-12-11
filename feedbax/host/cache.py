@@ -9,7 +9,8 @@ An entry a live writer holds is skipped: one that holds a temporary file of a ru
 one the cache's `held` names. A temporary file of a process that has ended is removed. A name that starts with a dot is
 work in progress of another kind and is neither listed nor removed.
 
-Project interpreters load this module, so it imports only the standard library.
+The Host bootstrap loads this module from the installed files into a project's interpreter, so it imports only the
+standard library.
 """
 
 from __future__ import annotations
@@ -28,7 +29,8 @@ import threading
 
 @dataclass(frozen=True)
 class Kind:
-    """A cache's cap in bytes, and what an entry is: a name ending in ``suffix``, ``depth`` folders below the cache's."""
+    """A cache's cap in bytes, and what an entry is: a name ending in ``suffix``, ``depth`` folders below the
+    cache's."""
 
     cap: int
     depth: int = 1

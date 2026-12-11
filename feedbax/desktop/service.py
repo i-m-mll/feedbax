@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from feedbax import cache
+from feedbax.host import cache
 from feedbax.desktop.control import call_control
 from feedbax.desktop.release import AddressedHome, AppPaths
 from feedbax.host.python import python_argv

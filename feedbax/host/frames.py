@@ -1,12 +1,12 @@
 """A Train attempt's latest frame: the trajectory of one sampled trial at an update, kept as one file per job in the
 Host's frames folder and replaced by the next. The attempt's `frame` notice says that it changed. The folder is a
-`feedbax.cache.FRAMES` cache: a frame can be drawn again, and the least recently read go first."""
+`feedbax.host.cache.FRAMES` cache: a frame can be drawn again, and the least recently read go first."""
 
 import json
 from pathlib import Path
 import sqlite3
 
-from feedbax import cache
+from feedbax.host import cache
 from feedbax.host.io import encode
 from feedbax.host.protocol import JsonObject
 

@@ -1,6 +1,6 @@
 import os
 
-from feedbax import cache
+from feedbax.host import cache
 
 
 def test_a_write_past_the_cap_removes_the_least_recently_used_entries_a_writer_does_not_hold(tmp_path):

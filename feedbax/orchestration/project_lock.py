@@ -13,7 +13,7 @@ import zipfile
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
-from feedbax import cache as caches
+from feedbax.host import cache as caches
 from feedbax._atomic import write_bytes_atomic
 from feedbax._distribution_provenance import DistributionProvenanceError, load_and_verify_provenance
 from feedbax.contracts.base import StrictModel
@@ -215,7 +215,7 @@ def seal_project_lock(
     from its commit is sealed beside the project's; otherwise a venue installs the Feedbax the lock names.
 
     The sealed tree is built once for a commit, project directory and Feedbax commit, and reused while it is intact.
-    ``snapshot_parent`` is a `feedbax.cache.SNAPSHOTS` cache; ``held`` names the entries an open session holds."""
+    ``snapshot_parent`` is a `feedbax.host.cache.SNAPSHOTS` cache; ``held`` names the entries an open session holds."""
     root = root.resolve(strict=True)
     groups = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8")).get("dependency-groups", {})
     if REMOTE_GROUP not in groups:
