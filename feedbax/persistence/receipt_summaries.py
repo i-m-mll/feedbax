@@ -1,19 +1,19 @@
-"""What each receipt names, kept by receipt digest, so that a question about who holds an object is a lookup.
+"""The record: what each receipt names, kept by receipt digest, and what each ref of a Store names, kept per Store and
+advanced by the Store's journal, so that a question about who holds an object is a lookup.
 
-The same is kept for the refs an attempt writes (its job, checkpoint and execution refs), by Store, name and the ref
-file's identity on disk, since one is replaced only by writing a new file.
-
-A receipt is immutable and named by its digest, so its summary never changes: its attempt and request, the receipt it
-supersedes, the objects it names in its own form and the producer receipts its inputs bound. Summaries are kept in
-Studio's cache folder, in a file named by the summary's schema; they are never in a project or a Store, and deleting
-them changes only time. One file serves every Store: a lookup returns receipts, which the caller narrows to those its
-Store commits.
+A receipt is immutable and named by its digest, so its summary never changes: its attempt, request and effective
+binding, the receipt it supersedes, the objects it names in its own form, the producer receipts its inputs bound and the
+files outside Feedbax its evidence recorded. A ref's summary is kept under the Store's root with the journal cursor it
+holds; `ReceiptSummaries.sync` reads only the refs the journal names after that cursor. The record is kept in Studio's
+cache folder, in a file named by its schema; it is never in a project or a Store, and deleting it changes only time.
+One file serves every Store: a receipt lookup returns receipts, which the caller narrows to those its Store commits.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -24,34 +24,47 @@ import threading
 from pydantic import ValidationError
 
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
+from feedbax.contracts.code_validity import SourcePath
 from feedbax.contracts.effective_success import read_success_object
 from feedbax.contracts.strict_json import StrictJsonError
+from feedbax.feeds import Changed, Cursor
 from feedbax.home import CACHE_VARIABLE
-from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, content_object_relative_path
-from feedbax.persistence.receipt_closure import ReceiptClosure
+from feedbax.persistence.artifact_custody import (
+    ImmutableArtifactBlobProvider, _read_store_document, content_object_relative_path,
+)
+from feedbax.persistence.content_retention import _target_objects
+from feedbax.persistence.evidence import RecordedFile, recorded_files
+from feedbax.persistence.reachability import ref_files, ref_names
+from feedbax.persistence.receipt_closure import ReceiptClosure, selection_roots
 
-SCHEMA = 2
+SCHEMA = 3
 _DIGEST = re.compile(rb"[0-9a-f]{64}")
 _OWN, _PRODUCT, _INPUT, _RELEASABLE = 0, 1, 2, 3
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS receipts (
-    receipt TEXT PRIMARY KEY, size INTEGER NOT NULL, attempt TEXT, request TEXT, supersedes TEXT,
+    receipt TEXT PRIMARY KEY, size INTEGER NOT NULL, attempt TEXT, request TEXT, effective TEXT, supersedes TEXT,
     supersedes_size INTEGER, scanned INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS receipts_by_supersedes ON receipts(supersedes);
 CREATE TABLE IF NOT EXISTS objects (
-    receipt TEXT NOT NULL, object TEXT NOT NULL, size INTEGER NOT NULL, part INTEGER NOT NULL,
-    PRIMARY KEY (receipt, part, object)
+    receipt TEXT NOT NULL, object TEXT NOT NULL, size INTEGER NOT NULL, part INTEGER NOT NULL, output TEXT NOT NULL,
+    PRIMARY KEY (receipt, part, object, output)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS objects_by_object ON objects(object);
 CREATE TABLE IF NOT EXISTS producers (
     receipt TEXT NOT NULL, producer TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (receipt, producer)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS producers_by_producer ON producers(producer);
+CREATE TABLE IF NOT EXISTS files (
+    receipt TEXT NOT NULL, scope TEXT NOT NULL, path TEXT NOT NULL, sha256 TEXT, indeterminate INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS files_by_receipt ON files(receipt, scope, path, ifnull(sha256, ''), indeterminate);
 CREATE TABLE IF NOT EXISTS retirements (record TEXT PRIMARY KEY, attempts TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS stores (store TEXT PRIMARY KEY, instance TEXT NOT NULL, position INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS refs (
-    store TEXT NOT NULL, name TEXT NOT NULL, signature TEXT NOT NULL, error TEXT, PRIMARY KEY (store, name)
+    store TEXT NOT NULL, name TEXT NOT NULL, held INTEGER NOT NULL, accepted TEXT, error TEXT,
+    PRIMARY KEY (store, name)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS ref_objects (
     store TEXT NOT NULL, name TEXT NOT NULL, object TEXT NOT NULL, size INTEGER, receipt INTEGER NOT NULL,
@@ -71,29 +84,33 @@ class ReceiptSummary:
     attempt: str | None
     """None when the receipt fails the current format."""
     request: str | None
+    effective: str | None
     supersedes: ContentObjectRef | None
     scanned: bool
     """The receipt fails the current format, so ``own`` is every stored object its bytes reach by digest."""
     own: tuple[ContentObjectRef, ...]
     """The receipt itself and what only its custody holds: its request and documents, evidence, continuation,
     exclusion proofs and content inputs."""
-    products: tuple[ContentObjectRef, ...]
-    """Its products' objects in the receipt's own form."""
+    products: tuple[tuple[str, ContentObjectRef], ...]
+    """Its products' objects in the receipt's own form, each with its product's name."""
     inputs: tuple[ContentObjectRef, ...]
     """What its inputs need that a producer's custody holds."""
     producers: tuple[ContentObjectRef, ...]
-    releasable: tuple[ContentObjectRef, ...]
+    releasable: tuple[tuple[str, ContentObjectRef], ...]
     """Those of ``products`` a release can drop: the kept datasets'."""
+    files: frozenset[RecordedFile] = frozenset()
 
 
 @dataclass(frozen=True)
 class RefSummary:
-    """What one ref names: objects it holds itself, and receipts whose holds it holds; or why it cannot be walked."""
+    """What one ref names: objects it holds itself, and receipts whose holds it holds; or why it cannot be walked. An
+    attempt ref names its receipt and holds nothing."""
 
     name: str
-    signature: str
     objects: frozenset[str] = frozenset()
     receipts: tuple[ContentObjectRef, ...] = ()
+    held: bool = True
+    accepted: datetime | None = None
     error: str | None = None
 
 
@@ -132,15 +149,21 @@ def _summarise(closure: ReceiptClosure, ref: ContentObjectRef) -> ReceiptSummary
     try:
         receipt = read_success_object(ref, closure.read)
         parts = closure.parts(ref)
+        files = recorded_files(closure.store, receipt)
     except (ValueError, OSError) as error:
         if not format_error(error):
             raise
         own = tuple(ContentObjectRef(item) for item in scan_references(closure.store, (ref,)).items())
-        return ReceiptSummary(ref, None, None, None, True, own, (), (), (), ())
+        return ReceiptSummary(ref, None, None, None, None, True, own, (), (), (), ())
     return ReceiptSummary(
-        ref, receipt.attempt, receipt.request.id, receipt.supersedes, False,
-        parts.own, parts.products, parts.inputs, parts.producers, parts.releasable,
+        ref, receipt.attempt, receipt.request.id, receipt.effective, receipt.supersedes, False,
+        parts.own, parts.products, parts.inputs, parts.producers, parts.releasable, files,
     )
+
+
+def _ref_value(store: ImmutableArtifactBlobProvider, name: str) -> dict | None:
+    record = _read_store_document(store._ref_path(name))
+    return None if record is None else record[1]
 
 
 def _refs(rows: Iterable[tuple[str, int]]) -> tuple[ContentObjectRef, ...]:
@@ -156,10 +179,14 @@ class ReceiptSummaries:
         else:
             folder.mkdir(parents=True, exist_ok=True)
             target = str(folder / f"summaries-v{SCHEMA}.sqlite")
+            for other in folder.glob("summaries-v*.sqlite*"):
+                if not other.name.startswith(f"summaries-v{SCHEMA}.sqlite"):
+                    other.unlink(missing_ok=True)
         self._db = sqlite3.connect(target, timeout=30, check_same_thread=False, isolation_level=None)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(_TABLES)
         self._lock = threading.Lock()
+        self._syncing = threading.Lock()
         self._held: dict[str, ReceiptSummary] = {}
 
     @classmethod
@@ -201,19 +228,23 @@ class ReceiptSummaries:
             self._db.execute("BEGIN")
             for item in summaries:
                 if self._db.execute(
-                    "INSERT OR IGNORE INTO receipts VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (item.receipt.sha256, item.receipt.size_bytes, item.attempt, item.request,
+                    "INSERT OR IGNORE INTO receipts VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (item.receipt.sha256, item.receipt.size_bytes, item.attempt, item.request, item.effective,
                      *((None, None) if item.supersedes is None else (item.supersedes.sha256, item.supersedes.size_bytes)),
                      int(item.scanned)),
                 ).rowcount == 0:
                     continue
-                self._db.executemany("INSERT OR IGNORE INTO objects VALUES (?, ?, ?, ?)", [
-                    (item.receipt.sha256, ref.sha256, ref.size_bytes, part)
+                self._db.executemany("INSERT OR IGNORE INTO objects VALUES (?, ?, ?, ?, ?)", [
+                    (item.receipt.sha256, ref.sha256, ref.size_bytes, part, output)
                     for part, refs in (
-                        (_OWN, item.own), (_PRODUCT, item.products), (_INPUT, item.inputs),
-                        (_RELEASABLE, item.releasable),
+                        (_OWN, (("", ref) for ref in item.own)), (_PRODUCT, item.products),
+                        (_INPUT, (("", ref) for ref in item.inputs)), (_RELEASABLE, item.releasable),
                     )
-                    for ref in refs
+                    for output, ref in refs
+                ])
+                self._db.executemany("INSERT OR IGNORE INTO files VALUES (?, ?, ?, ?, ?)", [
+                    (item.receipt.sha256, path.scope, path.path, sha256, int(indeterminate))
+                    for path, sha256, indeterminate in item.files
                 ])
                 self._db.executemany("INSERT OR IGNORE INTO producers VALUES (?, ?, ?)", [
                     (item.receipt.sha256, ref.sha256, ref.size_bytes) for ref in item.producers
@@ -225,18 +256,34 @@ class ReceiptSummaries:
             return held
         if (error := self.ensure(closure, (ref,)).get(ref.sha256)) is not None:
             raise ValueError(error)
-        ((size, attempt, request, supersedes, superseded_size, scanned),) = self._query(
-            "SELECT size, attempt, request, supersedes, supersedes_size, scanned FROM receipts WHERE receipt=?", ref.sha256,
+        ((size, attempt, request, effective, supersedes, superseded_size, scanned),) = self._query(
+            "SELECT size, attempt, request, effective, supersedes, supersedes_size, scanned FROM receipts WHERE receipt=?",
+            ref.sha256,
         )
-        parts: dict[int, list[tuple[str, int]]] = {_OWN: [], _PRODUCT: [], _INPUT: [], _RELEASABLE: []}
-        for digest, object_size, part in self._query("SELECT object, size, part FROM objects WHERE receipt=?", ref.sha256):
-            parts[part].append((digest, object_size))
+        parts: dict[int, dict[tuple[str, str], int]] = {_OWN: {}, _PRODUCT: {}, _INPUT: {}, _RELEASABLE: {}}
+        for digest, object_size, part, output in self._query(
+            "SELECT object, size, part, output FROM objects WHERE receipt=?", ref.sha256,
+        ):
+            parts[part][output, digest] = object_size
+
+        def plain(part: int) -> tuple[ContentObjectRef, ...]:
+            return _refs({digest: object_size for (_, digest), object_size in parts[part].items()}.items())
+
+        def named(part: int) -> tuple[tuple[str, ContentObjectRef], ...]:
+            return tuple((output, ContentObjectRef((digest, size))) for (output, digest), size in parts[part].items())
+
+        files = frozenset(
+            (SourcePath(scope=scope, path=path), sha256, bool(indeterminate))
+            for scope, path, sha256, indeterminate in self._query(
+                "SELECT scope, path, sha256, indeterminate FROM files WHERE receipt=?", ref.sha256,
+            )
+        )
         superseded = None if supersedes is None else ContentObjectRef((supersedes, superseded_size))
         summary = self._held[ref.sha256] = ReceiptSummary(
-            ContentObjectRef((ref.sha256, size)), attempt, request, superseded, bool(scanned),
-            _refs(parts[_OWN]), _refs(parts[_PRODUCT]), _refs(parts[_INPUT]),
+            ContentObjectRef((ref.sha256, size)), attempt, request, effective, superseded, bool(scanned),
+            plain(_OWN), named(_PRODUCT), plain(_INPUT),
             _refs(self._query("SELECT producer, size FROM producers WHERE receipt=?", ref.sha256)),
-            _refs(parts[_RELEASABLE]),
+            named(_RELEASABLE), files,
         )
         return summary
 
@@ -291,24 +338,132 @@ class ReceiptSummaries:
             ])
         return members
 
-    def ref_signatures(self, store: str) -> dict[str, str]:
-        """The identity on disk of each ref of ``store`` that has a summary, by name."""
-        return dict(self._query("SELECT name, signature FROM refs WHERE store=?", store))
+    def sync(self, store: ImmutableArtifactBlobProvider, closure: ReceiptClosure | None = None) -> str:
+        """Bring the summaries of ``store``'s refs up to date: read the refs its journal names after the cursor kept,
+        or every ref when the journal cannot say, and summarise each receipt they newly name, reading through
+        ``closure``; the key the ref summaries are kept under."""
+        key = str(store.root)
+        with self._syncing:
+            while True:
+                kept = self._cursor(key)
+                answer = store.changes(kept)
+                if isinstance(answer, Changed):
+                    if answer.cursor == kept:
+                        return key
+                    names = sorted({name.removeprefix("refs/") for name in answer.names if name.startswith("refs/")})
+                    values = {name: self._read(store, name) for name in names}
+                else:
+                    with store._shared_lock():
+                        values = {
+                            name: self._read(store, name) for name, _ in ref_files(store)
+                            if not any(part.startswith(".") for part in name.split("/"))
+                        }
+                made = [self._ref_summary(store, name, value) for name, value in values.items() if value is not None]
+                self.ensure(closure or ReceiptClosure(store), (ref for item in made for ref in item.receipts))
+                gone = [name for name, value in values.items() if value is None]
+                if self._keep_refs(key, kept, answer.cursor, made, gone, every=not isinstance(answer, Changed)):
+                    return key
 
-    def keep_refs(self, store: str, made: Iterable[RefSummary], gone: Collection[str]) -> None:
-        """Keep ``made``, replacing any earlier summary of the same names, and forget ``gone``."""
-        made = list(made)
+    @staticmethod
+    def _read(store: ImmutableArtifactBlobProvider, name: str) -> dict | BaseException | None:
+        try:
+            return _ref_value(store, name)
+        except (ValueError, OSError) as error:
+            return error
+
+    def _ref_summary(self, store: ImmutableArtifactBlobProvider, name: str, value: dict | BaseException) -> RefSummary:
+        try:
+            if isinstance(value, BaseException):
+                raise value
+            names = ref_names(name, value)
+            objects: set[str] = set()
+            receipts: tuple[ContentObjectRef, ...] = ()
+            if names.selection is not None:
+                roots = selection_roots(names.selection)
+                receipts = tuple(root.receipt for root in roots.receipts)
+                objects.update(item.sha256 for root in roots.receipts for item in root.validity_records)
+                objects.update(item.sha256 for item in roots.objects)
+                for tree in roots.trees:
+                    objects.update(item.sha256 for item in self.tree(store, tree))
+            for target in names.targets:
+                if target.ref_kind == "tree":
+                    assert target.tree is not None
+                    objects.update(item.sha256 for item in self.tree(store, target.tree))
+                else:
+                    objects.update(item.sha256 for item in _target_objects(store, target))
+        except (ValueError, OSError) as error:
+            return RefSummary(name, error=str(error))
+        return RefSummary(name, frozenset(objects), receipts, names.held, names.accepted)
+
+    def _cursor(self, key: str) -> Cursor | None:
+        rows = self._query("SELECT instance, position FROM stores WHERE store=?", key)
+        return Cursor(*rows[0]) if rows else None
+
+    def _keep_refs(
+        self, key: str, kept: Cursor | None, cursor: Cursor, made: list[RefSummary], gone: Collection[str], *,
+        every: bool,
+    ) -> bool:
+        """Keep ``made`` and forget ``gone`` (every other ref of the Store, when ``every``) with ``cursor``, unless
+        another process moved the cursor from ``kept`` meanwhile; whether they were kept."""
         with self._lock, self._db:
-            self._db.execute("BEGIN")
+            self._db.execute("BEGIN IMMEDIATE")
+            rows = self._db.execute("SELECT instance, position FROM stores WHERE store=?", (key,)).fetchall()
+            if (Cursor(*rows[0]) if rows else None) != kept:
+                return False
+            if every:
+                self._db.execute("DELETE FROM refs WHERE store=?", (key,))
+                self._db.execute("DELETE FROM ref_objects WHERE store=?", (key,))
             for name in (*gone, *(item.name for item in made)):
-                self._db.execute("DELETE FROM refs WHERE store=? AND name=?", (store, name))
-                self._db.execute("DELETE FROM ref_objects WHERE store=? AND name=?", (store, name))
+                self._db.execute("DELETE FROM refs WHERE store=? AND name=?", (key, name))
+                self._db.execute("DELETE FROM ref_objects WHERE store=? AND name=?", (key, name))
             for item in made:
-                self._db.execute("INSERT INTO refs VALUES (?, ?, ?, ?)", (store, item.name, item.signature, item.error))
+                accepted = None if item.accepted is None else item.accepted.isoformat()
+                self._db.execute(
+                    "INSERT INTO refs VALUES (?, ?, ?, ?, ?)", (key, item.name, int(item.held), accepted, item.error),
+                )
                 self._db.executemany("INSERT OR IGNORE INTO ref_objects VALUES (?, ?, ?, ?, ?)", [
-                    *((store, item.name, digest, None, 0) for digest in item.objects),
-                    *((store, item.name, ref.sha256, ref.size_bytes, 1) for ref in item.receipts),
+                    *((key, item.name, digest, None, 0) for digest in item.objects),
+                    *((key, item.name, ref.sha256, ref.size_bytes, 1) for ref in item.receipts),
                 ])
+            self._db.execute("INSERT OR REPLACE INTO stores VALUES (?, ?, ?)", (key, cursor.instance, cursor.position))
+        return True
+
+    def refs(self, store: str) -> frozenset[str]:
+        """Every ref of ``store`` at its last sync."""
+        return frozenset(row[0] for row in self._query("SELECT name FROM refs WHERE store=?", store))
+
+    def ref(self, store: str, name: str) -> RefSummary | None:
+        """The summary of the ref ``name`` of ``store``."""
+        rows = self._query("SELECT held, accepted, error FROM refs WHERE store=? AND name=?", store, name)
+        if not rows:
+            return None
+        ((held, accepted, error),) = rows
+        objects, receipts = set(), []
+        for digest, size, receipt in self._query(
+            "SELECT object, size, receipt FROM ref_objects WHERE store=? AND name=?", store, name,
+        ):
+            if receipt:
+                receipts.append(ContentObjectRef((digest, size)))
+            else:
+                objects.add(digest)
+        return RefSummary(
+            name, frozenset(objects), tuple(receipts), bool(held),
+            None if accepted is None else datetime.fromisoformat(accepted), error,
+        )
+
+    def attempt_receipts(self, store: str) -> dict[str, ContentObjectRef]:
+        """Each attempt of ``store`` with an attempt ref, with the receipt it names."""
+        return {name.removeprefix("attempts/"): ContentObjectRef((digest, size)) for name, digest, size in self._query(
+            "SELECT name, object, size FROM ref_objects WHERE store=? AND receipt=1 AND name >= 'attempts/' "
+            "AND name < 'attempts0'", store,
+        )}
+
+    def unsummarised(self, store: str) -> dict[str, ContentObjectRef]:
+        """Each receipt an attempt ref of ``store`` names that has no summary, by attempt."""
+        return {name.removeprefix("attempts/"): ContentObjectRef((digest, size)) for name, digest, size in self._query(
+            "SELECT name, object, size FROM ref_objects WHERE store=? AND receipt=1 AND name >= 'attempts/' "
+            "AND name < 'attempts0' AND object NOT IN (SELECT receipt FROM receipts)", store,
+        )}
 
     def ref_holders(self, store: str, objects: Collection[str]) -> dict[str, set[str]]:
         """Each of ``objects`` that a summarised ref of ``store`` names directly, with those refs' names."""

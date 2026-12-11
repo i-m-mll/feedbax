@@ -195,6 +195,46 @@ def read_ref_file(store: ImmutableArtifactBlobProvider, name: str, path: Path) -
     return record
 
 
+@dataclass(frozen=True)
+class RefNames:
+    """What one ref names, whatever the form of its value: a Store closure selection, or the retention targets of an
+    older form. An attempt ref names its receipt and holds nothing."""
+
+    selection: StoreClosureRef | None = None
+    targets: tuple[ContentRetentionTarget, ...] = ()
+    held: bool = True
+    accepted: datetime | None = None
+    """When an attempt ref's result was first accepted here."""
+    array: DatasetProductRef | None = None
+    gaps: tuple[str, ...] = ()
+    """What a retention report cannot say about this ref's form."""
+
+
+def ref_names(name: str, value: dict) -> RefNames:
+    """What the ref ``name`` with ``value`` names; raises when its value has no known form. A run ref holds its
+    result with its ancestry, unless an import wrote it, which holds the selection it imported."""
+    if name.startswith(f"{ATTEMPT_REFS}/"):
+        attempt = read_attempt_ref(value)
+        return RefNames(StoreClosureRef(roots=(ReceiptRoot(receipt=attempt.receipt),)), held=False, accepted=attempt.accepted)
+    if value.get("schema_version") == STORE_CLOSURE_REF_SCHEMA:
+        selection = read_store_closure_ref(value)
+        if name.startswith("runs/") and not selection.imported:
+            selection = selection.model_copy(update={"include_ancestry": True})
+        return RefNames(selection)
+    gaps = [f"ref {name}: plan or result root contract is unavailable"] if name == "plan" or name.startswith("runs/") else []
+    if value.keys() == {"content", "descriptor_sha256"}:
+        dataset = DatasetProductRef.model_validate(value)
+        return RefNames(targets=(object_target(dataset.object_ref),), array=dataset, gaps=tuple(gaps))
+    if value.keys() == {"descriptor"}:
+        target = ContentRetentionTarget(ref_kind="tree", tree=ContentTreeRef.model_validate(value))
+    elif value.get("schema_id") == CONTENT_MANIFEST_REF_SCHEMA_ID:
+        target = ContentRetentionTarget(ref_kind="manifest", manifest=ContentManifestRef.model_validate(value))
+        gaps.append(f"ref {name}: typed receipt closure and supersession are unavailable")
+    else:
+        raise ContentRetentionError("no known typed root contract")
+    return RefNames(targets=(target,), gaps=tuple(gaps))
+
+
 def ref_root(
     store: ImmutableArtifactBlobProvider,
     closures: ReceiptClosure,
@@ -204,32 +244,16 @@ def ref_root(
     retention_gaps: list[str],
     visitors: ClosureVisitors | None = None,
 ) -> RootObservation:
-    """The root one ref names; raises when it cannot be walked. A run ref holds its result with its ancestry, unless an
-    import wrote it, which holds the selection it imported; an attempt ref is not a root."""
-    if name.startswith(f"{ATTEMPT_REFS}/"):
-        read_attempt_ref(value)
+    """The root one ref names, as `ref_names` says; raises when it cannot be walked."""
+    names = ref_names(name, value)
+    retention_gaps.extend(names.gaps)
+    if names.array is not None and visitors is not None:
+        visitors.array(names.array.object_ref, names.array.descriptor_sha256)
+    if not names.held:
         return RootObservation(f"ref:{name}", ())
-    if value.get("schema_version") == STORE_CLOSURE_REF_SCHEMA:
-        selection = read_store_closure_ref(value)
-        if name.startswith("runs/") and not selection.imported:
-            selection = selection.model_copy(update={"include_ancestry": True})
-        closure = closures.walk(selection)
-        return RootObservation(f"ref:{name}", tuple(object_target(item) for item in closure))
-    if name == "plan" or name.startswith("runs/"):
-        retention_gaps.append(f"ref {name}: plan or result root contract is unavailable")
-    if value.keys() == {"content", "descriptor_sha256"}:
-        dataset = DatasetProductRef.model_validate(value)
-        if visitors is not None:
-            visitors.array(dataset.object_ref, dataset.descriptor_sha256)
-        return RootObservation(f"ref:{name}", (object_target(dataset.object_ref),))
-    if value.keys() == {"descriptor"}:
-        target = ContentRetentionTarget(ref_kind="tree", tree=ContentTreeRef.model_validate(value))
-    elif value.get("schema_id") == CONTENT_MANIFEST_REF_SCHEMA_ID:
-        target = ContentRetentionTarget(ref_kind="manifest", manifest=ContentManifestRef.model_validate(value))
-        retention_gaps.append(f"ref {name}: typed receipt closure and supersession are unavailable")
-    else:
-        raise ContentRetentionError("no known typed root contract")
-    return RootObservation(f"ref:{name}", (target,))
+    if names.selection is not None:
+        return RootObservation(f"ref:{name}", tuple(object_target(item) for item in closures.walk(names.selection)))
+    return RootObservation(f"ref:{name}", names.targets)
 
 
 def _side_run_root(
