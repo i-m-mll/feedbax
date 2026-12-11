@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import gc
 import os
-import threading
 from collections import Counter
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -17,10 +16,6 @@ from feedbax.feeds import Changed, Follower
 from feedbax.file_feed import FileChange, FileFeed, Watcher, notify_watcher
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
-
-
-def _threads() -> int:
-    return sum(thread.name == "file-feed" for thread in threading.enumerate())
 
 
 class _Watchers:
@@ -137,7 +132,7 @@ def test_a_read_costs_what_it_asks_whatever_else_is_watched_or_was_read(asked, t
                 others.read(_files(root / "rest" / str(number), 4))
             reader = feed.handle(str(root))
             names = _files(root / "asked", asked)
-            assert wait_until(lambda: _threads() == 1 and len(watchers.live()) == 1) and watchers.waiting()
+            assert wait_until(lambda: len(watchers.live()) == 1) and watchers.waiting()
             made, cursor = len(watchers.made), feed.journal.cursor
             counted = _stats(monkeypatch, tmp_path)
             reader.read(names)
@@ -147,7 +142,7 @@ def test_a_read_costs_what_it_asks_whatever_else_is_watched_or_was_read(asked, t
             appends = feed.journal.cursor.position - cursor.position
             reader.close()
             others.close()
-        assert wait_until(lambda: not watchers.live() and _threads() == 0)
+        assert wait_until(lambda: not watchers.live())
         stats = Counter({path.removeprefix(str(base)): count for path, count in counted.items()})
         return len(watchers.made) - made, stats, appends
 

@@ -1,8 +1,6 @@
 """Saved update rules retain request identity and account for missing checkpoints."""
 
 from copy import deepcopy
-from contextlib import ExitStack
-
 import pytest
 
 from feedbax.planner.project_plan import RunKey
@@ -63,13 +61,6 @@ def trained(module_inline_host, tmp_path_factory):
     return root / "results", plan, producer, finished
 
 
-@pytest.fixture
-def closes():
-    """Close what the test registers when it ends: a plan service follows its Stores until it is closed."""
-    with ExitStack() as stack:
-        yield stack.callback
-
-
 def test_update_series_expands_per_train_definition_without_store(tmp_path):
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
     raw = definition([{"every": 2}])
@@ -104,7 +95,7 @@ def test_update_series_expands_per_train_definition_without_store(tmp_path):
     assert all(problem.path == "inputs.subject.checkpoint" for problem in plan.plan.diagnostics)
 
 
-def test_evaluate_series_reads_current_family_label_without_renaming_the_request(tmp_path, closes):
+def test_evaluate_series_reads_current_family_label_without_renaming_the_request(tmp_path):
     from unittest.mock import Mock
 
     from feedbax.contracts.jobs import JobReceipt, StudioEvaluationCheckpoint, StudioEvaluationObjectiveSeries
@@ -121,7 +112,6 @@ def test_evaluate_series_reads_current_family_label_without_renaming_the_request
     result = Mock(spec=EvaluationResult)
     jobs.read_evaluation_objective_attempt.return_value = result
     service = ProjectPlanService(folders, jobs)
-    closes(service.close)
     receipt = JobReceipt(manifest_id="record", manifest_sha256="1" * 64)
     checkpoint = StudioEvaluationCheckpoint(
         job_id="train", request_id="train-request", completed_updates=2, publication_cursor=1,
@@ -163,7 +153,7 @@ def launched_held(host, job_id: str) -> HeldTrainSubject:
     )
 
 
-def test_saved_series_settles_late_partial_and_all_gap_results(inline_host, trained, tmp_path, monkeypatch, closes):
+def test_saved_series_settles_late_partial_and_all_gap_results(inline_host, trained, tmp_path, monkeypatch):
     store_path, first, producer, finished = trained
     registry = new_application_registry_bundle()
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
@@ -229,7 +219,6 @@ def test_saved_series_settles_late_partial_and_all_gap_results(inline_host, trai
     for item in submission.items:
         jobs.read_evaluation_result(store=plan.store_path, job_id=item.job_id)
     service = ProjectPlanService(folders, jobs)
-    closes(service.close)
     view = service.read(project, revision=plan.revision)
     projected = service.response(view, include_window_map=True)
     results = {row.key.step: row for row in projected.window_map.evaluations}
@@ -298,7 +287,7 @@ def test_saved_series_settles_late_partial_and_all_gap_results(inline_host, trai
         closure_manifest.write_bytes(original)
 
 
-def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(inline_host, tmp_path, monkeypatch, closes):
+def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(inline_host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     jobs = JobService(inline_host, new_application_registry_bundle())
@@ -310,7 +299,6 @@ def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(inline
     inline_host.policy(compute=1)
     install_inline_finite_gate(monkeypatch, tmp_path, stop_at=3, resume_at=4)
     service = ProjectPlanService(folders, jobs)
-    closes(service.close)
 
     def saved_evaluation():
         return service.read(project, revision=plan.revision).evaluations[rows["evaluate"].key]

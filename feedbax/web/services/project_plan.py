@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, replace
 from functools import cache, cached_property, partial
 from itertools import chain, count
 import logging
+import weakref
 from math import isfinite, prod
 import json
 from mimetypes import guess_type
@@ -24,7 +25,7 @@ from pydantic import JsonValue
 from pydantic_core import to_json
 
 from feedbax.contracts.base import StrictModel, diagnostic_detail
-from feedbax.feeds import Journal, ReadAgain
+from feedbax.feeds import Journal, ReadAgain, weakly
 from feedbax.analysis.report_document import PLOTLY_SCRIPT_NAME, REPORT_HTML_NAME, report_content_security_policy
 from feedbax.execution.trial_resolution import evaluation_conditions
 from feedbax.contracts._request_codec import same_typed_value
@@ -1670,7 +1671,9 @@ class ProjectPlanService:
         """By project and Store, the statuses its checks keep."""
         folders.on_steps_compiled(self._steps_compiled, self._states_advanced)
         self._followed = ExitStack()
-        self._followed.enter_context(jobs.kept_validity.subscribed(self._files_changed))
+        self._followed.enter_context(jobs.kept_validity.subscribed(weakly(self._files_changed)))
+        # Without a follower thread, nothing but its holders keeps the service: collected, it follows nothing.
+        weakref.finalize(self, self._followed.close)
         self._stores_followed: set[Path] = set()
         if activity is not None or remote is not None:
             self._follow(activity.journal if activity is not None else None, remote)
@@ -1793,7 +1796,7 @@ class ProjectPlanService:
         with self._structures_lock:
             if store not in self._stores_followed and not self._closing.is_set():
                 self._stores_followed.add(store)
-                self._followed.enter_context(store_followed(store, partial(self._store_changed, store)))
+                self._followed.enter_context(store_followed(store, partial(weakly(self._store_changed), store)))
 
     def _store_changed(self, store: Path, requests: frozenset[RequestId] | None) -> None:
         """Check again the shown steps whose statuses read what changed in ``store``, and the steps that read those;

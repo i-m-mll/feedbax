@@ -605,23 +605,45 @@ def private_host(private_hosts) -> Iterator[HostClient]:
 
 @pytest.fixture(autouse=True)
 def _no_follower_left() -> Iterator[None]:
-    """Fail a test that leaves a Studio job-activity follower running, or a watch on the process's file source: what a
-    reader watched leaves with it."""
+    """Fail a test that leaves a Studio job-activity follower running."""
     before = set(threading.enumerate())
-    watched = _watched()
     yield
     left = [thread for thread in threading.enumerate() if thread.name == FOLLOWER_THREAD and thread not in before]
     if left:
         pytest.fail(f"The test left {len(left)} {FOLLOWER_THREAD} thread(s) running; close each JobActivity.")
+
+
+_watched_before: pytest.StashKey[frozenset[str]] = pytest.StashKey()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_setup(item: pytest.Item) -> Iterator[None]:
+    try:
+        return (yield)
+    finally:
+        item.stash[_watched_before] = _watched()
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> Iterator[None]:
+    """Fail a test that leaves the process's file source watching what it read: what a reader watched leaves with it.
+    What a wider fixture holds was watched when the test's setup ended. Outermost, so that the captured log records,
+    whose tracebacks hold the frames of a refused request, are let go first."""
+    result = yield
+    watched = item.stash.get(_watched_before, frozenset())
     if _watched() - watched:
-        # Readers in reference cycles release their handles when collected.
+        # The test's fixture values are let go here, as pytest does after this hook, and readers in reference cycles
+        # release their handles when collected.
+        if isinstance(item, pytest.Function):
+            item.funcargs.clear()
         gc.collect()
         if watches := _watched() - watched:
             pytest.fail(f"The test left the process's file source watching {sorted(watches)}; close each reader.")
+    return result
 
 
 def _watched() -> frozenset[str]:
-    """What the process's file source watches, without starting it; what a wider fixture holds is watched before."""
+    """What the process's file source watches, without starting it."""
     return _process_files()[0].watches() if _process_files.cache_info().currsize else frozenset()
 
 

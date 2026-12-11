@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, cast
 import weakref
 
 from feedbax.contracts.code_validity import SourcePath
-from feedbax.feeds import Answer, Changed, Follower
+from feedbax.feeds import Answer, Changed, Follower, weakly
 from feedbax.file_feed import FileFeed, FileHandle, FileStamp, process_files
 from feedbax.validity.source import SourceCatalog, SourceFile
 
@@ -122,13 +122,7 @@ class KeptValidity:
                     follower = self._following.enter_context(Follower(
                         feed.changes, feed.journal.cursor, name="kept-validity-files",
                     ))
-                told = weakref.WeakMethod(self._told)
-
-                def tell(answer: Answer) -> None:
-                    if (method := told()) is not None:
-                        method(answer)
-
-                self._following.enter_context(follower.subscribed(tell))
+                self._following.enter_context(follower.subscribed(weakly(self._told)))
                 handle = self._following.enter_context(feed.handle())
                 weakref.finalize(self, self._following.close)
                 self._files = handle

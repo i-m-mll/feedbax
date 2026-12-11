@@ -163,6 +163,10 @@ class _Watch:
         self._feed = feed
         self._stopped = Event()
         self._missing: str | None = None
+        self._thread: Thread | None = None
+        if feed._closed:
+            self._stopped.set()
+            return
         watcher = self._make()
         self._thread = Thread(target=self._run, args=(watcher,), name="file-feed", daemon=True)
         self._thread.start()
@@ -180,7 +184,8 @@ class _Watch:
         self._stopped.set()
 
     def join(self) -> None:
-        self._thread.join()
+        if self._thread is not None:
+            self._thread.join()
 
     def _run(self, watcher: Watcher | None) -> None:
         feed = self._feed

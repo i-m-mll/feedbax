@@ -23,7 +23,7 @@ from threading import Lock, RLock
 from types import MappingProxyType
 from typing import Literal, Protocol, TYPE_CHECKING
 from uuid import uuid4
-from weakref import WeakMethod, WeakSet, finalize
+from weakref import WeakSet, finalize
 
 from pydantic import Field, JsonValue, TypeAdapter, ValidationError
 
@@ -84,7 +84,7 @@ from feedbax.contracts.project_io import (
     text_project_of,
     text_project_settings_edit,
 )
-from feedbax.feeds import Answer, Cursor, Follower, Journal, ReadAgain
+from feedbax.feeds import Answer, Cursor, Follower, Journal, ReadAgain, weakly
 from feedbax.file_feed import FileFeed, FileHandle, process_files
 from feedbax.contracts.jobs import StudioCursor
 from feedbax.planner.compile_session import Advanced, CompiledSteps, CompileSession, CompileState, SessionClosed, StepAt
@@ -1517,17 +1517,6 @@ class _HeldFile:
     member: TextProjectMember | ProjectReadError | None
 
 
-def _weakly[T](method: Callable[[T], None]) -> Callable[[T], None]:
-    """``method``, called while its object is alive: the process's file source does not keep a folder reader alive."""
-    held = WeakMethod(method)
-
-    def call(value: T) -> None:
-        if (alive := held()) is not None:
-            alive(value)
-
-    return call
-
-
 def _held_name(relative: str) -> bool:
     """Whether the folder's state holds the file at ``relative``: the declaration, the presentation, or a family's."""
     family, slash, file = relative.partition("/")
@@ -1851,7 +1840,7 @@ class ProjectFolder:
                 return previous
             state = self._states[location.path] = _FolderState(location, self._files()[0].handle(str(location.path)))
             if not self._followed:
-                self._following.enter_context(self._files()[1].subscribed(_weakly(self._files_changed)))
+                self._following.enter_context(self._files()[1].subscribed(weakly(self._files_changed)))
                 finalize(self, self._following.close)
             for family in _FOLLOWED_FOLDERS:
                 self._followed[str(location.path / family) if family else str(location.path)] = (

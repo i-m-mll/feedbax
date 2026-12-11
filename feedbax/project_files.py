@@ -5,8 +5,8 @@ absolute path under none; the file feed names it by its absolute path. The proce
 of a project read, while anything reads that project's files, from the first time it is asked until the process's file
 feed names the file: a digest asked for again in between is answered without reading the file, and one asked for after
 reads the file's stamp from the feed, which watches it from then on, and hashes it once per change, or not at all when
-Studio's cache folder holds the digest of its path and stamp from an earlier process. A file the project's readers may not read (outside their
-authority, or in the Store) is observed as such, as the readers refuse it.
+Studio's cache folder holds the digest of its path and stamp from an earlier process. A file the project's readers may
+not read (outside their authority, or in the Store) is observed as such, as the readers refuse it.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ import weakref
 
 from feedbax.contracts.code_validity import SourcePath
 from feedbax.contracts.project_resolution import FileFailure, FileObservation, FileRead
-from feedbax.feeds import Answer, Changed, Follower
+from feedbax.feeds import Answer, Changed, Follower, weakly
 from feedbax.file_feed import FileFeed, FileHandle, process_files
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
 from feedbax.validity.occurrence import DigestTable, stamped_sha256
@@ -115,13 +115,7 @@ def project_digests(root: Path) -> FileDigests:
 
 def _followed_digests(handle: FileHandle, follower: Follower) -> FileDigests:
     digests = FileDigests(handle, ReceiptSummaries.studio())
-    told = weakref.WeakMethod(digests.told)
-
-    def tell(answer: Answer) -> None:
-        if (method := told()) is not None:
-            method(answer)
-
-    subscription = follower.subscribed(tell)
+    subscription = follower.subscribed(weakly(digests.told))
     subscription.__enter__()
     weakref.finalize(digests, subscription.__exit__, None, None, None)
     return digests
