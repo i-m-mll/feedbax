@@ -538,12 +538,6 @@ class HostClient:
             **({"held_store": held_store} if held_store is not None else {}),
         ))
 
-    def checkpoint_producer(self, *, project: str, manifest_root: str, request: str) -> str | None:
-        return cast(str | None, self._call(
-            "checkpoint_producer", project=project,
-            manifest_root=manifest_root, request=request,
-        ))
-
     def output_facts(self, *, project: str, manifest_root: str, requests: Sequence[str]) -> JsonObject:
         """What the Host says of each of ``requests`` (`feedbax.persistence.outputs.HostFacts`, as JSON): its live job
         and the updates it will save, and its newest attempt."""

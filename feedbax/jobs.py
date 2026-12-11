@@ -611,7 +611,7 @@ class PlanJobReader:
                 continues=job["continues"],
                 checkpoint_source=checkpoint_source,
                 output_size_bytes=standing.evaluated_size if evaluated else None,
-                bound_subject=_best_subject(job) if evaluate and not succeeded else None,
+                bound_subject=_best_subject(job, view) if evaluate and not succeeded else None,
                 checkpoint_attempt=_evaluation_checkpoint_attempt(job) if evaluate else None,
                 light_success=standing.success if light and standing is not None else None,
                 train_request=standing.success.request if collected_train and standing is not None else None,
@@ -879,7 +879,6 @@ class JobService(PlanJobReader):
             checkpoints = {}
             synthesized: dict[str, tuple[RunKey | None, RequestId]] = {}
             datasets: dict[str, tuple[tuple[RunKey | ElementKey | None, RequestId], ...]] = {}
-            known_anchors: dict[RequestId, str | None] = {}
             known_facts: dict[RequestId, HostFacts] = {}
             if current.store_path != reviewed.store_path:
                 raise JobConflict("The saved project's store changed since the reviewed Plan.")
@@ -892,11 +891,6 @@ class JobService(PlanJobReader):
                 name: key for name, key in selected.items()
                 if key not in refused and key not in light_rows and key not in light
             }
-
-            def native_anchor(request: RequestId) -> str | None:
-                if request not in known_anchors:
-                    known_anchors[request] = self._checkpoint_producer(project, current.store_path, request)
-                return known_anchors[request]
 
             def train_facts(request: RequestId) -> HostFacts:
                 if request not in known_facts:
@@ -1047,22 +1041,41 @@ class JobService(PlanJobReader):
                 for name in order:
                     if name not in checkpoints:
                         continue
-                    anchors = {}
+                    anchors: dict[RequestId, str | None] = {}
+                    refusal = None
                     for producer, request_id in checkpoints[name]:
                         if request_id in anchors:
                             continue
                         if producer in names_by_key:
                             source = items[names_by_key[producer]]
-                            anchor = source.id if isinstance(source, _Candidate) else None
-                        else:
-                            anchor = native_anchor(request_id)
-                        anchors[request_id] = anchor
+                            anchors[request_id] = source.id if isinstance(source, _Candidate) else None
+                            refusal = refusal or (None if anchors[request_id] is not None else EVALUATION_SUBJECT_REQUIRED)
+                            continue
+                        read = Read(request_id, "checkpoint", Last())
+                        try:
+                            facts = train_facts(request_id)
+                            results = resolve(read, view, facts)
+                            pin = checkpoint_pin(read, results, view)
+                        except (ValueError, KeyError, OSError) as error:
+                            refusal = refusal or str(error)
+                            continue
+                        match pin:
+                            case TerminalTrainSubject():
+                                pass
+                            case Pending():
+                                anchors[request_id] = pin.job
+                            case UpdateNotSaved() | ProducerHasNoResult() if can_still_publish(read, results, view, facts):
+                                anchors[request_id] = (
+                                    facts.jobs[request_id].id if request_id in facts.jobs else facts.attempts[request_id]
+                                )
+                            case _:
+                                refusal = refusal or pin.text()
                     candidate = items[name]
                     assert isinstance(candidate, _Candidate)
-                    if any(anchor is None for anchor in anchors.values()):
+                    if refusal is not None:
                         items[name] = _rejected(
                             name,
-                            f"cannot_run /inputs/subject: {EVALUATION_SUBJECT_REQUIRED}"
+                            f"cannot_run /inputs/subject: {refusal}"
                             if candidate.request.startswith("evaluate:") else
                             "/inputs/checkpoint: select an unambiguous admitted Train predecessor",
                         )
@@ -1178,9 +1191,6 @@ class JobService(PlanJobReader):
         return self._submission_for_action(
             admitted, project=project, continues=None, command=command, placement=placement,
         )
-
-    def _checkpoint_producer(self, project: str, root: Path, request: RequestId) -> str | None:
-        return self.host.checkpoint_producer(project=project, manifest_root=str(root), request=request)
 
     def _product_anchor(
         self, project: str, view: ResultView, request: RequestId, candidate: AdmissionItem | _Candidate | None,
@@ -3277,8 +3287,8 @@ def _evaluation_checkpoint_attempt(job: dict[str, Any]) -> StudioEvaluationCheck
     })
 
 
-def _best_subject(job: dict[str, Any]) -> StudioBoundBestSubject | None:
-    from feedbax.persistence.canonical_evaluate import best_bound_rank, evaluation_subject_provenance
+def _best_subject(job: dict[str, Any], view: ResultView) -> StudioBoundBestSubject | None:
+    from feedbax.persistence.canonical_evaluate import best_bound_rank, best_rank_metadata
 
     try:
         raw = job["launch"]["payload"]["canonical_request"]["checkpoint"]
@@ -3287,16 +3297,16 @@ def _best_subject(job: dict[str, Any]) -> StudioBoundBestSubject | None:
         binding, = _pinned_dependencies(job)
         rank = BestRank.model_validate(raw)
         chosen = rank.candidates[best_bound_rank(rank, binding)]
-        completion = binding["completion"]
-        _, provenance = evaluation_subject_provenance(binding)
+        winner = view.read_receipt(TerminalTrainSubject.model_validate(binding["terminal"]).receipt).continuation
+        assert winner is not None
         checkpoint = StudioTrainCheckpointSource(
-            job_id=completion["producer_job_id"], request_id=completion["request_id"],
-            completed_updates=completion["checkpoint"]["completed_updates"],
+            job_id=winner.provenance.run_id, request_id=chosen.reference.request_id,
+            completed_updates=winner.clock.completed_updates,
         )
         return project_best_subject(
-            rank, chosen, job["id"], checkpoint, provenance.metadata["best_rank"]["candidates"],
+            rank, chosen, job["id"], checkpoint, best_rank_metadata(rank, binding)["candidates"],
         )
-    except (KeyError, ValueError, TypeError):
+    except (KeyError, OSError, ValueError, TypeError):
         return None
 
 

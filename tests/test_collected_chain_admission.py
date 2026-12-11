@@ -91,8 +91,6 @@ def test_a_resumed_collected_chain_is_read_at_its_last_update_from_the_store(inl
 @pytest.mark.parametrize("resumed", [False, True], ids=["once", "resumed"])
 def test_a_collected_chain_is_read_at_exact_updates_from_the_store(inline_host, tmp_path, monkeypatch, resumed):
     jobs, folders, plan, attempts = _collected(inline_host, tmp_path, monkeypatch, [{"at": 2}, {"at": 4}], resumed=resumed)
-    train = next(run for run in plan.plan.runs if run.kind == "train")
-    assert jobs._checkpoint_producer(plan.project_id, plan.store_path, train.request_id) is None
     row = _evaluate(jobs, folders, plan)
     assert row["edges"] == []
     held = row["launch"]["payload"]["canonical_request"]["held"]
