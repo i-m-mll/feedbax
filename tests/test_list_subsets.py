@@ -118,7 +118,7 @@ def test_to_rows_freezes_one_selection_and_leaves_the_others_measured(inline_hos
         revision=saved.revision, variant="default", step="baseline", input="subject.0",
         attempts=[attempts[key] for key in first],
     ))
-    snapshot = folders.patch_snapshot(project, StudioProjectPatchBatch(revision=edit.revision, files=edit.files))
+    snapshot = folders.read(project, revision=folders.patch(project, StudioProjectPatchBatch(revision=edit.revision, files=edit.files)).revision)
     subject = snapshot.project.steps["baseline"].inputs["subject"]
     assert [row.key for row in subject[0].where.bound_ranks] == first
     assert subject[1:] == Project.model_validate(authored).steps["baseline"].inputs["subject"][1:]

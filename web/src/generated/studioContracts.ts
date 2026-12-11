@@ -5654,6 +5654,14 @@ export type StudioProjectDocument = {
   "snapshot": StudioProjectSnapshot;
 };
 
+export type StudioProjectDocumentsChanged = {
+  "project_id": string;
+  "before": Sha256;
+  "revision": Sha256;
+  "presentation_revision": Sha256;
+  "files": Array<AuthoredFileAddress>;
+};
+
 export type StudioProjectExample = {
   "id": string;
   "name": string;
@@ -5688,6 +5696,33 @@ export type StudioProjectMemberNames = {
   "steps": Record<string, string>;
 };
 
+export type StudioProjectMembers = {
+  "project_id": string;
+  "revision": Sha256;
+  "presentation_revision": Sha256;
+  "cursor": StudioCursor;
+  "files": Array<AuthoredFileAddress>;
+  "semantic_root": Sha256;
+  "documents": Record<string, Document | null>;
+  "steps": Record<string, Step | null>;
+  "sweep": Sweep | null;
+  "file_revisions": Array<StudioAuthoredFileRevision>;
+  "declaration": StudioAuthoredDeclaration;
+  "settings": Record<string, JsonValue>;
+  "recomposed": Array<string>;
+  "composed": Record<string, JsonValue>;
+  "report_values": Record<string, StudioReportValues>;
+  "problems": Record<string, Array<Refusal>>;
+  "variant_names": Record<string, StudioProjectMemberNames>;
+  "presentation"?: PresentationDocument | null;
+  "presentation_error"?: "unreadable_presentation" | null;
+};
+
+export type StudioProjectMembersRead = {
+  "revision": Sha256;
+  "files": Array<AuthoredFileAddress>;
+};
+
 export type StudioProjectNew = {
   "name": string;
   "example"?: string | null;
@@ -5714,6 +5749,10 @@ export type StudioProjectPatchBatch = {
 };
 
 export type StudioProjectPlanChanged = {
+  "project_id": string;
+};
+
+export type StudioProjectReadAgain = {
   "project_id": string;
 };
 
@@ -5749,7 +5788,7 @@ export type StudioProjectSnapshot = {
   "default_keep_superseded_days"?: number | null;
   "composed"?: Record<string, JsonValue>;
   "report_values": Record<string, StudioReportValues>;
-  "problems"?: Array<Refusal>;
+  "problems"?: Record<string, Array<Refusal>>;
 };
 
 export type StudioProjectWindowMap = {
@@ -17459,6 +17498,16 @@ export const StudioProjectDocumentSchema: z.ZodType<StudioProjectDocument> = z.l
   }).strict()
 );
 
+export const StudioProjectDocumentsChangedSchema: z.ZodType<StudioProjectDocumentsChanged> = z.lazy(() =>
+  z.object({
+    "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "before": Sha256Schema,
+    "revision": Sha256Schema,
+    "presentation_revision": Sha256Schema,
+    "files": z.array(AuthoredFileAddressSchema).min(1),
+  }).strict()
+);
+
 export const StudioProjectExampleSchema: z.ZodType<StudioProjectExample> = z.lazy(() =>
   z.object({
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -17505,6 +17554,37 @@ export const StudioProjectMemberNamesSchema: z.ZodType<StudioProjectMemberNames>
   }).strict()
 );
 
+export const StudioProjectMembersSchema: z.ZodType<StudioProjectMembers> = z.lazy(() =>
+  z.object({
+    "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "revision": Sha256Schema,
+    "presentation_revision": Sha256Schema,
+    "cursor": StudioCursorSchema,
+    "files": z.array(AuthoredFileAddressSchema),
+    "semantic_root": Sha256Schema,
+    "documents": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([DocumentSchema, z.null()])),
+    "steps": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([StepSchema, z.null()])),
+    "sweep": z.union([SweepSchema, z.null()]),
+    "file_revisions": z.array(StudioAuthoredFileRevisionSchema),
+    "declaration": StudioAuthoredDeclarationSchema,
+    "settings": z.record(z.string(), jsonValueSchema),
+    "recomposed": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))),
+    "composed": z.record(z.string(), jsonValueSchema),
+    "report_values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioReportValuesSchema),
+    "problems": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(RefusalSchema)),
+    "variant_names": z.record(z.string(), StudioProjectMemberNamesSchema),
+    "presentation": z.union([PresentationDocumentSchema, z.null()]).optional(),
+    "presentation_error": z.union([z.literal("unreadable_presentation"), z.null()]).optional(),
+  }).strict()
+);
+
+export const StudioProjectMembersReadSchema: z.ZodType<StudioProjectMembersRead> = z.lazy(() =>
+  z.object({
+    "revision": Sha256Schema,
+    "files": z.array(AuthoredFileAddressSchema).min(1),
+  }).strict()
+);
+
 export const StudioProjectNewSchema: z.ZodType<StudioProjectNew> = z.lazy(() =>
   z.object({
     "name": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -17539,6 +17619,12 @@ export const StudioProjectPatchBatchSchema: z.ZodType<StudioProjectPatchBatch> =
 );
 
 export const StudioProjectPlanChangedSchema: z.ZodType<StudioProjectPlanChanged> = z.lazy(() =>
+  z.object({
+    "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+  }).strict()
+);
+
+export const StudioProjectReadAgainSchema: z.ZodType<StudioProjectReadAgain> = z.lazy(() =>
   z.object({
     "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
@@ -17583,7 +17669,7 @@ export const StudioProjectSnapshotSchema: z.ZodType<StudioProjectSnapshot> = z.l
     "default_keep_superseded_days": z.union([z.number().int().safe().min(0), z.null()]).optional(),
     "composed": z.record(z.string(), jsonValueSchema).optional(),
     "report_values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioReportValuesSchema),
-    "problems": z.array(RefusalSchema).optional(),
+    "problems": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(RefusalSchema)).optional(),
   }).strict()
 );
 
@@ -21410,17 +21496,21 @@ export interface ContractTypeMap {
   StudioPresentationWrite: StudioPresentationWrite;
   StudioProjectCreateFiles: StudioProjectCreateFiles;
   StudioProjectDocument: StudioProjectDocument;
+  StudioProjectDocumentsChanged: StudioProjectDocumentsChanged;
   StudioProjectExample: StudioProjectExample;
   StudioProjectExamples: StudioProjectExamples;
   StudioProjectFilePatch: StudioProjectFilePatch;
   StudioProjectList: StudioProjectList;
   StudioProjectListEntry: StudioProjectListEntry;
   StudioProjectMemberNames: StudioProjectMemberNames;
+  StudioProjectMembers: StudioProjectMembers;
+  StudioProjectMembersRead: StudioProjectMembersRead;
   StudioProjectNew: StudioProjectNew;
   StudioProjectOpened: StudioProjectOpened;
   StudioProjectPatch: StudioProjectPatch;
   StudioProjectPatchBatch: StudioProjectPatchBatch;
   StudioProjectPlanChanged: StudioProjectPlanChanged;
+  StudioProjectReadAgain: StudioProjectReadAgain;
   StudioProjectRename: StudioProjectRename;
   StudioProjectReplay: StudioProjectReplay;
   StudioProjectRevision: StudioProjectRevision;
@@ -22671,17 +22761,21 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioPresentationWrite: StudioPresentationWriteSchema,
   StudioProjectCreateFiles: StudioProjectCreateFilesSchema,
   StudioProjectDocument: StudioProjectDocumentSchema,
+  StudioProjectDocumentsChanged: StudioProjectDocumentsChangedSchema,
   StudioProjectExample: StudioProjectExampleSchema,
   StudioProjectExamples: StudioProjectExamplesSchema,
   StudioProjectFilePatch: StudioProjectFilePatchSchema,
   StudioProjectList: StudioProjectListSchema,
   StudioProjectListEntry: StudioProjectListEntrySchema,
   StudioProjectMemberNames: StudioProjectMemberNamesSchema,
+  StudioProjectMembers: StudioProjectMembersSchema,
+  StudioProjectMembersRead: StudioProjectMembersReadSchema,
   StudioProjectNew: StudioProjectNewSchema,
   StudioProjectOpened: StudioProjectOpenedSchema,
   StudioProjectPatch: StudioProjectPatchSchema,
   StudioProjectPatchBatch: StudioProjectPatchBatchSchema,
   StudioProjectPlanChanged: StudioProjectPlanChangedSchema,
+  StudioProjectReadAgain: StudioProjectReadAgainSchema,
   StudioProjectRename: StudioProjectRenameSchema,
   StudioProjectReplay: StudioProjectReplaySchema,
   StudioProjectRevision: StudioProjectRevisionSchema,

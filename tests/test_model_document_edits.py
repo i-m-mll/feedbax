@@ -16,6 +16,7 @@ from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, Stor
 from feedbax.contracts.time_units import TimeValue
 from feedbax.planner.project_plan import compile_project
 from feedbax.web.services.project_plan import row_problems
+from tests.support.project_files import changing
 from tests.support.application_registry import application_regions, application_registries, installed_component_registry
 from tests.support.evaluate_documents import MASS, TASK, _based, _data, _model, with_mass, with_push
 from tests.support.model_document_edits import PLANT, _Project, URL
@@ -73,7 +74,8 @@ def test_saved_model_commands_omit_defaults_and_keep_authored_keys(tmp_path, bas
             wire = raw["differences"]["/interior/wires/capture"]["value"]
             raw["differences"]["/interior/components/relay"]["value"].update(revision=None, exposed=False)
             wire["attachments"] = {}
-            path.write_text(json.dumps(raw))
+            with changing(path):
+                path.write_text(json.dumps(raw))
             expected_paths = {
                 "/differences/~1interior~1components~1relay/value/revision",
                 "/differences/~1interior~1components~1relay/value/exposed",

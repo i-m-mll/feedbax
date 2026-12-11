@@ -313,7 +313,8 @@ def test_external_replay_restores_exact_git_bytes(tmp_path, served):
     original = step.read_bytes()
     address = {"kind": "step", "id": "train"}
     outside = original.rstrip() + b"\n\n"
-    step.write_bytes(outside)
+    with changing(step):
+        step.write_bytes(outside)
     after = browser.get(f"{url}/open").json()["snapshot"]
     assert after["revision"] != before["revision"]
     for current, target in ((outside, original), (original, outside)):
@@ -502,13 +503,16 @@ def test_native_declaration_entry_and_rename_preserve_folder_and_plan(tmp_path, 
     assert _cli_request_id(repo) == request_id
 
     other = repo / "other.feedbax"
-    other.write_bytes(raw)
+    with changing(other):
+        other.write_bytes(raw)
     refused = browser.post(f"{url}/rename", json={
         "revision": saved.json()["snapshot"]["revision"], "name": "other",
     }, headers=origin)
     assert refused.status_code == 422 and "Same_title.feedbax, other.feedbax" in refused.text
-    other.unlink()
-    renamed.rename(other)
+    with changing(other):
+        other.unlink()
+    with changing(renamed, other):
+        renamed.rename(other)
     reopened = browser.get(f"{url}/open").json()
     assert reopened["configuration"]["project"] == "other"
     assert reopened["snapshot"]["project_id"] == project_id
@@ -560,26 +564,35 @@ def test_represented_declaration_uses_the_private_window_binding(tmp_path, serve
     assert represented() == case_only
 
     outside = repo / "outside.feedbax"
-    case_only.rename(outside)
+    with changing(case_only, outside):
+        case_only.rename(outside)
     assert represented() == outside
     copied = repo / "other.feedbax"
-    copied.write_bytes(outside.read_bytes())
+    with changing(copied):
+        copied.write_bytes(outside.read_bytes())
     assert represented() is None
-    copied.unlink()
+    with changing(copied):
+        copied.unlink()
     assert represented() == outside
     raw = outside.read_bytes()
-    outside.write_text("invalid")
+    with changing(outside):
+        outside.write_text("invalid")
     assert represented() is None
-    outside.write_bytes(raw)
+    with changing(outside):
+        outside.write_bytes(raw)
     assert represented() == outside
-    outside.unlink()
+    with changing(outside):
+        outside.unlink()
     unrelated = tmp_path / "declaration.json"
     unrelated.write_bytes(raw)
     assert represented() is None
-    outside.symlink_to(unrelated)
+    with changing(outside):
+        outside.symlink_to(unrelated)
     assert represented() is None
-    outside.unlink()
-    outside.write_bytes(raw)
+    with changing(outside):
+        outside.unlink()
+    with changing(outside):
+        outside.write_bytes(raw)
 
     restored = ticket_result(control.post("/_desktop/ticket", json={
         "project_folder": ticket["folder"]["path"], "folder_inode": binding["folder_inode"],

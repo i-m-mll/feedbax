@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import AsyncIterator, Callable
 from typing import Annotated
 from uuid import UUID
@@ -71,14 +70,14 @@ from feedbax.contracts.jobs import (
 from feedbax.contracts.project import Sha256
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.studio_analyze import MAX_OPERATION_DATASET_PAGE, StudioOperationDatasetPage
-from feedbax.contracts.studio_project import StudioProjectPlanChanged
+from feedbax.contracts.studio_project import StudioProjectDocumentsChanged, StudioProjectPlanChanged, StudioProjectReadAgain
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.host import logs
 from feedbax.contracts.refusal import MachineApprovalUnavailable, MachineQuoteUnapproved, ReplayStartAfterBoundary, Refused
 from feedbax.jobs import JobService, stream_events
-from feedbax.web.api.projects import ProjectRevisionWatch, _project_response
+from feedbax.web.api.projects import _project_response
 from feedbax.web.services.job_activity import HostEvent, JobActivity, studio_cursor
 from feedbax.web.services.plan_step_events import PlanStepEvent
 from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection, saved_step_guards
@@ -97,7 +96,6 @@ from feedbax.contracts.side_run import (
 
 
 router = APIRouter(prefix="/api", tags=["jobs"])
-_FOLDER_OBSERVATION_INTERVAL = 0.5
 MAX_JOB_LOG_WAIT = 30.0
 """The longest a log read waits for the log to grow, in seconds; each waiting read holds a request thread."""
 _JOURNAL_WAIT = 5.0
@@ -698,9 +696,8 @@ async def job_events(
 ) -> StreamingResponse:
     """The backend's journal after ``after`` (or the browser's ``Last-Event-ID``), one frame per append with the
     backend's cursor as its id, with no end: job events of the named projects (and every Activity row on a machine
-    stream) and the steps of the named folders. A cursor the journal cannot answer from gets one ``read_again`` frame
-    and the stream ends; the window reads again and opens at that read's cursor. Folder observations follow, without
-    an id.
+    stream), and the steps and authored files of the named folders. A cursor the journal cannot answer from gets one
+    ``read_again`` frame and the stream ends; the window reads again and opens at that read's cursor.
 
     A connection that names only folders sends no job events.
     """
@@ -710,14 +707,6 @@ async def job_events(
     folders = tuple(dict.fromkeys(folder or ()))
     follows_jobs = bool(projects) or machine or not folders
     start = _stream_cursor(last_event_id if last_event_id is not None else after)
-    observed: set[str] = set()
-    told: set[str] = set()
-
-    def untold() -> list[str]:
-        """Each observed folder not yet told that its plan may have changed."""
-        due = sorted(observed - told)
-        told.update(due)
-        return due
 
     async def journal_frames() -> AsyncIterator[str]:
         venue_positions = {
@@ -753,6 +742,10 @@ async def job_events(
                                         event.project_id, event.request_id, event.kind,
                                         Cursor(value.host.instance, event.cursor),
                                     )
+                    elif isinstance(value, StudioProjectDocumentsChanged | StudioProjectReadAgain):
+                        if value.project_id in folders:
+                            yield folder_event(value, append.cursor)
+                            sent = append.cursor
                     elif value.project_id in folders:
                         yield plan_step_event(value, append.cursor)
                         sent = append.cursor
@@ -762,7 +755,7 @@ async def job_events(
             if remote is not None and remote.version != last_remote_version:
                 last_remote_version = remote.version
                 yield f'event: machines_changed\ndata: {{"version":{last_remote_version}}}\n\n'
-                changed_plans.update(observed)
+                changed_plans.update(folders)
             if remote is not None and projects:
                 for source in await run_in_threadpool(remote.venue_cursors):
                     key = (source.session_id, source.stream_id)
@@ -786,66 +779,20 @@ async def job_events(
             for changed in sorted(changed_plans):
                 yield _plan_changed_event(changed)
 
-    async def folder_frames(watch: ProjectRevisionWatch) -> AsyncIterator[str]:
-        ready = False
-        while True:
-            changes = await run_in_threadpool(watch.changed)
-            for revision in changes.revisions:
-                yield f"event: project_revision\ndata: {revision.model_dump_json()}\n\n"
-                observed.add(revision.project_id)
-            # The window reads its plan again, and that read states why the folder cannot be read.
-            for folder in changes.unreadable:
-                yield _plan_changed_event(folder)
-            if not ready:
-                ready = True
-                yield "event: folders_ready\ndata: {}\n\n"
-            for changed in untold():
-                yield _plan_changed_event(changed)
-            await asyncio.sleep(_FOLDER_OBSERVATION_INTERVAL)
-
-    sources = [journal_frames()]
-    if folders:
-        sources.append(folder_frames(ProjectRevisionWatch(request.app.state.project_folders, folders)))
     return StreamingResponse(
-        _merged(sources),
+        journal_frames(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
 
 
-async def _merged(sources: list[AsyncIterator[str]]) -> AsyncIterator[str]:
-    """The chunks of every source as each yields them, until the first source ends."""
-    queue: asyncio.Queue[str | _Ended | BaseException] = asyncio.Queue(maxsize=1)
-
-    async def pump(source: AsyncIterator[str]) -> None:
-        try:
-            async for chunk in source:
-                await queue.put(chunk)
-        except Exception as error:
-            await queue.put(error)
-        else:
-            await queue.put(_ENDED)
-
-    pumps = [asyncio.create_task(pump(source)) for source in sources]
-    try:
-        while not isinstance(chunk := await queue.get(), _Ended):
-            if isinstance(chunk, BaseException):
-                raise chunk
-            yield chunk
-    finally:
-        for task in pumps:
-            task.cancel()
-
-
-class _Ended:
-    pass
-
-
-_ENDED = _Ended()
-
-
 def _plan_changed_event(project_id: str) -> str:
     return f"event: project_plan_changed\ndata: {StudioProjectPlanChanged(project_id=project_id).model_dump_json()}\n\n"
+
+
+def folder_event(event: StudioProjectDocumentsChanged | StudioProjectReadAgain, cursor: Cursor) -> str:
+    kind = "documents" if isinstance(event, StudioProjectDocumentsChanged) else "project_read_again"
+    return f"id: {_frame_id(cursor)}\nevent: {kind}\ndata: {sent_json(event)}\n\n"
 
 
 def plan_step_event(event: PlanStepEvent, cursor: Cursor) -> str:

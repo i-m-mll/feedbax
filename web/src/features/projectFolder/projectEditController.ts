@@ -17,13 +17,18 @@ import type {
   StudioMemberCommandResult,
   StudioMemberName,
   StudioMemberNameRequest,
+  StudioCursor,
   StudioPlanCheckFailed,
   StudioPlanStepChecked,
   StudioPlanStepCompiled,
   ProjectValueEdit,
   StudioProjectCreateFiles,
   StudioProjectDocument,
+  StudioProjectDocumentsChanged,
   StudioProjectFilePatch,
+  StudioProjectMembers,
+  StudioProjectMembersRead,
+  StudioProjectOpened,
   StudioProjectPatch,
   StudioProjectPatchBatch,
   StudioProjectRename,
@@ -36,15 +41,18 @@ import {
   type AuthoredProject, type ProjectEditContent,
 } from './authoredEdits';
 import { commandQueue } from './commandQueue';
+import { mergeMembers } from './projectMembers';
+import { isAfter } from '@/feeds/cursor';
 import { modelDocumentSchemaId } from '@/generated/studioContracts';
 import type { ModelChange } from '@/features/projectWindow/elementSelection';
 
 export interface ProjectEditTransport {
-  read: (id: string, signal?: AbortSignal) => Promise<StudioProjectDocument>;
+  read: (id: string, signal?: AbortSignal) => Promise<StudioProjectOpened>;
+  readMembers: (id: string, body: StudioProjectMembersRead, signal?: AbortSignal) => Promise<StudioProjectMembers>;
   readFiles: (
     id: string, body: StudioAuthoredFilesRead, signal?: AbortSignal,
   ) => Promise<StudioAuthoredFiles | FileRevisionUnavailable>;
-  write: (id: string, body: StudioProjectPatch | StudioProjectPatchBatch, signal?: AbortSignal) => Promise<StudioProjectSnapshot>;
+  write: (id: string, body: StudioProjectPatch | StudioProjectPatchBatch, signal?: AbortSignal) => Promise<StudioProjectMembers>;
   replay: (id: string, body: StudioProjectReplay, signal?: AbortSignal) => Promise<StudioProjectSnapshot>;
   rename: (id: string, body: StudioProjectRename, signal?: AbortSignal) => Promise<StudioProjectDocument>;
   create: (id: string, body: StudioProjectCreateFiles, signal?: AbortSignal) => Promise<StudioProjectDocument>;
@@ -444,12 +452,15 @@ export class ProjectEditController {
   private readonly commands = commandQueue();
   private observation: StudioProjectRevision | undefined;
   private observationScheduled = false;
+  /** The backend's cursor as of the latest read or save the editor holds: changes at or before it are held. */
+  private through: StudioCursor | null;
 
   constructor(
-    initial: StudioProjectDocument,
+    initial: StudioProjectDocument | StudioProjectOpened,
     private readonly transport: ProjectEditTransport,
     private readonly settleMs = 400,
   ) {
+    this.through = 'cursor' in initial ? initial.cursor : null;
     this.document = initial;
     this.draft = editContent(initial.snapshot);
     this.snapshot = this.capture();
@@ -651,12 +662,12 @@ export class ProjectEditController {
       } else {
         await this.exclusiveTransaction(async (before) => {
           if (before.revision !== options.reviewedRevision) throw new ProjectEditConflictError();
-          const latest = await this.transport.write(before.project_id, {
+          const latest = this.merged(before, await this.transport.write(before.project_id, {
             revision: before.revision,
             presentation_revision: before.presentation_revision,
             created: [...created],
             files: [...edit.files],
-          }, this.signal);
+          }, this.signal));
           const gesture = await this.changedFiles(name, before, latest, true);
           if (!gesture) throw new ProjectEditConflictError();
           this.adopt({ ...this.document, snapshot: latest }, moveHistory(this.savedHistory, gesture, 'edit'));
@@ -709,7 +720,9 @@ export class ProjectEditController {
     try {
       const files = use ? await use(done) : [];
       if (files.length) {
-        latest = await this.transport.write(before.project_id, { revision: latest.revision, files: [...files] }, this.signal);
+        latest = this.merged(latest, await this.transport.write(
+          before.project_id, { revision: latest.revision, files: [...files] }, this.signal,
+        ));
       }
       this.signal.throwIfAborted();
     } catch (error) {
@@ -855,14 +868,53 @@ export class ProjectEditController {
     return () => { this.planStepListeners.delete(listener); };
   }
 
-  connected() {
-    if (this.abort.signal.aborted) return;
-    for (const listener of this.planStepListeners) listener.connected();
+  /**
+   * The stream names the authored files a revision changed. When it follows the revision the editor holds, the members
+   * of those files are read and merged; otherwise the whole project is read again.
+   */
+  documentsChanged(change: StudioProjectDocumentsChanged, frame: StudioCursor | null) {
+    if (change.project_id !== this.saved.project_id || this.abort.signal.aborted) return;
+    this.observation = change;
     void this.sequence(async () => {
-      const retry = this.queued.length > 0 && isServiceFailure(this.error);
-      await this.refresh();
-      if (retry && !this.outside) await this.drain();
+      const held = this.outside ?? this.document;
+      if (frame && this.through && !isAfter(frame, this.through) || versionsMatch(change, held.snapshot)) return;
+      if (change.before !== held.snapshot.revision || change.files.some(({ kind }) => kind === 'declaration')) {
+        await this.refresh();
+        return;
+      }
+      let members: StudioProjectMembers;
+      try {
+        members = await this.transport.readMembers(held.snapshot.project_id, {
+          revision: change.revision, files: change.files,
+        }, this.abort.signal);
+      } catch (error) {
+        // A later revision was saved: its change follows on the stream.
+        if (answerKind(error) === 'conflict') return;
+        throw error;
+      }
+      this.abort.signal.throwIfAborted();
+      await this.receive({ ...held, snapshot: this.merged(held.snapshot, members) });
     }).catch(() => {});
+  }
+
+  /** The project's folder became readable or unreadable: it is read again, and the read states why. */
+  projectReadAgain() {
+    if (this.abort.signal.aborted) return;
+    void this.sequence(() => this.refresh()).catch(() => {});
+  }
+
+  /**
+   * The stream lost its place: the project is read again, saves that failed for want of the Service are retried, and
+   * the read's cursor is where the stream opens again.
+   */
+  readAgain(): Promise<StudioCursor> {
+    for (const listener of this.planStepListeners) listener.connected();
+    return this.sequence(async () => {
+      const retry = this.queued.length > 0 && isServiceFailure(this.error);
+      const { cursor } = await this.refresh();
+      if (retry && !this.outside) await this.drain().catch(() => {});
+      return cursor;
+    });
   }
 
   /** An older read can conflict while a write is being acknowledged. Let that write settle before reading the disk. */
@@ -1040,9 +1092,20 @@ export class ProjectEditController {
   }
 
   private async read() {
-    const snapshot = await this.transport.read(this.saved.project_id, this.abort.signal);
+    const opened = await this.transport.read(this.saved.project_id, this.abort.signal);
     this.abort.signal.throwIfAborted();
-    return snapshot;
+    this.heard(opened.cursor);
+    return opened;
+  }
+
+  /** `held` with `members` of a later revision merged in, whose cursor the editor has now heard. */
+  private merged(held: StudioProjectSnapshot, members: StudioProjectMembers) {
+    this.heard(members.cursor);
+    return mergeMembers(held, members);
+  }
+
+  private heard(cursor: StudioCursor) {
+    if (!this.through || cursor.instance !== this.through.instance || isAfter(cursor, this.through)) this.through = cursor;
   }
 
   private adopt(document: StudioProjectDocument, history: History, burst?: OutsideBurst) {
@@ -1128,7 +1191,7 @@ export class ProjectEditController {
 
   private async savePatch(body: StudioProjectPatch | StudioProjectPatchBatch, exact: boolean) {
     try {
-      return await this.transport.write(this.saved.project_id, body, this.abort.signal);
+      return this.merged(this.saved, await this.transport.write(this.saved.project_id, body, this.abort.signal));
     } catch (error) {
       if (!exact || !isServiceFailure(error)) throw error;
       const observed = await this.read().catch(() => undefined);

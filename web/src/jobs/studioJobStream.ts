@@ -4,15 +4,17 @@ import {
   StudioPlanCheckFailedSchema,
   StudioPlanStepCheckedSchema,
   StudioPlanStepCompiledSchema,
+  StudioProjectDocumentsChangedSchema,
   StudioProjectPlanChangedSchema,
-  StudioProjectRevisionSchema,
+  StudioProjectReadAgainSchema,
   type StudioCursor,
   type StudioJobEvent,
   type StudioPlanCheckFailed,
   type StudioPlanStepChecked,
   type StudioPlanStepCompiled,
+  type StudioProjectDocumentsChanged,
   type StudioProjectPlanChanged,
-  type StudioProjectRevision,
+  type StudioProjectReadAgain,
 } from '@/generated/studioContracts';
 import { reconnectDelay } from '@/api/backoff';
 import { earlier, frameCursor, streamAfter } from '@/feeds/cursor';
@@ -41,7 +43,6 @@ type Broadcast =
   | { type: 'hello' }
   | { type: 'retry' }
   | { type: 'state'; state: StudioJobConnection; to?: string }
-  | { type: 'folders-ready'; to?: string }
   | { type: 'read'; cursor: StudioCursor }
   | { type: 'cursor'; cursor: StudioCursor }
   | { type: 'read-again' }
@@ -51,7 +52,8 @@ type Broadcast =
   | { type: 'plan-step'; compiled: StudioPlanStepCompiled; frame: StudioCursor | null }
   | { type: 'plan-step-checked'; checked: StudioPlanStepChecked; frame: StudioCursor | null }
   | { type: 'plan-check-failed'; failed: StudioPlanCheckFailed; frame: StudioCursor | null }
-  | { type: 'folder-revision'; revision: StudioProjectRevision }
+  | { type: 'documents'; change: StudioProjectDocumentsChanged; frame: StudioCursor | null }
+  | { type: 'project-read-again'; change: StudioProjectReadAgain }
   | { type: 'seen'; jobId: string };
 
 class JobStreamHub {
@@ -59,7 +61,6 @@ class JobStreamHub {
   private readonly channel = new BroadcastChannel(channelName);
   private readonly ports = new Map<StudioJobPort, Topic>();
   private connection: StudioJobConnection = 'connecting';
-  private foldersReady = false;
   /** Where the stream opens next: the last frame it sent, or an earlier read; none until a window reads. */
   private cursor: StudioCursor | null = null;
   private shown = true;
@@ -128,8 +129,6 @@ class JobStreamHub {
     if (topic.kind === 'jobs') {
       this.deliver(port, { type: 'attached' });
       this.deliver(port, { type: 'state', state: this.connection });
-    } else if (this.foldersReady) {
-      this.deliver(port, { type: 'folder-connected' });
     }
   }
 
@@ -174,10 +173,7 @@ class JobStreamHub {
         if (!this.holding) return;
         this.remote.set(message.window, message.topics);
         this.channel.postMessage({ type: 'state', state: this.connection, to: message.window } satisfies Broadcast);
-        // A stream reopened for the new topics announces its own replay boundary to every window.
-        if (!this.reconcile() && this.foldersReady) {
-          this.channel.postMessage({ type: 'folders-ready', to: message.window } satisfies Broadcast);
-        }
+        this.reconcile();
         return;
       case 'leave':
         if (this.holding && this.remote.delete(message.window)) this.reconcile();
@@ -197,14 +193,8 @@ class JobStreamHub {
   private apply(message: Broadcast) {
     switch (message.type) {
       case 'state':
-        this.foldersReady = false;
         this.connection = message.state;
         this.toJobs({ type: 'state', state: message.state });
-        break;
-      case 'folders-ready':
-        if (this.foldersReady) break;
-        this.foldersReady = true;
-        this.toFolders({ type: 'folder-connected' });
         break;
       case 'read': {
         const next = earlier(this.cursor, message.cursor);
@@ -241,8 +231,11 @@ class JobStreamHub {
       case 'plan-check-failed':
         this.toFolders(message, message.failed.project_id);
         break;
-      case 'folder-revision':
-        this.toFolders({ type: 'folder-revision', revision: message.revision }, message.revision.project_id);
+      case 'documents':
+        this.toFolders(message, message.change.project_id);
+        break;
+      case 'project-read-again':
+        this.toFolders(message, message.change.project_id);
         break;
       case 'seen':
         this.toJobs({ type: 'seen', jobId: message.jobId });
@@ -329,7 +322,6 @@ class JobStreamHub {
     this.reopenTimer = undefined;
     this.source?.close();
     this.source = null;
-    this.foldersReady = false;
 
     const query = new URLSearchParams({ machine: 'true', after: streamAfter(this.cursor) });
     for (const project of projects) query.append('project', project);
@@ -370,11 +362,11 @@ class JobStreamHub {
       StudioEventWatermarkSchema.parse(data);
       this.setConnection('connected');
     }));
-    stream.addEventListener('folders_ready', () => {
-      if (this.source === stream && !this.foldersReady) this.publish({ type: 'folders-ready' });
-    });
-    stream.addEventListener('project_revision', read((data) => {
-      this.publish({ type: 'folder-revision', revision: StudioProjectRevisionSchema.parse(data) });
+    stream.addEventListener('documents', read((data, frame) => {
+      this.publish({ type: 'documents', change: StudioProjectDocumentsChangedSchema.parse(data), frame });
+    }));
+    stream.addEventListener('project_read_again', read((data) => {
+      this.publish({ type: 'project-read-again', change: StudioProjectReadAgainSchema.parse(data) });
     }));
     stream.addEventListener('project_plan_changed', read((data) => {
       this.publish({ type: 'project-plan-changed', change: StudioProjectPlanChangedSchema.parse(data) });

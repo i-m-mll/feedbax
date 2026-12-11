@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from itertools import count, islice
-from threading import Condition, Event, Lock, Thread
+from threading import Condition, Event, Lock, Thread, current_thread
 from time import monotonic
 from types import MappingProxyType
 
@@ -203,6 +203,22 @@ class Follower:
         self._numbers = count()
         self._stopped = Event()
         self._thread: Thread | None = None
+        self._told = Condition()
+        self._delivered: Cursor | None = after
+        """The cursor through which every subscriber has been told; where following starts, nothing is owed."""
+
+    def delivered(self, cursor: Cursor, timeout: float) -> bool:
+        """Wait up to ``timeout`` seconds until every subscriber has been told the changes up to ``cursor``, a cursor of
+        the source's; whether they have. On the follower's own thread, in a subscriber's call, it returns at once, as
+        waiting there would wait on itself."""
+        if current_thread() is self._thread:
+            return True
+        with self._told:
+            return self._told.wait_for(
+                lambda: (told := self._delivered) is not None and told.instance == cursor.instance
+                and told.position >= cursor.position,
+                timeout,
+            )
 
     @contextmanager
     def subscribed(self, callback: Callable[[Answer], None]) -> Iterator[None]:
@@ -233,6 +249,16 @@ class Follower:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
+    def _tell(self, answer: Answer) -> None:
+        """Call each subscriber with ``answer``; what it holds of them ends with the call, as the loop then waits."""
+        with self._lock:
+            told = list(self._subscribers.values())
+        for callback in told:
+            try:
+                callback(answer)
+            except Exception:
+                _log.exception("A feed's subscriber failed")
+
     def _follow(self) -> None:
         delay = self._retry_delay
         while not self._stopped.is_set():
@@ -245,12 +271,8 @@ class Follower:
                 continue
             delay = self._retry_delay
             self._after = answer.cursor
-            if isinstance(answer, Changed) and not answer.names:
-                continue
-            with self._lock:
-                told = list(self._subscribers.values())
-            for callback in told:
-                try:
-                    callback(answer)
-                except Exception:
-                    _log.exception("A feed's subscriber failed")
+            if not isinstance(answer, Changed) or answer.names:
+                self._tell(answer)
+            with self._told:
+                self._delivered = answer.cursor
+                self._told.notify_all()

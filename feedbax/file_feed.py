@@ -101,12 +101,22 @@ class FileFeed:
     def read(self, names: Iterable[str]) -> tuple[Mapping[str, FileStamp | None], Cursor]:
         """Stat ``names``, watch them from now on, and return their stamps with a cursor that follows the stats.
 
-        A name whose stamp differs from the one held is appended as a change, so followers hear of it too.
+        A name whose stamp differs from the one held, or that is new in a followed folder, is appended as a change, so
+        followers hear of it too, under every spelling of the file held, as followers know it by those.
         """
         stamps = {name: _stamp(name) for name in names}
         with self._lock:
-            changed = [name for name, found in stamps.items() if name in self._stamps and self._stamps[name] != found]
-            self._hold(stamps)
+            changed: dict[str, FileStamp | None] = {}
+            for name, found in stamps.items():
+                spellings = {other for key in _keys_of(name) for other in self._keys.get(key, ())} | (
+                    {name} if name in self._stamps else set()
+                )
+                if spellings:
+                    if any(self._stamps[other] != found for other in spellings):
+                        changed |= dict.fromkeys(spellings | {name}, found)
+                elif found is not None and os_path.realpath(os_path.dirname(name)) in self._folders:
+                    changed[name] = found
+            self._hold(stamps | changed)
         return stamps, self.journal.append(changed) if changed else self.journal.cursor
 
     def wrote(self, names: Iterable[str]) -> Cursor:

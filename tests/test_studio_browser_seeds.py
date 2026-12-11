@@ -339,7 +339,7 @@ def test_browser_evaluate_expression_argument_survives_repair(tmp_path):
         }]})
         assert edit.status_code == 200, edit.text
         snapshot = edit.json()
-        conditions = snapshot["project"]["steps"]["conditions"]
+        conditions = snapshot["steps"]["conditions"]
         patch = conditions["sweep"]["exceptions"]["raw-control"]["patches"]["params.variation"]
         assert patch["value"] == {"row-y": {"op": "replace", "path": TARGET_Y, "value": 0.04}}
 

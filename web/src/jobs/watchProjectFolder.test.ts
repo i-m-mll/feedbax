@@ -14,13 +14,15 @@ vi.mock('@/jobs/studioJobStream', () => ({ openJobPort: makePort }));
 const at = (position: number, instance = 'backend') => ({ instance, position });
 
 it('releases the folder port on pagehide and reopens it on pageshow', () => {
-  const connected = vi.fn();
-  const revision = vi.fn();
-  const release = watchProjectFolder('reach', at(0), { connected, revision, readAgain: async () => at(0) });
-  const value = {
+  const documents = vi.fn();
+  const projectReadAgain = vi.fn();
+  const release = watchProjectFolder('reach', at(0), { documents, projectReadAgain, readAgain: async () => at(0) });
+  const change = {
     project_id: 'reach',
+    before: 'c'.repeat(64),
     revision: 'a'.repeat(64),
     presentation_revision: 'b'.repeat(64),
+    files: [{ kind: 'document' as const, id: 'model' }],
   };
 
   try {
@@ -28,21 +30,20 @@ it('releases the folder port on pagehide and reopens it on pageshow', () => {
     const first = makePort.mock.results[0].value;
     const fromFirst = first.onmessage!;
     expect(first.postMessage).toHaveBeenCalledWith({ type: 'subscribe-folder', folderId: 'reach' });
-    fromFirst({ data: { type: 'folder-connected' } });
-    expect(connected).toHaveBeenCalledOnce();
+    fromFirst({ data: { type: 'project-read-again', change: { project_id: 'reach' } } });
+    expect(projectReadAgain).toHaveBeenCalledOnce();
     window.dispatchEvent(new Event('pagehide'));
     expect(first.postMessage).toHaveBeenLastCalledWith({ type: 'release' });
     expect(first.close).toHaveBeenCalledOnce();
-    fromFirst({ data: { type: 'folder-revision', revision: value } });
-    expect(revision).not.toHaveBeenCalled();
+    fromFirst({ data: { type: 'documents', change, frame: at(1) } });
+    expect(documents).not.toHaveBeenCalled();
 
     window.dispatchEvent(new Event('pageshow'));
     const restored = makePort.mock.results[1].value;
     expect(restored.postMessage).toHaveBeenCalledWith({ type: 'subscribe-folder', folderId: 'reach' });
-    restored.onmessage!({ data: { type: 'folder-connected' } });
-    restored.onmessage!({ data: { type: 'folder-revision', revision: value } });
-    expect(connected).toHaveBeenCalledTimes(2);
-    expect(revision).toHaveBeenCalledWith(value);
+    restored.onmessage!({ data: { type: 'documents', change: { ...change, project_id: 'other' }, frame: at(1) } });
+    restored.onmessage!({ data: { type: 'documents', change, frame: at(1) } });
+    expect(documents.mock.calls).toEqual([[change, at(1)]]);
   } finally {
     release();
   }
@@ -55,7 +56,7 @@ it('opens at its read, ignores plan frames at or before it, and reads again when
   makePort.mockClear();
   const planStep = vi.fn();
   const readAgain = vi.fn(async () => at(2, 'restarted'));
-  const release = watchProjectFolder('reach', at(5), { connected: vi.fn(), revision: vi.fn(), planStep, readAgain });
+  const release = watchProjectFolder('reach', at(5), { documents: vi.fn(), projectReadAgain: vi.fn(), planStep, readAgain });
   try {
     const port = makePort.mock.results[0].value;
     expect(port.postMessage).toHaveBeenCalledWith({ type: 'read', cursor: at(5) });

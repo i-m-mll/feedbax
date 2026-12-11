@@ -335,39 +335,54 @@ def parse_text_project_file(source: Path, value: JsonValue) -> TextProjectManife
     return _validate(Row, value)
 
 
-def parse_text_project_files(root: Path, files: Mapping[str, bytes]) -> TextProject:
-    """Validate the complete set of files enumerated by the text codec."""
+type TextProjectMember = TextProjectManifest | Document | Step | Row
+
+
+def parse_text_project_member(root: Path, name: str, data: bytes) -> TextProjectMember:
+    """Read and validate the authored file ``name`` (relative to ``root``) from its bytes."""
+    source = root / name
+    if "/" not in name:
+        return _parse_manifest(data, source)
+    family = name.partition("/")[0]
+    return _parse(DOCUMENT if family == "documents" else Step if family == "steps" else Row, data, source)
+
+
+def text_project_revision(digests: Mapping[str, str]) -> str:
+    """The revision of a folder whose authored files have ``digests``, by name."""
+    return sha256_bytes(canonical_json_v2_bytes([
+        "feedbax.project-folder.v1", [[name, digest] for name, digest in sorted(digests.items())],
+    ]))
+
+
+def text_project_of(
+    root: Path, files: Mapping[str, bytes], members: Mapping[str, TextProjectMember], digests: Mapping[str, str],
+) -> TextProject:
+    """The project of the authored ``files``, each already read into ``members`` and hashed into ``digests``."""
     declaration = _one_declaration(root, [
         name for name in sorted(files) if "/" not in name and name.endswith(PROJECT_DECLARATION_SUFFIX)
     ])
     path = root / declaration
-    named_paths = [Path(name) for name in sorted(files) if name != declaration]
-
-    def read[Model](model: type[Model] | TypeAdapter[Model], name: str) -> Model:
-        return _parse(model, files[name], root / name)
-
-    manifest = _parse_manifest(files[declaration], path)
+    manifest = members[declaration]
+    assert isinstance(manifest, TextProjectManifest)
+    by_family: dict[str, dict[str, TextProjectMember]] = {"documents": {}, "steps": {}, "variants": {}}
+    for name in sorted(members):
+        if name != declaration:
+            member = members[name]
+            family, _, file = name.partition("/")
+            by_family[family][file.removesuffix(".json")] = member
     variants = manifest.variants
-    found_variants = {file.stem for file in named_paths if file.parent.name == "variants"}
-    if found_variants != set(variants):
-        missing = sorted(set(variants) - found_variants)
-        undeclared = sorted(found_variants - set(variants))
+    if set(by_family["variants"]) != set(variants):
+        missing = sorted(set(variants) - set(by_family["variants"]))
+        undeclared = sorted(set(by_family["variants"]) - set(variants))
         raise ProjectReadError(
             path, f"variant files differ from the manifest ({missing=}, {undeclared=})"
         )
     try:
         project = Project(
-            documents={file.stem: read(DOCUMENT, file.as_posix()) for file in named_paths if file.parent.name == "documents"},
-            steps={file.stem: read(Step, file.as_posix()) for file in named_paths if file.parent.name == "steps"},
+            documents=by_family["documents"],
+            steps=by_family["steps"],
             sweep=(
-                manifest.sweep.model_copy(
-                    update={
-                        "rows": {
-                            name: read(Row, f"variants/{name}.json")
-                            for name in variants
-                        }
-                    }
-                )
+                manifest.sweep.model_copy(update={"rows": {name: by_family["variants"][name] for name in variants}})
                 if manifest.sweep is not None
                 else None
             ),
@@ -377,13 +392,20 @@ def parse_text_project_files(root: Path, files: Mapping[str, bytes]) -> TextProj
     configuration = ProjectConfiguration(
         project=path.stem, store=manifest.store, settings=manifest.settings
     )
-    digests = {name: sha256_bytes(data) for name, data in files.items()}
-    revision = sha256_bytes(canonical_json_v2_bytes([
-        "feedbax.project-folder.v1", [[name, digest] for name, digest in sorted(digests.items())],
-    ]))
     return TextProject(
-        project, configuration, root, revision, MappingProxyType(digests), MappingProxyType(dict(files)), manifest,
+        project, configuration, root, text_project_revision(digests), MappingProxyType(dict(sorted(digests.items()))),
+        MappingProxyType(dict(sorted(files.items()))), manifest,
     )
+
+
+def parse_text_project_files(root: Path, files: Mapping[str, bytes]) -> TextProject:
+    """Validate the complete set of files enumerated by the text codec."""
+    declaration = _one_declaration(root, [
+        name for name in sorted(files) if "/" not in name and name.endswith(PROJECT_DECLARATION_SUFFIX)
+    ])
+    members = {name: parse_text_project_member(root, name, data) for name, data in files.items()
+               if "/" in name or name == declaration}
+    return text_project_of(root, files, members, {name: sha256_bytes(data) for name, data in files.items()})
 
 
 def parse_studio_project(data: bytes, *, source: str = "Studio project") -> StudioProjectFile:
@@ -512,39 +534,35 @@ def text_project_changes(
     before: TextProject, after: Project, *, registries: StoredRegionResolver,
     only: Collection[str] | None = None,
 ) -> dict[str, bytes | None]:
-    """Write changed authored values and use the exact preimage of a repaired invalid file."""
-    old = _text_project_models(before.project, before.configuration, registries=registries)
+    """The authored files to write for ``after``, of ``only`` or of every file: each whose canonical bytes differ from
+    the file's bytes in ``before``, and None for each that ``after`` no longer has."""
     new = _text_project_models(after, before.configuration, registries=registries)
-    changes = {}
-    for name in only if only is not None else sorted(old.keys() | new.keys()):
-        if name not in old and name not in new:
-            continue
+    held = _text_project_names(before.project, before.configuration)
+    changes: dict[str, bytes | None] = {}
+    for name in only if only is not None else sorted(held | new.keys()):
         if name not in new:
-            changes[name] = None
+            if name in held:
+                changes[name] = None
             continue
         model, protected = new[name]
-        previous = old.get(name)
-        if only is None and previous is not None and previous[1] == protected and (
-            _revision_bytes(previous[0]) == _revision_bytes(model)
-        ):
-            continue
         model = _canonical_based_model(
             name.removeprefix("documents/").removesuffix(".json"), model, after, registries=registries,
         )
-        if previous is not None:
-            old_model, old_protected = previous
-            if old_protected == protected and _revision_bytes(old_model) == _revision_bytes(model):
-                continue
         content = write_project_file(model, protected=protected, registries=registries, source=name)
-        if previous is not None:
-            try:
-                prior_content = write_project_file(old_model, protected=old_protected, registries=registries, source=name)
-            except ValidationError:
-                prior_content = before.files[name]
-            if prior_content == content:
-                continue
-        changes[name] = content
+        if content != before.files.get(name):
+            changes[name] = content
     return changes
+
+
+def _text_project_names(project: Project, configuration: ProjectConfiguration) -> set[str]:
+    """The authored files that hold ``project``."""
+    rows = project.sweep.rows if project.sweep is not None else {}
+    return {
+        project_declaration_name(configuration.project),
+        *(f"documents/{name}.json" for name in project.documents),
+        *(f"steps/{name}.json" for name in project.steps),
+        *(f"variants/{name}.json" for name, row in rows.items() if row is not None),
+    }
 
 
 _SWEEP_DECLARATION_FIELDS = {"sweep", "variants"}

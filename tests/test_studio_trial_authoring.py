@@ -1144,7 +1144,7 @@ def test_whole_step_weight_sweep_writes_without_asking_about_its_new_rows(tmp_pa
         assert answer["files"] and not answer.get("store_choices"), answer
         saved = client.patch(route, json={"revision": revision, "files": answer["files"]})
         assert saved.status_code == 200, saved.text
-        axes = saved.json()["project"]["steps"]["train"]["sweep"]["axes"]
+        axes = saved.json()["steps"]["train"]["sweep"]["axes"]
         assert list(axes) == ["effort-weight"]
         assert "label" not in axes["effort-weight"]
         plan = folders.read_plan("weight", revision=saved.json()["revision"]).plan

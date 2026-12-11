@@ -92,7 +92,10 @@ async function windowOf() {
 const jobs = (cursor: number) => ({
   cursor, job_id: 'train-1', project_id: 'training', request_id: 'fit', kind: 'progress', data: {},
 });
-const revision = (id: string) => ({ project_id: id, revision: 'a'.repeat(64), presentation_revision: 'b'.repeat(64) });
+const documents = (id: string) => ({
+  project_id: id, before: 'c'.repeat(64), revision: 'a'.repeat(64), presentation_revision: 'b'.repeat(64),
+  files: [{ kind: 'document', id: 'model' }],
+});
 /** The backend's cursor at `position`, and the frame id that names it. */
 const at = (position: number, instance = 'backend') => ({ instance, position });
 const id = (position: number, instance = 'backend') => `${instance}:${position}`;
@@ -214,7 +217,7 @@ it('tells every window to read again on read_again, and opens again only at a ne
   expect(reopened.query().get('after')).toBe(id(1, 'restarted'));
 });
 
-it('gives a folder subscriber in another window its revisions and a fresh-read notice', async () => {
+it('gives a folder subscriber in another window the changes of its folder, each with its frame', async () => {
   const first = await windowOf();
   first.attach({ type: 'subscribe', projectId: 'training' }).send({ type: 'read', cursor: at(3) });
   await settle();
@@ -229,13 +232,13 @@ it('gives a folder subscriber in another window its revisions and a fresh-read n
   expect(reopened.query().getAll('folder')).toEqual(['reach']);
   expect(reopened.query().get('after')).toBe(id(3));
   reopened.onopen!();
-  reopened.emit('project_revision', revision('other'));
-  reopened.emit('project_revision', revision('reach'));
-  reopened.emit('folders_ready', {});
+  reopened.emit('documents', documents('other'), id(4));
+  reopened.emit('documents', documents('reach'), id(5));
+  reopened.emit('project_read_again', { project_id: 'reach' }, id(6));
   await settle();
   expect(folder.received.filter(({ type }) => type !== 'state')).toEqual([
-    { type: 'folder-revision', revision: revision('reach') },
-    { type: 'folder-connected' },
+    { type: 'documents', change: documents('reach'), frame: at(5) },
+    { type: 'project-read-again', change: { project_id: 'reach' } },
   ]);
 });
 

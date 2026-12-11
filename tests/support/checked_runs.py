@@ -197,14 +197,15 @@ def checked_train_runs(
     """The revision's `train-runs` reply with each step's `plan_step_checked` or `plan_check_failed` event merged in,
     once every step holds the outcome of the check the request started (`unchecked`).
 
-    ``open`` opens a path under `/api` with a GET and its response. Listens on the event connection before asking,
-    so that no step's event can be missed.
+    ``open`` opens a path under `/api` with a GET and its response. Opens the event connection at the cursor of a
+    project read made before asking, so that no step's event can be missed.
     """
-    with open(f"/events?{urlencode({'folder': project})}") as events:
+    with open(f"/projects/{quote(project)}/open") as response:
+        cursor = json.load(response)["cursor"]
+    with open(f"/projects/{quote(project)}/train-runs?{urlencode({'revision': revision})}") as response:
+        runs = json.load(response)
+    with open(f"/events?{urlencode({'folder': project, 'after': f'{cursor['instance']}:{cursor['position']}'})}") as events:
         lines = iter(events.readline, b"")
-        _until(lines, lambda kind, _: kind == "folders_ready")
-        with open(f"/projects/{quote(project)}/train-runs?{urlencode({'revision': revision})}") as response:
-            runs = json.load(response)
         while unchecked(runs):
             _, event = _until(lines, lambda kind, data: kind in {"plan_step_checked", "plan_check_failed"} and (
                 data["project_id"] == project

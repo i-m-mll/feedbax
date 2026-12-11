@@ -341,7 +341,7 @@ function useSceneDetail({ editor, activeView, sceneTrial, checkpoints, elements,
   const view: SceneView = failure ?? (!posed ? { kind: 'empty' }
     : posed.kind === 'failed' ? {
       kind: 'failed', issue: studioRegionIssue('scene', posed.error),
-      retry: answerKind(posed.error) === 'conflict' ? () => editor.connected() : posed.retry,
+      retry: answerKind(posed.error) === 'conflict' ? () => { void editor.readAgain().catch(() => {}); } : posed.retry,
     }
       : scene ? sceneDraws(scene) ? { kind: 'drawn', scene } : { kind: 'empty' } : { kind: 'loading' });
   const selection = useSceneSelection(elements, scene);

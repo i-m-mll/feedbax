@@ -1,22 +1,27 @@
-"""Have the process's file feed find a file a test changes, as its watcher would, and wait until compile sessions
-hear of it: an in-process test does not wait for the operating system's watcher. Only a file the feed watches is
-found changed, so a file a compile read but did not name to the feed stays unchanged here too."""
+"""Have the process's file feed find files a test changes, as its watcher would, and wait until every follower of the
+feed (compile sessions, folder states) has heard of them: an in-process test does not wait for the operating system's
+watcher. Only a file the feed watches, or a new file in a folder it follows, is found changed."""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 from feedbax.file_feed import process_files
-from feedbax.project_files import process_digests
-from tests.support.host import wait_until
+from tests.support.hang import HANG_SECONDS
 
 
 @contextmanager
 def changing(*paths: Path) -> Iterator[None]:
-    """The block changes ``paths``; on leaving it, compile sessions have heard of the change."""
-    digests = process_digests()
-    position = digests.position
+    """The block changes ``paths``, a folder standing for every file under it: the feed holds their stamps before it,
+    and on leaving it, the feed's followers have heard of what changed."""
+    files, follower = process_files()
+
+    def names() -> list[str]:
+        each = [file for path in paths for file in (path.rglob("*") if path.is_dir() else (path,)) if not file.is_dir()]
+        return list({name for path in each for name in (str(path), str(path.parent.resolve() / path.name))})
+
+    before = names()
+    files.read(before)
     yield
-    names = list({name for path in paths for name in (str(path), str(path.parent.resolve() / path.name))})
-    process_files()[0].read(names)
-    wait_until(lambda: digests.changed_since(position, names))
+    _, cursor = files.read(set(before) | set(names()))
+    assert follower.delivered(cursor, HANG_SECONDS)
