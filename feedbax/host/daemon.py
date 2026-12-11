@@ -24,7 +24,7 @@ from pathlib import Path
 from feedbax._secure_fs import directory_operation
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.execution_target import HostRuntime
-from feedbax.host import frames, jax_cache, live_evaluate, memory
+from feedbax.host import frames, jax_cache, live_evaluate, logs, memory
 from feedbax.persistence.checkpoint_selection import requested_checkpoint_selection
 from feedbax.persistence.completion import CompletionFileError
 from feedbax.host.io import OWNER_ENV, encode, private_directory, socket_path, write_json
@@ -41,26 +41,25 @@ from feedbax.process_state import IDLE_SECONDS
 
 _log = logging.getLogger("feedbax.host")
 
-LOG_LINE_LIMIT = 8192
 EVENT_LINE_LIMIT = 2 * 1024 * 1024
 POLL_SECONDS = 0.20
 TERM_GRACE = 2
 SHUTDOWN_MODES = ("defer", "checkpoint", "force", "interrupt")
 RESERVE_BYTES = 2 * 1024 * 1024
 SLOW_OPERATION_SECONDS = 1.0
-_WAITING_OPERATIONS = {"events", "shutdown"}
+_WAITING_OPERATIONS = {"events", "job_log", "shutdown"}
 # Threads that answer reads, each with its own read-only connection.
 READERS = 4
 _READS = {
     "jobs_snapshot", "touched_requests", "jobs", "submissions", "address_requests", "record_get", "record_get_many",
     "checkpoint_producer",
-    "stopped_checkpoint", "checkpoint_for_export", "job_frame",
+    "stopped_checkpoint", "checkpoint_for_export", "job_frame", "job_log",
 }
 # Session operations answered before the caller authenticates.
 _UNAUTHENTICATED = {"session_epoch", "adopt_session", "recover_session_close"}
 _SESSION_READS = {
     "ping", "events", "jobs_snapshot", "touched_requests", "stopped_checkpoint", "checkpoint_producer", "jobs", "submissions",
-    "address_requests", "record_get", "record_get_many", "checkpoint_for_export", "job_frame",
+    "address_requests", "record_get", "record_get_many", "checkpoint_for_export", "job_frame", "job_log",
 }
 
 
@@ -178,7 +177,7 @@ class Host:
                 self.lock.close()
                 raise HostError("session_expired", "A watchdog cannot start an expired venue Host.")
         self.address = socket_path(root)
-        self.deliveries = private_directory(root / "deliveries")
+        self.deliveries = private_directory(root / logs.DELIVERIES)
         self.frames = private_directory(root / frames.DIRECTORY)
         self.worker_root = private_directory(root / "workers")
         self.cache = jax_cache.directory_for_host(root)
@@ -206,6 +205,9 @@ class Host:
                 os.fsync(stream.fileno())
         self.loop = asyncio.get_running_loop()
         self.changed = asyncio.Condition()
+        # The size of each active job's current log, as the tick last saw it; a change wakes the log waits.
+        self.log_sizes: dict[str, int] = {}
+        self.logs_changed = asyncio.Condition()
         self.wake = asyncio.Event()
         self.file_changes = FileChanges(self.loop, self.wake.set)
         self.workers: dict[int, Worker] = {}
@@ -310,8 +312,7 @@ class Host:
             "directory": directory,
             "event_log": directory / "events.jsonl",
             "input": directory / "input.json",
-            "stdout": directory / "stdout",
-            "stderr": directory / "stderr",
+            "log": directory / logs.FILE,
             "frame": frames.path(self.frames, row["id"]),
             "scratch": directory / "scratch",
             "stop_file": directory / "stop",
@@ -704,7 +705,7 @@ class Host:
                 })
             self.store.db.execute(
                 """UPDATE jobs SET state='assigned', delivery=?, worker_pid=?, worker_token=?,
-                   event_offset=0, stdout_offset=0, stderr_offset=0 WHERE id=?""",
+                   event_offset=0 WHERE id=?""",
                 (delivery, worker.pid, worker.token, row["id"]),
             )
             if not worker.ready:
@@ -736,7 +737,7 @@ class Host:
             self._close_control(worker)
 
     def _read_job_events(self, row: sqlite3.Row, paths: dict[str, Path]) -> bool:
-        """Read complete worker events. Return true while final output is draining."""
+        """Read complete worker events. Return true while more remain or a publication is pending."""
         try:
             stream = paths["event_log"].open("rb")
         except FileNotFoundError:
@@ -779,9 +780,6 @@ class Host:
                             if data.get("outcome") not in ("succeeded", "stopped", "failed", "interrupted"):
                                 raise ValueError("Invalid terminal outcome.")
                             row = self.store.get(row["id"])
-                            if not self._tail_output(row, paths, finished=True):
-                                self._notify()
-                                return True
                         self.store.ingest(row, kind, data)
                         terminal = kind == "terminal"
                         if terminal:
@@ -789,7 +787,7 @@ class Host:
                     except StorePublicationPending as error:
                         if self.publication_errors.get(row["id"]) != str(error):
                             self.publication_errors[row["id"]] = str(error)
-                            self.store.append(row, "log", {"stream": "host", "line": f"Store publication pending: {error}"})
+                            self._host_line(row, f"Store publication pending: {error}")
                         return True
                     except (KeyError, TypeError, ValueError) as error:
                         self._event_error(row, str(error))
@@ -805,41 +803,11 @@ class Host:
 
     def _event_error(self, row: sqlite3.Row, message: str) -> None:
         self.store.db.execute("UPDATE jobs SET event_error=? WHERE id=?", (message, row["id"]))
-        self.store.append(row, "log", {"stream": "host", "line": message})
+        self._host_line(row, message)
 
-    def _tail_output(
-        self, row: sqlite3.Row, paths: dict[str, Path], *, finished: bool = False
-    ) -> bool:
-        drained = True
-        for name in ("stdout", "stderr"):
-            try:
-                stream = paths[name].open("rb")
-            except FileNotFoundError:
-                continue
-            column = name + "_offset"
-            with stream:
-                stream.seek(row[column])
-                for _ in range(256):
-                    raw = stream.readline(LOG_LINE_LIMIT)
-                    if not raw or (
-                        len(raw) < LOG_LINE_LIMIT and not raw.endswith(b"\n") and not finished
-                    ):
-                        break
-                    self.store.append(
-                        row,
-                        "log",
-                        {
-                            "stream": name,
-                            "line": raw.decode(errors="replace").rstrip("\n"),
-                            "truncated": len(raw) == LOG_LINE_LIMIT and not raw.endswith(b"\n"),
-                        },
-                    )
-                    self.store.db.execute(
-                        f"UPDATE jobs SET {column}=? WHERE id=?", (stream.tell(), row["id"])
-                    )
-                else:
-                    drained = False
-        return drained
+    def _host_line(self, row: sqlite3.Row, line: str) -> None:
+        """Append one of the Host's lines about a job to the log of its delivery."""
+        logs.append(self._paths(row)["log"], line)
 
     def _deliver_stop(self, row: sqlite3.Row, paths: dict[str, Path]) -> None:
         if row["stop_mode"] == "checkpoint" and not paths["stop_file"].exists():
@@ -854,7 +822,7 @@ class Host:
         sent, error = self.executor.signal(row["worker_pid"], row["worker_token"], escalate=started is not None)
         if error is not None and job_id not in self.identity_errors:
             self.identity_errors.add(job_id)
-            self.store.append(row, "log", {"stream": "host", "line": error})
+            self._host_line(row, error)
         if sent:
             self.force_started[job_id] = now if started is None else started
 
@@ -900,10 +868,7 @@ class Host:
                     outcome="interrupted",
                 )
             )
-            if self._tail_output(current, paths, finished=True):
-                self.store.finished(current, outcome)
-            else:
-                self._notify()
+            self.store.finished(current, outcome)
 
     def _observe(self, row: sqlite3.Row, paths: dict[str, Path], *, recovering: bool) -> None:
         with self.store.db:
@@ -912,7 +877,6 @@ class Host:
             current = self.store.get(row["id"])
             if current["outcome"] is not None:
                 return
-            self._tail_output(current, paths)
             self._deliver_stop(current, paths)
             worker = self.workers.get(row["worker_pid"])
             if worker is not None and not self.executor.exited(worker.pid) and not recovering:
@@ -924,7 +888,7 @@ class Host:
                 self._lost_worker(current, paths, recovering=recovering)
             elif verdict == "unverifiable" and row["id"] not in self.identity_errors:
                 self.identity_errors.add(row["id"])
-                self.store.append(row, "log", {"stream": "host", "line": error})
+                self._host_line(row, error)
 
     def _tick(self, *, recovering: bool = False) -> None:
         for stopped in self.store.db.execute(
@@ -987,9 +951,15 @@ class Host:
             {
                 self._paths(row)[name]
                 for row in running
-                for name in ("directory", "event_log", "stdout", "stderr")
+                for name in ("directory", "event_log", "log")
             }
         )
+        sizes = {}
+        for row in running:
+            with contextlib.suppress(FileNotFoundError):
+                sizes[row["id"]] = self._paths(row)["log"].stat().st_size
+        if sizes != self.log_sizes:
+            asyncio.run_coroutine_threadsafe(self._logs_grew(sizes), self.loop)
         live_ids = {row["id"] for row in running}
         self.force_started = {
             key: value for key, value in self.force_started.items() if key in live_ids
@@ -1059,6 +1029,34 @@ class Host:
             self.head = head
             async with self.changed:
                 self.changed.notify_all()
+
+    async def _logs_grew(self, sizes: dict[str, int]) -> None:
+        async with self.logs_changed:
+            self.log_sizes = sizes
+            self.logs_changed.notify_all()
+
+    async def _job_log(self, job_id: str, start: int | None = None, limit: int = logs.LIMIT, wait: float = 0) -> dict:
+        """At most `limit` bytes of a job's log (`logs.read`). With `start` and `wait`, waits up to `wait` seconds for
+        the log to grow past `start` when it has not."""
+        if not isinstance(job_id, str) or "/" in job_id or job_id in {"", ".", ".."}:
+            raise HostError("invalid_request", "Invalid job ID.")
+        if not 1 <= limit <= logs.LIMIT or not 0 <= wait <= 60 or (start is not None and start < 0):
+            raise HostError("invalid_request", "Invalid log start, limit, or wait.")
+        directory = self.deliveries / job_id
+        deadline = self.loop.time() + wait
+        while True:
+            seen = self.log_sizes.get(job_id)
+            page = await self._on(self.readers, lambda: logs.read(directory, start, limit))
+            if start is None or page["end"] > start or self.loop.time() >= deadline:
+                return page
+            async with self.logs_changed:
+                try:
+                    await asyncio.wait_for(
+                        self.logs_changed.wait_for(lambda: self.log_sizes.get(job_id) != seen),
+                        max(0, deadline - self.loop.time()),
+                    )
+                except TimeoutError:
+                    return await self._on(self.readers, lambda: logs.read(directory, start, limit))
 
     async def _events(self, after: dict, projects: list[str], limit: int, wait: float) -> dict:
         if not 1 <= limit <= 1024 or not 0 <= wait <= 60 or len(projects) > 512:
@@ -1150,6 +1148,8 @@ class Host:
             return await self._write(op, _WRITERS[op](self, message, fence))
         if op == "job_frame":
             return await self._read(lambda store: frames.latest(store.db, self.frames, **message))
+        if op == "job_log":
+            return await self._job_log(**message)
         if op in _READS:
             return await self._read(lambda store: getattr(store, op)(**message))
         match op:

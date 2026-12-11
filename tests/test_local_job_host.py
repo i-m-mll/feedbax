@@ -83,7 +83,7 @@ print("live", flush=True)
     assert len(local_host.jobs()) == 1
     tail = local_host.events(before["cursor"], projects=["project"])
     assert sum(event["kind"] == "terminal" for event in tail["events"]) == 1
-    assert any(event["data"].get("line") == "completed" for event in tail["events"])
+    assert local_host.job_log(main.id)["text"].splitlines()[-2:] == ["live", "completed"]
     other = local_host.events(before["cursor"], projects=["other"])
     assert other["events"] == []
     assert other["cursor"] == tail["head"]

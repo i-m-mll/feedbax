@@ -8,13 +8,15 @@ A step carries its own SQL and reads nothing of `Store`, whose methods later ste
 """
 
 from collections.abc import Callable, Iterator
+from itertools import groupby
 import json
 import logging
+import os
 from pathlib import Path
 import sqlite3
 import time
 
-from feedbax.host import frames
+from feedbax.host import frames, logs
 from feedbax.host.protocol import MANAGED_ENTRYPOINTS, HostError
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 
@@ -515,11 +517,16 @@ def _step_4(db: sqlite3.Connection) -> None:
     run_script(db, _STEP_4)
 
 
+def _folder(db: sqlite3.Connection) -> Path:
+    """The Host's folder: the one that holds the database open on `db`."""
+    (database,) = [row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main"]
+    return Path(database).parent
+
+
 def _step_5(db: sqlite3.Connection) -> None:
     """Keep each job's last frame as its file in the Host's frames folder, and reduce every `frame` event to its
     notice. The earlier frames, which nothing showed, are dropped."""
-    (database,) = [row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main"]
-    directory = Path(database).parent / frames.DIRECTORY
+    directory = _folder(db) / frames.DIRECTORY
     directory.mkdir(mode=0o700, exist_ok=True)
     kept = 0
     for job, data in db.execute(
@@ -535,7 +542,40 @@ def _step_5(db: sqlite3.Connection) -> None:
     _log.info("Host database: kept %d frames as files and dropped %d earlier ones.", kept, reduced - kept)
 
 
-STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (_step_1, _step_2, _step_3, _step_4, _step_5)
+def _publish(file: Path, data: bytes) -> None:
+    temp = file.parent / f".{file.name}.ladder"
+    with temp.open("wb") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temp, file)
+
+
+def _step_6(db: sqlite3.Connection) -> None:
+    """Keep each job's log as the log file of its latest delivery: the lines of its `log` events in order, the Host's
+    included, which is the text the run inspector showed. Delete the `log` events, the per-stream output files of
+    ended jobs, and the offsets the Host tailed them by."""
+    deliveries = _folder(db) / logs.DELIVERIES
+    kept = 0
+    rows = db.execute(
+        """SELECT e.job, j.delivery, json_extract(e.data, '$.line') FROM events e JOIN jobs j ON j.id=e.job
+           WHERE e.kind='log' ORDER BY e.job, e.cursor"""
+    )
+    for (job, delivery), lines in groupby(rows, key=lambda row: (row[0], row[1])):
+        directory = deliveries / job / str(delivery)
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _publish(directory / logs.FILE, "".join(f"{line}\n" for _, _, line in lines).encode())
+        kept += 1
+    deleted = db.execute("DELETE FROM events WHERE kind='log'").rowcount
+    for (job,) in db.execute(f"SELECT id FROM jobs WHERE state IN {_TERMINAL}"):
+        for output in (*(deliveries / job).glob("*/stdout"), *(deliveries / job).glob("*/stderr")):
+            output.unlink()
+    db.execute("ALTER TABLE jobs DROP COLUMN stdout_offset")
+    db.execute("ALTER TABLE jobs DROP COLUMN stderr_offset")
+    _log.info("Host database: kept the logs of %d jobs as files and deleted %d log events.", kept, deleted)
+
+
+STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (_step_1, _step_2, _step_3, _step_4, _step_5, _step_6)
 """Step `n` carries a database from version `n - 1` to version `n`."""
 
 VERSION = len(STEPS)

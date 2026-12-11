@@ -4952,6 +4952,12 @@ export type StudioJobFrame = {
   "trajectory": TrainingTrajectoryPayload;
 };
 
+export type StudioJobLog = {
+  "text": string;
+  "start": number;
+  "end": number;
+};
+
 export type StudioJobResumeRequest = {
   "token": string;
   "until"?: number | null;
@@ -15757,6 +15763,14 @@ export const StudioJobFrameSchema: z.ZodType<StudioJobFrame> = z.lazy(() =>
   }).strict()
 );
 
+export const StudioJobLogSchema: z.ZodType<StudioJobLog> = z.lazy(() =>
+  z.object({
+    "text": z.string(),
+    "start": z.number().int().safe().min(0),
+    "end": z.number().int().safe().min(0),
+  }).strict()
+);
+
 export const StudioJobResumeRequestSchema: z.ZodType<StudioJobResumeRequest> = z.lazy(() =>
   z.object({
     "token": z.string().min(1).max(128),
@@ -20159,6 +20173,7 @@ export interface ContractTypeMap {
   StudioJobEvent: StudioJobEvent;
   StudioJobEventHistory: StudioJobEventHistory;
   StudioJobFrame: StudioJobFrame;
+  StudioJobLog: StudioJobLog;
   StudioJobResumeRequest: StudioJobResumeRequest;
   StudioJobSnapshot: StudioJobSnapshot;
   StudioJobStopItem: StudioJobStopItem;
@@ -21372,6 +21387,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioJobEvent: StudioJobEventSchema,
   StudioJobEventHistory: StudioJobEventHistorySchema,
   StudioJobFrame: StudioJobFrameSchema,
+  StudioJobLog: StudioJobLogSchema,
   StudioJobResumeRequest: StudioJobResumeRequestSchema,
   StudioJobSnapshot: StudioJobSnapshotSchema,
   StudioJobStopItem: StudioJobStopItemSchema,

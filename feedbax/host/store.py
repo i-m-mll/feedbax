@@ -87,8 +87,6 @@ CREATE TABLE jobs (
     worker_pid INTEGER,
     worker_token TEXT,
     event_offset INTEGER NOT NULL DEFAULT 0,
-    stdout_offset INTEGER NOT NULL DEFAULT 0,
-    stderr_offset INTEGER NOT NULL DEFAULT 0,
     unsatisfied_edges INTEGER NOT NULL DEFAULT 0,
     store_id TEXT,
     preexisting_collision INTEGER NOT NULL DEFAULT 0,

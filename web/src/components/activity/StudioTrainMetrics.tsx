@@ -143,7 +143,6 @@ export function studioRunHistory(
   }
 
   const histories = new Map<string, Omit<MetricHistory, 'points'> & { points: Map<number, MetricObservation> }>();
-  const log: string[] = [];
   const depth = (id: string) => lineageDepth.get(id) ?? Infinity;
   const record = (end: number, jobId: string, start: number | undefined, readings: Reading[]) => {
     for (const { path, label, vector, elements } of readings) {
@@ -167,8 +166,6 @@ export function studioRunHistory(
       if (interval.success && interval.data.end_inclusive === completed) {
         record(completed, event.job_id, interval.data.start_exclusive, intervalReadings(interval.data.series));
       }
-    } else if (event.kind === 'log' && typeof event.data.line === 'string') {
-      log.push(event.data.line);
     }
   }
   for (const [jobId, history] of retained) {
@@ -186,7 +183,6 @@ export function studioRunHistory(
     stageStart: root.continues ? undefined : startByAttempt.get(root.job_id),
     attemptStarts,
     attemptCutoffs,
-    log: log.join('\n'),
   };
 }
 

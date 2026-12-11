@@ -15,6 +15,20 @@ import {
 } from './studioVocabulary';
 import { StudioName } from '@/help/StudioName';
 
+const liveStatuses = new Set<StudioActivityJob['status']>([
+  'queued',
+  'awaiting_authorization',
+  'starting',
+  'running',
+  'stopping',
+  'collecting',
+]);
+
+/** Whether a run has yet to end. */
+export function isLive(job: StudioActivityJob) {
+  return liveStatuses.has(job.status);
+}
+
 const integer = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
 
 /** The place of a status's word while it is unread; the zero-width space holds its line. */

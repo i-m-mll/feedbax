@@ -1360,6 +1360,14 @@ class StudioRunFrame(StrictModel):
     frame: StudioJobFrame | None
 
 
+class StudioJobLog(StrictModel):
+    """Part of a job's log over its deliveries: `text` from byte offset `start` to `end`."""
+
+    text: str
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+
+
 class StudioEventWatermark(StrictModel):
     cursor: int = Field(ge=0)
 

@@ -259,6 +259,20 @@ export function fetchTrainMetricHistory(project: string, jobId: string, interval
   return readContract(`/api/jobs/${encodeURIComponent(jobId)}/training-metrics?${query}`, 'StudioTrainMetricHistory', { signal });
 }
 
+/**
+ * Part of a job's log: its last lines, or with `start` at most `limit` bytes after it, waiting up to `wait` seconds for
+ * them to be written.
+ */
+export function fetchStudioJobLog(
+  jobId: string, { start, limit, wait }: { start?: number; limit?: number; wait?: number }, signal?: AbortSignal,
+) {
+  const query = new URLSearchParams();
+  if (start !== undefined) query.set('start', String(start));
+  if (limit !== undefined) query.set('limit', String(limit));
+  if (wait !== undefined) query.set('wait', String(wait));
+  return readContract(`/api/jobs/${encodeURIComponent(jobId)}/log?${query}`, 'StudioJobLog', { signal });
+}
+
 /** A Train attempt's latest frame, or that of the nearest attempt it continues; none before the first. */
 export function fetchStudioJobFrame(jobId: string, signal?: AbortSignal) {
   return readContract(`/api/jobs/${encodeURIComponent(jobId)}/frame`, 'StudioRunFrame', { signal });

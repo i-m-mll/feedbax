@@ -16,7 +16,7 @@ import sqlite3
 
 import pytest
 
-from feedbax.host import HostError, frames, ladder, live_evaluate
+from feedbax.host import HostError, frames, ladder, live_evaluate, logs
 from feedbax.host.store import Store, jobs_written_to_store
 from feedbax.persistence.checkpoint_selection import CheckpointSelection
 
@@ -97,6 +97,7 @@ def test_a_database_written_before_the_ladder_reads_as_it_did_and_has_the_schema
         assert not host.db.execute("SELECT 1 FROM events WHERE kind='frame' AND data LIKE '%trajectory%'").fetchall()
         frames.path(directory, resumed).unlink()
         assert frames.latest(host.db, directory, resumed) == {"job_id": producer, **last_frames[producer]}
+        assert logs.read(database.parent / logs.DELIVERIES / "failing")["text"].splitlines() == ["out line", "err line"]
         converted = _schema(host.db)
     new = Store(tmp_path / "new.sqlite")
     with closing(new.db):
