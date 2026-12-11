@@ -840,6 +840,11 @@ class _PackageProblems:
         self._packages = packages
         self._folder = folder
 
+    @property
+    def failed(self) -> frozenset[str]:
+        """The packages the project's environment declares that failed to load, whether or not a step uses them."""
+        return frozenset(self._packages.failures)
+
     def needing(self, found: tuple[ProjectDiagnostic, ...]) -> tuple[ProjectDiagnostic, ...]:
         return _needing_packages(found, self._packages, self._folder, {})
 

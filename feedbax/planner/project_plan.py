@@ -3561,6 +3561,11 @@ class CompileShared:
 class PackageProblems(Protocol):
     """How a compile reports the declarations of packages the process cannot use."""
 
+    @property
+    def failed(self) -> frozenset[str]:
+        """The packages the environment declares that failed to load."""
+        ...
+
     def needing(self, found: tuple[ProjectDiagnostic, ...]) -> tuple[ProjectDiagnostic, ...]:
         """``found`` with each Problem that needs an unavailable package pointing at it; ``found`` itself when none
         does."""
@@ -4115,13 +4120,13 @@ class _Compiler:
         )
 
     def project_diagnostics(self, parts: Mapping[tuple[str, str], PlanPart]) -> tuple[ProjectDiagnostic, ...]:
-        """The Problems that belong to no step: one for each unavailable package that a Problem of ``parts`` or of the
-        project names, first, then the project's own."""
+        """The Problems that belong to no step: one for each package the environment failed to load and each other
+        unavailable package that a Problem of ``parts`` or of the project names, first, then the project's own."""
         found = tuple(self.outputs[0].diagnostics)
         if self.packages is None:
             return found
         found = self.packages.needing(found)
-        named = {problem.package for problem in found if problem.package is not None}
+        named = {problem.package for problem in found if problem.package is not None} | self.packages.failed
         named.update(
             package for package, steps in self.shared_maps.packages.items() if package not in named and any(
                 (part := parts.get(at)) is not None and any(problem.package == package for problem in part.diagnostics)
