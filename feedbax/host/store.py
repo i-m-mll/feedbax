@@ -356,6 +356,11 @@ def _managed_store_id(launch: dict, *, initialize: bool = False) -> str | None:
     return store_id
 
 
+def _checkpoint_source(attempt: str, request: str, completed_updates: int) -> dict:
+    """What Studio shows of the predecessor a Train attempt started from: its attempt, request and last update."""
+    return {"job_id": attempt, "request_id": request, "completed_updates": completed_updates}
+
+
 def _train_launch(row: sqlite3.Row) -> "BoundStudioTrainingJobInput":
     from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
 
@@ -1233,6 +1238,11 @@ class Store:
                     condition = None
                     best = isinstance(checkpoint, dict) and checkpoint.get("kind") == "best_rank"
                     start = canonical_request.get("start") if canonical_request is not None and not evaluate else None
+                    job["data"].pop("checkpoint_source", None)
+                    if job["continues"] is not None and (continued := self.get(job["continues"])) is not None and (
+                        source := json.loads(continued["data"]).get("checkpoint_source")
+                    ) is not None:
+                        job["data"]["checkpoint_source"] = source
                     terminal = canonical_request.get("terminal") if evaluate else None
                     held = canonical_request.get("held") if evaluate else None
                     admitted = payload.get("checkpoints") if light else None
@@ -1359,9 +1369,13 @@ class Store:
                         try:
                             if light or any(edge.get("authenticated_completion") for edge in job["edges"]):
                                 raise ValueError("A Store start has no checkpoint edge.")
-                            verify_train_start(
-                                self._success_view(payload["manifest_root"]).store,
-                                StoreTrainStart.model_validate(start), ProductRef.model_validate(checkpoint),
+                            reference = ProductRef.model_validate(checkpoint)
+                            bound = StoreTrainStart.model_validate(start)
+                            predecessor, _ = verify_train_start(
+                                self._success_view(payload["manifest_root"]).store, bound, reference,
+                            )
+                            job["data"]["checkpoint_source"] = _checkpoint_source(
+                                predecessor.attempt, reference.request_id, bound.pointer.completed_updates,
                             )
                         except (OSError, TypeError, ValueError, KeyError) as error:
                             results.append({
@@ -3040,6 +3054,16 @@ class Store:
                WHERE job=? AND parent=? AND authenticated_completion AND NOT satisfied""",
             (dump(binding), job["id"], parent),
         )
+        if train:
+            assert isinstance(pin, TerminalTrainSubject)
+            predecessor = view.read_receipt(pin.receipt)
+            assert predecessor.continuation is not None
+            self.db.execute(
+                "UPDATE jobs SET data=json_set(data, '$.checkpoint_source', json(?)) WHERE id=?",
+                (dump(_checkpoint_source(
+                    predecessor.attempt, read.producer, predecessor.continuation.clock.completed_updates,
+                )), job["id"]),
+            )
         self.append(job, "dependency_bound", binding)
 
     def _passes_condition(

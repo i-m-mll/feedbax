@@ -14,6 +14,7 @@ property; never a recorded reply, and never the step's own statement run on the 
 
 from contextlib import closing
 from pathlib import Path
+import json
 import shutil
 import sqlite3
 
@@ -210,3 +211,27 @@ def test_a_continuation_in_the_new_launch_form_of_an_old_form_attempt_is_read_at
             assert exported["checkpoint_root"] == str(root / "checkpoints" / attempt)
         bound = host._completion_candidate(PRODUCER, CheckpointSelection((6, 8), False), tip=RESUMED).binding
         assert [member["producer_job_id"] for member in bound["checkpoint_selection"]["members"]] == [PRODUCER, RESUMED]
+
+
+def test_a_train_continued_from_a_completion_keeps_its_predecessor(tmp_path):
+    database = _restored(tmp_path)
+    completion = {
+        "producer_job_id": PRODUCER, "request_id": "train:predecessor",
+        "checkpoint": {"completed_updates": 8}, "receipt": {}, "binding_sha256": "0" * 64, "files": [],
+    }
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute(
+            """INSERT INTO jobs(id, project, request, launch, slot, data, state)
+               SELECT 'continuation', project, request, launch, slot, data, 'succeeded' FROM jobs WHERE id=?""",
+            (RESUMED,),
+        )
+        db.execute(
+            "INSERT INTO edges VALUES ('continuation', ?, '', 1, 1, ?)",
+            (PRODUCER, json.dumps({"dependency_job_id": PRODUCER, "completion": completion})),
+        )
+    host = Store(database)
+    with closing(host.db):
+        (job,) = host.jobs(project=None, request=None, job_id="continuation", include_launch=False)
+        assert job["data"]["checkpoint_source"] == {
+            "job_id": PRODUCER, "request_id": "train:predecessor", "completed_updates": 8,
+        }

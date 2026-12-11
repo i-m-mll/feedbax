@@ -711,8 +711,23 @@ def _step_9(db: sqlite3.Connection) -> None:
     )
 
 
+def _step_10(db: sqlite3.Connection) -> None:
+    """Record on each Train attempt that started from a predecessor's completion, as earlier releases bound it on
+    the attempt's edge, the predecessor's attempt, request and last update, where the Host now records them."""
+    updated = db.execute(
+        """UPDATE jobs SET data=json_set(data, '$.checkpoint_source', json_object(
+               'job_id', json_extract(edges.binding, '$.completion.producer_job_id'),
+               'request_id', json_extract(edges.binding, '$.completion.request_id'),
+               'completed_updates', json_extract(edges.binding, '$.completion.checkpoint.completed_updates')))
+           FROM edges
+           WHERE edges.job=jobs.id AND jobs.request LIKE 'train:%' AND edges.authenticated_completion
+             AND edges.satisfied AND json_type(edges.binding, '$.completion') IS NOT NULL"""
+    ).rowcount
+    _log.info("Host database: recorded the predecessor of %d Train attempts.", updated)
+
+
 STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (
-    _step_1, _step_2, _step_3, _step_4, _step_5, _step_6, _step_7, _step_8, _step_9,
+    _step_1, _step_2, _step_3, _step_4, _step_5, _step_6, _step_7, _step_8, _step_9, _step_10,
 )
 """Step `n` carries a database from version `n - 1` to version `n`."""
 
