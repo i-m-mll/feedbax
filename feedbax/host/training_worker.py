@@ -614,9 +614,6 @@ def _run(
     replica_ids = tuple(map(str, range(config.replicates)))
     checkpoint_root = train_attempt_path(manifest_root, job_id)
     binding_path = training_binding_path(manifest_root, job_id)
-    if launch.checkpoint_input is not None:
-        raise ValueError("A resumed Train takes its predecessor from the binding it resumes.")
-
     delivered = read_completion_bindings() if current_delivery().completion_bindings is not None else {}
     dependencies = delivered.get("bindings", [])
     launch = launch.model_copy(update={"dataset_inputs": {
@@ -646,16 +643,17 @@ def _run(
             parent_root = train_attempt_path(manifest_root, resume.pointer.run_id)
             if resume.checkpoint_root != parent_root or parent_root == checkpoint_root:
                 raise ValueError("Resume source lies outside the original attempt's custody.")
-            parent_binding = StoredTrainBinding.model_validate_json(
+            parent = StoredTrainBinding.model_validate_json(
                 store.get_object(read_named_train_job(store, resume.pointer.run_id).binding),
-            )
-            parent_request = parent_binding.canonical_request
+            ).launch(store)
+            parent_request = parent.canonical_request
             if launch.canonical_request.model_copy(update={"start": parent_request.start}) != parent_request:
                 raise ValueError("Resume inputs differ from the original attempt's binding.")
-            launch = launch.model_copy(update={
-                "canonical_request": parent_request, "checkpoint_input": parent_binding.launch(store).checkpoint_input,
-            })
-            if StoredTrainBinding.from_launch(launch).model_dump(exclude={"resume"}) != parent_binding.model_dump(exclude={"resume"}):
+            launch = launch.model_copy(update={"canonical_request": parent_request})
+            if (
+                StoredTrainBinding.from_launch(launch).model_dump(exclude={"resume"})
+                != StoredTrainBinding.from_launch(parent).model_dump(exclude={"resume"})
+            ):
                 raise ValueError("Resume inputs differ from the original attempt's binding.")
             start = parent_request.start
         if dependencies:
@@ -673,7 +671,7 @@ def _run(
             launch = launch.model_copy(update={
                 "canonical_request": launch.canonical_request.model_copy(update={"start": start}),
             })
-        if checkpoint_ref is not None and start is None and launch.checkpoint_input is None:
+        if checkpoint_ref is not None and start is None:
             raise CompletionFileError("Train requires its predecessor's last checkpoint.")
         if start is not None and resume is None:
             from feedbax.persistence.train_start import verify_train_start
@@ -710,7 +708,7 @@ def _run(
     metric_prefix = None
     method_provenance = asdict(method.source) | {"key": method.key}
     provenance = {"method": method_provenance, "request_id": launch.request_id, "binding_sha256": binding_sha256}
-    initial = launch.checkpoint_input.checkpoint if launch.checkpoint_input is not None else started
+    initial = started
     if initial is not None:
         provenance["checkpoint_initialization"] = checkpoint_reference(initial).model_dump(mode="json")
     if resume is not None:
@@ -788,7 +786,7 @@ def _run(
                 id=launch.request_id, object=launch.canonical_request.request,
                 documents=launch.canonical_request.documents,
             ),
-            checkpoint_catalog=launch.produces, checkpoint=replay_checkpoint,
+            checkpoint_catalog=launch.demanded, checkpoint=replay_checkpoint,
         ), store)
         record_computation(lambda: capture.snapshot(completed))
         loop.observe_lowering = capture.observe

@@ -10,7 +10,7 @@ from feedbax.planner.project_plan import BlockedRow, PlannedRun, ProjectPlanMemo
 from feedbax.contracts.project_resolution import ResolutionCode
 from feedbax.contracts.project_sources import pointer
 from feedbax.studio.library import first_train_task
-from feedbax.jobs import JobService, PlanJobAttempts, PlanJobReader, _planned_checkpoint_catalog
+from feedbax.jobs import JobService, PlanJobAttempts, PlanJobReader, _planned_demand
 from tests.support.application_registry import application_regions, application_registries, new_application_registry_bundle
 from feedbax.web.app import create_app
 from feedbax.web.services import project_plan as window_service
@@ -107,7 +107,7 @@ def test_a_checkpoint_in_the_subjects_range_plans_and_is_demanded_of_the_train()
         plan = _at(at)
         assert not plan.diagnostics
         by_step = {run.key.step: run for run in plan.runs}
-        assert _planned_checkpoint_catalog(plan, by_step["train"].request_id) == {at}
+        assert _planned_demand(plan, by_step["train"].request_id) == {at}
 
 
 def test_a_checkpoint_outside_the_subjects_range_is_a_problem_on_the_row():

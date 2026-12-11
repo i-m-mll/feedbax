@@ -750,14 +750,8 @@ class Store:
             raise ValueError("The Train attempt recorded no binding")
         root = Path(payload["manifest_root"])
         stored = read_stored_training_binding(root, row["id"], digest)
-        if (start := stored.canonical_request.start) is not None:
-            return start.receipt
-        if (predecessor := stored.checkpoint_input) is not None:
-            ref = self._success_view(root).attempt_ref(predecessor.producer_job_id)
-            if ref is None:
-                raise ValueError("The predecessor job the attempt started from has no receipt in the Store")
-            return ref
-        return None
+        start = stored.launch(self._success_view(root).store).canonical_request.start
+        return start.receipt if start is not None else None
 
     def _advance_train_entry(self, row: sqlite3.Row) -> None:
         """Advance the attempt's Store entry to name every checkpoint it has published.
@@ -901,7 +895,7 @@ class Store:
     ) -> None:
         """Record the terminal attempt only after its exact Store receipt is admitted locally."""
         from feedbax.persistence.canonical_evaluate import (
-            BoundEvaluationJobInput, decode_rollout_request, evaluation_manifest_id,
+            BoundEvaluationJobInput, evaluation_manifest_id,
         )
 
         self._validate_job(job)
@@ -928,9 +922,6 @@ class Store:
             or success.target != attempt_target(job["data"].get("target"))
         ):
             raise HostError("invalid_request", "Collected Evaluate differs from its admitted Store receipt.")
-        _, _, subject = decode_rollout_request(job["request"], view.store.get_object(success.request.object))
-        if subject != payload.canonical_request.subject:
-            raise HostError("invalid_request", "Collected Evaluate changed its canonical subject.")
         outcome = {
             "outcome": "succeeded",
             "store_success": receipt,
@@ -1542,15 +1533,21 @@ class Store:
                             or source_payload.get("canonical_request") is None
                         ):
                             raise HostError("invalid_request", f"{input_path}: checkpoint edge differs from its canonical input.")
-                        if (
-                            selected is not None and selected.requires_catalog
-                            and not set(selected.coordinates) <= set(source_payload.get("produces", ()))
-                        ):
-                            results.append({
-                                "run_key": run_key, "job_id": None, "disposition": "rejected",
-                                "reason": f"{input_path}/checkpoint: admitted Train catalogue omits requested batches",
-                            })
-                            continue
+                        if selected is not None and selected.requires_catalog:
+                            try:
+                                saved = set(_train_launch(source).saved_updates)
+                            except (OSError, ValueError):
+                                reason = "the selected predecessor's launch is unreadable"
+                            else:
+                                reason = None if set(selected.coordinates) <= saved else (
+                                    "admitted Train catalogue omits requested batches"
+                                )
+                            if reason is not None:
+                                results.append({
+                                    "run_key": run_key, "job_id": None, "disposition": "rejected",
+                                    "reason": f"{input_path}/checkpoint: {reason}",
+                                })
+                                continue
                     if evaluate and best and checkpoint_parents:
                         try:
                             root = Path(payload["manifest_root"])
@@ -2198,7 +2195,7 @@ class Store:
                 producers[request] = list(
                     job.produces if job is not None else StoredTrainBinding.model_validate_json(
                         view.store.get_object(published.attempts[0].binding),
-                    ).checkpoint_catalog
+                    ).saved_updates(view.store)
                 )
                 authored = view.authored_ref(request)
                 finished = job is None and authored is not None and view.read_receipt(authored).attempt == (
