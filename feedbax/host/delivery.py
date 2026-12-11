@@ -28,8 +28,8 @@ class Delivery:
     event_log: Path
     stop_file: Path
     scratch: Path
-    stdout: Path
-    stderr: Path
+    log: Path
+    """The delivery's log, to which descriptors 1 and 2 append."""
     frame: Path
     """Where a Train writes its latest frame, replacing the one before."""
     completion_bindings: Pinned | None = None
@@ -47,8 +47,8 @@ class Delivery:
 
         return cls(
             job_id=message["job_id"], input=Path(paths["input"]), event_log=Path(paths["event_log"]),
-            stop_file=Path(paths["stop_file"]), scratch=Path(paths["scratch"]), stdout=Path(paths["stdout"]),
-            stderr=Path(paths["stderr"]), frame=Path(paths["frame"]), completion_bindings=pinned("completion_bindings"),
+            stop_file=Path(paths["stop_file"]), scratch=Path(paths["scratch"]), log=Path(paths["log"]),
+            frame=Path(paths["frame"]), completion_bindings=pinned("completion_bindings"),
             live_evaluate=pinned("live_evaluate"), held=Path(paths["held"]) if "held" in paths else None,
         )
 
@@ -63,8 +63,8 @@ class Delivery:
         return cls(
             job_id=environ["FEEDBAX_HOST_JOB_ID"], input=Path(environ["FEEDBAX_HOST_INPUT"]),
             event_log=Path(environ["FEEDBAX_HOST_EVENT_LOG"]), stop_file=Path(environ["FEEDBAX_HOST_STOP_FILE"]),
-            scratch=Path(environ["FEEDBAX_HOST_SCRATCH"]), stdout=Path(environ["FEEDBAX_HOST_STDOUT"]),
-            stderr=Path(environ["FEEDBAX_HOST_STDERR"]), frame=Path(environ["FEEDBAX_HOST_FRAME"]),
+            scratch=Path(environ["FEEDBAX_HOST_SCRATCH"]), log=Path(environ["FEEDBAX_HOST_LOG"]),
+            frame=Path(environ["FEEDBAX_HOST_FRAME"]),
             completion_bindings=pinned("COMPLETION_BINDINGS"),
             live_evaluate=pinned("LIVE_EVALUATE"),
             held=Path(environ["FEEDBAX_HOST_HELD"]) if "FEEDBAX_HOST_HELD" in environ else None,
@@ -77,8 +77,7 @@ class Delivery:
             "FEEDBAX_HOST_EVENT_LOG": str(self.event_log),
             "FEEDBAX_HOST_STOP_FILE": str(self.stop_file),
             "FEEDBAX_HOST_SCRATCH": str(self.scratch),
-            "FEEDBAX_HOST_STDOUT": str(self.stdout),
-            "FEEDBAX_HOST_STDERR": str(self.stderr),
+            "FEEDBAX_HOST_LOG": str(self.log),
             "FEEDBAX_HOST_FRAME": str(self.frame),
         }
         if self.held is not None:

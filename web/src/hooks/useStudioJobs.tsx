@@ -12,6 +12,7 @@ import { skipToken, useQueries, useQuery, useQueryClient, type UseQueryResult } 
 import {
   acknowledgeStudioJob,
   fetchStudioJobFrame,
+  fetchStudioJobLog,
   fetchStudioJobs,
   fetchStudioRunEvents,
   fetchTrainMetricHistory,
@@ -22,7 +23,7 @@ import {
 } from '@/api/jobs';
 import { ApiRequestError } from '@/api/request';
 import type {
-  StudioActivityJob, StudioCursor, StudioJobEvent, StudioJobSnapshot, StudioRunFrame, StudioTrainMetricHistory,
+  StudioActivityJob, StudioCursor, StudioJobEvent, StudioJobLog, StudioJobSnapshot, StudioRunFrame, StudioTrainMetricHistory,
 } from '@/generated/studioContracts';
 import { studioFormat, studioName, studioRunStatus, studioStep } from '@/components/activity/studioVocabulary';
 import { isAfter } from '@/feeds/cursor';
@@ -351,6 +352,71 @@ export function useStudioJobFrame(jobId: string) {
     queryFn: ({ signal }) => fetchStudioJobFrame(jobId, signal),
     staleTime: Infinity,
   });
+}
+
+/** How long one read of a live job's log waits for the job to print. */
+const LOG_FOLLOW_SECONDS = 20;
+/** The bytes one read of earlier lines of a log asks for. */
+const LOG_PAGE = 65536;
+
+/**
+ * A job's log as far as it has been read: its last lines when first shown, then what the job prints while `live`, and
+ * earlier lines on `earlier()`. A job shown in its place is a new use of the hook, so give its user a `key`.
+ */
+export function useStudioJobLog(jobId: string, live: boolean) {
+  const [log, setLog] = useState<StudioJobLog | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [attempt, setAttempt] = useState(0);
+  const read = useRef<StudioJobLog | null>(null);
+  const reading = useRef(false);
+  const shown = useCallback((next: StudioJobLog) => {
+    read.current = next;
+    setLog(next);
+  }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const part = async (range: Parameters<typeof fetchStudioJobLog>[1]) => {
+      const result = await fetchStudioJobLog(jobId, range, signal);
+      signal.throwIfAborted();
+      return result;
+    };
+    void (async () => {
+      if (read.current === null) {
+        shown(await part({}));
+        if (!live) return;
+      }
+      do {
+        const { end } = read.current!;
+        const after = await part({ start: end, wait: live ? LOG_FOLLOW_SECONDS : 0 });
+        const current = read.current!;
+        if (after.start === current.end && after.end > current.end) {
+          shown({ ...current, text: current.text + after.text, end: after.end });
+        }
+      } while (live);
+    })().catch((thrown: unknown) => { if (!signal.aborted) setError(thrown); });
+    return () => controller.abort();
+  }, [jobId, live, attempt, shown]);
+  const earlier = useCallback(async () => {
+    const first = read.current;
+    if (first === null || first.start === 0 || reading.current) return;
+    reading.current = true;
+    const start = Math.max(0, first.start - LOG_PAGE);
+    try {
+      const before = await fetchStudioJobLog(jobId, { start, limit: first.start - start });
+      const current = read.current!;
+      if (before.end === current.start) shown({ ...current, text: before.text + current.text, start: before.start });
+    } catch (thrown) {
+      setError(thrown);
+    } finally {
+      reading.current = false;
+    }
+  }, [jobId, shown]);
+  const retry = useCallback(() => {
+    setError(null);
+    setAttempt((count) => count + 1);
+  }, []);
+  return { log, error, earlier, retry };
 }
 
 /** The intervals a completed Train's retained metric history is read in: the resolution its chart draws. */

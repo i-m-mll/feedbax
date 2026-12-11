@@ -159,13 +159,12 @@ class Process:
             os.close(self.report)
 
     def enter(self, delivery: Delivery, startup_log: Path) -> None:
-        with startup_log.open("rb") as source, delivery.stderr.open("ab") as target:
-            shutil.copyfileobj(source, target)
         sys.stdout.flush()
         sys.stderr.flush()
-        for path, fd in ((delivery.stdout, 1), (delivery.stderr, 2)):
-            with path.open("ab", buffering=0) as stream:
-                os.dup2(stream.fileno(), fd)
+        with startup_log.open("rb") as source, delivery.log.open("ab", buffering=0) as log:
+            shutil.copyfileobj(source, log)
+            for fd in (1, 2):
+                os.dup2(log.fileno(), fd)
         if self.environment is None:
             self.environment = dict(os.environ)
         os.environ.clear()

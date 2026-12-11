@@ -25,6 +25,7 @@ from feedbax.contracts.jobs import (
     StudioEvaluationObjectiveSeries,
     StudioEventWatermark,
     StudioJobEventHistory,
+    StudioJobLog,
     StudioJobResumeRequest,
     StudioJobSnapshot,
     StudioJobStopItem,
@@ -74,7 +75,7 @@ from feedbax.contracts.studio_project import StudioProjectPlanChanged
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
-from feedbax.host import HostError
+from feedbax.host import HostError, logs
 from feedbax.jobs import JobConflict, JobNotFound, JobService, RunsUnconfirmed, stream_events
 from feedbax.orchestration.session import ProviderUnreachable, SessionError
 from feedbax.web.api.projects import ProjectRevisionWatch, _project_response
@@ -97,6 +98,8 @@ from feedbax.contracts.side_run import (
 
 router = APIRouter(prefix="/api", tags=["jobs"])
 _FOLDER_OBSERVATION_INTERVAL = 0.5
+MAX_JOB_LOG_WAIT = 30.0
+"""The longest a log read waits for the log to grow, in seconds; each waiting read holds a request thread."""
 _JOURNAL_WAIT = 5.0
 _VENUE_WAIT = 0.75
 _PLAN_JOB_EVENTS = frozenset({
@@ -617,6 +620,23 @@ def job_frame(job_id: str, request: Request) -> Response:
     except HostError as exc:
         raise _host_error(exc) from exc
     return Response(orjson.dumps({"frame": frame}), media_type="application/json")
+
+
+@router.get("/jobs/{job_id}/log", response_model=StudioJobLog)
+def job_log(
+    job_id: str,
+    request: Request,
+    start: Annotated[int | None, Query(ge=0)] = None,
+    limit: Annotated[int, Query(ge=1, le=logs.LIMIT)] = logs.LIMIT,
+    wait: Annotated[float, Query(ge=0, le=MAX_JOB_LOG_WAIT)] = 0,
+) -> Response:
+    """At most `limit` bytes of a job's log: its last lines, or with `start` those after it, waiting up to `wait`
+    seconds for them."""
+    try:
+        part = _jobs(request).host.job_log(job_id, start=start, limit=limit, wait=wait)
+    except HostError as exc:
+        raise _host_error(exc) from exc
+    return Response(orjson.dumps(part), media_type="application/json")
 
 
 @router.post("/jobs/warm", status_code=202)
