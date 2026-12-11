@@ -624,7 +624,7 @@ def test_controller_restart_delivers_approved_selection_on_the_same_machine(tmp_
     folders, foreign = _local_project(tmp_path, monkeypatch, host)
     authored = folders.read(PROJECT)
     renamed = folders.rename(PROJECT, StudioProjectRename(revision=authored.revision, name="renamed_experiment"))
-    assert renamed.snapshot.project_id == authored.project_id
+    assert renamed.project_id == authored.project_id
     reviewed = folders.read_plan(PROJECT, revision=None)
     files = folders.read_authored_snapshot(PROJECT, revision=reviewed.revision).files
     requests = {run.key: str(run.request_id) for run in reviewed.plan.runs}

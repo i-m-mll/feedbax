@@ -599,7 +599,7 @@ def open_project(project_id: ProjectName, request: Request, response: Response) 
 @router.post("/{project_id}/rename", response_model_exclude_unset=True)
 def rename_project(
     project_id: ProjectName, body: StudioProjectRename, request: Request, response: Response
-) -> StudioProjectDocument:
+) -> StudioProjectMembers:
     return _project_response(
         response, lambda: request.app.state.project_folders.rename(project_id, body)
     )

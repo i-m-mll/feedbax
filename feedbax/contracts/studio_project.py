@@ -174,6 +174,8 @@ class StudioProjectMembers(StudioProjectRevision):
     """The revision of each named file that exists."""
     declaration: StudioAuthoredDeclaration
     settings: dict[str, JsonValue]
+    name: ProjectName | None = None
+    """The project's name, when the declaration is among the files named; None otherwise."""
     recomposed: list[ProjectName]
     """The documents whose composed payload, report values and problems this states: the named documents and the
     documents based on them."""

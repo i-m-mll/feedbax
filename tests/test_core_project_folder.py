@@ -224,14 +224,12 @@ def test_named_files_and_patch_batches_have_core_and_http_parity(tmp_path, model
     with TestClient(create_app(projects_dir=served)) as client:
         url = "/api/projects/project"
 
-        def compare(method, suffix, body, result, *, envelope=False):
+        def compare(method, suffix, body, result):
             response = client.request(
                 method, url + suffix, json=body.model_dump(mode="json", by_alias=True, exclude_unset=True),
             )
             assert response.is_success, response.text
             saved = response.json()
-            if envelope:
-                saved, result = saved["snapshot"], result.snapshot
             assert saved["revision"] == result.revision
             assert saved["presentation_revision"] == result.presentation_revision
             assert _files(direct) == _files(served)
@@ -262,5 +260,8 @@ def test_named_files_and_patch_batches_have_core_and_http_parity(tmp_path, model
         )
         snapshot = compare("PUT", "/presentation", body, core.write_presentation("project", body))
         rename = StudioProjectRename(revision=snapshot.revision, name="renamed")
-        compare("POST", "/rename", rename, core.rename("project", rename), envelope=True)
+        renamed = compare("POST", "/rename", rename, core.rename("project", rename))
+        assert renamed.name == "renamed"
+        assert [(file.kind, file.id) for file in renamed.files] == [("declaration", "declaration")]
+        assert renamed.revision == core.read("project").revision
         assert "project" not in json.loads((direct / "project" / "renamed.feedbax").read_bytes())
