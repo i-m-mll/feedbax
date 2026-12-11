@@ -139,7 +139,7 @@ CREATE TABLE events (
     time REAL NOT NULL
 );
 CREATE INDEX project_event_cursor ON events(project, cursor);
-CREATE INDEX job_event_kind ON events(job, kind, cursor);
+CREATE INDEX job_event_cursor ON events(job, cursor);
 CREATE TABLE submissions (
     id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, response TEXT NOT NULL
 );
@@ -577,7 +577,7 @@ class Store:
         reused = outcome["outcome"] == "reused"
         if not reused:
             self.deferred.discard(row["id"])
-        self.append(row, "reused" if reused else "terminal", outcome, now)
+        self.append(row, "reused" if reused else "terminal", {"outcome": outcome["outcome"]}, now)
         if outcome["outcome"] in {"succeeded", "reused"}:
             self.db.execute(
                 "UPDATE edges SET satisfied=1 WHERE parent=? AND publication='' AND NOT authenticated_completion",
@@ -614,6 +614,7 @@ class Store:
                 "UPDATE jobs SET binding_sha256=? WHERE id=? AND binding_sha256 IS NULL", (digest, job_id),
             ).rowcount and self.db.execute("SELECT binding_sha256 FROM jobs WHERE id=?", (job_id,)).fetchone()[0] != digest:
                 raise ValueError("The job reported a second, different binding.")
+            data = {}
         elif kind == "publication":
             if self.get(job_id)["state"] in TERMINAL_STATES:
                 return
@@ -628,7 +629,7 @@ class Store:
             if custody is not None and (product is None or custody.get("pointer") != product["checkpoint"]):
                 raise ValueError("Checkpoint custody differs from its published checkpoint")
             self.db.execute(
-                "INSERT INTO publications VALUES (?,?,?,?)", (job_id, key, self.append(row, kind, data), dump(data)),
+                "INSERT INTO publications VALUES (?,?,?,?)", (job_id, key, self.append(row, kind, {"key": key}), dump(data)),
             )
             self.db.execute(
                 "UPDATE edges SET satisfied=1 WHERE parent=? AND publication=?", (job_id, key)
@@ -952,7 +953,7 @@ class Store:
             )
             recorded = self.get(job["id"])
             assert recorded is not None
-            self.append(recorded, "terminal", outcome)
+            self.append(recorded, "terminal", {"outcome": outcome["outcome"]})
 
     def _is_managed_launch(self, row: sqlite3.Row, entrypoint: str) -> bool:
         launch = json.loads(row["launch"])
@@ -1621,7 +1622,7 @@ class Store:
                             for edge in job["edges"]
                         )
                         if placement is not None:
-                            self.append(row, live_evaluate.PLACEMENT_EVENT, placement)
+                            self.append(row, live_evaluate.PLACEMENT_EVENT, {})
                     aliases[job["id"]] = job_id
                     results.append(
                         {
@@ -2565,7 +2566,7 @@ class Store:
                 "UPDATE jobs SET outcome=? WHERE id=?",
                 (dump(outcome | success | {"receipt": outcome["receipt"] | {"manifest_sha256": ref.sha256}}), job),
             )
-            self.append(row, "kept", success)
+            self.append(row, "kept", {})
             self.held.end_hold(row["store_id"], row["request"])
 
     def record_put(self, key: str, value: dict) -> None:
@@ -3063,7 +3064,7 @@ class Store:
             self.evaluation_error(producer, str(error))
             return
         self.db.execute("INSERT INTO evaluation_points VALUES (?,?,?)", (owner["id"], cursor, dump(data)))
-        self.append(owner, LIVE_EVALUATE_POINT, data | {"publication_cursor": cursor})
+        self.append(owner, LIVE_EVALUATE_POINT, {})
 
     def evaluation_error(self, producer: sqlite3.Row, message: str) -> None:
         owner = live_evaluate.assigned_evaluation(self.db, producer, producer["delivery"])
