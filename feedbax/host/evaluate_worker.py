@@ -893,7 +893,7 @@ def main(argv: Sequence[str]) -> int:
                         registry=registry, objective_override=objective_override,
                     )))
                 members = tuple(pinned)
-                train, provenance = held_train_provenance(held)
+                train, provenance = held_train_provenance(held, evaluation_checkpoint_coordinates(subject), store)
             elif "terminal" in binding:
                 selected, selected_params, best = subject, params, None
                 if isinstance(subject, BestRank):

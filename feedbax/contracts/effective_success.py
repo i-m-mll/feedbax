@@ -163,12 +163,6 @@ class CheckpointPublicationSource(ReferenceValue):
         return self
 
 
-class HeldTrainSubject(ReferenceValue):
-    """Checkpoints of a Train lineage held in the Store, pinned in requested order on an Evaluate or Analyze input."""
-
-    producer: RequestObject
-    checkpoints: Annotated[tuple[CheckpointPublicationSource, ...], Field(min_length=1)]
-
 
 class EvaluationClosure(ReferenceValue):
     kind: Literal["completion", "recovery"]
@@ -232,12 +226,20 @@ class CheckpointSeriesValue(ReferenceValue):
         return self
 
 
-class CheckpointSeriesSourceEvidence(ReferenceValue):
-    """The publications a series bound, in update order, and the Train's closure when updates are missing."""
+class HeldTrainSubject(ReferenceValue):
+    """Checkpoints of a Train lineage held in the Store, in requested order, that an Evaluate or a series reads, with
+    the closure that shows the lineage will not publish the requested updates missing from them. It holds no
+    checkpoint only with a closure: every requested update is then a gap."""
 
     producer: RequestObject
     checkpoints: tuple[CheckpointPublicationSource, ...]
     closure: EvaluationClosure | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def _closed_when_empty(self) -> HeldTrainSubject:
+        if not self.checkpoints and self.closure is None:
+            raise ValueError("Held Train checkpoints without a closure hold at least one checkpoint")
+        return self
 
 
 class BoundMember(EffectiveInputMember):
@@ -248,7 +250,7 @@ class BoundMember(EffectiveInputMember):
     checkpoint_model: CheckpointModelSourceEvidence | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
-    checkpoint_series: CheckpointSeriesSourceEvidence | None = Field(
+    checkpoint_series: HeldTrainSubject | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
     kept: bool = Field(default=True, exclude_if=lambda kept: kept)

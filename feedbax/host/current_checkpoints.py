@@ -74,7 +74,18 @@ class CurrentCheckpoints:
                     produces = _train_launch(row).saved_updates if request.startswith("train:") else None
                     jobs[request] = HostJob(row["id"], produces)
                 break
-            self.facts[request] = HostFacts(jobs=jobs, attempts=attempts, resumable=frozenset(resumable))
+            receipts = {}
+            for row in self.host.db.execute(
+                f"SELECT * FROM jobs WHERE {scope} AND request=? AND state='succeeded'",
+                (identity, request),
+            ):
+                if self._belongs(row, request) and (
+                    recorded := (json.loads(row["outcome"]) or {}).get("receipt")
+                ) is not None:
+                    receipts[row["id"]] = recorded["manifest_sha256"]
+            self.facts[request] = HostFacts(
+                jobs=jobs, attempts=attempts, resumable=frozenset(resumable), receipts=receipts,
+            )
         return self.facts[request]
 
     def publications(self, request: RequestId) -> Publications:

@@ -291,7 +291,7 @@ class StudioEvaluationCheckpoint(StudioTrainCheckpointSource):
     transaction: JobReceipt
     transaction_root_sha256: str = Field(pattern=_DigestPattern)
     binding_sha256: str = Field(pattern=_DigestPattern)
-    publication_cursor: int = Field(gt=0)
+    publication_cursor: int | None = Field(default=None, gt=0)
 
 
 class StudioEvaluationObjectiveTerm(StrictModel):

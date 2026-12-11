@@ -923,7 +923,7 @@ class JobService(PlanJobReader):
                         try:
                             facts = train_facts(read.producer)
                             results = resolve(read, view, facts)
-                            pin = checkpoint_pin(read, results, view, gaps=series_gaps(checkpoint))
+                            pin = checkpoint_pin(read, results, view, gaps=series_gaps(checkpoint), host=facts)
                         except (ValueError, KeyError, OSError) as error:
                             items[name] = _rejected(name, f"cannot_run /inputs/subject: {error}")
                             continue
@@ -1788,7 +1788,10 @@ class JobService(PlanJobReader):
                     try:
                         pin = checkpoint_pin(
                             wanted.read, resolve(wanted.read, view, at={wanted.read.producer: producer.ref}), view,
-                            gaps=wanted.gaps,
+                            gaps=wanted.gaps, host=HostFacts.from_json(self.host.output_facts(
+                                project=record["project"], manifest_root=record["command"]["store"],
+                                requests=(wanted.read.producer,),
+                            )) if wanted.gaps else None,
                         )
                     except (OSError, KeyError, ValueError) as error:
                         decided.append(_rejected(candidate.run_key, f"cannot_run /inputs/{wanted.role}: {error}"))

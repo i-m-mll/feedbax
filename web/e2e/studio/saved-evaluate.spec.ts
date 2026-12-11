@@ -548,7 +548,7 @@ test('authors checkpoint rules and replays covered updates from Results', { tag:
   expect(series.checkpoint_series?.requested).toEqual([2, 3, 4]);
   expect(revised.rows.find(({ key }) => key.step === 'train')!.request_id).toBe(trainRequest);
   const [evaluate] = await submit(page, runsPath, 'evaluate');
-  expect(evaluate.disposition).toBe('admitted');
+  expect(evaluate.disposition, JSON.stringify(evaluate)).toBe('admitted');
   await expect(runsTable(page).getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible({ timeout: jobTimeout });
   const [completed] = (await plan(explicit.revision)).window_map!.evaluations!;
   expect(completed.result).toMatchObject({

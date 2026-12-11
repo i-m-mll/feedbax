@@ -28,7 +28,7 @@ from feedbax.persistence.evaluation_subject import (
 )
 from feedbax.persistence.canonical_evaluate import (
     BoundEvaluationJobInput, evaluation_manifest_id, exact_evaluation_subject, read_resolved_evaluation, recorded_rollout_trials,
-    states_product, states_ref, verify_evaluation_receipt,
+    states_product, states_ref, verify_evaluation_receipt, verify_held_closure,
 )
 from feedbax.contracts.rollout_request import evaluation_checkpoint_coordinates
 from feedbax.persistence.evidence import read_execution_evidence, release_staged_evidence, verify_execution_replay
@@ -148,11 +148,13 @@ def _publish(
         if launch.canonical_request.held not in (None, pin):
             raise ValueError("Evaluate held subject differs from its exact admitted pin")
         producer = pin.producer
+        closure = pin.closure
         held = tuple(source.pointer.completed_updates for source in pin.checkpoints)
         coordinates = evaluation_checkpoint_coordinates(subject) or held
         selected = {"gaps": [
             {"update": update, "reason": "checkpoint_unavailable"} for update in coordinates if update not in held
         ]}
+        verify_held_closure(store, pin)
         for source in pin.checkpoints:
             manifest_checkpoint, _ = read_retained_checkpoint(store, source, producer)
             checkpoints.append(source)
@@ -200,7 +202,7 @@ def _publish(
         tree = success_content_ref(model_slot.content)
         checkpoints.append(pinned)
         trees.append(tree)
-    if closure is not None:
+    if closure is not None and "held" not in binding:
         closing = checkpoint_producer(store, selected["closure"]["product"], closure.checkpoint.train_binding)
         if producer is not None and producer != closing:
             raise ValueError("Evaluate closure changes the exact Train definition")
