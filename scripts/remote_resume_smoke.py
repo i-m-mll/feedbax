@@ -525,8 +525,8 @@ class Smoke:
     ) -> tuple[int, Check]:
         """End ``session`` once This Mac holds a checkpoint of ``attempt``, which starts at update ``origin``, at
         ``after`` or later, right after a poll that saw the Train's progress advance: the machine was running then,
-        and every publication before that poll was observed. With a gate, the Train is held at ``after``, so holding
-        that checkpoint is enough. Return the update the interrupted attempt is held at,
+        and every publication before that poll was observed. With a gate, the Train is held at ``after``, so it is enough
+        that This Mac holds that checkpoint and has observed its publication. Return the update the interrupted attempt is held at,
         and the check that every checkpoint published ``sync_bound_seconds`` before the deletion is held."""
         sync = SyncLog()
         rate = Rate()
@@ -544,7 +544,11 @@ class Smoke:
             held = self.held(store, attempt)
             advanced = sync.observe(time.time(), progressed, held)
             reached = [update for update in held if update >= after]
-            return (max(reached), max(progressed, *held)) if reached and (advanced or self.gate is not None) else None
+            if self.gate is not None:
+                advanced = after in held and after in outside(
+                    "The session events", lambda: self.machines.publications(session, attempt),
+                )
+            return (max(reached), max(progressed, *held)) if reached and advanced else None
 
         held, progressed = self._on_machine(session, project, f"a held checkpoint at {after} or later", ready)
         deleted = time.time()
