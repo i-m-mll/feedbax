@@ -232,14 +232,11 @@ def remote_catalog(state: RemoteRunsState, kinds: Sequence[RequestKind]) -> Exec
 
 
 def remote_snapshot(
-    state: RemoteRunsState, local: StudioJobSnapshot, *, project: str | None, now_ms: int,
+    state: RemoteRunsState, facts: RemoteFacts, local: StudioJobSnapshot, *, project: str | None, now_ms: int,
 ) -> StudioJobSnapshot:
+    """``local`` with the jobs machines report, each collected attempt that did not succeed as its custody record
+    shows it, and the machines."""
     jobs = {job.job_id: job for job in local.jobs}
-    for attempt in remote_continued(state):
-        if (job := jobs.get(attempt)) is not None and job.can_resume:
-            jobs[attempt] = job.model_copy(update={
-                "can_resume": False, "allowed_actions": [action for action in job.allowed_actions if action != "resume"],
-            })
     machines: list = list(local.sessions)
     machines.extend(state.queued)
     for machine in state.machines:
@@ -257,6 +254,15 @@ def remote_snapshot(
                 machine.billing_start_ms, end, machine.cutoff_ms, machine.session.hourly_microusd,
             ),
         }))
+    ended = {str(held.attempt["id"]) for held in state.held if held.attempt["state"] != "succeeded"}
+    for (owner, _), requests in facts.items():
+        if project is None or owner == project:
+            jobs.update((job.job_id, job) for request in requests.values() for job in request.attempts if job.job_id in ended)
+    for attempt in remote_continued(state):
+        if (job := jobs.get(attempt)) is not None and job.can_resume:
+            jobs[attempt] = job.model_copy(update={
+                "can_resume": False, "allowed_actions": [action for action in job.allowed_actions if action != "resume"],
+            })
     return local.model_copy(update={
         "jobs": list(jobs.values()), "sessions": machines, "remote_version": state.version,
         "machine_catalog_version": state.catalog_version, "venue_cursors": list(state.cursors),
@@ -1360,7 +1366,7 @@ class ProjectRemoteRuns:
         return remote_catalog(self._read()[0], kinds)
 
     def snapshot(self, local: StudioJobSnapshot, *, project: str | None = None) -> StudioJobSnapshot:
-        return remote_snapshot(self._read()[0], local, project=project, now_ms=time_ns() // 1_000_000)
+        return remote_snapshot(*self._read(), local, project=project, now_ms=time_ns() // 1_000_000)
 
     def project_attempts(self, reviewed: SettledProjectPlan) -> tuple[StudioActivityJob, ...]:
         return remote_project_attempts(self._read()[1], reviewed)

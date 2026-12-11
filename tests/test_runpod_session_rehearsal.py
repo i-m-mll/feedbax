@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import httpx
+import psutil
 import pytest
 from fastapi.testclient import TestClient
 
@@ -102,17 +103,19 @@ os.execvp(forwarded[0], forwarded)
 
 
 def _terminate_local_venue(venue):
+    """End every process the venue runs (its watchdog, Host, workers and an admission still writing to it), then
+    delete it."""
     if not venue.exists():
         return
     (venue / "ready").unlink(missing_ok=True)
-    rows = subprocess.check_output(["ps", "-axo", "pid=,command="], timeout=HANG_SECONDS, text=True)
-    for line in rows.splitlines():
-        pid, _, command = line.strip().partition(" ")
-        watchdog = f"watchdog.py --config {venue / 'watchdog.json'}"
-        host = f"-m feedbax.host --root {venue / 'host'} serve --require-session"
-        if watchdog in command or host in command:
-            with suppress(ProcessLookupError):
-                os.kill(int(pid), signal.SIGTERM)
+    running = []
+    for process in psutil.process_iter(["cmdline"]):
+        if any(str(venue) in part for part in process.info["cmdline"] or ()):
+            with suppress(psutil.NoSuchProcess):
+                process.terminate()
+                running.append(process)
+    _, alive = psutil.wait_procs(running, timeout=HANG_SECONDS)
+    assert not alive, alive
     for directory, _, _ in os.walk(venue):
         Path(directory).chmod(0o700)
     shutil.rmtree(venue)

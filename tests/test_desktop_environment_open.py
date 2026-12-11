@@ -36,6 +36,7 @@ from tests.support.checked_runs import checked_train_runs
 from tests.support.environment_project import OPERATION, PACKAGE_SOURCE, analysis_step, environment_project
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
+from tests.support.refusals import placed
 from tests.support.uvicorn_thread import serving
 from tests.support.run_project_runtime import _fake_uv, install_package, _interpreter, uv_project
 from tests.support.application_registry import application_registries
@@ -519,7 +520,7 @@ def test_desktop_project_backend_runs_its_package_and_keeps_the_open_window_thro
                     return None
                 return (
                     any(row["key"]["step"] == "again" for row in plan["rows"])
-                    and not any(problem["step"] == "again" for problem in plan["problems"])
+                    and not any(placed(problem, "step") == "again" for problem in plan["problems"])
                 )
 
             wait_until(updated)

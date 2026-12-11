@@ -308,7 +308,7 @@ class Sim(Studio):
                     job["status"] = "succeeded"
             return [deepcopy(job) for job in self.trains.values() if job["project_id"] == project]
 
-    def resume_here(self, project, job_id, token):
+    def resume_here(self, project, step, job_id, token):
         with self.lock:
             here = f"{project}-here"
             self.trains[here] = {

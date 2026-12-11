@@ -99,7 +99,8 @@ def _within(item: dict, name: str, step: tuple[str, str]) -> bool:
     if name == "edges":
         return (item["to_key"]["variant"], item["to_key"]["step"]) == step
     if name == "problems":
-        return (item.get("variant"), item.get("step")) == step
+        at = item.get("at", {})
+        return (at.get("variant"), at.get("step")) == step
     return (item["key"]["variant"], item["key"]["step"]) == step
 
 
