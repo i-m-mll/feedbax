@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from functools import cache, cached_property
 from itertools import chain, count
@@ -12,6 +12,7 @@ import logging
 from math import isfinite, prod
 import json
 from mimetypes import guess_type
+from pathlib import Path
 from threading import Event, Lock, Thread, current_thread
 from types import MappingProxyType
 from typing import Any, NotRequired, TypedDict
@@ -1567,6 +1568,19 @@ class ProjectPlanService:
         self._shown: dict[str, _SessionStructure] = {}
         """By project, the session whose statuses were asked for last: the saved revision's, as a window shows it."""
         folders.on_steps_compiled(self._steps_compiled)
+        self._files_followed = ExitStack()
+        self._files_followed.enter_context(jobs.kept_validity.subscribed(self._files_changed))
+
+    def _files_changed(self, dropped: Mapping[Path, frozenset[RequestId]]) -> None:
+        """Check again the shown steps whose results' kept statuses a changed file dropped, and the steps that read
+        those."""
+        with self._structures_lock:
+            shown = [
+                (project, kept.settled.project_root) for project, kept in self._shown.items() if kept.settled is not None
+            ]
+        for project, root in shown:
+            if requests := dropped.get(root):
+                self.recheck(project, dict.fromkeys(requests), readers=True)
 
     def stop(self) -> None:
         """Start no check or batch from now on. A batch that fails from now on, as one whose Host client has closed
@@ -1577,6 +1591,7 @@ class ProjectPlanService:
         """Stop every check between batches, and wait for its thread to end. Close the Host client between `stop` and
         this, so that a batch waiting on the Host ends."""
         self._closing.set()
+        self._files_followed.close()
         with self._checks_lock:
             threads = tuple(self._checks)
         for thread in threads:

@@ -1424,6 +1424,140 @@ def test_a_publication_checks_again_the_step_that_holds_it_and_the_steps_that_re
         assert visited[0] <= len(calls) * len(checked), (visited[0], len(checked))
 
 
+@contextmanager
+def _recorded_files(
+    client: TestClient, monkeypatch, *, others: int,
+) -> Iterator[tuple[str, Path, Callable[[], set[tuple[str, str]]], Any]]:
+    """The populated project's saved results, as if the run of `evaluate-0` had read the data file `data/recorded.bin`
+    and every other run with a result `others` other data files; with the project's id, the recorded file, the steps
+    whose shares the event connection received since the last call, and the plan. Its runs read no data file, so
+    their traces are given the files as they are read."""
+    from hashlib import sha256
+    from threading import Event
+
+    from feedbax.contracts.code_validity import FileSnapshot, SourcePath
+    from feedbax.contracts.jobs import StudioPlanStepChecked
+    from feedbax.validity import project_admission
+
+    project = client.get(URL).json()["project_id"]
+    folder = client.app.state.project_folders.read_plan(project, revision=None)
+    root = folder.project_root
+    (root / "data").mkdir()
+
+    def snapshot(name: str) -> FileSnapshot:
+        path = root / "data" / name
+        path.write_bytes(name.encode())
+        return FileSnapshot(path=SourcePath(scope="project", path=f"data/{name}"), sha256=sha256(name.encode()).hexdigest())
+
+    recorded = snapshot("recorded.bin")
+    other = tuple(snapshot(f"other-{index}.bin") for index in range(others))
+    files = {run.request_id: other for run in folder.plan.runs} | {
+        run.request_id: (recorded,) for run in folder.plan.runs if run.key.step == "evaluate-0"
+    }
+    traces = project_admission.receipt_traces
+
+    def read(view, receipt):
+        first, *rest = traces(view, receipt)
+        return first.model_copy(update={"files": (*first.files, *files.get(receipt.request.id, ()))}), *rest
+
+    monkeypatch.setattr(project_admission, "receipt_traces", read)
+    arrived = Event()
+    with client.app.state.project_folders.step_events.subscribed([project], arrived.set) as events:
+
+        def checked() -> set[tuple[str, str]]:
+            return {
+                (event.step.variant, event.step.step_id) for event in events() if isinstance(event, StudioPlanStepChecked)
+            }
+
+        yield project, (root / "data" / "recorded.bin").resolve(), checked, folder.plan
+
+
+def _evaluate_state(client: TestClient, project: str, revision: str) -> str:
+    (row,) = (
+        row for row in whole_train_runs(client, project, revision)["window_map"]["evaluations"]
+        if row["key"]["step"] == "evaluate-0"
+    )
+    return row["result"]["validity"]["state"]
+
+
+def _drained(client: TestClient) -> bool:
+    return not any(kept.check is not None and kept.check.draining for kept in client.app.state.project_plan._structures.values())
+
+
+def test_a_changed_data_file_checks_again_only_the_rows_that_read_it_and_a_warm_check_stats_no_file(
+    tmp_path, monkeypatch,
+):
+    """Caught: a check that stats every file a kept status read, so its cost grows with the results' recorded files;
+    a changed data file that leaves its row's status as it was, or that checks again rows whose results did not read
+    it, or rows in proportion to the project, the other files recorded or the checks made before.
+
+    Varies the rows with results, the other files their results recorded, and the earlier checks."""
+    from tests.support.checked_runs import requested_train_runs
+
+    variants = {
+        "small": (SMALL, 0, 1), "rest of the project": (LARGE, 0, 1), "other files": (SMALL, 8, 1),
+        "earlier checks": (SMALL, 0, 3),
+    }
+    for name, (steps, others, checks) in variants.items():
+        root = tmp_path / name.replace(" ", "-")
+        with studio(root, steps) as (client, _, revision), _recorded_files(
+            client, monkeypatch, others=others,
+        ) as (project, recorded, checked, plan):
+            for _ in range(checks):
+                requested_train_runs(client, project, revision)
+            wait_until(lambda: _drained(client))
+            stats: Counter[str] = Counter()
+            with monkeypatch.context() as patch:
+                for call in ("stat", "lstat"):
+                    def counted(path, *args, _original=getattr(os, call), **kwargs):
+                        stats[os.fspath(path)] += "/data/" in os.fspath(path)
+                        return _original(path, *args, **kwargs)
+                    patch.setattr(os, call, counted)
+                assert _evaluate_state(client, project, revision) == "current"
+            assert stats.total() == 0, (name, +stats)
+            wait_until(lambda: _drained(client))
+            checked()
+            recorded.write_bytes(b"changed")
+            client.app.state.job_service.kept_validity.files.read([str(recorded)])
+            rechecked: set[tuple[str, str]] = set()
+            wait_until(lambda: (rechecked.update(checked()), ("default", "evaluate-0") in rechecked and _drained(client))[1])
+            rechecked |= checked()
+            assert rechecked == {at for at in plan.steps if ("default", "evaluate-0") in plan.closure(at)}, name
+            assert _evaluate_state(client, project, revision) == "stale", name
+
+
+@pytest.mark.real_process("The operating system must really deliver the replaced file's event to the backend's watcher.")
+def test_a_replaced_data_file_turns_its_row_stale_and_its_content_restored_turns_it_back(tmp_path, monkeypatch):
+    """Caught: a data file replaced while nothing else happens, which leaves the status of the row whose result read
+    it as it was until something else checks the row; or content restored that leaves the row out of date."""
+    from feedbax.contracts.jobs import StudioPlanStepChecked
+    from tests.support.checked_runs import requested_train_runs
+
+    with studio(tmp_path, SMALL) as (client, _, revision), _recorded_files(
+        client, monkeypatch, others=0,
+    ) as (project, recorded, _, _):
+        events = client.app.state.project_folders.step_events
+        requested_train_runs(client, project, revision)
+        wait_until(lambda: _drained(client))
+        original = recorded.read_bytes()
+        with events.subscribed([project]) as shares:
+
+            def state() -> str | None:
+                states = [
+                    row.result.validity.state
+                    for event in shares() if isinstance(event, StudioPlanStepChecked)
+                    for row in (event.runs.window_map.evaluations if event.runs.window_map else ())
+                    if row.key.step == "evaluate-0" and row.result is not None and row.result.validity is not None
+                ]
+                return states[-1] if states else None
+
+            for content, expected in ((b"replaced", "stale"), (original, "current")):
+                staged = recorded.with_suffix(".staged")
+                staged.write_bytes(content)
+                os.replace(staged, recorded)
+                assert wait_until(lambda: (found := state()) is not None and found) == expected
+
+
 @pytest.mark.parametrize("reports", [1, 16])
 def test_a_whole_check_sends_every_step_and_admits_while_reports_arrive_faster_than_it_reads(
     tmp_path, monkeypatch, reports,
@@ -2760,7 +2894,7 @@ def _cold_run_decodes(
                 path.write_text(json.dumps(saved))
             run(*asked)
         jobs = client.app.state.job_service
-        jobs._kept_validity, jobs._host_evidence = KeptValidity(), KeptHostEvidence()
+        jobs.kept_validity, jobs._host_evidence = KeptValidity(), KeptHostEvidence()
         result_accounts._store_accounts.cache_clear()
         canonical_evaluate.decode_rollout_request.cache_clear()
         canonical_evaluate.decode_evaluation_request.cache_clear()
@@ -2944,7 +3078,7 @@ def _shown_detail_decodes(
             for item in json.loads(out.getvalue())["items"]:
                 wait_until(lambda job=item["job_id"]: (row := job_row(host, job)) and row["outcome"] is not None)
         jobs = client.app.state.job_service
-        jobs._kept_validity, jobs._host_evidence = KeptValidity(), KeptHostEvidence()
+        jobs.kept_validity, jobs._host_evidence = KeptValidity(), KeptHostEvidence()
         result_accounts._store_accounts.cache_clear()
         for phase, read in (
             ("map", lambda: _plan(client, revision)),
