@@ -33,7 +33,7 @@ from feedbax.contracts.document_kinds import document_kinds
 from feedbax.contracts.graph import ComponentSpec, GraphMetadata, StudioValueSpec
 from feedbax.contracts.jobs import (
     GPU_COMPUTE_SLOTS, StudioEventWatermark, StudioPlanCheckFailed, StudioPlanStepChecked,
-    StudioRunRefusal, StudioTrainMetricInterval,
+    StudioTrainMetricInterval,
 )
 from feedbax.contracts.expression_registry import FunctionInfo
 from feedbax.contracts.expression_values import FieldTextResult
@@ -42,14 +42,12 @@ from feedbax.contracts.project import LoadedModelDocument
 from feedbax.contracts.project_storage import stored_project_value
 from feedbax.contracts.refusal import Refusal, RefusalKind, SlotKind, declared_refusals
 from feedbax.contracts.report_document import ReportDocument
-from feedbax.contracts.result_keeping import StudioResultKeepingRefusal
 from feedbax.contracts.set_document import SetDocument
-from feedbax.contracts.side_run import StudioSideRunRefusal
 from feedbax.contracts.stored_model import StoredGraphInterior, StoredModelDocument, StoredModelPorts
 from feedbax.contracts.studio_field import StudioFieldView
 from feedbax.contracts.studio_figure import FigureProduct
 from feedbax.contracts.studio_project import (
-    StudioAuthoredFileRevisionsUnavailable, StudioProjectPlanChanged, StudioProjectRevision,
+    StudioProjectPlanChanged, StudioProjectRevision,
 )
 from feedbax.contracts.studio_refinements import CROSS_FIELD_REFINEMENTS
 from feedbax.contracts.studio_trials import (
@@ -79,7 +77,6 @@ HAND_WRITTEN = frozenset({"JsonValue"})
 ROOT_MODELS: tuple[type[BaseModel], ...] = (
     StudioEventWatermark, StudioPlanCheckFailed, StudioPlanStepChecked, StudioProjectPlanChanged,
     StudioProjectRevision, StudioTrainMetricInterval, StudioFieldView, TrialRecord,
-    StudioRunRefusal, StudioSideRunRefusal, StudioResultKeepingRefusal, StudioAuthoredFileRevisionsUnavailable,
     AnalysisDocument, SetDocument, SetInterventionKey, ReportDocument, LoadedModelDocument, FigureProduct,
     TableContent, TableProduct, FieldTextResult, FunctionInfo,
     StudioTrialStructureRequest, StudioTrialStructureDraw, StudioValidationMembersRequest, StudioValidationMembers,

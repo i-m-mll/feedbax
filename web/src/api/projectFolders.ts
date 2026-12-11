@@ -1,4 +1,4 @@
-import { asApiRequestError, isHttpConflict, requestJson, requestResponse, sentBody } from '@/api/request';
+import { ApiRequestError, asApiRequestError, requestJson, requestResponse, sentBody } from '@/api/request';
 import {
   parseContract,
   type ContractTypeMap,
@@ -11,7 +11,8 @@ import {
   type ModelUndoRequest,
   type StudioAuthoredFiles,
   type StudioAuthoredFilesRead,
-  type StudioAuthoredFileRevisionsUnavailable,
+  type FileRevisionUnavailable,
+  type ModelEditRefusal,
   type StudioLoadedModelExportRequest,
   type StudioLoadedModelImportQuery,
   type StudioMemberCommand,
@@ -163,14 +164,16 @@ export async function patchProjectFolder(id: string, body: StudioProjectPatch | 
  */
 export async function readProjectFiles(
   id: string, body: StudioAuthoredFilesRead, signal?: AbortSignal,
-): Promise<StudioAuthoredFiles | StudioAuthoredFileRevisionsUnavailable> {
+): Promise<StudioAuthoredFiles | FileRevisionUnavailable> {
   const path = `${projectPath(id)}/files/read`;
   try {
     return parseContract('StudioAuthoredFiles', await requestJson(path, {
       method: 'POST', body: sentBody('StudioAuthoredFilesRead', body, path), signal, cache: 'no-store',
     }));
   } catch (error) {
-    if (isHttpConflict(error)) return parseContract('StudioAuthoredFileRevisionsUnavailable', error.detail);
+    const unavailable = error instanceof ApiRequestError
+      ? error.refusals.find((refusal): refusal is FileRevisionUnavailable => refusal.code === 'file_revision_unavailable') : undefined;
+    if (unavailable) return unavailable;
     throw asApiRequestError(error, path);
   }
 }
@@ -205,6 +208,12 @@ async function modelRequest<K extends ModelRequest, R extends ModelResponse>(
   } catch (error) {
     throw asApiRequestError(error, path);
   }
+}
+
+/** Why the service refused a Model edit, on the Model element in its place, when `error` is that refusal. */
+export function modelEditRefusal(error: unknown): ModelEditRefusal | undefined {
+  return error instanceof ApiRequestError
+    ? error.refusals.find((refusal): refusal is ModelEditRefusal => refusal.code === 'model_edit_refused') : undefined;
 }
 
 export function editModel(id: string, body: ModelEditRequest, signal?: AbortSignal) {

@@ -19,6 +19,7 @@ from pydantic import Field, JsonValue
 import pytest
 
 from feedbax.contracts.project import json_pointer_parts
+from feedbax.contracts.refusal import Refused
 from feedbax._atomic import write_bytes_atomic
 from feedbax import project_folder
 from feedbax.contracts import request_identity
@@ -257,9 +258,10 @@ def test_plan_reads_an_incomplete_named_train_at_each_settled_revision(tmp_path)
         )
         assert definition.payload["trial_documents"]["model"]["interior"]["components"]["plant"]["fields"]["mass"] == 1.5
         files = _folder_state(root)
-        with pytest.raises(project_folder.ProjectRevisionConflict) as conflict:
+        with pytest.raises(Refused) as conflict:
             app.state.project_folders.read_plan(snapshot["project_id"], revision=snapshot["revision"])
-        assert (conflict.value.resource, conflict.value.current) == ("project", current["revision"])
+        (changed,) = conflict.value.refusals
+        assert (changed.resource, changed.current) == ("project", current["revision"])
         assert _folder_state(root) == files
         assert not (root / "results").exists()
 
@@ -1280,7 +1282,7 @@ def test_rename_changes_only_the_declaration_and_checks_authored_revision(study,
 
     stale = client.post(f"{_URL}/rename", json={"revision": saved["revision"], "name": "stale"})
     assert stale.status_code == 409
-    assert stale.json()["detail"]["current"] == current["revision"]
+    assert stale.json()["refusals"][0]["current"] == current["revision"]
     assert _patch(client, saved["revision"], 9).status_code == 409
     assert client.post(
         f"{_URL}/rename", json={"revision": current["revision"], "name": "renamed"}
@@ -1325,7 +1327,7 @@ def test_create_named_file_uses_project_cas_and_never_replaces_an_entry(tmp_path
     }}
     rejected = client.post(url, json={"revision": created["revision"], "files": [task]})
     assert rejected.status_code == 409
-    assert rejected.json()["detail"]["current"] == step_revision["revision"]
+    assert rejected.json()["refusals"][0]["current"] == step_revision["revision"]
     assert not (root / "documents/task.json").exists()
 
     response = client.post(url, json={"revision": step_revision["revision"], "files": [task]})
@@ -1368,11 +1370,11 @@ def test_rename_and_patch_from_one_revision_have_one_winner(study):
     opened = client.get(f"{_URL}/open").json()
     if renamed.is_success:
         assert {key: opened[key] for key in ("configuration", "snapshot")} == renamed.json()
-        assert patched.json()["detail"]["current"] == opened["snapshot"]["revision"]
+        assert patched.json()["refusals"][0]["current"] == opened["snapshot"]["revision"]
         assert opened["snapshot"]["semantic_root"] == original["semantic_root"]
     else:
         assert opened["snapshot"] == patched.json()
-        assert renamed.json()["detail"]["current"] == opened["snapshot"]["revision"]
+        assert renamed.json()["refusals"][0]["current"] == opened["snapshot"]["revision"]
         assert opened["configuration"]["project"] == "reach"
         assert _settings(root) == 3
 
@@ -1446,8 +1448,8 @@ def test_named_document_edit_reopens_and_presentation_leaves_authored_identity(s
         },
     )
     assert stale.status_code == 409
-    assert stale.json()["detail"]["current"] == placed["presentation_revision"]
-    assert stale.json()["detail"]["resource"] == "presentation"
+    assert stale.json()["refusals"][0]["current"] == placed["presentation_revision"]
+    assert stale.json()["refusals"][0]["resource"] == "presentation"
 
 
 def test_named_sweep_edit_preserves_value_ids_order_and_other_request(study):
@@ -1490,7 +1492,7 @@ def test_competing_writers_from_one_revision_have_one_winner(study, serve):
     (winner,) = (value for value, response in results.items() if response.status_code == 200)
     (loser,) = (response for response in results.values() if response.status_code == 409)
     assert _settings(root) == winner
-    assert loser.json()["detail"]["current"] == load_text_project(root).revision
+    assert loser.json()["refusals"][0]["current"] == load_text_project(root).revision
 
 
 def test_external_revision_and_invalid_batch_preserve_external_bytes(study):
@@ -1575,7 +1577,7 @@ def test_multi_file_patch_recovers_one_revision_after_interruption(study, monkey
         before_write = _folder_state(root)
         conflict = client.patch(_URL, json={**body, "presentation_revision": "0" * 64})
         assert conflict.status_code == 409
-        assert conflict.json()["detail"]["resource"] == "presentation"
+        assert conflict.json()["refusals"][0]["resource"] == "presentation"
         assert _folder_state(root) == before_write
         body["presentation_revision"] = before["presentation_revision"]
     fail = True

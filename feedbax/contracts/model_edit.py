@@ -543,15 +543,10 @@ class ModelEditApplied(StrictModel):
     sweep_problems: tuple[AnyRefusal, ...] = ()
 
 
-class ModelEditRefused(StrictModel):
-    status: Literal["refused"]
-    problem: ModelEditProblem
-
-
 class ModelEditAsked(StrictModel):
     status: Literal["asked"]
     store_choices: list[StudioStoreChoice] = Field(min_length=1)
 
 
 class ModelEditResponse(StrictModel):
-    result: Annotated[ModelEditApplied | ModelEditRefused | ModelEditAsked, Field(discriminator="status")]
+    result: Annotated[ModelEditApplied | ModelEditAsked, Field(discriminator="status")]

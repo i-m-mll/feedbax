@@ -853,11 +853,6 @@ class StudioSavedTrainRunRequest(StudioSavedMachineQuoteRequest):
     """Run Again: run ``run_keys`` even if their results are current."""
 
 
-class StudioRunRefusal(StrictModel):
-    code: Literal["runs_unconfirmed"]
-    run_keys: list[StudioSavedTrainKey]
-
-
 class StudioMachineQuoteRow(StrictModel):
     key: StudioSavedTrainKey
     label: str

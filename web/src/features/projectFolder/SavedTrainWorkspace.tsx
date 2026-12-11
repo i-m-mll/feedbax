@@ -1219,7 +1219,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         // The plan changed between the read and the click, or a run is long by its last duration: the Service names
         // the runs to confirm now.
         await refetchPlan();
-        setLongConfirmation({ runs: result.refusal.run_keys.map(savedRunId), start: (runs) => run(runs, until, again) });
+        setLongConfirmation({ runs: result.refusal.runs.map(savedRunId), start: (runs) => run(runs, until, again) });
       }
     }, refuseRuns(runTargets.map(({ runId }) => runId))).then(() => refetchPlan()).finally(() => setRunSending(false));
   }

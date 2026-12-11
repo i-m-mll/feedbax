@@ -81,7 +81,7 @@ test('a function menu of a view the service no longer holds is read again from t
     contexts.push((route.request().postDataJSON() as { view: string }).view);
     if (expired) return route.fallback();
     expired = true;
-    await route.fulfill({ status: 409, json: { detail: { code: 'trial_view_unavailable', message: 'Reload' } } });
+    await route.fulfill({ status: 409, json: { refusals: [{ code: 'trial_view_unavailable' }] } });
   });
   await table.getByRole('textbox', { name: studioName('measure'), exact: true }).click();
   await inspector.getByRole('combobox', { name: studioName('function'), exact: true }).click();

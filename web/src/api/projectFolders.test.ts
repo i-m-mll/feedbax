@@ -103,7 +103,7 @@ describe('Studio project folder HTTP contracts', () => {
   it('answers a read of revisions the Service no longer holds with their addresses, not a project conflict', async () => {
     const address = { kind: 'document' as const, id: 'model' };
     const unavailable = { code: 'file_revision_unavailable', addresses: [address] };
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ detail: unavailable }, { status: 409 })));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ refusals: [unavailable] }, { status: 422 })));
     await expect(readProjectFiles('reaches', { files: [{ address, revision }] })).resolves.toEqual(unavailable);
   });
 

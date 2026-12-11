@@ -18,7 +18,8 @@ from feedbax.contracts.stored_model import model_member_order
 from feedbax.planner.project_plan import ProjectPlan
 from feedbax.studio.selection import StoredEdit
 from feedbax.web.services.authored_scope import choose_authored_store, edited_authored_rows, preview_plan
-from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService, ProjectRevisionConflict
+from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
+from feedbax.project_folder import revision_changed
 from feedbax.web.services.store_choice import EditStore, all_readers_store
 from feedbax.web.services.trial_scope import (
     RowModel, base_descendants, model_document_store, preview_stored, scoped_model_store, set_entry_write,
@@ -106,7 +107,7 @@ def model_edit_store(
 ) -> StoredEdit | ModelEditAsked:
     if body.step is None:
         if body.store_choice is not None:
-            raise ProjectRevisionConflict("project", body.revision)
+            raise revision_changed("project", body.revision)
         return model_document_store(folders, project_id, project, body, before, after)
     regions = folders.regions
     settled = folders.read_plan(project_id, revision=body.revision)

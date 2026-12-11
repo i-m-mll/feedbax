@@ -204,9 +204,9 @@ class Studio:
             response = self.windows[project].client.post(f"/api/projects/{project}/train-runs", json=dict(body), timeout=120)
         except httpx.HTTPError as error:
             raise StudioFailed(f"POST train-runs: {error!r}") from error
-        if response.status_code == 409 and isinstance(detail := response.json().get("detail"), dict) \
-                and detail.get("code") == "runs_unconfirmed":
-            raise RunsUnconfirmed(detail["run_keys"])
+        refusals = response.json().get("refusals", []) if response.status_code == 422 else []
+        if unconfirmed := next((refusal for refusal in refusals if refusal["code"] == "runs_unconfirmed"), None):
+            raise RunsUnconfirmed(unconfirmed["runs"])
         if response.status_code != 202:
             raise StudioFailed(f"POST train-runs: HTTP {response.status_code} {response.text}")
         return response.json()

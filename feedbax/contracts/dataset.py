@@ -23,6 +23,7 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.expression_values import SignalSpace
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes, validate_canonical_json_v2
+from feedbax.contracts.refusal import Refusal
 from feedbax.contracts.request_refs import ContentRef, ReferenceValue, Sha256
 
 
@@ -174,6 +175,12 @@ class DatasetDescriptor(StrictModel):
             raise ValueError("dataset descriptor requires a schema_version")
         return cls.model_validate(value)
 
+
+
+class ResultNotKept(Refusal, code="result_not_kept", text="This output was not kept."):
+    """A values read of an output the Store did not keep and the Host no longer holds: its shape remains."""
+
+    descriptor: DatasetDescriptor
 
 
 class DatasetProductRef(ReferenceValue):

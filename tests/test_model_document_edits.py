@@ -718,10 +718,9 @@ def test_library_previews_the_same_reason_as_an_unplaceable_template_edit(tmp_pa
             "op": "add_component", "graph": graph, "position": {"x": 20, "y": 30},
             "component": {"kind": "definition", "definition": "feedbax.SimpleFeedbackLoop"},
         })
-        assert refused.status_code == 200, refused.text
-        result = refused.json()["result"]
-        assert result["status"] == "refused"
-        assert result["problem"] == {"address": graph, "detail": reason}
+        assert refused.status_code == 422, refused.text
+        (refusal,) = refused.json()["refusals"]
+        assert (refusal["code"], refusal["at"]["part"]["member"], refusal["detail"]) == ("model_edit_refused", graph, reason)
         assert project.snapshot()["revision"] == before["revision"]
 
 
@@ -846,8 +845,8 @@ def test_equations_edits_store_and_run_like_a_direct_document(
             refused = project.model_edit({
                 "op": "add_component", "graph": inner, "position": position, "component": leaf(type_),
             })
-            assert refused.status_code == 200, refused.text
-            assert refused.json()["result"]["status"] == "refused"
+            assert refused.status_code == 422, refused.text
+            assert refused.json()["refusals"][0]["code"] == "model_edit_refused"
             assert project.snapshot()["revision"] == revision
         project.edit({"op": "add_port", "graph": inner, "direction": "physical", "port": free})
         for key, component in leaves.items():
@@ -869,11 +868,11 @@ def test_equations_edits_store_and_run_like_a_direct_document(
         duplicate = project.model_edit({
             "op": "connect_physical", "graph": inner, "connection": connection(end("body"), flange),
         })
-        assert duplicate.status_code == 200, duplicate.text
-        assert duplicate.json()["result"]["status"] == "refused"
+        assert duplicate.status_code == 422, duplicate.text
+        assert duplicate.json()["refusals"][0]["code"] == "model_edit_refused"
         bad = project.model_edit(insertion | {"b_port": "missing"})
-        assert bad.status_code == 200, bad.text
-        assert bad.json()["result"]["status"] == "refused"
+        assert bad.status_code == 422, bad.text
+        assert bad.json()["refusals"][0]["code"] == "model_edit_refused"
         assert project.snapshot()["revision"] == before["revision"]
         assert project.snapshot()["presentation_revision"] == before["presentation_revision"]
         added = project.edit(insertion)
