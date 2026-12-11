@@ -76,10 +76,11 @@ class ProjectFolderService(ProjectFolder):
     ) -> None:
         super().__init__(
             root, registries, load_examples=load_examples, packages=packages, compile_cache=compile_cache,
+            journal=journal if journal is not None else backend_journal(),
         )
         self._model_undo_key = token_bytes(32)
         self.trial_views = TrialViews()
-        self.step_events = PlanStepEvents(journal if journal is not None else backend_journal())
+        self.step_events = PlanStepEvents(self.journal)
         """Each compiled step's share of its plan structure, for the event connections."""
         self._task_choice_problems: OrderedDict[tuple[object, ...], tuple[Problem, ...]] = OrderedDict()
         self._task_choice_lock = Lock()
@@ -146,9 +147,11 @@ class ProjectFolderService(ProjectFolder):
         return self._folder(project_id)
 
     def open_native_selection(
-        self, location: ProjectFolderLocation, *, declaration: str | None = None,
+        self, location: ProjectFolderLocation, *, declaration: str | None = None, exact: bool = False,
     ) -> StudioProjectDocument:
-        return self._open_folder(location, declaration=declaration)
+        """Open the folder; ``exact`` reads its files as they are now, for a command, where a window's open follows
+        the file source."""
+        return self._open_folder(location, declaration=declaration, exact=exact)
 
     def open_native_id(self, project_id: str) -> tuple[StudioProjectDocument, ProjectFolderLocation]:
         location = self.select_native_id(project_id)

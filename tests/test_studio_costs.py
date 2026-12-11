@@ -777,9 +777,12 @@ def _relabelled(revision: str, documents: list[str], label: str) -> StudioProjec
 
 
 @pytest.mark.parametrize(("written", "analyzes", "saved"), [(1, 2, 1), (3, 2, 1), (1, 8, 1), (1, 2, 10)])
-def test_a_save_composes_no_step_and_a_commands_save_builds_no_snapshot(written, analyzes, saved, tmp_path):
-    """Caught: a save composes every Analyze step of the project to name its elements, or builds a snapshot for a
-    command that reads only the saved revision, so every save's cost grows with the project."""
+def test_a_save_reads_the_files_it_writes_and_composes_the_documents_based_on_them(written, analyzes, saved, tmp_path):
+    """Caught: a save reads, validates or composes the whole project, a whole snapshot, or every Analyze step of the
+    project to name its elements, so every save's cost grows with the project or its history; or its reply leaves out
+    a document whose composed value the save changed."""
+    from feedbax.contracts.project_io import parse_text_project_member
+    from feedbax.contracts.project_resolution import compose_document
     from tests.support.compile_projects import branching
 
     grown = branching()
@@ -787,17 +790,23 @@ def test_a_save_composes_no_step_and_a_commands_save_builds_no_snapshot(written,
         grown.steps[f"analysis-{number}"] = grown.steps["wide"].model_copy(update={"label": f"Analysis {number}"})
     save_project(tmp_path / "branching", grown)
     folders, project = ProjectFolder(tmp_path, application_registries()), "branching"
-    documents = ["velocity-analysis", "wide-analysis", "simple-reaches-task"][:written]
+    # `wide-analysis` is the one document based on another, `velocity-analysis`.
+    documents = ["velocity-analysis", "simple-reaches-task", "point-mass"][:written]
     revision = folders.read(project).revision
     for number in range(saved):
         revision = folders.patch(project, _relabelled(revision, documents[:1], f"Earlier {number}")).revision
-    with counting(compose_step, ProjectFolder._snapshot) as counts:
-        revision = folders.patch(project, _relabelled(revision, documents, "By a command")).revision
-    assert (counts["compose_step"].calls, counts["ProjectFolder._snapshot"].calls) == (0, 0)
-    with counting(compose_step) as counts:
-        snapshot = folders.patch_snapshot(project, _relabelled(revision, documents, "By a window"))
-    assert {snapshot.project.documents[name].label for name in documents} == {"By a window"}
-    assert counts["compose_step"].calls == 0
+    with counting(parse_text_project_member, compose_document, compose_step, ProjectFolder._snapshot) as counts:
+        reply = folders.patch(project, _relabelled(revision, documents, "Saved"))
+    assert {name: counts[name].calls for name in (
+        "parse_text_project_member", "compose_document", "compose_step", "ProjectFolder._snapshot",
+    )} == {"parse_text_project_member": written, "compose_document": 1, "compose_step": 0, "ProjectFolder._snapshot": 0}
+    assert counts.deep_model_copies == 0
+    assert set(reply.documents) == set(documents) and set(reply.recomposed) == {*documents, "wide-analysis"}
+    read = folders.read(project)
+    assert read.revision == reply.revision
+    assert reply.composed["wide-analysis"] == read.composed["wide-analysis"]
+    assert {read.project.documents[name].label for name in documents} == {"Saved"}
+    folders.close()
 
 
 @contextmanager

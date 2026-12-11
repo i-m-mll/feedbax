@@ -172,12 +172,12 @@ def test_snapshot_names_follow_authored_edits_and_variant_overrides(tmp_path):
     problem, = before.problems
     assert problem.missing_subject == "absent-figure"
 
-    after = folders.patch_snapshot("reach", StudioProjectPatch.model_validate({
+    after = folders.patch("reach", StudioProjectPatch.model_validate({
         "revision": before.revision,
         "address": {"kind": "document", "id": "velocity-analysis"},
         "patches": [{"op": "replace", "path": "/label", "value": "New name"}],
     }))
-    assert after.project.documents["velocity-analysis"].label == "New name"
+    assert after.documents["velocity-analysis"].label == "New name"
     assert after.variant_names["baseline"].documents["velocity-analysis"] == "New name"
     assert after.variant_names["compare"].documents["velocity-analysis"] == "Comparison analysis"
 
@@ -272,7 +272,7 @@ def test_add_figure_layer_allocates_a_key_across_based_analyses(tmp_path, monkey
         assert edit["created_layer"] == "line-2"
         saved = client.patch(url, json={"revision": revision, "files": edit["files"], "created": edit["created"]})
         assert saved.status_code == 200, saved.text
-        document = saved.json()["project"]["documents"]["velocity-analysis"]
+        document = saved.json()["documents"]["velocity-analysis"]
         layers = document["payload"]["views"]["profile"]["figure"]["layers"]
         assert list(layers) == ["bounds", "line-2"] and layers["line-2"] == layer
     runtime = _decode(compile_project(load_text_project(root).project, application_registries(operations=_operations())), "profile")

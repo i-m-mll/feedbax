@@ -8,8 +8,8 @@ const waitMs = 120_000;
 /**
  * The revision's `train-runs` reply once every step holds an outcome read after the request: the reply, with each
  * `plan_step_checked` or `plan_check_failed` event merged by the page's rule until no step is pending or holds an
- * outcome of a check before `started_check`. Listens on the event connection before asking, so no step's event is
- * missed. `projectPath` is the project's `/api/projects/…` path and `origin` the Service's, the `baseURL` fixture.
+ * outcome of a check before `started_check`. The event connection opens at the cursor of a read made before asking,
+ * so no step's event is missed. `projectPath` is the project's `/api/projects/…` path and `origin` the Service's, the `baseURL` fixture.
  */
 export async function checkedTrainRuns(origin: string, projectPath: string, revision: string): Promise<StudioSavedTrainRuns> {
   const project = decodeURIComponent(projectPath.split('/').pop()!);
@@ -23,7 +23,6 @@ export async function checkedTrainRuns(origin: string, projectPath: string, revi
   if (!connection.ok || !connection.body) throw new Error(`The event connection was refused: ${connection.status}`);
   const events = serverSentEvents(connection.body);
   try {
-    await next(events, (kind) => kind === 'folders_ready');
     const reply = await fetch(`${origin}${projectPath}/train-runs?${new URLSearchParams({ revision })}`, { signal });
     if (!reply.ok) throw new TrainRunsRefused(reply.status, await reply.text());
     let runs = await reply.json() as StudioSavedTrainRuns;

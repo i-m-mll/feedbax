@@ -42,6 +42,7 @@ from feedbax.contracts.model_values import ModelFacts
 from feedbax.contracts.portable import Ports
 from feedbax.runtime.graph import Component, Graph
 from feedbax.application.bundle import BootstrapState
+from tests.support.project_files import changed
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.checked_runs import whole_train_runs, with_run_details
 from tests.support.model_archive import delay_archive, publish_archive
@@ -419,7 +420,7 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
             "revision": revision, "files": change["files"], "created": change["created"],
         }))
         revision = saved["revision"]
-        operations = saved["project"]["documents"]["velocity-analysis"]["payload"]["operations"]
+        operations = saved["documents"]["velocity-analysis"]["payload"]["operations"]
         assert operations["unwired"]["inputs"] == {"states": {"input": "states"}}
         assert not plan_problems()
 
@@ -446,6 +447,7 @@ def test_archive_import_creates_a_named_document_at_the_guarded_revision(native_
             for key, wire in authored["payload"]["interior"]["wires"].items()
         }
         model_file.write_text(json.dumps(authored))
+        changed(model_file)
         prior = client.get(f"/api/projects/{project}").json()
         url = f"/api/projects/{project}/loaded-models/import"
         query = {"name": "imported", "model": "point-mass", "revision": prior["revision"]}

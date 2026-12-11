@@ -49,7 +49,8 @@ from feedbax.contracts.stored_model import StoredGraphInterior, StoredModelDocum
 from feedbax.contracts.studio_field import StudioFieldView
 from feedbax.contracts.studio_figure import FigureProduct
 from feedbax.contracts.studio_project import (
-    StudioAuthoredFileRevisionsUnavailable, StudioProjectPlanChanged, StudioProjectRevision,
+    StudioAuthoredFileRevisionsUnavailable, StudioProjectDocumentsChanged, StudioProjectPlanChanged,
+    StudioProjectReadAgain, StudioProjectRevision,
 )
 from feedbax.contracts.studio_refinements import CROSS_FIELD_REFINEMENTS
 from feedbax.contracts.studio_trials import (
@@ -78,7 +79,7 @@ HAND_WRITTEN = frozenset({"JsonValue"})
 # specs the refinement helpers below name.
 ROOT_MODELS: tuple[type[BaseModel], ...] = (
     StudioEventWatermark, StudioPlanCheckFailed, StudioPlanStepChecked, StudioProjectPlanChanged,
-    StudioProjectRevision, StudioTrainMetricInterval, StudioFieldView, TrialRecord,
+    StudioProjectDocumentsChanged, StudioProjectReadAgain, StudioProjectRevision, StudioTrainMetricInterval, StudioFieldView, TrialRecord,
     StudioRunRefusal, StudioSideRunRefusal, StudioResultKeepingRefusal, StudioAuthoredFileRevisionsUnavailable,
     AnalysisDocument, SetDocument, SetInterventionKey, ReportDocument, LoadedModelDocument, FigureProduct,
     TableContent, TableProduct, FieldTextResult, FunctionInfo,

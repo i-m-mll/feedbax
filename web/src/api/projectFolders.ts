@@ -18,6 +18,7 @@ import {
   type StudioMemberNameRequest,
   type StudioPresentationWrite,
   type StudioProjectCreateFiles,
+  type StudioProjectMembersRead,
   type StudioProjectNew,
   type StudioProjectPatch,
   type StudioProjectPatchBatch,
@@ -31,13 +32,13 @@ function projectPath(id: string) {
   return `${projectsPath}/${encodeURIComponent(id)}`;
 }
 
-async function readFolder<K extends 'StudioProjectSnapshot' | 'StudioProjectDocument' | 'StudioProjectOpened'>(
+async function readFolder<K extends 'StudioProjectSnapshot' | 'StudioProjectMembers' | 'StudioProjectDocument' | 'StudioProjectOpened'>(
   contract: K, id: string | undefined, path: string, options: RequestInit,
 ): Promise<ContractTypeMap[K]> {
   try {
     const response = await requestJson(path, { ...options, cache: 'no-store' });
-    const actualId = contract === 'StudioProjectSnapshot'
-      ? parseContract('StudioProjectSnapshot', response).project_id
+    const actualId = contract === 'StudioProjectSnapshot' || contract === 'StudioProjectMembers'
+      ? parseContract(contract as 'StudioProjectSnapshot' | 'StudioProjectMembers', response).project_id
       : parseContract(contract as 'StudioProjectDocument' | 'StudioProjectOpened', response).snapshot.project_id;
     if (id !== undefined && actualId !== id) throw new Error('Response project ID does not match the folder');
     // Keep authored JSON as received. Zod's reconstructed records can discard own keys such as "__proto__".
@@ -154,7 +155,15 @@ export async function nameProjectMember(id: string, body: StudioMemberNameReques
 export async function patchProjectFolder(id: string, body: StudioProjectPatch | StudioProjectPatchBatch, signal?: AbortSignal) {
   const path = projectPath(id);
   const payload = 'files' in body ? sentBody('StudioProjectPatchBatch', body, path, 'PATCH') : sentBody('StudioProjectPatch', body, path, 'PATCH');
-  return readFolder('StudioProjectSnapshot', id, path, { method: 'PATCH', body: payload, signal });
+  return readFolder('StudioProjectMembers', id, path, { method: 'PATCH', body: payload, signal });
+}
+
+/** The members of `body.files` at `body.revision`, to merge into the snapshot of the revision before it. */
+export function readProjectMembers(id: string, body: StudioProjectMembersRead, signal?: AbortSignal) {
+  const path = `${projectPath(id)}/members`;
+  return readFolder('StudioProjectMembers', id, path, {
+    method: 'POST', body: sentBody('StudioProjectMembersRead', body, path), signal,
+  });
 }
 
 /**

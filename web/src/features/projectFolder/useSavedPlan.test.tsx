@@ -404,7 +404,7 @@ it('keeps drawing a step pending through two edits from the revision it was comp
 // reply that lists it was on its way.
 it('reads a reply again when the event connection opened while it was on its way and it lists pending steps', async () => {
   const { editor, plans, structure, steps } = await openTwoSteps();
-  act(() => editor.connected());
+  act(() => { void editor.readAgain().catch(() => {}); });
   const reads = fetchPlanStructure.mock.calls.length;
   fetchPlanStructure.mockResolvedValue(withStepCompiled(partial(hex(1)), {
     project_id: 'reach', step: { variant: 'base', step_id: 'second' }, structure: shareOf(hex(1), 'second', 'request-second'),
@@ -462,7 +462,10 @@ async function openChecked() {
   const reply = held<StudioSavedTrainRuns>();
   fetchPlanStructure.mockResolvedValue(bothSteps(hex(1)));
   fetchSavedTrainRuns.mockReturnValue(reply.promise);
-  const opened = { configuration: { project: 'reach', store: 'results' }, snapshot: { ...snapshot, project: twoSteps, variant_names: twoNames } };
+  const opened = {
+    configuration: { project: 'reach', store: 'results' }, snapshot: { ...snapshot, project: twoSteps, variant_names: twoNames },
+    cursor: { instance: 'service', position: 0 },
+  };
   const editor = new ProjectEditController(opened, { read: async () => opened } as unknown as ProjectEditTransport);
   const { result } = renderHook(() => useSavedPlan(editor), { wrapper });
   await waitFor(() => expect(result.current.current).toBe(true));
@@ -519,7 +522,7 @@ it('after the event connection reconnects, takes the new process\'s shares whate
   act(() => reply.resolve(checkedReply({ first: [9, 'failed'], second: [9, 'succeeded'] })));
   await waitFor(() => expect(plans.current.complete).toBe(true));
   fetchSavedTrainRuns.mockResolvedValue(checkedReply({ first: [1, 'failed'] }));
-  act(() => editor.connected());
+  act(() => { void editor.readAgain().catch(() => {}); });
   await waitFor(() => expect(plans.current.complete).toBe(false));
   check('second', 1, 'stale');
   await waitFor(() => expect(statuses()).toEqual({ first: { state: 'failed' }, second: { state: 'stale' } }));

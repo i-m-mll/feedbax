@@ -89,7 +89,7 @@ def test_term_added_from_a_component_port_uses_its_root_output(project):
     change = related.json()
     saved = client.patch(url, json={"revision": body["revision"], "files": change["files"]})
     assert saved.is_success, saved.text
-    terms = saved.json()["project"]["documents"]["simple-reaches-objective"]["payload"]["terms"]
+    terms = saved.json()["documents"]["simple-reaches-objective"]["payload"]["terms"]
     term = StoredObjectiveTerm.model_validate(terms[change["created_term"]])
     root_port = {"kind": "port", "end": {"owner": "outputs", "port": "effector"}}
     root = ModelAddress.model_validate({"composites": [], "element": field | {"parent": root_port}})

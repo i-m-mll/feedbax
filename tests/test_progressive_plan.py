@@ -107,7 +107,7 @@ def test_what_the_author_wrote_is_answered_while_the_plan_compiles(tmp_path, mon
             "address": {"kind": "step", "id": "train"},
             "patches": [{"op": "replace", "path": "/label", "value": "Renamed"}],
         }]})
-        assert edited["project"]["steps"]["train"]["label"] == "Renamed"
+        assert edited["steps"]["train"]["label"] == "Renamed"
         assert not gate.opened.is_set()
         gate.opened.set()
         answered(planned.result(HANG_SECONDS))
@@ -339,15 +339,8 @@ def test_a_window_receives_a_compiles_plan_events_while_the_host_is_refused(tmp_
     monkeypatch.setattr(ProjectPlanService, "_check_steps", unavailable)
     with TestClient(open_in_place(tmp_path, folder)) as client:
         project, url = project_id(client), project_url(client)
-        replies = []
 
-        async def until(frames):
-            kinds = [frame.event for frame in frames]
-            if not replies and "folders_ready" in kinds:
-                revision = answered(await asyncio.to_thread(client.get, url))["revision"]
-                replies.append(answered(await asyncio.to_thread(
-                    client.get, f"{url}/train-runs", params={"revision": revision},
-                )))
+        def until(frames):
             failed = {
                 (step["variant"], step["step_id"])
                 for frame in frames if frame.event == "plan_check_failed" for step in frame.data["steps"]
@@ -355,7 +348,9 @@ def test_a_window_receives_a_compiles_plan_events_while_the_host_is_refused(tmp_
             return len(failed) == SMALL
 
         # The window opens its stream at its project read's cursor; no read of the jobs, which starts the Host, is made.
-        cursor = answered(client.get(f"{url}/open"))["cursor"]
+        opened = answered(client.get(f"{url}/open"))
+        cursor = opened["cursor"]
+        answered(client.get(f"{url}/train-runs", params={"revision": opened["snapshot"]["revision"]}))
         after = f"{cursor['instance']}:{cursor['position']}"
         frames = asyncio.run(frames_until(client.app, urlencode({"after": after, "folder": project}), until))
     compiled = {

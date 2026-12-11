@@ -46,7 +46,6 @@ from feedbax.studio.authoring import project_train_fields
 from feedbax.studio.selection import StoredEdit, TrainSelection
 from feedbax.contracts.matrix_core import apply_override_patches
 from feedbax.jobs import JobService
-from feedbax.web.api import jobs
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
 from tests.support import external_method_witness
@@ -218,7 +217,8 @@ def test_plan_reads_an_incomplete_named_train_at_each_settled_revision(tmp_path)
             },
         )
         assert response.status_code == 200, response.text
-        snapshot = response.json()
+        snapshot = client.get(url).json()
+        assert snapshot["revision"] == response.json()["revision"]
         selected = RunKey("default", "train", "default")
         mass = "/payload/trial_documents/model/interior/components/plant/fields/mass"
         before = _read_plan(client, root, snapshot, selected)
@@ -566,7 +566,8 @@ def test_checkpoint_carryover_uses_only_the_exact_paired_predecessors(tmp_path):
         }
         saved = client.patch(_URL, json={"revision": before["revision"], "files": reviewed["files"]})
         assert saved.status_code == 200, saved.text
-        after = saved.json()
+        after = _read(client)
+        assert after["revision"] == saved.json()["revision"]
         assert after["project"]["steps"]["train"] == before["project"]["steps"]["train"]
         stale = client.post(url, json={"revision": before["revision"], "change": change})
         assert stale.status_code == 409, stale.text
@@ -660,7 +661,8 @@ def test_variant_model_authoring_preserves_sweeps_and_request_scope(study):
     assert recipe["patches"][0]["value"][target] == {"op": "replace", "value": 3}
     snapshot = client.patch(_URL, json={"revision": before["revision"], **recipe})
     assert snapshot.status_code == 200, snapshot.text
-    after = snapshot.json()
+    after = _read(client)
+    assert after["revision"] == snapshot.json()["revision"]
     assert after["project"]["documents"] == before["project"]["documents"]
     assert after["project"]["steps"] == before["project"]["steps"]
     sweep = before["project"]["sweep"]
@@ -1498,6 +1500,7 @@ def test_external_revision_and_invalid_batch_preserve_external_bytes(study):
     baseline = _read(client)
     path = root / "documents/settings.json"
     path.write_bytes(path.read_bytes() + b"\n")
+    changed(path)
     reformatted = _read(client)
     assert reformatted["revision"] != baseline["revision"]
     assert reformatted["semantic_root"] == baseline["semantic_root"]
@@ -1507,6 +1510,7 @@ def test_external_revision_and_invalid_batch_preserve_external_bytes(study):
     body["payload"]["training_config"]["n_batches"] = 9
     data = json.dumps(body, indent=4).encode()
     write_bytes_atomic(path, data)
+    changed(path)
     assert _settings(root) == 9
     assert _patch(client, reformatted["revision"], 3).status_code == 409
     latest = _read(client)
@@ -1611,6 +1615,7 @@ def test_unreadable_presentation_does_not_hide_the_authored_project(study):
     root, client = study
     before = _read(client)
     (root / "presentation.json").write_bytes(b"{")
+    changed(root / "presentation.json")
     broken = _read(client)
     assert broken["presentation"] is None
     assert broken["presentation_error"] == "unreadable_presentation"
@@ -1641,40 +1646,59 @@ def test_project_and_authored_paths_cannot_point_outside_the_root(study, tmp_pat
 
 
 @pytest.mark.parametrize("through_core", [False, True], ids=["raw-text", "core-edit"])
-def test_existing_event_stream_observes_an_external_edit(study, monkeypatch, through_core):
+def test_an_open_window_hears_of_an_external_edit_by_name(study, through_core):
+    """Caught: an edit by another writer (a text editor, or another process's Studio core) reaches an open window as
+    no frame, as a frame without the file it changed, or as one whose revision the window cannot chain from its own."""
     root, client = study
-    before = load_text_project(root).revision
-    monkeypatch.setattr(jobs, "_FOLDER_OBSERVATION_INTERVAL", 0.01)
+    read = _read(client)
+    before = read["revision"]
+    after = opened_at(client.app)
+    path = root / "documents/settings.json"
+    if through_core:
+        from feedbax.contracts.studio_project import StudioProjectPatch
 
-    def edit() -> None:
-        if through_core:
-            from feedbax.contracts.studio_project import StudioProjectPatch
+        project_folder.ProjectFolder(root.parent, application_registries()).patch(root.name, StudioProjectPatch.model_validate({
+            "revision": before,
+            "address": {"kind": "document", "id": _SETTINGS},
+            "patches": [{"op": "replace", "path": _VALUE, "value": 11}],
+        }))
+    else:
+        document = json.loads(path.read_bytes())
+        document["payload"]["training_config"]["n_batches"] = 11
+        write_bytes_atomic(path, json.dumps(document).encode())
+    changed(path)
 
-            project_folder.ProjectFolder(root.parent, application_registries()).patch(root.name, StudioProjectPatch.model_validate({
-                "revision": before,
-                "address": {"kind": "document", "id": _SETTINGS},
-                "patches": [{"op": "replace", "path": _VALUE, "value": 11}],
-            }))
-        else:
-            path = root / "documents/settings.json"
-            document = json.loads(path.read_bytes())
-            document["payload"]["training_config"]["n_batches"] = 11
-            write_bytes_atomic(path, json.dumps(document).encode())
-
-    def until(frames):
-        revisions = [frame for frame in frames if frame.event == "project_revision"]
-        if len(revisions) == 1 and frames[-1] is revisions[0]:
-            edit()
-        return len(revisions) == 2
-
-    frames = asyncio.run(frames_until(client.app, f"{opened_at(client.app)}&folder=reach", until))
-    observations = [frame.data for frame in frames if frame.event == "project_revision"]
-    assert [notice["revision"] for notice in observations] == [
-        before,
-        load_text_project(root).revision,
-    ]
-    assert observations[0]["revision"] != observations[1]["revision"]
+    frames = asyncio.run(frames_until(
+        client.app, f"{after}&folder={read['project_id']}", lambda frames: any(frame.event == "documents" for frame in frames),
+    ))
+    [notice] = [frame.data for frame in frames if frame.event == "documents"]
+    assert notice["before"] == before
+    assert notice["revision"] == load_text_project(root).revision != before
+    assert notice["files"] == [{"kind": "document", "id": _SETTINGS}]
     assert _settings(root) == 11
+
+
+def test_a_folder_that_stops_parsing_has_its_window_read_it_again(study):
+    """Caught: a followed folder whose files stop parsing, or parse again, says nothing to its window, which keeps the
+    last revision and never reads the refusal that says why, or the project once it is repaired."""
+    root, client = study
+    project = _read(client)["project_id"]
+    after = opened_at(client.app)
+    path = root / "documents/settings.json"
+    data = path.read_bytes()
+    path.write_bytes(b"{")
+    changed(path)
+    assert client.get(_URL).status_code == 422
+    path.write_bytes(data)
+    changed(path)
+    frames = asyncio.run(frames_until(
+        client.app, f"{after}&folder={project}",
+        lambda frames: [frame.event for frame in frames].count("project_read_again") == 2,
+    ))
+    assert [frame.event for frame in frames if frame.id is not None and frame.event != "heartbeat"] == [
+        "project_read_again", "project_read_again",
+    ]
+    assert _read(client)["revision"] == load_text_project(root).revision
 
 
 _BATCHES = "/training_config/n_batches"

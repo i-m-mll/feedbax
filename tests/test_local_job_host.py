@@ -1001,63 +1001,21 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
         for job in (continued, visible_consumer.id) for event in public[job].json()["events"]
     ), "Detailed history exposed host-only completion evidence."
 
-    async def observe_folder():
-        from httpx import ASGITransport, AsyncClient
+    from tests.support.event_stream import frames_until
 
-        notices = []
-        changed = asyncio.Event()
-        opened = client.get("/api/jobs", params={"project": project}).json()["cursor"]
-
-        async def receive():
-            await changed.wait()
-            return {"type": "http.disconnect"}
-
-        async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://testserver"
-        ) as http:
-
-            async def send(message):
-                if message["type"] != "http.response.body" or changed.is_set():
-                    return
-                body = message.get("body", b"").decode()
-                if body.startswith("event: project_revision\n"):
-                    assert "id:" not in body
-                    notice = json.loads(body.split("data: ", 1)[1])
-                    notices.append(notice["revision"])
-                    if len(notices) == 1:
-                        edit = await http.post(
-                            f"/api/projects/{folder}/files",
-                            json={
-                                "revision": revision,
-                                "files": [{
-                                    "kind": "step",
-                                    "id": "observe",
-                                    "step": {"label": "Step", "kind": "train", "base": {"inline": {}}},
-                                }],
-                            },
-                        )
-                        assert edit.status_code == 201, edit.text
-                        assert edit.json()["snapshot"]["revision"] != revision
-                if len(notices) == 2:
-                    changed.set()
-
-            scope = {
-                "type": "http",
-                "asgi": {"version": "3.0", "spec_version": "2.3"},
-                "method": "GET",
-                "path": "/api/events",
-                "query_string": f"machine=true&project={project}&folder={folder}".encode(),
-                "headers": [(b"last-event-id", f"{opened['instance']}:{opened['position']}".encode())],
-                "http_version": "1.1",
-                "scheme": "http",
-                "server": ("testserver", 80),
-            }
-            await asyncio.wait_for(app(scope, receive, send), timeout=HANG_SECONDS)
-        return notices
-
-    notices = asyncio.run(observe_folder())
+    opened = client.get("/api/jobs", params={"project": project}).json()["cursor"]
+    edit = client.post(f"/api/projects/{folder}/files", json={"revision": revision, "files": [{
+        "kind": "step", "id": "observe", "step": {"label": "Step", "kind": "train", "base": {"inline": {}}},
+    }]})
+    assert edit.status_code == 201, edit.text
+    frames = asyncio.run(frames_until(
+        app, f"machine=true&project={project}&folder={project}&after={opened['instance']}:{opened['position']}",
+        lambda frames: any(frame.event == "documents" for frame in frames),
+    ))
+    [notice] = [frame.data for frame in frames if frame.event == "documents"]
     current = client.get(f"/api/projects/{folder}").json()
-    assert notices == [revision, current["revision"]]
+    assert (notice["before"], notice["revision"]) == (revision, current["revision"])
+    assert notice["files"] == [{"kind": "step", "id": "observe"}]
 
 
 def test_resumed_consumer_inherits_its_pinned_completion(local_host, tmp_path, completion_worker):

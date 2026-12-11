@@ -21,6 +21,7 @@ from feedbax.jobs import PlanJobAttempts
 from feedbax.web.app import create_app
 from tests.support.checked_runs import whole_train_runs
 from tests.support.hang import HANG_SECONDS
+from tests.support.project_files import changed
 from tests.support.desktop_project_open import desktop_clients, ticket_result, write_train
 
 
@@ -312,6 +313,7 @@ def test_external_replay_restores_exact_git_bytes(tmp_path, served):
     address = {"kind": "step", "id": "train"}
     outside = original.rstrip() + b"\n\n"
     step.write_bytes(outside)
+    changed(step)
     after = browser.get(f"{url}/open").json()["snapshot"]
     assert after["revision"] != before["revision"]
     for current, target in ((outside, original), (original, outside)):
@@ -501,12 +503,15 @@ def test_native_declaration_entry_and_rename_preserve_folder_and_plan(tmp_path, 
 
     other = repo / "other.feedbax"
     other.write_bytes(raw)
+    changed(other)
     refused = browser.post(f"{url}/rename", json={
         "revision": saved.json()["snapshot"]["revision"], "name": "other",
     }, headers=origin)
     assert refused.status_code == 422 and "Same_title.feedbax, other.feedbax" in refused.text
     other.unlink()
+    changed(other)
     renamed.rename(other)
+    changed(renamed, other)
     reopened = browser.get(f"{url}/open").json()
     assert reopened["configuration"]["project"] == "other"
     assert reopened["snapshot"]["project_id"] == project_id
@@ -559,25 +564,34 @@ def test_represented_declaration_uses_the_private_window_binding(tmp_path, serve
 
     outside = repo / "outside.feedbax"
     case_only.rename(outside)
+    changed(case_only, outside)
     assert represented() == outside
     copied = repo / "other.feedbax"
     copied.write_bytes(outside.read_bytes())
+    changed(copied)
     assert represented() is None
     copied.unlink()
+    changed(copied)
     assert represented() == outside
     raw = outside.read_bytes()
     outside.write_text("invalid")
+    changed(outside)
     assert represented() is None
     outside.write_bytes(raw)
+    changed(outside)
     assert represented() == outside
     outside.unlink()
+    changed(outside)
     unrelated = tmp_path / "declaration.json"
     unrelated.write_bytes(raw)
     assert represented() is None
     outside.symlink_to(unrelated)
+    changed(outside)
     assert represented() is None
     outside.unlink()
+    changed(outside)
     outside.write_bytes(raw)
+    changed(outside)
 
     restored = ticket_result(control.post("/_desktop/ticket", json={
         "project_folder": ticket["folder"]["path"], "folder_inode": binding["folder_inode"],

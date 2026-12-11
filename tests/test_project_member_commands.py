@@ -135,7 +135,8 @@ def test_a_step_using_a_duplicate_diverges_alone(studio):
     view = response.json()
     response = client.patch(URL, json={"revision": view["revision"], "files": view["files"]})
     assert response.status_code == 200, response.text
-    used = response.json()
+    assert list(response.json()["steps"]) == ["train"]
+    used = client.get(URL).json()
     assert used["project"]["steps"]["train"]["base"]["inline"]["trial_documents"]["task"] == {"document": copy}
     assert used["project"]["steps"]["train-b"] == snapshot["project"]["steps"]["train-b"]
 
@@ -170,7 +171,7 @@ def test_a_step_uses_a_duplicated_model_whose_links_and_measures_resolve(studio)
     response = client.patch(URL, json={"revision": view["revision"], "files": view["files"]})
     assert response.status_code == 200, response.text
     revision = response.json()["revision"]
-    trial = response.json()["project"]["steps"]["train-b"]["base"]["inline"]["trial_documents"]
+    trial = response.json()["steps"]["train-b"]["base"]["inline"]["trial_documents"]
     assert trial["model"] == {"document": "arm"} and "model_name" not in trial
     assert trial["task"] == {"document": "task"} and trial["objective"] == {"document": "objective"}
     assert _requests(folders, revision) == requests
@@ -433,7 +434,7 @@ def test_a_train_with_only_a_model_takes_another_model_and_keeps_its_missing_obj
     assert "payload.trial_documents.objective" in paths and "payload.trial_documents" not in paths
 
     saved = _choose(client, revision, "model", "arm")
-    assert saved["project"]["steps"]["train"]["base"]["inline"]["trial_documents"]["model"] == {"document": "arm"}
+    assert saved["steps"]["train"]["base"]["inline"]["trial_documents"]["model"] == {"document": "arm"}
     paths, _ = _train_problems(folders, saved["revision"])
     assert "payload.trial_documents.objective" in paths and "payload.trial_documents" not in paths
 

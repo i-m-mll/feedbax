@@ -16,6 +16,7 @@ from feedbax.contracts.project import RemoveProjectValue as RemoveProjectValue
 from feedbax.contracts.project import SetProjectValue as SetProjectValue
 from feedbax.contracts.project_inputs import NonemptyText, ProjectName
 from feedbax.contracts.project_io import ProjectConfiguration
+from feedbax.contracts.project_sweep import Sweep
 from feedbax.contracts.report_document import ReportCompleteness
 
 
@@ -130,6 +131,61 @@ class StudioProjectSnapshot(StudioProjectRevision):
     report_values: dict[ProjectName, StudioReportValues]
     """Effective completeness of each readable Report at this revision."""
     problems: list[AnyRefusal] = Field(default_factory=list)
+
+
+class StudioProjectDocumentsChanged(StrictModel):
+    """Authored files of a followed folder changed: its saved revision moved from ``before`` to ``revision``."""
+
+    project_id: ProjectName
+    before: Sha256
+    revision: Sha256
+    presentation_revision: Sha256
+    files: list[AuthoredFileAddress] = Field(min_length=1)
+
+
+class StudioProjectReadAgain(StrictModel):
+    """A followed folder became unreadable, or readable again: its window reads the project again."""
+
+    project_id: ProjectName
+
+
+class StudioProjectMembersRead(StrictModel):
+    """The members of ``files`` at ``revision``, which a window reads when a change names them."""
+
+    revision: Sha256
+    files: list[AuthoredFileAddress] = Field(min_length=1)
+
+
+class StudioProjectMembers(StudioProjectRevision):
+    """The members of the named authored files of one revision, and the values of the documents based on them: what a
+    save changed, or what a window reads after a change. A window merges them into the snapshot it holds.
+
+    ``cursor`` is the backend's: the window ignores changes of the stream at or before it."""
+
+    cursor: StudioCursor
+    files: list[AuthoredFileAddress]
+    """The authored files named: what the save wrote and what changed before it, or what the window asked for."""
+    semantic_root: Sha256
+    documents: dict[ProjectName, Document | None]
+    """Each named document, None when it was removed."""
+    steps: dict[ProjectName, Step | None]
+    """Each named step, None when it was removed."""
+    sweep: Sweep | None
+    file_revisions: list[StudioAuthoredFileRevision]
+    """The revision of each named file that exists."""
+    declaration: StudioAuthoredDeclaration
+    settings: dict[str, JsonValue]
+    recomposed: list[ProjectName]
+    """The documents whose composed payload, report values and problems this states: the named documents and the
+    documents based on them."""
+    composed: dict[str, JsonValue]
+    report_values: dict[ProjectName, StudioReportValues]
+    problems: list[AnyRefusal]
+    variant_names: dict[str, StudioProjectMemberNames]
+    """The names of the named documents and steps in each variant; of every member when the sweep was named."""
+    presentation: PresentationDocument | None = None
+    """The presentation when it was named and can be read; None otherwise."""
+    presentation_error: Literal["unreadable_presentation"] | None = None
 
 
 class StudioProjectFilePatch(StrictModel):

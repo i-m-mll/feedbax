@@ -500,7 +500,7 @@ def test_model_field_tau_keeps_units_and_allows_subsequent_leaf_edits(tmp_path, 
         field, snapshot = prepare("Tau", "linspace(20 ms, 40 ms, 3)", files=True)
         assert field["text"] == "0.03 s"
         assert field["conversion"] == {"value": 3, "unit": "st"}
-        axis = snapshot["project"]["steps"]["train"]["sweep"]["axes"]["tau"]
+        axis = snapshot["steps"]["train"]["sweep"]["axes"]["tau"]
         assert model_field_target(axis["path"]).address.element.path == ("fields", "tau")
         assert axis["range"] == {"start": 0.02, "stop": 0.04, "count": 3}
         folders = ProjectFolderService(tmp_path, application_registries())
@@ -510,7 +510,7 @@ def test_model_field_tau_keeps_units_and_allows_subsequent_leaf_edits(tmp_path, 
         assert [definitions[key].payload["trial_documents"]["model"]["interior"]["components"]["rnn"]["fields"]["tau"]
                 for key in keys] == ["0.02 s", "0.03 s", "0.04 s"]
         _, snapshot = prepare("Hidden size", "sample(choice(8, 12), 4)", keys[0].row, files=True)
-        sampled = snapshot["project"]["steps"]["train"]["sweep"]["axes"]["hidden-size"]
+        sampled = snapshot["steps"]["train"]["sweep"]["axes"]["hidden-size"]
         assert len(sampled["draws"]) == 4
         assert all(type(value) is int and value in (8, 12) for value in sampled["draws"].values())
         assert sampled["sampler"]["distribution"]["family"] == "choice"

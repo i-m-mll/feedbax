@@ -141,7 +141,7 @@ class CommandBackend:
         folders = self.state.project_folders
         root, declaration = locate_text_project(self.cwd / project_dir)
         location = folders.select_native_folder(root)
-        folders.open_native_selection(location, declaration=declaration)
+        folders.open_native_selection(location, declaration=declaration, exact=True)
         return location.project_id
 
 

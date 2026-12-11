@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Annotated, NamedTuple
+from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Query, Request, Response
 
@@ -52,8 +52,9 @@ from feedbax.contracts.studio_project import (
     StudioProjectPatch,
     StudioProjectPatchBatch,
     StudioProjectRename,
+    StudioProjectMembers,
+    StudioProjectMembersRead,
     StudioProjectReplay,
-    StudioProjectRevision,
     StudioProjectSnapshot,
 )
 from feedbax.contracts.studio_sets import (
@@ -78,7 +79,6 @@ from feedbax.web.services.project_folder import (
     ProjectFileRevisionUnavailable,
     ProjectFolderInvalid,
     ProjectFolderNotFound,
-    ProjectFolderService,
     ProjectRevisionConflict,
 )
 
@@ -443,11 +443,19 @@ def patch_project(
     request: Request,
     response: Response,
     background: BackgroundTasks,
-) -> StudioProjectSnapshot:
+) -> StudioProjectMembers:
     folders = request.app.state.project_folders
-    snapshot = _project_response(response, lambda: folders.patch_snapshot(project_id, body))
-    background.add_task(_compile_saved_revision, folders, project_id, snapshot.revision)
-    return snapshot
+    saved = _project_response(response, lambda: folders.patch(project_id, body))
+    background.add_task(_compile_saved_revision, folders, project_id, saved.revision)
+    return saved
+
+
+@router.post("/{project_id}/members", response_model_exclude_unset=True)
+def read_project_members(
+    project_id: ProjectName, body: StudioProjectMembersRead, request: Request, response: Response,
+) -> StudioProjectMembers:
+    """The members of the files a change of the window's stream named, at the revision it named."""
+    return _project_response(response, lambda: request.app.state.project_folders.members(project_id, body))
 
 
 def _compile_saved_revision(folders, project_id: str, revision: str) -> None:
@@ -673,42 +681,3 @@ def command_project_member(
     return _project_response(
         response, lambda: request.app.state.project_folders.member_command(project_id, body)
     )
-
-
-class FolderChanges(NamedTuple):
-    revisions: list[StudioProjectRevision]
-    """The folders whose saved revision changed."""
-    unreadable: list[str]
-    """The folders that could be read and now cannot."""
-
-
-class ProjectRevisionWatch:
-    """Reconcile one connection's folder revisions against current file observations."""
-
-    def __init__(self, service: ProjectFolderService, folders: tuple[str, ...]) -> None:
-        self._service = service
-        self._folders = folders
-        self._fingerprints: dict[str, object] = {}
-        self._revisions: dict[str, StudioProjectRevision] = {}
-        self._unreadable: set[str] = set()
-
-    def changed(self) -> FolderChanges:
-        revisions, unreadable = [], []
-        for folder in self._folders:
-            try:
-                fingerprint = self._service.fingerprint(folder)
-                if fingerprint == self._fingerprints.get(folder):
-                    continue
-                revision = self._service.revision(folder)
-            except (ProjectFolderInvalid, OSError):
-                self._fingerprints.pop(folder, None)
-                if folder not in self._unreadable:
-                    self._unreadable.add(folder)
-                    unreadable.append(folder)
-                continue
-            self._unreadable.discard(folder)
-            self._fingerprints[folder] = fingerprint
-            if revision != self._revisions.get(folder):
-                self._revisions[folder] = revision
-                revisions.append(revision)
-        return FolderChanges(revisions, unreadable)
