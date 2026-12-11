@@ -551,6 +551,10 @@ class PlanJobReader:
         def project(job: dict[str, Any], reads_result: bool, decides: bool) -> PlanJobAttempt:
             """The attempt ``job``, with its result's standing when ``reads_result``, and its validity when
             ``decides`` too; what is not read now is read when a response shows it."""
+            with view.status_of(job["request"]):
+                return projected(job, reads_result, decides)
+
+        def projected(job: dict[str, Any], reads_result: bool, decides: bool) -> PlanJobAttempt:
             request_id = job["request"]
             light = _is_light_request(request_id)
             evaluate = request_id.startswith("evaluate:")
@@ -625,29 +629,35 @@ class PlanJobReader:
             attempts.setdefault(job["request"], []).append(attempt)
             for address in known:
                 addressed_attempts.setdefault(address, []).append(attempt)
-        for request in asked:
+
+        def current_attempt(request: RequestId) -> None:
+            """Add the request's current result to its history when no attempt the Host listed holds it. Every asked
+            request has a history, empty for none, so that it replaces an earlier read's when joined to it."""
+            history = attempts.setdefault(request, [])
             ref = view.authored_ref(request)
             if ref is None:
-                if request in attempts:
-                    attempts[request] = [row for row in attempts[request] if row.status is not JobStatus.SUCCEEDED]
-                continue
-            history = attempts.setdefault(request, [])
+                history[:] = [row for row in history if row.status is not JobStatus.SUCCEEDED]
+                return
             if any(
                 row.successful_receipt is not None and view.attempt_ref(row.job_id) == ref
                 for row in history
             ):
-                continue
+                return
             with reading:
                 current = _retained_plan_attempt(view, request, ref, observer, exact=reads.exact)
             if current is None:
                 history[:] = [row for row in history if row.status not in {JobStatus.SUCCEEDED, JobStatus.CORRUPT}]
-                continue
+                return
             if any(row.job_id == current.job_id for row in history):
                 current = replace(current, host_job=True)
             history[:] = [
                 row for row in history if row.job_id != current.job_id or row.status in _ACTIVE_PLAN_STATUSES
             ]
             history.append(current)
+
+        for request in asked:
+            with view.status_of(request):
+                current_attempt(request)
         return PlanJobAttempts(
             MappingProxyType({request: tuple(rows) for request, rows in attempts.items()}),
             host_answered,

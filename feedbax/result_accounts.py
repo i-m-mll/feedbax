@@ -5,17 +5,21 @@ A kept value is a function of what it read of one Store, each part by the name t
 for the whole set). A view begins with one call to the journal on the cursor the Store's accounts hold, and a value
 is used again while the journal has named nothing it read since it was computed; when the journal cannot say what
 changed, nothing kept is used. Which result is current is a ref, kept like any other value.
+
+The accounts also keep, for each name, the requests whose statuses read it, and a backend follows each Store it
+shows through ``store_followed``: a change the journal names is told as the requests whose statuses read it.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable, Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Collection, Hashable, Iterable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
 from hashlib import sha256
+from itertools import count
 from pathlib import Path
-from threading import Lock, RLock
+from threading import Event, Lock, RLock
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from feedbax import phases
@@ -37,7 +41,9 @@ from feedbax.contracts.request_identity import DecodedRequest, effective_binding
 from feedbax.contracts.request_refs import (
     BestCandidate, BestRank, ContentRef, ProductRef, RequestId, is_synthesized_model_product,
 )
-from feedbax.feeds import Changed, Cursor
+from feedbax.feeds import Answer, Changed, Cursor, Follower
+from feedbax.file_feed import process_files
+from feedbax.persistence import store_journal
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.committed import attempt_ref_name
 from feedbax.persistence.effective_success import SuccessView, run_ref_name, terminal_train_subject
@@ -79,13 +85,30 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
     """A Store reader that records what each kept computation reads, for one request."""
 
     _computing: list[_Reads]
+    _statuses: list[set[str]]
     _bytes: dict[tuple[str, int], bytes]
     _sound: set[str]
 
     def __init__(self, root: Path) -> None:
         super().__init__(root)
-        for name, value in (("_computing", []), ("_bytes", {}), ("_sound", set())):
+        for name, value in (("_computing", []), ("_statuses", []), ("_bytes", {}), ("_sound", set())):
             object.__setattr__(self, name, value)
+
+    @contextmanager
+    def status(self) -> Iterator[set[str]]:
+        """Collect every name read or reused inside the block, for the status of one request."""
+        names: set[str] = set()
+        self._statuses.append(names)
+        try:
+            yield names
+        finally:
+            self._statuses.pop()
+            for outer in self._statuses:
+                outer |= names
+
+    def _attribute(self, names: Iterable[str]) -> None:
+        if self._statuses:
+            self._statuses[-1].update(names)
 
     @contextmanager
     def recording(self) -> Iterator[_Reads]:
@@ -106,9 +129,10 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
                 self._bytes.clear()
 
     def record(self, *names: str) -> None:
-        """Record that the current computation read ``names``."""
+        """Record that the current computation, and the status being read, read ``names``."""
         if self._computing:
             self._computing[-1].names.update(names)
+        self._attribute(names)
 
     def reuse(self, names: Iterable[str]) -> None:
         self.record(*names)
@@ -140,6 +164,7 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
             return
         reads = self._computing[-1]
         reads.names.update(names)
+        self._attribute(names)
         try:
             yield
         except BaseException:
@@ -208,6 +233,10 @@ class _StoreAccounts:
         """The advance of the last ``ReadAgain``: nothing read before it is current."""
         self._moved: dict[str, int] = {}
         """By name, the last advance that named it, since the floor."""
+        self._statuses: dict[RequestId, tuple[int, frozenset[str]]] = {}
+        """By request, the names its status read, with the request of the view that read them last."""
+        self._readers: dict[str, set[RequestId]] = {}
+        """By name, the requests whose statuses read it."""
 
     def begin(self) -> int:
         with self._lock:
@@ -254,12 +283,137 @@ class _StoreAccounts:
         with self._lock:
             for key in [key for key, used in self._used.items() if used < self._last_project_read]:
                 del self._entries[key], self._used[key]
+            for status in [status for status, (used, _) in self._statuses.items() if used < self._last_project_read]:
+                self._unread(status)
             self._last_project_read = max(request, self._last_project_read)
+
+    def read_by(self, status: RequestId, names: Collection[str], request: int) -> None:
+        """Note that the status of ``status`` read ``names`` in the view of ``request``: with what it read earlier in
+        that view, they replace what an earlier view read for it."""
+        with self._lock:
+            held = self._statuses.get(status)
+            if held is not None and held[0] == request:
+                names = held[1] | frozenset(names)
+            elif held is not None:
+                self._unread(status)
+            self._statuses[status] = request, frozenset(names)
+            for name in names:
+                self._readers.setdefault(name, set()).add(status)
+
+    def _unread(self, status: RequestId) -> None:
+        _, names = self._statuses.pop(status)
+        for name in names:
+            readers = self._readers[name]
+            readers.discard(status)
+            if not readers:
+                del self._readers[name]
+
+    def readers(self, names: Iterable[str]) -> frozenset[RequestId]:
+        """The requests whose statuses read one of ``names``; a damage record's name is read by every standing."""
+        found: set[RequestId] = set()
+        with self._lock:
+            for name in names:
+                found |= self._readers.get(name, set())
+                if name.startswith(DAMAGE):
+                    found |= self._readers.get(DAMAGE, set())
+        return frozenset(found)
 
 
 @lru_cache(maxsize=16)
 def _store_accounts(_root: Path) -> _StoreAccounts:
     return _StoreAccounts()
+
+
+type StatusesChanged = Callable[[frozenset[RequestId] | None], None]
+"""Told the requests whose statuses read what a Store's journal named, or None when it cannot say what changed."""
+
+
+class _StoreFeed:
+    """A process's one follower on a Store's journal, while anything in the process follows the Store.
+
+    It waits on the journal file through the process's file source and on the appends this process makes, and then
+    asks the journal what changed. Its subscribers are told the requests whose statuses read a name the journal
+    gives. A decision does not rely on it: a view asks the journal itself when it begins."""
+
+    def __init__(self, root: Path) -> None:
+        store = ImmutableArtifactBlobProvider(root)
+        self._store = store
+        self._accounts = _store_accounts(store.root)
+        self._wake = Event()
+        self._wake.set()
+        self._closed = Event()
+        self._subscribers: dict[int, StatusesChanged] = {}
+        self._numbers = count()
+        self._lock = Lock()
+        files, file_follower = process_files()
+        journal = str(store.root / store_journal.JOURNAL)
+        self._following = ExitStack()
+        self._following.enter_context(file_follower.subscribed(
+            lambda answer: self._wake.set() if not isinstance(answer, Changed) or journal in answer.names else None,
+        ))
+        self._following.enter_context(store_journal.appended(store.root, self._wake.set))
+        files.read([journal])
+        follower = Follower(self._changes, store.changes(None).cursor, name="store-feed")
+        self._following.enter_context(follower.subscribed(self._told))
+        follower.start()
+        self._following.callback(follower.close)
+
+    def close(self) -> None:
+        self._closed.set()
+        self._wake.set()
+        self._following.close()
+
+    def _changes(self, after: Cursor | None, wait: float) -> Answer:
+        """Ask the journal once something has woken this feed since it last asked; it asks nothing on an interval."""
+        if after is not None and (self._closed.is_set() or not self._wake.wait(wait)):
+            return Changed(frozenset(), after)
+        self._wake.clear()
+        return self._store.changes(after)
+
+    def _told(self, answer: Answer) -> None:
+        if isinstance(answer, Changed):
+            if not (requests := self._accounts.readers(answer.names)):
+                return
+        else:
+            requests = None
+        with self._lock:
+            told = list(self._subscribers.values())
+        for callback in told:
+            callback(requests)
+
+    @contextmanager
+    def subscribed(self, callback: StatusesChanged) -> Iterator[None]:
+        with self._lock:
+            number = next(self._numbers)
+            self._subscribers[number] = callback
+        try:
+            yield
+        finally:
+            with self._lock:
+                del self._subscribers[number]
+
+
+_feeds: dict[Path, tuple[_StoreFeed, int]] = {}
+_feeds_lock = Lock()
+
+
+@contextmanager
+def store_followed(root: Path, callback: StatusesChanged) -> Iterator[None]:
+    """While entered, ``callback`` is told, on the Store's follower thread, the requests whose statuses read what
+    changed in the Store at ``root``. The process follows a Store once, while anything follows it."""
+    with _feeds_lock:
+        feed, users = _feeds.get(root) or (_StoreFeed(root), 0)
+        _feeds[root] = feed, users + 1
+    try:
+        with feed.subscribed(callback):
+            yield
+    finally:
+        with _feeds_lock:
+            _, users = _feeds.pop(root)
+            if users > 1:
+                _feeds[root] = feed, users - 1
+        if users == 1:
+            feed.close()
 
 
 @dataclass(frozen=True)
@@ -327,6 +481,14 @@ class ResultView(SuccessView):
         self.lock = RLock()
         """Held while reading through this view, which reads in one thread at a time."""
 
+    @contextmanager
+    def status_of(self, request: RequestId) -> Iterator[None]:
+        """Note what the block reads of the Store as read by the status of ``request``, so that a change to it checks
+        that status again."""
+        with self.store.status() as names:
+            yield
+        self._accounts.read_by(request, names, self._request)
+
     def keep[T](self, key: Hashable, compute: Callable[[], T]) -> T:
         """Return a function of Store content, computed again if the journal has named anything it read.
 
@@ -372,7 +534,8 @@ class ResultView(SuccessView):
             self.store.record(f"refs/{run_ref_name(request_id)}")
             return super(ResultView, self).authored_ref(request_id)
 
-        return self.keep(("authored", request_id), read)
+        with self.status_of(request_id):
+            return self.keep(("authored", request_id), read)
 
     def attempt_ref(self, attempt: str) -> ContentObjectRef | None:
         def read() -> ContentObjectRef | None:
@@ -502,7 +665,7 @@ class ResultView(SuccessView):
 
         Raises ValueError or KeyError when the receipt is not a valid current receipt of the request.
         """
-        with phases.attributed(f"standing {request.partition(':')[0]}"):
+        with phases.attributed(f"standing {request.partition(':')[0]}"), self.status_of(request):
             return self.keep(("standing", request, ref.root), lambda: self._standing(request, ref))
 
     def _standing(self, request: RequestId, ref: ContentObjectRef) -> ResultStanding | str:
