@@ -3010,7 +3010,9 @@ class Store:
             return
         if isinstance(pin, Pending):
             return
-        if isinstance(pin, UpdateNotSaved | ProducerHasNoResult) and can_still_publish(read, results, view, facts):
+        if isinstance(pin, UpdateNotSaved | ProducerHasNoResult) and can_still_publish(
+            read, results, view, facts, gaps=isinstance(reference.select, UpdateSeriesMember),
+        ):
             return
         if isinstance(pin, Refusal):
             producer = self.get(parent)

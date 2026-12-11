@@ -944,7 +944,9 @@ class JobService(PlanJobReader):
                                 held = pin
                             case Pending():
                                 waits = pin.job
-                            case UpdateNotSaved() | ProducerHasNoResult() if can_still_publish(read, results, view, facts):
+                            case UpdateNotSaved() | ProducerHasNoResult() if can_still_publish(
+                                read, results, view, facts, gaps=series_gaps(checkpoint),
+                            ):
                                 waits = facts.jobs[read.producer].id if read.producer in facts.jobs else facts.attempts[read.producer]
                             case _:
                                 items[name] = _rejected(name, f"cannot_run /inputs/subject: {pin.text()}")

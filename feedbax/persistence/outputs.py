@@ -267,10 +267,13 @@ def _updates(
     return tuple(results)
 
 
-def can_still_publish(read: Read, results: tuple[Resolved, ...], store: SuccessView, host: HostFacts) -> bool:
-    """Whether a Train's lineage can still publish every item ``read`` did not bind: it has no receipt (a request with
-    one is complete), a job of it is live or its newest attempt can resume, and each such update is past the newest
-    it published; its last Model is always still to come."""
+def can_still_publish(
+    read: Read, results: tuple[Resolved, ...], store: SuccessView, host: HostFacts, *, gaps: bool = False,
+) -> bool:
+    """Whether a Train's lineage can still publish what ``read`` waits on: it has no receipt (a request with one is
+    complete), a job of it is live or its newest attempt can resume, and each update it did not bind is past the
+    newest the lineage published; its last Model is always still to come. With ``gaps``, an unbound update at or
+    below the newest published is a gap the recovery closure closes, so it waits while any unbound update is past it."""
     if store.authored_ref(read.producer) is not None or (
         read.producer not in host.jobs and read.producer not in host.resumable
     ):
@@ -278,10 +281,10 @@ def can_still_publish(read: Read, results: tuple[Resolved, ...], store: SuccessV
     if not isinstance(read.items, Updates):
         return True
     reached = max(train_publications(store, read.producer, host.attempts.get(read.producer)).updates, default=-1)
-    return all(
-        update > reached for update, result in zip(read.items.updates, results, strict=True)
-        if not isinstance(result, Bound)
-    )
+    unbound = [
+        update for update, result in zip(read.items.updates, results, strict=True) if not isinstance(result, Bound)
+    ]
+    return (any if gaps else all)(update > reached for update in unbound)
 
 
 def _publication(
