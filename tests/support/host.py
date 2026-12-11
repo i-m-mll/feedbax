@@ -28,6 +28,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from functools import cache
 import asyncio
+import gc
 import itertools
 import json
 import os
@@ -47,6 +48,7 @@ from feedbax.contracts.refusal import Refused
 from feedbax.host import AdmissionItem, HostClient, Job, Launch
 from feedbax.host import client as _client_module
 from feedbax.desktop.release import AppPaths
+from feedbax.file_feed import process_files as _process_files
 from feedbax.home import HOME_VARIABLE
 from feedbax.host.io import OWNER_ENV
 from feedbax.host.protocol import HostCursor
@@ -603,12 +605,24 @@ def private_host(private_hosts) -> Iterator[HostClient]:
 
 @pytest.fixture(autouse=True)
 def _no_follower_left() -> Iterator[None]:
-    """Fail a test that leaves a Studio job-activity follower running."""
+    """Fail a test that leaves a Studio job-activity follower running, or a watch on the process's file source: what a
+    reader watched leaves with it."""
     before = set(threading.enumerate())
+    watched = _watched()
     yield
     left = [thread for thread in threading.enumerate() if thread.name == FOLLOWER_THREAD and thread not in before]
     if left:
         pytest.fail(f"The test left {len(left)} {FOLLOWER_THREAD} thread(s) running; close each JobActivity.")
+    if _watched() - watched:
+        # Readers in reference cycles release their handles when collected.
+        gc.collect()
+        if watches := _watched() - watched:
+            pytest.fail(f"The test left the process's file source watching {sorted(watches)}; close each reader.")
+
+
+def _watched() -> frozenset[str]:
+    """What the process's file source watches, without starting it; what a wider fixture holds is watched before."""
+    return _process_files()[0].watches() if _process_files.cache_info().currsize else frozenset()
 
 
 _LEAK_GRACE_SECONDS = 1.0

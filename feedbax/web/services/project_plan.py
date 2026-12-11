@@ -1827,7 +1827,7 @@ class ProjectPlanService:
 
     def close(self) -> None:
         """Stop every check between batches, and wait for its thread to end. Close the Host client between `stop` and
-        this, so that a batch waiting on the Host ends."""
+        this, so that a batch waiting on the Host ends. The plans it kept are let go, with the files they watched."""
         with self._structures_lock:
             self._closing.set()
         self._followed.close()
@@ -1835,6 +1835,9 @@ class ProjectPlanService:
             threads = tuple(self._checks)
         for thread in threads:
             thread.join()
+        with self._structures_lock:
+            self._structures.clear()
+            self._shown.clear()
 
     def _start_drain(self, kept: _SessionStructure, check: _Check) -> None:
         def drain() -> None:

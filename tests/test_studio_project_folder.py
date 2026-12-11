@@ -1129,7 +1129,7 @@ def test_new_projects_are_durable_openable_and_distinct(tmp_path, serve):
         finally:
             client.close()
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with TestClient(app), ThreadPoolExecutor(max_workers=2) as pool:
         creates = [pool.submit(create, name) for name in ("control", "experiment")]
         documents = [creation.result() for creation in creates]
 

@@ -2798,7 +2798,7 @@ def test_a_changed_external_file_compiles_only_the_steps_that_read_it_and_a_warm
     computes anything; the steps a file, a document or a step's file is read by are not those that read it."""
     from feedbax.contracts.code_validity import SourcePath
     from feedbax.contracts.project_io import TextProjectExternalInputs
-    from feedbax.file_feed import FileFeed
+    from feedbax.file_feed import FileHandle
     from tests.support.project_analyze_plan import _operations
     from tests.support.project_files import changing
 
@@ -2823,7 +2823,7 @@ def test_a_changed_external_file_compiles_only_the_steps_that_read_it_and_a_warm
     assert {step for _, step in project_plan._authored_readers(plan.edges, plan.parts, "default", "step", "analyze-0")} == reading
 
     reads = Counter()
-    for target in (TextProjectExternalInputs, FileFeed):
+    for target in (TextProjectExternalInputs, FileHandle):
         original = target.read
 
         def counted(*args, original=original, name=target.__name__, **kwargs):
