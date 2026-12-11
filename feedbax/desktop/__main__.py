@@ -57,16 +57,16 @@ def _service_lock(directory: Path, descriptor: int | None):
 def _register_stop(app, server, windows: ScriptedWindows) -> None:
     """A deferred stop waits while a scripted client holds a window, a job runs or a remote session is live; a
     checkpoint or forced stop ends held windows as it ends jobs."""
-    from fastapi import HTTPException
+    from feedbax.contracts.refusal import Refused, ServiceAlreadyStopping, StopModeUnknown
 
     @app.post(CONTROL_ROUTE + "/stop")
     async def stop(request: dict):
         disposition = request.get("disposition")
         if disposition not in ("defer", "checkpoint", "force"):
-            raise HTTPException(422, "select defer, checkpoint, or force")
+            raise Refused(StopModeUnknown())
         async with windows.deciding:
             if server.should_exit:
-                raise HTTPException(409, "Studio service is already stopping")
+                raise Refused(ServiceAlreadyStopping())
             if disposition == "defer" and (held := windows.listed()):
                 return {
                     "status": "deferred", "disposition": disposition,

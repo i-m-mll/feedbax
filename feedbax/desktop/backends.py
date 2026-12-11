@@ -18,14 +18,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event, Lock, Thread
 
-from fastapi import HTTPException
-
 from feedbax._private_json import read_private_json, write_private_json
 from feedbax.backends import BackendProcess, BackendSupervisor
 from feedbax.contracts.base import StrictModel
-from feedbax.desktop.control import (
-    Endpoint, TicketFault, TicketRefused, _ControlRefused, bind_studio, call_control, call_ticket,
+from feedbax.contracts.refusal import (
+    BackendExited, BackendFailed, BackendUnavailable, Refused, RunningServiceDiffers, ServiceStopping, WindowMustReconnect,
+    declared_refusals,
 )
+from feedbax.desktop.control import Endpoint, bind_studio, call_control, call_ticket
 from feedbax.desktop.release import AppPaths, ServiceRuntime
 from feedbax.host import HostClient, HostError, require_matching_host
 from feedbax.host.python import python_argv
@@ -76,7 +76,7 @@ class _Backend:
     record: BackendRecord
     process: BackendProcess
     lock: Lock = field(default_factory=Lock)
-    closed: TicketRefused | None = None
+    closed: Refused | None = None
     calls: set[socket.socket] = field(default_factory=set)
     """The ticket calls waiting on the backend, which closing it shuts down."""
     ended: Event = field(default_factory=Event)
@@ -108,15 +108,15 @@ class _Backend:
         try:
             try:
                 return call_ticket(self.control, selected, timeout=None, connected=connected)
-            except (OSError, http.client.HTTPException, ValueError, KeyError) as error:
+            except (OSError, http.client.HTTPException, ValueError, KeyError, Refused) as error:
                 with self.lock:
                     closed = self.closed
                 if closed is not None:
                     raise _again(closed) from error
-                if isinstance(error, TicketRefused):
+                if isinstance(error, Refused):
                     raise
                 _LOG.warning("Project backend ticket failed: %s", error)
-                raise TicketRefused(TicketFault.BACKEND_FAILED) from error
+                raise Refused(BackendFailed()) from error
             finally:
                 with self.lock:
                     self.calls.difference_update(held)
@@ -127,13 +127,13 @@ class _Backend:
                     self.record = previous
             raise
 
-    def close(self, refusal: TicketRefused | None = None) -> None:
+    def close(self, refusal: Refused | None = None) -> None:
         """Refuse tickets from now on with ``refusal``, by default because the Service stops, and answer the ticket
         calls in flight with it."""
         with self.lock:
             if self.closed is not None:
                 return
-            self.closed = refusal if refusal is not None else TicketRefused(TicketFault.STOPPING)
+            self.closed = refusal if refusal is not None else Refused(ServiceStopping())
             calls = tuple(self.calls)
         self.ended.set()
         for call in calls:
@@ -163,8 +163,8 @@ class _Phases:
             return function(*args)
 
 
-def _again(refusal: TicketRefused) -> TicketRefused:
-    return TicketRefused(refusal.fault, status=refusal.status, log=refusal.log, feedbax=refusal.feedbax)
+def _again(refusal: Refused) -> Refused:
+    return Refused(*refusal.refusals)
 
 
 def _error_log() -> Path | None:
@@ -182,10 +182,8 @@ def _error_log() -> Path | None:
 def _call(control: Path, action: str, body: dict, *, timeout: float) -> dict:
     try:
         return call_control(control, action, body=body, timeout=timeout)
-    except _ControlRefused as error:
-        raise HTTPException(error.status, str(error)) from error
     except (ConnectionError, FileNotFoundError, TimeoutError) as error:
-        raise HTTPException(503, "The project backend is unavailable.") from error
+        raise Refused(BackendUnavailable()) from error
 
 
 class Backends:
@@ -238,11 +236,12 @@ class Backends:
                 )
             if isinstance(environment, EnvironmentFailure):
                 _LOG.info("%s", environment)
-                fault = (
-                    TicketFault.SYNC_FAILED if environment.fault is EnvironmentFault.NO_UV
-                    else TicketFault(environment.fault.value)
+                code = "sync_failed" if environment.fault is EnvironmentFault.NO_UV else environment.fault.value
+                refusal = declared_refusals()[code]
+                raise Refused(
+                    refusal(feedbax=str(environment.feedbax)) if environment.feedbax is not None and code == "feedbax_differs"
+                    else refusal(),
                 )
-                raise TicketRefused(fault, feedbax=environment.feedbax)
             if isinstance(environment, StudioRuntime):
                 return None
             routed(root)
@@ -255,14 +254,14 @@ class Backends:
                         backend = self._supervisor.serve(root, lambda: self._start(root, environment, starting))
                 except (OSError, ValueError) as error:
                     _LOG.warning("Could not start project backend: %s", error)
-                    raise TicketRefused(TicketFault.BACKEND_FAILED) from error
+                    raise Refused(BackendFailed()) from error
                 if backend is None:
-                    raise TicketRefused(TicketFault.STOPPING)
+                    raise Refused(ServiceStopping())
                 try:
                     matching.result()
                 except HostError as error:
                     _LOG.warning("Project Host check failed: %s", error)
-                    raise TicketRefused(TicketFault.HOST_DIFFERS) from error
+                    raise Refused(RunningServiceDiffers()) from error
             with timed("the backend's ticket"):
                 ready = backend.ticket(location, declaration)
             if ready["source"]["sha256"] != environment.source["sha256"]:
@@ -272,7 +271,7 @@ class Backends:
                     ready = backend.ticket(location, declaration)
                 if ready["source"]["sha256"] != environment.source["sha256"]:
                     _LOG.warning("The restarted backend of %s started from other Feedbax source.", root)
-                    raise TicketRefused(TicketFault.BACKEND_FAILED)
+                    raise Refused(BackendFailed())
             return ready
         finally:
             gate.release()
@@ -320,8 +319,8 @@ class Backends:
             self._supervisor.watch(
                 root, process, f"studio-backend-{endpoint.port}",
                 before_exit=lambda result: backend.close(
-                    TicketRefused(TicketFault.BACKEND_EXITED, status=result, log=self._log)
-                    if isinstance(result, int) else TicketRefused(TicketFault.BACKEND_FAILED)
+                    Refused(BackendExited(status=result, **({"log": str(self._log)} if self._log is not None else {})))
+                    if isinstance(result, int) else Refused(BackendFailed())
                 ),
             )
             Thread(
@@ -345,7 +344,7 @@ class Backends:
                     continue
                 try:
                     answer = call_control(backend.control, "end-unused", body={}, timeout=None)
-                except (OSError, http.client.HTTPException, ValueError, _ControlRefused) as error:
+                except (OSError, http.client.HTTPException, ValueError, Refused) as error:
                     _LOG.warning("Could not ask the backend of %s whether it is used: %s", root, error)
                     continue
                 if not answer["ended"]:
@@ -362,7 +361,7 @@ class Backends:
         for backend in self._supervisor.active():
             if backend.record.generation == generation:
                 return _call(backend.control, "represented-project", body, timeout=0.5)
-        raise HTTPException(409, "The project window needs to reconnect.")
+        raise Refused(WindowMustReconnect())
 
     def close(self) -> None:
         self._supervisor.close()

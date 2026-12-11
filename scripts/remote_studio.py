@@ -111,14 +111,14 @@ class Interrupted(BaseException):
 def open_window(control: Path, folder: Path) -> Window:
     """Open ``folder`` in Studio as its native client opens a window."""
     from feedbax.desktop.connection import SessionRefused, open_window as open_client
-    from feedbax.desktop.control import TicketRefused
+    from feedbax.contracts.refusal import Refused
 
     try:
         return open_client(
             control, {"project_folder": str(folder.resolve())}, client=Path(sys.argv[0]).name, timeout=120,
         )
-    except TicketRefused as error:
-        raise StudioFailed(f"Studio refused to open {folder}: {error.fault}") from error
+    except Refused as error:
+        raise StudioFailed(f"Studio refused to open {folder}: {error.refusals[0].text()}") from error
     except SessionRefused as error:
         raise StudioFailed(f"Studio refused the window session for {folder}: {error}") from error
     except OSError as error:

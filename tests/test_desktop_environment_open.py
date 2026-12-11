@@ -19,6 +19,7 @@ import psutil
 import pytest
 
 from feedbax.backends import end_group
+from feedbax.contracts.refusal import Refused
 from feedbax.desktop import backends
 from feedbax.desktop.backends import BackendRecord, Backends
 from feedbax.desktop.control import Endpoint, _LocalConnection, call, call_ticket
@@ -227,8 +228,9 @@ def test_a_ticket_waits_for_a_starting_backend_until_it_exits_and_then_names_its
         exits.set()
         waiting.join(HANG_SECONDS)
         (refused,) = outcome
-        assert isinstance(refused, backends.TicketRefused)
-        assert (refused.fault, refused.status) == (backends.TicketFault.BACKEND_EXITED, 3)
+        assert isinstance(refused, Refused)
+        (exited,) = refused.refusals
+        assert (exited.code, exited.status) == ("backend_exited", 3)
     finally:
         exits.set()
         waiting.join(HANG_SECONDS)

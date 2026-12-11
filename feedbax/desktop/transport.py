@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import anyio.to_thread
-from fastapi import HTTPException
 from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import HTTPConnection
@@ -26,10 +25,12 @@ from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingR
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.project_io import PROJECT_DECLARATION_SUFFIX, locate_text_project
-from feedbax.desktop.control import CONTROL_ROUTE, Endpoint, TicketFault, TicketRefused
+from feedbax.desktop.control import CONTROL_ROUTE, TICKET_CODES, Endpoint, ticket_state
 from feedbax.process_state import Use
 from feedbax.project_folder import ProjectFolderInvalid, ProjectFolderLocation
-from feedbax.contracts.refusal import Refused
+from feedbax.contracts.refusal import (
+    NoScriptedWindows, ProjectFolderGone, ProjectInvalid, Refused, ServiceStopping, TicketNeedsOneChoice, WindowMustReconnect,
+)
 
 if TYPE_CHECKING:
     from feedbax.desktop.backends import Backends
@@ -268,11 +269,11 @@ class DesktopTransport:
             """The ready ``state``, made only while no stop is deciding and the server is not stopping."""
             if windows is None:
                 if is_stopping():
-                    raise TicketRefused(TicketFault.STOPPING)
+                    raise Refused(ServiceStopping())
                 return state()
             async with windows.deciding:
                 if is_stopping():
-                    raise TicketRefused(TicketFault.STOPPING)
+                    raise Refused(ServiceStopping())
                 return state()
 
         def ready(destination: str | _SpecialWindow) -> Callable[[], dict]:
@@ -280,7 +281,7 @@ class DesktopTransport:
 
         async def open_project(request: _TicketRequest, window: _ScriptedWindow | None) -> AsyncIterator[dict]:
             if is_stopping():
-                raise TicketRefused(TicketFault.STOPPING)
+                raise Refused(ServiceStopping())
             if request.activity:
                 yield await admit(ready(_SpecialWindow.ACTIVITY))
                 return
@@ -352,7 +353,7 @@ class DesktopTransport:
             yield {"state": "starting"}
             await run_in_threadpool(folders.open_native_selection, location, declaration=path.name)
             if is_stopping():
-                raise TicketRefused(TicketFault.STOPPING)
+                raise Refused(ServiceStopping())
             if rebind_arrangement is not None and location.path.parent == folders.root:
                 await run_in_threadpool(rebind_arrangement, project_id, location)
             yield await admit(lambda: ready(project_id)() | identified | {"declaration": str(path)})
@@ -362,19 +363,17 @@ class DesktopTransport:
                 async for state in open_project(request, window):
                     yield state
                 return
-            except TicketRefused as error:
-                refusal = error
-            except Refused:
-                refusal = TicketRefused(TicketFault.NOT_FOUND)
+            except Refused as error:
+                refusal = error if all(item.code in TICKET_CODES for item in error.refusals) else Refused(ProjectFolderGone())
             except (OSError, ValueError) as error:
                 _LOG.info("Could not open Studio project: %s", error)
-                refusal = TicketRefused(TicketFault.PROJECT_INVALID)
-            yield refusal.state()
+                refusal = Refused(ProjectInvalid(detail=str(error)))
+            yield ticket_state(refusal)
 
         @self.app.post(CONTROL_ROUTE + "/ticket")
         async def ticket(request: _TicketRequest) -> Response:
             if request.client is not None and windows is None:
-                raise HTTPException(422, "This socket holds no scripted windows.")
+                raise Refused(NoScriptedWindows())
             if sum((
                 request.project_folder is not None, request.project_file is not None, request.project_path is not None,
                 request.project_id is not None, request.activity,
@@ -382,7 +381,7 @@ class DesktopTransport:
                 request.folder_inode is not None
                 and request.project_folder is None and request.project_file is None
             ):
-                raise HTTPException(422, "Select one folder, declaration, project, or Activity.")
+                raise Refused(TicketNeedsOneChoice())
 
             if request.client is not None and windows is not None:
                 window = _ScriptedWindow(request.client)
@@ -397,10 +396,10 @@ class DesktopTransport:
         @self.app.post(CONTROL_ROUTE + "/represented-project", include_in_schema=False)
         async def represented_project(request: _RepresentedProject):
             if is_stopping():
-                raise HTTPException(409, "The project window needs to reconnect.")
+                raise Refused(WindowMustReconnect())
             if request.generation != self.endpoint.generation:
                 if backends is None:
-                    raise HTTPException(409, "The project window needs to reconnect.")
+                    raise Refused(WindowMustReconnect())
                 return await run_in_threadpool(backends.represented, request.generation, request.model_dump(mode="json"))
             try:
                 path = await run_in_threadpool(

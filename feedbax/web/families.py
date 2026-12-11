@@ -11,7 +11,7 @@ from functools import cache
 
 from feedbax.contracts.refusal import (
     CannotRunRequest, HostRefused, HostUnavailable, InvalidProjectInput, JobConflicted, Place, ProjectInvalid, Refusal,
-    Refused, RuleRefused,
+    Refused, RuleRefused, SessionRefused,
 )
 
 _HOST_UNAVAILABLE = frozenset({"unavailable", "disconnected", "protocol_version", "runtime_unavailable"})
@@ -42,6 +42,7 @@ def _families() -> Mapping[type[BaseException], Callable[..., Refusal]]:
     from feedbax.contracts.run_rule import RuleRefusal
     from feedbax.host import HostError
     from feedbax.jobs import JobConflict
+    from feedbax.orchestration.session import SessionError
     from feedbax.project_folder import ProjectFolderInvalid
 
     return {
@@ -53,6 +54,7 @@ def _families() -> Mapping[type[BaseException], Callable[..., Refusal]]:
         RuleRefusal: lambda error: RuleRefused(detail=str(error)),
         CannotRun: lambda error: CannotRunRequest(detail=str(error)),
         HostError: _host,
+        SessionError: lambda error: SessionRefused(detail=str(error)),
     }
 
 

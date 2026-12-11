@@ -874,9 +874,45 @@ class ServiceFailed(Refusal, code="service_failed", text="{detail}", kind="unava
     detail: ServerText
 
 
-class ProjectTicketRefused(Refusal, code="ticket_refused", text="Studio refused the project: {detail}."):
-    fault: Key
-    detail: ServerText
+class LockStale(Refusal, code="lock_stale", text="The project's package lock is out of date."):
+    pass
+
+
+class SyncFailed(Refusal, code="sync_failed", text="The project's packages could not be installed."):
+    pass
+
+
+class NoFeedbax(Refusal, code="no_feedbax", text="The project's packages do not include Feedbax for Studio."):
+    pass
+
+
+class FeedbaxDiffers(Refusal, code="feedbax_differs", text="The project and Studio use different versions of Feedbax."):
+    feedbax: Name | None = absent()
+    """The Feedbax project the project's environment must lock."""
+
+
+class RunningServiceDiffers(
+    Refusal, code="host_differs", text="The running service and Studio use different versions of Feedbax.",
+):
+    pass
+
+
+class ProjectFolderGone(Refusal, code="not_found", text="The project folder was moved or deleted."):
+    pass
+
+
+class BackendFailed(Refusal, code="backend_failed", text="The project could not start.", kind="unavailable"):
+    pass
+
+
+class BackendExited(Refusal, code="backend_exited", text="The project's backend stopped.", kind="unavailable"):
+    status: int | None = absent()
+    log: Name | None = absent()
+    """The file the backend wrote its output to, when it wrote one."""
+
+
+class ServiceStopping(Refusal, code="stopping", text="The Studio service is stopping.", kind="unavailable"):
+    pass
 
 
 class StudioUnreachable(Refusal, code="studio_unreachable", text="Studio did not answer: {detail}", kind="unavailable"):
@@ -1048,3 +1084,48 @@ class CheckpointUnavailable(Refusal, code="checkpoint_unavailable", text="The se
 
 class DatasetFieldMissing(Refusal, code="dataset_field_missing", text="The dataset has no field {field}."):
     field: Authored
+
+
+class BackendUnavailable(Refusal, code="backend_unavailable", text="The project backend is unavailable.", kind="unavailable"):
+    pass
+
+
+class WindowMustReconnect(
+    Refusal, code="window_must_reconnect", text="The project window needs to reconnect.", kind="conflict",
+):
+    pass
+
+
+class NoScriptedWindows(Refusal, code="no_scripted_windows", text="This socket holds no scripted windows."):
+    pass
+
+
+class TicketNeedsOneChoice(
+    Refusal, code="ticket_needs_one_choice", text="Select one folder, declaration, project, or Activity.",
+):
+    pass
+
+
+class PreferencesTooLarge(Refusal, code="preferences_too_large", text="Studio preferences exceed their storage limit."):
+    pass
+
+
+class LastSeenTooLarge(Refusal, code="last_seen_too_large", text="The last-seen record exceeds its storage limit."):
+    pass
+
+
+class ActivityReleaseDiffers(
+    Refusal, code="activity_release_differs", text="Studio background Activity belongs to a different release.",
+    kind="conflict",
+):
+    pass
+
+
+class StopModeUnknown(Refusal, code="stop_mode_unknown", text="Select defer, checkpoint, or force."):
+    pass
+
+
+class ServiceAlreadyStopping(
+    Refusal, code="service_already_stopping", text="Studio service is already stopping.", kind="conflict",
+):
+    pass

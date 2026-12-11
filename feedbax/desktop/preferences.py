@@ -7,10 +7,11 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from pydantic import JsonValue
 
 from feedbax.contracts.project_inputs import ProjectName
+from feedbax.contracts.refusal import PreferencesTooLarge, Refused
 from feedbax.contracts.window_arrangement import WindowArrangement
 from feedbax._private_json import read_private_json, read_private_json_value, write_private_json
 from feedbax.project_folder import ProjectFolderLocation
@@ -54,7 +55,7 @@ def register_preferences(app: FastAPI, path: Path) -> Callable[[str, ProjectFold
 
     def save(preferences: dict) -> None:
         if len(json.dumps(preferences, separators=(",", ":")).encode()) > _MAX_BYTES:
-            raise HTTPException(413, "Studio preferences exceed their storage limit")
+            raise Refused(PreferencesTooLarge())
         write_private_json(path, preferences)
 
     def rebind_arrangement(project_id: str, location: ProjectFolderLocation) -> None:

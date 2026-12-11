@@ -61,7 +61,7 @@ SERVER_TEXT_CODES = frozenset({
     "package_unavailable", "packages_unloadable", "project_invalid", "read_by_heavy_step", "release_refused",
     "retirement_refused", "rule_refused", "service_failed", "set_field_invalid", "side_run_is_a_row", "side_run_kind",
     "side_run_live", "side_run_path", "step_changed", "step_cycle", "store_check_refused", "store_refused",
-    "studio_not_running", "studio_unreachable", "ticket_refused", "unbound_required", "undeclared_metric",
+    "studio_not_running", "studio_unreachable", "unbound_required", "undeclared_metric",
     "unknown_address", "unknown_result", "unknown_row", "unknown_run", "unknown_schema", "unknown_selector",
     "unknown_side_run", "unsupported_plan",
     "folder_busy", "folder_refused", "help_edit_refused", "replay_refused", "session_refused",

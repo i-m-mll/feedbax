@@ -76,9 +76,8 @@ from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.host import logs
-from feedbax.contracts.refusal import MachineApprovalUnavailable, MachineQuoteUnapproved, ReplayStartAfterBoundary, Refused, SessionRefused
+from feedbax.contracts.refusal import MachineApprovalUnavailable, MachineQuoteUnapproved, ReplayStartAfterBoundary, Refused
 from feedbax.jobs import JobService, stream_events
-from feedbax.orchestration.session import SessionError
 from feedbax.web.api.projects import ProjectRevisionWatch, _project_response
 from feedbax.web.services.job_activity import HostEvent, JobActivity, studio_cursor
 from feedbax.web.services.plan_step_events import PlanStepEvent
@@ -139,8 +138,6 @@ def _activity(request: Request) -> JobActivity:
     return request.app.state.job_activity
 
 
-def _session_refused(exc: SessionError) -> Refused:
-    return Refused(SessionRefused(detail=str(exc)))
 
 
 class _Sent(Response):
@@ -385,10 +382,7 @@ def quote_saved_run(
         reviewed = request.app.state.project_plan.read(project_id, revision=body.revision)
         return remote.quote(reviewed, body, _jobs(request))
 
-    try:
-        return _project_response(response, quote)
-    except SessionError as exc:
-        raise _session_refused(exc) from exc
+    return _project_response(response, quote)
 
 
 class _ApprovalResponse(Response):
@@ -408,12 +402,9 @@ def approve_saved_run(
     project_id: ProjectName, body: StudioMachineApproval, request: Request, response: Response,
 ) -> StudioMachineApprovalReceipt | Response:
     remote = _remote_runs(request)
-    try:
-        fresh = _project_response(
-            response, lambda: remote.approve(request.app.state.project_folders, project_id, body.quote),
-        )
-    except SessionError as exc:
-        raise _session_refused(exc) from exc
+    fresh = _project_response(
+        response, lambda: remote.approve(request.app.state.project_folders, project_id, body.quote),
+    )
     result = StudioMachineApprovalReceipt(session_id=body.quote)
     if fresh:
         return _ApprovalResponse(result, response.headers, lambda: remote.acknowledge_opening(body.quote))
@@ -509,12 +500,9 @@ def train_metric_history(
 def job_frame(job_id: str, request: Request) -> Response:
     """The latest frame of a job, from this Mac's Host or, for a job a machine ran, as last observed there."""
     remote = request.app.state.remote_runs
-    try:
-        frame = _jobs(request).host.job_frame(job_id)
-        if frame is None and remote is not None:
-            frame = remote.venue_frame(job_id)
-    except SessionError as exc:
-        raise _session_refused(exc) from exc
+    frame = _jobs(request).host.job_frame(job_id)
+    if frame is None and remote is not None:
+        frame = remote.venue_frame(job_id)
     return Response(orjson.dumps({"frame": frame}), media_type="application/json")
 
 
@@ -539,29 +527,23 @@ def warm_workers(request: Request, background: BackgroundTasks) -> None:
 
 @router.post("/jobs/stop", status_code=202)
 def stop_jobs(body: StudioJobStopRequest, request: Request) -> list[StudioJobStopItem]:
-    try:
-        remote = request.app.state.remote_runs
-        stopped = (
-            remote.stop(_jobs(request), body.job_ids, body.mode) if remote is not None
-            else _jobs(request).stop(body.job_ids, body.mode)
-        )
-    except SessionError as exc:
-        raise _session_refused(exc) from exc
+    remote = request.app.state.remote_runs
+    stopped = (
+        remote.stop(_jobs(request), body.job_ids, body.mode) if remote is not None
+        else _jobs(request).stop(body.job_ids, body.mode)
+    )
     _activity(request).advance()
     return stopped
 
 
 @router.post("/jobs/{job_id}/resume", status_code=202)
 def resume_job(job_id: str, body: StudioJobResumeRequest, request: Request) -> StudioActivityJob:
-    try:
-        remote = request.app.state.remote_runs
-        guards = saved_step_guards(request.app.state.project_folders)
-        resumed = (
-            remote.resume(_jobs(request), job_id, body.token, until=body.until, guards=guards) if remote is not None
-            else _jobs(request).resume(job_id, body.token, until=body.until, guards=guards)
-        )
-    except SessionError as exc:
-        raise _session_refused(exc) from exc
+    remote = request.app.state.remote_runs
+    guards = saved_step_guards(request.app.state.project_folders)
+    resumed = (
+        remote.resume(_jobs(request), job_id, body.token, until=body.until, guards=guards) if remote is not None
+        else _jobs(request).resume(job_id, body.token, until=body.until, guards=guards)
+    )
     _activity(request).advance()
     return resumed
 
@@ -588,28 +570,19 @@ def list_sessions(request: Request) -> list[StudioLocalSession | StudioRemoteSes
 
 @router.post("/sessions/{session_id}/close", status_code=204)
 def close_session(session_id: UUID, request: Request) -> None:
-    try:
-        _remote_runs(request).close(session_id)
-    except SessionError as exc:
-        raise _session_refused(exc) from exc
+    _remote_runs(request).close(session_id)
 
 
 @router.put("/machine-spending", status_code=204)
 def change_machine_spending(body: StudioSpendingChange, request: Request) -> None:
     """Change how machine spending is approved; the owner confirms with Touch ID."""
-    try:
-        _remote_runs(request).change_spending(body)
-    except SessionError as exc:
-        raise _session_refused(exc) from exc
+    _remote_runs(request).change_spending(body)
 
 
 @router.post("/runpod-account/email-code")
 def send_runpod_email_code(body: RunPodEmailCode, request: Request) -> RunPodEmailCodeSent | RunPodAccountProblem:
     """Ask RunPod to email a sign-in code; the code is then checked as the ``email_code`` method."""
-    try:
-        return _remote_runs(request).send_runpod_email_code(body)
-    except SessionError as exc:
-        raise _session_refused(exc) from exc
+    return _remote_runs(request).send_runpod_email_code(body)
 
 
 @router.post("/runpod-account/check")
@@ -617,43 +590,28 @@ def check_runpod_account(
     body: RunPodConnectMethod, request: Request,
 ) -> RunPodAccountCandidate | RunPodAccountProblem:
     """Read the RunPod account a connect method reaches; nothing is kept until it is connected."""
-    try:
-        return _remote_runs(request).check_runpod_account(body)
-    except SessionError as exc:
-        raise _session_refused(exc) from exc
+    return _remote_runs(request).check_runpod_account(body)
 
 
 @router.post("/runpod-account/connect")
 def connect_runpod_account(body: RunPodAccountConnect, request: Request) -> RunPodAccountOutcome:
-    try:
-        return _remote_runs(request).connect_runpod_account(body.candidate)
-    except SessionError as exc:
-        raise _session_refused(exc) from exc
+    return _remote_runs(request).connect_runpod_account(body.candidate)
 
 
 @router.post("/runpod-account/disconnect")
 def disconnect_runpod_account(request: Request) -> RunPodAccountOutcome:
-    try:
-        return _remote_runs(request).disconnect_runpod_account()
-    except SessionError as exc:
-        raise _session_refused(exc) from exc
+    return _remote_runs(request).disconnect_runpod_account()
 
 
 @router.get("/runpod-machines/offers")
 def runpod_machine_offers(request: Request) -> RunPodMachineOffers | RunPodNoAccount:
     """The GPU types RunPod offers for a machine on the release's CUDA version or newer, read from RunPod now."""
-    try:
-        return _remote_runs(request).runpod_machine_offers()
-    except SessionError as exc:
-        raise _session_refused(exc) from exc
+    return _remote_runs(request).runpod_machine_offers()
 
 
 @router.post("/runpod-machines")
 def add_runpod_machine(body: RunPodMachine, request: Request) -> RunPodMachineAdded:
-    try:
-        return _remote_runs(request).add_runpod_machine(body)
-    except SessionError as exc:
-        raise _session_refused(exc) from exc
+    return _remote_runs(request).add_runpod_machine(body)
 
 
 @router.get("/orchestration/targets")
@@ -701,12 +659,9 @@ def venue_event_history(
     """One project's events of a machine's Host stream after ``after`` and up to ``through``."""
     if after > through:
         raise Refused(ReplayStartAfterBoundary())
-    try:
-        return _remote_runs(request).venue_history(
-            StudioVenueStream(session_id=venue, stream_id=stream), after=after, through=through, projects=(project,),
-        )
-    except SessionError as exc:
-        raise _session_refused(exc) from exc
+    return _remote_runs(request).venue_history(
+        StudioVenueStream(session_id=venue, stream_id=stream), after=after, through=through, projects=(project,),
+    )
 
 
 @router.get("/jobs/{job_id}/events")
