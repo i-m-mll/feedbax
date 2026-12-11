@@ -32,6 +32,7 @@ from tests.support import derivative_witness as witness
 from tests.support.saved_project import save_project
 from tests.support.host import restart, wait_until
 from tests.support.probe_plugin import install_plugin
+from tests.support.project_files import changing
 _CAPTURE = Path(__file__).parent / "fixtures" / "derivative_fixed_points.json"
 _CALIBRATION_PLUGIN = "feedbax_witness_calibration"
 
@@ -335,20 +336,23 @@ def test_saved_derivative_operations_use_exact_model_task_and_rollout(private_ho
     assert (initial.result.validity.state, noticed_now()) == ("current", None)
     calibration = tmp_path / "installed" / _CALIBRATION_PLUGIN / "__init__.py"
     baseline_calibration = calibration.read_bytes()
-    calibration.write_text("GAIN_SCALE = 2\n")
+    with changing(calibration):
+        calibration.write_text("GAIN_SCALE = 2\n")
     edited = retained()
     assert edited.status is JobStatus.SUCCEEDED and edited.result.validity.state == "current"
     notice = noticed_now()
     assert {
         (change.path.scope, change.path.path, change.status) for change in (*notice.code, *notice.outside_computation)
     } == {("plugin:feedbax-witness-calibration", "__init__.py", "changed")}
-    calibration.write_bytes(baseline_calibration)
+    with changing(calibration):
+        calibration.write_bytes(baseline_calibration)
     restored = retained()
     assert noticed_now() is None
     assert restored.result.receipt == initial.result.receipt
     body = "    def forward(disturbance):"
     assert body in reading
-    source.write_text(reading.replace(body, "    scale = 2\n" + body, 1))
+    with changing(source):
+        source.write_text(reading.replace(body, "    scale = 2\n" + body, 1))
     noticed = retained()
     assert noticed.status is JobStatus.SUCCEEDED
     assert noticed.result.receipt == initial.result.receipt
@@ -357,7 +361,8 @@ def test_saved_derivative_operations_use_exact_model_task_and_rollout(private_ho
     assert any("power_iteration" in change.functions for change in (*notice.code, *notice.outside_computation))
     assert set(row["id"] for row in host.jobs(project=review.project_id)) == job_ids
 
-    source.write_text(reading)
+    with changing(source):
+        source.write_text(reading)
     versions = installed_versions() | {"numpy": "0.0"}
     lock = review.project_root / "uv.lock"
     lock.write_text("".join(
@@ -385,7 +390,8 @@ def test_saved_derivative_operations_use_exact_model_task_and_rollout(private_ho
     old_system = view.authored(assemble).receipt.products["system"]
     old_gain = view.authored(gain)
     retained_id = old_gain.receipt.attempt
-    data_file.write_text("second calibration")
+    with changing(data_file):
+        data_file.write_text("second calibration")
     file_change = assembled().result.validity
     assert file_change.state == "stale"
     assert {(reason.kind, reason.path.path) for reason in file_change.reasons} == {("file", data_file.name)}
@@ -423,8 +429,9 @@ def test_saved_derivative_operations_use_exact_model_task_and_rollout(private_ho
     assert still_current.result.job_id == retained_id
     assert still_current.result.receipt == initial.result.receipt
 
-    source.write_text(reading.replace(marker, f"{marker}\n    actuation *= 2", 1))
-    data_file.write_text("third calibration")
+    with changing(source, data_file):
+        source.write_text(reading.replace(marker, f"{marker}\n    actuation *= 2", 1))
+        data_file.write_text("third calibration")
     assert assembled().status is JobStatus.STALE
     assert retained().status is JobStatus.SUCCEEDED
     producer_id, gain_attempts = run_together("refresh-assemble-changed-output")
