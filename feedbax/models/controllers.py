@@ -16,6 +16,7 @@ from feedbax.runtime.graph import Graph
 
 if TYPE_CHECKING:
     from feedbax.builtins.models.networks import PopulationStructure
+    from feedbax.component_registry import ComponentRegistry
 
 
 def recurrent_controller(
@@ -32,6 +33,7 @@ def recurrent_controller(
     hidden_noise_std: float | None = None,
     population_structure: PopulationStructure | Mapping[str, object] | None = None,
     dtype: object = jnp.float32,
+    components: ComponentRegistry,
     key: PRNGKeyArray,
 ) -> Graph:
     """Compile a staged recurrent controller from the built-in graph template.
@@ -45,7 +47,6 @@ def recurrent_controller(
     """
     from feedbax.compiler.graph import GraphDocument, compile_graph
     from feedbax.builtins.templates.templates import recurrent_controller_template_graph
-    from feedbax.application.composition import load_application
     from feedbax.builtins.models.networks import (
         LeakyRNNCell,
         VanillaRNN,
@@ -85,9 +86,8 @@ def recurrent_controller(
         dtype=jnp.dtype(dtype if dtype is not None else jnp.float32).name,
     )
     keys = dict(zip(("cell", "encoder", "readout"), jr.split(key, 3), strict=True))
-    registry = load_application().bundle.components
     return compile_graph(
         GraphDocument(graph=spec),
-        registry,
+        components,
         initialization_keys={name: keys[name] for name in keys if name in spec.nodes},
     ).graph

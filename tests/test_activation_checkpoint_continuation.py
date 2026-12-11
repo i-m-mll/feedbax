@@ -15,7 +15,7 @@ from feedbax.models.cde import cde_controller
 from feedbax.runtime.iteration import iterate_component
 from tests.support.solver_checkpoint_continuation import assert_same_arrays
 from tests.support.hang import HANG_SECONDS
-from tests.support.application_registry import installed_component_registry
+from tests.support.application_registry import application_registries, installed_component_registry
 
 
 def _nonlinear_graph():
@@ -67,7 +67,7 @@ def _initial_slots(kind, *, seed):
         model = graph.prepare()
     else:
         model = cde_controller(
-            obs_dim=2, hidden_dim=3, out_size=2, vf_width=4, vf_depth=1, key=key
+            obs_dim=2, hidden_dim=3, out_size=2, vf_width=4, vf_depth=1, key=key, components=application_registries().components
         ).prepare()
     return {
         "model": (model, (model.init_state(key=key), None)),

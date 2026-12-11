@@ -88,8 +88,9 @@ UPWARD: dict[tuple[str, str], str] = {
     ("feedbax/component_registry/registry.py", "feedbax.compiler.normalization"): (
         "a component definition is stamped with versions by the compiler's normalization"
     ),
-    ("feedbax/contracts/component.py", "feedbax.component_registry"): (
-        "the v3 component-definition migration resolves historical metadata through the discovered registry"
+    ("feedbax/contracts/component.py", "feedbax.application.composition"): (
+        "the v3 component-definition migration runs inside validation, which has no registry to pass, so it reads "
+        "the loaded application's component registry"
     ),
     ("feedbax/contracts/model_input.py", "feedbax.tasks.registry"): (
         "reading a stored Python task input resolves its selection through the task registry it is given"
@@ -100,11 +101,8 @@ UPWARD: dict[tuple[str, str], str] = {
     ("feedbax/contracts/rollout.py", "feedbax.compiler.graph"): (
         "rollout semantics take the compiled graph key schedule (annotation only)"
     ),
-    ("feedbax/jobs.py", "feedbax.orchestration.session"): (
-        "the job service hands remote jobs to execution sessions, whose job adapters import the job service"
-    ),
     ("feedbax/jobs.py", "feedbax.orchestration.targets"): (
-        "the job service resolves the execution target a job names; same cycle as orchestration.session"
+        "the job service resolves the execution target a job names"
     ),
 }
 

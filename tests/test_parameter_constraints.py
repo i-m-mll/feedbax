@@ -350,6 +350,7 @@ def test_recurrent_controller_enforces_population_masks_with_encoder(
         hidden_type=hidden_type,
         population_structure=population,
         key=jax.random.key(1),
+        components=application_registries().components,
     )
 
     input_mask = population_input_kernel_mask(population, 3, gate_count=gate_count).astype(bool)
@@ -363,7 +364,7 @@ def test_recurrent_controller_enforces_population_masks_with_encoder(
 
 def test_recurrent_controller_without_readout_only_constrains_cell():
     network = recurrent_controller(
-        2, 4, population_structure=_fixed_population_structure(), key=jax.random.key(0)
+        2, 4, population_structure=_fixed_population_structure(), key=jax.random.key(0), components=application_registries().components
     )
 
     assert set(network.nodes) == {"input_join", "cell"}

@@ -602,6 +602,7 @@ def test_nested_recurrent_graph_serialization_requires_authored_subgraph_identit
         hidden_size=3,
         out_size=2,
         key=jax.random.PRNGKey(5),
+        components=application_registries().components,
     )
     with pytest.raises(
         ValueError,

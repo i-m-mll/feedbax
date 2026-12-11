@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Callable, Optional, TypeVar, Union, cast
+from typing import TYPE_CHECKING, Any, Callable, Optional, TypeVar, Union, cast
 
 import jax.numpy as jnp
 import jax.tree as jt
@@ -31,6 +31,9 @@ from feedbax.builtins.runtime.filters import FilterState, FirstOrderFilter, LowP
 from feedbax.runtime.graph import Component, ComponentBinding, Graph, Wire
 from feedbax.runtime.noise import Normal
 from feedbax.builtins.runtime.trial_history import trial_history_plan
+
+if TYPE_CHECKING:
+    from feedbax.component_registry import ComponentRegistry
 
 T = TypeVar("T")
 
@@ -81,6 +84,7 @@ class SimpleFeedback(Graph):
         tau_rise: float = 0.0,
         tau_decay: float = 0.0,
         *,
+        components: ComponentRegistry,
         key: Optional[PRNGKeyArray] = None,
         motor_input_proto: Array | None = None,
     ):
@@ -142,7 +146,7 @@ class SimpleFeedback(Graph):
             output_ports=("effector",),
             input_bindings={"input": FEEDBACK_INPUT},
             output_bindings={"effector": FEEDBACK_OUTPUT},
-            component_bindings=_component_bindings(net),
+            component_bindings=_component_bindings(net, components),
             state_consistency_fn=trial_history_plan(nodes, wires),
             state_view_fn=_FeedbackStateView(layout, tuple(channel for _, channel in names)),
         )
@@ -211,13 +215,12 @@ class _FeedbackStateView:
         )
 
 
-def _component_bindings(net: Component) -> dict[str, ComponentBinding]:
+def _component_bindings(net: Component, components: ComponentRegistry) -> dict[str, ComponentBinding]:
     if not isinstance(net, Graph):
         return {}
-    from feedbax.application.composition import load_application
     from feedbax.builtins.templates.subgraph import Subgraph
 
-    owner = load_application().bundle.components.get(f"feedbax.{Subgraph.__name__}")
+    owner = components.get(f"feedbax.{Subgraph.__name__}")
     if owner is None:
         raise RuntimeError("The built-in Subgraph owner is unavailable")
     return {"net": ComponentBinding(owner.name, owner.revision)}

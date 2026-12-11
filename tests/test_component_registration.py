@@ -23,7 +23,7 @@ from feedbax.contracts.component import PortType
 from feedbax.contracts.component_presentation import PresentationOverride
 from tests.support.graph_compiler_test_support import spec_to_graph
 from feedbax.contracts.representation import REPRESENTATION_SCHEMA_VERSION
-from tests.support.application_registry import installed_component_registry
+from tests.support.application_registry import application_registries, installed_component_registry
 
 
 class _PrototypeSource(Component):
@@ -292,6 +292,7 @@ def test_cde_standard_template_matches_recurrent_cde_first_step() -> None:
         decay=0.0,
         use_anti_nf=False,
         key=jax.random.PRNGKey(42),
+        components=application_registries().components,
     )
     graph = eqx.tree_at(lambda g: g.nodes["vf"].linears, graph, net.nodes["vf"].linears)
     graph = eqx.tree_at(lambda g: g.nodes["linear"].layer, graph, net.nodes["linear"].layer)

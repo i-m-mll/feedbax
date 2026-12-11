@@ -10,7 +10,7 @@ from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.compiler.serialization import graph_to_spec
 from feedbax.builtins.templates.cde_templates import cde_controller_spec
 from feedbax.models.cde import cde_controller
-from tests.support.application_registry import installed_component_registry
+from tests.support.application_registry import application_registries, installed_component_registry
 
 
 @pytest.mark.parametrize("decay", [-0.1, 1.1, float("inf")])
@@ -32,6 +32,7 @@ def test_native_steps_match_equations_and_carry_observations(use_anti_nf):
         use_anti_nf=use_anti_nf,
         alpha=0.6,
         key=key,
+        components=application_registries().components,
     )
     state = graph.init_state(key=key)
     h = graph.nodes["h0"].value
@@ -67,7 +68,7 @@ def test_native_steps_match_equations_and_carry_observations(use_anti_nf):
 
 def test_fresh_reset_reads_learned_h0_and_continuation_uses_carry():
     key = jr.key(2)
-    graph = cde_controller(1, 2, 1, decay=0.25, use_anti_nf=False, key=key)
+    graph = cde_controller(1, 2, 1, decay=0.25, use_anti_nf=False, key=key, components=application_registries().components)
     state = graph.init_state(key=key)
     h0 = jnp.array([2.0, -4.0])
     graph = eqx.tree_at(lambda g: g.nodes["h0"].value, graph, h0)
@@ -94,7 +95,7 @@ def test_fresh_reset_reads_learned_h0_and_continuation_uses_carry():
 def test_graph_round_trip_preserves_dtype_topology_and_initializer():
     with jax.enable_x64(True):
         key = jr.key(3)
-        graph = cde_controller(2, 3, 1, vf_width=5, vf_depth=0, dtype=jnp.float64, key=key)
+        graph = cde_controller(2, 3, 1, vf_width=5, vf_depth=0, dtype=jnp.float64, key=key, components=application_registries().components)
         registry = installed_component_registry()
         spec = graph_to_spec(graph, registry)
         rebuilt = compile_graph(GraphDocument(graph=spec), registry).graph
@@ -113,9 +114,9 @@ def test_graph_round_trip_preserves_dtype_topology_and_initializer():
 
 def test_scan_matches_jitted_and_vmapped_step_and_differentiates():
     key = jr.key(4)
-    graph = cde_controller(2, 3, 2, vf_width=8, vf_depth=1, key=key)
+    graph = cde_controller(2, 3, 2, vf_width=8, vf_depth=1, key=key, components=application_registries().components)
     ensemble = eqx.filter_vmap(
-        lambda model_key: cde_controller(2, 3, 2, vf_width=8, vf_depth=1, key=model_key)
+        lambda model_key: cde_controller(2, 3, 2, vf_width=8, vf_depth=1, key=model_key, components=application_registries().components)
     )(jr.split(key, 2))
     assert ensemble.nodes["h0"].value.shape == (2, 3)
     assert not jnp.array_equal(*ensemble.nodes["h0"].value)
