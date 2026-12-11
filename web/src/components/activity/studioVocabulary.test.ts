@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import type { StudioProjectWindowMapProblem } from '@/generated/studioContracts';
+import type { Place, StudioProjectWindowMapProblem } from '@/generated/studioContracts';
 import { studioMenuPresentation } from '@/features/projectWindow/studioNativeMenu';
 import { studioHelpText } from '@/help/studioHelp';
-import { studioBytes, studioDuration, studioName, studioProblemName, type StudioNameId } from './studioVocabulary';
+import {
+  formatRefusal, refusalText, studioBytes, studioDuration, studioName, studioProblemName, type StudioNameId,
+} from './studioVocabulary';
 
 const problem = (document_path: string | null): StudioProjectWindowMapProblem => ({
   code: 'invalid_payload', path: 'payload.trial_documents.model', detail: 'Invalid.', variant: null, step: 'train', row: null,
@@ -19,6 +21,25 @@ describe('studioProblemName', () => {
   it('names a problem about a whole document by its place', () => {
     expect(studioProblemName(problem(null))).toBe('Model');
     expect(studioProblemName(problem(''))).toBe('Model');
+  });
+});
+
+describe('refusal text', () => {
+  const label = (place: Place) => (place.step === 'train' ? 'Reach training' : 'Elsewhere');
+
+  it('draws a place and a run by their labels, never by their keys', () => {
+    const text = formatRefusal(
+      { kind: 'refused', template: '{producer} feeds {where}', slots: { producer: 'run', where: 'place' } },
+      { producer: { variant: 'base', step: 'train', row: 'r0' }, where: { step: 'eval', pointer: '/inputs/model' } },
+      label,
+    );
+    expect(text).toBe('Reach training feeds Elsewhere');
+  });
+
+  it('fills every slot of a declared code from its parameters', () => {
+    const text = refusalText({ code: 'value_not_one_of', choices: ['fast', 'slow'] }, label);
+    expect(text).toContain('“fast”, “slow”');
+    expect(text).not.toMatch(/[{}]/);
   });
 });
 

@@ -2122,6 +2122,16 @@ export type PhysicalPort = {
   "type": "translational" | "rotational" | "frame";
 };
 
+export type Place = {
+  "variant"?: string | null;
+  "step"?: string | null;
+  "row"?: string | null;
+  "part"?: StudioModelPlace | StudioTaskPlace | StudioObjectivePlace | StudioTrainingPlace | StudioMethodPlace | StudioAnalysisPlace | StudioInputPlace | StudioSetPlace | StudioStepPlace | null;
+  "file"?: string | null;
+  "pointer"?: string | null;
+  "span"?: TextSpan | null;
+};
+
 export type PlaceCard = {
   "address": ModelAddress;
   "position"?: ModelPosition | null;
@@ -6586,9 +6596,33 @@ export type TextSpan = {
   "end": number;
 };
 
+export type TextTooLong = {
+  "code": "text_too_long";
+  "at"?: Place;
+  "maximum": number;
+};
+
+export type TextTooShort = {
+  "code": "text_too_short";
+  "at"?: Place;
+  "minimum": number;
+};
+
 export type TimeValue = {
   "value": number;
   "unit": "s" | "st";
+};
+
+export type TooFewItems = {
+  "code": "too_few_items";
+  "at"?: Place;
+  "minimum": number;
+};
+
+export type TooManyItems = {
+  "code": "too_many_items";
+  "at"?: Place;
+  "maximum": number;
 };
 
 export type TrainFieldRequest = {
@@ -6937,7 +6971,52 @@ export type ValidationTrialV2 = {
 
 export type ValidityReason = FileDifference | InputDifference;
 
+export type ValueAboveMaximum = {
+  "code": "value_above_maximum";
+  "at"?: Place;
+  "maximum": number;
+};
+
 export type ValueBase = "real" | "integer" | "boolean";
+
+export type ValueBelowMinimum = {
+  "code": "value_below_minimum";
+  "at"?: Place;
+  "minimum": number;
+};
+
+export type ValueMissing = {
+  "code": "value_missing";
+  "at"?: Place;
+};
+
+export type ValueNotAbove = {
+  "code": "value_not_above";
+  "at"?: Place;
+  "bound": number;
+};
+
+export type ValueNotBelow = {
+  "code": "value_not_below";
+  "at"?: Place;
+  "bound": number;
+};
+
+export type ValueNotExpected = {
+  "code": "value_not_expected";
+  "at"?: Place;
+};
+
+export type ValueNotOneOf = {
+  "code": "value_not_one_of";
+  "at"?: Place;
+  "choices": Array<string>;
+};
+
+export type ValueNotValid = {
+  "code": "value_not_valid";
+  "at"?: Place;
+};
 
 export type ValueSchema = {
   "id": string;
@@ -6958,6 +7037,11 @@ export type ValueType = {
   "shape"?: Array<number>;
   "dimensions"?: Dimensions;
   "space"?: SignalSpace | null;
+};
+
+export type ValueWrongType = {
+  "code": "value_wrong_type";
+  "at"?: Place;
 };
 
 export type Variable = {
@@ -7231,6 +7315,102 @@ export const analysisDocumentSchemaId = "feedbax.analysis_document.v2";
 export const figureDocumentSchemaId = "feedbax.figure_document.v2";
 export const reportDocumentSchemaId = "feedbax.report_document.v1";
 export const subsetDocumentSchemaId = "subset";
+
+export type RefusalKind = "refused" | "conflict" | "unavailable";
+export type RefusalSlot = "number" | "literal" | "authored" | "name" | "place" | "run" | "server";
+export interface RefusalText {
+  readonly kind: RefusalKind;
+  readonly template: string;
+  readonly slots: { readonly [parameter: string]: RefusalSlot };
+}
+
+export type Refusal = ValueMissing | ValueWrongType | ValueNotAbove | ValueBelowMinimum | ValueNotBelow | ValueAboveMaximum | ValueNotOneOf | TextTooLong | TextTooShort | TooManyItems | TooFewItems | ValueNotExpected | ValueNotValid;
+
+export const refusalTexts = {
+  "value_missing": {
+    "kind": "refused",
+    "template": "A value is needed here.",
+    "slots": {}
+  },
+  "value_wrong_type": {
+    "kind": "refused",
+    "template": "This value is not of the type expected here.",
+    "slots": {}
+  },
+  "value_not_above": {
+    "kind": "refused",
+    "template": "Must be greater than {bound}.",
+    "slots": {
+      "bound": "number"
+    }
+  },
+  "value_below_minimum": {
+    "kind": "refused",
+    "template": "Must be at least {minimum}.",
+    "slots": {
+      "minimum": "number"
+    }
+  },
+  "value_not_below": {
+    "kind": "refused",
+    "template": "Must be less than {bound}.",
+    "slots": {
+      "bound": "number"
+    }
+  },
+  "value_above_maximum": {
+    "kind": "refused",
+    "template": "Must be at most {maximum}.",
+    "slots": {
+      "maximum": "number"
+    }
+  },
+  "value_not_one_of": {
+    "kind": "refused",
+    "template": "Must be one of {choices}.",
+    "slots": {
+      "choices": "authored"
+    }
+  },
+  "text_too_long": {
+    "kind": "refused",
+    "template": "Must have {maximum} or fewer characters.",
+    "slots": {
+      "maximum": "number"
+    }
+  },
+  "text_too_short": {
+    "kind": "refused",
+    "template": "Must have {minimum} or more characters.",
+    "slots": {
+      "minimum": "number"
+    }
+  },
+  "too_many_items": {
+    "kind": "refused",
+    "template": "Must have {maximum} or fewer items.",
+    "slots": {
+      "maximum": "number"
+    }
+  },
+  "too_few_items": {
+    "kind": "refused",
+    "template": "Must have {minimum} or more items.",
+    "slots": {
+      "minimum": "number"
+    }
+  },
+  "value_not_expected": {
+    "kind": "refused",
+    "template": "Nothing is expected here.",
+    "slots": {}
+  },
+  "value_not_valid": {
+    "kind": "refused",
+    "template": "This value is not valid here.",
+    "slots": {}
+  }
+} as const satisfies Record<Refusal['code'], RefusalText>;
 
 export const gpuComputeSlots = 1;
 
@@ -10392,6 +10572,18 @@ export const PhysicalPortSchema: z.ZodType<PhysicalPort> = z.lazy(() =>
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")),
     "name": z.string().min(1),
     "type": z.union([z.literal("translational"), z.literal("rotational"), z.literal("frame")]),
+  }).strict()
+);
+
+export const PlaceSchema: z.ZodType<Place> = z.lazy(() =>
+  z.object({
+    "variant": z.union([z.string(), z.null()]).optional(),
+    "step": z.union([z.string(), z.null()]).optional(),
+    "row": z.union([z.string(), z.null()]).optional(),
+    "part": z.union([z.union([StudioModelPlaceSchema, StudioTaskPlaceSchema, StudioObjectivePlaceSchema, StudioTrainingPlaceSchema, StudioMethodPlaceSchema, StudioAnalysisPlaceSchema, StudioInputPlaceSchema, StudioSetPlaceSchema, StudioStepPlaceSchema]), z.null()]).optional(),
+    "file": z.union([z.string(), z.null()]).optional(),
+    "pointer": z.union([z.string(), z.null()]).optional(),
+    "span": z.union([TextSpanSchema, z.null()]).optional(),
   }).strict()
 );
 
@@ -16263,10 +16455,42 @@ export const TextSpanSchema: z.ZodType<TextSpan> = z.lazy(() =>
   }).strict()
 );
 
+export const TextTooLongSchema: z.ZodType<TextTooLong> = z.lazy(() =>
+  z.object({
+    "code": z.literal("text_too_long"),
+    "at": PlaceSchema.optional(),
+    "maximum": z.number().int().safe(),
+  }).strict()
+);
+
+export const TextTooShortSchema: z.ZodType<TextTooShort> = z.lazy(() =>
+  z.object({
+    "code": z.literal("text_too_short"),
+    "at": PlaceSchema.optional(),
+    "minimum": z.number().int().safe(),
+  }).strict()
+);
+
 export const TimeValueSchema: z.ZodType<TimeValue> = z.lazy(() =>
   z.object({
     "value": z.number().finite(),
     "unit": z.union([z.literal("s"), z.literal("st")]),
+  }).strict()
+);
+
+export const TooFewItemsSchema: z.ZodType<TooFewItems> = z.lazy(() =>
+  z.object({
+    "code": z.literal("too_few_items"),
+    "at": PlaceSchema.optional(),
+    "minimum": z.number().int().safe(),
+  }).strict()
+);
+
+export const TooManyItemsSchema: z.ZodType<TooManyItems> = z.lazy(() =>
+  z.object({
+    "code": z.literal("too_many_items"),
+    "at": PlaceSchema.optional(),
+    "maximum": z.number().int().safe(),
   }).strict()
 );
 
@@ -16726,8 +16950,69 @@ export const ValidityReasonSchema: z.ZodType<ValidityReason> = z.lazy(() =>
   z.union([FileDifferenceSchema, InputDifferenceSchema])
 );
 
+export const ValueAboveMaximumSchema: z.ZodType<ValueAboveMaximum> = z.lazy(() =>
+  z.object({
+    "code": z.literal("value_above_maximum"),
+    "at": PlaceSchema.optional(),
+    "maximum": z.union([z.number().int().safe(), z.number().finite()]),
+  }).strict()
+);
+
 export const ValueBaseSchema: z.ZodType<ValueBase> = z.lazy(() =>
   z.union([z.literal("real"), z.literal("integer"), z.literal("boolean")])
+);
+
+export const ValueBelowMinimumSchema: z.ZodType<ValueBelowMinimum> = z.lazy(() =>
+  z.object({
+    "code": z.literal("value_below_minimum"),
+    "at": PlaceSchema.optional(),
+    "minimum": z.union([z.number().int().safe(), z.number().finite()]),
+  }).strict()
+);
+
+export const ValueMissingSchema: z.ZodType<ValueMissing> = z.lazy(() =>
+  z.object({
+    "code": z.literal("value_missing"),
+    "at": PlaceSchema.optional(),
+  }).strict()
+);
+
+export const ValueNotAboveSchema: z.ZodType<ValueNotAbove> = z.lazy(() =>
+  z.object({
+    "code": z.literal("value_not_above"),
+    "at": PlaceSchema.optional(),
+    "bound": z.union([z.number().int().safe(), z.number().finite()]),
+  }).strict()
+);
+
+export const ValueNotBelowSchema: z.ZodType<ValueNotBelow> = z.lazy(() =>
+  z.object({
+    "code": z.literal("value_not_below"),
+    "at": PlaceSchema.optional(),
+    "bound": z.union([z.number().int().safe(), z.number().finite()]),
+  }).strict()
+);
+
+export const ValueNotExpectedSchema: z.ZodType<ValueNotExpected> = z.lazy(() =>
+  z.object({
+    "code": z.literal("value_not_expected"),
+    "at": PlaceSchema.optional(),
+  }).strict()
+);
+
+export const ValueNotOneOfSchema: z.ZodType<ValueNotOneOf> = z.lazy(() =>
+  z.object({
+    "code": z.literal("value_not_one_of"),
+    "at": PlaceSchema.optional(),
+    "choices": z.array(z.string()),
+  }).strict()
+);
+
+export const ValueNotValidSchema: z.ZodType<ValueNotValid> = z.lazy(() =>
+  z.object({
+    "code": z.literal("value_not_valid"),
+    "at": PlaceSchema.optional(),
+  }).strict()
 );
 
 export const ValueSchemaSchema: z.ZodType<ValueSchema> = z.lazy(() =>
@@ -16752,6 +17037,13 @@ export const ValueTypeSchema: z.ZodType<ValueType> = z.lazy(() =>
     "shape": z.array(z.number().int().safe().gt(0)).optional(),
     "dimensions": DimensionsSchema.optional(),
     "space": z.union([SignalSpaceSchema, z.null()]).optional(),
+  }).strict()
+);
+
+export const ValueWrongTypeSchema: z.ZodType<ValueWrongType> = z.lazy(() =>
+  z.object({
+    "code": z.literal("value_wrong_type"),
+    "at": PlaceSchema.optional(),
   }).strict()
 );
 
@@ -17288,6 +17580,7 @@ export interface ContractTypeMap {
   PhysicalConnectionElement: PhysicalConnectionElement;
   PhysicalInterior: PhysicalInterior;
   PhysicalPort: PhysicalPort;
+  Place: Place;
   PlaceCard: PlaceCard;
   PlaceCards: PlaceCards;
   PlanarDynamicsSpec: PlanarDynamicsSpec;
@@ -17963,7 +18256,11 @@ export interface ContractTypeMap {
   TaskTrialSampleResponse: TaskTrialSampleResponse;
   TaskVariableRange: TaskVariableRange;
   TextSpan: TextSpan;
+  TextTooLong: TextTooLong;
+  TextTooShort: TextTooShort;
   TimeValue: TimeValue;
+  TooFewItems: TooFewItems;
+  TooManyItems: TooManyItems;
   TrainFieldRequest: TrainFieldRequest;
   TrainFieldResponse: TrainFieldResponse;
   TrainFieldView: TrainFieldView;
@@ -18019,9 +18316,18 @@ export interface ContractTypeMap {
   ValidationTrialKeys: ValidationTrialKeys;
   ValidationTrialV2: ValidationTrialV2;
   ValidityReason: ValidityReason;
+  ValueAboveMaximum: ValueAboveMaximum;
   ValueBase: ValueBase;
+  ValueBelowMinimum: ValueBelowMinimum;
+  ValueMissing: ValueMissing;
+  ValueNotAbove: ValueNotAbove;
+  ValueNotBelow: ValueNotBelow;
+  ValueNotExpected: ValueNotExpected;
+  ValueNotOneOf: ValueNotOneOf;
+  ValueNotValid: ValueNotValid;
   ValueSchema: ValueSchema;
   ValueType: ValueType;
+  ValueWrongType: ValueWrongType;
   Variable: Variable;
   VariableBinding: VariableBinding;
   VariantRuns: VariantRuns;
@@ -18390,6 +18696,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   PhysicalConnectionElement: PhysicalConnectionElementSchema,
   PhysicalInterior: PhysicalInteriorSchema,
   PhysicalPort: PhysicalPortSchema,
+  Place: PlaceSchema,
   PlaceCard: PlaceCardSchema,
   PlaceCards: PlaceCardsSchema,
   PlanarDynamicsSpec: PlanarDynamicsSpecSchema,
@@ -19065,7 +19372,11 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   TaskTrialSampleResponse: TaskTrialSampleResponseSchema,
   TaskVariableRange: TaskVariableRangeSchema,
   TextSpan: TextSpanSchema,
+  TextTooLong: TextTooLongSchema,
+  TextTooShort: TextTooShortSchema,
   TimeValue: TimeValueSchema,
+  TooFewItems: TooFewItemsSchema,
+  TooManyItems: TooManyItemsSchema,
   TrainFieldRequest: TrainFieldRequestSchema,
   TrainFieldResponse: TrainFieldResponseSchema,
   TrainFieldView: TrainFieldViewSchema,
@@ -19121,9 +19432,18 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   ValidationTrialKeys: ValidationTrialKeysSchema,
   ValidationTrialV2: ValidationTrialV2Schema,
   ValidityReason: ValidityReasonSchema,
+  ValueAboveMaximum: ValueAboveMaximumSchema,
   ValueBase: ValueBaseSchema,
+  ValueBelowMinimum: ValueBelowMinimumSchema,
+  ValueMissing: ValueMissingSchema,
+  ValueNotAbove: ValueNotAboveSchema,
+  ValueNotBelow: ValueNotBelowSchema,
+  ValueNotExpected: ValueNotExpectedSchema,
+  ValueNotOneOf: ValueNotOneOfSchema,
+  ValueNotValid: ValueNotValidSchema,
   ValueSchema: ValueSchemaSchema,
   ValueType: ValueTypeSchema,
+  ValueWrongType: ValueWrongTypeSchema,
   Variable: VariableSchema,
   VariableBinding: VariableBindingSchema,
   VariantRuns: VariantRunsSchema,

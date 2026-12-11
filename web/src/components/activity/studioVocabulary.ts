@@ -4,8 +4,9 @@ import type {
   ValueType,
   CodeDifference, EnvironmentDifference, RegistryBinding, StudioActivityJob, StudioEvaluateValueSource, VersionNotice,
   StudioDefinitionChange, StudioPlanReviewSource, StudioProjectWindowMapProblem, StudioEvaluationResultDetail,
-  StudioSavedTrainChange, ValidityReason, RunPodAccountProblem, GuardViolation,
+  StudioSavedTrainChange, ValidityReason, RunPodAccountProblem, GuardViolation, Place, Refusal, RefusalSlot, RefusalText,
 } from '@/generated/studioContracts';
+import { refusalTexts } from '@/generated/studioContracts';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 import type { ValueKind } from '@/components/values/fieldModel';
 import vocabulary from './vocabulary.json';
@@ -156,15 +157,44 @@ export function studioFormatParts<T>(id: keyof typeof vocabulary.format, values:
   });
 }
 
+/** `template` with each `{slot}` replaced by what `value` gives for its name. */
+function fillTemplate(template: string, value: (slot: string) => string) {
+  return template.replace(/\{([A-Za-z]+)\}/g, (_, slot: string) => value(slot));
+}
+
 export function studioFormat(
   id: keyof typeof vocabulary.format,
   values: Readonly<Record<string, string | number>> = {},
 ) {
-  return vocabulary.format[id].replace(/\{([A-Za-z]+)\}/g, (_, key: string) => {
+  return fillTemplate(vocabulary.format[id], (key) => {
     const value = values[key];
     if (value === undefined) throw new Error(`Missing Studio format value ${key} for ${id}`);
     return String(value);
   });
+}
+
+function refusalValue(slot: RefusalSlot, value: unknown, label: (place: Place) => string): string {
+  if (Array.isArray(value)) return value.map((item) => refusalValue(slot, item, label)).join(', ');
+  switch (slot) {
+    case 'authored': return `“${String(value)}”`;
+    case 'place': case 'run': return label(value as Place);
+    case 'literal': return humanizeLabel(String(value));
+    case 'number': case 'name': case 'server': return String(value);
+  }
+}
+
+/** A refusal's text from its declaration, each place and run drawn by `label`. */
+export function formatRefusal(text: RefusalText, refusal: Readonly<Record<string, unknown>>, label: (place: Place) => string) {
+  return fillTemplate(text.template, (slot) => {
+    const kind = text.slots[slot];
+    if (kind === undefined || !(slot in refusal)) throw new Error(`Missing refusal value ${slot}`);
+    return refusalValue(kind, refusal[slot], label);
+  });
+}
+
+/** What a refusal says, in Studio's words, each place and run it names drawn by `label`. */
+export function refusalText(refusal: Refusal, label: (place: Place) => string) {
+  return formatRefusal(refusalTexts[refusal.code], refusal, label);
 }
 
 export function studioCountOf(count: number, total: number) {
