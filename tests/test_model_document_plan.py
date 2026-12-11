@@ -263,7 +263,7 @@ def test_intervention_window_field_edits_and_sweeps_in_the_authored_unit(tmp_pat
             "document": "point-mass", "command": value["command"],
         })
         assert applied.status_code == 200, applied.text
-        snapshot = applied.json()["result"]["snapshot"]
+        snapshot = applied.json()["result"]["members"]
         body["revision"] = snapshot["revision"]
         fields = client.post(url + "/model/fields", json=body).json()["fields"]
         shown = next(field for field in fields if field["address"] == offset["address"])

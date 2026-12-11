@@ -104,8 +104,8 @@ class FileFeed:
         A name whose stamp differs from the one held, or that is new in a followed folder, is appended as a change, so
         followers hear of it too, under every spelling of the file held, as followers know it by those.
         """
-        stamps = {name: _stamp(name) for name in names}
         with self._lock:
+            stamps = {name: _stamp(name) for name in names}
             changed: dict[str, FileStamp | None] = {}
             for name, found in stamps.items():
                 spellings = {other for key in _keys_of(name) for other in self._keys.get(key, ())} | (
@@ -121,28 +121,23 @@ class FileFeed:
 
     def wrote(self, names: Iterable[str]) -> Cursor:
         """Record that this process wrote ``names``: each is a change, appended without waiting for its event."""
-        stamps = {name: _stamp(name) for name in names}
         with self._lock:
+            stamps = {name: _stamp(name) for name in names}
             self._hold(stamps)
         return self.journal.append(stamps)
 
     def follow(self, folders: Iterable[str]) -> None:
         """Watch every file directly in ``folders``, so that a file added there is a change of its name too."""
-        found: dict[str, FileStamp | None] = {}
-        added = False
-        for folder in folders:
-            real = os_path.realpath(folder)
-            with self._lock:
-                if self._folders.get(real) == folder:
-                    continue
+        with self._lock:
+            added = [folder for folder in folders if self._folders.get(os_path.realpath(folder)) != folder]
+            if not added:
+                return
+            for folder in added:
+                real = os_path.realpath(folder)
                 self._folders[real] = folder
                 self._wanted.add(real)
-            added = True
-            found |= {name: _stamp(name) for name in _files(folder)}
-        if added:
-            with self._lock:
-                self._hold(found)
-                self._wake()
+            self._hold({name: _stamp(name) for folder in added for name in _files(folder)})
+            self._wake()
 
     def changes(self, after: Cursor | None, wait: float) -> Answer:
         return self.journal.changes(after, wait)
@@ -244,8 +239,8 @@ class FileFeed:
         self._restat(names)
 
     def _restat(self, names: Iterable[str]) -> None:
-        stamps = {name: _stamp(name) for name in names}
         with self._lock:
+            stamps = {name: _stamp(name) for name in names}
             changed = [name for name, found in stamps.items() if self._stamps.get(name, None) != found]
             self._stamps.update({name: stamps[name] for name in changed})
         if changed:

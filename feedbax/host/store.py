@@ -3264,11 +3264,9 @@ class Store:
             if isinstance(checkpoint, dict) and checkpoint.get("kind") == "conditional":
                 view = self._success_view(payload["manifest_root"])
                 try:
-                    evidence = (
-                        TerminalTrainSubject.model_validate(binding["terminal"]).receipt
-                        if "terminal" in binding else ContentObjectRef.model_validate(binding["metric_producer"])
-                    )
-                    producer = view.read_receipt(evidence)
+                    if "terminal" not in binding:
+                        raise ValueError("A conditional checkpoint's binding names no final Train result.")
+                    producer = view.read_receipt(TerminalTrainSubject.model_validate(binding["terminal"]).receipt)
                     if not passes_final_metric_condition(view.store, producer, ConditionalProduct.model_validate(checkpoint)):
                         raise ValueError("The producer's final metrics do not meet the rule.")
                 except (OSError, TypeError, KeyError, ValueError) as error:
@@ -3307,7 +3305,7 @@ class Store:
                     read_terminal_train_subject(store, TerminalTrainSubject.model_validate(binding["terminal"]), producer)
                 except (OSError, TypeError, ValueError, KeyError) as error:
                     raise CompletionFileError(str(error)) from error
-            elif "metric_producer" not in binding:
+            else:
                 raise CompletionFileError("The binding names no Train subject.")
 
     def ready(self) -> list[sqlite3.Row]:

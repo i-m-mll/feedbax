@@ -27,11 +27,12 @@ const trialIndex = 1;
 const position = '/v1/model/state/plant/effector~1position';
 const footer = (page: Page) => page.locator('[data-studio-focus-region="bottom"]');
 
-function posted(page: Page, path: string, trial?: string) {
+function posted(page: Page, path: string, trial?: string, step?: string) {
   return page.waitForResponse((response) => {
     const request = response.request();
     return request.method() === 'POST' && new URL(response.url()).pathname === path
-      && (!trial || request.postDataJSON()?.show?.id === trial);
+      && (!trial || request.postDataJSON()?.show?.id === trial)
+      && (!step || request.postDataJSON()?.key?.step === step);
   }, { timeout: jobTimeout });
 }
 
@@ -968,10 +969,10 @@ test('saved document Evaluate replays authenticated trials and checkpoints in th
     expect(replay.position).toBe(fromCheckpoint.position_address);
     expect(replay.state_time.length).toBe(81);
   }
+  // The Scene, still open, asks for the window's picked trial as soon as it shows the run.
+  let selectedReplay = posted(page, replayPath, trialId, finiteRow.key.step);
   await chooseStep(page, 'finite');
   await runsTable(page).getByRole('button', { name: runName(drawn(finiteRow.key)) }).click();
-  // The Scene asks for the window's picked trial as soon as it shows the run, which may be before it is picked here.
-  let selectedReplay = posted(page, replayPath, trialId);
   await tab(page, 'scene').click();
   const checkpoints = page.getByRole('combobox', { name: studioName('checkpoint'), exact: true });
   await expect(checkpoints).toHaveText('2');

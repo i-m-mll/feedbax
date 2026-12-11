@@ -191,7 +191,6 @@ class EvaluationSubjectSource(ReferenceValue):
         default=None, exclude_if=lambda value: value is None,
     )
     ranked_candidates: tuple[BestCandidateEvidence, ...] = Field(default=(), exclude_if=lambda items: not items)
-    metric_producer: ContentObjectRef | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class CheckpointModelSourceEvidence(ReferenceValue):

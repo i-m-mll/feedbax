@@ -1832,7 +1832,8 @@ def test_a_changed_data_file_checks_again_only_the_rows_that_read_it_and_a_warm_
             with monkeypatch.context() as patch:
                 for call in ("stat", "lstat"):
                     def counted(path, *args, _original=getattr(os, call), **kwargs):
-                        stats[os.fspath(path)] += "/data/" in os.fspath(path)
+                        # The file source's own scan of a folder it begins to watch is not the check's.
+                        stats[os.fspath(path)] += "/data/" in os.fspath(path) and threading.current_thread().name != "file-feed"
                         return _original(path, *args, **kwargs)
                     patch.setattr(os, call, counted)
                 assert _evaluate_state(client, project, revision) == "current"
