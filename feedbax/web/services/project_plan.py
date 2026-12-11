@@ -1973,18 +1973,16 @@ class ProjectPlanService:
             steps = plan.holding_steps(requests)
             if readers:
                 steps = plan.reading_steps(steps)
-            found, dropped = _rows_of(plan, steps, requests=None if readers else requests, also=requests)
-            for request, places in (addresses or {}).items():
-                if plan.holding_steps((request,)):
-                    continue
-                for address in places:
-                    if (at := _address_step(address)) is not None and at in plan.parts:
-                        dropped.add(address)
-                        steps.add(at)
+            unheld = {
+                address: at for request, places in (addresses or {}).items() if not plan.holding_steps((request,))
+                for address in places if (at := _address_step(address)) is not None and at in plan.parts
+            }
             with self._structures_lock:
                 statuses = self._statuses.get((project_id, settled.store_path))
             if statuses is not None:
-                statuses.drop(found, dropped)
+                found, dropped = _rows_of(plan, steps, requests=None if readers else requests, also=requests)
+                statuses.drop(found, dropped | unheld.keys())
+            steps |= set(unheld.values())
             steps = [at for at in steps if at in kept.steps]
             if check is None or not steps:
                 return
