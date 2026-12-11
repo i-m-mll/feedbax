@@ -223,6 +223,17 @@ def read_train_job(
     return entry
 
 
+def read_train_job_entry(store: ImmutableArtifactBlobProvider, attempt: str) -> TrainJobEntry:
+    """Read a committed job entry and authenticate it and its origin, but not its checkpoints.
+
+    A reader verifies the checkpoints it uses, so the cost follows what it returns, not the lineage: the entry's
+    metric history is not read either.
+    """
+    if (entry := _read_train_job(store, attempt, None, _verify_origin, history=False)) is None:
+        raise FileNotFoundError(f"No collected checkpoint for Train attempt {attempt!r}")
+    return entry
+
+
 def read_named_train_job(store: ImmutableArtifactBlobProvider, attempt: str) -> TrainJobEntry | None:
     """Read the entry the Store names for ``attempt``, authenticating neither its origin nor its checkpoints: a reader
     verifies the checkpoints it returns. None when the Store collected no checkpoint of ``attempt``, as for an
