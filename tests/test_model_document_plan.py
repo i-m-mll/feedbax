@@ -33,7 +33,7 @@ from feedbax.contracts.model_document import ModelComponent, ModelDocument
 from feedbax.contracts.stored_model import StoredModelDocument, authored_model_payload, stored_model_component
 from feedbax.contracts.model_edit import ModelEditCommand, ModelEditResult, ModelEditState
 from feedbax.contracts.project import Project
-from feedbax.planner.project_plan import ProjectPlanMemo, RunKey, compile_project
+from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.project_sweep import model_field_path, model_field_target
 from feedbax.contracts.request_identity import decode_request
@@ -60,6 +60,7 @@ from tests.support.model_documents import read_changed_model
 from tests.support.host import job_row, token, wait_until
 from tests.support.model_document_plan import add_attachment, attachment_address, attachment_owner, _end, model_controller, model_project, planar_arm, _port, scale_attachment, use_initial_evaluation, _wire
 from tests.support.refusals import placed
+from tests.support.incremental_compile import Incremental
 
 
 def _prepare_request(request, registry) -> PreparedTrialExecution:
@@ -1169,15 +1170,15 @@ def test_a_memoized_plan_relowers_an_initial_evaluate_whose_documents_changed():
     """Catch an initial-Model Evaluate reused from the memo after the Task or Model it reads was edited."""
     raw = model_project()
     use_initial_evaluation(raw)
-    memo = ProjectPlanMemo()
-    compile_project(Project.model_validate(raw), application_registries(), memo=memo)
+    incremental = Incremental()
+    incremental(Project.model_validate(raw), application_registries())
     for change in (
         lambda: raw["documents"]["task"]["payload"]["variables"]["start"].update(value="[U(-0.2, 0.5), U(-0.3, 0.45)]"),
         lambda: raw["documents"]["reach-model"]["payload"].update(step_seconds="0.02 s"),
     ):
         change()
         project = Project.model_validate(raw)
-        assert compile_project(project, application_registries(), memo=memo) == compile_project(project, application_registries())
+        assert incremental(project, application_registries()) == compile_project(project, application_registries())
 
 
 def test_plan_reports_all_authored_graph_problems_for_train_and_initial_evaluate():
@@ -1391,13 +1392,13 @@ def test_stored_model_plan_uses_the_supplied_component_registry():
     model["interior"]["wires"]["task-wire"]["target"] = _end("custom", "input")
     model["interior"]["wires"]["custom-wire"] = _wire(_end("custom", "output"), _end("wrapper", "target"))
     project = Project.model_validate(raw)
-    memo = ProjectPlanMemo()
-    first = compile_project(project, application_registries(), memo=memo)
+    incremental = Incremental()
+    first = incremental(project, application_registries())
     assert "test.CustomRelay" in {diagnostic.missing_key for diagnostic in first.diagnostics}
     registry = installed_component_registry()
     register_owners(registry, "test", CustomRelay)
     registry.seal()
-    registered = compile_project(project, application_registries(components=registry), memo=memo)
+    registered = incremental(project, application_registries(components=registry))
     (train,) = registered.runs
     assert train.kind == "train"
     problem, blocked = sorted(registered.diagnostics, key=lambda item: item.code == "blocked_input")
@@ -1412,7 +1413,7 @@ def test_stored_model_plan_uses_the_supplied_component_registry():
         "element": {"kind": "component", "id": "custom"},
     })
     assert problem.model_address == train.admission_problem.model_address == address
-    assert compile_project(project, application_registries(), memo=memo) == first
+    assert incremental(project, application_registries()) == first
 
 
 def test_generated_delay_and_input_relay_keep_the_authored_source_addresses():
@@ -1439,7 +1440,7 @@ def test_nested_evaluate_variation_uses_scoped_wire_ids(monkeypatch):
 
     raw = document_project(authored_documents(), evaluation=True)
     _swept_attachments(raw, "baseline", "decode", {"scale": scale_attachment(0.5)})
-    memo = ProjectPlanMemo()
+    incremental = Incremental()
     train_key = RunKey("default", "train", "default")
     encode = Mock(wraps=request_identity.encode_request)
     monkeypatch.setattr(request_identity, "encode_request", encode)
@@ -1447,10 +1448,10 @@ def test_nested_evaluate_variation_uses_scoped_wire_ids(monkeypatch):
     def compile_incrementally():
         project = Project.model_validate(raw)
         encode.reset_mock()
-        incremental = compile_project(project, application_registries(), memo=memo, source_runs=(train_key,))
+        plan = incremental(project, application_registries(), source_runs=(train_key,))
         calls = sum(call.kwargs.get("document_memo") is not None for call in encode.call_args_list)
-        assert incremental == compile_project(project, application_registries(), source_runs=(train_key,))
-        return incremental, calls
+        assert plan == compile_project(project, application_registries(), source_runs=(train_key,))
+        return plan, calls
 
     plan, calls = compile_incrementally()
     assert calls == 2
@@ -1507,11 +1508,11 @@ def test_train_model_attachment_rebinds_a_pointer_with_the_same_authored_value()
     }])
     alias = {"document": changed, "pointer": mass}
     optimizer["value"] = alias
-    memo = ProjectPlanMemo()
+    incremental = Incremental()
 
     def train_request(expected_rate):
         project = Project.model_validate(raw)
-        plan = compile_project(project, application_registries(), memo=memo)
+        plan = incremental(project, application_registries())
         assert not plan.diagnostics
         assert plan == compile_project(project, application_registries())
         (run,) = plan.runs
@@ -1687,7 +1688,7 @@ def test_a_sweep_that_writes_model_attachments_is_refused(path):
     raw["steps"]["baseline"]["sweep"] = {"axes": {"edit": {"values": {"on": {"patches": {
         path: {"op": "add", "value": [add_attachment(owner, "condition", None)]},
     }}}}}}
-    plan = compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
+    plan = compile_project(Project.model_validate(raw), application_registries())
     problem, = plan.diagnostics
     assert problem.step == "baseline" and "model_attachments" in problem.detail
     assert [run.kind for run in plan.runs] == ["train"]

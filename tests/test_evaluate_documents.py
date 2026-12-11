@@ -7,11 +7,12 @@ import pytest
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project_sweep import model_field_path
 from feedbax.contracts.project import Project
-from feedbax.planner.project_plan import ProjectPlanMemo, compile_project
+from feedbax.planner.project_plan import compile_project
 from feedbax.contracts.project_resolution import ResolutionCode
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import LastMember
 from tests.support.evaluate_documents import MASS, TASK, _based, _data, _model, _reads, with_mass, with_push
+from tests.support.incremental_compile import Incremental
 from tests.support.saved_project import save_project
 from tests.support.application_registry import application_registries
 
@@ -278,8 +279,8 @@ def test_an_incremental_plan_follows_the_documents_an_evaluation_reads():
     data = _data()
     _based(data, "model-2", with_push(_model(data)))
     _reads(data, "check", "model", "model-2")
-    memo = ProjectPlanMemo()
-    compile_project(Project.model_validate(data), application_registries(), memo=memo)
+    incremental = Incremental()
+    incremental(Project.model_validate(data), application_registries())
     for change in (
         lambda: with_mass(data["documents"]["model"]["payload"], 3.0),
         lambda: _based(data, "model-3", with_mass(_model(data), 4.0)) or _reads(data, "fee", "model", "model-3"),
@@ -287,7 +288,7 @@ def test_an_incremental_plan_follows_the_documents_an_evaluation_reads():
     ):
         change()
         project = Project.model_validate(data)
-        assert {run.key.step: run.request_id for run in compile_project(project, application_registries(), memo=memo).runs} == {
+        assert {run.key.step: run.request_id for run in incremental(project, application_registries()).runs} == {
             run.key.step: run.request_id for run in compile_project(project, application_registries()).runs
         }
 

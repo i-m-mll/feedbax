@@ -19,7 +19,7 @@ from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, Stor
 from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID, StoredTaskDocument
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_storage import stored_project_value
-from feedbax.planner.project_plan import ProjectPlanMemo, RunKey, compile_project
+from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.contracts.studio_trials import StudioDocumentChoice, StudioTrialAuthoring
 from feedbax.contracts.request_identity import decode_request
 from feedbax.examples import load_shipped_projects
@@ -36,6 +36,7 @@ from tests.support.python_task import reaching_python_task  # noqa: F401
 from tests.support.plugins.reaching_task import REACHING_TASK, ReachingParameters, reaching_document
 from tests.support.studio_trial_authoring import python_project
 from tests.support.application_registry import application_registries
+from tests.support.incremental_compile import Incremental
 
 pytestmark = pytest.mark.usefixtures("reaching_python_task")
 
@@ -595,13 +596,13 @@ def test_memoized_plan_uses_supplied_python_tasks():
     registry.seal()
     raw["documents"]["task"]["payload"]["type"] = "test.reaching"
     project = Project.model_validate(raw)
-    memo = ProjectPlanMemo()
+    incremental = Incremental()
     expected = compile_project(project, application_registries(python_tasks=registry))
-    actual = compile_project(project, application_registries(python_tasks=registry), memo=memo)
+    actual = incremental(project, application_registries(python_tasks=registry))
     assert not actual.diagnostics
     assert len(actual.runs) == 1
     assert actual == expected
-    (unresolved,) = compile_project(project, application_registries(), memo=memo).runs
+    (unresolved,) = incremental(project, application_registries()).runs
     assert unresolved.admission_problem is not None
     assert unresolved.admission_problem.path == "/trial_documents/python_task/type"
 
