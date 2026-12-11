@@ -534,39 +534,35 @@ def text_project_changes(
     before: TextProject, after: Project, *, registries: StoredRegionResolver,
     only: Collection[str] | None = None,
 ) -> dict[str, bytes | None]:
-    """Write changed authored values and use the exact preimage of a repaired invalid file."""
-    old = _text_project_models(before.project, before.configuration, registries=registries)
+    """The authored files to write for ``after``, of ``only`` or of every file: each whose canonical bytes differ from
+    the file's bytes in ``before``, and None for each that ``after`` no longer has."""
     new = _text_project_models(after, before.configuration, registries=registries)
-    changes = {}
-    for name in only if only is not None else sorted(old.keys() | new.keys()):
-        if name not in old and name not in new:
-            continue
+    held = _text_project_names(before.project, before.configuration)
+    changes: dict[str, bytes | None] = {}
+    for name in only if only is not None else sorted(held | new.keys()):
         if name not in new:
-            changes[name] = None
+            if name in held:
+                changes[name] = None
             continue
         model, protected = new[name]
-        previous = old.get(name)
-        if only is None and previous is not None and previous[1] == protected and (
-            _revision_bytes(previous[0]) == _revision_bytes(model)
-        ):
-            continue
         model = _canonical_based_model(
             name.removeprefix("documents/").removesuffix(".json"), model, after, registries=registries,
         )
-        if previous is not None:
-            old_model, old_protected = previous
-            if old_protected == protected and _revision_bytes(old_model) == _revision_bytes(model):
-                continue
         content = write_project_file(model, protected=protected, registries=registries, source=name)
-        if previous is not None:
-            try:
-                prior_content = write_project_file(old_model, protected=old_protected, registries=registries, source=name)
-            except ValidationError:
-                prior_content = before.files[name]
-            if prior_content == content:
-                continue
-        changes[name] = content
+        if content != before.files.get(name):
+            changes[name] = content
     return changes
+
+
+def _text_project_names(project: Project, configuration: ProjectConfiguration) -> set[str]:
+    """The authored files that hold ``project``."""
+    rows = project.sweep.rows if project.sweep is not None else {}
+    return {
+        project_declaration_name(configuration.project),
+        *(f"documents/{name}.json" for name in project.documents),
+        *(f"steps/{name}.json" for name in project.steps),
+        *(f"variants/{name}.json" for name, row in rows.items() if row is not None),
+    }
 
 
 _SWEEP_DECLARATION_FIELDS = {"sweep", "variants"}
