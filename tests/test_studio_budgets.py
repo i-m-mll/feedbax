@@ -1,39 +1,27 @@
-"""What Studio makes its user wait, on the 40-step project with saved results and on a cold open.
+"""What a cold open makes Studio's user wait: a real Service starting a real backend in a project's own environment.
 
-A request's time is the best process CPU time of 5, so the load of a round does not move it. The first structure
-reply of a new process is the best of 3 processes. A cold open is spread over several processes, so it is wall time.
-rlrmp3's `tests/test_budgets.py` holds the budgets of a project's first plan read and Task view;
-`tests/test_studio_costs.py` counts the same requests' work in every run.
+A cold open is spread over several processes and can gain a wait, so it is wall time. The work of Studio's requests,
+which take milliseconds, is held by the count tests in `tests/test_studio_costs.py`; rlrmp3's `tests/test_budgets.py`
+holds the budgets of a project's first plan read and Task view.
 """
 
 import http.client
 import json
-import os
 from pathlib import Path
 import socket
-import subprocess
-import sys
 from tempfile import TemporaryDirectory
-from time import perf_counter, process_time
+from time import perf_counter
 
-from fastapi.testclient import TestClient
 import pytest
 
 from feedbax.desktop.release import AppPaths, addressed_home
 from feedbax.desktop.service import service_at
 from feedbax.host import HostClient
-from feedbax.home import WEB_DATA_VARIABLE
-from feedbax.web.app import create_app
-from tests.support.checked_runs import whole_train_runs
 from tests.support.environment_project import environment_project
 from tests.support.hang import HANG_SECONDS
-from tests.support.populated_project import LARGE, NAME, saved_project
 
-# Floors measured in the timed group alone on ed8af630f, 10 December 2026, best of three sessions.
-REPEATED_PLAN_SECONDS = 0.3  # floor 0.010 s
-REPORT_FILE_SECONDS = 0.3  # floor 0.005 s (report.html), 0.006 s (plotly.min.js)
-FIRST_STRUCTURE_SECONDS = 0.3  # floor 0.006 s
-COLD_TICKET_SECONDS = 3.5  # floor 2.12 s
+COLD_TICKET_SECONDS = 2.64  # 1.5 times the floor, 1.76 s: 60 runs alone, in three sessions, on b7d22a919
+
 
 def _ticket(control: Path, folder: Path) -> tuple[float, dict]:
     """The seconds until the Service gives the folder's ticket, and the last state it replied."""

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from time import process_time
+
 import pytest
 
 from feedbax.contracts.matrix_core import apply_override_patches
@@ -567,6 +569,23 @@ def test_counting_and_expanding_a_sweep_calls_its_functions_in_proportion_to_the
             assert count_sweep(sweep) == len(expand_sweep(sweep)) == width**2
         calls[width**2] = sum(count.calls for count in counts.derivations.values())
     assert calls[10_000] <= 100 * calls[100], calls
+
+
+SWEEP_SECONDS = 0.17  # 1.5 times the floor, 0.114 s: 60 runs alone, in three sessions, on b7d22a919
+
+
+@pytest.mark.timed("Counting and expanding a sweep of 10 000 rows takes real processor time.")
+def test_a_sweep_of_10000_rows_is_counted_and_expanded_within_budget():
+    """Caught: a sweep editor of 10 000 rows waits longer for its count and its rows."""
+    sweep = Sweep.model_validate({"axes": {
+        name: {"path": f"params.{name}", "values": list(range(100))} for name in ("a", "b")
+    }})
+    times = []
+    for _ in range(5):
+        start = process_time()
+        assert count_sweep(sweep) == len(expand_sweep(sweep)) == 10_000
+        times.append(process_time() - start)
+    assert min(times) <= SWEEP_SECONDS, times
 
 
 @pytest.mark.parametrize("conditions", [
