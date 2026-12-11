@@ -575,7 +575,36 @@ def _step_6(db: sqlite3.Connection) -> None:
     _log.info("Host database: kept the logs of %d jobs as files and deleted %d log events.", kept, deleted)
 
 
-STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (_step_1, _step_2, _step_3, _step_4, _step_5, _step_6)
+_STEP_7 = """
+UPDATE events SET data=json_object('key', json_extract(data, '$.key')) WHERE kind='publication';
+UPDATE events SET data=json_object('outcome', json_extract(data, '$.outcome')) WHERE kind IN ('terminal', 'reused');
+UPDATE events SET data='{}' WHERE kind IN ('kept', 'binding', 'evaluation_placement', 'evaluation_point');
+DROP INDEX IF EXISTS job_event_kind;
+CREATE INDEX IF NOT EXISTS job_event_cursor ON events(job, cursor);
+"""
+
+
+def _step_7(db: sqlite3.Connection) -> None:
+    """Reduce the events whose data a table, a column or the job's outcome holds to their notices, swap the index of
+    an event's kind for one of its cursor, and delete the event files of ended jobs, which the Host read when they
+    ran."""
+    reduced = db.execute(
+        """SELECT count(*) FROM events WHERE kind IN
+           ('publication', 'terminal', 'reused', 'kept', 'binding', 'evaluation_placement', 'evaluation_point')"""
+    ).fetchone()[0]
+    run_script(db, _STEP_7)
+    deliveries = _folder(db) / logs.DELIVERIES
+    deleted = 0
+    for (job,) in db.execute(f"SELECT id FROM jobs WHERE state IN {_TERMINAL}"):
+        for events in (deliveries / job).glob("*/events.jsonl"):
+            events.unlink()
+            deleted += 1
+    _log.info("Host database: reduced %d events to notices and deleted %d event files.", reduced, deleted)
+
+
+STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (
+    _step_1, _step_2, _step_3, _step_4, _step_5, _step_6, _step_7,
+)
 """Step `n` carries a database from version `n - 1` to version `n`."""
 
 VERSION = len(STEPS)
