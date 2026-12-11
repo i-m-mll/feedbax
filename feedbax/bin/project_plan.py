@@ -34,7 +34,7 @@ from feedbax.planner.project_plan import (
     compile_project,
     diff_plan_requests,
 )
-from feedbax.planner.project_plan_io import (
+from feedbax.planner.plan_requests import (
     dump_plan_requests,
     load_plan_requests,
     run_key,

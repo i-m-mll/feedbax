@@ -11,7 +11,7 @@ from feedbax.contracts.base import sha256_bytes
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import STUDIO_WRITE_LOCK_FILENAME
 from feedbax.planner.project_plan import PlanRequest, PlanRequests, RunKey, compile_project, diff_plan_requests
-from feedbax.planner.project_plan_io import dump_plan_requests, load_plan_requests
+from feedbax.planner.plan_requests import dump_plan_requests, load_plan_requests
 from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.request_specs import EvaluationRequestSpec
 from feedbax.web.services.project_folder import ProjectFolderService

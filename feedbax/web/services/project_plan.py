@@ -136,7 +136,7 @@ from feedbax.planner.project_plan import (
 )
 from feedbax.planner.compile_session import CompiledSteps, StepAt
 from feedbax.planner.figure_names import dataset_view_names
-from feedbax.planner.project_plan_io import run_key
+from feedbax.planner.plan_requests import run_key
 from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts, trial_labels
 from feedbax.contracts.project_resolution import ProjectDiagnostic
 from feedbax.contracts.project_sources import pointer

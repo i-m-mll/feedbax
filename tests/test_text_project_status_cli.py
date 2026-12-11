@@ -14,7 +14,7 @@ from feedbax.contracts.project_io import STUDIO_WRITE_LOCK_FILENAME, read_text_p
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.planner.project_plan import RunKey
-from feedbax.planner.project_plan_io import load_plan_requests
+from feedbax.planner.plan_requests import load_plan_requests
 from feedbax.contracts.studio_place import StudioAnalysisPlace, StudioStepPlace
 from feedbax.host import HostClient
 from feedbax.jobs import JobService, plan_attempt_key
