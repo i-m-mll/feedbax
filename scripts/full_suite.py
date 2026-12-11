@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
 import hashlib
 from importlib import metadata
 import json
@@ -310,6 +312,106 @@ def pytest_command(
         marker_expression(group, optional=optional, distribution=distribution),
         *pytest_args,
     ]
+
+
+MEMO_SCHEMA_VERSION = 3
+MEMO_BLOCKING_UNTRACKED = ("conftest.py", "feedbax/", "pyproject.toml", "pytest.ini", "scripts/", "setup.cfg", "tests/", "tox.ini", "uv.lock")
+"""Untracked paths that can change what a run tests, so a checkout holding one gets no green memo."""
+
+
+@dataclass(frozen=True)
+class SuiteFingerprint:
+    """What a green memo certifies, and why a run cannot be certified when it cannot."""
+
+    payload: dict[str, Any]
+    refusal_reasons: tuple[str, ...] = ()
+
+    @property
+    def memo_allowed(self) -> bool:
+        return not self.refusal_reasons
+
+    @property
+    def key(self) -> str:
+        return hashlib.sha256(json.dumps(self.payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def clean_tree_hash(repo_root: Path) -> tuple[str | None, tuple[str, ...]]:
+    """The checkout's tree, or the reason it has none: a change that a run would test."""
+    status = run_command(["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"], cwd=repo_root)
+    if status.returncode != 0:
+        return None, ("git status failed",)
+    for record in filter(None, status.stdout.split("\0")):
+        if record[:2] != "??" or any(
+            record[3:] == path.rstrip("/") or record[3:].startswith(path) for path in MEMO_BLOCKING_UNTRACKED
+        ):
+            return None, ("git working tree is dirty",)
+    tree = run_command(["git", "rev-parse", "HEAD^{tree}"], cwd=repo_root)
+    if tree.returncode != 0:
+        return None, ("git tree hash is unavailable",)
+    return tree.stdout.strip(), ()
+
+
+def build_fingerprint(
+    repo_root: Path,
+    *,
+    suite_profile: str = "core",
+    pytest_args: Sequence[str] = (),
+    runner_args: Sequence[str] = (),
+) -> SuiteFingerprint:
+    """The fingerprint of a whole run of every group: its tree, its lock, the environment, and each group's pytest
+    arguments, whose marker expressions say whether `optional_mjx` and `distribution` tests ran."""
+    tree, refusals = clean_tree_hash(repo_root)
+    lock = repo_root / "uv.lock"
+    payload: dict[str, Any] = {
+        "schema_version": MEMO_SCHEMA_VERSION,
+        "git_tree": tree,
+        "uv_lock_sha256": hashlib.sha256(lock.read_bytes()).hexdigest() if lock.is_file() else None,
+        **environment(),
+        "suite_profile": suite_profile,
+        "pytest_args": list(pytest_args),
+        "runner_args": list(runner_args),
+        "groups": {
+            group: pytest_command(pytest_args, optional=suite_profile != "core", group=group)[1:] for group in GROUPS
+        },
+    }
+    reasons = list(refusals)
+    if os.environ.get("PYTEST_ADDOPTS"):
+        reasons.append("PYTEST_ADDOPTS is nonempty")
+    reasons.extend(
+        f"{key} is unavailable"
+        for key in ("git_tree", "uv_lock_sha256", "python_version", "jax_version", "jaxlib_version")
+        if not payload[key]
+    )
+    return SuiteFingerprint(payload, tuple(reasons))
+
+
+def memo_file(memo_dir: Path, fingerprint: SuiteFingerprint) -> Path:
+    return memo_dir / f"{fingerprint.key}.json"
+
+
+def has_green_memo(memo_dir: Path, fingerprint: SuiteFingerprint) -> bool:
+    if not fingerprint.memo_allowed:
+        return False
+    try:
+        data = json.loads(memo_file(memo_dir, fingerprint).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    return data.get("status") == "green" and data.get("fingerprint") == fingerprint.payload
+
+
+def write_green_memo(memo_dir: Path, fingerprint: SuiteFingerprint, commands: Sequence[Sequence[str]]) -> Path:
+    memo_dir.mkdir(parents=True, exist_ok=True)
+    path = memo_file(memo_dir, fingerprint)
+    temporary = path.with_suffix(".tmp")
+    data = {
+        "status": "green",
+        "recorded_at": datetime.now(UTC).isoformat(),
+        "fingerprint": fingerprint.payload,
+        "commands": [list(command) for command in commands],
+    }
+    temporary.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    temporary.replace(path)
+    return path
 
 
 def affected_test_selection(repo_root: Path, base: str) -> dict[str, Any]:

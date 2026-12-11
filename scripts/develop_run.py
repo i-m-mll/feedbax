@@ -5,8 +5,8 @@ and starts `serve` at low CPU priority, and `serve` runs one develop run at a ti
 another when a merge landed during it. Its state, lock, log and single checkout are under `STATE`; the deploy
 does not wait for it.
 
-One call of `develop_run` tests one commit, its run's commit. A commit whose tree already has a green memo (a record
-that this tree passed both groups whole, with the same lock, environment and selection) is skipped. Otherwise both groups run whole in the job's private checkout, so no merge moves the tree under it. When tests fail, each is rerun alone, first on the head (a test that then passes
+One call of `develop_run` tests one commit, its run's commit. A commit whose tree already has a green memo is
+skipped. Otherwise both groups run whole in the job's private checkout, so no merge moves the tree under it. When tests fail, each is rerun alone, first on the head (a test that then passes
 is reported as not reproduced), then on the first parent of each first-parent commit back to the last green one;
 the commit whose first parent passes introduced the failure. Each such commit gets one urgent issue, linked to
 the issues its merge request delivered, and its sessions get a message.
@@ -20,7 +20,6 @@ import argparse
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -29,7 +28,7 @@ import shlex
 import subprocess
 import sys
 import time
-from typing import Any, Protocol
+from typing import Protocol
 
 from ruamel.yaml import YAML
 
@@ -40,10 +39,14 @@ from scripts.full_suite import (
     GROUPS,
     NO_TESTS_COLLECTED,
     Group,
+    build_fingerprint,
     configure_native_threads,
-    environment,
+    has_green_memo,
     owned_suite_temporary_root,
     pytest_command,
+    shared_cache_root,
+    write_green_memo,
+    xdist_args,
 )
 
 PLUGIN_DIR = Path(__file__).resolve().parent / "develop_run_plugin"
@@ -56,8 +59,6 @@ SERVE = ("/usr/bin/nice", "/bin/zsh", "-c", "exec uv run --offline python -m scr
 """`serve` from the root checkout, niced so a concurrent deploy slows less. zsh reads the host's shell
 environment, which admits each pytest run the develop run starts."""
 JOB = Job("Develop run", STATE, SERVE)
-MEMO_BLOCKING_UNTRACKED = ("conftest.py", "feedbax/", "pyproject.toml", "pytest.ini", "scripts/", "setup.cfg", "tests/", "tox.ini", "uv.lock")
-"""Untracked paths that can change what a run tests, so a checkout holding one gets no green memo."""
 
 
 @dataclass(frozen=True, order=True)
@@ -176,73 +177,22 @@ def first_parent_history(repo: Path, head: str, limit: int) -> list[Commit]:
     return commits
 
 
-def group_pytest_args(group: Group, roots: Sequence[str]) -> list[str]:
-    """The arguments after the interpreter of the develop run's pytest session for `group` over `roots`."""
-    return pytest_command(["--continue-on-collection-errors", "-p", PLUGIN], collection_roots=roots, group=group)[1:]
-
-
-def _clean_tree(checkout: Path) -> str | None:
-    """The checkout's tree, or None when it has a change that a run would test."""
-    status = _git(checkout, "status", "--porcelain=v1", "-z", "--untracked-files=all")
-    for record in filter(None, status.split("\0")):
-        if record[:2] != "??" or any(
-            record[3:] == path.rstrip("/") or record[3:].startswith(path) for path in MEMO_BLOCKING_UNTRACKED
-        ):
-            return None
-    return _git(checkout, "rev-parse", "HEAD^{tree}").strip()
-
-
-def fingerprint(checkout: Path) -> dict[str, Any] | None:
-    """What a green memo of the checkout certifies: its tree, its lock, the environment and each group's pytest
-    arguments (whose marker expressions say whether `optional_mjx` and `distribution` tests ran). None when a memo
-    could not certify the run: the tree is dirty, PYTEST_ADDOPTS changes the selection, or a version is unknown."""
-    tree = _clean_tree(checkout)
-    lock = checkout / "uv.lock"
-    if tree is None or os.environ.get("PYTEST_ADDOPTS") or not lock.is_file():
-        return None
-    payload = {
-        "git_tree": tree,
-        "uv_lock_sha256": hashlib.sha256(lock.read_bytes()).hexdigest(),
-        **environment(),
-        "groups": {group: group_pytest_args(group, ["tests"]) for group in GROUPS},
-    }
-    if not all(payload[key] for key in ("python_version", "jax_version", "jaxlib_version")):
-        return None
-    return payload
-
-
-def _memo_path(memo_dir: Path, payload: dict[str, Any]) -> Path:
-    key = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return memo_dir / f"{key}.json"
-
-
-def has_green_memo(memo_dir: Path, payload: dict[str, Any]) -> bool:
-    path = _memo_path(memo_dir, payload)
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))["fingerprint"] == payload
-    except (OSError, json.JSONDecodeError, KeyError):
-        return False
-
-
-def write_green_memo(memo_dir: Path, payload: dict[str, Any]) -> None:
-    memo_dir.mkdir(parents=True, exist_ok=True)
-    path = _memo_path(memo_dir, payload)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(
-        json.dumps({"recorded_at": datetime.now(UTC).isoformat(), "fingerprint": payload}, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-    temporary.replace(path)
-
-
 def green_trees(memo_dir: Path) -> set[str]:
-    """Trees with a green memo."""
+    """Trees with a green memo of a whole core run."""
     trees = set()
     for path in memo_dir.glob("*.json"):
         try:
-            trees.add(json.loads(path.read_text(encoding="utf-8"))["fingerprint"]["git_tree"])
-        except (OSError, json.JSONDecodeError, KeyError):
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
             continue
+        fingerprint = data.get("fingerprint", {})
+        if (
+            data.get("status") == "green"
+            and fingerprint.get("suite_profile") == "core"
+            and not fingerprint.get("pytest_args")
+            and "affected_selection" not in fingerprint
+        ):
+            trees.add(fingerprint["git_tree"])
     return trees
 
 
@@ -275,7 +225,10 @@ class Checkout:
                 wanted_path = temporary_root / "wanted.json"
                 wanted_path.write_text(json.dumps(sorted(wanted)), encoding="utf-8")
                 env["FEEDBAX_DEVELOP_RUN_WANTED"] = str(wanted_path)
-            command = [str(python), *group_pytest_args(group, roots)]
+            command = [
+                str(python),
+                *pytest_command(["--continue-on-collection-errors", "-p", PLUGIN], collection_roots=roots, group=group)[1:],
+            ]
             with self.log.open("a", encoding="utf-8") as log:
                 log.write(f"\n$ {' '.join(command)}\n")
                 log.flush()
@@ -370,15 +323,19 @@ def develop_run(
     run: Run,
     *,
     ledger: Ledger,
+    memo_dir: Path | None = None,
     prepare: Prepare = declared_environment,
 ) -> RunRecord:
     """Test `run`'s commit whole, and on failure attribute, file and message as the module says.
 
-    State (the checkout, logs, run records, green memos, the issues filed per merge) lives in the job's state directory.
+    State (the checkout, logs, run records, the issues filed per merge) lives in the job's state directory;
+    green memos are full_suite's.
     """
     started = time.perf_counter()
     repo, state_dir, head_sha = run.root, run.job.state, run.commit
-    memo_dir = state_dir / "green"
+    memo_dir = memo_dir or Path(
+        os.environ.get("FEEDBAX_FULL_SUITE_MEMO_DIR", str(shared_cache_root(repo) / "full_suite_memo"))
+    )
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     run_dir = state_dir / "runs" / f"{stamp}-{head_sha[:9]}"
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -386,8 +343,8 @@ def develop_run(
     record = RunRecord(head=head_sha, outcome="green", started_at=stamp)
 
     python = checkout.at(head_sha)
-    certified = fingerprint(checkout.path)
-    if certified is not None and has_green_memo(memo_dir, certified):
+    fingerprint = build_fingerprint(checkout.path, suite_profile="core", runner_args=xdist_args())
+    if has_green_memo(memo_dir, fingerprint):
         record.outcome = "skipped"
     else:
         failures: set[Failure] = set()
@@ -398,8 +355,8 @@ def develop_run(
             if returncode not in PYTEST_FINISHED and not failed:
                 failures.add(Failure(group, f"<{group} session exited {returncode}>"))
         if not failures:
-            if certified is not None:
-                write_green_memo(memo_dir, certified)
+            if fingerprint.memo_allowed:
+                write_green_memo(memo_dir, fingerprint, [])
         else:
             record.outcome = "red"
             _attribute(record, repo, checkout, failures, memo_dir, state_dir / "filed", ledger)
@@ -453,10 +410,10 @@ def _attribute(
 
 
 def serve(
-    job: Job, root: Path, ledger: Ledger, *, prepare: Prepare = declared_environment,
+    job: Job, root: Path, ledger: Ledger, *, memo_dir: Path | None = None, prepare: Prepare = declared_environment,
 ) -> post_merge.Busy | post_merge.Unrequested | post_merge.Done | post_merge.Failed:
     """Run the develop run as `job` at develop's head in `root`, unless a run of it is already going."""
-    return post_merge.serve(job, root, lambda run: _report(develop_run(run, ledger=ledger, prepare=prepare)))
+    return post_merge.serve(job, root, lambda run: _report(develop_run(run, ledger=ledger, memo_dir=memo_dir, prepare=prepare)))
 
 
 def _report(record: RunRecord) -> None:
