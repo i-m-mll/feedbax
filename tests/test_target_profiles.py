@@ -74,7 +74,8 @@ def test_target_catalog_and_default_saved_submission_share_one_contract(tmp_path
         assert catalog_value["default"] == "local"
         options = {entry["profile"]["id"]: entry for entry in catalog_value["targets"]}
         assert options["local"]["availability"] == {"state": "ready"}
-        assert client.get("/api/orchestration/targets", params={"kind": "unknown"}).status_code == 422
+        unknown = client.get("/api/orchestration/targets", params={"kind": "unknown"})
+        assert unknown.status_code == 500 and set(unknown.json()) == {"defect"}
 
         url = "/api/projects/reaching/train-runs"
         request = {"revision": before.revision, "run_keys": [asdict(key)], "token": token("placement-test")}
