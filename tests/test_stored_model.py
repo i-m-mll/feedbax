@@ -8,7 +8,6 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from feedbax.compiler.model_document import lower_model_document
-from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.expression_values import NameValue, UnresolvedValue
 from feedbax.contracts.model_address import ModelAddress
@@ -23,6 +22,7 @@ from feedbax.contracts.time_units import TimeValue
 from feedbax.examples import load_shipped_projects
 from feedbax.web.app import create_app
 from tests.support.saved_project import save_project
+from tests.support.application_registry import installed_component_registry
 
 
 def _stored_model() -> dict:
@@ -108,7 +108,7 @@ def test_model_expressions_lower_without_rewriting_opaque_leaf_fields():
     }]}
     delay = raw["interior"]["wires"]["drive"]["attachments"]["delay"]
     delay["initial_source"] = {"kind": "value", "value": "[3, 4]"}
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     runtime = StoredModelDocument.model_validate(raw).lower(registry)
     assert runtime.step_seconds == 0.02
     assert runtime.interior.components["first"].substeps == 3
@@ -221,7 +221,7 @@ def test_shipped_model_projection_preserves_the_executable_graph():
     assert canonical_json_v2_bytes(restored.scientific_projection()) == canonical_json_v2_bytes(
         original.scientific_projection(),
     )
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     assert lower_model_document(restored, registry).graph == lower_model_document(original, registry).graph
 
 

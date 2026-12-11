@@ -133,7 +133,7 @@ def resolve_analysis_operation(
         raise ValueError(f"Use the canonical operation key {operation.key!r} in a managed request")
     for port in definition.inputs.values():
         if isinstance(port, TaskPort) and port.task_key is not None:
-            task = registry.python_tasks.resolve(port.task_key)
+            task = registry.python_tasks.get(port.task_key)
             if task is None or task.parameters is not operation.value.task_parameters:
                 raise ValueError(f"Operation {definition.key!r} requires the declared settings for {port.task_key!r}")
     return operation
@@ -172,7 +172,7 @@ def validate_light_request(
     if isinstance(spec, AnalysisRequestSpec):
         operation = resolve_analysis_operation(spec, registry)
     elif isinstance(spec, SynthesisRequestSpec):
-        operation = registry.synthesis_methods.declaration_record(spec.method)
+        operation = registry.synthesis_methods.record(spec.method)
         if operation.key != spec.method:
             raise ValueError(f"Use the canonical synthesis method key {operation.key!r} in a managed request.")
         settings = operation.value.declaration.settings_model.model_validate(spec.settings)
@@ -184,7 +184,7 @@ def validate_light_request(
             if isinstance(port, TaskPort):
                 reference = request.inputs[role][0].reference
                 assert isinstance(reference, ContentRef)
-                installed = registry.python_tasks.resolve(port.task_key) if port.task_key is not None else None
+                installed = registry.python_tasks.get(port.task_key) if port.task_key is not None else None
                 require_task_source(role, read_document(reference), installed.key if installed else port.task_key)
     if isinstance(spec, AnalysisRequestSpec) and operation is not None and "objective" in request.inputs:
         definition = operation.value.definition

@@ -28,7 +28,7 @@ def cde_controller(
     """Compile and initialize a native neural CDE controller."""
     from feedbax.compiler import GraphDocument, compile_graph
     from feedbax.builtins.templates.cde_templates import cde_controller_spec
-    from feedbax.component_registry import ComponentRegistry
+    from feedbax.application.composition import load_application
 
     spec = cde_controller_spec(
         obs_dim, hidden_dim, out_size, vf_width, vf_depth, decay, use_anti_nf, alpha, dtype
@@ -39,7 +39,7 @@ def cde_controller(
         keys[("gru_gate",)] = gate_key
     graph = compile_graph(
         GraphDocument(graph=spec),
-        ComponentRegistry(),
+        load_application().bundle.components,
         initialization_keys=keys,
     ).graph
     return eqx.tree_at(

@@ -11,13 +11,13 @@ from feedbax.contracts.jobs import StudioSubmissionActor
 from feedbax.contracts.manifest import canonical_manifest_path
 from feedbax.host import AdmissionItem
 from feedbax.jobs import JobService, _project_submission
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.commands import command_on
 from tests.support.host import admit, held_until_released, inline_job, job_row, restart, token, wait_until
 from tests.support.saved_project import save_project
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 
 
 @pytest.fixture
@@ -37,7 +37,7 @@ def test_saved_cli_actor_and_studio_activity_survive_restart(host, tmp_path, mon
     projects = tmp_path / "projects"
     project = "reaching"
     save_project(projects / project, managed_train_project())
-    folders = ProjectFolderService(projects)
+    folders = ProjectFolderService(projects, application_registries())
     reviewed = folders.read_plan(project, revision=None)
     key = RunKey("default", "train", "default")
     (planned,) = reviewed.plan.runs

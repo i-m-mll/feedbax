@@ -5,6 +5,7 @@ from copy import deepcopy
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import PlannedAnalyzeRun, compile_project
 from feedbax.contracts.request_identity import decode_request
+from tests.support.application_registry import application_registries
 from tests.support.project_analyze_plan import _operations
 from tests.support.list_inputs import checkpointed, two_model_definition
 
@@ -20,7 +21,7 @@ def test_zip_pairs_two_inputs_by_label_and_refuses_a_partial_pairing():
     analyze["inputs"] = {"left": {"step": "conditions"}, "right": {"step": "conditions_b", "where": {"clauses": [{"mass": reordered}]}}}
     analyze["sweep"] = {"axes": {"a": {"input": "left"}, "b": {"input": "right"}}, "combination": "zip"}
     del definition["steps"]["report"]
-    plan = compile_project(Project.model_validate(definition), operations=_operations())
+    plan = compile_project(Project.model_validate(definition), application_registries(operations=_operations()))
     assert not plan.diagnostics
     pairs = [run for run in plan.rows if isinstance(run, PlannedAnalyzeRun)]
     assert len(pairs) == 4
@@ -29,13 +30,13 @@ def test_zip_pairs_two_inputs_by_label_and_refuses_a_partial_pairing():
         assert left.producer.row == right.producer.row
 
     analyze["inputs"]["right"]["where"]["clauses"][0]["mass"] = reordered[:1]
-    (problem,) = compile_project(Project.model_validate(definition), operations=_operations()).diagnostics
+    (problem,) = compile_project(Project.model_validate(definition), application_registries(operations=_operations())).diagnostics
     assert (problem.step, problem.path) == ("analyze", "sweep.combination")
     assert "one to one" in problem.detail
 
 
 def _request_ids(definition):
-    plan = compile_project(Project.model_validate(definition), operations=_operations())
+    plan = compile_project(Project.model_validate(definition), application_registries(operations=_operations()))
     assert not plan.diagnostics, plan.diagnostics
     return plan, {element.key.name: element.request_id for element in plan.elements.values()}
 
@@ -68,7 +69,7 @@ def test_a_rename_recomputes_no_operation_and_redraws_the_figures_that_print_the
 
 def test_a_key_two_selections_share_is_qualified_by_its_step_and_kept_across_their_edits():
     def keys(definition):
-        plan = compile_project(Project.model_validate(definition), operations=_operations())
+        plan = compile_project(Project.model_validate(definition), application_registries(operations=_operations()))
         assert not plan.diagnostics, plan.diagnostics
         (run,) = (run for run in plan.rows if isinstance(run, PlannedAnalyzeRun))
         return sorted(binding.member.key for binding in run.inputs["states"])
@@ -96,7 +97,7 @@ def test_two_roles_over_the_same_members_agree_on_label_ids():
     definition["documents"]["velocity-analysis"]["payload"]["inputs"]["again"] = {"kind": "dataset"}
     analyze = definition["steps"]["analyze"]["inputs"]
     analyze["again"] = deepcopy(analyze["states"])
-    plan = compile_project(Project.model_validate(definition), operations=_operations())
+    plan = compile_project(Project.model_validate(definition), application_registries(operations=_operations()))
     (run,) = (run for run in plan.rows if isinstance(run, PlannedAnalyzeRun))
     states, again = ([binding.member.labels for binding in run.inputs[role]] for role in ("states", "again"))
     assert states == again
@@ -120,7 +121,7 @@ def test_an_evaluate_subject_lists_two_synthesize_steps_with_an_input_axis():
         "inputs": {"subject": [{"step": "synthesize-controller"}, {"step": "synthesize-other"}]},
         "sweep": {"axes": {"controller": {"input": "subject"}}},
     }
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert not [problem for problem in plan.diagnostics if problem.step == "both"], plan.diagnostics
     both = {run.label: run.request_id for run in plan.runs if run.key.step == "both"}
     assert set(both) == {"Synthesize controller", "Other controller"} and len(set(both.values())) == 2
@@ -138,7 +139,7 @@ def test_an_analyze_model_input_lists_two_train_steps():
         gain = raw["steps"]["gain"]
         gain["inputs"]["model"] = [{"step": step, "checkpoint": "last"} for step in models]
         gain["sweep"]["axes"] |= {"model": {"input": "model"}} if axis else {}
-        return compile_project(Project.model_validate(raw), operations=_operations())
+        return compile_project(Project.model_validate(raw), application_registries(operations=_operations()))
 
     one, both = plan_of(["train"]), plan_of(["train", "train-b"])
     assert not one.diagnostics and not both.diagnostics, (one.diagnostics, both.diagnostics)
@@ -154,7 +155,7 @@ def test_an_analyze_model_input_lists_two_train_steps():
 
 
 def _evaluations(definition):
-    plan = compile_project(Project.model_validate(definition), operations=_operations())
+    plan = compile_project(Project.model_validate(definition), application_registries(operations=_operations()))
     rows = {row.key.row: row for row in plan.rows if row.key.step == "conditions"}
     problems = [problem for problem in plan.diagnostics if problem.step == "conditions"]
     assert not problems, problems
@@ -188,7 +189,7 @@ def test_an_update_axis_on_some_subjects_keeps_every_run_and_adds_one_per_update
         definition["steps"]["analyze"]["inputs"]["states"] = [{"step": "conditions"} | (
             {"where": {"rule": rule}} if rule is not None else {}
         )]
-        plan = compile_project(Project.model_validate(definition), operations=_operations())
+        plan = compile_project(Project.model_validate(definition), application_registries(operations=_operations()))
         assert not plan.diagnostics, plan.diagnostics
         return {element.key.name: element.request_id for element in plan.elements.values() if element.key.run.step == "analyze"}
 
@@ -198,7 +199,7 @@ def test_an_update_axis_on_some_subjects_keeps_every_run_and_adds_one_per_update
               for binding in run.inputs["states"]}
     assert len(chosen) == len(after)
     swept["steps"]["analyze"]["inputs"]["states"] = [{"step": "conditions", "where": {"rule": "model=train_b update=4"}}]
-    plan = compile_project(Project.model_validate(swept), operations=_operations())
+    plan = compile_project(Project.model_validate(swept), application_registries(operations=_operations()))
     (run,) = (run for run in plan.rows if isinstance(run, PlannedAnalyzeRun))
     assert {binding.producer.row for binding in run.inputs["states"]} == {f"{row}--update=4" for row in picked}
 

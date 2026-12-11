@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 import numpy as np
 import pytest
 
-from feedbax.application.bundle import new_application_registry_bundle
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from feedbax.compiler.model_signals import boundary_signal_port
 from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.project import Project
@@ -48,7 +48,7 @@ def test_evaluate_declares_its_saved_result(retention, tmp_path):
     registry.seal()
     plan = compile_project(
         Project.model_validate(evaluation_project(retention)),
-        operations=registry.operations, components=registry.components,
+        application_registries(operations=registry.operations, components=registry.components),
     )
     assert not plan.diagnostics
     (row,) = plan.runs
@@ -115,7 +115,7 @@ def test_figure_and_table_read_named_evaluate_fields_before_run(tmp_path, monkey
         "base": {"document": "recorded"}, "inputs": {"states": {"step": "rollout"}},
     }
     project = Project.model_validate(authored)
-    plan = compile_project(project)
+    plan = compile_project(project, application_registries())
     assert not plan.diagnostics, plan.diagnostics
     run = RunKey("default", "recorded", "default")
     assert {key for key in plan.elements if key.run == run} == {
@@ -176,7 +176,7 @@ def test_stack_omissions_use_the_same_named_problem_in_plan_and_the_catalog(tmp_
         "inputs": {"states": [{"step": "rollout"}, {"step": "reference"}]},
     }
     project = Project.model_validate(authored)
-    plan = compile_project(project)
+    plan = compile_project(project, application_registries())
     by_element = {problem.element: problem for problem in plan.diagnostics}
     assert len(plan.diagnostics) == len(by_element) == 2, plan.diagnostics
     assert by_element["filter"].path == "payload.operations.filter.params.selection.values.coordinate"

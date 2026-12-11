@@ -24,9 +24,9 @@ from feedbax.persistence.content_retention import _read_index
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.store_sync import sync_store
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.persistence.canonical_evaluate import evaluation_manifest_id, states_ref
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.trial_replay import trial_rows
 from tests.support.saved_project import save_project
 from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until, run_rows
@@ -53,7 +53,7 @@ def _trained(host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     jobs = JobService(host, new_application_registry_bundle())
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     save_project(folders.root / PROJECT, Project.model_validate(_definition()))
     plan = folders.read_plan(PROJECT, revision=None)
     runs = {run.kind: run for run in plan.plan.runs}

@@ -17,11 +17,12 @@ from feedbax.mechanics.analytical_plant import AnalyticalMusculoskeletalPlant
 from feedbax.mechanics.skeleton.arm import TwoLinkArm
 from feedbax.builtins.models.networks import PopulationStructure
 from feedbax.models.controllers import recurrent_controller
+from tests.support.application_registry import application_registries, installed_component_registry
 from tests.support.graph_compiler_test_support import spec_to_graph
 
 
 def _registry_cases() -> list[str]:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     return [
         component_type
         for component_type in registry.executable_names()
@@ -277,7 +278,7 @@ def _roundtrip_registry(component_type: str, monkeypatch: pytest.MonkeyPatch) ->
         penzai.register_penzai_builder(
             "test_roundtrip_sigmoid", lambda _: pz.nn.Elementwise(jax.nn.sigmoid)
         )
-    return ComponentRegistry()
+    return installed_component_registry()
 
 
 _SHARDS = 12
@@ -297,7 +298,7 @@ def test_registered_buildable_component_params_round_trip(shard: int) -> None:
 
 
 def _component_params_round_trip(component_type: str, registry: ComponentRegistry) -> None:
-    restore_registry = ComponentRegistry()
+    restore_registry = installed_component_registry()
     meta = registry.get(component_type)
     assert meta is not None
     baseline_params = _contextualize_params(component_type, None, deepcopy(meta.default_params))
@@ -348,7 +349,7 @@ def _component_params_round_trip(component_type: str, registry: ComponentRegistr
 
 
 def test_two_link_arm_nondefault_lengths_round_trip() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     spec = GraphSpec(
         nodes={
             "arm": ComponentSpec(
@@ -360,7 +361,7 @@ def test_two_link_arm_nondefault_lengths_round_trip() -> None:
         }
     )
 
-    restored = spec_to_graph(graph_to_spec(spec_to_graph(spec, registry)), registry)
+    restored = spec_to_graph(graph_to_spec(spec_to_graph(spec, registry), registry), registry)
     arm = restored.nodes["arm"].plant.skeleton
     assert isinstance(arm, TwoLinkArm)
     assert jnp.allclose(arm.l, jnp.asarray([0.41, 0.29]))
@@ -368,7 +369,7 @@ def test_two_link_arm_nondefault_lengths_round_trip() -> None:
 
 @pytest.mark.parametrize("solver_params", [{}, {"solver_type": "tsit5"}], ids=["default", "tsit5"])
 def test_analytical_plant_authored_contract_round_trips(solver_params: dict[str, str]) -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     params = {
         "dt": 0.02,
         "n_steps": 4,
@@ -390,7 +391,7 @@ def test_analytical_plant_authored_contract_round_trips(solver_params: dict[str,
     )
 
     first = spec_to_graph(spec, registry)
-    serialized = graph_to_spec(first)
+    serialized = graph_to_spec(first, registry)
     assert serialized.nodes["plant"].params == params
     restored = spec_to_graph(serialized, registry).nodes["plant"]
     assert isinstance(restored.plant, AnalyticalMusculoskeletalPlant)
@@ -411,7 +412,7 @@ def test_analytical_plant_authored_contract_round_trips(solver_params: dict[str,
     ],
 )
 def test_channel_rejects_noncanonical_noise_spellings(params: dict[str, Any]) -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     spec = GraphSpec(
         nodes={
             "channel": ComponentSpec(
@@ -448,8 +449,8 @@ def test_programmatic_recurrent_controller_graph_round_trips() -> None:
         dtype=jnp.float16,
         key=jax.random.PRNGKey(0),
     )
-    spec = graph_to_spec(network)
-    roundtrip = graph_to_spec(spec_to_graph(spec, ComponentRegistry()))
+    spec = graph_to_spec(network, application_registries().components)
+    roundtrip = graph_to_spec(spec_to_graph(spec, installed_component_registry()), application_registries().components)
 
     assert roundtrip == spec
     assert roundtrip.nodes["cell"].params["dtype"] == "float16"
@@ -467,8 +468,8 @@ def test_compiled_graph_input_shapes_are_rebuilt_from_input_prototypes() -> None
         output_bindings={"response": ("drive", "output")},
     )
     prototypes = {("drive", "input"): jax.ShapeDtypeStruct((2, 3), jnp.float32)}
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     graph = spec_to_graph(spec, registry, prototypes)
-    encoded = graph_to_spec(graph)
+    encoded = graph_to_spec(graph, registry)
     restored = spec_to_graph(encoded, registry, prototypes)
     assert graph.input_shapes == restored.input_shapes == {"command": (2, 3)}

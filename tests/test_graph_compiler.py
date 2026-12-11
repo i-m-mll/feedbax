@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from tests.support.application_registry import installed_component_registry
 from tests.support.component_owners import register_owners
 
 import pytest
@@ -16,7 +17,6 @@ from feedbax.compiler import (
     compile_graph,
 )
 from feedbax.compiler.serialization import graph_to_spec
-from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.component_history import Change, History
 from feedbax.contracts.component import PortType
 from feedbax.contracts.portable import ComponentOptions, Ports
@@ -36,13 +36,13 @@ from feedbax.runtime.graph import init_state_from_component
 
 def _owner_registry(owner, history=None):
     owner.component_history = history
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     register_owners(registry, "example", owner)
     return registry
 
 
 def test_replacing_a_removed_node_does_not_reuse_its_trainability() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
 
     def compile_linear(**params):
         spec = GraphSpec(
@@ -96,7 +96,7 @@ def _document() -> GraphDocument:
 
 
 def test_compile_graph_is_deterministic_and_records_runtime_key_order() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
 
     first = compile_graph(_document(), registry)
     second = compile_graph(_document(), registry)
@@ -147,7 +147,7 @@ def test_compile_rejects_competing_drivers_before_realization(
     graph = GraphSpec.model_validate(raw)
 
     with pytest.raises(GraphCompilationError) as caught:
-        compile_graph(GraphDocument(graph=graph), ComponentRegistry())
+        compile_graph(GraphDocument(graph=graph), installed_component_registry())
 
     (diagnostic,) = caught.value.record.diagnostics
     assert diagnostic.phase is CompilerPhase.STRUCTURAL_PARSING
@@ -183,7 +183,7 @@ def test_compile_failure_is_a_stable_source_mapped_phase_diagnostic() -> None:
     with pytest.raises(GraphCompilationError) as caught:
         compile_graph(
             GraphDocument(graph=graph),
-            ComponentRegistry(),
+            installed_component_registry(),
         )
 
     record = caught.value.record
@@ -204,7 +204,7 @@ def test_compile_graph_refuses_earlier_graph_schemas(version) -> None:
     payload["schema_version"] = version
 
     with pytest.raises(GraphCompilationError) as caught:
-        compile_graph(GraphDocument(graph=payload), ComponentRegistry())
+        compile_graph(GraphDocument(graph=payload), installed_component_registry())
 
     (diagnostic,) = caught.value.record.diagnostics
     assert diagnostic.phase is CompilerPhase.STRUCTURAL_PARSING
@@ -234,7 +234,7 @@ def test_compiler_generated_adapter_has_truthful_source_map_origin() -> None:
 
     compiled = compile_graph(
         GraphDocument(graph=graph),
-        ComponentRegistry(),
+        installed_component_registry(),
     )
 
     adapter_id, _ = compiled.resolved.graph.input_bindings["disturbance"]
@@ -406,7 +406,7 @@ def test_unknown_component_version_points_to_nested_authored_node() -> None:
         output_bindings={"output": ("nested", "output")},
     )
     with pytest.raises(GraphCompilationError) as caught:
-        compile_graph(GraphDocument(graph=graph), ComponentRegistry())
+        compile_graph(GraphDocument(graph=graph), installed_component_registry())
     diagnostic = caught.value.record.diagnostics[0]
     assert diagnostic.source_anchor.authored_path == "/graph/subgraphs/nested/nodes/gain"
     assert "999" in diagnostic.observed_condition

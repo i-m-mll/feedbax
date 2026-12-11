@@ -277,12 +277,9 @@ def _fixture_consumers(root: Path, fixture: str) -> tuple[set[str], set[str], bo
 
 
 def _component_projection(root: Path) -> dict[str, tuple[str, ...] | None] | None:
-    from feedbax.component_registry import ComponentRegistry
+    from feedbax.application.composition import load_application
 
-    registry = ComponentRegistry()
-    if not hasattr(registry, "component_source_paths"):
-        return None
-    return registry.component_source_paths(root)
+    return load_application().bundle.components.component_source_paths(root)
 
 
 def _component_literal_witnesses(root: Path, ids: set[str]) -> list[str]:

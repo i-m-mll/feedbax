@@ -4,8 +4,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-
-from feedbax.application.composition import load_application
 from feedbax.contracts.jobs import ReplayTrials
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.model_document import DelayAttachment, ModelTime
@@ -25,6 +23,7 @@ from tests.support.documents import editing
 from tests.support.host import run_rows
 from tests.support.trial_replay import trial_rows
 from tests.support.saved_project import save_project
+from tests.support.application_registry import application_registries
 
 
 @pytest.fixture
@@ -46,12 +45,9 @@ _B = np.vstack((_DT**2 / 2 * np.eye(2), _DT * np.eye(2)))
 
 
 def test_shipped_point_mass_lowers_to_the_hold_transition_and_feedback_taps():
-    bundle = load_application().bundle
+    bundle = application_registries()
     project = load_shipped_projects()["point-mass-reaching"]
-    plan = compile_project(
-        project, source_runs=(_EVALUATE,), components=bundle.components, functions=bundle.expression_functions,
-        python_tasks=bundle.python_tasks, synthesis_methods=bundle.synthesis_methods,
-    )
+    plan = compile_project(project, bundle, source_runs=(_EVALUATE,))
     assert not plan.diagnostics, plan.diagnostics
     run = plan.row(_SYNTHESIS)
     assert isinstance(run, PlannedRun)
@@ -137,9 +133,9 @@ def test_shipped_synthesize_then_evaluate_attains_the_riccati_cost(host, tmp_pat
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    bundle = load_application().bundle
+    bundle = application_registries()
     project = "point-mass-reaching"
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     save_project(folders.root / project, load_shipped_projects()[project])
     jobs = JobService(host, bundle)
     plan = folders.read_plan(project, revision=None, source_runs=(_EVALUATE,))
@@ -220,7 +216,7 @@ def test_trained_matrix_gains_publish_checkpoints_and_replay_exact_best(host, tm
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    bundle = load_application().bundle
+    bundle = application_registries()
     raw = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
     source = raw["steps"]
     documents = raw["documents"]
@@ -254,7 +250,7 @@ def test_trained_matrix_gains_publish_checkpoints_and_replay_exact_best(host, tm
     ranked["sweep"] = {"axes": {"subject": {"input": "subject"}}}
     raw["steps"] = {"fit": train, "fixed": fixed, "ranked": ranked}
 
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "trained-scene"
     save_project(folders.root / project, Project.model_validate(raw))
     jobs = JobService(host, bundle)
@@ -284,7 +280,7 @@ def test_trained_matrix_gains_publish_checkpoints_and_replay_exact_best(host, tm
 
 
 def test_an_evaluate_plans_over_a_model_holding_an_identity():
-    bundle = load_application().bundle
+    bundle = application_registries()
     project = load_shipped_projects()["point-mass-reaching"]
     with editing(project, "point-mass-controller") as model:
         interior = model["interior"]["components"]["controller"]["interior"]
@@ -294,8 +290,5 @@ def test_an_evaluate_plans_over_a_model_holding_an_identity():
             "source": {"owner": "component", "component": "relay", "port": "output"}, "target": write["target"],
         }
         write["target"] = {"owner": "component", "component": "relay", "port": "input"}
-    plan = compile_project(
-        project, source_runs=(_EVALUATE,), components=bundle.components, functions=bundle.expression_functions,
-        python_tasks=bundle.python_tasks, synthesis_methods=bundle.synthesis_methods,
-    )
+    plan = compile_project(project, bundle, source_runs=(_EVALUATE,))
     assert not plan.diagnostics, plan.diagnostics

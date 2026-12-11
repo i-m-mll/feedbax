@@ -4,8 +4,6 @@ import json
 
 import numpy as np
 import pytest
-
-from feedbax.application.composition import load_application
 from feedbax.contracts.studio_project import StudioProjectCreateFiles
 from feedbax.contracts.receipt_validity import ResultReplay
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
@@ -21,6 +19,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import saved_step_guards
 from tests.support.host import job_row, token, wait_until
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_stored_train_payload
+from tests.support.application_registry import application_registries
 
 _UPDATES = 12
 _TRAIN = RunKey("default", "train", "default")
@@ -33,11 +32,8 @@ def host(inline_host):
 
 
 def _folders(tmp_path, name):
-    registries = load_application().bundle
-    return ProjectFolderService(
-        tmp_path / name, components=registries.components, functions=registries.expression_functions,
-        python_tasks=registries.python_tasks, training_methods=registries.training_methods,
-    )
+    registries = application_registries()
+    return ProjectFolderService(tmp_path / name, registries)
 
 
 def _saved(folders, guards=(), *, name="guarded", evaluate=False):
@@ -75,7 +71,7 @@ def test_a_guarded_run_until_then_resume_is_the_uninterrupted_request(host, tmp_
     """Run until 6 under a guard on the last update; the guard is not checked there, fails the Resume at the last
     update with a checkpoint, and a Resume once it is removed completes the one request as an uninterrupted run does."""
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    registries = load_application().bundle
+    registries = application_registries()
     jobs = JobService(host, registries)
     folders = _folders(tmp_path, "guarded")
     guard = {"holds": "train_loss < 0", "from": _UPDATES}
@@ -145,7 +141,7 @@ def test_guards_enter_no_request_and_a_bad_guard_is_a_problem_on_the_step(host, 
     assert problems == {
         ("train", "guards.0.holds"), ("train", "guards.1.holds"), ("train", "guards.2.through"), ("train", "guards.3"),
     }
-    jobs = JobService(host, load_application().bundle)
+    jobs = JobService(host, application_registries())
     (item,) = jobs.admit_plan(folders, broken, run_keys=(_TRAIN,), token="refused").items
     assert item.disposition == "rejected" and item.reason.startswith("cannot_run guards.0.holds")
 
@@ -172,7 +168,7 @@ def test_a_guard_holds_at_every_update_of_its_range_for_every_replicate():
 def test_a_launch_with_another_until_or_guards_attaches_to_the_live_attempt(host, tmp_path):
     from tests.support.inline_host import deliveries_held
 
-    jobs = JobService(host, load_application().bundle)
+    jobs = JobService(host, application_registries())
     folders = _folders(tmp_path, "live")
     reviewed = _saved(folders, name="live")
     with deliveries_held():
@@ -191,7 +187,7 @@ def test_a_segment_shorter_than_five_updates_rechecks_equal(host, tmp_path, monk
     """A Train stopped within five updates of its start or its end and resumed keeps a complete witness of each
     segment, so its result's environment recheck is equal."""
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    registries = load_application().bundle
+    registries = application_registries()
     jobs = JobService(host, registries)
     folders = _folders(tmp_path, "short")
     reviewed = _saved(folders, name="short")
@@ -211,7 +207,7 @@ def test_a_segment_shorter_than_five_updates_rechecks_equal(host, tmp_path, monk
 @pytest.mark.real_process("The worker process must really stop at the update and leave a readable checkpoint.")
 def test_a_real_worker_runs_until_an_update_and_leaves_its_checkpoint(private_host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    jobs = JobService(private_host, load_application().bundle)
+    jobs = JobService(private_host, application_registries())
     folders = _folders(tmp_path, "real")
     reviewed = _saved(folders, name="real")
     (item,) = jobs.admit_plan(folders, reviewed, run_keys=(_TRAIN,), token=token("real"), until=5).items

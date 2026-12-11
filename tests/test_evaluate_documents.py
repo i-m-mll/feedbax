@@ -13,6 +13,7 @@ from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import LastMember
 from tests.support.evaluate_documents import MASS, TASK, _based, _data, _model, _reads, with_mass, with_push
 from tests.support.saved_project import save_project
+from tests.support.application_registry import application_registries
 
 # Request identities for the shipped point-mass fixture, with Model defaults filled and keyed Task trials.
 # These witnesses hold the same changes expressed on the Evaluate step or in its Model and Task documents.
@@ -37,7 +38,7 @@ UNPAIRED_TASK = "Model input 'target_pos' needs a Task signal."
 
 
 def _plan(data):
-    return compile_project(Project.model_validate(data))
+    return compile_project(Project.model_validate(data), application_registries())
 
 
 def _ids(data):
@@ -223,7 +224,7 @@ def test_evaluate_ungroup_eligibility_reads_the_selected_axis_model(tmp_path):
         "open": {},
         "blocked": {"patches": {default: {"op": "add", "value": {"value": 1.0}}}},
     }}}}
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     project = "ungroup-axis-value"
     save_project(folders.root / project, Project.model_validate(data))
     snapshot = folders.read(project)
@@ -278,7 +279,7 @@ def test_an_incremental_plan_follows_the_documents_an_evaluation_reads():
     _based(data, "model-2", with_push(_model(data)))
     _reads(data, "check", "model", "model-2")
     memo = ProjectPlanMemo()
-    compile_project(Project.model_validate(data), memo=memo)
+    compile_project(Project.model_validate(data), application_registries(), memo=memo)
     for change in (
         lambda: with_mass(data["documents"]["model"]["payload"], 3.0),
         lambda: _based(data, "model-3", with_mass(_model(data), 4.0)) or _reads(data, "fee", "model", "model-3"),
@@ -286,8 +287,8 @@ def test_an_incremental_plan_follows_the_documents_an_evaluation_reads():
     ):
         change()
         project = Project.model_validate(data)
-        assert {run.key.step: run.request_id for run in compile_project(project, memo=memo).runs} == {
-            run.key.step: run.request_id for run in compile_project(project).runs
+        assert {run.key.step: run.request_id for run in compile_project(project, application_registries(), memo=memo).runs} == {
+            run.key.step: run.request_id for run in compile_project(project, application_registries()).runs
         }
 
 

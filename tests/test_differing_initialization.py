@@ -39,7 +39,7 @@ def _project(source="feedbax.GRU", target=_MODULATED, *, hidden_size=4, **inline
 
 
 def _plan(bundle, data):
-    plan = compile_project(Project.model_validate(data), components=bundle.components)
+    plan = compile_project(Project.model_validate(data), bundle)
     assert not plan.diagnostics, plan.diagnostics
     return {run.key.step: run for run in plan.runs}
 
@@ -101,10 +101,7 @@ def _run(bundle, raw, host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1)
-    folders = ProjectFolderService(
-        tmp_path / "projects", components=bundle.components, functions=bundle.expression_functions,
-        python_tasks=bundle.python_tasks, training_methods=bundle.training_methods,
-    )
+    folders = ProjectFolderService(tmp_path / "projects", bundle)
     save_project(folders.root / "modulated", Project.model_validate(raw))
     reviewed = folders.read_plan("modulated", revision=None)
     assert not reviewed.plan.diagnostics, reviewed.plan.diagnostics

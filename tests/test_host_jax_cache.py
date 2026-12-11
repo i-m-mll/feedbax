@@ -62,18 +62,19 @@ def count(name, **kwargs):
 jax.monitoring.register_event_listener(count)
 jax_cache.install(private_directory(Path(os.environ[JAX_CACHE_ENV])))
 
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.jobs import JobService
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.application_registry import new_application_registry_bundle
 from tests.support.host import job_row, wait_until
 from tests.support.inline_host import inline_host_at
 
 projects, root = map(Path, sys.argv[1:])
-folders = ProjectFolderService(projects)
+registries = new_application_registry_bundle()
+folders = ProjectFolderService(projects, registries)
 plan = folders.read_plan("reach", revision=None)
 (run,) = plan.plan.runs
 with inline_host_at(root) as host:
-    (item,) = JobService(host, new_application_registry_bundle()).admit_plan(
+    (item,) = JobService(host, registries).admit_plan(
         folders, plan, run_keys=(run.key,), token="train"
     ).items
     wait_until(lambda: job_row(host, item.job_id, "succeeded"))

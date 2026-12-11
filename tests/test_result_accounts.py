@@ -11,7 +11,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from feedbax import _secure_fs, result_accounts
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.code_validity import AttemptProvenance, CodeTrace, ReceiptEvidence, SourcePath, SourceSnapshot
 from feedbax.contracts.effective_success import Product
@@ -32,6 +31,7 @@ from tests.support.host import job_row, token, wait_until
 from tests.support.object_memo import forget_read_objects, in_host_process
 from tests.support.saved_project import save_project
 from web.e2e.studio.fixtures.report_task_names import report_task_names_project
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 
 
 @pytest.fixture
@@ -306,7 +306,7 @@ def test_a_figure_read_and_a_run_read_only_the_results_they_need(host, tmp_path,
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    save_project(ProjectFolderService(tmp_path).root / "reports", report_task_names_project())
+    save_project(ProjectFolderService(tmp_path, application_registries()).root / "reports", report_task_names_project())
     store = ImmutableArtifactBlobProvider(tmp_path / "reports" / "results")
     path = "/api/projects/reports"
 

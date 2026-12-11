@@ -32,6 +32,11 @@ from feedbax.contracts.component import (
 )
 from feedbax.contracts.graph import GraphSpec, StudioTaskBindingSpec
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from feedbax.component_registry import ComponentRegistry
+
 
 class StudioSchemaModel(BaseModel):
     """Base model for static Studio schema records."""
@@ -82,7 +87,7 @@ def validate_graph_connection_schema(
     base_path: str = "",
     task_binding_spec: Optional[StudioTaskBindingSpec] = None,
     *,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
     _resolution: GraphParameterResolution | None = None,
 ) -> list[SchemaValidationIssue]:
     """Validate graph wires against provider-owned port schema records."""
@@ -117,7 +122,7 @@ def _validate_local_connections(
     base_path: str,
     task_binding_spec: StudioTaskBindingSpec | None,
     *,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
 ) -> list[SchemaValidationIssue]:
     graph = resolution.graph
     ports = _enumerate_graph_ports(
@@ -241,7 +246,7 @@ def _validate_local_connections(
 
 
 def _missing_subgraph_issues(
-    graph: GraphSpec, base_path: str, *, component_registry: Any
+    graph: GraphSpec, base_path: str, *, component_registry: ComponentRegistry
 ) -> list[SchemaValidationIssue]:
     registry = component_registry
     subgraphs = graph.subgraphs or {}
@@ -390,7 +395,7 @@ def _dynamic_port_arity_issues(
     task_binding_spec: Optional[StudioTaskBindingSpec],
     base_path: str,
     *,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
 ) -> list[SchemaValidationIssue]:
     issues: list[SchemaValidationIssue] = []
     for node_id, node in graph.nodes.items():
@@ -479,7 +484,7 @@ def _enumerate_graph_ports(
     graph: GraphSpec,
     task_binding_spec: Optional[StudioTaskBindingSpec] = None,
     *,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
     resolution: GraphParameterResolution | None = None,
 ) -> list[PortSchema]:
     registry = component_registry
@@ -595,7 +600,7 @@ def _port_schema(
     direction: Literal["input", "output"],
     port_type: Optional[PortType],
     subgraph: Optional[GraphSpec] = None,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
 ) -> PortSchema:
     port_id = f"port:{node_id}.{port}:{direction}"
     dtype = port_type.dtype if port_type is not None else None
@@ -731,7 +736,7 @@ def _subgraph_boundary_value_schema(
     port: str,
     direction: Literal["input", "output"],
     *,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
 ) -> Optional[ValueSchema]:
     if subgraph is None:
         return None

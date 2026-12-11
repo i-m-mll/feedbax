@@ -150,13 +150,14 @@ def without_authored_key(value: dict, path: AuthoredKeyPath) -> dict:
     return edited
 
 
-def restated_default_advice(project: TextProject) -> tuple[RestatedDefaultAdvice, ...]:
+def restated_default_advice(
+    project: TextProject, regions: StoredRegionRegistries,
+) -> tuple[RestatedDefaultAdvice, ...]:
     """Report each removable field at its file and pointer using the normal file reader.
 
     The writer omits every value equal to its default, so only a key it leaves out can be removable; each such key is
     confirmed by reading the file without it.
     """
-    regions = StoredRegionRegistries()
     protected = protected_project_fields(project.project, registries=regions)
     written = dump_text_project(project.project, project.configuration, registries=regions)
     advice = []

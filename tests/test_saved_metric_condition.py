@@ -2,7 +2,6 @@
 
 import pytest
 
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.contracts.jobs import JobStatus
 from feedbax.contracts.project import Project
 from feedbax.contracts.run_rule import metric_condition_holds
@@ -17,6 +16,7 @@ from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.host import job_row, token, wait_until
 from tests.support.saved_project import save_project
 from tests.support.saved_update_series import definition
+from tests.support.application_registry import new_application_registry_bundle
 
 
 @pytest.fixture
@@ -28,7 +28,7 @@ def test_final_metric_condition_excludes_one_replicated_candidate(host, tmp_path
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     bundle = new_application_registry_bundle()
-    folders = ProjectFolderService(tmp_path / "projects", operations=bundle.operations)
+    folders = ProjectFolderService(tmp_path / "projects", bundle)
     jobs = JobService(host, bundle)
     service = ProjectPlanService(folders, jobs)
     raw = definition("last")

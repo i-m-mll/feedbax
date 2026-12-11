@@ -69,16 +69,12 @@ class TemplateBuilderIssue:
 
 class ComponentRegistry:
     def __init__(
-        self, declarations: Iterable[tuple[type[ComponentOwner], DistributionSource]] | None = None,
+        self, declarations: Iterable[tuple[type[ComponentOwner], DistributionSource]],
     ) -> None:
         self._components = DeclarationRegistry[DeclaredComponent]("component")
         self._component_migrations: Dict[tuple[str, int | str | None], ComponentMigration] = {}
         self._migration_owners: Dict[str, set[str]] = {}
         self._history_names: dict[str, type] = {}
-        if declarations is None:
-            from feedbax.plugins.bootstrap import installed_declarations
-
-            declarations = installed_components(installed_declarations())
         self.register_declarations(declarations)
 
     def register_declarations(
@@ -147,7 +143,7 @@ class ComponentRegistry:
             {name: meta.revision for name, meta in components.items()},
         )
         for target in changed_targets.intersection(components.keys()):
-            state = components.resolve(target).value
+            state = components.record(target).value
             components.replace_value(
                 target, self._with_migrations(state, self._migration_infos_for_target(target, migrations.values())),
             )
@@ -195,7 +191,7 @@ class ComponentRegistry:
         self._components.seal()
 
     def declaration_record(self, key: str) -> ResolvedDeclaration[DeclaredComponent]:
-        return self._components.resolve(key)
+        return self._components.record(key)
 
     def _component(self, key: str) -> DeclaredComponent | None:
         try:

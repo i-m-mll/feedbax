@@ -45,7 +45,7 @@ def recurrent_controller(
     """
     from feedbax.compiler.graph import GraphDocument, compile_graph
     from feedbax.builtins.templates.templates import recurrent_controller_template_graph
-    from feedbax.component_registry import ComponentRegistry
+    from feedbax.application.composition import load_application
     from feedbax.builtins.models.networks import (
         LeakyRNNCell,
         VanillaRNN,
@@ -85,7 +85,7 @@ def recurrent_controller(
         dtype=jnp.dtype(dtype if dtype is not None else jnp.float32).name,
     )
     keys = dict(zip(("cell", "encoder", "readout"), jr.split(key, 3), strict=True))
-    registry = ComponentRegistry()
+    registry = load_application().bundle.components
     return compile_graph(
         GraphDocument(graph=spec),
         registry,

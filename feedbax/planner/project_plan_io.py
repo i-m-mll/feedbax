@@ -311,8 +311,7 @@ def _load_sources(
                 raise ValueError(f"Input source names the wrong producer for {key!r}")
     return PlanSourceIndex(
         SourceSnapshot(
-            project, file.variant_sites, sweeps,
-            operations=registries.operations, training_methods=registries.training_methods,
+            project, file.variant_sites, sweeps, registries,
         ), bindings,
         {name: b64decode(data, validate=True) for name, data in file.externals.items()},
     )

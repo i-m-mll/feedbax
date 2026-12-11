@@ -16,6 +16,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
 from tests.support.browser_seed_actions import NonSeed
+from tests.support.application_registry import application_registries
 
 
 def figure_samples(view: SuccessView, figure: str) -> list[dict]:
@@ -33,7 +34,7 @@ def figure_samples(view: SuccessView, figure: str) -> list[dict]:
 
 def main(instance: str, project: str, alignment: str, figure: str) -> None:
     paths = AppPaths.resolve(instance_root=Path(instance))
-    _, location = ProjectFolderService(paths.web / "projects").open_native_id(project)
+    _, location = ProjectFolderService(paths.web / "projects", application_registries()).open_native_id(project)
     store = location.path / "results"
     view = SuccessView(ImmutableArtifactBlobProvider(store))
     jobs = HostClient(paths.host, interpreter=None).jobs_snapshot(project=project, start_host=False)["jobs"]

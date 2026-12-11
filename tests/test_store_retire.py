@@ -11,7 +11,6 @@ import time
 
 import pytest
 
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.effective_success import INDEX_REF, decode_success_index
@@ -33,6 +32,7 @@ from tests.support.commands import backend, command
 from tests.support.host import job_row, token, wait_until, run_rows
 from tests.support.project_analyze_plan import _project
 from tests.support.saved_project import save_project
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 
 
 @dataclass(frozen=True)
@@ -80,7 +80,7 @@ def stores(module_inline_host, tmp_path_factory) -> Stores:
     os.environ.setdefault("JAX_PLATFORMS", "cpu")
     root = tmp_path_factory.mktemp("retire")
     results = root / "results"
-    folders = ProjectFolderService(root / "projects")
+    folders = ProjectFolderService(root / "projects", application_registries())
     jobs = JobService(host, new_application_registry_bundle())
     ImmutableArtifactBlobProvider(results).store_id
     empty = _copy(results, root / "empty")
@@ -209,7 +209,7 @@ def _check(store: ImmutableArtifactBlobProvider) -> None:
 def test_retiring_a_hosts_jobs_leaves_the_store_as_it_was(stores, module_inline_host, tmp_path):
     """The stray set's shape: the jobs one Host ran between two times, selected from its database."""
     store = _store(stores, stores.full, tmp_path)
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = _save(folders, "base", _project(), store.root)
     window = [
         "--host-db", str(stores.host_db),
@@ -502,7 +502,7 @@ def _state(root: Path) -> dict:
 
 def test_the_json_listing_names_exactly_what_an_apply_removes(stores, inline_host, tmp_path):
     store = _store(stores, stores.rerun, tmp_path)
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = _save(folders, "p", _project(), store.root)
     selectors = [
         argument for attempt in (*stores.base_attempts, stores.rerun_attempt, stores.attempts["render-0"])

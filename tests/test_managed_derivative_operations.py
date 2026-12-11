@@ -247,10 +247,7 @@ def test_saved_derivative_operations_use_exact_model_task_and_rollout(private_ho
     restart(host)
     host.policy(compute=1, light=1)
     registry = asyncio.run(compose_application()).bundle
-    folders = ProjectFolderService(
-        tmp_path / "projects", components=registry.components, operations=registry.operations,
-        functions=registry.expression_functions, python_tasks=registry.python_tasks,
-    )
+    folders = ProjectFolderService(tmp_path / "projects", registry)
     project = "derivatives"
     save_project(folders.root / project, _project())
     review = folders.read_plan(project, revision=None)
@@ -456,10 +453,7 @@ def test_the_library_of_an_analyze_step_without_states_lists_the_operations(inli
     _install_external_package(tmp_path / "installed", monkeypatch)
     registry = asyncio.run(compose_application()).bundle
     projects = tmp_path / "projects"
-    folders = ProjectFolderService(
-        projects, components=registry.components, operations=registry.operations,
-        functions=registry.expression_functions, python_tasks=registry.python_tasks,
-    )
+    folders = ProjectFolderService(projects, registry)
     save_project(folders.root / "derivatives", _project())
     revision = folders.read_plan("derivatives", revision=None).revision
     with TestClient(create_app(projects_dir=projects)) as client:

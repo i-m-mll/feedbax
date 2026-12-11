@@ -37,8 +37,7 @@ def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend
 
 
 def _keep(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend, *, keep: bool) -> int:
-    from feedbax.application.stored_regions import project_holders
-    from feedbax.contracts.result_address import AddressProblem, ResultAddress
+    from feedbax.contracts.result_address import AddressProblem, ResultAddress, project_holders
     from feedbax.contracts.jobs import StudioSubmissionActor
     from feedbax.contracts.result_keeping import StudioKeptRemoved, StudioResultKeepSaved
     from feedbax.web.services.result_keeping import KeptResults, MarkedNotKept, kept_results
@@ -49,7 +48,9 @@ def _keep(args: argparse.Namespace, output: CommandOutput, backend: CommandBacke
     targets = []
     for text in args.addresses:
         try:
-            target = project_holders(project).resolve(ResultAddress.parse(text), project.steps)
+            target = project_holders(
+                project, regions=backend.state.project_folders.regions,
+            ).resolve(ResultAddress.parse(text), project.steps)
         except ValueError as error:
             output.error("unknown_address", str(error), path=text, address=text)
             return 2
@@ -106,7 +107,7 @@ def _recompute(args: argparse.Namespace, output: CommandOutput, backend: Command
 
     view = backend.read_project(args.project_dir, args.addresses, status=output.status)
     plan = view.settled.plan
-    targets = _targets(output, plan, args.addresses, None)
+    targets = _targets(output, plan, args.addresses, None, backend.state.project_folders.regions)
     if isinstance(targets, int):
         return targets
     runs: dict = {}

@@ -12,6 +12,7 @@ from tests.support.documents import editing
 from tests.support.browser_seed_actions import HomeSeed, NonSeed, print_action
 from tests.support.project_analyze_plan import _operations, _project
 from tests.support.saved_project import save_project
+from tests.support.application_registry import application_registries
 
 FIXTURES = Path(__file__).parent
 
@@ -30,7 +31,7 @@ def seed(home: str, project_id: str):
         views["profile"]["label"] = "Velocity profile"
         views["comparison"] = {**views["profile"], "label": "Velocity comparison", "figure": comparison}
     save_project(root, project, name=project_id)
-    return ProjectFolderService(root.parent).open(project_id).snapshot.project_id
+    return ProjectFolderService(root.parent, application_registries()).open(project_id).snapshot.project_id
 
 
 def seed_labels(home: str, project_id: str):
@@ -45,7 +46,7 @@ def seed_labels(home: str, project_id: str):
     })
     project.steps["report"] = Step.model_validate(json.loads((FIXTURES / "velocity-report-step.json").read_bytes()))
     save_project(root, project, name=project_id)
-    return ProjectFolderService(root.parent).open(project_id).snapshot.project_id
+    return ProjectFolderService(root.parent, application_registries()).open(project_id).snapshot.project_id
 
 
 def seed_repeat(home: str, project_id: str):
@@ -70,12 +71,12 @@ def seed_repeat(home: str, project_id: str):
         }},
     })
     save_project(root, project, name=project_id)
-    return ProjectFolderService(root.parent).open(project_id).snapshot.project_id
+    return ProjectFolderService(root.parent, application_registries()).open(project_id).snapshot.project_id
 
 
 def requests(home: str, project_id: str, revision: str):
     paths = AppPaths.resolve(instance_root=Path(home))
-    folders = ProjectFolderService(paths.web / "projects", operations=_operations())
+    folders = ProjectFolderService(paths.web / "projects", application_registries(operations=_operations()))
     plan = folders.read_plan(project_id, revision=revision).plan
     return {
         "upstream": sorted([

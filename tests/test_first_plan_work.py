@@ -9,9 +9,7 @@ import numpy as np
 import pytest
 from jax._src import core
 
-from feedbax.application.composition import load_application
 from feedbax.compiler.model_document import ResolvedModelInterface
-from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts import _request_codec, request_identity
 from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.contracts.project import Project
@@ -25,6 +23,7 @@ from feedbax.planner.project_plan import PlannedRun, compile_project
 from feedbax.tasks import document
 from feedbax.tasks.document import DocumentTask, compile_task
 from feedbax.tasks.registry import PythonTaskRegistry
+from tests.support.application_registry import application_registries, installed_component_registry
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.populated_project import SMALL, populated_project
 
@@ -63,12 +62,12 @@ def test_a_first_compile_uses_jax_only_to_evaluate_each_distinct_constant_once(m
 
     project = populated_project(SMALL)
     # Studio loads the registries, whose templates JAX computes, before it plans.
-    components = load_application().bundle.components
+    registries = application_registries()
     monkeypatch.setattr(core.EvalTrace, "process_primitive", observed)
     monkeypatch.setattr(document, "_evaluate_constant", evaluate_once)
     # A jitted operation that has already run does not reach the trace, so each runs as its primitives.
     with jax.disable_jit():
-        plan = compile_project(project, components=components)
+        plan = compile_project(project, registries)
     assert not plan.diagnostics
     assert not dispatched
     assert evaluated and set(evaluated.values()) == {1}
@@ -88,7 +87,7 @@ def test_a_compile_pairs_each_model_and_task_once(monkeypatch, first_compile):
     for steps in (SMALL, 2 * SMALL):
         paired.clear()
         first_compile()
-        assert not compile_project(populated_project(steps)).diagnostics
+        assert not compile_project(populated_project(steps), application_registries()).diagnostics
         counts.append(paired["pairs"])
     assert counts[0] == counts[1] > 0
 
@@ -116,14 +115,14 @@ def test_a_later_compile_repeats_no_pairing_preparation_or_absent_projection_of_
     monkeypatch.setattr(project_plan._Compiler, "_prepare_train_trial", prepared)
     monkeypatch.setattr(_request_codec, "_project_absent", projected)
     project = populated_project(SMALL)
-    first = compile_project(project)
+    first = compile_project(project, application_registries())
     assert counts["paired"] and counts["prepared"]
     counts.clear()
-    again = compile_project(project)
+    again = compile_project(project, application_registries())
     assert not counts
     assert again.requests == first.requests
     with jax.enable_x64(True):
-        compile_project(project)
+        compile_project(project, application_registries())
     assert counts["paired"] and counts["prepared"]
 
 
@@ -135,7 +134,7 @@ def test_a_compile_decodes_no_request(monkeypatch):
         request_identity, "decode_request", lambda *args: pytest.fail("The compile decoded a request."),
     )
     for project in (Project.model_validate(trained), populated_project(SMALL)):
-        plan = compile_project(project)
+        plan = compile_project(project, application_registries())
         assert not plan.diagnostics
         assert any(isinstance(run, PlannedRun) and run.kind == "evaluate" for run in plan.runs)
 
@@ -143,7 +142,7 @@ def test_a_compile_decodes_no_request(monkeypatch):
 def test_compiling_an_unchanged_project_again_resolves_no_path_and_scans_no_distribution(monkeypatch):
     """Every Studio replan and every job compiles; each repeat of these reads the disk for nothing."""
     project = populated_project(SMALL)
-    assert not compile_project(project).diagnostics
+    assert not compile_project(project, application_registries()).diagnostics
     counts = Counter()
     resolve, entry_points = Path.resolve, metadata.entry_points
 
@@ -157,7 +156,7 @@ def test_compiling_an_unchanged_project_again_resolves_no_path_and_scans_no_dist
 
     monkeypatch.setattr(Path, "resolve", resolving)
     monkeypatch.setattr(metadata, "entry_points", scanning)
-    assert not compile_project(project).diagnostics
+    assert not compile_project(project, application_registries()).diagnostics
     assert not counts
 
 
@@ -193,13 +192,13 @@ def test_equal_models_and_tasks_read_apart_share_one_pair(functions, first_compi
     """Caught: a pair made again for each row whose Model and Task are equal to an earlier row's."""
     source = managed_train_project()
     documents = source.steps["train"].base.inline["trial_documents"]
-    components = ComponentRegistry()
+    components = installed_component_registry()
     pairs = TrialPairs()
 
     def pair():
         model = StoredModelDocument.model_validate(source.documents[documents["model"]["document"]].payload).lower(components)
         task = StoredTaskDocument.model_validate(source.documents[documents["task"]["document"]].payload).lower()
-        paired = pairs.pair(model, task, components, functions, python_tasks=PythonTaskRegistry())
+        paired = pairs.pair(model, task, components, functions, python_tasks=PythonTaskRegistry("Python task"))
         assert isinstance(paired, TrialPair), paired
         return paired
 

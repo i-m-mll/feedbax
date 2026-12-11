@@ -11,6 +11,7 @@ from feedbax.planner.project_plan import compile_project
 from feedbax.web.app import create_app
 from tests.support.evaluate_documents import MASS
 from tests.support.saved_project import save_project
+from tests.support.application_registry import application_registries
 
 URL = "/api/projects/reach"
 
@@ -33,7 +34,7 @@ class _Project:
         return load_text_project(self.root).project
 
     def plan(self):
-        return compile_project(self.project())
+        return compile_project(self.project(), application_registries())
 
     def ids(self):
         return {run.key.step: run.request_id for run in self.plan().runs}

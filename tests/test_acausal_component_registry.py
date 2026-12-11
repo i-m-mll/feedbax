@@ -28,7 +28,6 @@ from feedbax.builtins.acausal.translational import (
     PrescribedMotion,
     VelocitySensor,
 )
-from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.acausal_interface import (
     AcausalInterfaceError,
@@ -48,6 +47,7 @@ from feedbax.compiler.builders import build_component
 from feedbax.compiler.normalization import normalize_graph_for_studio_authoring
 from feedbax.contracts.migrations import default_spec_registry
 from feedbax.web.app import create_app
+from tests.support.application_registry import installed_component_registry
 
 
 ELEMENT_TYPES = (
@@ -127,7 +127,7 @@ def test_api_components_include_acausal_elements_and_boundary_adapters(tmp_path)
 
 @pytest.mark.parametrize("element_type", ELEMENT_TYPES)
 def test_acausal_element_param_schemas_match_constructors(element_type: type[Any]) -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     meta = registry.get(f"feedbax.{element_type.__name__}")
 
     assert meta is not None
@@ -144,7 +144,7 @@ def test_physical_owner_validation_and_domain_variants_share_scientific_storage(
     from feedbax.builtins.acausal.translational import MechanicsMass
     from feedbax.contracts.domain import MECHANICS_DOMAIN_ID
 
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     for cls, domain in ((Mass, ACAUSAL_DOMAIN_ID), (MechanicsMass, MECHANICS_DOMAIN_ID)):
         owner = registry.resolve_component_spec(f"feedbax.{cls.__name__}", {}, revision=1)
         assert owner.type_id == f"feedbax.{cls.__name__}"
@@ -250,7 +250,7 @@ def test_acausal_system_outer_ports_recomputed_from_interior_adapters() -> None:
         },
     )
 
-    normalized = normalize_graph_for_studio_authoring(graph)
+    normalized = normalize_graph_for_studio_authoring(graph, component_registry=installed_component_registry())
 
     assert normalized.nodes["plant"].input_ports == ["force_cmd"]
     assert normalized.nodes["plant"].output_ports == ["position"]
@@ -284,7 +284,7 @@ def test_nested_acausal_composite_exposes_boundary_port_names() -> None:
 
 
 def test_non_causal_domain_component_cannot_be_built_by_causal_builder() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
 
     with pytest.raises(ValueError, match=ACAUSAL_DOMAIN_ID):
         build_component("mass", "feedbax.Mass", {}, component_registry=registry)

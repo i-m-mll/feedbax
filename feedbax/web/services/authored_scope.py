@@ -47,12 +47,8 @@ def preview_plan(
 ) -> ProjectPlan:
     """Compile an edited project, reusing the saved revision's compiler work for what the edit leaves unchanged."""
     return compile_project(
-        project, readers=settled.readers, source_runs=source_runs, capture_sources=capture_sources,
+        project, folders.registries, readers=settled.readers, source_runs=source_runs, capture_sources=capture_sources,
         memo=folders.plan_memo(settled.project_id),
-        operations=folders.operations, components=folders.components, functions=folders.functions,
-        python_tasks=folders.python_tasks, figure_templates=folders.figure_templates,
-        training_methods=folders.training_methods,
-        synthesis_methods=folders.synthesis_methods,
     )
 
 

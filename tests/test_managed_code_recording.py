@@ -16,7 +16,6 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from feedbax.application.composition import load_application
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.code_validity import AttemptProvenance, CodeTrace, ReceiptEvidence, SourcePath, SourceSnapshot
 from feedbax.contracts.effective_success import Product
@@ -43,6 +42,7 @@ from feedbax.persistence.evidence import read_execution_evidence, read_result_ev
 from feedbax.validity.project_admission import ProjectValidity
 from feedbax.validity.recording import WorkerRecorder, checkpoint_execution_endpoint, numerical_work
 from feedbax.validity.source import SourceCatalog, plugin_packages, source_catalog
+from tests.support.application_registry import application_registries
 
 
 def test_published_results_share_one_roster_and_retain_their_evidence(tmp_path):
@@ -192,7 +192,7 @@ def task_result(tmp_path, monkeypatch):
                     assert importlib.import_module("v2_unused").earlier() == 1
                 recorder.start_delivery()
                 with recorder.delivery("result", store.root, tmp_path / "scratch"):
-                    registries = load_application().bundle
+                    registries = application_registries()
                     selected = resolve_python_task_instance(
                         PythonTaskSelection(type="v2_task.Task", params={}), registries.python_tasks,
                     )
@@ -217,7 +217,7 @@ def task_result(tmp_path, monkeypatch):
 
 def test_installing_an_unrelated_plugin_gives_a_retained_result_no_notice(task_result):
     project, site, _, unused, unused_metadata, view, result = task_result
-    original = ProjectValidity(project, load_application().bundle)
+    original = ProjectValidity(project, application_registries())
     assert original.notice(view, result) is None
 
     unused.rename(site.parent / unused.name)
@@ -225,14 +225,14 @@ def test_installing_an_unrelated_plugin_gives_a_retained_result_no_notice(task_r
     _install_plugin(site, "v2_new_plugin", "VALUE = 42\n")
     importlib.invalidate_caches()
 
-    assert ProjectValidity(project, load_application().bundle).notice(view, result) is None
+    assert ProjectValidity(project, application_registries()).notice(view, result) is None
 
 
 def test_editing_an_imported_task_module_gives_its_current_result_a_notice(task_result):
     project, _, settings, _, _, view, result = task_result
     settings.write_text('CONDITION = "changed"\n')
 
-    observer = ProjectValidity(project, load_application().bundle)
+    observer = ProjectValidity(project, application_registries())
 
     assert observer.inspect(view, result).state == "current"
     notice = observer.notice(view, result)
@@ -282,7 +282,7 @@ def test_warm_job_retains_observed_source_registry_and_file_identity(tmp_path, m
         monkeypatch.setitem(sys.modules, created.stem, None)
         monkeypatch.delitem(sys.modules, created.stem)
         assert importlib.import_module(created.stem).value == 3
-        read = registry.resolve("example.read").defining_object
+        read = registry.record("example.read").defining_object
         assert read(selected) == "first contents"
         selected.unlink()
         selected.symlink_to(after.name)
@@ -535,7 +535,7 @@ def test_checkpoint_custody_carries_incremental_observations_to_another_store(tm
                 assert first is not None
                 baseline = read_execution_evidence(store, first).trace
                 source.write_text(original.replace("return 1", "return 2"))
-                assert registry.resolve("example.later").defining_object(input_path) == "parameters"
+                assert registry.record("example.later").defining_object(input_path) == "parameters"
                 second = checkpoint_execution_endpoint(store, 2)
                 assert second is not None
                 source.write_text(original)

@@ -39,11 +39,7 @@ def test_a_record_is_saved_with_its_dimensions_and_left_out_of_live_progress_and
 ):
     host = request.getfixturevalue("inline_host")
     registries = recorded_method
-    folders = ProjectFolder(
-        tmp_path / "projects", components=registries.components, python_tasks=registries.python_tasks,
-        operations=registries.operations, functions=registries.expression_functions,
-        training_methods=registries.training_methods,
-    )
+    folders = ProjectFolder(tmp_path / "projects", registries)
     raw = managed_train_project(batches=_UPDATES).model_dump(mode="json", by_alias=True, exclude_unset=True)
     authored = raw["steps"]["train"]["base"]["inline"]
     authored.update(method="array_metric_probe.recorded", settings={"bands": _BANDS}, seed=5)
@@ -110,11 +106,7 @@ def test_an_analyze_draws_train_metrics_against_update_and_overlays_two_train_st
     host = request.getfixturevalue("inline_host")
     host.policy(compute=2, light=1)
     registries = recorded_method
-    folders = ProjectFolder(
-        tmp_path / "projects", components=registries.components, python_tasks=registries.python_tasks,
-        operations=registries.operations, functions=registries.expression_functions,
-        training_methods=registries.training_methods,
-    )
+    folders = ProjectFolder(tmp_path / "projects", registries)
     raw = managed_train_project(batches=_UPDATES).model_dump(mode="json", by_alias=True, exclude_unset=True)
     train = raw["steps"]["train"]
     train["label"] = "Swept"

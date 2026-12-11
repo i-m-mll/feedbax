@@ -10,12 +10,12 @@ import jax.numpy as jnp
 import optax
 
 from feedbax.compiler import GraphDocument, compile_graph
-from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
 from feedbax.models.cde import cde_controller
 from feedbax.runtime.iteration import iterate_component
 from tests.support.solver_checkpoint_continuation import assert_same_arrays
 from tests.support.hang import HANG_SECONDS
+from tests.support.application_registry import installed_component_registry
 
 
 def _nonlinear_graph():
@@ -62,7 +62,7 @@ def _initial_slots(kind, *, seed):
     key = jax.random.PRNGKey(seed)
     if kind == "graph":
         graph = compile_graph(
-            GraphDocument(graph=_nonlinear_graph()), ComponentRegistry()
+            GraphDocument(graph=_nonlinear_graph()), installed_component_registry()
         ).graph
         model = graph.prepare()
     else:

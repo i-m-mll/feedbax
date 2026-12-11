@@ -42,9 +42,7 @@ def test_a_delegated_train_reads_the_inputs_made_on_this_mac(request, budget_bun
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     host.policy(compute=1, light=1)
     projects = tmp_path / "projects"
-    folders = ProjectFolderService(
-        projects, operations=budget_bundle.operations, training_methods=budget_bundle.training_methods,
-    )
+    folders = ProjectFolderService(projects, budget_bundle)
     save_project(folders.root / "budgets", Project.model_validate(_project()))
     reviewed = folders.read_plan("budgets", revision=None)
     assert not reviewed.plan.diagnostics, reviewed.plan.diagnostics

@@ -53,6 +53,7 @@ from feedbax.compiler.serialization import (
     prototypes_from_task_bindings,
 )
 from feedbax.compiler import GraphCompilationError, GraphDocument, compile_graph
+from tests.support.application_registry import application_registries, installed_component_registry
 from tests.support.graph_compiler_test_support import spec_to_graph
 from feedbax.compiler.prototypes import output_prototypes_for_node
 from feedbax.compiler.prototypes import infer_node_input_prototypes
@@ -62,7 +63,7 @@ from feedbax.tasks.document import DocumentTask, TaskParameters, compile_task
 
 
 def _components() -> ComponentRegistry:
-    return ComponentRegistry()
+    return installed_component_registry()
 
 
 def _single_node_spec(
@@ -291,7 +292,7 @@ def test_elementwise_affine_modulator_graphspec_round_trips_and_runs() -> None:
     )
     assert jnp.allclose(outputs["output"], expected)
 
-    roundtrip = graph_to_spec(graph)
+    roundtrip = graph_to_spec(graph, application_registries().components)
     params = roundtrip.nodes["modulate"].params
     assert roundtrip.nodes["modulate"].type == "feedbax.ElementwiseAffineModulator"
     assert roundtrip.nodes["modulate"].input_ports == ["signal", "modulator", "scale", "bias"]
@@ -387,7 +388,7 @@ def test_task_data_reference_vector_composes_into_matrix_gain_input() -> None:
     )
 
     assert jnp.allclose(outputs["command"], jnp.asarray([1.5, -2.0]))
-    roundtrip = graph_to_spec(graph)
+    roundtrip = graph_to_spec(graph, _components())
     assert roundtrip.nodes["zero_velocity"].type == "feedbax.Constant"
     assert roundtrip.input_bindings[plans[0].graph_input] == ("reference_concatenate", "in_0")
 
@@ -572,7 +573,7 @@ def test_point_mass_graphspec_preserves_mass_damping_and_dt() -> None:
     assert mechanics.plant.skeleton.mass == 0.75
     assert mechanics.plant.skeleton.damping == 4.5
 
-    roundtrip = graph_to_spec(graph)
+    roundtrip = graph_to_spec(graph, application_registries().components)
     params = roundtrip.nodes["mechanics"].params
     assert params["dt"] == 0.02
     assert params["mass"] == 0.75
@@ -656,7 +657,7 @@ def test_disabled_channel_roundtrip_preserves_authored_noise(noise_model: str) -
     registry = _components()
     proto = {("field", "input"): jnp.zeros(1)}
     graph = spec_to_graph(spec, component_registry=registry, input_prototypes=proto)
-    exported = graph_to_spec(graph)
+    exported = graph_to_spec(graph, registry)
     params = exported.nodes["field"].params
     assert params["noise_model"] == noise_model
     assert params["add_noise"] is False
@@ -716,7 +717,7 @@ def test_feedback_channels_materialize_point_mass_selector() -> None:
     assert selected[0].shape == (2,)
     assert selected[1].shape == (2,)
 
-    roundtrip = graph_to_spec(graph)
+    roundtrip = graph_to_spec(graph, application_registries().components)
     interior = roundtrip.subgraphs["feedback"]
     params = interior.nodes["channel"].params
     assert interior.nodes["select"].params["paths"] == ["plant.skeleton.pos", "plant.skeleton.vel"]
@@ -997,7 +998,7 @@ def test_channel_structured_motor_noise_round_trips() -> None:
     assert isinstance(channel.noise_func[1], Normal)
     assert channel.noise_func[1].std == 0.18
 
-    roundtrip = graph_to_spec(graph)
+    roundtrip = graph_to_spec(graph, application_registries().components)
     params = roundtrip.nodes["efferent"].params
     assert params["noise_model"] == "signal_dependent_plus_additive"
     assert params["additive_noise_std"] == 0.18
@@ -1036,7 +1037,7 @@ def test_force_field_graphspec_builders_preserve_contract_and_runtime(
     materialized_out = _call_component(materialized, inputs)
     assert jnp.allclose(materialized_out["force"], direct_out["force"])
 
-    roundtrip = graph_to_spec(graph)
+    roundtrip = graph_to_spec(graph, application_registries().components)
     node = roundtrip.nodes["field"]
     assert node.type == component_type
     assert node.input_ports == input_ports
@@ -1064,7 +1065,7 @@ def test_force_field_output_prototypes_passthrough_force(
     component_type: str,
     input_ports: list[str],
 ) -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     force_proto = jnp.zeros((2,), dtype=jnp.float32)
     node_spec = ComponentSpec(
         type=component_type,
@@ -1097,7 +1098,7 @@ def test_force_field_output_prototypes_require_an_input(
     input_ports: list[str],
     required: str,
 ) -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     node_spec = ComponentSpec(
         type=component_type,
         params={},
@@ -1121,7 +1122,7 @@ def _registered_outputs(
     input_ports: list[str],
     output_ports: list[str],
 ) -> dict[str, Any]:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     node_spec = ComponentSpec(
         type=component_type,
         params=dict(params),
@@ -1511,7 +1512,7 @@ def test_split_output_prototype_rejects_width_mismatch() -> None:
 
 
 def test_split_output_prototype_infers_through_graph_with_deferred_input() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     spec = GraphSpec(
         nodes={
             "join": ComponentSpec(
@@ -1719,7 +1720,7 @@ def test_affine_value_composer_graphspec_materializes_round_trips_and_overrides(
     outputs = _call_component(component, inputs)
     assert jnp.allclose(outputs["value"], jnp.array([14.0, 25.0], dtype=jnp.float32))
 
-    roundtrip = graph_to_spec(graph)
+    roundtrip = graph_to_spec(graph, application_registries().components)
     node = roundtrip.nodes["field"]
     assert node.type == "feedbax.AffineValueComposer"
     assert "schema_version" not in node.params
@@ -1736,7 +1737,7 @@ def test_affine_value_composer_graphspec_materializes_round_trips_and_overrides(
 
 
 def test_affine_value_composer_output_prototypes_and_negative_validation() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     node_spec = ComponentSpec(
         type="feedbax.AffineValueComposer",
         params=_affine_composer_params(),
@@ -1856,7 +1857,7 @@ def test_split_graphspec_materializes_and_round_trips_dynamic_ports() -> None:
     assert jnp.allclose(outputs["middle"], jnp.array([2.0]))
     assert jnp.allclose(outputs["last"], jnp.array([3.0, 4.0, 5.0]))
 
-    roundtrip = graph_to_spec(graph)
+    roundtrip = graph_to_spec(graph, application_registries().components)
     node = roundtrip.nodes["split"]
     assert node.type == "feedbax.Split"
     assert node.params["sizes"] == [2, 1, 3]
@@ -2071,8 +2072,7 @@ def test_split_rejects_mismatched_input_width() -> None:
         graph({"input": jnp.arange(3.0)}, state, key=jax.random.PRNGKey(0))
 
 
-@pytest.mark.parametrize("use_registry", [False, True])
-def test_connected_sum_and_reshape_preserve_input_prototype(use_registry: bool) -> None:
+def test_connected_sum_and_reshape_preserve_input_prototype() -> None:
     spec = GraphSpec(
         nodes={
             "sum": ComponentSpec(
@@ -2107,27 +2107,26 @@ def test_connected_sum_and_reshape_preserve_input_prototype(use_registry: bool) 
         output_ports=["output"],
         output_bindings={"output": ("delay", "output")},
     )
-    registry = _components() if use_registry else None
+    registry = _components()
     inputs = infer_node_input_prototypes(
         spec, {("__graph__", "input"): jnp.zeros(3, dtype=jnp.float16)}, {}, registry
     )
     assert inputs[("delay", "input")].shape == (1, 3)
     assert inputs[("delay", "input")].dtype == jnp.float16
-    graph = spec_to_graph(spec, registry or _components(), inputs)
+    graph = spec_to_graph(spec, registry, inputs)
     assert graph.nodes["delay"].input_proto.shape == (1, 3)
 
 
 def test_parameter_resolution_reuses_declarations_across_propagation():
-    class CountingRegistry(ComponentRegistry):
-        def __init__(self):
-            self.lookups = Counter()
-            super().__init__()
+    registry = _components()
+    lookups = Counter()
+    get = registry.get
 
-        def get(self, name):
-            self.lookups[name] += 1
-            return super().get(name)
+    def counting(name):
+        lookups[name] += 1
+        return get(name)
 
-    registry = CountingRegistry()
+    registry.get = counting
     graph = GraphSpec(
         nodes={
             name: ComponentSpec(
@@ -2144,15 +2143,11 @@ def test_parameter_resolution_reuses_declarations_across_propagation():
         output_ports=["result"],
         output_bindings={"result": ("third", "output")},
     )
-    registry.lookups.clear()
+    lookups.clear()
     prototype = jax.ShapeDtypeStruct((2,), jnp.float32)
     resolved = resolve_graph_parameters(graph, {("__graph__", "target"): prototype}, registry)
     assert resolved.graph_outputs == {"result": prototype}
-    assert registry.lookups["feedbax.Sum"] == 1
-    declarations = {"feedbax.Sum": registry.get("feedbax.Sum")}
-    assert resolve_graph_parameters(
-        graph, {("__graph__", "target"): prototype}, declarations,
-    ).graph_outputs == resolved.graph_outputs
+    assert lookups["feedbax.Sum"] == 1
     conflict = {
         ("first", "in_0"): prototype,
         ("__graph__", "target"): jax.ShapeDtypeStruct((3,), jnp.float32),
@@ -2160,21 +2155,11 @@ def test_parameter_resolution_reuses_declarations_across_propagation():
     expected = resolve_graph_parameters(graph, conflict, registry, allow_incomplete=True)
     assert expected.errors[0].authored_path == "/graph/nodes/first"
     assert "Graph wiring shape mismatch at first.in_0" in str(expected.errors[0])
-    mapped = resolve_graph_parameters(graph, conflict, declarations, allow_incomplete=True)
-    assert [(error.authored_path, str(error)) for error in mapped.errors] == [
-        (error.authored_path, str(error)) for error in expected.errors
-    ]
-
-
-@pytest.mark.parametrize("strict", [False, True])
-def test_supplied_registry_without_prototype_rule_is_refused(strict: bool) -> None:
-    node = ComponentSpec(type="feedbax.Constant", params={"value": 1}, output_ports=["output"])
-    with pytest.raises(ValueError, match="Constant.*no registered output prototype rule"):
-        output_prototypes_for_node("source", node, {}, {}, {}, strict=strict)
 
 
 def test_registered_missing_input_defers_until_strict_resolution() -> None:
     node = ComponentSpec(type="feedbax.Reshape", input_ports=["input"], output_ports=["output"])
-    assert output_prototypes_for_node("reshape", node, {}, {}, strict=False) == {}
+    registry = _components()
+    assert output_prototypes_for_node("reshape", node, {}, {}, registry, strict=False) == {}
     with pytest.raises(ValueError, match="reshape.*input prototype 'input'"):
-        output_prototypes_for_node("reshape", node, {}, {})
+        output_prototypes_for_node("reshape", node, {}, {}, registry)

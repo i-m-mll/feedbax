@@ -5,7 +5,6 @@ from typing import ClassVar
 import pytest
 from pydantic import ValidationError
 
-from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.acausal import (
     ACAUSAL_GRAPH_SCHEMA_ID,
     ACAUSAL_GRAPH_SCHEMA_VERSION,
@@ -30,7 +29,7 @@ from feedbax.contracts.migrations import (
     migrate_graph_spec,
     migrate_structured_spec_payload,
 )
-from tests.support.application_registry import registry_bundle_fixture as registry_bundle_fixture
+from tests.support.application_registry import installed_component_registry, registry_bundle_fixture as registry_bundle_fixture
 
 pytestmark = [
     pytest.mark.feedbax_contract,
@@ -144,7 +143,7 @@ def test_nested_acausal_reader_preserves_component_revisions_through_containers(
 
     history = History(Change(2, migrate=lambda params: {"value": params["value"] + 1}))
     ReaderOwner.component_history = ReaderMass.component_history = history
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     register_owners(registry, "reader", ReaderOwner, ReaderMass)
     physical_node = {"type": "reader.ReaderMass", "params": {"value": 0}, "revision": 1}
     inner = {

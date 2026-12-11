@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel, JsonValue, ValidationError
 
 from feedbax.analysis.operation_inputs import OperationParametersInvalid
-from feedbax.application.stored_regions import compose_document
 from feedbax.contracts.identity import read_payload
 from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.analysis_document import (
@@ -63,7 +62,8 @@ from feedbax.planner.project_plan import (
     PlannedInput,
     RunKey,
 )
-from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCode
+from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCode, compose_document
+from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import EncodedRequest, encode_request
 from feedbax.contracts.project_sweep import SweepInputMember, differing_labels, sweep_value_name
@@ -258,7 +258,8 @@ class _Lowerer:
         datasets: Mapping[RunKey, DatasetStepSource],
         upstream: Mapping[ElementKey, PlannedElement],
         operations: OperationRegistry,
-        figure_templates: FigureTemplateRegistry | None,
+        regions: StoredRegionResolver,
+        figure_templates: FigureTemplateRegistry,
         task_trial_fields: _TaskTrialFields,
         model_state_field: _ModelStateField,
         model_address_choices: _ModelAddressChoices,
@@ -274,6 +275,7 @@ class _Lowerer:
         self.datasets = datasets
         self.upstream = upstream
         self.operations = operations
+        self.regions = regions
         self.declarations: Mapping[str, AnalyzeInput] = {}
         self.element_names: dict[str, str] = {}
         self.figure_templates = figure_templates
@@ -331,7 +333,7 @@ class _Lowerer:
         )
         name = self.document_ids[doc_path] if doc_path is not None else None
         if name is not None and doc_path is not None and document_path is None and path.split(".", 4)[3:4] == ["figure"]:
-            authored = compose_document(self.read_document, name)
+            authored = compose_document(self.read_document, name, regions=self.regions)
             document_path = (
                 "payload.path" if not isinstance(authored, ProjectDiagnostic)
                 and authored.schema_id == STORED_FIGURE_DOCUMENT_SCHEMA_ID and is_figure_document_pin(authored.payload)
@@ -1063,7 +1065,7 @@ class _Lowerer:
                 reference = FigureTemplateRef.model_validate(element.figure)
                 registry = self.figure_templates
                 try:
-                    registration = registry.resolve(reference.template) if registry is not None else None
+                    registration = registry.resolve(reference.template)
                 except UnknownDeclaration as error:
                     self.problem(figure_path + ".template", str(error.args[0]), name, missing_key=error.key)
                     return
@@ -1137,8 +1139,9 @@ def lower_analyze(
     datasets: Mapping[RunKey, DatasetStepSource],
     upstream: Mapping[ElementKey, PlannedElement],
     operations: OperationRegistry,
+    regions: StoredRegionResolver,
     *,
-    figure_templates: FigureTemplateRegistry | None = None,
+    figure_templates: FigureTemplateRegistry,
     objective_bound: bool = False,
     keep: bool,
     task_trial_fields: _TaskTrialFields,
@@ -1149,7 +1152,7 @@ def lower_analyze(
     dict[str, DatasetPort], dict[str, dict[str, DatasetPort]], bool, ModelSelectorChoices,
 ]:
     lower = _Lowerer(
-        key, document_ids, document_pointers, read_document, step_inputs, datasets, upstream, operations,
+        key, document_ids, document_pointers, read_document, step_inputs, datasets, upstream, operations, regions,
         figure_templates, task_trial_fields, model_state_field, model_address_choices, objective_bound, keep,
     )
     lower.problems.extend(document_problems)

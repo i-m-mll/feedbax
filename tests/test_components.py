@@ -22,15 +22,15 @@ from feedbax.runtime.where_selectors import (
 from feedbax.builtins.models.networks import LeakyRNNCell
 from feedbax.models.controllers import recurrent_controller
 from feedbax.models.feedback import SimpleFeedback
+from tests.support.application_registry import installed_component_registry
 
 
 def test_generated_convolution_restores_checkpoint_from_exported_graph(tmp_path):
     from feedbax.compiler import GraphDocument, compile_graph
     from feedbax.compiler.serialization import graph_to_spec
-    from feedbax.component_registry import ComponentRegistry
     from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
 
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     type_id = "feedbax.Conv2d"
     authored = GraphSpec(
         nodes={
@@ -546,8 +546,6 @@ def test_channel_delay():
     assert (out1["output"] == jnp.array([0.0, 0.0])).all()
     assert (out2["output"] == jnp.array([0.0, 0.0])).all()
     assert (out3["output"] == jnp.array([1.0, 1.0])).all()
-
-    from feedbax.component_registry import ComponentRegistry
     from feedbax.builtins.runtime.channel import ChannelState
 
     reset = ChannelState(
@@ -556,7 +554,7 @@ def test_channel_delay():
         noise=None,
     )
     edited = eqx.tree_at(lambda node: node.state_index.init, channel, reset)
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     type_id, params, _ = registry.serialize_component(edited)
     assert params["init_value"] == 2.0
     assert params["input_shape"] == [3]
@@ -676,10 +674,9 @@ def test_simplefeedback_model_net_update_replaces_executable_graph_node():
 
 
 def test_transform_export_reads_edited_reset_payload_and_rejects_stripped_defaults():
-    from feedbax.component_registry import ComponentRegistry
     from feedbax.builtins.runtime.signal_transforms import NetworkConstantInput, NetworkValueParams
 
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     original = NetworkConstantInput(
         params=NetworkValueParams(active=True, scale=1.0, unit_spec=jnp.array([1.0, 2.0]))
     )

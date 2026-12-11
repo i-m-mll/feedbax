@@ -26,6 +26,7 @@ from tests.support.hang import HANG_SECONDS
 from tests.support.linearize import _port
 from tests.support.trial_gain import DRIVE, MODULATION, RESPONSE, _model, _pair, _task, component, managed_project, wire
 from tests.support.saved_project import save_project
+from tests.support.application_registry import application_registries
 
 
 @pytest.fixture
@@ -207,7 +208,7 @@ def test_trial_gain_held_to_a_smaller_limit_stays_within_it_and_keeps_every_gain
 def test_plan_names_holdable_model_signals_without_making_display_names_part_of_the_request():
     raw = managed_project()
     key = RunKey("default", "analyze", "default")
-    first = compile_project(Project.model_validate(raw)).row(key)
+    first = compile_project(Project.model_validate(raw), application_registries()).row(key)
     (gain,) = first.requests("gain")
     address = MODULATION.model_dump(mode="json")
     choices = first.model_selector_choices["gain"]["hold"]
@@ -218,7 +219,7 @@ def test_plan_names_holdable_model_signals_without_making_display_names_part_of_
 
     renamed = deepcopy(raw)
     renamed["documents"]["model"]["payload"]["interior"]["components"]["modulation"]["label"] = "Command disturbance"
-    second = compile_project(Project.model_validate(renamed)).row(key)
+    second = compile_project(Project.model_validate(renamed), application_registries()).row(key)
     (same_gain,) = second.requests("gain")
     assert gain.request_id == same_gain.request_id
     new_label = next(label for value, label in second.model_selector_choices["gain"]["hold"] if value == address)
@@ -233,7 +234,7 @@ def test_plan_names_holdable_model_signals_without_making_display_names_part_of_
     operations["invalid-about"] = deepcopy(operations["gain"]) | {
         "label": "Requested one step", "params": parameters | {"about": 0},
     }
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     refused = plan.row(key)
     assert not refused.requests("invalid-hold") and not refused.requests("invalid-about")
     assert {problem.path for problem in plan.diagnostics} == {
@@ -253,7 +254,7 @@ def test_saved_trial_gain_returns_one_gain_per_task_member_in_studio(host, tmp_p
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1, light=1)
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "gain", Project.model_validate(managed_project()))
     url = "/api/projects/gain"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:

@@ -18,7 +18,6 @@ from feedbax.persistence.array_container import ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evaluation_subject import evaluation_subject_objects
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.contracts.rollout import CannotRun
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
@@ -28,6 +27,7 @@ from tests.support.document_train_pair import authored_documents, document_proje
 from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until
 from tests.support.finite_train import damaged_checkpoint_model, install_finite_gate
 from tests.support.host import no_guards
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 
 
 
@@ -81,7 +81,7 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     jobs = JobService(host, new_application_registry_bundle())
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "finite"
     save_project(folders.root / project, _fixture())
     plan = folders.read_plan(project, revision=None)
@@ -289,7 +289,7 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     registries = new_application_registry_bundle()
     jobs = JobService(host, registries)
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "stopped"
     definition = document_project(authored_documents(), evaluation=True)
     baseline = definition["steps"]["baseline"]
@@ -506,7 +506,7 @@ def test_saved_fixed_evaluate_reuses_only_equal_current_train_model(inline_host,
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1)
     jobs = JobService(host, new_application_registry_bundle())
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "fixed-current"
     raw = document_project(authored_documents(), evaluation=True)
     raw["steps"]["baseline"]["inputs"]["subject"]["checkpoint"] = {"at": 2}

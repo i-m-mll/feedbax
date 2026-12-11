@@ -11,9 +11,6 @@ import jax.numpy as jnp
 import pytest
 from pydantic import BaseModel, Field, ConfigDict
 
-from feedbax.component_registry import (
-    ComponentRegistry,
-)
 from feedbax.builtins.runtime.channel import Channel
 from feedbax.builtins.runtime.components import Gain
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
@@ -26,6 +23,7 @@ from feedbax.contracts.component import PortType
 from feedbax.contracts.component_presentation import PresentationOverride
 from tests.support.graph_compiler_test_support import spec_to_graph
 from feedbax.contracts.representation import REPRESENTATION_SCHEMA_VERSION
+from tests.support.application_registry import installed_component_registry
 
 
 class _PrototypeSource(Component):
@@ -67,7 +65,7 @@ def test_programmatic_component_registration_materializes_via_spec_to_graph() ->
         def __init__(self, gain: float = 3.0):
             super().__init__(gain=gain)
 
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     register_owners(registry, "test", TestProgrammaticGain)
     meta = registry.get("test.TestProgrammaticGain")
     assert meta.default_params == {"gain": 3.0}
@@ -79,7 +77,7 @@ def test_programmatic_component_registration_materializes_via_spec_to_graph() ->
 
 
 def test_registered_component_output_prototype_feeds_stateful_materialization() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     register_owners(registry, "test", _PrototypeSource)
     spec = GraphSpec(
         nodes={
@@ -115,7 +113,7 @@ def test_registered_component_output_prototype_feeds_stateful_materialization() 
 
 
 def test_declared_component_is_immutable() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     meta = registry.get("feedbax.FixedField")
     assert meta is not None
     assert meta.provenance == "feedbax"
@@ -128,7 +126,7 @@ def test_declared_component_is_immutable() -> None:
 
 
 def test_builtin_components_have_consistent_port_contracts() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
 
     for name in registry.names():
         meta = registry.get(name)
@@ -158,7 +156,7 @@ def test_component_pack_collision_leaves_no_partial_registration() -> None:
     class PluginGain(_PluginGain):
         pass
 
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     register_owners(registry, "test", PluginGain)
     with pytest.raises(ValueError, match="reserved"):
         register_owners(registry, "test", _PluginGain, PluginGain)
@@ -168,7 +166,7 @@ def test_component_pack_collision_leaves_no_partial_registration() -> None:
 
 
 def test_unknown_component_error_names_type_and_known_registry_contents() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
 
     with pytest.raises(ValueError) as exc_info:
         spec_to_graph(_single_node_spec("DefinitelyUnknownComponent"), registry)
@@ -180,7 +178,7 @@ def test_unknown_component_error_names_type_and_known_registry_contents() -> Non
 
 
 def test_cde_primitives_build_and_execute_with_expected_semantics() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     state_key = jax.random.PRNGKey(0)
 
     input_node = build_component(
@@ -241,7 +239,7 @@ def test_cde_primitives_build_and_execute_with_expected_semantics() -> None:
 
 
 def test_builtin_cde_templates_are_executable_and_run_one_step() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
 
     for template_name in (
         "feedbax.CDEStandard",
@@ -273,7 +271,7 @@ def test_builtin_cde_templates_are_executable_and_run_one_step() -> None:
 
 
 def test_executable_builtin_templates_have_complete_builders() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     for template_name in ("feedbax.RecurrentController", "feedbax.SimpleFeedbackLoop"):
         meta = registry.get(template_name)
         assert meta is not None
@@ -281,7 +279,7 @@ def test_executable_builtin_templates_have_complete_builders() -> None:
 
 
 def test_cde_standard_template_matches_recurrent_cde_first_step() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     meta = registry.get("feedbax.CDEStandard")
     assert meta is not None
     graph = spec_to_graph(meta.template_graph, registry)
@@ -319,7 +317,7 @@ def test_cde_standard_template_matches_recurrent_cde_first_step() -> None:
 
 
 def test_model_card_headline_field_is_a_declared_parameter() -> None:
-    for definition in ComponentRegistry().list_all():
+    for definition in installed_component_registry().list_all():
         field = definition.headline.field
         assert field is None or field in {parameter.name for parameter in definition.param_schema}, definition.name
 
@@ -329,7 +327,7 @@ def test_component_registry_round_trips_representation_contract() -> None:
         def __init__(self, gain: float = 1.0):
             super().__init__(gain=gain)
 
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     representation = RepresentationSpec.model_validate(
         {
             "anchors": [
@@ -379,7 +377,7 @@ def test_component_registry_round_trips_representation_contract() -> None:
 
 
 def test_two_link_arm_builder_uses_representation_link_lengths_param() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
 
     component = build_component(
         "arm",
@@ -396,7 +394,7 @@ def test_component_registry_rejects_representation_unknown_param_path() -> None:
         def __init__(self, gain: float = 1.0):
             super().__init__(gain=gain)
 
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
 
     BadRepresentation.component_presentation = PresentationOverride(
         representation=RepresentationSpec.model_validate({
@@ -558,7 +556,7 @@ def test_representation_selector_anchor_subpaths_are_enumerated() -> None:
 
 
 def test_absent_downstream_owner_fails_with_actionable_message() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
 
     with pytest.raises(ValueError) as exc_info:
         spec_to_graph(_single_node_spec("rlrmp.LegacyGain", {"gain": 1.0}), registry)
@@ -572,7 +570,7 @@ def test_loaded_owner_without_migration_edge_fails_with_version_context() -> Non
     class CurrentGain(Gain):
         pass
 
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     register_owners(registry, "rlrmp", CurrentGain)
     with pytest.raises(ValueError) as exc_info:
         spec_to_graph(_single_node_spec("rlrmp.UnsupportedGain", {"gain": 1.0}), registry)
@@ -583,7 +581,7 @@ def test_loaded_owner_without_migration_edge_fails_with_version_context() -> Non
 
 
 def test_unsupported_component_parameter_schema_fails_with_current_version() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
 
     with pytest.raises(ValueError) as exc_info:
         registry.resolve_component_spec("feedbax.Gain", {"scale": 1.0}, revision=999)
@@ -603,7 +601,7 @@ class _TypedGain(Gain):
 
 
 def test_downstream_typed_model_is_the_only_schema_source() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     register_owners(registry, "downstream", _TypedGain)
     graph = spec_to_graph(_single_node_spec("downstream._TypedGain", {"gain": 4.5}), registry)
     serialized = graph_to_spec(graph, registry)
@@ -646,14 +644,14 @@ def test_effective_tuple_from_array_exports_without_authoring_normalizers():
 
 
 def test_component_pack_rejects_ambiguous_runtime_owner() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     register_owners(registry, "downstream", _TypedGain)
     with pytest.raises(ValueError, match="runtime type already registered"):
         register_owners(registry, "other", _TypedGain)
 
 
 def test_declared_parameter_model_owns_defaults_required_fields_and_constraints() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
 
     assert registry.resolve_component_spec("feedbax.MatMul", {}).params == {}
     assert registry.resolve_component_spec("feedbax.Gain", {}).params == {"gain": 1.0}

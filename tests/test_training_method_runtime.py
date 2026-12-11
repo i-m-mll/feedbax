@@ -14,7 +14,7 @@ from feedbax.contracts.request_specs import TrainContinuation
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
 from feedbax.runtime.graph import Graph
 from feedbax.training.method_runtime import TrainingLoop, initialize_method, replica_value, stack_replicas
-from feedbax.training.methods import TrainingMethodRegistry, TrainingState, training_method
+from feedbax.training.methods import TrainingMethodRegistry, TrainingState, register_training_method, training_method
 from feedbax.training.optimizers import OPTIMIZERS, build_step_optimizer
 from feedbax.training.train_driver import (
     TRAIN_DRIVER_REVISION, TrainSchedule, carries_method_state, drive_train, train_start_clock,
@@ -43,9 +43,9 @@ def _update(state, ctx):
 
 
 def test_replica_failure_keeps_the_same_committed_prefix_after_resume():
-    registry = TrainingMethodRegistry()
-    registry.register_declaration(
-        _update, callable_declaration(_update), key="witness.update",
+    registry = TrainingMethodRegistry("training method")
+    register_training_method(
+        registry, _update, callable_declaration(_update), key="witness.update",
         source=DistributionSource("witness", "example-witness", "1.0"),
     )
     method = registry.resolve("witness.update")
@@ -112,9 +112,9 @@ def _transcript_step(state, ctx):
 
 
 def _train_driver_revision():
-    registry = TrainingMethodRegistry()
-    registry.register_declaration(
-        _transcript_step, callable_declaration(_transcript_step), key="witness.transcript",
+    registry = TrainingMethodRegistry("training method")
+    register_training_method(
+        registry, _transcript_step, callable_declaration(_transcript_step), key="witness.transcript",
         source=DistributionSource("witness", "example-witness", "1.0"),
     )
     method = registry.resolve("witness.transcript")
@@ -173,9 +173,9 @@ def test_train_driver_transcript_guards_revision():
 
 
 def test_a_train_driven_to_an_end_saves_it_and_resumes_into_the_uninterrupted_run():
-    registry = TrainingMethodRegistry()
-    registry.register_declaration(
-        _transcript_step, callable_declaration(_transcript_step), key="witness.transcript",
+    registry = TrainingMethodRegistry("training method")
+    register_training_method(
+        registry, _transcript_step, callable_declaration(_transcript_step), key="witness.transcript",
         source=DistributionSource("witness", "example-witness", "1.0"),
     )
     method = registry.resolve("witness.transcript")

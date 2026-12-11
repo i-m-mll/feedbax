@@ -117,7 +117,7 @@ def run_operation(
     for role, port in definition.inputs.items():
         if isinstance(port, TaskPort):
             (member,) = bindings[role]
-            installed = registry.python_tasks.resolve(port.task_key) if port.task_key is not None else None
+            installed = registry.python_tasks.get(port.task_key) if port.task_key is not None else None
             task_source = require_task_source(
                 role, read_document_input(member.content, artifacts), installed.key if installed else port.task_key,
             )

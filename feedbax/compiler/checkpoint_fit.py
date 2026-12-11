@@ -74,7 +74,7 @@ def _trace(name: str, node: ComponentSpec, components: ComponentRegistry) -> Lea
     assert meta is not None and facts is not None
 
     def build():
-        params, _ = _split_lowering_metadata(node, components)
+        params, _ = _split_lowering_metadata(node, meta)
         params = {
             field: _materialize_component_param_value(value, declarations={}, path=(field,))
             for field, value in params.items()

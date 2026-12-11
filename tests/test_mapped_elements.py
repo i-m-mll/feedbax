@@ -6,6 +6,7 @@ from feedbax.contracts.project import Project
 from feedbax.host import HostClient
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanRead
+from tests.support.application_registry import application_registries
 from tests.support.commands import command
 from tests.support.saved_project import save_project
 from tests.support.list_inputs import two_model_definition
@@ -75,7 +76,7 @@ def test_a_mapped_element_is_one_entry_in_each_projection_and_addresses_select_i
         HostClient, "jobs_snapshot", lambda self, **_: {"cursor": 0, "oldest_cursor": 0, "jobs": []},
     )
     monkeypatch.setenv("FEEDBAX_HOME", str(tmp_path / "home"))
-    folders = ProjectFolderService(tmp_path / "projects", operations=probe_operations)
+    folders = ProjectFolderService(tmp_path / "projects", application_registries(operations=probe_operations))
     state = backend_at(tmp_path / "projects")
     root = tmp_path / "projects" / PROJECT
     save_project(folders.root / PROJECT, Project.model_validate(_mapped()))
@@ -111,7 +112,7 @@ def test_a_ranked_list_row_is_printed_and_selected_by_its_rank_key(tmp_path, mon
         HostClient, "jobs_snapshot", lambda self, **_: {"cursor": 0, "oldest_cursor": 0, "jobs": []},
     )
     monkeypatch.setenv("FEEDBAX_HOME", str(tmp_path / "home"))
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     state = backend_at(tmp_path / "projects")
     root = tmp_path / "projects" / "ranked"
     save_project(folders.root / "ranked", Project.model_validate(listed_best()))

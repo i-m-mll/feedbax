@@ -16,8 +16,6 @@ import sqlite3
 
 import pytest
 
-from feedbax.application.bundle import new_application_registry_bundle
-from feedbax.application.composition import load_application
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.model_checkpoint import model_replica_array_path
 from feedbax.contracts.project import Project
@@ -29,6 +27,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.method_checkpoint import verify_method_checkpoint_content
 from feedbax.persistence.train_job import read_train_job_entry
 from feedbax.project_folder import ProjectFolder
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.host import held_until_released, inline_job, token, wait_until
 from tests.support.inline_host import inline_host_at
 from tests.support.managed_train_fixture import managed_train_project
@@ -47,12 +46,8 @@ def collected(tmp_path, monkeypatch):
     """Two Trains of SHORT and LONG updates run on another Host and collected here, and one Analyze of each that
     reads its update 2, run here. Yields this Host, the project, its Store and each Analyze's request."""
     install_plugin(monkeypatch, tmp_path, "checkpoint_probe", PROBE, entry="probe")
-    registries = load_application().bundle
-    folders = ProjectFolder(
-        tmp_path / "projects", components=registries.components, python_tasks=registries.python_tasks,
-        operations=registries.operations, functions=registries.expression_functions,
-        training_methods=registries.training_methods,
-    )
+    registries = application_registries()
+    folders = ProjectFolder(tmp_path / "projects", registries)
     raw = managed_train_project(batches=SHORT).model_dump(mode="json", by_alias=True, exclude_unset=True)
     base = raw["steps"]["train"]
     base["base"]["inline"].update(method="checkpoint_probe.increment", settings={}, seed=7)

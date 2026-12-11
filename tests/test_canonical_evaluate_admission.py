@@ -23,7 +23,7 @@ from feedbax.jobs import JobConflict, JobService, RunsUnconfirmed
 from feedbax.persistence.array_container import ArrayContainerError, ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.application.bundle import new_application_registry_bundle
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from feedbax.runtime.raw_state import StateLayoutError, bind_raw_state
 from feedbax.persistence.canonical_evaluate import RAW_STATES_SCHEMA, STATES_SCHEMA, evaluation_manifest_id, state_key
 from feedbax.host import evaluate_worker
@@ -59,20 +59,20 @@ def test_managed_plan_resolves_task_owned_trial_ids():
     params = raw["steps"]["baseline"]["base"]["inline"]["params"]
     selected = [authored_ids[i] for i in (10, 0, 5)]
     params["trial_set"] = {"kind": "conditions", "ids": selected}
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     baseline = next(run for run in plan.runs if run.key.step == "baseline")
     spec = decode_request(plan.requests[baseline.request_id], plan.documents.__getitem__).spec
     assert spec.params["trial_set"] == {"kind": "conditions", "ids": selected}
     assert "trials" not in spec.params
     assert baseline.evaluation_trials == tuple(selected)
     params["trial_set"]["ids"] = ["does-not-exist"]
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert not any(run.key.step == "baseline" for run in plan.runs)
     assert any(problem.step == "baseline" and problem.path == "payload.params.trial_set"
                and "does-not-exist" in problem.detail for problem in plan.diagnostics)
     params.pop("trial_set")
     params["trials"] = selected
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert any(problem.step == "baseline" and problem.path == "payload.params.trial_set" for problem in plan.diagnostics)
 
 
@@ -81,7 +81,7 @@ def test_managed_plan_resolves_task_owned_trial_ids():
 def test_stating_an_objective_is_a_new_request_of_the_evaluate_alone(tmp_path):
     from tests.support.document_train_pair import authored_documents, document_project
 
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     raw = document_project(authored_documents(), evaluation=True)
     raw["documents"]["check-score"] = json.loads(json.dumps(raw["documents"]["objective"])) | {"label": "Check score"}
     save_project(folders.root / "stated", Project.model_validate(raw))
@@ -91,7 +91,7 @@ def test_stating_an_objective_is_a_new_request_of_the_evaluate_alone(tmp_path):
     }
     save_project(folders.root / "stated", Project.model_validate(raw))
     warm = {run.key: run.request_id for run in folders.read_plan("stated", revision=None).plan.runs}
-    cold = {run.key: run.request_id for run in ProjectFolderService(folders.root).read_plan("stated", revision=None).plan.runs}
+    cold = {run.key: run.request_id for run in ProjectFolderService(folders.root, application_registries()).read_plan("stated", revision=None).plan.runs}
     assert warm == cold
     assert {key.step for key in warm if warm[key] != before[key]} == {"baseline"}
     raw["documents"]["check-score"]["payload"]["terms"]["effort"]["weight"] = 5
@@ -109,7 +109,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     registry = new_application_registry_bundle()
     jobs = JobService(host, registry)
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "reaching"
     definition = managed_evaluation_definition()
     baseline_step = definition["steps"]["baseline"]
@@ -196,7 +196,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     settled_plan = folders.read_plan(project, revision=None).plan
     assert settled_plan.requests == plan.plan.requests
     assert settled_plan.documents == plan.plan.documents
-    cold_plan = ProjectFolderService(folders.root).read_plan(project, revision=None).plan
+    cold_plan = ProjectFolderService(folders.root, application_registries()).read_plan(project, revision=None).plan
     assert cold_plan.requests == settled_plan.requests and cold_plan.documents == settled_plan.documents
     checkpoint = PublishedTrainingCheckpoint.model_validate(trained["checkpoint"])
     slot = read_method_checkpoint(
@@ -496,7 +496,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
 def test_saved_raw_state_refuses_undeclared_registered_owner(tmp_path):
     from tests.support.document_train_pair import authored_documents, document_project
 
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "unsupported-owner"
     registry = new_application_registry_bundle()
     definition = document_project(authored_documents())

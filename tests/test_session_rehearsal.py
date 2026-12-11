@@ -19,8 +19,7 @@ from fastapi.testclient import TestClient
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.execution_target import SessionTargetProfile
 from feedbax.contracts.project import Project
-from feedbax.application.project_writer import dump_text_project
-from feedbax.contracts.project_io import ProjectConfiguration
+from feedbax.contracts.project_io import ProjectConfiguration, dump_text_project
 from feedbax.host import HostClient, HostError
 from feedbax.host.session import initialize_session
 from feedbax.orchestration.session import KeepOpen, ProviderResource, SessionError, SessionRealization
@@ -40,6 +39,7 @@ from tests.support.host import HELD_UNTIL_STOPPED, admit, run_job, wait_until
 from tests.support.inline_host import inline_host_at
 from tests.support.hang import HANG_SECONDS
 from tests.support.session_rehearsal import EVALUATE, PROJECT, TRAIN, _authorization, _driver, _jobs, _request, terminal_without_rpc
+from tests.support.application_registry import application_registries, application_regions
 
 
 TOKEN = "save-train-and-evaluate"
@@ -229,11 +229,11 @@ def test_session_rehearses_saved_train_and_evaluate_after_controller_exit(host, 
         driver.open(request, authorization.model_copy(update={"evidence": "forged"}), adoption_token=adoption)
     assert driver.inventory() == ()
 
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     destination_store = tmp_path / "collected-results"
     authored = Project.model_validate(managed_evaluation_definition())
     configuration = ProjectConfiguration(project=PROJECT, store=str(destination_store))
-    for name, data in dump_text_project(authored, configuration).items():
+    for name, data in dump_text_project(authored, configuration, registries=application_regions()).items():
         path = folders.root / PROJECT / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)

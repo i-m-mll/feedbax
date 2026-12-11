@@ -16,6 +16,7 @@ from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, Stor
 from feedbax.contracts.time_units import TimeValue
 from feedbax.planner.project_plan import compile_project
 from feedbax.web.services.project_plan import row_problems
+from tests.support.application_registry import application_regions, application_registries, installed_component_registry
 from tests.support.evaluate_documents import MASS, TASK, _based, _data, _model, with_mass, with_push
 from tests.support.model_document_edits import PLANT, _Project, URL
 
@@ -77,12 +78,12 @@ def test_saved_model_commands_omit_defaults_and_keep_authored_keys(tmp_path, bas
                 "/differences/~1interior~1components~1relay/value/exposed",
                 "/differences/~1interior~1wires~1capture/value/attachments",
             }
-            assert expected_paths <= {item.path for item in restated_default_advice(load_text_project(project.root))}
+            assert expected_paths <= {item.path for item in restated_default_advice(load_text_project(project.root), application_regions())}
             project.edit({
                 "op": "add_port", "graph": graph, "direction": "output",
                 "port": {"id": "other", "name": "Other", "type": {"shape": [2]}},
             }, document=name)
-        assert not restated_default_advice(load_text_project(project.root))
+        assert not restated_default_advice(load_text_project(project.root), application_regions())
         saved = project.composed(name)
         assert "relay" in saved["interior"]["components"]
         assert saved["ports"]["outputs"]["extra"] == {"label": "Extra", "type": {"shape": [2]}}
@@ -470,7 +471,7 @@ def test_a_variant_writes_a_model_field_of_a_based_document():
         data["steps"]["other"]["base"]["inline"]["trial_documents"]["model"] = {"document": "model-2"}
         _based(data, "model-2", model_2(_model(data)))
         data["sweep"] = {"rows": {"default": {}, "changed": {"patches": writes}}}
-        plan = compile_project(Project.model_validate(data))
+        plan = compile_project(Project.model_validate(data), application_registries())
         assert not [problem for problem in plan.diagnostics if problem.variant == "changed"]
         return {
             variant: {run.key.step: run.request_id for run in plan.runs if run.key.variant == variant and run.kind == "train"}
@@ -623,7 +624,6 @@ def test_place_registered_template_as_an_editable_composite(tmp_path):
     import jax
     import jax.numpy as jnp
 
-    from feedbax.application.composition import load_application
     from feedbax.compiler.graph import GraphDocument, compile_graph
     from feedbax.compiler.model_document import lower_model_document
     from feedbax.contracts.model_document import CompositeComponent, ModelDocument
@@ -653,7 +653,7 @@ def test_place_registered_template_as_an_editable_composite(tmp_path):
     assert len({port.name for port in component.ports.inputs}) == 3
     assert len({port.name for port in component.ports.outputs}) == 2
 
-    registry = load_application().bundle.components
+    registry = application_registries().components
     interior_model = ModelDocument(
         step_seconds=model.step_seconds, ports=component.ports, interior=component.interior,
     ).with_keyed_root_ports()
@@ -672,14 +672,13 @@ def test_template_zero_carry_preserves_a_recurrent_controller_rollout():
     import jax.numpy as jnp
     import numpy as np
 
-    from feedbax.application.composition import load_application
     from feedbax.compiler.graph import GraphDocument, compile_graph
     from feedbax.compiler.model_document import lower_model_document
     from feedbax.compiler.model_templates import instantiate_model_template
     from feedbax.contracts.graph import GraphSpec
     from feedbax.contracts.model_document import ModelDocument
 
-    registry = load_application().bundle.components
+    registry = application_registries().components
     name = "feedbax.RecurrentController"
     original = registry.get(name).template_graph
     assert isinstance(original, GraphSpec)
@@ -773,7 +772,6 @@ def test_equations_edits_store_and_run_like_a_direct_document(
 
     from feedbax.compiler import GraphDocument, compile_graph
     from feedbax.compiler.model_document import lower_model_document
-    from feedbax.component_registry import ComponentRegistry
 
     def leaf(type_, **fields):
         return {"kind": "leaf", "label": type_, "type": f"feedbax.{type_}", "fields": fields}
@@ -912,7 +910,7 @@ def test_equations_edits_store_and_run_like_a_direct_document(
     }}}}
 
     def rollout(document):
-        registry = ComponentRegistry()
+        registry = installed_component_registry()
         lowered = lower_model_document(StoredModelDocument.model_validate(document).lower(), registry)
         graph = compile_graph(GraphDocument(graph=lowered.graph), registry, {
             lowered.graph.input_bindings["drive"]: jax.ShapeDtypeStruct((), jnp.float32),
@@ -935,7 +933,6 @@ def test_equations_edits_store_and_run_like_a_direct_document(
 
 def test_equations_balance_diagnostic_uses_authored_names():
     from feedbax.compiler.model_document import ModelCompilationProblem, lower_model_document
-    from feedbax.component_registry import ComponentRegistry
     from feedbax.contracts.model_document import ModelDocument
 
     model = ModelDocument.model_validate({
@@ -948,7 +945,7 @@ def test_equations_balance_diagnostic_uses_authored_names():
         }}},
     })
     with pytest.raises(ModelCompilationProblem) as error:
-        lower_model_document(model, ComponentRegistry())
+        lower_model_document(model, installed_component_registry())
 
     detail = str(error.value)
     assert "Hand spring" in detail

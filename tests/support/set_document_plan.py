@@ -2,11 +2,11 @@
 
 from copy import deepcopy
 
-from feedbax.application.composition import load_application
 from feedbax.contracts.project import Project
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.planner.project_plan import compile_project
 from tests.support.document_train_pair import authored_documents, document_project
+from tests.support.application_registry import application_registries
 
 GAIN = {
     "kind": "leaf", "label": "Gain", "type": "feedbax.Scale", "revision": None, "fields": {"scale": 0.5},
@@ -47,5 +47,4 @@ def _project(entries=None):
 
 
 def _plan(raw, *, source_runs=()):
-    components = load_application().bundle.components
-    return compile_project(Project.model_validate(raw), components=components, source_runs=source_runs)
+    return compile_project(Project.model_validate(raw), application_registries(), source_runs=source_runs)

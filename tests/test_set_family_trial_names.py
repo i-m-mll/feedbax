@@ -14,6 +14,7 @@ from tests.support.synthesis_runtime import synthesis_project
 from web.e2e.studio.fixtures.canonical_train import (
     HOLD_CAMPAIGN_LOADED, HOLD_CAMPAIGN_MODEL, hold_campaign_archive, hold_campaign_files, loaded_check_file,
 )
+from tests.support.application_registry import application_registries
 
 
 _TRIAL_LABELS = (
@@ -52,7 +53,7 @@ def test_evaluate_trial_names_project_authored_labels_without_changing_requests(
         return conditions
 
     save()
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     before = folders.read_plan("campaign", revision=None).plan
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         trials = read(client)

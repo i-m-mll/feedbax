@@ -62,7 +62,7 @@ def test_an_unbound_declared_input_is_one_problem_on_the_step(budget_bundle):
 
 def _saved_budgets(bundle, tmp_path):
     projects = tmp_path / "projects"
-    folders = ProjectFolderService(projects, operations=bundle.operations, training_methods=bundle.training_methods)
+    folders = ProjectFolderService(projects, bundle)
     save_project(folders.root / "budgets", Project.model_validate(budget_project(arms=_ARMS)))
     review = folders.read_plan("budgets", revision=None)
     assert not review.plan.diagnostics, review.plan.diagnostics
@@ -147,9 +147,7 @@ def test_a_run_behind_current_trains_whose_calibration_reruns_starts_no_train(bu
     raw = budget_project(arms=_ARMS)
     raw["steps"]["responses"] = managed_evaluation_step("campaign") | {"sweep": {"axes": {"trained": {"input": "subject"}}}}
     projects = tmp_path / "projects"
-    folders = ProjectFolderService(
-        projects, operations=budget_bundle.operations, training_methods=budget_bundle.training_methods,
-    )
+    folders = ProjectFolderService(projects, budget_bundle)
     save_project(folders.root / "budgets", Project.model_validate(raw))
     review = folders.read_plan("budgets", revision=None)
     assert not review.plan.diagnostics, review.plan.diagnostics

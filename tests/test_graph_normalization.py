@@ -8,6 +8,7 @@ from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from feedbax.compiler.normalization import normalize_graph_for_studio_authoring
 from feedbax.plugins.declarations import DistributionSource
+from tests.support.application_registry import application_registries
 
 
 def test_normalization_preserves_revision() -> None:
@@ -24,7 +25,7 @@ def test_normalization_preserves_revision() -> None:
         input_bindings={"target": ("channel", "input")},
     )
 
-    normalized = normalize_graph_for_studio_authoring(graph)
+    normalized = normalize_graph_for_studio_authoring(graph, component_registry=application_registries().components)
 
     channel = normalized.nodes["channel"]
     assert channel.type == "feedbax.Channel"
@@ -54,7 +55,7 @@ def test_normalization_preserves_nested_revision() -> None:
         },
     )
 
-    normalized = normalize_graph_for_studio_authoring(graph)
+    normalized = normalize_graph_for_studio_authoring(graph, component_registry=application_registries().components)
 
     assert normalized.nodes["outer"].type == "feedbax.Subgraph"
     assert normalized.nodes["outer"].revision == 1
@@ -98,14 +99,11 @@ def test_normalization_materializes_external_dynamic_ports_from_explicit_registr
         }
     )
 
-    without_registry = normalize_graph_for_studio_authoring(graph)
     normalized = normalize_graph_for_studio_authoring(
         graph,
         component_registry=registry,
     )
 
-    assert without_registry.nodes["external"].input_ports == []
-    assert without_registry.nodes["external"].output_ports == []
     assert normalized.nodes["external"].input_ports == ["input"]
     assert normalized.nodes["external"].output_ports == [
         "result_0",

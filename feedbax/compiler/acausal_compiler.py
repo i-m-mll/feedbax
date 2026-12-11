@@ -47,6 +47,7 @@ from feedbax.runtime.graph import GraphNode
 
 
 if TYPE_CHECKING:
+    from feedbax.component_registry import ComponentRegistry
     from feedbax.component_registry.declarations import DeclaredComponent
 
 _ACTUATION_ELEMENT_TYPES = {
@@ -80,7 +81,7 @@ class _FlattenedAcausalGraph:
 def compile_acausal_graph(
     interior_spec: AcausalGraphSpec,
     node_name: str,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
     *,
     artifact_provider: ArtifactBlobProvider | None = None,
 ) -> GraphNode:
@@ -148,7 +149,7 @@ def compile_acausal_authoring_report(
     interior_spec: AcausalGraphSpec,
     *,
     node_path: list[str],
-    component_registry: Any,
+    component_registry: ComponentRegistry,
     authored_interior: dict[str, Any] | None = None,
     element_names: Mapping[str, str] | None = None,
 ) -> DomainCompileReport:
@@ -233,7 +234,7 @@ def compile_acausal_authoring_report(
 def _diagnose_acausal_spec(
     graph: AcausalGraphSpec,
     *,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
     path: str,
     nested: bool = False,
     element_names: Mapping[str, str] | None = None,
@@ -351,7 +352,7 @@ def _diagnose_acausal_spec(
 
 def _diagnose_component_types(
     graph: AcausalGraphSpec,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
     path: str,
 ) -> list[DomainDiagnostic]:
     diagnostics: list[DomainDiagnostic] = []
@@ -522,7 +523,7 @@ def _compile_multibody_graph(
     graph: AcausalGraphSpec,
     *,
     node_name: str,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
     artifact_provider: ArtifactBlobProvider | None,
 ) -> GraphNode:
     from feedbax.mechanics.authored_mechanics import AuthoredMechanics
@@ -835,7 +836,7 @@ def _compile_planar_multibody_summary(graph: AcausalGraphSpec) -> dict[str, int]
 def _flatten_acausal_graph(
     graph: AcausalGraphSpec,
     *,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
     path: str,
     namespace: str = "",
 ) -> _FlattenedAcausalGraph:
@@ -950,7 +951,7 @@ def _instantiate_node(
     *,
     node_id: str,
     node_spec: ComponentSpec,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
     node_path: str,
     flattened: _FlattenedAcausalGraph,
 ) -> AcausalElement | None:
@@ -1015,7 +1016,7 @@ def _build_acausal_element(
 
 def _require_acausal_component_meta(
     node_type: str,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
     node_path: str,
 ) -> DeclaredComponent:
     meta = component_registry.resolve_component_spec(node_type, {}, complete_params=False).meta

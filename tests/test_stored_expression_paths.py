@@ -17,6 +17,7 @@ from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, Stor
 from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID, StoredTaskDocument
 from feedbax.planner.project_plan import PlanSourceIndex, compile_project, project_variants, resolve_authored_evaluation_task
 from tests.support.managed_train_fixture import managed_train_project
+from tests.support.application_registry import application_registries
 
 
 def _task(value="U(1 m, 4 m)"):
@@ -180,7 +181,9 @@ def test_authored_evaluate_and_project_variant_paths_change_only_the_literal_num
         },
         "sweep": {"axes": {"goal": {"path": axis_path, "values": [8]}}},
     })
-    (variant,) = [value for value in project_variants(project).values() if value is not project]
+    (variant,) = [value for value in project_variants(
+        project, application_registries(),
+    ).values() if value is not project]
     derived = compose_document(variant.documents.get, "derived")
     assert not isinstance(derived, ProjectDiagnostic)
     assert derived.payload["variables"]["goal"]["value"] == "U(1 m, 8 m)"
@@ -205,7 +208,7 @@ def test_managed_plan_keeps_origins_from_base_and_derived_variant_node_writes():
         "low": {"path": low, "values": [-0.45]},
         "high": {"path": high, "values": [0.65]},
     }}
-    plan = compile_project(Project.model_validate(raw), capture_sources=True)
+    plan = compile_project(Project.model_validate(raw), application_registries(), capture_sources=True)
     assert not plan.diagnostics
     (run,) = (run for run in plan.runs if run.key.variant != "default")
     assert not run.problems

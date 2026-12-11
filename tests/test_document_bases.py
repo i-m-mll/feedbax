@@ -9,6 +9,7 @@ from feedbax.contracts.project import Project, apply_differences, diff
 from feedbax.planner.project_plan import ProjectPlanMemo, compile_project
 from feedbax.contracts.project_resolution import ResolutionCode
 from tests.support.managed_train_fixture import managed_train_project
+from tests.support.application_registry import application_registries
 
 MASS = "/interior/components/plant/fields/mass"
 SLOT = "/payload/trial_documents/model"
@@ -55,34 +56,34 @@ def _requests(plan) -> dict[str, str]:
 
 def test_a_based_document_plans_as_a_root_document_with_its_composed_content():
     data = _data()
-    plain = _requests(compile_project(Project.model_validate(data)))
+    plain = _requests(compile_project(Project.model_validate(data), application_registries()))
     assert plain["other"] == plain["fit"]
 
     data["documents"]["model-2"]["differences"] = {MASS: {"value": 3.0}}
-    based = _requests(compile_project(Project.model_validate(data)))
+    based = _requests(compile_project(Project.model_validate(data), application_registries()))
     assert based["other"] != based["fit"]
     composed = deepcopy(data)
     composed["documents"]["model-2"] = deepcopy(data["documents"]["model"])
     _fields(composed, "plant", "model-2")["mass"] = 3.0
-    assert _requests(compile_project(Project.model_validate(composed)))["other"] == based["other"]
+    assert _requests(compile_project(Project.model_validate(composed), application_registries()))["other"] == based["other"]
 
 
 def test_an_incremental_plan_follows_the_base_chain():
     data = _data()
     data["documents"]["model-2"]["differences"] = {MASS: {"value": 3.0}}
     memo = ProjectPlanMemo()
-    first = _requests(compile_project(Project.model_validate(data), memo=memo))
+    first = _requests(compile_project(Project.model_validate(data), application_registries(), memo=memo))
 
     _fields(data, "cell")["hidden_size"] = 5
     project = Project.model_validate(data)
-    changed = _requests(compile_project(project, memo=memo))
-    assert changed == _requests(compile_project(project))
+    changed = _requests(compile_project(project, application_registries(), memo=memo))
+    assert changed == _requests(compile_project(project, application_registries()))
     assert changed["other"] != first["other"] and changed["fit"] != first["fit"]
 
     _fields(data, "plant")["mass"] = 5.0
     project = Project.model_validate(data)
-    overridden = _requests(compile_project(project, memo=memo))
-    assert overridden == _requests(compile_project(project))
+    overridden = _requests(compile_project(project, application_registries(), memo=memo))
+    assert overridden == _requests(compile_project(project, application_registries()))
     assert overridden["other"] == changed["other"] and overridden["fit"] != changed["fit"]
 
 
@@ -90,8 +91,8 @@ def test_a_value_names_the_document_that_sets_it():
     data = _data()
     data["documents"]["model-2"]["differences"] = {MASS: {"value": 3.0}}
     project = Project.model_validate(data)
-    other = next(run.key for run in compile_project(project).runs if run.key.step == "other")
-    sources = compile_project(project, source_runs=[other]).sources[other]
+    other = next(run.key for run in compile_project(project, application_registries()).runs if run.key.step == "other")
+    sources = compile_project(project, application_registries(), source_runs=[other]).sources[other]
     assert (sources[SLOT + MASS].kind, sources[SLOT + MASS].name, sources[SLOT + MASS].path) == (
         "document", "model-2", MASS,
     )
@@ -103,7 +104,7 @@ def test_a_broken_base_is_a_problem_of_the_based_document_alone():
     for base, code in (("model-3", ResolutionCode.MISSING_DOCUMENT), ("model-2", ResolutionCode.DOCUMENT_CYCLE)):
         data = _data()
         data["documents"]["model-2"]["base"] = {"document": base}
-        plan = compile_project(Project.model_validate(data))
+        plan = compile_project(Project.model_validate(data), application_registries())
         assert [(problem.code, problem.document, problem.step) for problem in plan.diagnostics] == [
             (code, "model-2", "other"),
         ]
@@ -143,7 +144,7 @@ def _variant_requests(data, writes: dict[str, dict]) -> dict[tuple[str, str], st
         name: {"patches": {f"documents.{document}.payload.training_config.n_batches": {"value": 7}}}
         for name, document in writes.items()
     }}
-    plan = compile_project(Project.model_validate(data))
+    plan = compile_project(Project.model_validate(data), application_registries())
     assert not plan.diagnostics, plan.diagnostics
     return {(run.key.variant, run.key.step): run.request_id for run in plan.runs}
 
@@ -151,7 +152,7 @@ def _variant_requests(data, writes: dict[str, dict]) -> dict[tuple[str, str], st
 def test_a_variant_writes_a_based_document_s_composed_content():
     for overridden in (False, True):
         data = _training_data(overridden)
-        alone = _requests(compile_project(Project.model_validate(data)))
+        alone = _requests(compile_project(Project.model_validate(data), application_registries()))
         ids = _variant_requests(data, {"root": "training", "based": "training-2"})
         assert {step: ids["default", step] for step in ("fit", "other")} == alone
         assert ids["root", "fit"] != alone["fit"]
@@ -163,6 +164,6 @@ def test_a_variant_writes_a_based_document_s_composed_content():
         "documents.training-2.payload.training_config.n_batches": {"value": 7},
     }}}}
     project = Project.model_validate(data)
-    other = next(run.key for run in compile_project(project).runs if (run.key.variant, run.key.step) == ("based", "other"))
-    source = compile_project(project, source_runs=[other]).sources[other]["/payload" + BATCHES]
+    other = next(run.key for run in compile_project(project, application_registries()).runs if (run.key.variant, run.key.step) == ("based", "other"))
+    source = compile_project(project, application_registries(), source_runs=[other]).sources[other]["/payload" + BATCHES]
     assert (source.kind, source.variant) == ("variant", "based")

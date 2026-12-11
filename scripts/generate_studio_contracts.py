@@ -25,6 +25,8 @@ from feedbax.contracts.loaded_model import ImportedModelProvenance, ModelFitRepo
 from feedbax.contracts.project import LoadedModelDocument
 from feedbax.contracts.project_inputs import LoadedModelReference
 from feedbax.contracts.project_storage import stored_project_value
+from feedbax.application.composition import load_application
+from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.studio.library import first_train_task
 from feedbax.contracts.component import (
     ComponentDefinition,
@@ -1698,7 +1700,7 @@ def generate() -> str:
         f"{_document_schema_ids()}\n"
         f"export const gpuComputeSlots = {GPU_COMPUTE_SLOTS};\n\n"
         f"export const projectWindowViews = {json.dumps(get_args(ProjectWindowView.__value__))} as const;\n\n"
-        f"export const firstTrainTask: Document = {json.dumps(first_train_task().model_dump(mode='json', by_alias=True), indent=2)};\n\n"
+        f"export const firstTrainTask: Document = {json.dumps(first_train_task(StoredRegionRegistries(load_application().bundle)).model_dump(mode='json', by_alias=True), indent=2)};\n\n"
         f"{REFINEMENT_HELPERS}\n"
         f"{schemas}\n\n"
         f"{authored_schemas}\n\n"

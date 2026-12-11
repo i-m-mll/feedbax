@@ -9,6 +9,7 @@ from itertools import count
 from typing import Any
 
 from feedbax.contracts.base import diagnostic_detail
+from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.expression_storage import lower_expression
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem
 from feedbax.contracts.project import Project, RootDocument, RunBase, StepBase, member_name, step_set_fields
@@ -137,6 +138,8 @@ def sets_offered_to(folders, project_id: str, body: StudioSetsOfferedRequest) ->
 
 
 def set_edit(folders, project_id: str, body: StudioSetEditRequest) -> StudioSetEdit:
+    regions = folders.regions
+    components = folders.registries.components
     project = folders.read(project_id, revision=body.revision).project
     command = body.command
     step = command.run.step if isinstance(command, DuplicateRun) and command.run else getattr(command, "step", None)
@@ -152,11 +155,11 @@ def set_edit(folders, project_id: str, body: StudioSetEditRequest) -> StudioSetE
     elif isinstance(command, InlineSet):
         stored, diagnoses = _inline_set(project, command)
     elif isinstance(command, ApplySet):
-        stored = _apply_set(project, command, folders.components, _trial_uses(folders, project_id, project, step, body))
+        stored = _apply_set(project, command, components, _trial_uses(folders, project_id, project, step, body))
     elif isinstance(command, NewSet):
         stored = _new_set(project, command, _trial_uses(folders, project_id, project, step, body))
     elif isinstance(command, SetToField | SetToSweep):
-        stored = _move_set(project, command, folders.components)
+        stored = _move_set(project, command, components)
     elif isinstance(command, SetFieldWeight):
         stored = _set_field_weight(project, command, _trial_uses(folders, project_id, project, step, body))
     elif isinstance(command, SetFieldSampling):
@@ -164,18 +167,18 @@ def set_edit(folders, project_id: str, body: StudioSetEditRequest) -> StudioSetE
     elif isinstance(command, RemoveSetField):
         stored = _remove_set_field(project, command, _trial_uses(folders, project_id, project, step, body))
     elif isinstance(command, AddSetEntry) and command.set is not None:
-        stored, key = add_named_entry(project, command)
+        stored, key = add_named_entry(project, command, regions=regions)
         added = StudioSetEntryRef(set=command.set, entry=key)
     elif isinstance(command, AddSetEntry):
-        stored, selected = _add_set_entry(project, command)
+        stored, selected = _add_set_entry(project, command, regions=regions)
     elif isinstance(command, SetEntryTask):
-        stored = _set_entry_task(project, command)
+        stored = _set_entry_task(project, command, regions=regions)
     elif isinstance(command, RenameSetVariable):
-        stored = rename_variable(project, command)
+        stored = rename_variable(project, command, regions=regions)
     elif isinstance(command, RemoveAxisValue):
-        stored = _remove_value(project, command)
+        stored = _remove_value(project, command, regions=regions)
     else:
-        stored, key = entry_edit(project, command, folders.functions)
+        stored, key = entry_edit(project, command, folders.registries.expression_functions, regions=regions)
         added = StudioSetEntryRef(set=command.set, entry=key) if key is not None else None
     if isinstance(command, NewSet) and command.use is None:
         result = stored
@@ -211,6 +214,7 @@ def set_edit(folders, project_id: str, body: StudioSetEditRequest) -> StudioSetE
 
 def _set_store(folders, project_id: str, project: Project, step: str, body: StudioSetEditRequest, stored: StoredEdit):
     command = body.command
+    regions = folders.regions
     plan = folders.read_plan(project_id, revision=body.revision).plan
     scope = body.selection or (command if isinstance(command, DuplicateRun) else None)
     selected = selected_edit_runs(plan, step, scope)
@@ -245,8 +249,8 @@ def _set_store(folders, project_id: str, project: Project, step: str, body: Stud
             targets = chosen & readers
             if not targets or targets == readers:
                 continue
-            edits = content_edits(_composed(project, name), _composed(content, name))
-            narrowed = set_document_write(project, name, edits, targets)
+            edits = content_edits(_composed(project, name, regions=regions), _composed(content, name, regions=regions))
+            narrowed = set_document_write(project, name, edits, targets, regions=regions)
             narrow = StoredEdit(
                 [file for file in narrow.files if file.address.id != name
                  and (file.address.kind != "step" or file.address.id in targets)],
@@ -368,13 +372,15 @@ def _duplicate_run(folders, project_id, revision, project: Project, command: Dup
         raise ProjectFolderInvalid("Duplicate Run names a run of the step.")
     plan = folders.read_plan(project_id, revision=revision).plan
     key = RunKey(command.run.variant, command.run.step, command.run.row)
-    stored, value, _ = copied_runs(project, plan, key, tuple(command.rows), command.axes or None)
+    stored, value, _ = copied_runs(
+        project, plan, key, tuple(command.rows), command.axes or None, regions=folders.regions,
+    )
     return stored, value
 
 
 def copied_runs(
     project: Project, plan, key: RunKey, chosen: tuple[str, ...] = (), axes=None,
-    patches: dict[str, Any] | None = None,
+    patches: dict[str, Any] | None = None, *, regions: StoredRegionResolver,
 ) -> tuple[StoredEdit, StudioAxisValue, dict[str, str]]:
     """The edit Duplicate Run makes for ``chosen`` rows of ``key``'s step (``key``'s row when none), with ``patches`` on
     the value it adds; the value; and each copied row's copy."""
@@ -396,13 +402,13 @@ def copied_runs(
     if named is not None and named.set is not None:
         if patches:
             raise ProjectFolderInvalid("A run of a Set entry takes its changes in the Set.")
-        content = _composed(project, named.set)
+        content = _composed(project, named.set, regions=regions)
         entries = content["entries"]
         copy = _copy_key(named.value, entries.__contains__)
         entry = entries[named.value] | {"label": _next_run_name(entries)}
         edits = content_edits(content, content | {"entries": entries | {copy: entry}})
         readers = set_readers(project, named.set)
-        stored = set_document_write(project, named.set, edits, readers)
+        stored = set_document_write(project, named.set, edits, readers, regions=regions)
         stored = stored.then(_entry_copied(project, named.set, readers, named.value, copy))
         copies = {row: _recolumned(row, named.axis, named.value, copy) for row in selected}
         return stored, StudioAxisValue(axis=named.axis, value=copy), copies
@@ -425,7 +431,7 @@ def copied_runs(
         if isinstance(axis, NamedAxis | SetAxis) and axis.optional and selected == _kept_rows(rows, name):
             if isinstance(axis, SetAxis) and patches:
                 raise ProjectFolderInvalid("A run of a Set entry takes its changes in the Set.")
-            return _optional_value_added(project, address, raw, name, axis, selected, changes)
+            return _optional_value_added(project, address, raw, name, axis, selected, changes, regions=regions)
     # The step's runs may also vary along axes it takes from its base; a new axis of the same name would redefine one.
     taken = {axis.id for axis in gather_axes(rows)[0]} | set(axes_raw)
     name = generated_name("run", taken.__contains__)
@@ -450,11 +456,14 @@ def copied_runs(
     return StoredEdit([_with_sweep(address, raw, updated, copies)]), StudioAxisValue(axis=name, value=value), copies
 
 
-def _optional_value_added(project: Project, address, raw, name: str, axis, kept: set[str], changes: dict[str, Any]):
+def _optional_value_added(
+    project: Project, address, raw, name: str, axis, kept: set[str], changes: dict[str, Any], *,
+    regions: StoredRegionResolver,
+):
     """Another copy of the rows an optional axis applies to: a value with ``changes``."""
     sweep = raw["sweep"]
     if isinstance(axis, SetAxis):
-        stored, added_value = _insert_set_entry(project, name, axis.set)
+        stored, added_value = _insert_set_entry(project, name, axis.set, regions=regions)
         return stored, added_value, {row: _divided(row, name, added_value.value) for row in kept}
     values = sweep["axes"][name]["values"]
     value = generated_name(name, lambda key: key == name or key in values)
@@ -464,25 +473,32 @@ def _optional_value_added(project: Project, address, raw, name: str, axis, kept:
     return StoredEdit([_with_sweep(address, raw, updated, copies)]), StudioAxisValue(axis=name, value=value), copies
 
 
-def _insert_set_entry(project: Project, axis: str, name: str) -> tuple[StoredEdit, StudioAxisValue]:
-    content = _composed(project, name)
+def _insert_set_entry(
+    project: Project, axis: str, name: str, *, regions: StoredRegionResolver,
+) -> tuple[StoredEdit, StudioAxisValue]:
+    content = _composed(project, name, regions=regions)
     entries = content["entries"]
     value = generated_name(axis, lambda key: key == axis or key in entries)
     entry = {"label": _next_run_name(entries), "differences": {}}
     edits = content_edits(content, content | {"entries": entries | {value: entry}})
-    return set_document_write(project, name, edits, set_readers(project, name)), StudioAxisValue(axis=axis, value=value)
+    return (
+        set_document_write(project, name, edits, set_readers(project, name), regions=regions),
+        StudioAxisValue(axis=axis, value=value),
+    )
 
 
-def _add_set_entry(project: Project, command: AddSetEntry) -> tuple[StoredEdit, StudioAxisValue]:
+def _add_set_entry(
+    project: Project, command: AddSetEntry, *, regions: StoredRegionResolver,
+) -> tuple[StoredEdit, StudioAxisValue]:
     axis = _authored_axis(project, command.step, command.axis)
     if not isinstance(axis, SetAxis):
         raise ProjectFolderInvalid(f"{command.axis} reads no Set.")
-    return _insert_set_entry(project, command.axis, axis.set)
+    return _insert_set_entry(project, command.axis, axis.set, regions=regions)
 
 
-def _set_entry_task(project: Project, command: SetEntryTask) -> StoredEdit:
+def _set_entry_task(project: Project, command: SetEntryTask, *, regions: StoredRegionResolver) -> StoredEdit:
     if command.set is not None:
-        return prepare_set_entry_task(project, command.set, command)
+        return prepare_set_entry_task(project, command.set, command, regions=regions)
     assert command.axis is not None
     field = step_set_fields(project.steps, command.step).get(command.axis) or dict(
         patched_set_fields(project.steps[command.step].sweep),
@@ -490,11 +506,13 @@ def _set_entry_task(project: Project, command: SetEntryTask) -> StoredEdit:
     axis = field.axis if field is not None else _authored_axis(project, command.step, command.axis)
     if not isinstance(axis, SetAxis):
         raise ProjectFolderInvalid(f"{command.axis} reads no Set.")
-    return prepare_set_entry_task(project, axis.set, command)
+    return prepare_set_entry_task(project, axis.set, command, regions=regions)
 
 
-def prepare_set_entry_task(project: Project, name: str, command: SetEntryTask, chosen=None) -> StoredEdit:
-    content = _composed(project, name)
+def prepare_set_entry_task(
+    project: Project, name: str, command: SetEntryTask, chosen=None, *, regions: StoredRegionResolver,
+) -> StoredEdit:
+    content = _composed(project, name, regions=regions)
     entries = content["entries"]
     if command.entry not in entries:
         raise ProjectFolderInvalid("That Set entry is no longer available.")
@@ -505,6 +523,7 @@ def prepare_set_entry_task(project: Project, name: str, command: SetEntryTask, c
     changed = content | {"entries": entries | {command.entry: entry.model_dump(mode="json", exclude_unset=True)}}
     return set_document_write(
         project, name, content_edits(content, changed), set_readers(project, name) if chosen is None else chosen,
+        regions=regions,
     )
 
 
@@ -595,7 +614,7 @@ def _trial_uses(folders, project_id: str, project: Project, step: str, body: Stu
         raise ProjectFolderInvalid("The selected runs changed.")
     scope = selection_scope(project, plan, key, tuple(selection.rows), selection.axes or None)
     return _TrialUses(
-        dict(plan.run_set_fields(key)), lambda uses: trial_uses_file(project, plan, key, scope, uses), names,
+        dict(plan.run_set_fields(key)), lambda uses: trial_uses_file(project, plan, key, scope, uses, regions=folders.regions), names,
     )
 
 
@@ -810,11 +829,11 @@ def _set_field_weight(project: Project, command: SetFieldWeight, trial: _TrialUs
     return _with_sampling(project, command.step, command.axis, sampling | {"weights": weights}, trial)
 
 
-def _remove_value(project: Project, command: RemoveAxisValue) -> StoredEdit:
+def _remove_value(project: Project, command: RemoveAxisValue, *, regions: StoredRegionResolver) -> StoredEdit:
     axis = _authored_axis(project, command.step, command.axis)
     address, raw = _step_raw(project, command.step)
     if isinstance(axis, SetAxis):
-        content = _composed(project, axis.set)
+        content = _composed(project, axis.set, regions=regions)
         entries = content["entries"]
         if command.value not in entries:
             raise ProjectFolderInvalid(f"{member_name(project.documents, axis.set)} has no entry {command.value}.")
@@ -825,6 +844,7 @@ def _remove_value(project: Project, command: RemoveAxisValue) -> StoredEdit:
         kept = {name: entry for name, entry in entries.items() if name != command.value}
         return set_document_write(
             project, axis.set, content_edits(content, content | {"entries": kept}), set_readers(project, axis.set),
+            regions=regions,
         )
     if not isinstance(axis, NamedAxis) or axis.values.get(command.value) is None:
         raise ProjectFolderInvalid(f"{command.value} is not a named value of {command.axis}.")

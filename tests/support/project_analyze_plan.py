@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from feedbax.application.bundle import new_application_registry_bundle
+from tests.support.application_registry import new_application_registry_bundle
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.model_address import ModelAddress

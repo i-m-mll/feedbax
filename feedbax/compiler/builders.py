@@ -6,8 +6,13 @@ from feedbax._frozen_json import thaw_json
 from feedbax.contracts.domain import CAUSAL_DOMAIN_ID
 from feedbax.runtime.graph import GraphNode
 
+from typing import TYPE_CHECKING
 
-def _template_builder_error(meta: Any, component_registry: Any) -> str | None:
+if TYPE_CHECKING:
+    from feedbax.component_registry import ComponentRegistry
+
+
+def _template_builder_error(meta: Any, component_registry: ComponentRegistry) -> str | None:
     if getattr(meta, "template_graph", None) is None:
         return None
     template_builder_issues = getattr(component_registry, "template_builder_issues", None)
@@ -29,7 +34,7 @@ def _template_builder_error(meta: Any, component_registry: Any) -> str | None:
 def _unsupported_component_message(
     node_name: str,
     node_type: str,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
 ) -> str | None:
     meta = component_registry.get(node_type)
     if meta is None:
@@ -52,7 +57,7 @@ def _unsupported_component_message(
     return message.format(node_name=node_name)
 
 
-def component_refusal(node_name: str, node_type: str, component_registry: Any) -> Exception | None:
+def component_refusal(node_name: str, node_type: str, component_registry: ComponentRegistry) -> Exception | None:
     """The refusal the causal builder makes for a leaf from the registry alone, before any constructor runs."""
     meta = component_registry.get(node_type)
     if meta is None:
@@ -76,7 +81,7 @@ def build_component(
     node_type: str,
     params: Mapping[str, Any],
     *,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
     params_resolved: bool = False,
     config: Any = None,
 ) -> GraphNode:
@@ -84,6 +89,7 @@ def build_component(
     if (refusal := component_refusal(node_name, node_type, component_registry)) is not None:
         raise refusal
     meta = component_registry.get(node_type)
+    assert meta is not None
     try:
         return (
             meta.params.build_resolved(params, config=config)

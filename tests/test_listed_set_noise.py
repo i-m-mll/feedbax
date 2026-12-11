@@ -3,7 +3,6 @@
 import numpy as np
 import pytest
 
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.compiler.model_signals import boundary_signal_port
 from feedbax.contracts.jobs import ReplayTrial
 from feedbax.contracts.rollout import CannotRun
@@ -16,6 +15,7 @@ from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID
 from feedbax.jobs import JobService
 from feedbax.planner.project_plan import RunKey
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.application_registry import new_application_registry_bundle
 from tests.support.host import run_rows
 from tests.support.saved_project import save_project
 
@@ -122,9 +122,7 @@ def _run(jobs, host, folders, project_id, authored):
 def test_listed_evaluate_reuses_member_noise_but_not_entry_draws(host, tmp_path):
     """Unpaired noise would contaminate the observed effect of a constant intervention."""
     registry = new_application_registry_bundle()
-    folders = ProjectFolderService(
-        tmp_path, components=registry.components, functions=registry.expression_functions,
-    )
+    folders = ProjectFolderService(tmp_path, registry)
     jobs = JobService(host, registry)
     project = _project()
     full, data, per_step = _run(jobs, host, folders, "first", project)

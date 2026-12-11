@@ -53,6 +53,7 @@ from tests.support.document_train_pair import authored_documents, document_proje
 from tests.support.host import wait_until
 from tests.support.session_rehearsal import EVALUATE, PROJECT, TRAIN
 from tests.support.hang import HANG_SECONDS
+from tests.support.application_registry import application_registries
 
 
 PROFILE = "recovery"
@@ -159,7 +160,7 @@ def _local_project(tmp_path: Path, monkeypatch, host):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     raw = document_project(authored_documents(), evaluation=True)
     save_project(folders.root / PROJECT, Project.model_validate(raw))
     foreign = ProviderResource(id="foreign", kind="venue", intent=None)

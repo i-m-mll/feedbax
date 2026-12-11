@@ -16,10 +16,10 @@ from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.contracts.task_document import TaskDocument
 from feedbax.jobs import JobService
 from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest
-from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.training.validation_placement import ValidationBudget, ValidationQualification, validation_runtime
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.saved_project import save_project
 from tests.support.host import job_row, restart, token, wait_until
@@ -102,7 +102,7 @@ def test_live_evaluate_train_stop_and_independent_cancellation(host, tmp_path, m
     jobs = managed_jobs(host, monkeypatch)
     instrument(jobs, "lifecycle", tmp_path)
     project = "live-lifecycle"
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     plan, (producer, evaluation) = admit(jobs, folders, project, series_definition(8))
     service = ProjectPlanService(folders, jobs)
     (row,) = service.read(project, revision=plan.revision).evaluations.values()
@@ -170,7 +170,7 @@ def test_live_evaluate_refuses_tampered_assignment_without_failing_train(inline_
 
     monkeypatch.setattr(live_evaluate, "live_evaluation_callback", tampered)
     project = "changed-assignment"
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     plan, (producer, evaluation) = admit(jobs, folders, project, series_definition(2))
     failed = terminal(host, evaluation, "failed")
     assert failed["data"]["placement"] == "live"
@@ -220,7 +220,7 @@ def test_live_evaluate_fresh_points_and_paired_driver_windows(
     jobs = managed_jobs(host, monkeypatch)
     instrument(jobs, "timing", tmp_path)
     definition, task = timing_definition(scenario, batch_size, trial_count)
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
 
     def arm(project, mode):
         live = mode == "live"

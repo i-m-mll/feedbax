@@ -18,7 +18,7 @@ import pytest
 
 from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.compiler.serialization import graph_to_spec
-from feedbax.component_registry import ComponentRegistry
+from tests.support.application_registry import installed_component_registry
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
 from feedbax.runtime.graph import init_state_from_component
 from feedbax.builtins.mechanics.muscles.relu_muscle import ReluMuscle
@@ -179,7 +179,7 @@ def test_thelen_graph_rollout_and_roundtrip_match_independent_muscles(key):
             "delayed_force": ("delay", "output"),
         },
     )
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     input_prototypes = {
         ("muscle", port): jnp.zeros_like(values[0]) for port, values in inputs.items()
     }

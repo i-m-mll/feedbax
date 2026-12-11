@@ -7,7 +7,6 @@ import jax
 import numpy as np
 import pytest
 
-from feedbax.application.composition import load_application
 from feedbax.builtins.linear_synthesis import LqgSettings, lqg
 from feedbax.compiler.model_templates import instantiate_model_template
 from feedbax.contracts.base import StrictModel
@@ -25,8 +24,9 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.model_tree import MODEL_CHECKPOINT_STORE
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
 from feedbax.synthesis.linear_methods import HistoryGains, ObserverGains, linear_synthesis_method
-from feedbax.synthesis.methods import SynthesisMethodRegistry
+from feedbax.synthesis.methods import SynthesisMethodRegistry, register_synthesis_method
 from feedbax.tasks.document import TaskParameters
+from tests.support.application_registry import application_registries
 from tests.support.project_parsimony import verify_parsimony
 
 _STEPS = 60
@@ -78,12 +78,12 @@ def _history_from_lqg(problem, settings):
 
 @pytest.fixture(scope="module")
 def registry():
-    bundle = load_application().bundle
-    methods = SynthesisMethodRegistry()
+    bundle = application_registries()
+    methods = SynthesisMethodRegistry("synthesis method")
     for key in ("feedbax.lqg", _HISTORY_METHOD):
         function = lqg if key == "feedbax.lqg" else _history_from_lqg
-        methods.register_declaration(
-            function, callable_declaration(function), key=key, source=DistributionSource("feedbax", "feedbax", "test"),
+        register_synthesis_method(
+            methods, function, callable_declaration(function), key=key, source=DistributionSource("feedbax", "feedbax", "test"),
         )
     methods.seal()
     return replace(bundle, synthesis_methods=methods)

@@ -9,6 +9,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.browser_seed_actions import FileSeed, HomeSeed, print_action
 from tests.support.saved_project import save_project
+from tests.support.application_registry import application_registries
 
 
 TARGET_Y = "task.variables.target.value.args.1.value"
@@ -39,7 +40,7 @@ def seed_train_variants(home: str, project_id: str):
     root = AppPaths.resolve(instance_root=Path(home)).web / "projects" / project_id
     project = Project.model_validate(definition)
     save_project(root, project, name=project_id)
-    return ProjectFolderService(root.parent).open(project_id).snapshot.project_id
+    return ProjectFolderService(root.parent, application_registries()).open(project_id).snapshot.project_id
 
 
 def files():

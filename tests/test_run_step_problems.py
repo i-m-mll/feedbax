@@ -10,6 +10,7 @@ from tests.support.commands import command_on
 from tests.support.host import wait_until
 from tests.support.saved_project import save_project
 from tests.support.saved_light_run import saved_light_definition
+from tests.support.application_registry import application_registries
 
 
 @pytest.fixture
@@ -33,7 +34,7 @@ def test_a_problem_on_one_step_refuses_only_that_step(host, tmp_path, monkeypatc
         "unbound": {"label": "Unbound", "kind": "train", "base": {"step": "train"}, "requires": ["seed"]},
     }
     projects = tmp_path / "projects"
-    folders = ProjectFolderService(projects)
+    folders = ProjectFolderService(projects, application_registries())
     save_project(folders.root / "partial", Project.model_validate(definition))
 
     code, out, err = command_on(host, projects, "run", projects / "partial", "--start-long", "--json")

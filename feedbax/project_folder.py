@@ -20,13 +20,12 @@ import stat
 from tempfile import TemporaryDirectory
 from threading import Lock
 from types import MappingProxyType
-from typing import Any, Literal, Protocol, TYPE_CHECKING
+from typing import Literal, Protocol, TYPE_CHECKING
 from weakref import WeakSet
 
 from pydantic import Field, JsonValue, TypeAdapter, ValidationError
 
-from feedbax.application.project_writer import dump_text_project
-from feedbax.application.stored_regions import StoredRegionRegistries, compose_document
+from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax._atomic import sync_parent_directories, write_bytes_atomic
 from feedbax._private_json import read_private_json_value
 from feedbax.home import KEPT_PROJECT_IDS_VARIABLE
@@ -34,10 +33,6 @@ from feedbax._secure_fs import (
     DirectoryRecord, SecurePathRigor, close_directory_chain, directory_open_flags, open_directory_chain,
     open_existing_directory, open_existing_file, recheck_directory_chain, rename_no_replace,
 )
-from feedbax.contracts.expression_registry import FunctionRegistry
-from feedbax.tasks.registry import PythonTaskRegistry
-from feedbax.training.methods import TrainingMethodRegistry
-from feedbax.synthesis.methods import SynthesisMethodRegistry
 from feedbax.contracts.authored_arrays import AuthoredArrayBudgetError, check_authored_array_budget
 from feedbax.contracts.base import StrictModel, diagnostic_detail, sha256_bytes
 from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, is_figure_document_pin
@@ -61,6 +56,7 @@ from feedbax.contracts.project_storage import (
 from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.project_io import (
     ProjectConfiguration,
+    dump_text_project,
     ProjectReadError,
     STUDIO_PATCH_JOURNAL_FILENAME,
     STUDIO_PRESENTATION_FILENAME,
@@ -84,11 +80,10 @@ from feedbax.contracts.project_io import (
 from feedbax.planner.compile_session import CompiledSteps, CompileSession, SessionClosed, StepAt
 from feedbax.planner.kept_compile import KeptCompiles, KeptProject
 from feedbax.planner.project_plan import (
-    CompilerRegistries, ProjectPlan, ProjectPlanMemo, RunKey, _builtin_model_registry, _Compiler, _PlanWork,
-    compile_project,
+    ProjectPlan, ProjectPlanMemo, RunKey, _Compiler, _PlanWork, compile_project, compiler_authority,
     open_compiler, project_variants, same_plan_inputs,
 )
-from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic, ResolutionCode
+from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic, ResolutionCode, compose_document
 from feedbax.plugins.declarations import declaration_package
 from feedbax.project_environment import CompileCode, PackageAvailability
 from feedbax.contracts.project_sweep import GeneratedAxis, NamedAxis, Sweep, model_field_path, model_field_target
@@ -149,9 +144,7 @@ from feedbax.contracts.studio_project import (
 
 if TYPE_CHECKING:
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-    from feedbax.analysis.operations import OperationRegistry
-    from feedbax.plot.templates import FigureTemplateRegistry
-    from feedbax.component_registry import ComponentRegistry
+    from feedbax.application.bundle import ApplicationRegistryBundle
     from feedbax.contracts.model_edit import (
         ModelClipboard, ModelEditAsked, ModelEditProblem, ModelEditRequest, ModelGraphProblem,
     )
@@ -321,9 +314,9 @@ def _model_path_present(value, path):
 
 
 def model_edit_source(
-    snapshot: StudioProjectSnapshot, document: ProjectName,
+    snapshot: StudioProjectSnapshot, document: ProjectName, regions: StoredRegionResolver,
 ) -> tuple[dict[str, JsonValue], dict[str, JsonValue]]:
-    source = compose_document(snapshot.project.documents.get, document)
+    source = compose_document(snapshot.project.documents.get, document, regions=regions)
     if isinstance(source, ProjectDiagnostic) and source.document == document and source.document_path is None:
         raise ProjectFolderNotFound(document)
     if isinstance(source, ProjectDiagnostic):
@@ -417,7 +410,7 @@ def preview_authored_files(project: Project, files: Sequence[StudioProjectFilePa
 
 def document_file(
     name: str, document: Document, content: dict[str, JsonValue], base: dict[str, JsonValue] | None,
-    *, regions: StoredRegionResolver | None = None, edits: Sequence[DocumentEdit] | None = None,
+    *, regions: StoredRegionResolver, edits: Sequence[DocumentEdit] | None = None,
 ) -> StudioProjectFilePatch | None:
     """The document's file holding ``content``: its payload, or its differences from ``base``; none when unchanged."""
     address = AuthoredFileAddress(kind="document", id=name)
@@ -427,8 +420,6 @@ def document_file(
             return None
         return StudioProjectFilePatch(address=address, patches=[SetProjectValue(op="replace", path="/payload", value=content)])
     assert base is not None
-    if regions is None:
-        regions = StoredRegionRegistries()
     retained_parents = set()
     for path in difference_parent_paths(document.differences):
         parent, depth = content, 0
@@ -758,13 +749,8 @@ def package_diagnostics(
 
 
 def compile_saved_project(
-    text: TextProject, *, project_id: str, store: Path, readers: BaseReaders,
-    operations: OperationRegistry | None = None, components: ComponentRegistry | None = None,
-    functions: FunctionRegistry | None = None, python_tasks: PythonTaskRegistry | None = None,
-    figure_templates: FigureTemplateRegistry | None = None,
+    text: TextProject, registries: ApplicationRegistryBundle, *, project_id: str, store: Path, readers: BaseReaders,
     source_runs: Iterable[RunKey] | None = (), memo: SavedPlanMemo | None = None,
-    training_methods: TrainingMethodRegistry | None = None,
-    synthesis_methods: SynthesisMethodRegistry | None = None,
     packages: PackageAvailability | None = None,
     publish_models: bool = True,
     steps: Collection[StepAt] | None = None,
@@ -777,18 +763,12 @@ def compile_saved_project(
     ``publish_models``, nothing is written; a later read that reuses the compile publishes its Loaded Models.
     """
     settle, session = _saved_session(
-        text, project_id=project_id, store=store, readers=readers, operations=operations, components=components,
-        functions=functions, python_tasks=python_tasks, figure_templates=figure_templates, memo=memo,
-        training_methods=training_methods, synthesis_methods=synthesis_methods, packages=packages,
+        text, registries, project_id=project_id, store=store, readers=readers, memo=memo, packages=packages,
         publish_models=publish_models,
     )
     wanted = None if source_runs is None else frozenset(source_runs)
     if session is None:
-        return settle(compile_project(
-            text.project, source_runs=wanted or (), operations=operations, components=components,
-            functions=functions, python_tasks=python_tasks, figure_templates=figure_templates,
-            training_methods=training_methods, synthesis_methods=synthesis_methods, readers=settle.readers,
-        ))
+        return settle(compile_project(text.project, registries, source_runs=wanted or (), readers=settle.readers))
     compiled = session.plan(steps)
     plan = compiled.plan
     covered = plan.steps if steps is None else {at for step in steps for at in plan.closure(step)}
@@ -797,12 +777,13 @@ def compile_saved_project(
 
 
 def saved_plan_progress(
-    text: TextProject, *, project_id: str, store: Path, readers: BaseReaders, memo: SavedPlanMemo,
-    **registries: Any,
+    text: TextProject, registries: ApplicationRegistryBundle, *, project_id: str, store: Path, readers: BaseReaders,
+    memo: SavedPlanMemo, packages: PackageAvailability | None = None,
 ) -> PlanProgress:
     """At once: the revision's plan before any step, and its steps in compile order. Starts its compile."""
     settle, session = _saved_session(
-        text, project_id=project_id, store=store, readers=readers, memo=memo, publish_models=False, **registries,
+        text, registries, project_id=project_id, store=store, readers=readers, memo=memo, packages=packages,
+        publish_models=False,
     )
     assert session is not None
     prepared, order = session.progress()
@@ -852,27 +833,18 @@ class _Settle:
 
 
 def _saved_session(
-    text: TextProject, *, project_id: str, store: Path, readers: BaseReaders,
-    operations: OperationRegistry | None = None, components: ComponentRegistry | None = None,
-    functions: FunctionRegistry | None = None, python_tasks: PythonTaskRegistry | None = None,
-    figure_templates: FigureTemplateRegistry | None = None, memo: SavedPlanMemo | None = None,
-    training_methods: TrainingMethodRegistry | None = None,
-    synthesis_methods: SynthesisMethodRegistry | None = None,
-    packages: PackageAvailability | None = None, publish_models: bool = True,
+    text: TextProject, registries: ApplicationRegistryBundle, *, project_id: str, store: Path, readers: BaseReaders,
+    memo: SavedPlanMemo | None = None, packages: PackageAvailability | None = None, publish_models: bool = True,
 ) -> tuple[_Settle, CompileSession | None]:
     """How to bind a plan to the revision, and the revision's compile session unless its readers read per run."""
     readers = replace(
         readers, terminal_train=terminal_train_reader(store),
-        imported_model=portable_model_reader(text.root, store, components or _builtin_model_registry(), publish=publish_models),
+        imported_model=portable_model_reader(text.root, store, registries.components, publish=publish_models),
     )
     settle = _Settle(text, project_id, store, readers, packages)
     if readers.run is not None:
         return settle, None
-    registries = CompilerRegistries.of(
-        text.project, operations=operations, components=components, functions=functions, python_tasks=python_tasks,
-        training_methods=training_methods, figure_templates=figure_templates, synthesis_methods=synthesis_methods,
-    )
-    authority = registries.authority(readers.stored_regions)
+    authority = compiler_authority(registries)
     stamp = (
         project_id, text.revision, settle.semantic_root, text.root, store, authority,
         readers.external is not None, readers.figure_external is not None,
@@ -904,9 +876,9 @@ def _saved_session(
     return settle, memo.session(stamp, readers, start, authority)
 
 
-def _may_read_figure_pin(project: Project) -> bool:
+def _may_read_figure_pin(project: Project, regions: StoredRegionResolver) -> bool:
     figures = {
-        name: compose_document(project.documents.get, name) for name, document in project.documents.items()
+        name: compose_document(project.documents.get, name, regions=regions) for name, document in project.documents.items()
         if document.schema_id == STORED_FIGURE_DOCUMENT_SCHEMA_ID
     }
     if any(
@@ -1353,7 +1325,7 @@ def write_new_project_folder(
     project: Project,
     configuration: ProjectConfiguration,
     presentation: PresentationDocument,
-    *, registries: StoredRegionResolver | None = None,
+    *, registries: StoredRegionResolver,
 ) -> None:
     """Publish the ordinary authored folder and presentation in one exclusive rename."""
     root = destination.parent.resolve(strict=True)
@@ -1403,14 +1375,8 @@ class ProjectFolder:
     """Read and edit named projects under a caller-supplied parent directory."""
 
     def __init__(
-        self, root: Path, *, operations: OperationRegistry | None = None,
-        components: ComponentRegistry | None = None,
-        functions: FunctionRegistry | None = None,
-        python_tasks: PythonTaskRegistry | None = None,
-        figure_templates: FigureTemplateRegistry | None = None,
+        self, root: Path, registries: ApplicationRegistryBundle, *,
         local_folder: ProjectFolderLocation | None = None,
-        training_methods: TrainingMethodRegistry | None = None,
-        synthesis_methods: SynthesisMethodRegistry | None = None,
         load_examples: Callable[[], Mapping[str, ShippedExample]] = dict,
         packages: PackageAvailability | None = None,
         compile_cache: Path | None = None,
@@ -1420,17 +1386,8 @@ class ProjectFolder:
         self._kept = KeptCompiles(compile_cache, CompileCode().key) if compile_cache is not None else None
         self.packages = packages
         self._local_folder = local_folder
-        self.operations = operations
-        self.figure_templates = figure_templates
-        self.components = components
-        self.functions = functions
-        self.python_tasks = python_tasks
-        self.training_methods = training_methods
-        self.synthesis_methods = synthesis_methods
-        self._stored_regions = StoredRegionRegistries(
-            training_methods=training_methods, synthesis_methods=synthesis_methods,
-            operations=operations, python_tasks=python_tasks, components=components,
-        )
+        self.registries = registries
+        self.regions = StoredRegionRegistries(registries)
         self._load_examples = load_examples
         self._step_listeners: list[SettledStepsListener] = []
         self._sessions = CompileSessions()
@@ -1562,10 +1519,7 @@ class ProjectFolder:
             shared = StudioProjectMemberNames.from_project(text.project)
             names = {
                 key: shared if project is text.project else StudioProjectMemberNames.from_project(project)
-                for key, project in project_variants(
-                    text.project, components=self.components, functions=self.functions,
-                    python_tasks=self.python_tasks, training_methods=self.training_methods,
-                ).items()
+                for key, project in project_variants(text.project, self.registries).items()
             }
         with self._texts_lock:
             self._names[text.revision] = names
@@ -1590,7 +1544,7 @@ class ProjectFolder:
         for name, document in documents.items():
             entry = document
             if isinstance(document, BasedDocument):
-                entry = compose_document(documents.get, name, regions=self._stored_regions)
+                entry = compose_document(documents.get, name, regions=self.regions)
                 if isinstance(entry, ProjectDiagnostic):
                     problems.append(StudioProjectWindowMapProblem.from_diagnostic(
                         replace(entry, authored_file=f"documents/{entry.document or name}.json"),
@@ -1758,8 +1712,9 @@ class ProjectFolder:
         location = self._folder(project_id)
         text = self._read_authored_snapshot(location, revision=revision, declaration=None)
         return saved_plan_progress(
-            text, project_id=location.project_id, store=text.store_path, readers=self._base_readers(location, text),
-            memo=self.plan_memo(location.project_id), **self._registries(),
+            text, self.registries, project_id=location.project_id, store=text.store_path,
+            readers=self._base_readers(location, text), memo=self.plan_memo(location.project_id),
+            packages=self.packages,
         )
 
     def read_authored_snapshot(
@@ -1783,24 +1738,16 @@ class ProjectFolder:
     ) -> SettledProjectPlan:
         project_id = location.project_id
         return compile_saved_project(
-            text, project_id=project_id, store=text.store_path, readers=self._base_readers(location, text),
-            source_runs=source_runs, memo=self.plan_memo(project_id), steps=steps,
-            **self._registries(),
+            text, self.registries, project_id=project_id, store=text.store_path,
+            readers=self._base_readers(location, text), source_runs=source_runs, memo=self.plan_memo(project_id),
+            steps=steps, packages=self.packages,
         )
 
-    def _registries(self) -> dict[str, Any]:
-        return {
-            "operations": self.operations, "components": self.components, "functions": self.functions,
-            "python_tasks": self.python_tasks, "figure_templates": self.figure_templates,
-            "training_methods": self.training_methods, "synthesis_methods": self.synthesis_methods,
-            "packages": self.packages,
-        }
-
     def _base_readers(self, location: ProjectFolderLocation, text: TextProject) -> BaseReaders:
-        if not _may_read_figure_pin(text.project):
-            return BaseReaders(stored_regions=self._stored_regions)
+        if not _may_read_figure_pin(text.project, self.regions):
+            return BaseReaders(stored_regions=self.regions)
         return BaseReaders(
-            figure_external=TextProjectExternalInputs(text, authority=self.root).read, stored_regions=self._stored_regions,
+            figure_external=TextProjectExternalInputs(text, authority=self.root).read, stored_regions=self.regions,
         )
 
     def revision_plan(self, project_id: str, revision: str) -> RevisionPlan:
@@ -1834,10 +1781,8 @@ class ProjectFolder:
     def _compile_edited(self, location: ProjectFolderLocation, text: TextProject, edit: PlanEdit) -> SettledProjectPlan:
         saved = self._compile(location, text, steps=edit.steps)
         plan = compile_project(
-            edit.apply(text.project, saved.plan), readers=saved.readers, memo=self.plan_memo(location.project_id),
-            steps=edit.steps, operations=self.operations, components=self.components, functions=self.functions,
-            python_tasks=self.python_tasks, figure_templates=self.figure_templates,
-            training_methods=self.training_methods, synthesis_methods=self.synthesis_methods,
+            edit.apply(text.project, saved.plan), self.registries, readers=saved.readers,
+            memo=self.plan_memo(location.project_id), steps=edit.steps,
         )
         if self.packages is not None:
             plan = package_problems(plan, self.packages, text.root)
@@ -1860,7 +1805,7 @@ class ProjectFolder:
         destination = self.root / name
         try:
             write_new_project_folder(
-                destination, project, configuration, PresentationDocument(), registries=self._stored_regions,
+                destination, project, configuration, PresentationDocument(), registries=self.regions,
             )
         except FileExistsError as error:
             raise ProjectFileExists(name) from error
@@ -1932,7 +1877,7 @@ class ProjectFolder:
                 steps[file.id] = file.step
         for file in files:
             if isinstance(file, CreateNamedDocument) and isinstance(file.document, BasedDocument):
-                composed = compose_document(documents.get, file.id, regions=self._stored_regions)
+                composed = compose_document(documents.get, file.id, regions=self.regions)
                 if (
                     isinstance(composed, ProjectDiagnostic) and composed.code is ResolutionCode.INVALID_DELTA
                     and composed.document == file.id
@@ -1940,7 +1885,7 @@ class ProjectFolder:
                     raise ProjectFolderInvalid(f"{composed.document_path}: {composed.detail}")
         project = Project(documents=documents, steps=steps, sweep=text.project.sweep)
         try:
-            encoded = dump_text_project(project, text.configuration, registries=self._stored_regions, only=additions)
+            encoded = dump_text_project(project, text.configuration, registries=self.regions, only=additions)
         except ValueError as error:
             raise ProjectFolderInvalid(diagnostic_detail(error)) from error
         _check_file_spellings(root, text.files.keys() | encoded.keys())
@@ -1966,7 +1911,7 @@ class ProjectFolder:
             check_revision("project", revision, text.revision)
             existing = name in text.project.documents
             if existing:
-                document = compose_document(text.project.documents.get, name, regions=self._stored_regions)
+                document = compose_document(text.project.documents.get, name, regions=self.regions)
                 if isinstance(document, ProjectDiagnostic) or document.schema_id != LOADED_MODEL_SCHEMA_ID:
                     raise ProjectFileExists(f"documents/{name}.json")
                 saved = LoadedModelDocument.model_validate(document.payload)
@@ -2094,7 +2039,7 @@ class ProjectFolder:
             return new_step_name(project.steps, member.step)
         if member.document not in project.documents:
             raise ProjectFolderNotFound(f"documents/{member.document}.json")
-        entry = compose_document(project.documents.get, member.document, regions=self._stored_regions)
+        entry = compose_document(project.documents.get, member.document, regions=self.regions)
         if isinstance(entry, ProjectDiagnostic):
             raise ProjectFolderInvalid(entry.detail)
         if entry.schema_id != ANALYSIS_SCHEMA or not isinstance(entry.payload, dict):
@@ -2104,7 +2049,7 @@ class ProjectFolder:
         for name, document in project.documents.items():
             if document.schema_id != ANALYSIS_SCHEMA:
                 continue
-            composed = compose_document(project.documents.get, name, regions=self._stored_regions)
+            composed = compose_document(project.documents.get, name, regions=self.regions)
             if isinstance(composed, ProjectDiagnostic):
                 continue
             elements = analysis_elements(composed.payload)
@@ -2135,7 +2080,7 @@ class ProjectFolder:
 
             def composed(name: str) -> dict:
                 """The document ``name`` as a root document holding its composed payload, under its own label."""
-                document = compose_document(text.project.documents.get, name, regions=self._stored_regions)
+                document = compose_document(text.project.documents.get, name, regions=self.regions)
                 if isinstance(document, ProjectDiagnostic):
                     raise ProjectFolderInvalid(f"{member_name(text.project.documents, name)} cannot be composed: {document.detail}")
                 return document.model_dump(mode="json", by_alias=True)
@@ -2143,7 +2088,7 @@ class ProjectFolder:
             def element_keys() -> set[str]:
                 return {
                     key for name, document in text.project.documents.items() if document.schema_id == ANALYSIS_SCHEMA
-                    if isinstance(entry := compose_document(text.project.documents.get, name, regions=self._stored_regions), RootDocument)
+                    if isinstance(entry := compose_document(text.project.documents.get, name, regions=self.regions), RootDocument)
                     for key in payload_elements(entry.payload)
                 }
 
@@ -2173,15 +2118,15 @@ class ProjectFolder:
                     text.project.documents[original].label if original in text.project.documents else None, copy=True,
                 )
                 try:
-                    source = preserve_dangling_member(source, "steps", name)
-                    source = preserve_dangling_member(source, "documents", document.id)
-                    project, shown = split_card(source, shown, member, set(command.elements), document, card)
+                    source = preserve_dangling_member(source, "steps", name, self.regions)
+                    source = preserve_dangling_member(source, "documents", document.id, self.regions)
+                    project, shown = split_card(source, shown, member, set(command.elements), document, card, self.regions)
                 except ValueError as error:
                     raise ProjectFolderInvalid(diagnostic_detail(error)) from error
             elif command.kind == "merge":
                 name = member
                 try:
-                    project, shown = merge_cards(source, shown, member, command.others)
+                    project, shown = merge_cards(source, shown, member, command.others, self.regions)
                 except ValueError as error:
                     raise ProjectFolderInvalid(diagnostic_detail(error)) from error
             elif command.kind == "detach":
@@ -2191,7 +2136,9 @@ class ProjectFolder:
                 project = {**source, "documents": {**source["documents"], member: composed(member)}}
             elif command.kind == "rename":
                 name = member
-                project = label_member(source, command.family, member, command.label, document=command.document)
+                project = label_member(
+                    source, command.family, member, command.label, regions=self.regions, document=command.document,
+                )
             else:
                 family = command.family
                 members = getattr(text.project, family)
@@ -2204,7 +2151,7 @@ class ProjectFolder:
                     name, copy_label = command.name or copy.id, copy.label
                 if name in members:
                     raise ProjectFileExists(f"{family}/{name}.json")
-                source = preserve_dangling_member(source, family, name)
+                source = preserve_dangling_member(source, family, name, self.regions)
                 if family == "steps":
                     assert copy_label is not None
                     project, shown = duplicate_step(source, shown, member, name, copy_label)
@@ -2223,7 +2170,7 @@ class ProjectFolder:
                 validated = Project.model_validate(project)
                 presentation = PresentationDocument.model_validate(shown)
                 _validate_model_presentation(presentation, validated)
-                changes = text_project_changes(text, validated, registries=self._stored_regions)
+                changes = text_project_changes(text, validated, registries=self.regions)
             except ValueError as error:
                 raise ProjectFolderInvalid(diagnostic_detail(error)) from error
             pending = []
@@ -2261,7 +2208,7 @@ class ProjectFolder:
             )
 
     def apply_model_command(
-        self, project_id: str, body: ModelEditRequest, components: ComponentRegistry, store: ModelStore,
+        self, project_id: str, body: ModelEditRequest, store: ModelStore,
         source: dict[str, JsonValue] | None = None,
     ) -> AppliedModelEdit | ModelEditProblem | ModelEditAsked:
         """Apply a named Model operation to the shown document's composed content, or to ``source``, the selected runs'
@@ -2278,6 +2225,7 @@ class ProjectFolder:
         from feedbax.project_model_selection import selected_task_signal
 
         snapshot = self.read(project_id, revision=body.revision)
+        components = self.registries.components
         check_revision("presentation", body.presentation_revision, snapshot.presentation_revision)
         if isinstance(operation := body.command.operation, SetField):
             try:
@@ -2287,7 +2235,7 @@ class ProjectFolder:
                 )
             except AuthoredArrayBudgetError as error:
                 return ModelEditProblem(address=operation.address, detail=str(error))
-        shown = payload, layout = model_edit_source(snapshot, body.document)
+        shown = payload, layout = model_edit_source(snapshot, body.document, self.regions)
         if source is not None:
             payload = source
         state = ModelEditState.model_validate({
@@ -2299,7 +2247,7 @@ class ProjectFolder:
             if source is not None:
                 restored = shown
             elif isinstance(entry := snapshot.project.documents[body.document], BasedDocument):
-                restored = model_edit_source(snapshot, entry.base.document)
+                restored = model_edit_source(snapshot, entry.base.document, self.regions)
             else:
                 return None
             return ModelEditState.model_validate({
@@ -2326,7 +2274,7 @@ class ProjectFolder:
 
         result = apply_model_edit(
             state, body.command, ports=authority.port, component_problem=authority.placement_problem,
-            next_input=authority.next_input, functions=self.functions, reference=reference, components=components,
+            next_input=authority.next_input, functions=self.registries.expression_functions, reference=reference, components=components,
             attachment_defaults=attachment_defaults,
             instantiate_template=lambda name: instantiate_model_template(name, components, state.document.step_seconds),
             task_signal=lambda command: selected_task_signal(self, project_id, ModelProjectionRequest(
@@ -2384,7 +2332,7 @@ class ProjectFolder:
                 after_draft = ModelEditDraft(result.state, authority.port)
                 moved, sweep_problems = _model_sweep_changes(
                     candidate, body.document, before_draft, after_draft, result.relocations,
-                    before_payload=payload, after_payload=next_payload, functions=self.functions,
+                    before_payload=payload, after_payload=next_payload, functions=self.registries.expression_functions,
                     read_plan=lambda: self.read_plan(project_id, revision=body.revision).plan,
                 )
                 files = merged_files([*files, *moved])
@@ -2399,7 +2347,7 @@ class ProjectFolder:
                     files=files, created=list(stored.created),
                 ), model_operation=True, read=self._snapshot)
             if alone:
-                change = ModelEditChange(before, (payload, layout), model_edit_source(snapshot, body.document))
+                change = ModelEditChange(before, (payload, layout), model_edit_source(snapshot, body.document, self.regions))
         return AppliedModelEdit(snapshot, result.changed, result.clipboard, change, created, problems, tuple(sweep_problems))
 
     def _write_model_change(
@@ -2412,8 +2360,8 @@ class ProjectFolder:
         entry = snapshot.project.documents[document]
         base = None
         if isinstance(entry, BasedDocument):
-            base, _ = model_edit_source(snapshot, entry.base.document)
-        files = [file] if (file := document_file(document, entry, payload, base, regions=self._stored_regions)) is not None else []
+            base, _ = model_edit_source(snapshot, entry.base.document, self.regions)
+        files = [file] if (file := document_file(document, entry, payload, base, regions=self.regions)) is not None else []
         if patches := _layout_patches(
             snapshot.presentation, {document: layout}, had_entry=had_entry, had_documents=had_documents,
         ):
@@ -2481,7 +2429,7 @@ class ProjectFolder:
                         entry = _project_file_entry(payload, file.address)
                     _apply_file_edits(entry, file, model_operation=model_operation)
                 project = Project.model_validate(payload)
-                changes = text_project_changes(text, project, registries=self._stored_regions, only=addresses)
+                changes = text_project_changes(text, project, registries=self.regions, only=addresses)
                 if declaration_settings:
                     settings = ProjectConfiguration.model_validate(configuration).settings
                     before = text_project_settings_edit(

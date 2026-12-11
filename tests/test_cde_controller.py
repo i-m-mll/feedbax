@@ -8,9 +8,9 @@ import pytest
 
 from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.compiler.serialization import graph_to_spec
-from feedbax.component_registry import ComponentRegistry
 from feedbax.builtins.templates.cde_templates import cde_controller_spec
 from feedbax.models.cde import cde_controller
+from tests.support.application_registry import installed_component_registry
 
 
 @pytest.mark.parametrize("decay", [-0.1, 1.1, float("inf")])
@@ -95,8 +95,8 @@ def test_graph_round_trip_preserves_dtype_topology_and_initializer():
     with jax.enable_x64(True):
         key = jr.key(3)
         graph = cde_controller(2, 3, 1, vf_width=5, vf_depth=0, dtype=jnp.float64, key=key)
-        spec = graph_to_spec(graph)
-        registry = ComponentRegistry()
+        registry = installed_component_registry()
+        spec = graph_to_spec(graph, registry)
         rebuilt = compile_graph(GraphDocument(graph=spec), registry).graph
         state = rebuilt.init_state(key=key)
         outputs, _, carry = rebuilt.step({"input": jnp.ones(2, dtype=jnp.float32)}, state, key=key)
@@ -108,7 +108,7 @@ def test_graph_round_trip_preserves_dtype_topology_and_initializer():
         assert rebuilt.nodes["h0"].value.dtype == jnp.float64
         assert jnp.array_equal(rebuilt.nodes["h0"].value, graph.nodes["h0"].value)
         assert outputs["output"].dtype == carry[("obs_prev_in", "input")].dtype == jnp.float64
-        assert graph_to_spec(rebuilt) == spec
+        assert graph_to_spec(rebuilt, registry) == spec
 
 
 def test_scan_matches_jitted_and_vmapped_step_and_differentiates():

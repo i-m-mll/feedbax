@@ -18,7 +18,6 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ValidationError, model_validator
 
-from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.array_values import (
     ConstantArrayValueSpec,
     SparseCooArrayValueSpec,
@@ -45,6 +44,7 @@ from scripts.generate_studio_contracts import (
     emit_schema,
     model_dependencies,
 )
+from tests.support.application_registry import installed_component_registry
 
 
 GENERATED_STUDIO_PREFIXES = (
@@ -68,7 +68,7 @@ def test_component_api_serves_representation_contract(tmp_path) -> None:
     class ApiRepresentedGain(Gain):
         """API represented component fixture."""
 
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
     ApiRepresentedGain.component_presentation = PresentationOverride(
         representation=RepresentationSpec.model_validate(
         {

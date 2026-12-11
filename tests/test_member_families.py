@@ -11,6 +11,7 @@ from feedbax.contracts.project_storage import write_project_file
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID, SetEntry
 from feedbax.planner.project_plan import compile_project
+from tests.support.application_registry import application_registries
 from tests.support.document_train_pair import authored_documents, document_project
 
 
@@ -64,7 +65,7 @@ def test_family_name_keeps_braces_and_template_errors_point_to_the_member_templa
 
 
 def _decoded(raw):
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert not plan.diagnostics, plan.diagnostics
     assert all(not row.problems for row in plan.rows), plan.rows
     return plan, {
@@ -110,7 +111,7 @@ def test_set_family_row_retains_its_authored_entry_when_it_only_adds_task_variab
         "payload": {"entries": {"shift": _shift_entry(1)}},
     }
     raw["steps"]["train"]["sweep"] = {"axes": {"case": {"set": "bank"}}}
-    plan = compile_project(Project.model_validate(raw))
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert not plan.diagnostics, plan.diagnostics
     assert [run.axis_keys["case"] for run in plan.runs] == ["shift-0", "shift-1"]
     assert [run.set_entries for run in plan.runs] == [{"case": "shift"}, {"case": "shift"}]

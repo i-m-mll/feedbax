@@ -27,13 +27,14 @@ from feedbax.compiler.acausal_compiler import (
 )
 from feedbax.runtime.graph import Graph, RolloutStepContext, RolloutStepHookResult
 from tests.support.graph_compiler_test_support import spec_to_graph
+from tests.support.application_registry import installed_component_registry
 
 
 pytestmark = [pytest.mark.usefixtures("enable_jax_x64"), pytest.mark.feedbax_contract]
 
 
 def _registry() -> ComponentRegistry:
-    return ComponentRegistry()
+    return installed_component_registry()
 
 
 @pytest.mark.parametrize("grounded", [True, False], ids=["ground", "second-motion-source"])

@@ -14,7 +14,6 @@ from feedbax.plugins.declarations import (
     CallableDeclaration,
     DeclarationRegistry,
     DistributionSource,
-    ResolvedDeclaration,
     mark_callable,
 )
 
@@ -51,50 +50,35 @@ class RegisteredFigureTemplate:
     source: DistributionSource
 
 
-class FigureTemplateRegistry:
-    """Scanned figure templates and their distribution provenance."""
+FigureTemplateRegistry = DeclarationRegistry[RegisteredFigureTemplate]
 
-    def __init__(self) -> None:
-        self._declarations = DeclarationRegistry[RegisteredFigureTemplate]("figure template")
 
-    def register_declaration(
-        self,
-        function: Callable[[BaseModel], FigureDocument],
-        declaration: FigureTemplateDeclaration,
-        *,
-        key: str,
-        source: DistributionSource,
-    ) -> None:
-        self._declarations.require_mutable()
-        parameters = tuple(signature(function).parameters.values())
-        annotations = get_type_hints(function)
-        if (
-            len(parameters) != 1
-            or parameters[0].kind not in (Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD)
-            or parameters[0].default is not Parameter.empty
-            or annotations.get(parameters[0].name) is not declaration.settings_model
-            or annotations.get("return") is not FigureDocument
-        ):
-            raise TypeError("A figure template must accept its declared settings and return FigureDocument")
+def register_figure_template(
+    registry: FigureTemplateRegistry,
+    function: Callable[[BaseModel], FigureDocument],
+    declaration: FigureTemplateDeclaration,
+    *,
+    key: str,
+    source: DistributionSource,
+) -> None:
+    registry.require_mutable()
+    parameters = tuple(signature(function).parameters.values())
+    annotations = get_type_hints(function)
+    if (
+        len(parameters) != 1
+        or parameters[0].kind not in (Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD)
+        or parameters[0].default is not Parameter.empty
+        or annotations.get(parameters[0].name) is not declaration.settings_model
+        or annotations.get("return") is not FigureDocument
+    ):
+        raise TypeError("A figure template must accept its declared settings and return FigureDocument")
 
-        entry = RegisteredFigureTemplate(
-            key=key,
-            label=declaration.label or function.__name__,
-            function=function,
-            settings_model=declaration.settings_model,
-            renamed_from=declaration.renamed_from,
-            source=source,
-        )
-        self._declarations.add(key, source, function, entry, renamed_from=entry.renamed_from)
-
-    def keys(self) -> tuple[str, ...]:
-        return self._declarations.keys()
-
-    def declaration_record(self, key: str) -> ResolvedDeclaration[RegisteredFigureTemplate]:
-        return self._declarations.resolve(key)
-
-    def resolve(self, key: str) -> RegisteredFigureTemplate:
-        return self.declaration_record(key).value
-
-    def seal(self) -> None:
-        self._declarations.seal()
+    entry = RegisteredFigureTemplate(
+        key=key,
+        label=declaration.label or function.__name__,
+        function=function,
+        settings_model=declaration.settings_model,
+        renamed_from=declaration.renamed_from,
+        source=source,
+    )
+    registry.add(key, source, function, entry, renamed_from=entry.renamed_from)

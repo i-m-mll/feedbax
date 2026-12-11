@@ -51,6 +51,7 @@ from tests.support.session_rehearsal import EVALUATE, ISSUER_KEY, PROJECT, TRAIN
 from tests.support.host import wait_until
 from tests.support.hang import HANG_SECONDS
 from tests.support.saved_project import save_project
+from tests.support.application_registry import application_registries
 
 
 
@@ -199,7 +200,7 @@ def test_approved_runpod_offer_opens_in_another_region_and_projects_its_stages(
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     projects = run.controller / "projects"
     save_project(projects / PROJECT, Project.model_validate(document_project(authored_documents(), evaluation=True)), store=str(run.controller / "results"))
-    folders = ProjectFolderService(projects)
+    folders = ProjectFolderService(projects, application_registries())
     reviewed = folders.read_plan(PROJECT, revision=None)
     profile = SessionTargetProfile(
         kind="session", id="runpod-witness", label="RunPod witness", driver=provider.target,
@@ -452,7 +453,7 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
     with pytest.raises(SessionError):
         driver.open(request.model_copy(update={"profile": "runpod-other"}), authorization, adoption_token=adoption)
     assert all(method != "POST" for method, _ in fake.requests)
-    local_folders = ProjectFolderService(controller / "projects")
+    local_folders = ProjectFolderService(controller / "projects", application_registries())
     project_root = local_folders.root / PROJECT
     local_store = project_root / "local-results"
     save_project(project_root, Project.model_validate(document_project(authored_documents(), evaluation=True)), name=PROJECT, store=str(local_store))

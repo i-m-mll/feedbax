@@ -6,7 +6,6 @@ import pytest
 
 from feedbax.compiler import GraphCompilationError, GraphDocument, compile_graph
 from feedbax.compiler.serialization import graph_to_spec
-from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from feedbax.builtins.runtime.signal_transforms import (
     ConstantInput,
@@ -17,6 +16,7 @@ from feedbax.builtins.runtime.signal_transforms import (
 )
 from feedbax.runtime.graph import Graph, init_state_from_component
 from feedbax.runtime.iteration import run_component
+from tests.support.application_registry import installed_component_registry
 
 
 _INPUT = jnp.array([2.0, 3.0], dtype=jnp.float32)
@@ -26,7 +26,7 @@ _OUTPUT_PORT = {"output": ("intervention", "output")}
 
 @pytest.fixture(scope="module")
 def registry():
-    return ComponentRegistry()
+    return installed_component_registry()
 
 
 def _compile(registry, spec, signal=_INPUT):

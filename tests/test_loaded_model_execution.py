@@ -19,6 +19,7 @@ from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.application_registry import application_registries
 from tests.support.checked_runs import whole_train_runs, with_run_details
 from tests.support.host import token, wait_until
 from tests.support.saved_project import save_project
@@ -36,7 +37,7 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(host, tmp
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1, light=1)
     projects = tmp_path / "projects"
-    folders = ProjectFolderService(projects)
+    folders = ProjectFolderService(projects, application_registries())
     raw = saved_light_definition()
     train = raw["steps"]["train"]
     train_payload = train["base"]["inline"]

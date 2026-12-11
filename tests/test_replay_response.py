@@ -11,7 +11,6 @@ from feedbax.contracts.trial_record import TrialRecord
 from feedbax.execution.trial_record import shared_trial_records
 from feedbax.examples import load_shipped_projects
 from feedbax.web.app import create_app
-from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import job_row, token, wait_until
 from tests.support.trial_replay import trial_rows
 from tests.support.saved_project import save_project
@@ -41,7 +40,7 @@ def shipped_replay(host, tmp_path, monkeypatch, request):
         },
     }
     project = "replay-reaching"
-    save_project(ProjectFolderService(tmp_path).root / project, Project.model_validate(definition))
+    save_project(tmp_path / project, Project.model_validate(definition))
     url = f"/api/projects/{project}"
     key = {"variant": "default", "step": "rollout", "row": "default"}
 

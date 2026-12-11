@@ -16,14 +16,14 @@ from feedbax.contracts.base import DEFAULT_MANIFEST_ROOT_ENV
 from feedbax.contracts.jobs import JobReceipt, JobStatus
 from feedbax.contracts.manifest import canonical_manifest_path
 from feedbax.contracts.project import Project
-from feedbax.application.project_writer import dump_text_project
-from feedbax.contracts.project_io import ProjectConfiguration
+from feedbax.contracts.project_io import ProjectConfiguration, dump_text_project
 from feedbax.planner.project_plan import RunKey
 from feedbax.host.job_completion import verify_bound_training_completion
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.canonical_train import StoredTrainBinding
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectRevisionConflict
+from tests.support.application_registry import application_regions
 from tests.support.checked_runs import whole_train_runs
 from tests.support.host import admit, run_job, token, wait_until
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_stored_train_payload, managed_train_project
@@ -112,7 +112,7 @@ def test_window_map_names_axes_with_problems_before_they_have_values(local_host,
     ):
         data["steps"][name] = original | {"sweep": {"axes": {"opaque-axis": axis}}}
     root = tmp_path / "reach"
-    files = dump_text_project(Project.model_validate(data), ProjectConfiguration(project="reach", store="results"))
+    files = dump_text_project(Project.model_validate(data), ProjectConfiguration(project="reach", store="results"), registries=application_regions())
     for name, content in files.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)

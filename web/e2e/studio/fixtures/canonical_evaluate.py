@@ -18,7 +18,7 @@ from feedbax.host import HostClient
 from feedbax.host.job_completion import verify_bound_training_completion
 from feedbax.jobs import JobService
 from feedbax.persistence.array_container import ArrayContainerReader
-from feedbax.application.bundle import new_application_registry_bundle
+from tests.support.application_registry import new_application_registry_bundle
 from feedbax.persistence.canonical_evaluate import RAW_STATES_SCHEMA, state_key
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
@@ -28,6 +28,7 @@ from tests.support.linearize import _port
 from tests.support.managed_dynamics_operations import dynamics_project
 from tests.support.browser_seed_actions import FileSeed, HomeSeed, NonSeed, print_action
 from tests.support.saved_project import save_project
+from tests.support.application_registry import application_registries
 
 
 _MASS = model_field_path(ModelAddress.model_validate({
@@ -77,7 +78,7 @@ def _evaluation_project():
 
 def _seed(home: str, project_id: str, raw: dict, presentation: dict | None = None):
     paths = AppPaths.resolve(instance_root=Path(home))
-    folders = ProjectFolderService(paths.web / "projects")
+    folders = ProjectFolderService(paths.web / "projects", application_registries())
     project = Project.model_validate(raw)
     save_project(folders.root / project_id, project)
     if presentation is not None:
@@ -442,13 +443,13 @@ def seed_series_variants(home: str):
     project_id = "series-variants"
     root = AppPaths.resolve(instance_root=Path(home)).web / "projects" / project_id
     save_project(root, project, name=project_id)
-    return ProjectFolderService(root.parent).open(project_id).snapshot.project_id
+    return ProjectFolderService(root.parent, application_registries()).open(project_id).snapshot.project_id
 
 
 def train_measures(home: str, project: str, metric: str, *attempts: str):
     paths = AppPaths.resolve(instance_root=Path(home))
     host = HostClient(paths.host, interpreter=None)
-    store = ProjectFolderService(paths.web / "projects").read_plan(project, revision=None).store_path
+    store = ProjectFolderService(paths.web / "projects", application_registries()).read_plan(project, revision=None).store_path
     jobs = {job["id"]: job for job in host.jobs_snapshot(project=project, start_host=False)["jobs"]}
     values = {}
     for attempt in attempts:
@@ -464,7 +465,7 @@ def train_measures(home: str, project: str, metric: str, *attempts: str):
 
 def observe(home: str, project: str, revision: str, trial_index: str):
     paths = AppPaths.resolve(instance_root=Path(home))
-    folders = ProjectFolderService(paths.web / "projects")
+    folders = ProjectFolderService(paths.web / "projects", application_registries())
     jobs = JobService(HostClient(paths.host, interpreter=None), new_application_registry_bundle())
     view = ProjectPlanService(folders, jobs).read(project, revision=revision)
     variable = state_key("plant", "effector/position")

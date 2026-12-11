@@ -12,7 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from feedbax.compiler import GraphDocument, compile_graph
-from feedbax.component_registry import ComponentRegistry
+from feedbax.application.composition import load_application
 from feedbax.contracts.acausal import AcausalGraphSpec, JointDampingMode, PlanarDynamicsSpec
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from feedbax.mechanics.analytical_plant import TwoLinkMusclePlant
@@ -229,7 +229,7 @@ def build_mechanics(
     interior = planar_interior(
         physics_substeps, law_profile=law_profile, solver=solver, wrap_shoulder=wrap_shoulder,
     )
-    registry = ComponentRegistry()
+    registry = load_application().bundle.components
     if engine == "mjx":
         return compile_graph(graph_document(interior), registry).graph.nodes["mechanics"]
     if engine != "analytical":

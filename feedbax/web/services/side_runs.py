@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 from feedbax.contracts.jobs import JobStatus, StudioJobSubmission, StudioSubmissionActor
 from feedbax.contracts.project import Project
+from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.project_resolution import RunKey
 from feedbax.contracts.project_sweep import PatchValue
 from feedbax.contracts.side_run import (
@@ -60,21 +61,24 @@ def stated_patches(patches: Mapping[str, PatchValue]) -> dict[str, Any]:
 
 
 def side_run_edit(
-    project: Project, plan: ProjectPlan, step: str, row: str, patches: Mapping[str, PatchValue],
+    project: Project, plan: ProjectPlan, step: str, row: str, patches: Mapping[str, PatchValue], *,
+    regions: StoredRegionResolver,
 ) -> tuple[StoredEdit, RunKey]:
     """The edit Duplicate Run makes for ``row`` of ``step`` in the default variant, with ``patches`` on the copy; and
     the copy's key."""
     key = RunKey(plan.variants[0], step, row)
     try:
-        stored, _, copies = copied_runs(project, plan, key, (row,), patches=stated_patches(patches))
+        stored, _, copies = copied_runs(project, plan, key, (row,), patches=stated_patches(patches), regions=regions)
     except ProjectFolderInvalid as error:
         raise SideRunRefused("unknown_run", f"/runs/{step}@{row}", str(error)) from error
     return stored, RunKey(key.variant, step, copies[row])
 
 
-def _plan_edit(variant: str, step: str, row: str, patches: Mapping[str, PatchValue]) -> PlanEdit:
+def _plan_edit(
+    variant: str, step: str, row: str, patches: Mapping[str, PatchValue], regions: StoredRegionResolver,
+) -> PlanEdit:
     def apply(project: Project, plan: ProjectPlan) -> Project:
-        return preview_stored(project, side_run_edit(project, plan, step, row, patches)[0])
+        return preview_stored(project, side_run_edit(project, plan, step, row, patches, regions=regions)[0])
 
     return PlanEdit(frozenset({(variant, step)}), apply)
 
@@ -146,8 +150,8 @@ class SideRuns:
         if key.variant != settled.plan.variants[0]:
             raise SideRunRefused("unknown_run", path, "A run with changes is made in the default variant.")
         project = self.folders.read_authored_snapshot(project_id, revision=settled.revision).project
-        _, copy = side_run_edit(project, settled.plan, key.step, key.row, patches)
-        edit = _plan_edit(key.variant, key.step, key.row, patches)
+        _, copy = side_run_edit(project, settled.plan, key.step, key.row, patches, regions=self.folders.regions)
+        edit = _plan_edit(key.variant, key.step, key.row, patches, self.folders.regions)
         edited = self.folders.edited_plan(project_id, edit, revision=settled.revision)
         problem = next((
             (problem.path, problem.detail) for problem in edited.plan.diagnostics
@@ -272,7 +276,9 @@ class SideRuns:
             raise SideRunRefused(
                 "unknown_run", f"/side-runs/{record.id}", "The run this was launched from is no longer in the step.",
             )
-        stored, copy = side_run_edit(text.project, settled.plan, record.step, record.row, record.patches)
+        stored, copy = side_run_edit(
+            text.project, settled.plan, record.step, record.row, record.patches, regions=self.folders.regions,
+        )
         saved = self.folders.patch(project_id, StudioProjectPatchBatch(
             revision=text.revision, files=stored.files, created=list(stored.created),
         ))

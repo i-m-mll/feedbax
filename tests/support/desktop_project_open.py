@@ -5,12 +5,12 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.base import sha256_bytes
 from feedbax.contracts.project import ExternalBase, InlineBase
-from feedbax.contracts.project_io import ProjectConfiguration
+from feedbax.contracts.project_io import ProjectConfiguration, dump_text_project
 from feedbax.desktop import transport as desktop_transport
 from feedbax.desktop.control import Endpoint
+from tests.support.application_registry import application_regions
 from tests.support.managed_train_fixture import managed_train_project
 
 
@@ -50,7 +50,7 @@ def write_train(root: Path, *, pinned_base: Path | None = None):
         path = root / pinned_base
         path.write_bytes(raw)
         project.steps["train"].base = ExternalBase(path=str(pinned_base), sha256=sha256_bytes(raw), pointer="/inline")
-    files = dump_text_project(project, ProjectConfiguration(project="same_title", store="local-results"))
+    files = dump_text_project(project, ProjectConfiguration(project="same_title", store="local-results"), registries=application_regions())
     for name, content in files.items():
         path = root / name
         path.parent.mkdir(exist_ok=True)

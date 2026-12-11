@@ -11,6 +11,7 @@ from feedbax.web.services.trial_scope import changed_from_base, preview_stored
 from tests.support.documents import editing
 from tests.support.project_analyze_plan import _operations
 from tests.support.project_report_plan import report_project
+from tests.support.application_registry import application_regions, application_registries
 
 
 _ONE = RunKey("default", "analyze", "default")
@@ -30,7 +31,7 @@ def _shared():
 
 
 def _compile(project, operations):
-    return compile_project(project, operations=operations)
+    return compile_project(project, application_registries(operations=operations))
 
 
 def _states(operations):
@@ -45,6 +46,7 @@ def _analyze(plan, key) -> PlannedAnalyzeRun:
 def _store(project, key, document, change, chosen, operations):
     stored, _ = analyze_edit(
         project, _compile(project, operations), key, document, change, frozenset(chosen), operations, _states(operations),
+        application_regions(), compile_candidate=lambda candidate: _compile(candidate, operations),
     )
     return preview_stored(project, stored), stored
 
@@ -73,7 +75,7 @@ def test_a_narrowed_parameter_edit_makes_a_based_document_for_the_lit_step():
     assert {run.key: run.request_id for run in after.runs if run.key.step in {"other", "other-report"}} == {
         run.key: run.request_id for run in before.runs if run.key.step in {"other", "other-report"}
     }
-    assert changed_from_base(edited, created.id) == _CHANGED
+    assert changed_from_base(edited, created.id, regions=application_regions()) == _CHANGED
 
     reports = {run.key.step: run for run in after.runs if run.kind == "report"}
     assert reports["report"].inputs["velocity_summary"].element == ElementKey(_ONE, "profile")
@@ -88,10 +90,10 @@ def test_a_narrowed_parameter_edit_makes_a_based_document_for_the_lit_step():
     assert not stored.created
     plan = _compile(grown, operations)
     assert _analyze(plan, _ONE).requests("extra") and _analyze(plan, _TWO).requests("extra")
-    assert changed_from_base(grown, created.id) == _CHANGED
+    assert changed_from_base(grown, created.id, regions=application_regions()) == _CHANGED
 
     reset, stored = _store(grown, _ONE, created.id, StudioAnalyzeReset(kind="reset", paths=[_BOUNDS]), {"analyze"}, operations)
-    assert not stored.created and changed_from_base(reset, created.id) == []
+    assert not stored.created and changed_from_base(reset, created.id, regions=application_regions()) == []
     assert _analyze(_compile(reset, operations), _ONE).requests("summarize")[0].request_id == (
         _analyze(plan, _TWO).requests("summarize")[0].request_id
     )
@@ -129,7 +131,8 @@ def test_a_swept_analyze_step_takes_an_edit_of_its_document():
     key = next(row.key for row in plan.rows if row.key.step == "analyze")
     stored, _ = analyze_edit(
         project, plan, key, "velocity-analysis", _edit("/operations/summarize/params/ddof", 0), frozenset({"analyze"}),
-        operations, _states(operations),
+        operations, _states(operations), application_regions(),
+        compile_candidate=lambda candidate: _compile(candidate, operations),
     )
     edited = _compile(preview_stored(project, stored), operations)
     assert not edited.diagnostics

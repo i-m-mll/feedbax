@@ -12,6 +12,7 @@ from feedbax.contracts.project_resolution import compose_document
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID, read_set
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.application_registry import application_registries
 from tests.support.saved_project import save_project
 from tests.support.document_train_pair import authored_documents, document_project
 
@@ -36,7 +37,7 @@ def _project(tmp_path, differences):
     raw = _project_with_spare()
     raw["documents"]["variant"] = {"label": "Variant", "schema": STORED_MODEL_DOCUMENT_SCHEMA_ID, "base": {"document": "reach-model"}, "differences": differences}
     raw["steps"]["train"]["base"]["inline"]["trial_documents"]["model"] = {"document": "variant"}
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "ghost", Project.model_validate(raw))
     (tmp_path / "ghost" / STUDIO_PRESENTATION_FILENAME).write_text(json.dumps({"documents": {
         "reach-model": {"positions": {_SPARE.to_authored_text(): {"x": 40.0, "y": 80.0}}},
@@ -98,7 +99,7 @@ def test_a_set_reset_restores_a_removed_component_in_base_order(tmp_path):
         "keep": {"label": "Keep"}, "drop": {"label": "Drop", "differences": removal | kept},
     }}}
     raw["steps"]["train"]["sweep"] = {"axes": {"arm": {"set": "arms"}}}
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "ghost", Project.model_validate(raw))
 
     with TestClient(create_app(projects_dir=tmp_path)) as client:

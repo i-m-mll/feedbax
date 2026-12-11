@@ -25,7 +25,7 @@ from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.contracts.task_document import Cell, Signal, StoredTaskDocument
 from feedbax.jobs import JobService
 from feedbax.builtins.mechanics.muscles.thelen_muscle import RigidTendonHillMuscleThelen
-from feedbax.application.bundle import new_application_registry_bundle
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from feedbax.contracts.rollout import CannotRun
 from feedbax.host.method_checkpoint import read_method_checkpoint
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -51,11 +51,7 @@ def test_saved_model_differences_evaluate_the_document_train_model(host, tmp_pat
     retired raw edit is refused before any job starts."""
     registry = new_application_registry_bundle()
     jobs = JobService(host, registry)
-    folders = ProjectFolderService(
-        tmp_path / "projects",
-        components=registry.components,
-        functions=registry.expression_functions,
-    )
+    folders = ProjectFolderService(tmp_path / "projects", registry)
     project = "addressed-condition"
     raw = document_project(authored, evaluation=True)
     steps = raw["steps"]
@@ -110,7 +106,7 @@ def test_saved_model_differences_evaluate_the_document_train_model(host, tmp_pat
             "revision": snapshot.revision, "presentation_revision": snapshot.presentation_revision,
             "document": "reach-model", "step": "condition", "rows": ["default"],
             "command": {"operation": {"op": "set_attachment", "difference": difference}},
-        }), registry.components).result
+        })).result
 
     assert edit(add_attachment(owner, "invalid", "missing")).status == "refused"
     for difference in (
@@ -288,9 +284,7 @@ def _thelen_project(documents):
 
 def test_saved_source_field_rebuilds_derived_owner(host, tmp_path, authored):  # noqa: F811
     registry = new_application_registry_bundle()
-    folders = ProjectFolderService(
-        tmp_path / "projects", components=registry.components, functions=registry.expression_functions,
-    )
+    folders = ProjectFolderService(tmp_path / "projects", registry)
     jobs = JobService(host, registry)
     raw, config, samples = _thelen_project(authored)
     save_project(folders.root / "thelen", Project.model_validate(raw))
@@ -372,7 +366,7 @@ def test_saved_source_field_rebuilds_derived_owner(host, tmp_path, authored):  #
 def test_saved_evaluate_refuses_undeclared_subject_owner(host, tmp_path, authored):  # noqa: F811
     raw = document_project(authored, evaluation=True)
     valid = Project.model_validate(raw)
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "undeclared-owner"
     save_project(folders.root / project, valid)
     initial = folders.read_plan(project, revision=None).plan
@@ -428,7 +422,7 @@ def test_a_model_document_that_changes_the_trained_clock_is_refused_at_its_field
         "differences": {"/step_seconds": {"value": step}},
     }
     raw["steps"]["baseline"]["base"]["inline"]["trial_documents"] = {"model": {"document": "slow-model"}}
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     save_project(folders.root / "slow-clock", Project.model_validate(raw))
     (problem,) = folders.read_plan("slow-clock", revision=None).plan.diagnostics
     assert problem.step == "baseline"

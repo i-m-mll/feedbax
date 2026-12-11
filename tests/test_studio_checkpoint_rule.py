@@ -17,6 +17,7 @@ from feedbax.web.services.project_folder import (
 from tests.support.checked_runs import whole_train_runs
 from tests.support.saved_project import save_project
 from tests.support.saved_update_series import definition
+from tests.support.application_registry import application_registries
 
 
 def test_checkpoint_draft_is_only_raw_text_in_a_saved_reference():
@@ -36,7 +37,7 @@ def test_bad_rule_commits_and_reopens_for_repair(tmp_path, monkeypatch, site):
     """An invalid edit survives reload, blocks only its consumer, and can later be corrected."""
     project = "bad-rule"
     route = f"/api/projects/{project}"
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     raw = definition([{"every": 2}])
     if site == "checkpoint":
         raw["sweep"] = {"rows": {"case": {}}}
@@ -87,7 +88,7 @@ def test_bad_rule_commits_and_reopens_for_repair(tmp_path, monkeypatch, site):
         assert folders.read(project).revision == before.revision
 
         revision = apply(before.revision, files)
-        reopened = ProjectFolderService(tmp_path)
+        reopened = ProjectFolderService(tmp_path, application_registries())
         persisted = reopened.read(project, revision=revision).project.steps["baseline"]
         if site == "run":
             assert persisted.inputs["subject"].where.rule == text
@@ -121,7 +122,7 @@ def test_bad_rule_commits_and_reopens_for_repair(tmp_path, monkeypatch, site):
 
 
 def test_checkpoint_rule_sweep_keeps_subject_fanout_and_replans_horizons(tmp_path):
-    folders = ProjectFolderService(tmp_path / "projects")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
     raw = definition([{"every": 2}])
     train = raw["steps"]["train"]
     train["sweep"] = {"axes": {"budget": {"values": {

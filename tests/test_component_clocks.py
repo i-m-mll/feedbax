@@ -5,8 +5,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-
-from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler.serialization import graph_to_spec
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from feedbax.builtins.runtime.components import Constant, Pulse, Ramp, Sine
@@ -14,6 +12,7 @@ from feedbax.runtime.graph import init_state_from_component
 from feedbax.runtime.iteration import run_component
 from feedbax.compiler.trainability import compile_trainability
 from tests.support.graph_compiler_test_support import spec_to_graph
+from tests.support.application_registry import installed_component_registry
 
 
 @pytest.mark.parametrize(
@@ -77,7 +76,7 @@ def test_waveforms_keep_their_own_clocks_across_scanned_rollouts(x64: bool) -> N
             output_ports=list(nodes),
             output_bindings={name: (name, "output") for name in nodes},
         )
-        registry = ComponentRegistry()
+        registry = installed_component_registry()
         graph = spec_to_graph(spec, registry)
         serialized = graph_to_spec(graph, registry)
         for name, node in nodes.items():

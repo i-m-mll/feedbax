@@ -5,14 +5,13 @@ from copy import deepcopy
 import pytest
 
 from feedbax.compiler.model_attachment import resolve_effective_model
-from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.model_attachment import MODEL_DIFFERENCE_BATCHES
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import ProjectPlanMemo, RunKey, compile_project
 from feedbax.contracts.project_sweep import Sweep, SweepExpansionError, axis_to_list, expand_sweep, model_field_path
 from feedbax.contracts.request_identity import decode_request
-from feedbax.application.bundle import new_application_registry_bundle
+from tests.support.application_registry import application_registries, installed_component_registry, new_application_registry_bundle
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.saved_project import save_project
 from tests.support.document_train_pair import authored, document_project
@@ -58,7 +57,7 @@ def test_saved_managed_train_clock_range_preserves_equal_request_identity(tmp_pa
     raw = document_project(authored)
     train = raw["steps"]["train"]
     raw["documents"]["reach-model"]["payload"]["step_seconds"] = "0.02 s"
-    baseline = compile_project(Project.model_validate(raw))
+    baseline = compile_project(Project.model_validate(raw), application_registries())
     assert not baseline.diagnostics, baseline.diagnostics
     (original,) = baseline.runs
     assert original.admission_problem is None
@@ -68,7 +67,7 @@ def test_saved_managed_train_clock_range_preserves_equal_request_identity(tmp_pa
     train["sweep"] = {"axes": {"clock": {
         "path": model_field_path(clock), "range": {"start": 0.01, "stop": 0.03, "count": 3},
     }}}
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "clock-range", Project.model_validate(raw))
     plan = folders.read_plan("clock-range", revision=None).plan
     assert not plan.diagnostics, plan.diagnostics
@@ -80,9 +79,7 @@ def test_saved_managed_train_clock_range_preserves_equal_request_identity(tmp_pa
 
 def test_saved_train_and_evaluate_use_the_same_attachment_id(tmp_path, authored):
     registry = new_application_registry_bundle()
-    folders = ProjectFolderService(
-        tmp_path, components=registry.components, functions=registry.expression_functions,
-    )
+    folders = ProjectFolderService(tmp_path, registry)
     raw = _managed_project(authored)
     target = model_field_path(_wire_field("train-added", "operands", "factor", "value"))
     raw["steps"]["train"]["sweep"] = {"axes": {"factor": {"path": target, "values": [0.5]}}}
@@ -134,7 +131,7 @@ def test_addressed_rules_list_conversion_and_scoped_variant(authored):
     memo = ProjectPlanMemo()
 
     def requests():
-        plan = compile_project(Project.model_validate(raw), memo=memo)
+        plan = compile_project(Project.model_validate(raw), application_registries(), memo=memo)
         assert not plan.diagnostics
         trains = [run for run in plan.runs if run.key.step == "train"]
         assert {
@@ -162,7 +159,7 @@ def test_addressed_rules_list_conversion_and_scoped_variant(authored):
 
     missing = deepcopy(raw)
     missing["documents"][_TRAINED]["differences"] = {}
-    plan = compile_project(Project.model_validate(missing), memo=memo)
+    plan = compile_project(Project.model_validate(missing), application_registries(), memo=memo)
     assert len(plan.diagnostics) == 2
     assert all(
         (problem.document, model_field_path(problem.model_address)) == (_TRAINED, target) for problem in plan.diagnostics
@@ -182,7 +179,7 @@ def test_vector_operand_member_edit_does_not_reset_attachment_anchors(authored):
         add_attachment(owner, "third", "first"),
     ]
     differences = tuple(MODEL_DIFFERENCE_BATCHES.validate_python({"batch": records})["batch"])
-    effective = resolve_effective_model(model, ComponentRegistry(), differences)
+    effective = resolve_effective_model(model, installed_component_registry(), differences)
     chain = _controller(effective).wires["read"].attachments
     assert [attachment.id for attachment in chain] == ["first", "second", "third"]
     assert chain[0].operands["factor"].value == (0.2, 0.8)
@@ -207,7 +204,7 @@ def test_document_variant_only_changes_the_addressed_base_model(authored):
         "variant": {"patches": {f"documents.reach-model.{address}": {"value": 0.6}}},
     }}
     keys = tuple(RunKey(variant, "train", "default") for variant in ("original", "variant"))
-    plan = compile_project(Project.model_validate(raw), source_runs=keys)
+    plan = compile_project(Project.model_validate(raw), application_registries(), source_runs=keys)
     assert not plan.diagnostics
     assert [
         _controller(_decode(plan, key).trial_documents.model).wires["read"].attachments[0].operands["factor"].value
@@ -227,7 +224,7 @@ def test_integer_range_uses_the_site_and_preserves_whole_request_ids(tmp_path, a
         }},
     }
     project = Project.model_validate(raw)
-    folders = ProjectFolderService(tmp_path)
+    folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "integers", project)
     saved = folders.read("integers").project
     rule = saved.steps["train"].sweep.axes["batches"].range
@@ -239,7 +236,7 @@ def test_integer_range_uses_the_site_and_preserves_whole_request_ids(tmp_path, a
     assert [_decode(plan, run.key).training_config.n_batches for run in plan.runs] == [2, 3, 4]
 
     def request_ids(candidate):
-        return [(run.key, run.request_id) for run in compile_project(candidate).runs]
+        return [(run.key, run.request_id) for run in compile_project(candidate, application_registries()).runs]
 
     axis = saved.steps["train"].sweep.axes["batches"]
     saved.steps["train"].sweep.axes["batches"] = axis_to_list(axis)
@@ -257,7 +254,7 @@ def test_integer_range_uses_the_site_and_preserves_whole_request_ids(tmp_path, a
     raw["steps"]["train"]["sweep"]["axes"]["batches"] = {
         "path": model_field_path(address), "range": {"start": 1, "stop": 2, "count": 4},
     }
-    invalid = compile_project(Project.model_validate(raw))
+    invalid = compile_project(Project.model_validate(raw), application_registries())
     (problem,) = invalid.diagnostics
     assert problem.model_address == address
     assert all(member in problem.detail for member in ("4/3", "5/3"))

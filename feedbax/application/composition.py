@@ -7,11 +7,11 @@ from functools import lru_cache
 from feedbax.analysis.operations import OperationDeclaration
 from feedbax.component_registry import ComponentRegistry
 from feedbax.component_registry.registry import installed_components
-from feedbax.plot.templates import FigureTemplateDeclaration
+from feedbax.plot.templates import FigureTemplateDeclaration, register_figure_template
 from feedbax.registry_errors import RegistryCollisionError
-from feedbax.synthesis.methods import SynthesisMethodDeclaration
-from feedbax.tasks.registry import PythonTask, PythonTaskRegistry
-from feedbax.training.methods import TrainingMethodDeclaration
+from feedbax.synthesis.methods import SynthesisMethodDeclaration, register_synthesis_method
+from feedbax.tasks.registry import PythonTask, register_python_task
+from feedbax.training.methods import TrainingMethodDeclaration, register_training_method
 
 from feedbax.application.bundle import BootstrapState, empty_application_registry_bundle
 from feedbax.plugins.bootstrap import (
@@ -42,18 +42,18 @@ def build_application(
             for task in package.subclasses(PythonTask):
                 current = f"{task.__module__}.{task.__qualname__}"
                 key = declaration_key(task.__name__, vars(task).get("key"), source)
-                bundle.python_tasks.register_declaration(task, key=key, source=source)
+                register_python_task(bundle.python_tasks, task, key=key, source=source)
             for function, declaration in package.functions:
                 current = f"{function.__module__}.{function.__qualname__}"
                 key = declaration_key(function.__name__, declaration.key, source)
                 if isinstance(declaration, OperationDeclaration):
                     bundle.operations.register_declaration(function, declaration, key=key, source=source)
                 elif isinstance(declaration, TrainingMethodDeclaration):
-                    bundle.training_methods.register_declaration(function, declaration, key=key, source=source)
+                    register_training_method(bundle.training_methods, function, declaration, key=key, source=source)
                 elif isinstance(declaration, SynthesisMethodDeclaration):
-                    bundle.synthesis_methods.register_declaration(function, declaration, key=key, source=source)
+                    register_synthesis_method(bundle.synthesis_methods, function, declaration, key=key, source=source)
                 elif isinstance(declaration, FigureTemplateDeclaration):
-                    bundle.figure_templates.register_declaration(function, declaration, key=key, source=source)
+                    register_figure_template(bundle.figure_templates, function, declaration, key=key, source=source)
                 else:
                     raise TypeError(f"Unknown Feedbax declaration {type(declaration).__qualname__}")
         except (TypeError, ValueError) as error:
@@ -87,7 +87,3 @@ async def compose_application() -> BootstrapState:
     """Load the registry for Studio's backend, which reports a package that fails to import instead of stopping."""
     tolerate_package_failures()
     return load_application()
-
-
-def application_python_tasks() -> PythonTaskRegistry:
-    return load_application().bundle.python_tasks

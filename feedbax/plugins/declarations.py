@@ -67,13 +67,24 @@ class DeclarationRegistry[T]:
         self._entries[key] = ResolvedDeclaration(key, source, defining_object, value)
         self._renames.update(dict.fromkeys(renamed_from, key))
 
-    def resolve(self, key: str) -> ResolvedDeclaration[T]:
+    def record(self, key: str) -> ResolvedDeclaration[T]:
+        """The declaration at ``key`` or at a name it was renamed from, with its provenance."""
         declaration = self._entries.get(self._renames.get(key, key))
         if declaration is None:
             raise UnknownDeclaration(self._kind, key)
         if _observer is not None:
             _observer(self._kind, key, declaration)
         return declaration
+
+    def resolve(self, key: str) -> T:
+        return self.record(key).value
+
+    def get(self, key: str) -> T | None:
+        """The value declared at ``key``, or None when nothing is."""
+        try:
+            return self.resolve(key)
+        except UnknownDeclaration:
+            return None
 
     def bindings(self) -> Iterator[tuple[str, str, ResolvedDeclaration[T]]]:
         for key, declaration in sorted(self._entries.items()):

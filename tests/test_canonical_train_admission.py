@@ -35,7 +35,6 @@ from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifes
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.store_sync import sync_store
 from feedbax.persistence.train_metrics import manifest_metric_history, metric_segments, read_final_train_metrics, read_metric_prefix, train_metrics_ref
-from feedbax.application.composition import load_application
 from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput, StoredTrainBinding, verify_training_request_binding
 from feedbax.persistence.evidence import receipt_evidence_objects
 from feedbax.web.app import create_app
@@ -46,6 +45,7 @@ from tests.support.finite_train import install_inline_finite_gate
 from tests.support.host import admit, held_until_released, job_row, restart, inline_job, run_job, token, wait_until
 from tests.support.host import no_guards
 from tests.support.canonical_train_admission import CHAIN_UPDATES, saved_chain, saved_step
+from tests.support.application_registry import application_registries
 
 
 @pytest.fixture
@@ -181,13 +181,9 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
 ):
     host = private_host
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    registries = load_application().bundle
+    registries = application_registries()
     jobs = JobService(host, registries)
-    folders = ProjectFolderService(
-        tmp_path / "projects", components=registries.components,
-        functions=registries.expression_functions, python_tasks=registries.python_tasks,
-        training_methods=registries.training_methods,
-    )
+    folders = ProjectFolderService(tmp_path / "projects", registries)
     snapshot = folders.new("admission").snapshot
     project = snapshot.project_id
     payload = managed_stored_train_payload()
@@ -473,13 +469,9 @@ def _checkpoint(job):
 
 def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_path, monkeypatch, request):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    registries = load_application().bundle
+    registries = application_registries()
     jobs = JobService(host, registries)
-    folders = ProjectFolderService(
-        tmp_path / "projects", components=registries.components,
-        functions=registries.expression_functions, python_tasks=registries.python_tasks,
-        training_methods=registries.training_methods,
-    )
+    folders = ProjectFolderService(tmp_path / "projects", registries)
     reviewed, prefix, child = saved_chain(folders)
     project = reviewed.project_id
     plan_rows = {row.key: row for row in reviewed.plan.runs}
@@ -573,13 +565,9 @@ def test_saved_stateful_train_fork(host, tmp_path, monkeypatch):
     """Two forks of one Train, one preserving its state, schedule and seed and one resetting them, and a fork whose
     optimizer cannot take the preserved state."""
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    registries = load_application().bundle
+    registries = application_registries()
     jobs = JobService(host, registries)
-    folders = ProjectFolderService(
-        tmp_path / "projects", components=registries.components,
-        functions=registries.expression_functions, python_tasks=registries.python_tasks,
-        training_methods=registries.training_methods,
-    )
+    folders = ProjectFolderService(tmp_path / "projects", registries)
     snapshot = folders.new("authored-source").snapshot
     source_payload = managed_stored_train_payload(batches=4)
     source_payload["seed"] = 12
@@ -656,13 +644,9 @@ def test_a_train_that_lists_values_updates_only_those(host, tmp_path, monkeypatc
     from feedbax.compiler.trainability import model_trainability
 
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    registries = load_application().bundle
+    registries = application_registries()
     jobs = JobService(host, registries)
-    folders = ProjectFolderService(
-        tmp_path / "projects", components=registries.components,
-        functions=registries.expression_functions, python_tasks=registries.python_tasks,
-        training_methods=registries.training_methods,
-    )
+    folders = ProjectFolderService(tmp_path / "projects", registries)
     snapshot = folders.new("selected-values").snapshot
     source = managed_stored_train_payload(batches=2)
     snapshot = saved_step(folders, snapshot, "prefix", {"label": "Train", "kind": "train", "base": {"inline": source}})

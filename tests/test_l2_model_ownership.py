@@ -6,12 +6,12 @@ import numpy as np
 
 from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.compiler.model_document import lower_model_document
-from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.model_values import model_owner_problem
 from feedbax.contracts.semantic_values import semantic_key
 from feedbax.runtime.raw_state import bind_raw_state
+from tests.support.application_registry import installed_component_registry
 
 
 def test_noise_source_can_drive_an_authored_model():
@@ -29,7 +29,7 @@ def test_noise_source_can_drive_an_authored_model():
             }},
         },
     })
-    components = ComponentRegistry()
+    components = installed_component_registry()
     lowered = lower_model_document(model, components)
     assert model_owner_problem(lowered.graph, "checkpoint", components) is None
     compiled = compile_graph(GraphDocument(graph=lowered.graph), components)
@@ -71,7 +71,7 @@ def test_trial_channel_reset_sets_every_delay_slot_and_records_noise():
             },
         },
     })
-    components = ComponentRegistry()
+    components = installed_component_registry()
     lowered = lower_model_document(model, components)
     compiled = compile_graph(GraphDocument(graph=lowered.graph), components)
     graph = compiled.graph

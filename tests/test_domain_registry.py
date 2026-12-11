@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from feedbax.component_registry import ComponentRegistry, DomainRegistry
+from feedbax.component_registry import DomainRegistry
 from feedbax.contracts.domain import (
     ACAUSAL_DOMAIN_ID,
     CAUSAL_DOMAIN_ID,
@@ -13,6 +13,7 @@ from feedbax.contracts.domain import (
 )
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from tests.support.graph_compiler_test_support import spec_to_graph
+from tests.support.application_registry import installed_component_registry
 
 
 def _domain(domain_id: str) -> DomainMeta:
@@ -41,7 +42,7 @@ def test_domain_registry_rejects_duplicate_and_invalid_ids() -> None:
 
 
 def test_component_definitions_carry_domain_metadata() -> None:
-    registry = ComponentRegistry()
+    registry = installed_component_registry()
 
     for definition in registry.list_all():
         assert definition.domain.startswith("feedbax.domain.")
@@ -64,7 +65,7 @@ def test_acausal_missing_interior_error_names_domain() -> None:
     )
 
     with pytest.raises(ValueError) as exc_info:
-        spec_to_graph(graph, ComponentRegistry())
+        spec_to_graph(graph, installed_component_registry())
 
     message = str(exc_info.value)
     assert "requires an acausal interior" in message
@@ -84,5 +85,5 @@ def test_subgraph_missing_interior_behavior_remains_unchanged() -> None:
     )
 
     with pytest.raises(ValueError, match="Subgraph node 'nested' requires a subgraph"):
-        spec_to_graph(graph, ComponentRegistry())
+        spec_to_graph(graph, installed_component_registry())
 
