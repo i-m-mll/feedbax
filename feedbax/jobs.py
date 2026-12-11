@@ -71,9 +71,10 @@ from feedbax.contracts.manifest import (
 )
 from feedbax.project_environment import WorkerRuntime
 from feedbax.planner.project_plan import (
-    ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedRow, PlannedRun, ProjectPlan, RunKey, authored_sources,
-    planned_input_groups,
+    ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedRow, PlannedRun, ProjectPlan, RunKey, RunProblem,
+    authored_sources, planned_input_groups,
 )
+from feedbax.contracts.project_resolution import ProjectDiagnostic
 from feedbax.contracts.request_identity import DecodedRequest, decode_request
 from feedbax.contracts.receipt_validity import InputDifference, ReceiptValidity, VersionNotice
 from feedbax.contracts.effective_success import (
@@ -800,7 +801,8 @@ class JobService(PlanJobReader):
         if not selected or not token:
             raise JobConflict("Plan admission requires selected runs and a submission token.")
         project = reviewed.project_id
-        before = {run.key: run for run in reviewed.plan.runs}
+        selected_steps = {(key.variant, key.step) for key in selected.values()}
+        before = {run.key: run for run in reviewed.plan.runs_of(selected_steps)}
         kinds = {before[key].kind for key in selected.values() if key in before}
         evaluate = "evaluate" in kinds
         train = "train" in kinds
@@ -855,12 +857,11 @@ class JobService(PlanJobReader):
                     trains = listed(sorted({name for _, name in launched}))
                     status(f"Compiling the {counted(len(added), 'step')} that read{'s' * (len(added) == 1)} {trains}")
                 reviewed = folders.read_plan(project, revision=reviewed.revision, steps=waited)
-                before = {run.key: run for run in reviewed.plan.runs}
+                before = {run.key: run for run in reviewed.plan.runs_of(selected_steps)}
                 phases.mark("readers compile", steps=len(waited))
             steps = waited
 
         names_by_key = {key: name for name, key in selected.items()}
-        reviewed_catalogs = _planned_checkpoint_catalogs(reviewed.plan) if train else {}
         status(f"Admitting {counted(len(set(selected.values()) - refused.keys()), 'run')}")
 
         def decide() -> _Decision:
@@ -879,8 +880,7 @@ class JobService(PlanJobReader):
             known_anchors: dict[RequestId, str | None] = {}
             if current.store_path != reviewed.store_path:
                 raise JobConflict("The saved project's store changed since the reviewed Plan.")
-            after = {run.key: run for run in current.plan.runs}
-            current_catalogs = _planned_checkpoint_catalogs(current.plan) if train else {}
+            after = {run.key: run for run in current.plan.runs_of(selected_steps)}
             view = ResultView(current.store_path)
             store = view.store
             pins = _HeldPins(store)
@@ -889,12 +889,6 @@ class JobService(PlanJobReader):
                 name: key for name, key in selected.items()
                 if key not in refused and key not in light_rows and key not in light
             }
-            row_problems = {
-                RunKey(problem.variant, problem.step, problem.row): problem
-                for problem in reversed(current.plan.diagnostics)
-                if problem.variant is not None and problem.step is not None and problem.row is not None
-                and problem.element is None
-            } | {row.key: row.problems[0] for row in current.plan.rows if row.problems}
 
             def native_anchor(request: RequestId) -> str | None:
                 if request not in known_anchors:
@@ -903,7 +897,7 @@ class JobService(PlanJobReader):
 
             for name, key in heavy_selection.items():
                 old, run = before.get(key), after.get(key)
-                if (problem := row_problems.get(key)) is not None:
+                if (problem := _row_problem(current.plan, key)) is not None:
                     items[name] = _rejected(name, f"cannot_run {problem.path}: {problem.detail}")
                     continue
                 if old is not None and old.kind == "evaluate":
@@ -983,8 +977,8 @@ class JobService(PlanJobReader):
                     path = _changed_request_path(reviewed.plan, old.request_id, current.plan, run.request_id)
                     items[name] = _rejected(name, f"The selected Train request changed at {path}.")
                     continue
-                requested = current_catalogs.get(run.request_id)
-                if requested != reviewed_catalogs.get(old.request_id):
+                requested = _planned_checkpoint_catalog(current.plan, run.request_id)
+                if requested != _planned_checkpoint_catalog(reviewed.plan, old.request_id):
                     items[name] = _rejected(name, "/checkpoint_catalog: the reviewed publication demand changed.")
                     continue
                 data = _plan_run_data(name, current.plan, run)
@@ -1021,7 +1015,10 @@ class JobService(PlanJobReader):
                 items[name] = candidate
             order = list(heavy_selection)
             if checkpoints:
-                order = [names_by_key[run.key] for run in current.plan.runs if names_by_key.get(run.key) in items]
+                order = [
+                    names_by_key[run.key] for run in current.plan.runs_of(selected_steps)
+                    if names_by_key.get(run.key) in items
+                ]
                 order.extend(name for name, key in heavy_selection.items() if key not in after)
                 for name in order:
                     if name not in checkpoints:
@@ -1053,7 +1050,6 @@ class JobService(PlanJobReader):
                         ))
             if light:
                 current_nodes = _planned_light_runs(current.plan, selected.values(), follow_upstream=expanded is None)
-                row_index = {row.key: row for row in current.plan.rows}
                 for key, old in light.items():
                     name = plan_attempt_key(key)
                     order.append(name)
@@ -1065,8 +1061,9 @@ class JobService(PlanJobReader):
                         path = _changed_request_path(reviewed.plan, old.request_id, current.plan, node.request_id)
                         items[name] = _rejected(name, f"The selected request changed at {path}.")
                         continue
-                    row = row_index[key.run if isinstance(key, ElementKey) else key]
-                    if (problem := row_problems.get(row.key)) is not None:
+                    row = current.plan.row(_run_of(key))
+                    assert row is not None
+                    if (problem := _row_problem(current.plan, row.key)) is not None:
                         items[name] = _rejected(name, f"cannot_run {problem.path}: {problem.detail}")
                         continue
                     try:
@@ -2619,7 +2616,7 @@ def _selected_requests(plan: ProjectPlan, selected: Collection[RunKey | ElementK
                 if isinstance(row, PlannedAnalyzeRun) else (row.request_id,) if isinstance(row, PlannedRun) else ()
             )
         ),
-        *(plan.elements[key].request_id for key in selected if isinstance(key, ElementKey) and key in plan.elements),
+        *(node.request_id for key in selected if isinstance(key, ElementKey) and (node := plan.light_request(key)) is not None),
     )))
 
 
@@ -2630,23 +2627,22 @@ def _run_of(key: RunKey | ElementKey) -> RunKey:
 def _planned_light_runs(
     plan: ProjectPlan, selected: Collection[RunKey], *, follow_upstream: bool = True,
 ) -> dict[RunKey | ElementKey, PlannedRun | PlannedElement]:
-    nodes = plan.light_requests
-    groups = {row.key: row for row in plan.rows if isinstance(row, PlannedAnalyzeRun)}
+    """The light requests of the ``selected`` rows, an Analyze row's being its elements', each after the light requests
+    it reads: those of its own row, or with ``follow_upstream`` any."""
     result: dict[RunKey | ElementKey, PlannedRun | PlannedElement] = {}
 
     def visit(key: RunKey | ElementKey) -> None:
-        if key in result or (node := nodes.get(key)) is None:
+        if key in result or (node := plan.light_request(key)) is None:
             return
-        for bindings in planned_input_groups(node).values():
-            for binding in bindings:
-                source = binding.element or binding.producer
-                if source is not None and (follow_upstream or _run_of(source) == _run_of(key)):
-                    visit(source)
+        for binding in plan.inputs_of(key):
+            source = binding.element or binding.producer
+            if source is not None and (follow_upstream or _run_of(source) == _run_of(key)):
+                visit(source)
         result[key] = node
 
     for key in selected:
-        if (group := groups.get(key)) is not None:
-            for element in group.elements.values():
+        if isinstance(row := plan.row(key), PlannedAnalyzeRun):
+            for element in row.elements.values():
                 visit(element.key)
         else:
             visit(key)
@@ -3101,25 +3097,41 @@ def admission_steps(
     return frozenset(at for step in (*asked, *readers) for at in plan.closure(step))
 
 
-def _planned_checkpoint_catalogs(plan: ProjectPlan) -> dict[RequestId, set[int]]:
-    catalogs = {}
-    for run in plan.runs:
-        planned = run.inputs.get("subject")
-        if planned is not None and isinstance(ref := planned.member.reference, ProductRef):
-            if isinstance(ref.select, BatchSetMember):
-                catalogs.setdefault(ref.request_id, set()).update(ref.select.batches)
-            elif isinstance(ref.select, BatchMember):
-                catalogs.setdefault(ref.request_id, set()).add(ref.select.batch)
-    for element in plan.elements.values():
-        for bindings in element.inputs.values():
-            for binding in bindings:
-                reference = binding.member.reference
-                if (
-                    isinstance(reference, ProductRef) and reference.role == "checkpoint"
-                    and isinstance(reference.select, BatchMember)
-                ):
-                    catalogs.setdefault(reference.request_id, set()).add(reference.select.batch)
-    return catalogs
+def _planned_checkpoint_catalog(plan: ProjectPlan, request: RequestId) -> set[int] | None:
+    """The updates of Train ``request`` that the rows and elements reading it select by number; None for none."""
+    catalog: set[int] = set()
+    found = False
+    trains = (
+        run.key for at in plan.holding_steps((request,)) for run in plan.runs_of((at,)) if run.request_id == request
+    )
+    for reader in {reader: None for train in trains for reader in plan.readers_of(train)}:
+        if isinstance(reader, ElementKey):
+            references = (
+                reference for binding in plan.inputs_of(reader) if isinstance(reference := binding.member.reference, ProductRef)
+                and reference.role == "checkpoint" and isinstance(reference.select, BatchMember)
+            )
+        elif isinstance(run := plan.row(reader), PlannedRun) and (planned := run.inputs.get("subject")) is not None:
+            references = (planned.member.reference,)
+        else:
+            continue
+        for reference in references:
+            if not isinstance(reference, ProductRef) or reference.request_id != request:
+                continue
+            if isinstance(reference.select, BatchSetMember):
+                catalog.update(reference.select.batches)
+                found = True
+            elif isinstance(reference.select, BatchMember):
+                catalog.add(reference.select.batch)
+                found = True
+    return catalog if found else None
+
+
+def _row_problem(plan: ProjectPlan, key: RunKey) -> RunProblem | ProjectDiagnostic | None:
+    """The first Problem that keeps row ``key`` from running: its own, else the first of the plan's on it."""
+    row = plan.row(key)
+    if row is not None and row.problems:
+        return row.problems[0]
+    return next((problem for problem in plan.row_problems(key) if problem.element is None), None)
 
 
 def attempt_evidence(attempt: Mapping[str, Any], *, project: str) -> tuple[str, str, ContentObjectRef]:

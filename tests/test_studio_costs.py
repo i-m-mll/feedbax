@@ -1290,12 +1290,57 @@ def test_a_superseded_check_keeps_and_sends_the_steps_it_finished(tmp_path, monk
     assert {check["check"] for check in reply["step_checks"]} == {first}
 
 
+class _Visits:
+    """The reads of the steps, rows and elements of a plan made by one thread while it is counted."""
+
+    def __init__(self) -> None:
+        self.count = 0
+        self.thread: int | None = None
+
+    @contextmanager
+    def counted(self) -> Iterator[None]:
+        from threading import get_ident
+
+        self.thread = get_ident()
+        try:
+            yield
+        finally:
+            self.thread = None
+
+
+@contextmanager
+def _visits(monkeypatch, *, parts: bool = True) -> Iterator[_Visits]:
+    """Count, in `_Visits.counted` blocks, each attribute read of a plan's rows and elements, and of its parts unless
+    not ``parts``."""
+    from threading import get_ident
+
+    from feedbax.planner.project_plan import PlannedElement, PlannedRow, PlanPart
+
+    visits = _Visits()
+
+    def counted(kind: type):
+        read = kind.__getattribute__
+
+        def visit(self, name):
+            if visits.thread == get_ident():
+                visits.count += 1
+            return read(self, name)
+        return visit
+
+    with monkeypatch.context() as patch:
+        for kind in (*(PlanPart,) * parts, PlannedRow, PlannedElement):
+            patch.setattr(kind, "__getattribute__", counted(kind))
+        yield visits
+
+
 def _rechecked(
     root: Path, steps: int, step: str, monkeypatch, *, calls: tuple[tuple[int, bool], ...], edits: int = 0,
+    visited: list[int] | None = None,
 ) -> tuple[set[tuple[str, str]], int, set[str], tuple[int, ...], object]:
     """What the event stream's calls of `recheck` for a run of `step` do, each a Host cursor and whether readers are
     checked too, after `edits` saved edits each shown: the steps they check, the Store objects they open, the
-    revisions they read, the check number after each call, and the plan."""
+    revisions they read, the check number after each call, and the plan. ``visited`` counts the plan's parts, rows
+    and elements the calls read before they hand the steps to the check."""
     from threading import Event
 
     from feedbax.contracts.jobs import StudioPlanStepChecked
@@ -1331,7 +1376,12 @@ def _rechecked(
             with _opened(store, monkeypatch) as opened:
                 numbers = []
                 for cursor, readers in calls:
-                    service.recheck(project, {request: cursor}, readers=readers)
+                    if visited is None:
+                        service.recheck(project, {request: cursor}, readers=readers)
+                    else:
+                        with _visits(monkeypatch) as visits, visits.counted():
+                            service.recheck(project, {request: cursor}, readers=readers)
+                        visited[0] += visits.count
                     numbers.append(kept.check.number)
                 wait_until(lambda: not any(kept.check.draining for kept in sessions))
             checked = {
@@ -1362,11 +1412,15 @@ def test_a_runs_report_reads_only_the_shown_revision_whatever_the_edits_before_i
 def test_a_publication_checks_again_the_step_that_holds_it_and_the_steps_that_read_it(tmp_path, monkeypatch):
     """Caught: a checkpoint's publication leaves a step that reads the Train, directly or through another step, with
     the status it had before the checkpoint, or checks steps that do not read it; or, handed in after a later
-    report of the same run, is passed over."""
+    report of the same run, is passed over; or finds the steps to check by walking every step of the plan."""
     for calls in (((8, True),), ((9, False), (8, True))):
-        checked, _, _, _, plan = _rechecked(tmp_path / str(len(calls)), LARGE, "evaluate-0", monkeypatch, calls=calls)
+        visited = [0]
+        checked, _, _, _, plan = _rechecked(
+            tmp_path / str(len(calls)), LARGE, "evaluate-0", monkeypatch, calls=calls, visited=visited,
+        )
         assert checked == {at for at in plan.steps if ("default", "evaluate-0") in plan.closure(at)}
         assert ("default", "report-0") in checked and len(checked) < len(plan.steps)
+        assert visited[0] <= len(calls) * len(checked), (visited[0], len(checked))
 
 
 @pytest.mark.parametrize("reports", [1, 16])
@@ -1658,6 +1712,54 @@ def test_checks_again_after_each_compiled_step_visit_each_row_at_most_once_over_
             before, plan = plan.parts, advance()
     bound = len(plan.runs) + len(plan.light_requests)
     assert visited[0] <= bound, (visited[0], bound)
+
+
+def _admission_visits(root: Path, steps: int, asked: int, monkeypatch) -> int:
+    """The plan's rows and elements that admitting the first run of the Reports of the first ``asked`` groups of the
+    swept project of ``steps`` steps reads, its whole plan compiled, up to the Host."""
+    from feedbax.jobs import JobService
+    from feedbax.planner.project_plan import RunKey
+    from feedbax.web.services.project_plan import admit_run_selection
+    from tests.support.populated_project import swept_project
+
+    class Admitted(Exception):
+        pass
+
+    def admit(self, token, folders, decide, **_):
+        decide()
+        raise Admitted
+
+    save_project(root / NAME, swept_project(steps, 3))
+    with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
+        opened = client.get(URL).json()
+        project, revision = opened["project_id"], opened["revision"]
+        folders = client.app.state.project_folders
+        plan = folders.read_plan(project, revision=revision).plan
+        targets = [
+            next(iter(plan.runs_of({("default", f"report-{group}")}))).key for group in range(asked)
+        ]
+        assert all(isinstance(key, RunKey) for key in targets)
+        trains = [run.key for group in range(asked) for run in plan.runs_of({("default", f"train-{group}")})]
+        read = client.app.state.project_plan.read(project, revision=revision, steps={(key.variant, key.step) for key in targets})
+        with monkeypatch.context() as patch, _visits(patch, parts=False) as visited:
+            patch.setattr(JobService, "_retry", lambda *_, **__: None)
+            patch.setattr(JobService, "_admit_decided", admit)
+            with visited.counted(), pytest.raises(Admitted):
+                admit_run_selection(
+                    read, targets, folders, client.app.state.job_service, token="visits", named=targets,
+                    confirmed=trains,
+                )
+    return visited.count
+
+
+def test_admitting_rows_reads_the_rows_asked_and_what_they_read_and_not_the_rest_of_the_plan(tmp_path, monkeypatch):
+    """Caught: admitting some rows of a compiled project walks every row or step of its plan to find what they read,
+    what reads the Trains they launch, or their Problems, so an admission costs the whole project."""
+    monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / "home"))
+    by_steps = [_admission_visits(tmp_path / f"steps-{steps}", steps, 1, monkeypatch) for steps in (10, 20, 40)]
+    by_asked = [_admission_visits(tmp_path / f"asked-{asked}", 20, asked, monkeypatch) for asked in (1, 2, 4)]
+    assert max(by_steps) <= 1.05 * min(by_steps), by_steps
+    assert by_asked[1] <= 2.1 * by_asked[0] and by_asked[2] <= 4.2 * by_asked[0], by_asked
 
 
 def test_checking_one_step_reads_the_receipts_of_its_own_requests_and_no_others(tmp_path, monkeypatch):
