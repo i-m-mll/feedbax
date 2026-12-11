@@ -48,7 +48,6 @@ from feedbax.contracts.jobs import (
     StudioActivityJob,
     StudioBoundBestSubject,
     StudioEvaluationCheckpointAttempt,
-    StudioEvaluationCheckpointGap,
     StudioJobEvent,
     StudioUnreadableJob,
     StudioJobStopItem,
@@ -58,8 +57,7 @@ from feedbax.contracts.jobs import (
     StudioTrainCheckpointSource,
     StudioVenueStream,
 )
-from feedbax.contracts.loaded_model import ImportedModelProvenance
-from feedbax.contracts.model_origin import ModelOrigin, ModelProductKey
+from feedbax.contracts.model_origin import ModelProductKey
 from feedbax.contracts.refusal import AdmissionChanged, JobMissing, Place, Refused, RunsUnconfirmed
 from feedbax.contracts.live_evaluate import LIVE_EVALUATE_POINT, LiveEvaluationObservation
 from feedbax.contracts.manifest import (
@@ -95,7 +93,6 @@ from feedbax.host.plan_history import plan_run_key
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, HostCursor, ReusePolicy, can_resume_attempt
 from feedbax.host.records import DeferredReuse, HeldState, JobsSnapshot, TerminalReuse
 from feedbax.orchestration.targets import TargetRegistry
-from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.evidence import EvidenceSegment
 from feedbax.contracts.refusal import ProducerHasNoResult, Refusal, UpdateNotSaved
