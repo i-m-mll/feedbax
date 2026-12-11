@@ -43,7 +43,7 @@ from feedbax.host.logs import LogPart
 from feedbax.host.protocol import LIVE_STATES, JsonObject
 from feedbax.contracts.train_guard import Guard
 from feedbax.jobs import (
-    JobConflict, JobService, ResumedRun, StepGuards, can_resume_job, held_activity, job_missing, resumed_run,
+    JobConflict, JobService, ResumedRun, held_activity, job_missing,
 )
 from feedbax.orchestration.session import (
     ProviderMachineObservation, SessionAuthorization, SessionDriver, SessionError, SessionRecord, SessionRequest,
@@ -286,7 +286,7 @@ def remote_project_attempts(state: RemoteRunsState, reviewed: SettledProjectPlan
         attempt = held.attempt
         if held.store == store and attempt["project"] == reviewed.project_id and attempt["state"] != "succeeded":
             # How it ended, which a lost machine's last observation does not show.
-            observed[str(attempt["id"])] = held_activity(attempt)
+            observed[str(attempt["id"])] = held_activity(attempt, Path(held.store))
     return tuple(observed.values())
 
 
@@ -1152,7 +1152,7 @@ class StudioRemoteRuns:
         found = self._find_job(job_id)
         if found is None or not found[0].reachable:
             return None
-        return JobService(self._session(found[0]).host, local.registries).resume_run(
+        return JobService(self._session(found[0]).host, local.registries).resume(
             run, job_id, token, until=until, guards=guards,
         )
 
@@ -1341,22 +1341,18 @@ class ProjectRemoteRuns:
     def _resumable(
         self, local: JobService, reviewed: SettledProjectPlan, keys: tuple[RunKey, ...], job_id: str,
     ) -> tuple[JsonObject, ...]:
-        """The attempts a Resume of ``job_id`` on a machine continues, earliest first; it must be a resumable Train
-        attempt of the saved row: this Host's job, or one collected here from another Host."""
+        """The attempts a Resume of ``job_id`` on a machine continues, earliest first; it must be an attempt of the
+        saved Train row a Resume can continue (`JobService.continuable`)."""
         from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-        from feedbax.persistence.effective_success import SuccessView
 
-        store = ImmutableArtifactBlobProvider(reviewed.store_path)
-        rows = local.host.jobs(job_id=job_id)
-        if (
-            (not can_resume_job(rows[0]) if rows else SuccessView(store).attempt_ref(job_id) is not None)
-            or job_id in remote_continued(self._read())
-        ):
-            raise JobConflict("This run has no checkpoint to resume.")
+        attempt = local.continuable(reviewed.project_id, reviewed.store_path, job_id)
+        if job_id in remote_continued(self._read()):
+            raise JobConflict("This run is already resuming on a machine.")
         (key,) = keys if len(keys) == 1 else (None,)
         run = reviewed.plan.row(key) if key is not None else None
-        if not isinstance(run, PlannedRun) or run.kind != "train" or rows and run.request_id != rows[0]["request"]:
-            raise JobConflict("The saved Plan differs from the run to resume.")
+        if not isinstance(run, PlannedRun) or run.kind != "train" or run.request_id != attempt.request:
+            raise JobConflict("The run has changed since this attempt; run it again.")
+        store = ImmutableArtifactBlobProvider(reviewed.store_path)
         try:
             return continued_attempts(store, run.request_id, job_id)
         except ValueError as error:
@@ -1413,25 +1409,21 @@ class ProjectRemoteRuns:
         return [results[job] for job in ids]
 
     def resume(
-        self, local: JobService, reviewed: SettledProjectPlan, job_id: str, token: str, *, guards: StepGuards,
+        self, local: JobService, run: ResumedRun, job_id: str, token: str, *, guards: Sequence[Guard],
         until: int | None = None,
     ) -> StudioActivityJob:
+        """Resume attempt ``job_id`` as ``run``: on the machine that holds it, or else here."""
         state = self._read()
         if job_id in remote_continued(state):
             raise JobConflict("This run is already resuming on a machine.")
-        held = next((job for machine in state.machines for job in machine.jobs if job.job_id == job_id), None)
-        if held is None:
-            return local.resume(reviewed, job_id, token, until=until, guards=guards)
-        run = resumed_run(reviewed, held.request_id)
-        resumed = self.owner.resume(
-            local, run, job_id, token, until=until, guards=tuple(guards(run.project, str(run.data["stage_id"]))),
-        )
-        if resumed is not None:
-            return resumed
-        if not any(held.attempt["id"] == job_id for held in state.held):
-            # Its machine does not answer and has not reported how it ended: it may still be running there.
-            raise job_missing(job_id)
-        return local.resume(reviewed, job_id, token, until=until, guards=guards)
+        if any(job.job_id == job_id for machine in state.machines for job in machine.jobs):
+            resumed = self.owner.resume(local, run, job_id, token, until=until, guards=tuple(guards))
+            if resumed is not None:
+                return resumed
+            if not any(held.attempt["id"] == job_id for held in state.held):
+                # Its machine does not answer and has not reported how it ended: it may still be running there.
+                raise job_missing(job_id)
+        return local.resume(run, job_id, token, until=until, guards=guards)
 
     def acknowledge(self, local: JobService, job_id: str) -> StudioActivityJob:
         seen = self.owner.acknowledge(local, job_id)

@@ -177,6 +177,8 @@ from feedbax.jobs import (
     counted,
     AutomaticRuns,
     StepGuards,
+    ResumedRun,
+    resumed_run,
     JobConflict,
     job_missing,
     StoreReads,
@@ -1399,6 +1401,12 @@ def saved_step_guards(folders: ProjectFolderService) -> StepGuards:
         return saved.guards if saved is not None else ()
 
     return guards
+
+
+def saved_resumed_run(folders: SavedProjectPlans, project: str, key: RunKey) -> ResumedRun:
+    """Saved Train row ``key`` as a Resume of its attempt continues it, compiling only its step and the steps it
+    reads."""
+    return resumed_run(folders.read_plan(project, revision=None, steps=((key.variant, key.step),)), key)
 
 
 def admit_run_selection(
@@ -2977,9 +2985,7 @@ def _evaluation_standing(
         ))
     attempts = jobs.by_request.get(run.request_id, ())
     success, previous = _evaluation_successes(run, jobs)
-    retained = bool(attempts and attempts[-1].collected_evaluate) or (
-        success is not None and success.collected_evaluate
-    )
+    retained = bool(attempts and not attempts[-1].host_job) or (success is not None and not success.host_job)
     status, reason = saved_request_status(
         attempts, success=success, refused=(problem is not None or run.admission_problem is not None) and not retained, changed=previous is not None,
     )

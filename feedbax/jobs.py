@@ -14,7 +14,7 @@ from hashlib import sha256
 from pathlib import Path
 from threading import Lock
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 from uuid import uuid4
 
 from pydantic import JsonValue
@@ -351,7 +351,8 @@ class PlanJobAttempt:
     checkpoint_attempt: StudioEvaluationCheckpointAttempt | None = None
     light_success: Success | None = None
     train_request: RequestObject | None = None
-    collected_evaluate: bool = False
+    host_job: bool = True
+    """Whether the attempt has a job on this Host; else it is the Store's result of an attempt made elsewhere."""
     collection_progress: StoreTransferProgress | None = None
     validity: ReceiptValidity | None = None
     notice: ResultNotice | None = None
@@ -643,6 +644,8 @@ class PlanJobReader:
             if current is None:
                 history[:] = [row for row in history if row.status not in {JobStatus.SUCCEEDED, JobStatus.CORRUPT}]
                 continue
+            if any(row.job_id == current.job_id for row in history):
+                current = replace(current, host_job=True)
             history[:] = [
                 row for row in history if row.job_id != current.job_id or row.status in _ACTIVE_PLAN_STATUSES
             ]
@@ -2164,50 +2167,15 @@ class JobService(PlanJobReader):
         ]
 
     def resume(
-        self, reviewed: SettledProjectPlan, job_id: str, token: str, *, guards: StepGuards, until: int | None = None,
+        self, run: ResumedRun, job_id: str, token: str, *, guards: Sequence[Guard], until: int | None = None,
         actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
     ) -> StudioActivityJob:
-        return self._resumed(self.resume_submission(reviewed, job_id, token, guards=guards, until=until, actor=actor))
-
-    def resume_run(
-        self, run: ResumedRun, job_id: str, token: str, *, guards: Sequence[Guard], until: int | None = None,
-    ) -> StudioActivityJob:
-        return self._resumed(self.resume_run_submission(run, job_id, token, guards=guards, until=until))
-
-    def _resumed(self, submission: StudioJobSubmission) -> StudioActivityJob:
-        item = submission.items[0]
+        item = self.resume_submission(run, job_id, token, guards=guards, until=until, actor=actor).items[0]
         if item.job_id is None:
             raise JobConflict(item.reason or "The run could not resume.")
         return self._activity_rows(self.host.jobs(job_id=item.job_id))[item.job_id]
 
     def resume_submission(
-        self, reviewed: SettledProjectPlan, job_id: str, token: str, *, guards: StepGuards, until: int | None = None,
-        placement: AttemptTarget | None = None, actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
-    ) -> StudioJobSubmission:
-        """Admit the continuation of Train attempt ``job_id`` of ``reviewed``'s project: this Host's job, or else an
-        entry in the project's Store of an attempt collected from another Host. It is a run of the saved row that holds
-        the attempt's request; see `resume_run_submission`."""
-        request = self._attempt_request(reviewed, job_id)
-        if not request.startswith("train:"):
-            raise _not_resumable(request)
-        run = resumed_run(reviewed, request)
-        return self.resume_run_submission(
-            run, job_id, token, guards=tuple(guards(run.project, str(run.data["stage_id"]))), until=until,
-            placement=placement, actor=actor,
-        )
-
-    def _attempt_request(self, reviewed: SettledProjectPlan, job_id: str) -> RequestId:
-        from feedbax.persistence.train_job import read_named_train_job
-
-        rows = cast(list[dict[str, Any]], self.host.jobs(job_id=job_id))
-        if rows and _is_studio_job(rows[0]) and rows[0]["project"] == reviewed.project_id:
-            return rows[0]["request"]
-        try:
-            return read_named_train_job(ImmutableArtifactBlobProvider(reviewed.store_path), job_id).request.id
-        except FileNotFoundError as error:
-            raise job_missing(job_id) from error
-
-    def resume_run_submission(
         self, run: ResumedRun, job_id: str, token: str, *, guards: Sequence[Guard], until: int | None = None,
         placement: AttemptTarget | None = None, actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
     ) -> StudioJobSubmission:
@@ -2217,36 +2185,16 @@ class JobService(PlanJobReader):
         The attempt is this Host's job, or else an entry in the run's Store of an attempt collected from another Host,
         which resumes from that entry. It stops at update ``until``, and checks ``guards``.
         """
-        from feedbax.persistence.effective_success import SuccessView
-        from feedbax.persistence.train_job import read_named_train_job
-
         command = {"until": until} if until is not None else None
         previous = self._retry(token, continues=job_id, command=command, placement=placement)
         if previous is not None:
             return previous
-        rows = cast(list[dict[str, Any]], self.host.jobs(job_id=job_id, include_launch=True))
-        row = rows[0] if rows and _is_studio_job(rows[0]) and rows[0]["project"] == run.project else None
+        row, request, checkpoint, start = self.continuable(run.project, run.store, job_id)
         # A machine's job resumes there, in the Store that machine reads.
         root = Path(row["data"]["manifest_root"]) if row is not None else run.store
         store = ImmutableArtifactBlobProvider(root)
-        if row is not None:
-            request = row["request"]
-            if not request.startswith("train:"):
-                raise _not_resumable(request)
-            if not can_resume_attempt(row["state"], row.get("checkpoint"), row["delivery"]):
-                raise JobConflict("This run has no checkpoint to resume.")
-            checkpoint = row.get("checkpoint")
-            start = (checkpoint or {}).get("completed_updates", 0)
-        else:
-            try:
-                entry = read_named_train_job(store, job_id)
-            except FileNotFoundError as error:
-                raise job_missing(job_id) from error
-            if SuccessView(store).attempt_ref(job_id) is not None:
-                raise JobConflict("This run has no checkpoint to resume.")
-            request, checkpoint, start = entry.request.id, None, entry.recovery.pointer.completed_updates
         if request != run.request:
-            raise JobConflict("The saved Plan differs from the run to resume.")
+            raise JobConflict("The run has changed since this attempt; run it again.")
         try:
             resumed = self._resumed_train(run.project, store, job_id, checkpoint, collected=row is None)
         except (OSError, KeyError, ValueError) as error:
@@ -2286,6 +2234,35 @@ class JobService(PlanJobReader):
             } | ({"command": command} if command is not None else {}),
         )
         return self._submission_for_action(result, project=run.project, continues=job_id, command=command)
+
+    def continuable(self, project: str, store: Path, job_id: str) -> ContinuableAttempt:
+        """Train attempt ``job_id`` as a Resume continues it: this Host's job of ``project``, or else the entry
+        ``store`` names for an attempt collected from another Host. Refuses an attempt that is no Train, that has
+        nothing to resume from, or that a Resume already continues."""
+        from feedbax.persistence.effective_success import SuccessView
+        from feedbax.persistence.train_job import read_named_train_job
+
+        rows = cast(list[dict[str, Any]], self.host.jobs(job_id=job_id, include_launch=True))
+        row = rows[0] if rows and _is_studio_job(rows[0]) and rows[0]["project"] == project else None
+        if row is not None:
+            if not row["request"].startswith("train:"):
+                raise _not_resumable(row["request"])
+            if not can_resume_attempt(row["state"], row.get("checkpoint"), row["delivery"]):
+                raise JobConflict("This run has no checkpoint to resume.")
+            checkpoint = row.get("checkpoint")
+            attempt = ContinuableAttempt(row, row["request"], checkpoint, (checkpoint or {}).get("completed_updates", 0))
+        else:
+            held = ImmutableArtifactBlobProvider(store)
+            try:
+                entry = read_named_train_job(held, job_id)
+            except FileNotFoundError as error:
+                raise job_missing(job_id) from error
+            if SuccessView(held).attempt_ref(job_id) is not None:
+                raise JobConflict("This run has no checkpoint to resume.")
+            attempt = ContinuableAttempt(None, entry.request.id, None, entry.recovery.pointer.completed_updates)
+        if self.host.continuation(job_id) is not None:
+            raise JobConflict("This run already has a continuation.")
+        return attempt
 
     @staticmethod
     def _resumed_train(
@@ -2637,6 +2614,16 @@ def _not_resumable(request: RequestId) -> JobConflict:
     return JobConflict(f"/runs: resubmit the saved {label} row to run it again.")
 
 
+class ContinuableAttempt(NamedTuple):
+    """An attempt a Resume can continue: its job here, or None for an entry collected from another Host; its request;
+    the checkpoint its job last published; and the update it resumes at."""
+
+    row: dict[str, Any] | None
+    request: RequestId
+    checkpoint: dict[str, Any] | None
+    start: int
+
+
 class ResumedRun(StrictModel):
     """The saved row a Resume continues an attempt as: its project and Store, and what its job records of the row."""
 
@@ -2647,13 +2634,15 @@ class ResumedRun(StrictModel):
     data: dict[str, JsonValue]
 
 
-def resumed_run(reviewed: SettledProjectPlan, request: RequestId) -> ResumedRun:
-    """The saved Train row of ``reviewed`` that holds ``request``, which a Resume of its attempt continues as."""
-    run = next((run for run in reviewed.plan.runs if run.kind == "train" and run.request_id == request), None)
-    if run is None:
-        raise JobConflict("The saved Plan has no run of this attempt's request; run the row again.")
+def resumed_run(reviewed: SettledProjectPlan, key: RunKey) -> ResumedRun:
+    """Saved Train row ``key`` of ``reviewed``, which a Resume of one of its attempts continues as; ``reviewed`` need
+    hold only ``key``'s step and the steps it reads."""
+    run = reviewed.plan.row(key)
+    if not isinstance(run, PlannedRun) or run.kind != "train":
+        raise JobConflict("The saved Plan has no Train run to resume here; run the row again.")
     return ResumedRun(
-        project=reviewed.project_id, request=request, store=reviewed.store_path, project_root=reviewed.project_root,
+        project=reviewed.project_id, request=run.request_id, store=reviewed.store_path,
+        project_root=reviewed.project_root,
         data=_plan_run_data(plan_attempt_key(run.key), reviewed.plan, run) | {"revision": reviewed.revision},
     )
 
@@ -3303,7 +3292,7 @@ def _retained_plan_attempt(
     from feedbax.persistence.effective_success import PublishedSuccess
 
     def corrupt(attempt: str, reason: str) -> PlanJobAttempt:
-        return PlanJobAttempt(attempt, JobStatus.CORRUPT, None, None, reason, None, request_id=request)
+        return PlanJobAttempt(attempt, JobStatus.CORRUPT, None, None, reason, None, request_id=request, host_job=False)
 
     try:
         standing = view.standing(request, ref)
@@ -3328,7 +3317,7 @@ def _retained_plan_attempt(
         output_size_bytes=standing.evaluated_size,
         light_success=success if _is_light_request(request) else None,
         train_request=success.request if clock is not None else None,
-        collected_evaluate=evaluated,
+        host_job=False,
         validity=validity, notice=ResultNotice(observer, view, published) if observer is not None else None,
         provenance=standing.provenance, request_id=request,
         target=success.target,
@@ -3498,9 +3487,20 @@ def saved_request_status(
     return JobStatus.NOT_RUN, None
 
 
-def held_activity(attempt: Mapping[str, Any]) -> StudioActivityJob:
-    """How an attempt collected from a machine ended, as the machine last reported it."""
-    return _project_activity(dict(attempt), receipt_intact=True, seen=True, earlier_definition=False, actor=None)
+def held_activity(attempt: Mapping[str, Any], store: Path) -> StudioActivityJob:
+    """An attempt collected from a machine into ``store``: how it ended and why, as its custody record says, and how
+    far it got, as its entry in ``store`` says, which is where a Resume starts."""
+    from feedbax.persistence.train_job import read_named_train_job
+
+    job = dict(attempt)
+    if job["request"].startswith("train:") and job["state"] != "succeeded":
+        completed = read_named_train_job(
+            ImmutableArtifactBlobProvider(store), job["id"],
+        ).recovery.pointer.completed_updates
+        total = max(int((job.get("progress") or {}).get("total") or 0), completed)
+        job["checkpoint"] = {"completed_updates": completed}
+        job["progress"] = {"fraction": completed / total if total else 0, "completed": completed, "total": total}
+    return _project_activity(job, receipt_intact=True, seen=True, earlier_definition=False, actor=None)
 
 
 def _project_activity(

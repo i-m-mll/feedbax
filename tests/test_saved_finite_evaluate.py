@@ -26,7 +26,7 @@ from tests.support.saved_project import save_project
 from tests.support.document_train_pair import authored_documents, document_project
 from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until, stream_start
 from tests.support.finite_train import damaged_checkpoint_model, install_finite_gate
-from tests.support.host import no_guards
+from tests.support.host import no_guards, resume
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 
 
@@ -128,7 +128,7 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
         row = job_row(host, item.job_id, "queued")
         assert row["delivery"] == 0 and not row["edges"][0]["satisfied"]
 
-    resumed = jobs.resume(plan, producer.job_id, token=token("resume"), guards=no_guards)
+    resumed = resume(jobs, plan, producer.job_id, token=token("resume"), guards=no_guards)
     wait_until(lambda: (tmp_path / "resumed-interior").exists())
     host.policy(compute=2)
     try:
@@ -362,7 +362,7 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
     plan, by_step = save()
     service = ProjectPlanService(folders, jobs)
     assert service.read(project, revision=plan.revision).evaluations[by_step["late"].key].can_run
-    resumed = jobs.resume(plan, producer.job_id, token=token("resume"), guards=no_guards)
+    resumed = resume(jobs, plan, producer.job_id, token=token("resume"), guards=no_guards)
     wait_until(lambda: (tmp_path / "resumed-interior").exists())
     pending(last)
     try:

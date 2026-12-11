@@ -568,6 +568,10 @@ class HostClient:
             manifest_root=manifest_root, update=update,
         ))
 
+    def continuation(self, attempt: str) -> str | None:
+        """The Studio job that continues ``attempt``, or None while it can still be continued."""
+        return cast(str | None, self._call("continuation", attempt=attempt))
+
     def record_get(self, key: str) -> JsonObject | None:
         return cast(JsonObject | None, self._call("record_get", key=key))
 

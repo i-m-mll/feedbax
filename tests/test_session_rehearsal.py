@@ -331,7 +331,7 @@ def test_session_rehearses_saved_train_and_evaluate_after_controller_exit(host, 
         assert not resumed.host.session_status()["pending"]
         local_jobs = _jobs(host)
         for attempt in attempts:
-            mirrored = held_activity(attempt)
+            mirrored = held_activity(attempt, destination_store)
             assert mirrored.target == state.placement
             assert (mirrored.submitted_at_ms, mirrored.ended_at_ms) == (attempt["submitted_at_ms"], attempt["ended_at_ms"])
 

@@ -37,7 +37,7 @@ from feedbax.persistence.completion import (
     CompletionFileError, completion_checkpoint,
     verify_completion_files,
 )
-from feedbax.host.deferred_reuse import DeferredAdmissions
+from feedbax.host.deferred_reuse import DeferredAdmissions, RetainedAttemptElsewhere
 from feedbax.host.held_outputs import DISMISSED_PREFIX, HELD_DIRECTORY, HeldOutputs, held_state
 from feedbax.persistence.artifact_custody import content_object_relative_path
 from feedbax.host import memory
@@ -977,6 +977,14 @@ class Store:
             raise ValueError("Accepted origin differs from its exact Store receipt.")
         return ref.model_dump(mode="json")
 
+    def _light_result(self, view, source: sqlite3.Row) -> list[str | int]:
+        """The receipt of the result `source` stands for: a reservation's when it was reused, else its own."""
+        if (ref := self.deferred.retained_receipt(source)) is None:
+            return self._light_receipt(view, source)
+        if view.read_receipt(ref).request.id != source["request"]:
+            raise ValueError("The retained receipt names a different request.")
+        return ref.model_dump(mode="json")
+
     def light_origins(self, row: sqlite3.Row) -> dict:
         launch = json.loads(row["launch"])
         payload = launch["payload"]
@@ -998,7 +1006,7 @@ class Store:
                 if source["state"] == "not_chosen":
                     origins[source["request"]] = json.loads(source["outcome"])["excluded_product"]
                 else:
-                    origins[source["request"]] = self._light_receipt(view, self.deferred.exact_source(source))
+                    origins[source["request"]] = self._light_result(view, source)
             return origins
         except (ValueError, TypeError, KeyError, OSError) as error:
             raise CompletionFileError(str(error)) from error
@@ -1019,7 +1027,7 @@ class Store:
             ))
             view = self._success_view(root)
             origins = {
-                source["request"]: self._light_receipt(view, self.deferred.exact_source(source))
+                source["request"]: self._light_result(view, source)
                 for source in self._light_parents(row["project"], root, expected, parents)
             }
             for request, raw in pinned.items():
@@ -1044,9 +1052,8 @@ class Store:
                 "SELECT parent FROM edges WHERE job=? AND NOT authenticated_completion", (row["id"],),
             ))
             source, = self._light_parents(row["project"], root, frozenset({subject.request_id}), parents)
-            source = self.deferred.exact_source(source)
             variant, step, run = json.loads(json.loads(source["data"])["run_key"])
-            receipt = self._light_receipt(self._success_view(root), source)
+            receipt = self._light_result(self._success_view(root), source)
             return SynthesizedSubjectBinding(
                 receipt=receipt, key=ModelProductKey(variant=variant, step=step, row=run),
             )
@@ -1436,14 +1443,7 @@ class Store:
                         and "run_key" in job["data"]
                         and continues == record.get("continues")
                     ):
-                        continued = self.db.execute(
-                            f"""SELECT 1 FROM jobs WHERE id=? AND {_STUDIO_CONTINUATION}
-                                UNION ALL SELECT 1 FROM jobs
-                                WHERE json_extract(launch, '$.payload.collected_resume')=?
-                                  AND json_type(data, '$.run_key') IS NOT NULL""",
-                            (continues, continues),
-                        ).fetchone()
-                        if continued:
+                        if self.continuation(attempt=continues) is not None:
                             raise HostError("invalid_resume", "This run already has a continuation.")
                     live = self._live_job(job["project"], job["request"], store_id)
                     matching = by_id if by_id is not None else live
@@ -2663,6 +2663,18 @@ class Store:
             members.append(member | {"publication_cursor": cursor})
         return missing, members
 
+    def continuation(self, *, attempt: str) -> str | None:
+        """The Studio job that continues ``attempt``: a Resume of this Host's job, or of an attempt collected from
+        another Host. An attempt has at most one."""
+        row = self.db.execute(
+            """SELECT id FROM jobs WHERE continues=? AND json_type(data, '$.run_key') IS NOT NULL
+               UNION ALL SELECT id FROM jobs WHERE json_extract(launch, '$.payload.collected_resume')=?
+                 AND json_type(data, '$.run_key') IS NOT NULL
+               LIMIT 1""",
+            (attempt, attempt),
+        ).fetchone()
+        return row[0] if row is not None else None
+
     def checkpoint_for_export(self, *, job_id: str, project: str, manifest_root: str, update: int) -> dict | None:
         """Authenticate a checkpoint on the named attempt's exact recovery lineage."""
         coordinates = finite_coordinates((update,))
@@ -2727,6 +2739,8 @@ class Store:
                 current = None if current == anchor else row["continues"]
             if lineage[-1]["id"] != anchor:
                 raise ValueError("The Train attempt does not continue the selected anchor")
+        except RetainedAttemptElsewhere as error:
+            return _CompletionCandidate(None, {"code": error.code, "message": str(error)}, [])
         except (KeyError, OSError, ValueError) as error:
             return _CompletionCandidate(None, {"code": "dependency_corrupt", "message": str(error)}, [])
         lineage.reverse()

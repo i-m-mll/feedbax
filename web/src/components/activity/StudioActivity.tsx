@@ -95,7 +95,7 @@ function ActivityRun({
     if (item?.error) setFailure(studioRegionIssue('run', new Error(item.error.message)).reason);
   });
 
-  const resume = () => execute(async () => { await actions.resume(job.project_id, job.job_id); });
+  const resume = () => execute(async () => { await actions.resume(job); });
 
   return (
     <li

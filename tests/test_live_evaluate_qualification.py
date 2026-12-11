@@ -17,7 +17,7 @@ from tests.support.application_registry import application_registries, new_appli
 from tests.support.saved_project import save_project
 from tests.support.host import evaluation_points, job_row, restart, token, wait_until, stream_start
 from tests.support.saved_update_series import definition
-from tests.support.host import no_guards
+from tests.support.host import no_guards, resume
 
 
 def managed_jobs(host, monkeypatch):
@@ -124,7 +124,7 @@ def test_live_evaluate_train_stop_and_independent_cancellation(host, tmp_path, m
     restart(host)
     assert evaluation_points(host, evaluation) == prefix
     assert service.evaluation_objective(project, read) == paused_curve
-    resumed = jobs.resume(plan, producer, token("resume"), guards=no_guards)
+    resumed = resume(jobs, plan, producer, token("resume"), guards=no_guards)
     try:
         wait_until(lambda: (tmp_path / "cancel.reached").exists())
         continued_curve = service.evaluation_objective(project, read)

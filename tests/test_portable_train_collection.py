@@ -43,7 +43,7 @@ from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, evidenc
 from tests.support.store_damage import writable_store_object
 from tests.support.store_transport import loopback_store
 from tests.support.canonical_train_admission import saved_chain
-from tests.support.host import no_guards
+from tests.support.host import no_guards, resume
 
 ISSUER_KEY = b"fixture issuing key for portable Train collection"
 
@@ -300,7 +300,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(private_h
         assert [listed.reachable for listed in owner.state().machines if listed.session.id == request.id] == [False]
         assert not private_host.jobs(job_id=cut)
         with pytest.raises(Refused) as missing:
-            remote.resume(local_jobs, reviewed, cut, "early-resume", guards=no_guards)
+            resume(local_jobs, reviewed, cut, "early-resume", guards=no_guards, remote=remote)
         assert isinstance(missing.value.refusals[0], JobMissing)
 
         # The provider removes the machine without Stop or Close: the run is interrupted here at its held entry.
@@ -309,12 +309,13 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(private_h
         lost, shown = wait_until(lambda: observe() or ended(cut))
         assert lost["state"] == "interrupted" and lost["outcome"]["error"]["code"] == "machine_lost"
         assert read_train_job(destination, cut).recovery.pointer.completed_updates == 48, "it resumes from its held entry"
-        # Its reason is the custody record's: the machine was lost.
+        # Its reason is the custody record's: the machine was lost. How far it got is its held entry's.
         assert shown.reason == MACHINE_LOST["message"] and shown.can_resume
+        assert shown.progress is not None and shown.progress.completed == 48
         assert not private_host.jobs(job_id=cut)
 
         restart(private_host)
-        resumed = remote.resume(local_jobs, reviewed, cut, "local-resume", guards=no_guards)
+        resumed = resume(local_jobs, reviewed, cut, "local-resume", guards=no_guards, remote=remote)
         assert resumed.continues == cut, "the continuation names the collected attempt, which has no row here"
         (row,) = wait_until(lambda: (rows := private_host.jobs(job_id=resumed.job_id)) and rows[0]["outcome"] and rows)
         assert row["state"] == "succeeded", row["outcome"]

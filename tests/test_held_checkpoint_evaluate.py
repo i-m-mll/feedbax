@@ -52,7 +52,7 @@ from tests.support.session_venue import (
 from tests.support.store_transport import loopback_store
 from tests.support.saved_project import save_project
 from tests.support.document_train_pair import authored_documents, document_project
-from tests.support.host import no_guards
+from tests.support.host import no_guards, resume
 
 pytest_plugins = ["tests.support.exact_operation_checkpoint"]
 
@@ -178,7 +178,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_collected_train(private_host, tmp
         np.testing.assert_allclose(held_total, control_total, rtol=1e-6)
         assert settled_state(service, project, local, by_step["held"]) == "current"
 
-        resumed = local_jobs.resume(local, train.job_id, token("local-resume"), guards=no_guards)
+        resumed = resume(local_jobs, local, train.job_id, token("local-resume"), guards=no_guards)
         terminal(private_host, resumed.job_id, "succeeded")
         assert settled_state(service, project, local, by_step["held"]) == "current"
         terminal(private_host, unheld.job_id, "succeeded")
@@ -260,7 +260,7 @@ def test_analyze_reads_a_held_checkpoint_of_a_collected_train(probe, tmp_path):
             return history.result.validity.state
 
         assert held_state() == "current"
-        resumed = probe.jobs.resume(local, train.job_id, token("local-resume"), guards=no_guards)
+        resumed = resume(probe.jobs, local, train.job_id, token("local-resume"), guards=no_guards)
         terminal(probe.host, resumed.job_id, "succeeded")
         assert held_state() == "current"
 
@@ -321,7 +321,7 @@ def test_readers_of_a_collected_train_resumed_here_succeed_or_state_a_problem(pr
         save_project(probe.folders.root / "probe", Project.model_validate(probe.raw), store=str(tmp_path / "collected-results"))
         local = probe.folders.read_plan("probe", revision=None)
         take_custody(ImmutableArtifactBlobProvider(reviewed.store_path), stopped, project=local.project_id, store=local.store_path)
-        resumed = probe.jobs.resume(local, train.job_id, token("local-resume"), guards=no_guards)
+        resumed = resume(probe.jobs, local, train.job_id, token("local-resume"), guards=no_guards)
         assert not probe.host.jobs(job_id=train.job_id), "the collected attempt has no row here"
         assert resumed.continues == train.job_id, "the continuation names the collected attempt it resumes"
         assert ended(probe.host, resumed.job_id)["state"] == "succeeded"
@@ -492,7 +492,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(privat
         (gate / "hold-4").unlink()
         assert wait_until(lambda: observe() or ended(cut.job_id)) == "interrupted"
         assert validity("lost") == "current"
-        resumed = remote.resume(local_jobs, plans["lost"], cut.job_id, "local-resume", guards=no_guards)
+        resumed = resume(local_jobs, plans["lost"], cut.job_id, "local-resume", guards=no_guards, remote=remote)
         assert local_terminal(resumed.job_id)["state"] == "succeeded"
         assert validity("lost") == "current"
 

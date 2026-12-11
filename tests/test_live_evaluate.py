@@ -29,7 +29,7 @@ from tests.support.application_registry import application_registries, new_appli
 from tests.support.saved_project import save_project
 from tests.support.host import evaluation_points, job_row, restart, token, wait_until, stream_start
 from tests.support.saved_update_series import definition
-from tests.support.host import no_guards
+from tests.support.host import no_guards, resume
 
 
 @pytest.mark.real_process(
@@ -213,7 +213,7 @@ _Events.append = append
     assert service.evaluation_objective(project, read) == active_curve
     assert jobs.admit_plan(folders, plan, run_keys=run_keys, token=token("joint")) == admission
 
-    resumed = jobs.resume(plan, producer, token("exact-resume"), guards=no_guards)
+    resumed = resume(jobs, plan, producer, token("exact-resume"), guards=no_guards)
     wait_until(lambda: job_row(host, resumed.job_id, "succeeded"))
     result = wait_until(lambda: job_row(host, evaluation, "succeeded"))
     wait_until(lambda: job_row(host, ordinary, "succeeded"))

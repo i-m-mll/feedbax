@@ -29,7 +29,7 @@ from tests.support.host import (
     HELD_UNTIL_STOPPED, admit, held_until_released, job_row, restart, run_job, wait_until,
 )
 from tests.support.hang import HANG_SECONDS
-from tests.support.host import no_guards
+from tests.support.host import no_guards, resume
 from tests.support.desktop_background_activity import _project
 from tests.support.application_registry import application_registries
 
@@ -368,7 +368,7 @@ def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_pat
             if event["job_id"] == attempt and event["kind"] == "terminal"
         ]
         assert len(terminal) == 1
-        resumed = JobService(host, new_application_registry_bundle()).resume(plan, attempt, "resume", guards=no_guards)
+        resumed = resume(JobService(host, new_application_registry_bundle()), plan, attempt, "resume", guards=no_guards)
         assert resumed.continues == attempt
         (successor,) = host.jobs(job_id=resumed.job_id, include_launch=True)
         assert successor["launch"]["payload"]["resume"] == before["checkpoint"]

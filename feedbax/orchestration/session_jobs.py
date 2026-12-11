@@ -27,7 +27,7 @@ from feedbax.host.plan_history import plan_run_key
 from feedbax.host import logs as host_logs
 from feedbax.host.protocol import LIVE_STATES, EventPage, HostCursor, HostError, StopMode
 from feedbax.host.records import JobsSnapshot
-from feedbax.jobs import JobConflict, JobService, attempt_evidence, take_custody
+from feedbax.jobs import JobConflict, JobService, attempt_evidence, resumed_run, take_custody
 from feedbax.orchestration.session import (
     Digest, Nonnegative, SessionAuthorization, SessionDriver, SessionError, SessionModel,
     SessionOpeningFailed, SessionOpeningRejected, SessionRecord, SessionRequest,
@@ -502,10 +502,10 @@ def admit_saved_delegation(
         return jobs.admit_plan(
             folders, reviewed, run_keys=request.run_keys, token=token, placement=placement, until=request.until,
         )
-    guards = {step: planned.guards for (_, step), planned in reviewed.plan.steps.items()}
+    (key,) = request.run_keys
     return jobs.resume_submission(
-        reviewed, resumed, token, placement=placement, until=request.until,
-        guards=lambda _project, step: guards.get(step, ()),
+        resumed_run(reviewed, key), resumed, token, placement=placement, until=request.until,
+        guards=reviewed.plan.steps[key.variant, key.step].guards,
     )
 
 

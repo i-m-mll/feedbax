@@ -14,7 +14,7 @@ from feedbax.host import HostClient
 from feedbax.jobs import JobService
 from feedbax.planner.project_plan import RunKey
 from feedbax.web.services.project_folder import ProjectFolderService
-from tests.support.host import ended, no_guards, token
+from tests.support.host import ended, no_guards, resume, token
 from tests.support.managed_train_fixture import managed_evaluation_step
 from tests.support.saved_project import save_project
 
@@ -71,7 +71,7 @@ def trained_pairs(
     if history:
         run((keys["train-0"], keys["evaluate-0"]), "first")
         (stopped,) = run((keys["train-0"],), "until", again=(keys["train-0"],), until=2, state="stopped")
-        resumed = jobs.resume(plan, stopped.job_id, token(f"{name}-resume"), guards=no_guards, until=3).job_id
+        resumed = resume(jobs, plan, stopped.job_id, token(f"{name}-resume"), guards=no_guards, until=3).job_id
         _settled(host, resumed, "stopped")
-        _settled(host, jobs.resume(plan, resumed, token(f"{name}-end"), guards=no_guards).job_id)
+        _settled(host, resume(jobs, plan, resumed, token(f"{name}-end"), guards=no_guards).job_id)
     run(tuple(keys.values()), "all", again=(keys["evaluate-0"],) if history else ())

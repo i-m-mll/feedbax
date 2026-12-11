@@ -1271,6 +1271,8 @@ class StudioJobStopItem(StrictModel):
 
 
 class StudioJobResumeRequest(StrictModel):
+    run: StudioSavedTrainKey
+    """The saved Train row the attempt is a run of; the Resume is refused when that row has changed since."""
     token: Token
     until: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
     """The update the resumed attempt stops at; none runs it to the end."""

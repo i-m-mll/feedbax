@@ -154,7 +154,7 @@ def test_a_lost_train_resumes_on_a_second_machine(private_host, tmp_path, monkey
         second = approved.json()["session_id"]
 
         # Approved for a machine, the attempt cannot also resume here or on a third machine.
-        here = client.post(f"/api/projects/{project}/jobs/{cut}/resume", json={"token": "here"})
+        here = client.post(f"/api/projects/{project}/jobs/{cut}/resume", json={"run": key, "token": "here"})
         assert here.status_code == 409, here.text
         again = client.post(f"/api/projects/{project}/train-runs/quote", json={
             "revision": revision, "run_keys": [key], "target": profile.id, "continues": cut,

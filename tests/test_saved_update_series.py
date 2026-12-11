@@ -23,7 +23,7 @@ from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.saved_project import save_project
 from tests.support.host import admit, held_until_released, inline_job, job_row, restart, token, wait_until
 from tests.support.finite_train import install_inline_finite_gate
-from tests.support.host import no_guards
+from tests.support.host import no_guards, resume
 from tests.support.saved_update_series import definition
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 
@@ -336,7 +336,7 @@ def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(inline
     }
     restart(inline_host)
     assert saved_evaluation().checkpoint_attempt.model_dump(mode="json") == attempt
-    resumed = jobs.resume(plan, producer.job_id, token("resume"), guards=no_guards)
+    resumed = resume(jobs, plan, producer.job_id, token("resume"), guards=no_guards)
     try:
         wait_until(lambda: (tmp_path / "resumed-interior").exists())
         # The worker has published update 4; the Host reports it once it has read that event.

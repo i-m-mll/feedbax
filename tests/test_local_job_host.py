@@ -202,7 +202,7 @@ def test_warm_entrypoint_reports_checkpoint_stop_and_typed_error(local_host, tmp
 
 
 def test_studio_resume_retires_only_the_continued_attempt(local_host, monkeypatch, tmp_path):
-    from feedbax.jobs import JobService, ResumedRun
+    from feedbax.jobs import JobConflict, JobService, ResumedRun
 
     class Resumed:
         """The launch of this worker's continuation, which reads none of a Train's inputs."""
@@ -250,9 +250,9 @@ with Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]).open("a") as log:
     stop(job.id)
     assert eligible() == {job.id}
     cursor = service.activity_snapshot().cursor
-    successor = service.resume_run(run, job.id, "resume", guards=())
+    successor = service.resume(run, job.id, "resume", guards=())
     assert successor.continues == job.id
-    assert service.resume_run(run, job.id, "resume", guards=()).job_id == successor.job_id
+    assert service.resume(run, job.id, "resume", guards=()).job_id == successor.job_id
     assert eligible() == set()
     page = service.activity_page(after=cursor, wait=0)
     assert any(
@@ -264,11 +264,10 @@ with Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]).open("a") as log:
     stop(successor.job_id)
     restart(local_host)
     assert eligible() == {successor.job_id}
-    with pytest.raises(HostError) as refusal:
-        service.resume_run(run, job.id, "retired", guards=())
-    assert refusal.value.code == "invalid_resume"
+    with pytest.raises(JobConflict, match="already has a continuation"):
+        service.resume(run, job.id, "retired", guards=())
 
-    newest = service.resume_run(run, successor.job_id, "current", guards=())
+    newest = service.resume(run, successor.job_id, "current", guards=())
     assert newest.continues == successor.job_id
 
 
