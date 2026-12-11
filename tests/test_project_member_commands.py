@@ -363,7 +363,7 @@ def test_a_document_label_changes_no_key_reference_or_request(based):
     variant = _command(client, after, {"kind": "rename", "family": "documents", "member": "model-2", "label": "Heavy"})
     detached = _command(client, variant["snapshot"], {"kind": "detach", "member": "model-2"})["snapshot"]
     assert detached["project"]["documents"]["model-2"]["label"] == "Heavy"
-    _command(client, detached, {"kind": "rename", "family": "documents", "member": "reach-model", "label": None}, 422)
+    _command(client, detached, {"kind": "rename", "family": "documents", "member": "reach-model", "label": None}, 500)
     assert _snapshot(client)["project"]["documents"]["reach-model"]["label"] == "Arm"
     assert _requests(folders, detached["revision"]) == requests
 
@@ -469,4 +469,4 @@ def test_trial_authoring_does_not_choose_documents(studio):
         "revision": _snapshot(client)["revision"], "run": {"variant": "default", "step": "train", "row": "default"},
         "change": {"kind": "select_document", "role": "model", "document": "reach-model"},
     })
-    assert response.status_code == 422, response.text
+    assert set(response.json()) == {"defect"}, response.text

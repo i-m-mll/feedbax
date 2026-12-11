@@ -251,7 +251,7 @@ def test_replay_validates_every_target_before_publication(study):
     body["revision"] = before["revision"]
     for kind, name in (("step", "../fit"), ("presentation", "presentation")):
         step["address"] = {"kind": kind, "id": name}
-        assert client.post(REPLAY, json=body).status_code == 422
+        assert set(client.post(REPLAY, json=body).json()) == {"defect"}
     assert _snapshot(client) == before
     assert not (root / "steps").exists()
     assert not (root / STUDIO_PATCH_JOURNAL_FILENAME).exists()

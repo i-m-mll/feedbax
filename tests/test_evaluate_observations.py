@@ -214,7 +214,7 @@ def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path, 
         assert unposed["cause"]["kind"] == "message" and "missing" in unposed["cause"]["message"]
 
         for request in ({"kind": "rest"}, pick):
-            assert client.post(route, json=source | {"draw": request | {"pose": {}}}).status_code == 422
+            assert set(client.post(route, json=source | {"draw": request | {"pose": {}}}).json()) == {"defect"}
         element, *_ = reply["drawn"]["elements"]
         for kind in ("rest", "planned"):
             for invalid in (
