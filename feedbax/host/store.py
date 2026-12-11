@@ -761,9 +761,12 @@ class Store:
                 self._advance_train_entry(row)
             self.finished(row, outcome)
             if "store_success" in outcome and self._is_managed_launch(row, TRAINING_ENTRYPOINT):
-                # The receipt's metric history holds what these rows copied, up to its last update.
+                # The receipt's metric history holds what these rows copied, up to its last update. A venue's Host
+                # publishes to the venue's Store, which the page reads only after collection, and its database ends
+                # with its machine: its rows are the only live record until then.
                 self.db.execute(
-                    "DELETE FROM events WHERE job=? AND kind='progress' AND json_extract(data, '$.completed') <= ?",
+                    "DELETE FROM events WHERE job=? AND kind='progress' AND json_extract(data, '$.completed') <= ?"
+                    " AND (SELECT session_id FROM session_stream) IS NULL",
                     (job_id, outcome["completion"]["checkpoint"]["completed_updates"]),
                 )
             return
