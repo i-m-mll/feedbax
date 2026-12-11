@@ -665,12 +665,10 @@ def _owner_options(
         if missing:
             raise MissingPrototypeInput(f"Missing input prototypes for {sorted(missing)}")
         settings = {name: value for name, value in params.items() if name != "trainable"}
-        key = jax.random.key(0)
-        if has_key:
-            settings["key"] = key
 
         def forward(values):
-            layer, state = eqx.nn.make_with_state(cls)(**settings)
+            key = jax.random.key(0)
+            layer, state = eqx.nn.make_with_state(cls)(**settings, **({"key": key} if has_key else {}))
             return layer(values, state, key=key)[0]
 
         return jax.eval_shape(forward, dict(inputs))
@@ -771,9 +769,12 @@ def _call_multihead_attention_layer(
     return header + all_str + contracts + helpers + "".join(body_parts)
 
 
+OUTPUT = Path(__file__).parent.parent / "feedbax" / "builtins" / "components" / "equinox.py"
+
+
 def main():
     """Generate and write the components file."""
-    output_path = Path(__file__).parent.parent / "feedbax" / "builtins" / "components" / "equinox.py"
+    output_path = OUTPUT
 
     print("Generating Equinox component wrappers...")
     content = generate_all_components()

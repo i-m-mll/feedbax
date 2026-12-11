@@ -250,7 +250,9 @@ def _owner_options(
 
         def forward(values):
             key = jax.random.key(0)
-            layer, state = eqx.nn.make_with_state(cls)(**settings, **({"key": key} if has_key else {}))
+            layer, state = eqx.nn.make_with_state(cls)(
+                **settings, **({"key": key} if has_key else {})
+            )
             return layer(values, state, key=key)[0]
 
         return jax.eval_shape(forward, dict(inputs))
