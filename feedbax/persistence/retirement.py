@@ -1440,6 +1440,7 @@ def _remove_files(
 ) -> None:
     root = store.root
     parents: set[Path] = set()
+    store.journal(*(f"objects/{ref.sha256}" for ref in objects))
     for item in record.plan.attempts:
         for file in item.files:
             path = root / file.path
