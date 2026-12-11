@@ -220,7 +220,8 @@ class Backends:
         try:
             with timed("the environment check"):
                 environment = project_environment(
-                    location.path, uv=self._uv, feedbax=self._feedbax, preparing=preparing,
+                    location.path, uv=self._uv, feedbax=self._feedbax, store=self._paths.cache / "bytecode",
+                    preparing=preparing,
                 )
             if isinstance(environment, EnvironmentFailure):
                 _LOG.info("%s", environment)

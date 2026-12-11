@@ -7,6 +7,7 @@ import sys
 
 from fastapi.testclient import TestClient
 
+from feedbax.desktop.release import AppPaths
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.app import create_app
 from scripts.studio_dev import backend_runtime
@@ -100,7 +101,7 @@ def test_a_stale_lock_stops_the_launch_with_uvs_reason(tmp_path):
     pyproject = tmp_path / "repository" / "pyproject.toml"
     pyproject.write_text(pyproject.read_text().replace('dependencies = ["feedbax[web]"]', 'dependencies = ["feedbax[web]", "idna"]'))
     lock = (tmp_path / "repository" / "uv.lock").read_bytes()
-    refusal = backend_runtime(folder)
+    refusal = backend_runtime(folder, AppPaths.resolve(instance_root=tmp_path / "home"))
     assert isinstance(refusal, str) and "--check" in refusal and "uv lock" in refusal, refusal
     assert (tmp_path / "repository" / "uv.lock").read_bytes() == lock
     assert not (tmp_path / "repository" / ".venv").exists()
