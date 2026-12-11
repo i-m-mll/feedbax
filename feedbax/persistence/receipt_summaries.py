@@ -7,6 +7,7 @@ files outside Feedbax its evidence recorded. A ref's summary is kept under the S
 holds; `ReceiptSummaries.sync` reads only the refs the journal names after that cursor. The record is kept in Studio's
 cache folder, in a file named by its schema; it is never in a project or a Store, and deleting it changes only time.
 One file serves every Store: a receipt lookup returns receipts, which the caller narrows to those its Store commits.
+A receipt's recorded files are also made alone, when a status asks for them (`files`), without its parts.
 The same file keeps, for a backend, the digest of each data file it hashed, by the file's path and stamp, so that a
 restarted backend hashes no unchanged file (`feedbax.validity.occurrence.DigestTable`).
 """
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
+from functools import lru_cache
 from datetime import datetime
 import json
 import os
@@ -63,6 +65,7 @@ CREATE TABLE IF NOT EXISTS files (
     receipt TEXT NOT NULL, scope TEXT NOT NULL, path TEXT NOT NULL, sha256 TEXT, indeterminate INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS files_by_receipt ON files(receipt, scope, path, ifnull(sha256, ''), indeterminate);
+CREATE TABLE IF NOT EXISTS files_made (receipt TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS retirements (record TEXT PRIMARY KEY, attempts TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS stores (store TEXT PRIMARY KEY, instance TEXT NOT NULL, position INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS refs (
@@ -152,11 +155,13 @@ def scan_references(store: ImmutableArtifactBlobProvider, roots: Iterable[Conten
     return found
 
 
-def _summarise(closure: ReceiptClosure, ref: ContentObjectRef) -> ReceiptSummary:
+def _summarise(
+    closure: ReceiptClosure, ref: ContentObjectRef, made: frozenset[RecordedFile] | None = None,
+) -> ReceiptSummary:
     try:
         receipt = read_success_object(ref, closure.read)
         parts = closure.parts(ref)
-        files = recorded_files(closure.store, receipt)
+        files = recorded_files(closure.store, receipt) if made is None else made
     except (ValueError, OSError) as error:
         if not format_error(error):
             raise
@@ -198,9 +203,9 @@ class ReceiptSummaries:
 
     @classmethod
     def studio(cls) -> ReceiptSummaries:
-        """The summaries in the cache folder this process's Studio home names; in memory when it names none."""
-        folder = os.environ.get(CACHE_VARIABLE)
-        return cls(Path(folder) / "receipts" if folder else None)
+        """This process's summaries, in the cache folder its Studio home names; in memory when it names none. Its
+        connection is shared by every thread, each statement under one lock."""
+        return _studio(os.environ.get(CACHE_VARIABLE))
 
     def digest(self, path: str, stamp: FileStamp) -> str | None:
         """The digest kept for the file at ``path`` when its stamp was ``stamp``."""
@@ -234,7 +239,7 @@ class ReceiptSummaries:
         made, failed = [], {}
         for ref in missing:
             try:
-                made.append(_summarise(closure, ref))
+                made.append(_summarise(closure, ref, self._made_files(ref.sha256)))
             except (ValueError, OSError) as error:
                 failed[ref.sha256] = str(error)
         if made:
@@ -260,13 +265,41 @@ class ReceiptSummaries:
                     )
                     for output, ref in refs
                 ])
-                self._db.executemany("INSERT OR IGNORE INTO files VALUES (?, ?, ?, ?, ?)", [
-                    (item.receipt.sha256, path.scope, path.path, sha256, int(indeterminate))
-                    for path, sha256, indeterminate in item.files
-                ])
+                if not item.scanned:
+                    self._keep_files(item.receipt.sha256, item.files)
                 self._db.executemany("INSERT OR IGNORE INTO producers VALUES (?, ?, ?)", [
                     (item.receipt.sha256, ref.sha256, ref.size_bytes) for ref in item.producers
                 ])
+
+    def _keep_files(self, receipt: str, files: Iterable[RecordedFile]) -> None:
+        """Keep the files ``receipt`` recorded, and that they are made; the caller holds the lock in a transaction."""
+        self._db.executemany("INSERT OR IGNORE INTO files VALUES (?, ?, ?, ?, ?)", [
+            (receipt, path.scope, path.path, sha256, int(indeterminate)) for path, sha256, indeterminate in files
+        ])
+        self._db.execute("INSERT OR IGNORE INTO files_made VALUES (?)", (receipt,))
+
+    def _made_files(self, receipt: str) -> frozenset[RecordedFile] | None:
+        """The files kept for ``receipt``, or None when they are not made."""
+        if not self._query("SELECT 1 FROM files_made WHERE receipt=?", receipt):
+            return None
+        return frozenset(
+            (SourcePath(scope=scope, path=path), sha256, bool(indeterminate))
+            for scope, path, sha256, indeterminate in self._query(
+                "SELECT scope, path, sha256, indeterminate FROM files WHERE receipt=?", receipt,
+            )
+        )
+
+    def files(self, receipt: ContentObjectRef, read: Callable[[], Iterable[RecordedFile]]) -> frozenset[RecordedFile]:
+        """The files outside Feedbax that the receipt at ``receipt`` recorded, with its evidence and the evidence it
+        continues: kept by its digest, and made with ``read`` the first time they are asked for, without the rest of
+        its summary."""
+        if (made := self._made_files(receipt.sha256)) is not None:
+            return made
+        found = frozenset(file for file in read() if file[0].scope != "feedbax")
+        with self._lock, self._db:
+            self._db.execute("BEGIN")
+            self._keep_files(receipt.sha256, found)
+        return found
 
     def get(self, closure: ReceiptClosure, ref: ContentObjectRef) -> ReceiptSummary:
         """The summary of the receipt at ``ref``, made and kept first if it has none; raises when it cannot be made."""
@@ -290,12 +323,7 @@ class ReceiptSummaries:
         def named(part: int) -> tuple[tuple[str, ContentObjectRef], ...]:
             return tuple((output, ContentObjectRef((digest, size))) for (output, digest), size in parts[part].items())
 
-        files = frozenset(
-            (SourcePath(scope=scope, path=path), sha256, bool(indeterminate))
-            for scope, path, sha256, indeterminate in self._query(
-                "SELECT scope, path, sha256, indeterminate FROM files WHERE receipt=?", ref.sha256,
-            )
-        )
+        files = self._made_files(ref.sha256) or frozenset()
         superseded = None if supersedes is None else ContentObjectRef((supersedes, superseded_size))
         summary = self._held[ref.sha256] = ReceiptSummary(
             ContentObjectRef((ref.sha256, size)), attempt, request, effective, superseded, bool(scanned),
@@ -523,3 +551,8 @@ class ReceiptSummaries:
         return frozenset(
             attempt for attempts in (*map(json.loads, known.values()), *new.values()) for attempt in attempts
         )
+
+
+@lru_cache(maxsize=4)
+def _studio(folder: str | None) -> ReceiptSummaries:
+    return ReceiptSummaries(Path(folder) / "receipts" if folder else None)

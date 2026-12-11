@@ -19,6 +19,7 @@ from feedbax.contracts.request_refs import ContentRef, LastMember, ProductRef
 from feedbax.validity.admission import decide_validity, observe_files, observe_notice
 from feedbax.validity.environment import read_environment
 from feedbax.persistence.evidence import RecordedFile, trace_files, walk_evidence
+from feedbax.persistence.receipt_summaries import ReceiptSummaries
 from feedbax.validity.registry import snapshot_registry
 from feedbax.validity.source import RequestSources, SourceCatalog, admission_source_catalog
 
@@ -70,7 +71,7 @@ class ProjectValidity:
 
     @cached_property
     def _catalog(self):
-        return admission_source_catalog(self.root, self._owners)
+        return admission_source_catalog(self.root, self._owners, ReceiptSummaries.studio())
 
     @property
     def roots(self) -> dict[str, Path]:
@@ -199,8 +200,12 @@ def file_differences(
 
 
 def recorded_files(view: SuccessView, published: PublishedSuccess) -> frozenset[RecordedFile]:
-    """The files the traces of ``published`` recorded."""
-    return frozenset(file for trace in receipt_traces(view, published.receipt) for file in trace_files(trace))
+    """The files outside Feedbax that the evidence of ``published`` recorded, from the record of its receipt, which
+    reads its traces only the first time."""
+    return ReceiptSummaries.studio().files(
+        published.ref,
+        lambda: (file for trace in receipt_traces(view, published.receipt) for file in trace_files(trace)),
+    )
 
 
 def receipt_traces(view: SuccessView, receipt: Success) -> tuple[CodeTrace, ...]:

@@ -1,6 +1,7 @@
 """Read many saved results without reading them again, and without keeping a stale answer."""
 
 from collections import Counter
+from hashlib import sha256
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -238,11 +239,13 @@ def test_a_process_that_has_read_before_replies_like_a_new_one_after_a_change(re
     assert (row.job_id, row.status, row.validity and row.validity.state) == expected
 
 
-def _results(root: Path, *, asked: int, others: int, history: int) -> _SavedReports:
+def _results(root: Path, *, asked: int, others: int, history: int, files: tuple = ()) -> _SavedReports:
     """Saved reports: ``asked`` requests the check asks for, each run ``history`` times before its current result, and
-    ``others`` it does not ask for. The code of every second asked request also read `other.py`."""
+    ``others`` it does not ask for. The code of every second asked request also read `other.py`, and every result
+    recorded the data ``files``."""
     root.mkdir(parents=True, exist_ok=True)
     reports = _SavedReports(root)
+    reports.trace = reports.trace.model_copy(update={"files": files})
     other = reports.project / "other.py"
     other.write_text("def other(): return 1\n")
     traced = reports.trace.model_copy(update={"sources": (*reports.trace.sources, SourceSnapshot(
@@ -342,6 +345,55 @@ def test_a_check_of_unchanged_results_decides_reads_and_looks_up_nothing(tmp_pat
             reports.read()
         assert published[name]["observe_files"] == 1, (name, published[name])
     assert len({frozenset(counts.items()) for counts in published.values()}) == 1, published
+
+
+def test_a_restarted_backend_walks_no_evidence_for_files_and_hashes_no_unchanged_data_file(tmp_path, monkeypatch):
+    """Caught: a backend that starts again walks every result's evidence, and the evidence it continues, to learn the
+    data files it recorded, or hashes each of those files again though none changed, so a first check after a restart
+    costs what a first-ever check does. A row's standing still reads its own evidence once, for the provenance it
+    shows.
+
+    Varies what is asked; the record and the digests are kept in the cache folder, as a backend's are."""
+    import os
+    import time
+
+    from feedbax.contracts.code_validity import FileSnapshot
+    from feedbax.home import CACHE_VARIABLE
+    from feedbax.persistence import receipt_summaries
+    from feedbax.validity import occurrence, source
+
+    monkeypatch.setenv(CACHE_VARIABLE, str(tmp_path / "cache"))
+    for asked in (2, 6):
+        content = b"a,b\n1,2\n"
+        recorded = FileSnapshot(path=SourcePath(scope="project", path="data.csv"), sha256=sha256(content).hexdigest())
+        reports = _results(tmp_path / str(asked), asked=asked, others=0, history=0, files=(recorded,))
+        data = reports.project / "data.csv"
+        data.write_bytes(content)
+        earlier = time.time() - 10
+        os.utime(data, (earlier, earlier))
+        first = reports.read()
+        assert all(attempt.validity.state == "current" for attempts in first.values() for attempt in attempts)
+        view = SuccessView(reports.store)
+        own = {
+            reports.store.object_path(view.read_receipt(ContentObjectRef.model_validate(
+                job["outcome"]["store_success"],
+            )).evidence).name
+            for job in reports.jobs
+        }
+        earlier_evidence = reports.store.object_path(reports.prefix).name
+        receipt_summaries._studio.cache_clear()
+        source._admission_catalog.cache_clear()
+        monkeypatch.setattr(occurrence, "_digests", {})
+        monkeypatch.setattr(source, "_files", {})
+        reports.backend()
+        forget_read_objects(monkeypatch)
+        hashed = []
+        digest = occurrence.file_digest
+        monkeypatch.setattr(occurrence, "file_digest", lambda stream, name: (hashed.append(stream.name), digest(stream, name))[1])
+        with opened_objects(reports.store) as opens:
+            assert reports.read() == first
+        assert earlier_evidence not in opens and all(opens[name] == 1 for name in own), (asked, opens)
+        assert str(data) not in hashed, (asked, hashed)
 
 
 def test_a_change_observes_again_only_the_results_that_read_it(tmp_path, monkeypatch):

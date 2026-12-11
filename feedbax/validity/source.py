@@ -25,7 +25,7 @@ from packaging.utils import canonicalize_name
 from feedbax._real_path import real_path, within
 from feedbax.contracts.code_validity import SourceDifference, SourcePath
 from feedbax.file_feed import FileStamp, file_stamp
-from feedbax.validity.occurrence import stamped_sha256
+from feedbax.validity.occurrence import DigestTable, stamped_sha256
 
 
 @dataclass(frozen=True)
@@ -43,11 +43,14 @@ class SourceCatalog:
 
     Every catalog of the process shares one cache of file bytes, and the process one of digests, keyed by file name and
     kept only while the file's stamp is unchanged, so a catalog for another project reads no file that another has
-    read.
+    read. A catalog with ``digests`` also keeps the digests it takes there, for later processes.
     """
 
-    def __init__(self, roots: Mapping[str, Path]):
+    digests: DigestTable | None = None
+
+    def __init__(self, roots: Mapping[str, Path], digests: DigestTable | None = None):
         self._files = _files
+        self.digests = digests
         self.set_roots(roots)
 
     def set_roots(self, roots: Mapping[str, Path]) -> None:
@@ -89,7 +92,7 @@ class SourceCatalog:
             return None
         if not stat.S_ISREG(metadata.st_mode):
             return None
-        return stamped_sha256(path, metadata)
+        return stamped_sha256(path, metadata, self.digests)
 
     def read(self, source: SourcePath) -> SourceFile | None:
         named = self._named(source)
@@ -132,6 +135,7 @@ class RequestSources(SourceCatalog):
     def __init__(self, catalog: SourceCatalog):
         self.roots = catalog.roots
         self._files = catalog._files
+        self.digests = catalog.digests
         self._seen: dict[tuple[str, str], SourceFile | None] = {}
 
     def read(self, source: SourcePath) -> SourceFile | None:
@@ -209,13 +213,16 @@ def source_catalog(project_root: Path | None) -> SourceCatalog:
 
 
 @lru_cache(maxsize=16)
-def _admission_catalog(roots: tuple[tuple[str, Path], ...]) -> SourceCatalog:
-    return SourceCatalog(dict(roots))
+def _admission_catalog(roots: tuple[tuple[str, Path], ...], digests: DigestTable | None) -> SourceCatalog:
+    return SourceCatalog(dict(roots), digests)
 
 
-def admission_source_catalog(project_root: Path, owners: Mapping[str, str]) -> SourceCatalog:
-    """Reuse source bytes while the composed package and project roots match."""
-    return _admission_catalog(tuple(_catalog_roots(project_root, owners).items()))
+def admission_source_catalog(
+    project_root: Path, owners: Mapping[str, str], digests: DigestTable | None = None,
+) -> SourceCatalog:
+    """Reuse source bytes while the composed package and project roots match; ``digests`` keeps the file digests
+    taken, for later processes."""
+    return _admission_catalog(tuple(_catalog_roots(project_root, owners).items()), digests)
 
 
 def module_imports(data: bytes, package: str, entered: frozenset[str]) -> frozenset[str]:
