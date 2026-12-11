@@ -1,6 +1,6 @@
 """What Studio's requests cost, counted on one project at two sizes, so a cost that grows with the project fails.
 
-A count does not depend on the machine's load. Wall time is checked in `tests/test_studio_budgets.py`.
+A count does not depend on the machine's load. The wall time of a cold open is checked in `tests/test_studio_budgets.py`.
 """
 
 import builtins
