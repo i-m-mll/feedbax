@@ -171,7 +171,7 @@ lines). This works identically for detached remote rows (nohup), local subproces
 workers, and survives every process death by construction.
 
 **Streaming rendering: worker SSE.** The Studio worker's event queue carries the same event
-objects; the existing SSE route and `training_resync` reconnect logic are retained. The
+objects; the existing SSE route is retained. The
 existing worker vocabulary maps onto run events (`training_progress` → `progress`,
 `training_complete` → `complete`, `training_error` → `failed`, `training_log` → `progress`
 metadata or a dedicated `log` type if needed; `training_trajectory` remains a Studio-specific

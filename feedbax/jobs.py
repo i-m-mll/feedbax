@@ -159,7 +159,6 @@ _ACTIVE_PLAN_STATUSES = frozenset({
     JobStatus.RUNNING, JobStatus.STOPPING, JobStatus.COLLECTING,
 })
 EVALUATION_SUBJECT_REQUIRED = "select an unambiguous admitted Train subject"
-_LIGHT_KINDS = frozenset({"analyze", "render", "report", "synthesize"})
 
 
 _log = logging.getLogger(__name__)
@@ -2566,7 +2565,7 @@ def _saved_plan_command(
 
 
 def _is_light_request(request: str) -> bool:
-    return request.partition(":")[0] in _LIGHT_KINDS
+    return request.partition(":")[0] in outputs.light_kinds()
 
 
 def _selected_requests(plan: ProjectPlan, selected: Collection[RunKey | ElementKey]) -> tuple[RequestId, ...]:
@@ -3056,15 +3055,10 @@ def _project_event(
     if kind in _HOST_ONLY_EVENTS | _CHECKPOINT_ACTIVITY_EVENTS:
         detail = False
     data = event["data"] if detail else {}
-    if kind in {"result", "terminal"}:
+    if kind == "result":
         data = {
             key: value for key, value in data.items()
-            if key not in {"completion", "completion_error", "model_product", "store_success", "store_publication_error"}
-        }
-    if kind == "publication":
-        data = {
-            key: value for key, value in data.items()
-            if key not in {"checkpoint_product", "checkpoint_product_error"}
+            if key not in {"completion", "model_product", "store_success", "store_publication_error"}
         }
     return StudioJobEvent(
         cursor=event["cursor"],

@@ -20,7 +20,7 @@ import anyio.to_thread
 from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import HTTPConnection
-from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
+from starlette.responses import HTMLResponse, Response, StreamingResponse
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.project_inputs import ProjectName
@@ -29,8 +29,10 @@ from feedbax.desktop.control import CONTROL_ROUTE, TICKET_CODES, Endpoint, ticke
 from feedbax.process_state import Use
 from feedbax.project_folder import ProjectFolderInvalid, ProjectFolderLocation
 from feedbax.contracts.refusal import (
-    NoScriptedWindows, ProjectFolderGone, ProjectInvalid, Refused, ServiceStopping, TicketNeedsOneChoice, WindowMustReconnect,
+    DesktopUnauthorised, NoScriptedWindows, ProjectFolderGone, ProjectInvalid, Refused, ServiceStopping,
+    TicketNeedsOneChoice, WindowMustReconnect,
 )
+from feedbax.web.boundary import refused_response
 
 if TYPE_CHECKING:
     from feedbax.desktop.backends import Backends
@@ -537,13 +539,11 @@ class DesktopTransport:
         if scope["type"] == "websocket":
             await send({"type": "websocket.close", "code": 1013})
         else:
-            await JSONResponse({"detail": "This backend has ended; reconnect."}, status_code=503,
-                               headers=_BROWSER_HEADERS)(scope, receive, send)
+            await refused_response(Refused(WindowMustReconnect()), status=503, headers=_BROWSER_HEADERS)(scope, receive, send)
 
     @staticmethod
     async def _deny(scope, receive, send) -> None:
         if scope["type"] == "websocket":
             await send({"type": "websocket.close", "code": 1008})
         else:
-            await JSONResponse({"detail": "desktop service authorization required"},
-                               status_code=403, headers=_BROWSER_HEADERS)(scope, receive, send)
+            await refused_response(Refused(DesktopUnauthorised()), status=403, headers=_BROWSER_HEADERS)(scope, receive, send)

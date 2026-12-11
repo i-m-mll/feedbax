@@ -27,7 +27,7 @@ from feedbax.analysis.report_document import PLOTLY_SCRIPT_NAME, REPORT_HTML_NAM
 from feedbax.execution.trial_resolution import evaluation_conditions
 from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.artifact_custody import ContentTreeRef
-from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor, ResultNotKept
+from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor, OutputNotKept
 from feedbax.contracts.effective_success import (
     NotKeptProduct, ReceiptProduct, Success, read_effective_request, success_content_ref,
 )
@@ -2332,7 +2332,7 @@ class ProjectPlanService:
         self, project: str, revision: str, job_id: str, role: str,
     ) -> Iterator[tuple[Dataset, DatasetDescriptor]]:
         """The product's values, from the Store, or from the Host's custody when the Store did not keep it; an output
-        the Host no longer holds for this Store is refused as `result_not_kept`."""
+        the Host no longer holds for this Store is refused as `output_not_kept`."""
         saved, product = self._operation_product(project, revision, job_id, role)
         store = saved.store
         if isinstance(product, NotKeptProduct):
@@ -2343,7 +2343,10 @@ class ProjectPlanService:
                 project=settled.project_id, store=settled.store_path, requests={request},
             ).held
             if request not in held:
-                raise Refused(ResultNotKept(descriptor=self.operation_dataset(project, revision, job_id, role)))
+                raise Refused(OutputNotKept(
+                    producer=request, outputs=(f"{role}/{product.name}",),
+                    descriptor=self.operation_dataset(project, revision, job_id, role),
+                ))
             store = ImmutableArtifactBlobProvider(self.jobs.host.root / HELD_DIRECTORY)
         try:
             with open_stored_dataset(store, dataset_member(product)) as dataset:
@@ -2351,7 +2354,10 @@ class ProjectPlanService:
         except FileNotFoundError as error:
             if not isinstance(product, NotKeptProduct):
                 raise JobConflict("The saved operation product could not be authenticated.") from error
-            raise Refused(ResultNotKept(descriptor=self.operation_dataset(project, revision, job_id, role))) from error
+            raise Refused(OutputNotKept(
+                producer=saved.receipt.request.id, outputs=(f"{role}/{product.name}",),
+                descriptor=self.operation_dataset(project, revision, job_id, role),
+            )) from error
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise JobConflict("The saved operation product could not be authenticated.") from error
 

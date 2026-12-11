@@ -25,6 +25,7 @@ from feedbax.contracts.refusal import (
 )
 from feedbax.contracts.execution_target import SessionTarget, attempt_target
 from feedbax.contracts.live_evaluate import LIVE_EVALUATE_POINT
+from feedbax.contracts.outputs import light_kinds
 from feedbax.contracts.request_refs import (
     BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, UpdateSeriesMember, is_synthesized_model_product,
 )
@@ -947,7 +948,7 @@ class Store:
             raise ValueError("Light launch differs from its admitted project, Store or request.")
         view = Store._success_view(root)
         decoded = view.read_request(request)
-        if decoded.kind not in ("analyze", "render", "report", "synthesize"):
+        if decoded.kind not in light_kinds():
             raise ValueError("Managed light jobs require an Analyze, Render, Report or Synthesize request.")
         if (
             delivery.retained.keys() & delivery.excluded.keys()

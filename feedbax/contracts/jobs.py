@@ -1300,7 +1300,6 @@ class StudioJobEvent(StrictModel):
 
 class StudioJobEventHistory(StrictModel):
     cursor: int = Field(ge=0)
-    oldest_cursor: int = Field(ge=0)
     events: list[StudioJobEvent]
 
 

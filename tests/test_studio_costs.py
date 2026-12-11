@@ -2603,9 +2603,13 @@ def test_a_changed_external_file_compiles_only_the_steps_that_read_it_and_a_warm
 
     assert reading < computed()
     plan = folders.read_plan("pins", revision=None).plan
-    assert {step for _, step in plan.file_readers(SourcePath(scope="project", path="inputs/changed.json"))} == reading
-    assert {step for _, step in plan.authored_readers("default", "document", "changed-figure")} == reading
-    assert {step for _, step in plan.authored_readers("default", "step", "analyze-0")} == reading
+    from feedbax.planner import project_plan
+
+    file_readers = project_plan._file_readers(plan.edges, plan.parts, SourcePath(scope="project", path="inputs/changed.json"))
+    assert {step for _, step in file_readers} == reading
+    document_readers = project_plan._authored_readers(plan.edges, plan.parts, "default", "document", "changed-figure")
+    assert {step for _, step in document_readers} == reading
+    assert {step for _, step in project_plan._authored_readers(plan.edges, plan.parts, "default", "step", "analyze-0")} == reading
 
     reads = Counter()
     for target in (TextProjectExternalInputs, FileFeed):

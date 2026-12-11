@@ -22,9 +22,10 @@ from feedbax.contracts.effective_success import (
     CheckpointSeriesValue, EvaluationClosure, EvaluationGap, EvaluationSubjectValue,
     HeldTrainSubject, NotKeptProduct, RequestObject, Selection, Success, TerminalTrainSubject, success_content_ref,
 )
+from feedbax.contracts.dataset import OutputNotKept
 from feedbax.contracts.outputs import declared_output
 from feedbax.contracts.refusal import (
-    NoSuchOutput, OutputNotKept, OutputUnreadable, ProducerChanged, ProducerHasNoResult, Refusal, UpdateNotSaved,
+    NoSuchOutput, OutputUnreadable, ProducerChanged, ProducerHasNoResult, Refusal, UpdateNotSaved,
 )
 from feedbax.contracts.request_refs import (
     ContentRef, LastMember, Name, ProductRef, RequestId, UpdateSeriesMember, is_synthesized_model_product,
