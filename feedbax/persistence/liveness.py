@@ -80,6 +80,11 @@ def keep_superseded(settings: Mapping[str, object]) -> Days:
     return Days.read(settings["keep_superseded"]) if "keep_superseded" in settings else DEFAULT_KEEP
 
 
+def keep_removed(settings: Mapping[str, object]) -> Days:
+    """How long the project's trash holds what a removal took out of the Store: none deletes it at once."""
+    return Days.read(settings["keep_removed"]) if "keep_removed" in settings else DEFAULT_KEEP
+
+
 def due(past: datetime, keep: Days, now: datetime) -> bool:
     """Whether a result past since ``past`` is due for removal at ``now``."""
     return now - past >= timedelta(days=keep.days)
@@ -408,6 +413,16 @@ class Leftover:
 
 
 @dataclass(frozen=True)
+class Removal:
+    """A removal whose files the trash holds."""
+
+    record: str
+    removed_at: datetime | None
+    """None when no retirement record of that name is left, so that nothing can restore it."""
+    size: int
+
+
+@dataclass(frozen=True)
 class CollectionPlan:
     store: str
     at: datetime
@@ -427,9 +442,13 @@ class CollectionPlan:
     leftovers: tuple[Leftover, ...]
     """What a crash left in the Store, older than the grace period."""
     gaps: tuple[Gap, ...]
+    keep_removed: Days = DEFAULT_KEEP
+    emptied: tuple[Removal, ...] = ()
+    """Removals the trash has held for the Keep Removed period: the collection deletes their files."""
 
     @property
     def frees(self) -> int:
+        """What the collection takes out of the Store, into the trash or deleted at once."""
         return sum(item.size for item in self.due) + sum(ref.size_bytes for ref in self.unreferenced) + sum(
             item.size for item in self.leftovers
         )
@@ -443,6 +462,7 @@ class CollectionPlan:
             "due": sorted(item.attempt for item in self.due),
             "unreferenced": sorted(ref.sha256 for ref in self.unreferenced),
             "leftovers": sorted(item.path for item in self.leftovers),
+            "emptied": sorted(item.record for item in self.emptied),
         }
         return sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:16]
 
@@ -514,8 +534,11 @@ def plan_collection(
     *,
     stated: Collection[str] | None,
     documents: Sequence[DocumentRoot] = (),
+    document_errors: Sequence[str] = (),
     bindings: Sequence[JobBinding] = (),
     keep: Days = DEFAULT_KEEP,
+    trash: Sequence[Removal] = (),
+    keep_removed: Days = DEFAULT_KEEP,
     now: datetime | None = None,
     summaries: ReceiptSummaries | None = None,
 ) -> CollectionPlan:
@@ -523,13 +546,15 @@ def plan_collection(
 
     ``stated`` is every request the saved project states, or None when that is not known (some step did not compile):
     then no result is past for being unstated, and every run ref is a root. ``documents`` and ``bindings`` are the
-    roots the project's documents and the Host's jobs that may still run name. Records in ``summaries`` when each
-    request with a result was first seen unstated."""
+    roots the project's documents and the Host's jobs that may still run name; ``document_errors`` says why a document
+    could not be read, which blocks removing unreferenced objects. ``trash`` is what the trash holds, emptied of each
+    removal older than ``keep_removed``. Records in ``summaries`` when each request with a result was first seen
+    unstated."""
     now = datetime.now(UTC) if now is None else now
     summaries = summaries if summaries is not None else ReceiptSummaries(None)
     roots = Roots(store, summaries)
     key = roots.key
-    gaps: list[Gap] = []
+    gaps: list[Gap] = [Gap("project", error, "unreferenced") for error in document_errors]
     committed = roots.results.attempt_refs()
     unsummarised = summaries.unsummarised(key)
     for digest, error in sorted(summaries.ensure(roots.closures, unsummarised.values()).items()):
@@ -650,18 +675,24 @@ def plan_collection(
     gaps.extend(Gap("Store", error, "unreferenced") for error in roots.errors)
     if any(gap.blocks == "unreferenced" for gap in gaps):
         unreferenced = []
+    emptied = tuple(
+        removal for removal in trash
+        if removal.removed_at is None or due(removal.removed_at, keep_removed, now)
+    )
     return CollectionPlan(
         str(store.root), now, summaries.cursor(key), keep, tuple(due_results), tuple(waiting), tuple(trains),
-        tuple(entries), tuple(unreferenced), tuple(young), tuple(leftovers), tuple(gaps),
+        tuple(entries), tuple(unreferenced), tuple(young), tuple(leftovers), tuple(gaps), keep_removed, emptied,
     )
 
 
 def _train_entries(
     roots: Roots, holds: Holds, committed: Mapping[str, ContentObjectRef], live: set[str],
 ) -> list[TrainEntry]:
-    """The entry of each Train attempt with no result whose request has a current result that does not hold it."""
+    """The entry of each Train attempt with no result whose request has a current result that neither holds it nor
+    resumed from it."""
     from feedbax.persistence.train_job import TrainJobEntry
 
+    resumed = set(roots.summaries.recoveries({ref.sha256 for ref in committed.values()}).values())
     found = []
     for name in roots.names("jobs"):
         if (value := roots.ref(name)) is None or (summary := roots.summaries.ref(roots.key, name)) is None:
@@ -674,7 +705,7 @@ def _train_entries(
             continue
         attempt, request = entry.attempt, entry.request.id
         current = roots.results.authored_ref(request)
-        if attempt in committed or current is None or root.sha256 in holds.receipt(current):
+        if attempt in committed or attempt in resumed or current is None or root.sha256 in holds.receipt(current):
             continue
         found.append(TrainEntry(attempt, request, sum(size or 0 for size in summary.objects.values())))
     return found

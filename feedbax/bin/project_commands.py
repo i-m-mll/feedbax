@@ -148,7 +148,10 @@ class CommandBackend:
 def file_unavailable(error: OSError, path: str | Path) -> Refused:
     """A command's read of its project that could not use a file, as the refusal it is."""
     from feedbax.contracts.refusal import Place, ProjectFileUnavailable, Refused
+    from feedbax.persistence.trash import InTrash
 
+    if isinstance(error, InTrash):
+        return Refused(error.refusal())
     return Refused(ProjectFileUnavailable(at=Place(file=error.filename or str(path))))
 
 
@@ -392,16 +395,33 @@ def configure_store_parser(parser: argparse.ArgumentParser) -> None:
 
     gc = commands.add_parser(
         "gc",
-        help="Show the collection plan: past results due, those not yet due, unreferenced objects and crash leftovers.",
+        help=(
+            "Show the collection plan: past results due, those not yet due, unreferenced objects, crash leftovers and "
+            "the removals the trash has held for its period. What it removes goes to the trash; space is freed when "
+            "the trash is emptied."
+        ),
     )
     gc.add_argument(
         "--keep", metavar="DAYS", help="Keep past results this many days (or none) instead of the project's setting.",
     )
+    gc.add_argument("--apply", metavar="PLAN_ID", help="Remove what the plan with this id lists, and empty its removals.")
+    gc.add_argument("--empty", action="store_true", help="Delete everything the trash holds now.")
     json_argument(gc)
     project_argument(gc)
 
+    restore = commands.add_parser(
+        "restore", help="Put back what a removal took out of the Store, while the trash holds it.",
+    )
+    restore.add_argument("record", metavar="ID", help="The removal's retirement record id or its prefix.")
+    json_argument(restore)
+    project_argument(restore, option=True)
+
     retire = commands.add_parser(
-        "retire", help="Remove chosen attempts and what only they reach from the Store; without --apply, show the plan.",
+        "retire",
+        help=(
+            "Remove chosen attempts and what only they reach from the Store, into the trash; without --apply, show "
+            "the plan. Space is freed when the trash is emptied."
+        ),
     )
     retire.add_argument("--attempt", action="append", default=[], metavar="ID", help="Retire this attempt.")
     retire.add_argument(

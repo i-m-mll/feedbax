@@ -854,6 +854,12 @@ class StoreCheckRefused(Refusal, code="store_check_refused", text="{detail}"):
     detail: ServerText
 
 
+class ObjectInTrash(Refusal, code="object_in_trash", text="Removed to the trash by {record}."):
+    """A read of an object a removal moved to the Store's trash; ``feedbax store restore`` puts it back."""
+
+    record: Key
+
+
 class StoreRefused(Refusal, code="store_refused", text="{detail}"):
     """What ``feedbax store`` refuses, as the Store's code words it."""
 

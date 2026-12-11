@@ -348,7 +348,7 @@ class ResultKeeping:
             plan_release, unfinished_retirement,
         )
         from feedbax.application.stored_regions import StoredRegionRegistries
-        from feedbax.persistence.liveness import document_roots, job_bindings
+        from feedbax.persistence.liveness import document_roots, job_bindings, keep_removed
         from feedbax.project_environment import source_digest
         from feedbax.validity.source import source_catalog
 
@@ -378,10 +378,11 @@ class ResultKeeping:
             bindings=bindings, summaries=summaries,
         )
         recorded = RetirementCommand(command=command, subject=path, actor=actor, revision=text.revision)
+        trash = keep_removed(text.configuration.settings)
         source = source_digest(source_catalog(None))
         try:
             try:
-                record = apply_retirement(planned, planned.plan.id, source=source, command=recorded)
+                record = apply_retirement(planned, planned.plan.id, source=source, command=recorded, keep_removed=trash)
             except PlanChanged as changed:
                 # The Store changed after the plan: apply the new plan only while it still releases the results the
                 # user chose, as they were.
@@ -390,7 +391,7 @@ class ResultKeeping:
                     raise RetirementRefused(again.refusals) from None
                 if not _covers(kept, again.plan.releases):
                     raise
-                record = apply_retirement(again, again.plan.id, source=source, command=recorded)
+                record = apply_retirement(again, again.plan.id, source=source, command=recorded, keep_removed=trash)
         except RetirementRefused as refused:
             raise _refused(
                 ReleaseRefused, path, " ".join(f"{refusal.detail}." for refusal in refused.refusals),

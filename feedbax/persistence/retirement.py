@@ -50,13 +50,14 @@ from feedbax.persistence.committed import (
     ATTEMPT_REFS, CommittedResults, attempt_ref_name, attempt_value, run_ref_name, run_value,
 )
 from feedbax.persistence.content_retention import _read_index, _target_objects, _write_index, staging_attempt
-from feedbax.persistence.liveness import DocumentRoot, Holds, Roots
+from feedbax.persistence.liveness import Days, DocumentRoot, Holds, Roots
 from feedbax.persistence.store_refs import read_manifest_ref, read_ref_file, store_files
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.receipt_content import success_content_objects
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
 from feedbax.persistence.store_damage import clear_damage, inspect_without_recording, read_damage
 from feedbax.persistence.store_snapshot import RETIRED_REFS, RETIRING_REF
+from feedbax.persistence.trash import Remover
 
 
 RECORD_SCHEMA = "feedbax.store.retirement.v1"
@@ -144,6 +145,10 @@ class RetirementPlan(StrictModel):
     import_roots: tuple[str, ...] = ()
     objects: tuple[ContentObjectRef, ...] = ()
     damage: tuple[str, ...] = ()
+    unreferenced: tuple[ContentObjectRef, ...] = Field(default=(), exclude_if=lambda objects: not objects)
+    """Objects a collection found no root to hold, apart from what the attempts it retires own."""
+    leftovers: tuple[StoreFile, ...] = Field(default=(), exclude_if=lambda files: not files)
+    """Files a crash left in the Store, which a collection removed."""
     shared: tuple[ContentObjectRef, ...] = Field(default=(), exclude=True)
     """Objects a retired attempt reaches that a remaining root also reaches; kept."""
 
@@ -212,6 +217,8 @@ class Selection:
     """Attempts the selecting Host database still has queued or running."""
     releases: Mapping[str, str | None] | None = None
     """For a release, the requests whose current results' kept outputs are released, each with its step and node."""
+    past: bool = False
+    """The attempts are past results a collection removes, which a remaining result of their request may supersede."""
 
 
 @dataclass(frozen=True)
@@ -432,8 +439,6 @@ class _Owned:
     retention: list[str] = field(default_factory=list)
     manifest_refs: list[str] = field(default_factory=list)
     manifest_rows: list[str] = field(default_factory=list)
-    objects: list[ContentObjectRef] = field(default_factory=list)
-    """Objects owned by derivation, though no root of the attempt reaches them."""
 
 
 @dataclass(frozen=True)
@@ -509,11 +514,13 @@ def _run_refs(context: _Context, owned: _Owned) -> None:
 
 def _side_run_refs(context: _Context, owned: _Owned) -> None:
     """A side run whose request keeps no result once the attempt is retired."""
-    if owned.request is None or any(
-        entry.name == run_ref_name(owned.request) and entry.after is not None for entry in owned.refs
-    ):
+    if owned.request is None:
         return
     roots = context.roots
+    run = run_ref_name(owned.request)
+    removed = next((entry for entry in owned.refs if entry.name == run), None)
+    if (removed.after is not None) if removed is not None else roots.ref(run) is not None:
+        return
     for name in roots.names(SIDE_RUN_REFS):
         if (value := roots.ref(name)) is None:
             continue
@@ -531,31 +538,6 @@ def _attempt_refs(context: _Context, owned: _Owned) -> None:
     for name in sorted(names):
         if (value := roots.ref(name)) is not None:
             owned.refs.append(RefEntry(name=name, before=value))
-
-
-def _earlier_job_entries(context: _Context, owned: _Owned) -> None:
-    """The entries the attempt stored before its current one: each is the current entry with its checkpoints cut to
-    a proper prefix, since an advance accepts only an entry that extends the one held."""
-    from feedbax.persistence.train_job import TrainJobEntry
-
-    value = context.roots.ref(f"jobs/{owned.attempt}")
-    if value is None:
-        return
-    store = context.roots.store
-    (ref, *_) = read_store_closure_ref(value).roots
-    assert isinstance(ref, ContentObjectRef)
-    entry = TrainJobEntry.model_validate_json(store.get_object(ref))
-    for length in range(1, len(entry.checkpoints)):
-        raw = canonical_json_v2_bytes(
-            entry.model_copy(update={"checkpoints": entry.checkpoints[:length]}).model_dump(mode="json"),
-        )
-        earlier = ContentObjectRef((sha256(raw).hexdigest(), len(raw)))
-        try:
-            present = store.object_path(earlier).lstat().st_size == len(raw)
-        except FileNotFoundError:
-            present = False
-        if present:
-            owned.objects.append(earlier)
 
 
 def _store_files(root: Path, directory: Path) -> list[StoreFile]:
@@ -633,7 +615,6 @@ OWNERSHIP: tuple[tuple[str, _Finder], ...] = (
     ("run refs", _run_refs),
     ("side runs", _side_run_refs),
     ("job, checkpoint and execution refs", _attempt_refs),
-    ("earlier Train job entries", _earlier_job_entries),
     ("checkpoint files", _checkpoint_files),
     ("retention records", _retention_records),
     ("manifests", _manifests),
@@ -769,11 +750,12 @@ def _summarise_committed(roots: _Roots, refusals: list[Refusal]) -> None:
 
 
 def _readers(
-    roots: _Roots, retired_receipts: Mapping[str, str], remaining: frozenset[str], labels: Mapping[str, str],
+    roots: _Roots, retired_receipts: Mapping[str, str], remaining: frozenset[str], labels: Mapping[str, str], *,
+    past: bool,
 ) -> list[Refusal]:
-    """A refusal for each remaining result that reads a retired one, directly or through other results, and for each
-    that supersedes one. A result reads a receipt its inputs bound or its summary names, as an Evaluate names the
-    Train receipt whose checkpoints it read."""
+    """A refusal for each remaining result that reads a retired one, directly or through other results, and, unless
+    the retired results are ``past``, for each that supersedes one. A result reads a receipt its inputs bound or its
+    summary names, as an Evaluate names the Train receipt whose checkpoints it read."""
     summaries = roots.summaries
     attempts = {ref.sha256: attempt for attempt, ref in roots.results.attempt_refs().items()}
     reaches: dict[str, set[str]] = {receipt: {attempt} for receipt, attempt in retired_receipts.items()}
@@ -797,9 +779,24 @@ def _readers(
             f"The result of {_result(roots, attempt, labels)} reaches the retired result of "
             f"{', '.join(_result(roots, item, labels) for item in sorted(reaches[receipt]))}"
         )))
-    for superseded, successors in summaries.successors(retired_receipts).items():
-        for receipt in sorted(successors & remaining):
-            refusals.append(Refusal(f"success:{attempts[receipt]}", "supersedes a retired result"))
+    if not past:
+        for superseded, successors in summaries.successors(retired_receipts).items():
+            for receipt in sorted(successors & remaining):
+                refusals.append(Refusal(f"success:{attempts[receipt]}", "supersedes a retired result"))
+    return refusals
+
+
+def _lineage(roots: _Roots, owned: Sequence[_Owned], remaining: frozenset[str], labels: Mapping[str, str]) -> list[Refusal]:
+    """A refusal for each retired Train attempt that a remaining result resumed from, whose entry the result's
+    lineage reads."""
+    retired = {item.attempt for item in owned if any(entry.name == f"jobs/{item.attempt}" for entry in item.refs)}
+    attempts = {ref.sha256: attempt for attempt, ref in roots.results.attempt_refs().items()}
+    refusals = []
+    for receipt, attempt in sorted(roots.summaries.recoveries(remaining).items()):
+        if attempt in retired:
+            refusals.append(Refusal(
+                f"ref:jobs/{attempt}", f"The result of {_result(roots, attempts[receipt], labels)} resumed from it",
+            ))
     return refusals
 
 
@@ -868,13 +865,13 @@ def _plan(
         for key in item.retention:
             if (root := retention.get(key)) is not None:
                 walk(root.name, lambda root=root: roots.targets(root.targets))
-        removed.update(ref.sha256 for ref in item.objects)
     for key in _owned_plans(roots, imports, retired, requests, {binding.request for binding in bindings}):
         removed |= roots.targets(imports[key].targets)
     phases.mark("retire candidates", objects=len(removed))
 
     remaining = frozenset(ref.sha256 for attempt, ref in index.attempt_refs().items() if attempt not in retired)
-    refusals.extend(_readers(roots, retired_receipts, remaining, labels))
+    refusals.extend(_readers(roots, retired_receipts, remaining, labels, past=selection.past))
+    refusals.extend(_lineage(roots, owned, remaining, labels))
     held = _held(
         roots, removed, retired=retired, retired_receipts=retired_receipts, labels=labels, remaining=remaining,
         owned_refs=owned_refs, named_refs=[f"held/{request}" for request in sorted(requests)],
@@ -1165,10 +1162,10 @@ def _write_release(store: ImmutableArtifactBlobProvider, closures: ReceiptClosur
 
 def apply_retirement(
     planned: Planned, plan_id: str, *, reason: str | None = None, command: RetirementCommand | None = None,
-    source: str,
+    source: str, keep_removed: Days,
 ) -> RetirementRecord:
     """Commit ``planned`` under the Store lock, after computing the plan again there from the same selection and
-    roots.
+    roots. What it removes goes to the trash, which holds it for ``keep_removed``; with none, it is deleted at once.
 
     Raises `PlanChanged` when ``plan_id`` is not the plan's, or the plan computed under the lock differs, and
     `RetirementRefused` when the plan is refused.
@@ -1187,24 +1184,37 @@ def apply_retirement(
             raise RetirementRefused(current.refusals)
         if current.plan.id != plan_id:
             raise PlanChanged(current)
-        plan = current.plan
-        closures = ReceiptClosure(store).committed(CommittedResults(store))
-        for release in plan.releases:
-            _write_release(store, closures, release)
-        record = RetirementRecord(
-            retired_at=datetime.now(UTC), source=source, reason=reason, command=command,
-            selectors=planned.selection.selectors, plan=plan, shared=plan.shared,
+        return commit(
+            store, current.plan, source=source, reason=reason, command=command,
+            selectors=planned.selection.selectors, keep_removed=keep_removed,
         )
-        ref = store.store_object(canonical_json_v2_bytes(record.model_dump(mode="json")))
-        value = StoreClosureRef(roots=(ref,)).model_dump(mode="json")
-        for name in (f"{RETIRED_REFS}/{ref.sha256}", RETIRING_REF):
-            if not store.compare_and_swap_ref(name, expected=None, replacement=value):
-                raise RetirementRefused((Refusal(f"refs/{name}", "is already set"),))
-        phases.mark("apply write", releases=len(plan.releases))
-        _remove_roots(store, record)
-        _remove_files(store, record, record.plan.objects)
-        store.compare_and_swap_ref(RETIRING_REF, expected=value, replacement=None)
-        phases.mark("apply remove", objects=len(record.plan.objects))
+
+
+def commit(
+    store: ImmutableArtifactBlobProvider, plan: RetirementPlan, *, source: str, reason: str | None,
+    command: RetirementCommand | None, selectors: tuple[str, ...], keep_removed: Days,
+) -> RetirementRecord:
+    """Write the record of ``plan`` and remove what it lists, through the trash; the caller holds the Store lock and
+    computed ``plan`` under it. The one place Store bytes are removed."""
+    closures = ReceiptClosure(store).committed(CommittedResults(store))
+    for release in plan.releases:
+        _write_release(store, closures, release)
+    record = RetirementRecord(
+        retired_at=datetime.now(UTC), source=source, reason=reason, command=command,
+        selectors=selectors, plan=plan, shared=plan.shared,
+    )
+    ref = store.store_object(canonical_json_v2_bytes(record.model_dump(mode="json")))
+    remover = Remover(store.root, ref.sha256, keep=keep_removed.days > 0)
+    remover.open()
+    value = StoreClosureRef(roots=(ref,)).model_dump(mode="json")
+    for name in (f"{RETIRED_REFS}/{ref.sha256}", RETIRING_REF):
+        if not store.compare_and_swap_ref(name, expected=None, replacement=value):
+            raise RetirementRefused((Refusal(f"refs/{name}", "is already set"),))
+    phases.mark("apply write", releases=len(plan.releases))
+    _remove_roots(store, record)
+    _remove_files(store, record, remover, (*record.plan.objects, *record.plan.unreferenced))
+    store.compare_and_swap_ref(RETIRING_REF, expected=value, replacement=None)
+    phases.mark("apply remove", objects=len(record.plan.objects) + len(record.plan.unreferenced))
     return record
 
 
@@ -1250,33 +1260,22 @@ def _prune(boundary: Path, directory: Path) -> None:
         directory = directory.parent
 
 
-def _unlink(path: Path) -> None:
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        pass
-
-
 def _remove_files(
-    store: ImmutableArtifactBlobProvider, record: RetirementRecord, objects: tuple[ContentObjectRef, ...],
+    store: ImmutableArtifactBlobProvider, record: RetirementRecord, remover: Remover,
+    objects: Sequence[ContentObjectRef],
 ) -> None:
+    """Remove ``objects``, the files of the retired attempts and the leftovers the record lists."""
     root = store.root
-    parents: set[Path] = set()
     store.journal(*(f"objects/{ref.sha256}" for ref in objects))
-    for item in record.plan.attempts:
-        for file in item.files:
-            path = root / file.path
-            _unlink(path)
-            parents.add(path.parent)
-    for ref in objects:
-        path = store.object_path(ref)
-        _unlink(path)
-        parents.add(path.parent)
+    for path in (
+        *(file.path for item in record.plan.attempts for file in item.files),
+        *(content_object_relative_path(ref.sha256).as_posix() for ref in objects),
+        *(file.path for file in record.plan.leftovers),
+    ):
+        remover.remove(path)
     for digest in record.plan.damage:
         clear_damage(store, digest)
-    for parent in sorted(parents, key=lambda path: len(path.parts), reverse=True):
-        if parent.exists():
-            sync_directory(parent)
+    remover.close()
     for item in record.plan.attempts:
         for file in item.files:
             if file.path.startswith("checkpoints/"):
@@ -1336,7 +1335,8 @@ def plan_listing(store: ImmutableArtifactBlobProvider, plan: RetirementPlan, sha
 
     attempts = [attempt(item) for item in plan.attempts]
     removes = [
-        *(_object(ref) for ref in plan.objects),
+        *(_object(ref) for ref in (*plan.objects, *plan.unreferenced)),
+        *(_entry("file", file.path, file.size) for file in plan.leftovers),
         *(_entry("retention record", f"retention/index.json#{key}", None) for key in plan.import_roots),
         *(damage(digest) for digest in plan.damage),
     ]
@@ -1425,12 +1425,15 @@ def finish_retirement(
         if record is None:
             return None
         value = read_ref_file(store, RETIRING_REF, store._ref_path(RETIRING_REF))[1]
+        (ref,) = read_store_closure_ref(value).roots
+        assert isinstance(ref, ContentObjectRef)
         _remove_roots(store, record)
         roots = _Roots(store, summaries if summaries is not None else ReceiptSummaries(None))
         refusals: list[Refusal] = []
         _summarise_committed(roots, refusals)
+        listed = (*record.plan.objects, *record.plan.unreferenced)
         held = _held(
-            roots, {ref.sha256 for ref in record.plan.objects},
+            roots, {ref.sha256 for ref in listed},
             retired=frozenset(item.attempt for item in record.plan.attempts), retired_receipts={}, labels={},
             remaining=frozenset(ref.sha256 for ref in roots.results.attempt_refs().values()), owned_refs=set(),
             named_refs=sorted({f"held/{item.request}" for item in record.plan.attempts if item.request}),
@@ -1440,9 +1443,21 @@ def finish_retirement(
         refusals.extend(held.refusals)
         if refusals:
             raise RetirementRefused(tuple(refusals))
-        _remove_files(store, record, tuple(ref for ref in record.plan.objects if ref.sha256 not in held.objects))
+        since = record.retired_at.timestamp()
+        _remove_files(store, record, Remover.resumed(store.root, ref.sha256), [
+            item for item in listed if item.sha256 not in held.objects and not _written_since(store, item, since)
+        ])
         store.compare_and_swap_ref(RETIRING_REF, expected=value, replacement=None)
         return record
+
+
+def _written_since(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, since: float) -> bool:
+    """Whether the object at ``ref`` was written, or written again, after ``since``: a writer may have stored it
+    again between an interrupted removal and its finish."""
+    try:
+        return store.object_path(ref).lstat().st_mtime > since
+    except FileNotFoundError:
+        return False
 
 
 def no_committed_receipt(store: ImmutableArtifactBlobProvider, attempt: str) -> str:

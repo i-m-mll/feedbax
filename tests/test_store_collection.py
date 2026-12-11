@@ -1,10 +1,11 @@
 """The collection plan of a Store written by the real writers, read at supplied times."""
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 import json
 import os
+import shutil
 import threading
 from pathlib import Path
 
@@ -22,19 +23,24 @@ from feedbax.dataset import Dataset, Variable
 from feedbax.jobs import JobService
 import feedbax.project_folder
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.committed import CommittedResults
+from feedbax.persistence.trash import InTrash
+from feedbax.persistence.collection import CollectionChanged, apply_collection, removals, restore
+from feedbax.persistence.committed import CommittedResults, run_ref_name
 from feedbax.persistence.dataset import publish_dataset
 from feedbax.persistence.effective_success import SuccessView, store_request
 from feedbax.persistence.evidence import release_staged, stage_outputs
 from feedbax.persistence.outputs import _publication
 from feedbax.persistence.train_job import TrainJobEntry
-from feedbax.persistence.liveness import CollectionPlan, Days, DocumentRoot, plan_collection, stated_requests
+from feedbax.persistence.liveness import CollectionPlan, Days, DocumentRoot, list_objects, plan_collection, stated_requests
+from feedbax.persistence.store_check import check_store
+from feedbax.persistence.store_refs import read_ref_file, ref_files
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
 from feedbax.persistence.retirement import apply_retirement, plan_retirement, select_attempts
 from feedbax.web.services.project_folder import ProjectFolderService
 from scripts.proofs.effective_binding_witness import report_request
 from tests.support.application_registry import application_registries, new_application_registry_bundle
-from tests.support.host import ended, run_rows, token
+from tests.support.commands import backend, command
+from tests.support.host import ended, resume, run_rows, token
 from tests.support.project_analyze_plan import FIXTURES, _project
 from tests.support.saved_project import save_project
 
@@ -49,7 +55,8 @@ class Written:
     with_reader: frozenset[str]
     """The final revision's requests and the reader's."""
     attempts: dict[str, str]
-    """By name: first-evaluate, stopped-train, base-train."""
+    """By name: first-evaluate, stopped-train, base-train, and resumed-from and resumed, a Train attempt stopped with a
+    checkpoint and the attempt that resumed it."""
     analyzed: frozenset[str]
     """The attempts of the first revision's Analyze: the edit leaves two unstated and the edited run supersedes one."""
     staged: str
@@ -61,6 +68,9 @@ class Written:
     publication: CheckpointPublicationSource
     """An intermediate checkpoint of the base Train result, whose step was edited after it ran."""
     day0: datetime
+    folders: ProjectFolderService
+    project: object
+    """The final revision of the project ``p``."""
 
 
 def _run(jobs: JobService, folders: ProjectFolderService, name: str, step: str, label: str) -> dict[str, str]:
@@ -104,6 +114,19 @@ def written(module_inline_host, tmp_path_factory) -> Written:
     assert len(entry.checkpoints) > 1
     _, publication = _publication(store, entry.checkpoints[0], entry)
 
+    resumed = _project()
+    resumed.steps["train"].base.inline["training_config"]["n_batches"] = 5  # type: ignore[union-attr]
+    save_project(folders.root / "r", resumed, store=str(results))
+    plan = folders.read_plan("r", revision=None)
+    key = next(row.key for row in plan.plan.rows if row.key.step == "train")
+    (earlier,) = jobs.admit_plan(folders, plan, run_keys=(key,), token=token("resumed-from"), until=1).items
+    assert ended(host, earlier.job_id)["state"] == "stopped"
+    later = resume(jobs, plan, earlier.job_id, token("resume")).job_id
+    assert ended(host, later)["state"] == "succeeded"
+    attempts["resumed-from"], attempts["resumed"] = earlier.job_id, later
+    resumed_stated = stated_requests(folders.read_plan("r", revision=None).plan)
+    assert resumed_stated is not None
+
     project = _project()
     save_project(folders.root / "p", project, store=str(results))
     _run(jobs, folders, "p", "train", "train")
@@ -120,6 +143,7 @@ def written(module_inline_host, tmp_path_factory) -> Written:
     _run(jobs, folders, "p", "analyze", "edited")
     stated = stated_requests(folders.read_plan("p", revision=None).plan)
     assert stated is not None
+    stated |= resumed_stated
     reader = next(attempt for attempt, request in first.items() if request not in stated and request.startswith("analyze:"))
 
     output = store.store_object(b"staged by a stopped light job")
@@ -131,7 +155,7 @@ def written(module_inline_host, tmp_path_factory) -> Written:
     _aged(store, loaded.sha256, 30)
     return Written(
         store, stated, reader, stated | {SuccessView(store).read_attempt(reader).receipt.request.id}, attempts,
-        frozenset(first), output.sha256, request, loaded.sha256, publication, datetime.now(UTC),
+        frozenset(first), output.sha256, request, loaded.sha256, publication, datetime.now(UTC), folders, project,
     )
 
 
@@ -276,7 +300,7 @@ def _counts(tmp_path: Path, monkeypatch, results: int, collections: int) -> tupl
     for index in range(collections):
         _result(store, f"retired-{index}", f"retired-{index:02}", 1e6 + index)
         planned = plan_retirement(store, select_attempts(store, attempts=[f"retired-{index:02}"], selectors=("test",)))
-        apply_retirement(planned, planned.plan.id, reason="history", source="test")
+        apply_retirement(planned, planned.plan.id, reason="history", source="test", keep_removed=Days(14))
     summaries = ReceiptSummaries(tmp_path / f"cache-{results}-{collections}")
     plan_collection(store, stated=None, summaries=summaries)
     _result(store, "result-0", "rerun-0000", -1.0)
@@ -305,7 +329,9 @@ def _counts(tmp_path: Path, monkeypatch, results: int, collections: int) -> tupl
     for name in original:
         monkeypatch.setattr(os, name, counted(name))
     try:
-        plan = plan_collection(store, stated=None, summaries=summaries, now=datetime.now(UTC) + timedelta(days=30))
+        plan = plan_collection(
+            store, stated=None, trash=removals(store), summaries=summaries, now=datetime.now(UTC) + timedelta(days=30),
+        )
     finally:
         monkeypatch.undo()
     candidates = len(plan.unreferenced) + len(plan.young)
@@ -340,3 +366,140 @@ def test_a_plan_read_waits_for_no_unstated_write(tmp_path, monkeypatch):
     returned.set()
     assert called.wait(30)
     assert noted == [(tmp_path / "results", True)]
+
+
+def test_an_attempt_a_resumed_train_continued_is_in_no_plan_and_is_not_retired_alone(written):
+    """Caught: the entry of the attempt a resumed Train result continued, which the result's lineage reads, listed as a
+    Train attempt to remove, or retired alone while the result stands."""
+    store, attempts = written.store, written.attempts
+    plan = _plan(written, ReceiptSummaries(None), 400, keep=Days(0))
+    earlier = attempts["resumed-from"]
+    assert earlier not in {entry.attempt for entry in plan.train_entries}
+    assert earlier not in _attempts((*plan.due, *plan.waiting, *plan.trains))
+    (entry, *_) = read_store_closure_ref(store.read_ref(f"jobs/{earlier}")).roots
+    assert entry.sha256 not in {ref.sha256 for ref in (*plan.unreferenced, *plan.young)}
+    refused = plan_retirement(store, select_attempts(store, attempts=[earlier], selectors=("test",))).refusals
+    assert [refusal.subject for refusal in refused] == [f"ref:jobs/{earlier}"], refused
+
+
+def _snapshot(store: ImmutableArtifactBlobProvider) -> tuple[dict[str, dict], set[str]]:
+    """Every ref with its value, and every object."""
+    refs = {name: read_ref_file(store, name, path)[1] for name, path in ref_files(store)}
+    return refs, list_objects(store).objects
+
+
+def _sizes(store: ImmutableArtifactBlobProvider, digests) -> int:
+    return sum((store.root / "artifacts" / "sha256" / digest[:2] / digest).stat().st_size for digest in digests)
+
+
+def test_an_applied_collection_removes_what_it_planned_and_a_restore_puts_it_back(written, tmp_path):
+    """Caught: an apply that removes more or less than the plan it was given, removes a result a stated row shows or
+    an object a remaining result needs, or reads from the trash; a restore that leaves the Store other than it was."""
+    store = ImmutableArtifactBlobProvider(shutil.copytree(written.store.root, tmp_path / "store", symlinks=True))
+    copied = replace(written, store=store)
+    summaries = ReceiptSummaries(None)
+    _plan(copied, summaries, 0)
+    plan = _plan(copied, summaries, 15)
+    assert plan.due and plan.unreferenced
+    refs, objects = _snapshot(store)
+    stated = {request: CommittedResults(store).run(request) for request in written.stated}
+    stated = {request: run for request, run in stated.items() if run is not None}
+
+    applied = apply_collection(
+        store, plan.id, stated=written.stated, documents=(_loaded(written),), bindings=_queued(written),
+        keep=Days(14), keep_removed=Days(14), now=written.day0 + timedelta(days=15), summaries=summaries,
+    )
+    assert applied.record is not None and applied.record.source == "gc"
+    _, remaining = _snapshot(store)
+    assert _sizes(written.store, objects - remaining) == plan.frees
+    assert {request: CommittedResults(store).run(request) for request in stated} == stated
+    assert check_store(store).findings == ()
+    gone = CommittedResults(written.store).attempt_ref(written.attempts["first-evaluate"])
+    with pytest.raises(InTrash) as refused:
+        store.get_object(gone)
+    assert refused.value.refusal().record == applied.record.id
+
+    restored = restore(store, applied.record.id[:12])
+    assert restored.moved == ()
+    after, back = _snapshot(store)
+    assert after == refs and objects <= back
+    assert check_store(store).findings == ()
+
+
+def _small(root: Path) -> ImmutableArtifactBlobProvider:
+    """A Store with one result of each of two requests."""
+    store = ImmutableArtifactBlobProvider(root)
+    _result(store, "kept", "kept-1", 1.0)
+    _result(store, "dropped", "dropped-1", 2.0)
+    return store
+
+
+def _drop(store: ImmutableArtifactBlobProvider, *, keep_removed: Days, before=lambda: None):
+    """Collect the result of the request "dropped", which the project no longer states."""
+    kept = SuccessView(store).read_attempt("kept-1").receipt.request.id
+    summaries = ReceiptSummaries(None)
+    plan = plan_collection(store, stated={kept}, keep=Days(0), summaries=summaries)
+    assert _attempts(plan.due) == {"dropped-1"}
+    before()
+    return apply_collection(
+        store, plan.id, stated={kept}, keep=Days(0), keep_removed=keep_removed, summaries=summaries,
+    )
+
+
+def test_a_result_published_between_plan_and_apply_stops_the_apply(tmp_path):
+    """Caught: an apply that removes what a plan computed before a write chose, though the write changed the Store."""
+    store = _small(tmp_path / "store")
+    before = list_objects(store).objects
+    with pytest.raises(CollectionChanged):
+        _drop(store, keep_removed=Days(14), before=lambda: _result(store, "late", "late-1", 3.0))
+    assert before <= list_objects(store).objects
+    assert not (store.root / "trash").exists() and SuccessView(store).read_attempt("dropped-1")
+
+
+def test_a_restore_leaves_a_ref_that_changed_after_the_removal(tmp_path):
+    """Caught: a restore that writes back a run ref a later result moved, so the later result is no longer current."""
+    store = _small(tmp_path / "store")
+    applied = _drop(store, keep_removed=Days(14))
+    request = applied.record.plan.attempts[0].request
+    _result(store, "dropped", "dropped-2", 4.0)
+    current = store.read_ref(run_ref_name(request))
+    restored = restore(store, applied.record.id)
+    assert restored.moved == (run_ref_name(request),)
+    assert store.read_ref(run_ref_name(request)) == current
+    assert SuccessView(store).read_attempt("dropped-1")
+
+
+def test_with_no_trash_period_a_removal_keeps_nothing(tmp_path):
+    """Caught: Keep Removed set to none still moving removed files into the trash, so their space is never freed."""
+    store = _small(tmp_path / "store")
+    applied = _drop(store, keep_removed=Days(0))
+    assert applied.record.plan.objects
+    assert not any((store.root / "trash").rglob("*"))
+
+
+def test_gc_applies_its_plan_and_empties_the_trash_from_the_command(written, module_inline_host, tmp_path):
+    """Caught: `feedbax store gc --apply` removing other than the plan `feedbax store gc` printed, or `gc --empty`
+    leaving a removal's files in the trash."""
+    store = shutil.copytree(written.store.root, tmp_path / "store", symlinks=True)
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
+    save_project(folders.root / "p", written.project, store=str(store))
+    with backend(folders.root, host=module_inline_host) as state:
+        code, out, err = command(state, "store", "gc", "--keep", "none", "--json", folders.root / "p")
+        assert code == 0, err
+        plan = json.loads(out)
+        assert plan["due"]
+        code, out, err = command(state, "store", "gc", "--keep", "none", "--apply", plan["plan"], folders.root / "p")
+        assert code == 0, err
+        code, out, err = command(
+            state, "store", "retire", "--attempt", written.attempts["stopped-train"], "--json", folders.root / "p",
+        )
+        assert code == 0, err
+        code, out, err = command(
+            state, "store", "retire", "--attempt", written.attempts["stopped-train"], folders.root / "p",
+            "--apply", json.loads(out)["plan"], "--reason", "test",
+        )
+        assert code == 0, err
+        assert len(list((store / "trash").iterdir())) == 2
+        code, out, err = command(state, "store", "gc", "--empty", folders.root / "p")
+        assert code == 0, err
+    assert not any((store / "trash").iterdir())
