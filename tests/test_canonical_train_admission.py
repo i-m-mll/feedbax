@@ -475,6 +475,10 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(inline_host
     assert initialization["metadata"]["manifest_sha256"] == producer["checkpoint"]["manifest_sha256"]
 
     restart(inline_host)
+    # Caught: a resumed reader taking the newest attempt of its predecessor instead of the one it was bound to.
+    gate.undo()
+    (newer_prefix,) = jobs.admit_plan(folders, reviewed, run_keys=(prefix,), token=token("newer"), again=(prefix,)).items
+    wait_until(lambda: job_row(inline_host, newer_prefix.job_id, "succeeded"))
     resumed = resume(jobs, reviewed, child_id, token=token("resume-child"), guards=no_guards)
     assert resume(jobs, reviewed, child_id, token=token("resume-child"), guards=no_guards).job_id == resumed.job_id
     child_done = wait_until(lambda: job_row(inline_host, resumed.job_id, "succeeded"))
