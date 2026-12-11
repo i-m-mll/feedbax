@@ -1513,8 +1513,9 @@ class Store:
                     else:
                         self._require_admission_current(job, item["checked_through"])
                         placement = None
-                        if deferred_reuse is None and source is not None and evaluate and selected is not None and selected.allows_gaps:
-                            placement = self._place_evaluation(job, source, selected, live_drivers)
+                        followed = source if source is not None else self._held_producer(held)
+                        if deferred_reuse is None and followed is not None and evaluate and selected is not None and selected.allows_gaps:
+                            placement = self._place_evaluation(job, followed, selected, live_drivers)
                             job["data"].update(placement=placement["location"], placement_detail=placement)
                         job_id, disposition = job["id"], "admitted"
                         row = self.insert_queued(job)
@@ -2270,7 +2271,10 @@ class Store:
     @inspect_without_recording()
     def _checkpoint_progress(self, job: dict, *, include_objective: bool) -> None:
         """Read the adjudicated Train path and its live point progress at the snapshot cursor."""
-        edge = next(edge for edge in job["edges"] if edge.get("authenticated_completion"))
+        edge = next((edge for edge in job["edges"] if edge.get("authenticated_completion")), None)
+        if edge is None:
+            # Bound at admission: it waits on nothing and was not placed live.
+            return
         binding = edge["binding"]
         pending = None
         points: Sequence[dict] = ()
@@ -2893,6 +2897,15 @@ class Store:
             self.finished(owner, {"outcome": "failed", "error": {
                 "code": "live_evaluation_protocol", "message": message,
             }})
+
+    def _held_producer(self, held: dict | None) -> sqlite3.Row | None:
+        """The Host job of the Train attempt whose publications an Evaluate bound at admission holds, the attempt its
+        placement follows; None when the Evaluate holds none or that attempt ran elsewhere."""
+        if held is None:
+            return None
+        pin = HeldTrainSubject.model_validate(held)
+        last = pin.checkpoints[-1] if pin.checkpoints else pin.closure.checkpoint
+        return self.get(last.pointer.run_id)
 
     def _place_evaluation(self, job: dict, producer: sqlite3.Row, selection: CheckpointSelection, occupied: set[str]) -> dict:
         from feedbax.training.validation_placement import (

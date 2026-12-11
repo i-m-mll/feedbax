@@ -160,9 +160,13 @@ class DeferredAdmissions:
         launch = json.loads(row["launch"])
         selection = requested_checkpoint_selection(row["request"], launch)
         if row["request"].startswith("evaluate:") and selection is not None and selection.allows_gaps:
-            (anchor,) = self.store._parents(row["id"], {}, completion=True)
-            source = self.store.get(anchor)
-            assert source is not None
+            anchors = self.store._parents(row["id"], {}, completion=True)
+            source = (
+                self.store.get(anchors[0]) if anchors
+                else self.store._held_producer(launch["payload"]["canonical_request"].get("held"))
+            )
+            if source is None:
+                return
             data = json.loads(row["data"])
             job = {"launch": launch, "data": data, "request": row["request"]}
             placement = self.store._place_evaluation(job, source, selection, occupied if occupied is not None else set())
