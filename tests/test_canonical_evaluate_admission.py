@@ -188,7 +188,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     assert queued.disposition == "admitted"
     (stopped,) = jobs.stop((queued.job_id,), "checkpoint")
     assert stopped.job.status == "stopped" and not stopped.job.can_resume
-    with pytest.raises(JobConflict, match="resubmit the saved Evaluate row"):
+    with pytest.raises(JobConflict, match="no Train run to resume"):
         resume(jobs, plan, queued.job_id, token("evaluate-resume"), guards=no_guards)
     release.touch()
 
@@ -396,9 +396,10 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
         job_row(host, observation_attempt.job_id, "succeeded") or job_row(host, observation_attempt.job_id, "failed")
     ))
     assert observation_job["state"] == "succeeded", observation_job.get("outcome")
-    (edge,) = observation_job["edges"]
-    assert edge["job_id"] == source.job_id
-    assert edge["binding"]["terminal"]["receipt"] == trained["outcome"]["store_success"]
+    assert not observation_job["edges"]
+    (admitted,) = host.jobs(job_id=observation_attempt.job_id, include_launch=True)
+    terminal = admitted["launch"]["payload"]["canonical_request"]["terminal"]
+    assert terminal["receipt"] == trained["outcome"]["store_success"]
     observation_result = jobs.read_evaluation_result(store=root, job_id=observation_attempt.job_id)
     assert observation_result.size_bytes > 0
     with observation_result.open_states() as dataset:

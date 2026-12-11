@@ -54,6 +54,7 @@ from feedbax.web import app as studio_app
 from tests.support.application_registry import application_regions, application_registries
 from tests.support.checked_runs import whole_train_runs
 from tests.support.python_task import REACHING_TASK, reaching_python_task  # noqa: F401
+from tests.support.project_files import changing
 from tests.support import project_parsimony as parsimony
 from tests.support.project_parsimony import _meaning, read, verify_essential_keys, verify_parsimony
 from tests.support.saved_project import save_project
@@ -299,7 +300,8 @@ def test_train_refuses_invalid_rule_and_scalar_edits_and_locates_seeded_values(t
         for field, invalid in (("knots", "linspace(-1, 1, 3)"), ("ratio", -1)):
             seeded = json.loads(original)
             seeded["base"]["inline"]["settings"]["prices"][field] = invalid
-            step.write_text(json.dumps(seeded))
+            with changing(step):
+                step.write_text(json.dumps(seeded))
             seeded_revision = client.get(route).json()["revision"]
             plan = whole_train_runs(client, "sequence-fixture", seeded_revision)["window_map"]
             assert not plan["requests"]

@@ -59,7 +59,7 @@ def no_guards(_project: str, _step: str) -> tuple:
 
 
 def resume(jobs, plan, job_id: str, token: str, *, guards=no_guards, remote=None, **options):
-    """Resume attempt ``job_id`` as the page does: naming the saved Train row of ``plan`` whose request it ran, with
+    """Resume attempt ``job_id`` as the page does: naming the saved row of ``plan`` whose request it ran, with
     the guards ``guards`` reads for its step; through ``remote``'s machines when given."""
     from feedbax.jobs import resumed_run
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -69,7 +69,7 @@ def resume(jobs, plan, job_id: str, token: str, *, guards=no_guards, remote=None
     request = rows[0]["request"] if rows else read_named_train_job(
         ImmutableArtifactBlobProvider(plan.store_path), job_id,
     ).request.id
-    (key,) = [run.key for run in plan.plan.runs if run.kind == "train" and run.request_id == request]
+    (key,) = [run.key for run in plan.plan.runs if run.request_id == request]
     run = resumed_run(plan, key)
     step = tuple(guards(run.project, key.step))
     if remote is not None:
