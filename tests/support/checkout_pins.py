@@ -8,9 +8,9 @@ from tests.support.hang import HANG_SECONDS
 
 
 def checkout_pins(checkout: Path) -> list[str]:
-    """Requirement lines for every package the checkout installs, so an offline lock needs only wheels its environment has."""
+    """Pins of the `web` extra and the default groups (pytest included), so an offline lock needs only wheels the checkout installed."""
     exported = subprocess.run(
-        ["uv", "export", "--frozen", "--no-emit-project", "--no-hashes", "--all-extras", "--all-groups"],
+        ["uv", "export", "--frozen", "--no-emit-project", "--no-hashes", "--extra", "web"],
         cwd=checkout, check=True, capture_output=True, text=True, timeout=HANG_SECONDS,
     ).stdout
     return [line for line in exported.splitlines() if line and not line.startswith(("#", " "))]
