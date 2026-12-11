@@ -15,7 +15,7 @@ Every project document and every file in the Store states each fact once, in the
 
 Compactness does not move work into a rollout, a training step or a keystroke. A new document kind registers a fixture with the harness.
 
-Never edit a receipt, a trace or a source list in the Store. A result leaves a Store only whole, through `feedbax store retire`, which records what it removed and why. Running it on a project's Store takes the owner's approval. An output marked not kept is never written to the Store; its receipt records what it was.
+Never edit a receipt, a trace or a source list in the Store. A result leaves a Store only whole, through `feedbax store retire`, which records what it removed and why. Running it on a project's Store takes the owner's approval. The output alone of a result now marked not kept is released by `feedbax store retire --not-kept` or Studio's Remove Kept Result; a release leaves a receipt that records what the output was, and is recorded as a retirement is. An output marked not kept is never written to the Store; its receipt records what it was.
 
 ## Processes
 
