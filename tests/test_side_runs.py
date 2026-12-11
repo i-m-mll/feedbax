@@ -142,6 +142,27 @@ def test_a_side_run_changes_nothing_in_the_project_and_promotes_to_a_copy_with_i
     assert view.authored(record.request_id) is not None
 
 
+def test_a_side_run_stopped_by_run_until_resumes_as_that_side_run(setup):
+    """Caught: a Resume of a side run's attempt looked for the attempt's request among the saved rows, which hold none
+    of a side run's, and was refused."""
+    host, folders, jobs, side_runs, project = setup
+    record, submission = side_runs.launch(project, _SLOW, _CHANGE, token=token("launch"), until=1)
+    (item,) = submission.items
+    assert item.disposition == "admitted", item.reason
+    stopped = ended(host, item.job_id)
+    assert stopped["state"] == "stopped" and stopped["checkpoint"]["completed_updates"] == 1, stopped["outcome"]
+
+    run = side_runs.resumed_run(project, _SLOW, item.job_id)
+    assert run.request == record.request_id
+    resumed = jobs.resume(run, item.job_id, token("resume"), guards=())
+    done = ended(host, resumed.job_id)
+    assert done["state"] == "succeeded", done["outcome"]
+    assert (done["continues"], done["request"]) == (item.job_id, record.request_id)
+    assert (done["data"]["side_run"], done["data"]["run_key"]) == (record.id, side_run_address("train", record.id))
+    (listed,) = side_runs.listing(project, "train")
+    assert (listed.status.value, listed.job_id) == ("succeeded", resumed.job_id)
+
+
 def test_a_launch_reuses_a_result_is_refused_as_a_row_and_dismiss_keeps_the_result(setup):
     host, folders, jobs, side_runs, project = setup
     record, submission = side_runs.launch(project, _SLOW, _CHANGE, token=token("first"))

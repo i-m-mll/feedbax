@@ -2609,8 +2609,9 @@ def run_label(plan: ProjectPlan, run: PlannedRow, node: PlannedElement | None = 
     return label if node is None else f"{label} · {node.label or node.key.name}"
 
 
-def _not_resumable(request: RequestId) -> JobConflict:
-    kind = request.partition(":")[0]
+def _not_resumable(kind: str) -> JobConflict:
+    """The refusal of a Resume of a row, or an attempt, of a kind other than Train: ``kind`` or a request of it."""
+    kind = kind.partition(":")[0]
     label = "Analyze" if kind in {"analyze", "render"} else kind.title()
     return JobConflict(f"/runs: resubmit the saved {label} row to run it again.")
 
@@ -2635,16 +2636,23 @@ class ResumedRun(StrictModel):
     data: dict[str, JsonValue]
 
 
-def resumed_run(reviewed: SettledProjectPlan, key: RunKey) -> ResumedRun:
-    """Saved Train row ``key`` of ``reviewed``, which a Resume of one of its attempts continues as; ``reviewed`` need
-    hold only ``key``'s step and the steps it reads."""
+def resumed_run(
+    reviewed: SettledProjectPlan, key: RunKey, *, address: str | None = None, side_run: str | None = None,
+    revision: str | None = None,
+) -> ResumedRun:
+    """Train row ``key`` of ``reviewed``, which a Resume of one of its attempts continues as; ``reviewed`` need hold
+    only ``key``'s step and the steps it reads. For a side run, ``reviewed`` is its edited plan, ``key`` its row there,
+    ``address`` its run key, ``side_run`` its record and ``revision`` the saved revision it was compiled from."""
     run = reviewed.plan.row(key)
+    if not isinstance(run, PlannedRow):
+        raise JobConflict("The saved Plan has no run to resume here; run the row again.")
     if not isinstance(run, PlannedRun) or run.kind != "train":
-        raise JobConflict("The saved Plan has no Train run to resume here; run the row again.")
+        raise _not_resumable(run.kind)
+    data = _plan_run_data(address or plan_attempt_key(run.key), reviewed.plan, run)
     return ResumedRun(
         project=reviewed.project_id, request=run.request_id, store=reviewed.store_path,
         project_root=reviewed.project_root,
-        data=_plan_run_data(plan_attempt_key(run.key), reviewed.plan, run) | {"revision": reviewed.revision},
+        data=data | {"revision": revision or reviewed.revision} | ({"side_run": side_run} if side_run else {}),
     )
 
 
