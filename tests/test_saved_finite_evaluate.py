@@ -259,8 +259,9 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
     by_edited_step = {run.key.step: run for run in edited.plan.runs}
     assert by_edited_step["train"].request_id == by_step["train"].request_id
     late = by_edited_step["late"]
+    assert service.read(project, revision=edited.revision).evaluations[late.key].can_run  # 6 was published, off the catalogue
     (late_item,) = jobs.admit_plan(folders, edited, run_keys=(late.key,), token=token("late")).items
-    assert terminal(late_item.job_id, "succeeded")["edges"] == []  # 2 and 6 were published, though not demanded
+    assert terminal(late_item.job_id, "succeeded")["edges"] == []
     (stale_train,) = launch("stale-producer", "train").items
     assert stale_train.disposition == "rejected"
     assert stale_train.reason == "/checkpoint_catalog: the reviewed publication demand changed."

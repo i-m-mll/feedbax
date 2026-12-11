@@ -2949,8 +2949,13 @@ def _evaluation_standing(
         if not can_run and not sources:
             raise CannotRun("/inputs/subject", EVALUATION_SUBJECT_REQUIRED)
         if can_run and isinstance(subject, ProductRef) and isinstance(subject.select, BatchSetMember):
-            requested = set(subject.select.batches)
-            if not requested.issubset(jobs.checkpoint_catalogs.get(subject.request_id, ())):
+            from feedbax.persistence.outputs import Bound, Read, Updates, resolve
+
+            outside = tuple(sorted(set(subject.select.batches) - set(jobs.checkpoint_catalogs.get(subject.request_id, ()))))
+            if outside and not all(
+                isinstance(result, Bound)
+                for result in resolve(Read(subject.request_id, "checkpoint", Updates(outside)), view)
+            ):
                 raise CannotRun("/inputs/subject/checkpoint", "admitted Train catalogue omits requested batches")
         if (
             isinstance(subject, ProductRef) and isinstance(subject.select, BatchMember) and planned is not None
