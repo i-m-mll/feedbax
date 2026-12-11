@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from feedbax.contracts.jobs import StudioPlanCheckFailed, StudioPlanStepAddress
+from feedbax.contracts.refusal import HostDisconnected
 from feedbax.contracts.studio_project import StudioProjectDocumentsChanged, StudioProjectReadAgain
 from feedbax.feeds import Cursor, Journal
 from feedbax.jobs import ActivityEntry
@@ -187,7 +188,7 @@ def test_a_published_step_reaches_the_windows_of_its_folder_with_an_id():
     def failed(project):
         return StudioPlanCheckFailed(
             project_id=project, revision="0" * 64, check=1,
-            steps=[StudioPlanStepAddress(variant="default", step_id="train")], code="unavailable",
+            steps=[StudioPlanStepAddress(variant="default", step_id="train")], refusals=[HostDisconnected()],
         )
 
     step_events.publish(failed("other"))

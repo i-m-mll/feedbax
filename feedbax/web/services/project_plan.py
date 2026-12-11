@@ -8,7 +8,6 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from functools import cache, cached_property, partial
 from itertools import chain, count
-import logging
 from math import isfinite, prod
 import json
 from mimetypes import guess_type
@@ -72,6 +71,7 @@ from feedbax.contracts.jobs import (
     StudioPlanStepCheck,
     StudioPlanStepChecked,
     StudioPlanStepCompiled,
+    StudioCheckFailure,
     StudioPlanStepFailure,
     StudioPlanStructure,
     StudioStoppedCheckpoint,
@@ -140,7 +140,7 @@ from feedbax.planner.figure_names import dataset_view_names
 from feedbax.planner.plan_requests import run_key
 from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts, trial_labels
 from feedbax.contracts.project_resolution import ProjectDiagnostic, diagnostic_refusal
-from feedbax.contracts.refusal import CannotRunRequest, DatasetFieldMissing, JobMissing, NotReproducible, PlanHasNoRun, PlanHasNoStep, Place, Refusal, Refused, UndeclaredMetric
+from feedbax.contracts.refusal import defect_ref, CannotRunRequest, DatasetFieldMissing, JobMissing, NotReproducible, PlanHasNoRun, PlanHasNoStep, Place, Refusal, Refused, UndeclaredMetric
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.result_address import parse_labels
 from feedbax.contracts.project_sweep import (
@@ -703,7 +703,6 @@ def _addresses(steps: Iterable[StepAt]) -> list[StudioPlanStepAddress]:
 
 
 _checks = count(1)
-_log = logging.getLogger(__name__)
 
 
 @dataclass(eq=False)
@@ -757,8 +756,8 @@ class _SessionStructure:
     """Each step's share of the checked plan, with the number of the check it came from."""
     check: _Check | None = None
     """The session's checks, once its statuses have been asked for."""
-    failed: dict[StepAt, tuple[int, str]] = field(default_factory=dict)
-    """Each step whose check failed, with the number of that check and its code."""
+    failed: dict[StepAt, tuple[int, StudioCheckFailure]] = field(default_factory=dict)
+    """Each step whose check failed, with the number of that check and why."""
     lock: Lock = field(default_factory=Lock)
 
 
@@ -773,7 +772,7 @@ _RUNS_HEADER_ONLY = frozenset({"variants", "regroup_refused"})
 
 def joined_runs(
     revision: str, header: StudioPlanMap, shares: Iterable[tuple[StepAt, int, StudioSavedTrainRuns]],
-    failed: Iterable[tuple[StepAt, int, str]], pending: Iterable[StepAt], started_check: int, order: Iterable[StepAt],
+    failed: Iterable[tuple[StepAt, int, StudioCheckFailure]], pending: Iterable[StepAt], started_check: int, order: Iterable[StepAt],
 ) -> StudioSavedTrainRuns:
     """The variants of ``header`` with each step's checked share added in pipeline ``order``, ``failed`` the steps
     whose latest check failed, ``pending`` the steps that have neither, and ``started_check`` the check the request
@@ -796,8 +795,8 @@ def joined_runs(
             StudioPlanStepCheck(variant=variant, step_id=step, check=check) for (variant, step), check, _ in shares
         ],
         failed=[
-            StudioPlanStepFailure(variant=variant, step_id=step, check=check, code=code)
-            for (variant, step), check, code in failed
+            StudioPlanStepFailure(variant=variant, step_id=step, check=check, refusals=failure.refusals, defect=failure.defect)
+            for (variant, step), check, failure in failed
         ],
         started_check=started_check,
         order=_addresses(order),
@@ -1654,7 +1653,7 @@ class ProjectPlanService:
             base = self._structures.get(advanced.base)
         steps: dict[StepAt, StudioPlanStructure] = {}
         checked: dict[StepAt, tuple[int, StudioSavedTrainRuns]] = {}
-        failed: dict[StepAt, tuple[int, str]] = {}
+        failed: dict[StepAt, tuple[int, StudioCheckFailure]] = {}
         if base is not None:
             with base.lock:
                 steps = {at: share for at, share in base.steps.items() if at in advanced.carried}
@@ -1811,15 +1810,17 @@ class ProjectPlanService:
                 if self._closing.is_set():
                     check.draining = False
                     return
-                _log.exception("The statuses of %s could not be checked", check.project_id)
-                code = error.refusals[0].code if isinstance(error, Refused) else "check_failed"
+                failure = (
+                    StudioCheckFailure(refusals=list(error.refusals)) if isinstance(error, Refused)
+                    else StudioCheckFailure(defect=defect_ref(error, f"a check of the statuses of {check.project_id}"))
+                )
                 with kept.lock:
                     failed = [at for at in batch if _held_check(kept, at) < number]
                     for at in failed:
-                        kept.failed[at] = number, code
+                        kept.failed[at] = number, failure
                 if failed:
                     self.folders.step_events.publish(StudioPlanCheckFailed(
-                        project_id=check.project_id, revision=settled.revision, check=number, code=code,
+                        project_id=check.project_id, revision=settled.revision, check=number, refusals=failure.refusals, defect=failure.defect,
                         steps=[StudioPlanStepAddress(variant=variant, step_id=step) for variant, step in failed],
                     ))
 

@@ -5578,11 +5578,12 @@ export type StudioOperationDatasetPage = {
 };
 
 export type StudioPlanCheckFailed = {
+  "refusals"?: Array<Refusal> | null;
+  "defect"?: string | null;
   "project_id": string;
   "revision": string;
   "check": number;
   "steps": Array<StudioPlanStepAddress>;
-  "code": string;
 };
 
 export type StudioPlanEdge = {
@@ -5743,10 +5744,11 @@ export type StudioPlanStepCompiled = {
 };
 
 export type StudioPlanStepFailure = {
+  "refusals"?: Array<Refusal> | null;
+  "defect"?: string | null;
   "variant": string;
   "step_id": string;
   "check": number;
-  "code": string;
 };
 
 export type StudioPlanStructure = {
@@ -17810,11 +17812,12 @@ export const StudioOperationDatasetPageSchema: z.ZodType<StudioOperationDatasetP
 
 export const StudioPlanCheckFailedSchema: z.ZodType<StudioPlanCheckFailed> = z.lazy(() =>
   z.object({
+    "refusals": z.union([z.array(RefusalSchema).min(1), z.null()]).optional(),
+    "defect": z.union([z.string(), z.null()]).optional(),
     "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "revision": z.string(),
     "check": z.number().int().safe().min(1),
     "steps": z.array(StudioPlanStepAddressSchema).min(1),
-    "code": z.string(),
   }).strict()
 );
 
@@ -18011,10 +18014,11 @@ export const StudioPlanStepCompiledSchema: z.ZodType<StudioPlanStepCompiled> = z
 
 export const StudioPlanStepFailureSchema: z.ZodType<StudioPlanStepFailure> = z.lazy(() =>
   z.object({
+    "refusals": z.union([z.array(RefusalSchema).min(1), z.null()]).optional(),
+    "defect": z.union([z.string(), z.null()]).optional(),
     "variant": z.string(),
     "step_id": z.string(),
     "check": z.number().int().safe().min(1),
-    "code": z.string(),
   }).strict()
 );
 

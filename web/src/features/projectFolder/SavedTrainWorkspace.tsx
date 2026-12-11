@@ -5,7 +5,7 @@ import { editedRun, knownRun, namedRunOf, pendingRun, runOnceKnown } from './nam
 import { useStore } from 'zustand';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { approveSavedRun, fetchExecutionTargets, fetchStoppedCheckpoint, quoteSavedRun, runSavedTrain } from '@/api/jobs';
-import { answerKind, isUnanswered, concernsProject } from '@/api/request';
+import { ApiRequestError, answerKind, isUnanswered, concernsProject } from '@/api/request';
 import { isStudioDefect, shownError } from '@/api/shownErrors';
 import {
   prepareCheckpointRuleEdit, prepareSubsetToRows, prepareTrainStart, useAuthoringCatalog,
@@ -1265,7 +1265,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const problemPanel = panel?.kind === 'problems' ? panel : null;
   const problemScope = problemPanel?.scope;
   const planned = shown?.window_map?.problems ?? [];
-  const problems = plans.resultsError ? [...planned, resultsUnread] : planned;
+  const unread = plans.resultsError instanceof ApiRequestError && plans.resultsError.refusals.length
+    ? plans.resultsError.refusals : [resultsUnread];
+  const problems = plans.resultsError ? [...planned, ...unread] : planned;
   const problemSteps = new Set(problems.flatMap(({ at }) =>
     at?.step && (at.variant == null || at.variant === variant) ? [at.step] : []));
   const shownProblems = problemScope ? scopedProblems(problems, 'package' in problemScope
@@ -2567,7 +2569,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
           <ProblemList entries={problemEntries(shownProblems)} refusal={refusal?.kind === 'problem' ? refusal : undefined} canReveal={(problem) => !!addressedStep(problem.at)}
             onChoose={revealProblem} showVariant={variants.length > 1 && !problemPanel?.scope} stepName={stepLabel}
             documentName={(problem, id) => problemDocumentName(plans.names, namedDocuments, problem, variant, id)}
-            retry={plans.resultsError && !isStudioDefect(plans.resultsError) ? retryCommand : undefined} />
+            retry={plans.resultsError && !isStudioDefect(plans.resultsError) ? retryCommand : undefined} retryFor={unread} />
         </StudioProblems>}
         activity={<HeaderActivity placement="above" open={panel?.kind === 'activity'} command={activity}
           onToggle={activity.run}
@@ -2938,7 +2940,7 @@ function namedByHolder(problem: StudioProblem, holder: string | null) {
 /** The project's Problem while its plan has no results because reading them failed. */
 const resultsUnread: StudioProblem = { code: 'results_unread' };
 
-function ProblemList({ entries: listed, refusal, onChoose, canReveal, showVariant, stepName, documentName, retry }: {
+function ProblemList({ entries: listed, refusal, onChoose, canReveal, showVariant, stepName, documentName, retry, retryFor }: {
   entries: readonly ProblemEntry[];
   /** The problem whose repair was refused, and why. */
   refusal?: { problem: string; reason: string };
@@ -2951,6 +2953,8 @@ function ProblemList({ entries: listed, refusal, onChoose, canReveal, showVarian
   documentName(problem: StudioProblem, id: string): TextPart;
   /** Reads the results again, when reading them failed. */
   retry?: StudioCommand;
+  /** The problems that say reading the results failed, which `retry` is offered beside. */
+  retryFor: readonly StudioProblem[];
 }) {
   const groups = new Map<string | null, { holder: ReturnType<typeof problemHolder>; entries: ProblemEntry[] }>();
   for (const entry of listed) {
@@ -2975,7 +2979,7 @@ function ProblemList({ entries: listed, refusal, onChoose, canReveal, showVarian
             runs > 1 ? studioFormat('runCount', { count: runs }) : null].flatMap((part) => part ? [part] : [])}
           placeShown={(problem.at?.part != null || problem.at?.step != null) && !namedByHolder(problem, holder?.kind === 'document' ? holder.id : null)}
           onReveal={canReveal(problem) ? () => onChoose(problem) : undefined} />
-        {problem === resultsUnread && retry &&
+        {retry && retryFor.includes(problem) &&
           <Button {...commandAttributes(retry)} onClick={retry.run}><StudioName id="retry" /></Button>}
       </li>)}</ul>
     </section>;

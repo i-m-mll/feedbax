@@ -131,7 +131,7 @@ export function withCheckFailed(runs: StudioSavedTrainRuns, event: StudioPlanChe
     const id = addressId(step);
     if (heldCheck(held, id) >= event.check) return held;
     const kept = withoutStep(held, id);
-    return { ...kept, failed: [...kept.failed ?? [], { ...step, check: event.check, code: event.code }] };
+    return { ...kept, failed: [...kept.failed ?? [], { ...step, check: event.check, refusals: event.refusals, defect: event.defect }] };
   }, runs);
 }
 

@@ -195,7 +195,7 @@ def test_a_failed_check_names_its_steps_and_the_next_request_checks_them_again(t
                 for event in events():
                     assert not isinstance(event, StudioPlanStepChecked)
                     if isinstance(event, StudioPlanCheckFailed):
-                        failed |= {(step.variant, step.step_id): event.code for step in event.steps}
+                        failed |= {(step.variant, step.step_id): event.refusals[0].code for step in event.steps}
         assert set(failed.values()) == {"host_did_not_start"} and "step_checks" not in runs
         monkeypatch.setattr(ProjectPlanService, "_check_steps", check)
         with subscribed_steps(client.app.state.project_folders.step_events, [project], arrived.set) as events:
@@ -207,7 +207,7 @@ def test_a_failed_check_names_its_steps_and_the_next_request_checks_them_again(t
                 for event in events():
                     if isinstance(event, StudioPlanStepChecked | StudioPlanCheckFailed):
                         checked = with_step_event(checked, sent_event(event))
-    assert {(item["variant"], item["step_id"]): item["code"] for item in again["failed"]} == failed
+    assert {(item["variant"], item["step_id"]): item["refusals"][0]["code"] for item in again["failed"]} == failed
     assert "pending" not in again and "step_checks" not in again
     assert "pending" not in checked
     assert {(item["variant"], item["step_id"]) for item in checked["step_checks"]} == failed.keys()
@@ -362,5 +362,7 @@ def test_a_window_receives_a_compiles_plan_events_while_the_host_is_refused(tmp_
         (frame.data["step"]["variant"], frame.data["step"]["step_id"]) for frame in frames if frame.event == "plan_step"
     }
     assert len(compiled) == SMALL
-    assert {frame.data["code"] for frame in frames if frame.event == "plan_check_failed"} == {"host_did_not_start"}
+    assert {
+        refusal["code"] for frame in frames if frame.event == "plan_check_failed" for refusal in frame.data["refusals"]
+    } == {"host_did_not_start"}
     assert not [thread for thread in threading.enumerate() if thread.name == "studio-job-activity"]
