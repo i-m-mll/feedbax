@@ -922,3 +922,13 @@ class ProducerChanged(
 class OutputUnreadable(Refusal, code="output_unreadable", text="The saved {output} cannot be read."):
     producer: Key
     output: Name
+
+
+class ProducerEndedWithout(
+    Refusal, code="producer_ended_without", text="The run this read waited on ended without making {outputs}.",
+):
+    """The job a waiting input's producer ran ended, and no job of that producer will make the items."""
+
+    producer: Key
+    job: Key
+    outputs: tuple[Name, ...]

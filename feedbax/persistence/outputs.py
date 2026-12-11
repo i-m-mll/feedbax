@@ -15,7 +15,8 @@ from pydantic import JsonValue
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.effective_success import (
     BoundMember, CheckpointModelSourceEvidence, CheckpointPublicationSource, CheckpointSeriesValue,
-    EvaluationSubjectValue, NotKeptProduct, Selection, Success, success_content_ref,
+    EvaluationSubjectValue, HeldTrainSubject, NotKeptProduct, Selection, Success, TerminalTrainSubject,
+    success_content_ref,
 )
 from feedbax.contracts.outputs import declared_output
 from feedbax.contracts.refusal import (
@@ -266,6 +267,35 @@ def _lineage(store: ImmutableArtifactBlobProvider, request: RequestId, attempt: 
         lineage.append(entry)
         attempt = binding.collected_resume or (binding.resume.run_id if binding.resume is not None else None)
     return tuple(lineage)
+
+
+def checkpoint_pin(
+    read: Read, results: tuple[Resolved, ...], store: SuccessView, *, gaps: bool = False,
+) -> HeldTrainSubject | TerminalTrainSubject | Pending | Refusal:
+    """What a consumer of a Train's checkpoints binds from ``resolve(read)``: the publications of the updates it
+    names, or the terminal Model of the receipt for ``Last``; the job to wait on while one is pending; else the first
+    refusal. With ``gaps``, an update not saved is left out, as a series records it."""
+    if (pending := next((result for result in results if isinstance(result, Pending)), None)) is not None:
+        return pending
+    refusals = [
+        result for result in results
+        if isinstance(result, Refusal) and not (gaps and isinstance(result, UpdateNotSaved))
+    ]
+    bound = [result for result in results if isinstance(result, Bound)]
+    if refusals or not bound:
+        return (refusals or [result for result in results if isinstance(result, Refusal)])[0]
+    if isinstance(read.items, Last):
+        (only,) = bound
+        assert isinstance(only.evidence, Selection)
+        return store.terminal_train_subject_at(only.evidence.receipt, read.producer)
+    sources = []
+    for item in bound:
+        if not isinstance(item.evidence, CheckpointModelSourceEvidence):
+            raise ValueError(f"Update {item.update} of {read.producer} is held only by its receipt")
+        sources.append(item.evidence)
+    return HeldTrainSubject(
+        producer=sources[0].producer, checkpoints=tuple(source.publication for source in sources),
+    )
 
 
 def bound_member(key: Name, bound: Bound) -> BoundMember:

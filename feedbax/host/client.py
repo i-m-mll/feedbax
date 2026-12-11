@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from feedbax.contracts.execution_target import HostRuntime
 from feedbax.host.io import OWNER_ENV, decode_line, encode, private_directory, socket_path
@@ -41,6 +41,9 @@ from feedbax.host.python import python_argv
 from feedbax.host.records import Admission, AdmissionItem, JobsSnapshot, TouchedRequests
 from feedbax.host.source import HostSource
 from feedbax.home import HOST_ROOT_VARIABLE, home_directory
+
+if TYPE_CHECKING:
+    from feedbax.persistence.outputs import HostFacts
 
 
 def default_root() -> Path:
@@ -484,7 +487,6 @@ class HostClient:
         start_host: bool = True,
         checkpoint_progress_root: str | None = None,
         checkpoint_objective_root: str | None = None,
-        terminal_train: tuple[str, list[str]] | None = None,
         checkpoint_admission: tuple[str, list[str]] | None = None,
         attempt_addresses: tuple[str, list[str]] | None = None,
         live_store_id: str | None = None,
@@ -517,7 +519,6 @@ class HostClient:
                 **({"states": list(states)} if states is not None else {}),
                 **({"launch_states": list(launch_states)} if launch_states is not None else {}),
                 **({"reading": list(reading)} if reading is not None else {}),
-                **({"terminal_train": list(terminal_train)} if terminal_train is not None else {}),
                 **({"checkpoint_admission": list(checkpoint_admission)} if checkpoint_admission is not None else {}),
                 **({"attempt_addresses": list(attempt_addresses)} if attempt_addresses is not None else {}),
                 **({"checkpoint_progress_root": checkpoint_progress_root} if checkpoint_progress_root is not None else {}),
@@ -527,12 +528,6 @@ class HostClient:
                 ),
             ),
         )
-        if subjects := snapshot.get("terminal_train_subjects"):
-            from feedbax.contracts.effective_success import TerminalTrainSubject
-
-            snapshot["terminal_train_subjects"] = {
-                attempt: TerminalTrainSubject.model_validate(pin) for attempt, pin in subjects.items()
-            }
         return snapshot
 
     def touched_requests(
@@ -550,6 +545,21 @@ class HostClient:
             "checkpoint_producer", project=project,
             manifest_root=manifest_root, request=request,
         ))
+
+    def train_facts(self, *, project: str, manifest_root: str, requests: Sequence[str]) -> "HostFacts":
+        """What the Host says of each Train request in a project's Store, for the resolver."""
+        from feedbax.persistence.outputs import HostFacts, HostJob
+
+        answer = cast(dict[str, dict], self._call(
+            "train_facts", project=project, manifest_root=manifest_root, requests=list(requests),
+        ))
+        return HostFacts(
+            jobs={
+                request: HostJob(fact["job"]["id"], None if (produces := fact["job"]["produces"]) is None else tuple(produces))
+                for request, fact in answer.items() if fact["job"] is not None
+            },
+            attempts={request: fact["attempt"] for request, fact in answer.items() if fact["attempt"] is not None},
+        )
 
     def stopped_checkpoint(self, job_id: str, *, project: str, manifest_root: str) -> int | None:
         return cast(int | None, self._call(

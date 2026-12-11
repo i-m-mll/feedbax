@@ -1711,10 +1711,8 @@ class Store:
         """Whether a reused result's Host state can have changed with an event on one of `requests`."""
         if request in requests:
             return True
-        if terminal is not None and terminal.anchor is not None:
-            anchor = self.get(terminal.anchor)
-            if anchor is None or anchor["request"] in requests:
-                return True
+        if terminal is not None and terminal.producer in requests:
+            return True
         return any(row[0] in requests for row in self.db.execute(
             "SELECT j.request FROM edges e JOIN jobs j ON j.id=e.parent WHERE e.job=?", (attempt,),
         ))
@@ -1753,17 +1751,9 @@ class Store:
             source = bound.evaluation_subject
             if source is None or source.terminal_receipt is None:
                 raise ValueError("The reused Evaluate does not bind a terminal Train product.")
-            if (anchor := expected.anchor) is None:
-                pin = terminal_train_subject(view.store, source.producer.id)
-            else:
-                producer = self.get(anchor)
-                if (
-                    producer is None or producer["project"] != project
-                    or producer["request"] != source.producer.id
-                    or json.loads(producer["data"]).get("manifest_root") != root
-                ):
-                    raise ValueError("The reused Evaluate names a different Train lineage.")
-                pin = self._terminal_train_for_anchor(anchor)
+            if source.producer.id != expected.producer:
+                raise ValueError("The reused Evaluate names a different Train.")
+            pin = terminal_train_subject(view.store, source.producer.id)
             if pin is None or pin.receipt != expected.receipt:
                 raise ValueError("The terminal Train receipt changed during admission.")
             if not EvaluationSubjectValue.model_validate(bound.descriptor).matches_terminal_model(pin.model.content):
@@ -2140,6 +2130,25 @@ class Store:
         return CurrentCheckpoints(self, self._success_view(manifest_root), project).native_anchor(request)
 
     @inspect_without_recording()
+    def train_facts(self, *, project: str, manifest_root: str, requests: list[str]) -> dict:
+        """What this Host says of each Train request in a project's Store: its live job with the updates it will save,
+        and its newest attempt, live or ended."""
+        from feedbax.host.current_checkpoints import CurrentCheckpoints
+
+        selection = CurrentCheckpoints(self, self._success_view(manifest_root), project)
+        facts = {}
+        for request in requests:
+            known = selection.host_facts(request)
+            job = known.jobs.get(request)
+            facts[request] = {
+                "job": None if job is None else {
+                    "id": job.id, "produces": None if job.produces is None else list(job.produces),
+                },
+                "attempt": known.attempts.get(request),
+            }
+        return facts
+
+    @inspect_without_recording()
     def _project_checkpoints(
         self, rows: list[dict], project: str, root: str, requests: list[str], *, include_producers: bool,
     ) -> tuple[dict, dict, dict, dict]:
@@ -2192,7 +2201,7 @@ class Store:
 
     def jobs_snapshot(
         self, *, checkpoint_progress_root: str | None = None,
-        checkpoint_objective_root: str | None = None, terminal_train: tuple[str, list[str]] | None = None,
+        checkpoint_objective_root: str | None = None,
         checkpoint_admission: tuple[str, list[str]] | None = None,
         attempt_addresses: tuple[str, list[str]] | None = None,
         held_store: str | None = None,
@@ -2242,18 +2251,6 @@ class Store:
                     and job["data"].get("placement_detail") is not None
                 ):
                     self._checkpoint_progress(job, include_objective=checkpoint_objective_root is not None)
-        if terminal_train is not None:
-            root, requests = terminal_train
-            requested = frozenset(requests)
-            subjects = {}
-            for job in snapshot["jobs"]:
-                if (
-                    job["request"] in requested and job["continues"] is None
-                    and job["data"].get("manifest_root") == root
-                    and (pin := self._terminal_train_for_anchor(job["id"])) is not None
-                ):
-                    subjects[job["id"]] = pin.model_dump(mode="json")
-            snapshot["terminal_train_subjects"] = subjects
         if checkpoint_admission is not None:
             project = filters.get("project")
             if project is None:
@@ -2383,10 +2380,6 @@ class Store:
         return result
 
     @inspect_without_recording()
-    def _terminal_train_for_anchor(self, anchor: str) -> TerminalTrainSubject | None:
-        binding = self._completion_candidate(anchor, terminal_model=True, current=True).binding
-        return TerminalTrainSubject.model_validate(binding["terminal"]) if binding is not None else None
-
     @inspect_without_recording()
     def _checkpoint_progress(self, job: dict, *, include_objective: bool) -> None:
         """Read the adjudicated Train path and its live point progress at the snapshot cursor."""

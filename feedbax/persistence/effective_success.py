@@ -179,6 +179,15 @@ class SuccessView:
     def terminal_train_subject(self, run: RequestId) -> TerminalTrainSubject | None:
         return terminal_train_subject(self.store, run)
 
+    def terminal_train_subject_at(
+        self, receipt: ContentObjectRef, request: RequestId, selection: ProductRef | None = None,
+    ) -> TerminalTrainSubject:
+        """The model product ``selection`` of ``request`` chooses in the committed receipt ``receipt``, by default its
+        last."""
+        from feedbax.persistence.evaluation_subject import terminal_train_subject_at
+
+        return terminal_train_subject_at(self.store, receipt, request, selection=selection)
+
     def evidence_objects(self, receipt: Success) -> tuple[ContentObjectRef, ...]:
         from feedbax.persistence.evidence import receipt_evidence_objects
 

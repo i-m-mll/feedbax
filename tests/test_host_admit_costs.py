@@ -149,17 +149,19 @@ def test_admitting_unchanged_reused_results_reads_the_index_once_and_no_receipt(
     assert counts["project"] == counts["history"] == counts["base"]
 
 
-@pytest.mark.parametrize("touched", ["request", "anchor"])
-def test_an_event_on_one_results_request_or_anchor_rechecks_that_result_alone(touched, tmp_path, monkeypatch):
+@pytest.mark.parametrize("touched", ["request", "producer"])
+def test_an_event_on_one_results_request_or_producer_rechecks_that_result_alone(touched, tmp_path, monkeypatch):
     saved = _Saved(tmp_path, SMALL)
     cursor = saved.cursor()
     terminal = {}
     if touched == "request":
         saved.queue("again", saved.runs["run-1"]["request_id"])
     else:
-        saved.queue("anchor", "train:lineage")
+        saved.queue("producer", "train:lineage")
         # A Store receipt that is not an Evaluate's binds no terminal Train, so its recheck refuses it.
-        terminal["run-1"] = TerminalReuse(ContentObjectRef.model_validate(saved.runs["run-1"]["reused_receipt"]), "anchor")
+        terminal["run-1"] = TerminalReuse(
+            ContentObjectRef.model_validate(saved.runs["run-1"]["reused_receipt"]), "train:lineage",
+        )
     with _reads(saved.blobs, monkeypatch) as reads:
         if touched == "request":
             admitted = saved.admit(cursor)

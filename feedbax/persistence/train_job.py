@@ -14,7 +14,7 @@ from feedbax.contracts.artifact_custody import (
 from feedbax.contracts.base import StrictModel, sha256_bytes
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
-from feedbax.contracts.effective_success import Bindings, CheckpointPublicationSource, HeldTrainSubject, RequestObject
+from feedbax.contracts.effective_success import Bindings, RequestObject
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef, read_store_closure_ref
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
@@ -319,35 +319,6 @@ def read_held_lineage(store: ImmutableArtifactBlobProvider, request: str) -> tup
     if any(entry.request.id != request for entry in lineage):
         raise ValueError("Held Train progress names a different request")
     return tuple(lineage)
-
-
-def held_train_subject(
-    store: ImmutableArtifactBlobProvider, request: str, lineage: tuple[TrainJobEntry, ...], coordinates: tuple[int, ...],
-) -> HeldTrainSubject:
-    """Pin the requested updates of a request's held lineage (from ``read_held_lineage``) as retained checkpoints."""
-    from feedbax.persistence.checkpoint_publication import read_retained_checkpoint
-    from feedbax.persistence.method_checkpoint import verify_method_checkpoint_content
-
-    if not lineage:
-        raise FileNotFoundError(f"No held checkpoint for Train request {request!r}")
-    held = {
-        checkpoint.pointer.completed_updates: (checkpoint, entry)
-        for entry in reversed(lineage) for checkpoint in entry.checkpoints
-    }
-    if absent := [update for update in coordinates if update not in held]:
-        raise FileNotFoundError(f"Updates {absent} of {request!r} are not held")
-    sources = []
-    for update in coordinates:
-        checkpoint, entry = held[update]
-        verify_method_checkpoint_content(store, checkpoint.pointer, checkpoint.content)
-        members = {file.relative_path: file.object for file in store.get_tree(checkpoint.content.tree).files}
-        source = CheckpointPublicationSource(
-            pointer=checkpoint.pointer, transaction=members[checkpoint.pointer.manifest_relative_path],
-            train_binding=entry.binding,
-        )
-        read_retained_checkpoint(store, source, entry.request)
-        sources.append(source)
-    return HeldTrainSubject(producer=lineage[0].request, checkpoints=tuple(sources))
 
 
 def _entry_ref(closure: StoreClosureRef, expected: ContentObjectRef | None) -> ContentObjectRef:

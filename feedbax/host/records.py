@@ -1,21 +1,18 @@
 """Typed Host admission and snapshot records above the worker bootstrap boundary."""
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from pydantic import TypeAdapter
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.host.protocol import Disposition, HostCursor, Job, JsonObject, ReusePolicy
 
-if TYPE_CHECKING:
-    from feedbax.contracts.effective_success import TerminalTrainSubject
-
-
 @dataclass(frozen=True, slots=True)
 class TerminalReuse:
     receipt: ContentObjectRef
-    anchor: str | None
+    producer: str
+    """The Train request whose terminal Model the reused Evaluate read."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,7 +79,6 @@ class JobsSnapshot(TypedDict):
     requests: NotRequired[list[str]]
     """With a read of named requests, the requests whose jobs it holds in full."""
     attempt_addresses: NotRequired[dict[str, list[str]]]
-    terminal_train_subjects: NotRequired[dict[str, "TerminalTrainSubject"]]
     checkpoint_differences: NotRequired[dict[str, JsonObject]]
     checkpoint_catalogs: NotRequired[dict[str, list[int]]]
     """The coordinates each current Train producer publishes, native or held in the Store, by request."""
