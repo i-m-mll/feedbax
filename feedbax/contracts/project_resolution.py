@@ -48,6 +48,7 @@ from feedbax.contracts.project import (
     StepBase,
     StepKind,
     json_pointer_parts,
+    value_at,
     member_name,
 )
 from feedbax.contracts.project_inputs import (
@@ -334,22 +335,6 @@ class _Problem(Exception):
         super().__init__(detail)
 
 
-def _select(value: Any, parts: tuple[str, ...]) -> Any:
-    for part in parts:
-        if isinstance(value, dict):
-            value = value[part]
-        elif isinstance(value, list) and (
-            part == "0" or part.isascii() and part.isdigit() and not part.startswith("0")
-        ):
-            try:
-                value = value[int(part)]
-            except (IndexError, ValueError):
-                raise KeyError(part) from None
-        else:
-            raise KeyError(part)
-    return value
-
-
 def _read_external(
     base: ExternalBase, external: Callable[[str], bytes | None] | None, path: str,
     *, step: str | None, document: str | None = None,
@@ -375,10 +360,10 @@ def _read_external(
         payload = strict_json_loads(data, ref=base.path)
     except (ValueError, UnicodeError) as error:
         raise problem(ResolutionCode.BAD_EXTERNAL_CONTENT, "path", str(error)) from error
-    try:
-        return _select(payload, json_pointer_parts(base.pointer))
-    except KeyError as error:
-        raise problem(ResolutionCode.BAD_POINTER, "pointer", base.pointer or "") from error
+    found, value = value_at(payload, json_pointer_parts(base.pointer))
+    if not found:
+        raise problem(ResolutionCode.BAD_POINTER, "pointer", base.pointer or "")
+    return value
 
 
 def _pack(value: Any, path: str, step: str | None) -> Any:
@@ -767,16 +752,16 @@ class _Documents:
                     pin, _read_external(pin, self.external, path, step=self.step, document=name),
                 )
             payload = self.pinned[name][1]
-        try:
-            return _select(payload, json_pointer_parts(reference.pointer))
-        except KeyError as error:
+        found, value = value_at(payload, json_pointer_parts(reference.pointer))
+        if not found:
             raise _Problem(
                 ResolutionCode.BAD_POINTER,
                 path,
                 reference.pointer or "",
                 step=self.step,
                 document=reference.document,
-            ) from error
+            )
+        return value
 
     def _follow(
         self,
@@ -926,9 +911,8 @@ class _Documents:
                 return shape.source
             return first_source(shape)
         part, *rest = parts
-        try:
-            child = _select(value, (part,))
-        except KeyError:
+        found, child = value_at(value, (part,))
+        if not found:
             return None
         child_shape = shape.child(part) if isinstance(shape, ValueSource) else source_at(shape, (part,))
         return self.source_leaf(child, child_shape, tuple(rest), f"{path}.{part}", active)
@@ -1563,11 +1547,8 @@ class _Resolver:
             )
         if check_requires:
             for path in state.requires:
-                try:
-                    if _select(payload, tuple(path.split("."))) is not None:
-                        continue
-                except KeyError:
-                    pass
+                if value_at(payload, path.split("."))[1] is not None:
+                    continue
                 raise _Problem(
                     ResolutionCode.UNBOUND_REQUIRED,
                     path,

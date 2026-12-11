@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Annotated, Any, Literal, Protocol
 
 from pydantic import Field, JsonValue, StringConstraints, TypeAdapter, field_validator, model_validator
@@ -49,6 +49,26 @@ def json_pointer_parts(pointer: str | None) -> tuple[str, ...]:
     if not pointer:
         return ()
     return tuple(token.replace("~1", "/").replace("~0", "~") for token in pointer[1:].split("/"))
+
+
+def value_at(root: object, parts: Iterable[str]) -> tuple[bool, Any]:
+    """Whether a JSON value holds a member at the decoded path ``parts``, and that member, or ``None``.
+
+    A list member is named by its index without leading zeros, as in a JSON Pointer.
+    """
+    value = root
+    for part in parts:
+        if isinstance(value, dict) and part in value:
+            value = value[part]
+        elif isinstance(value, list) and _is_index(part) and int(part) < len(value):
+            value = value[int(part)]
+        else:
+            return False, None
+    return True, value
+
+
+def _is_index(part: str) -> bool:
+    return part == "0" or (part.isascii() and part.isdigit() and not part.startswith("0"))
 
 
 class SetProjectValue(StrictModel):

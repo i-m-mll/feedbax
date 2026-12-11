@@ -60,7 +60,7 @@ from feedbax.contracts.project import (
     DifferenceNotApplied, Differences, Document, DocumentReference, InlineBase, LoadedModelDocument, Payload, Project, RootDocument, Step,
     StepBase, StepKind,
     apply_differences, base_chain, diff, json_pointer_parts, member_name, nearest_shared_base, step_keep, step_set_fields,
-    step_text,
+    step_text, value_at,
 )
 from feedbax.contracts.run_rule import RuleRefusal, bind_metric_conditions, not_swept, swept_values
 from feedbax.contracts.project_storage import (
@@ -113,7 +113,6 @@ from feedbax.contracts.project_resolution import (
     composed_document_sources,
     compose_step,
     reference_write_target,
-    _select,
 )
 from feedbax.contracts.result_address import (
     AddressProblem, ElementHolders, analyze_cards, payload_elements, shared_element_keys,
@@ -1615,18 +1614,6 @@ def _planned_bindings(row: PlannedRow | None) -> Mapping[str, tuple[PlannedInput
     return None
 
 
-def _payload_at(payload: object, path: str) -> tuple[bool, JsonValue]:
-    value = payload
-    for part in path.split("."):
-        if isinstance(value, dict) and part in value:
-            value = value[part]
-        elif isinstance(value, list) and part.isdigit() and int(part) < len(value):
-            value = value[int(part)]
-        else:
-            return False, None
-    return True, cast(JsonValue, value)
-
-
 def _followed_value_shape(value: object) -> FollowedValue | None:
     """A composed value of exactly the followed shape, which is never a literal where a value may follow."""
     if isinstance(value, FollowedValue):
@@ -1722,7 +1709,9 @@ def _with_producer_model(
             continue
         path = tuple(slot.removeprefix("payload.").split("."))
         if path != main:
-            selected = _select(data, json_pointer_parts(document_pointers.get(slot)))
+            found, selected = value_at(data, json_pointer_parts(document_pointers.get(slot)))
+            if not found:
+                raise KeyError(slot)
             apply_value_patch_in_place(draft, path, "replace", selected, path=slot)
     return draft
 
@@ -7113,7 +7102,7 @@ class _Compiler:
         payload = self.followed_payload(producer)
         if payload is None:
             return f"{self.row_title(producer)} has a Problem, so its {value.value} is not known."
-        found, read = _payload_at(payload, value.value)
+        found, read = value_at(payload, value.value.split("."))
         if not found:
             kind = self.variants[producer.variant].steps[producer.step].kind
             basis = (
@@ -7121,7 +7110,7 @@ class _Compiler:
                 else declared_basis(step_inline_model(kind, payload), payload, (tuple(value.value.split(".")),),
                                     registries=self.regions)
             )
-            found, read = _payload_at(basis, value.value)
+            found, read = value_at(basis, value.value.split("."))
         if not found:
             return f"{self.row_title(producer)} has no {value.value}."
         return read

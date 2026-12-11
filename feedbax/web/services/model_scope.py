@@ -7,7 +7,7 @@ from pydantic import JsonValue
 
 from feedbax.contracts.project_sweep import patched_set_fields
 from feedbax.contracts.model_edit import ListedRuns, ModelEditAsked, ModelEditRequest, SetField
-from feedbax.contracts.project import Project, SetDocumentValue, step_set_fields
+from feedbax.contracts.project import Project, SetDocumentValue, step_set_fields, value_at
 from feedbax.contracts.project_resolution import ProjectDiagnostic, RunKey, compose_document
 from feedbax.contracts.project_sources import ValueSource, pointer
 from feedbax.contracts.result_address import family_documents
@@ -62,25 +62,13 @@ def _selected(plan: ProjectPlan, body: ModelEditRequest, variant: str) -> frozen
     return frozenset(row.key for row in plan.rows if row.key.variant == variant and row.key.step in steps)
 
 
-def _read_field(model: object, parts: tuple[str, ...]) -> JsonValue:
-    value = model
-    for part in parts:
-        if isinstance(value, dict):
-            value = value.get(part)
-        elif isinstance(value, list) and part.isdigit() and int(part) < len(value):
-            value = value[int(part)]
-        else:
-            return None
-    return value
-
-
 def _overridden_fields(
     project: Project, plan: ProjectPlan, body: ModelEditRequest, selected: frozenset[RunKey],
     operation: SetField, after: dict, regions: StoredRegionResolver,
 ) -> tuple[frozenset[RunKey], list[tuple[StoreKind, str, str, StoredEdit]]]:
     parts = operation.address.stored_path()
     path = pointer(parts)
-    value = _read_field(after, parts)
+    value = value_at(after, parts)[1]
     field = f"/payload/trial_documents/model{path}"
     remaining = set(selected)
     sources: dict[ValueSource, JsonValue] = {}
@@ -92,7 +80,7 @@ def _overridden_fields(
             or origin.kind == "document" and origin.axis is not None and origin.value is not None
         ):
             remaining.discard(key)
-            sources[origin] = _read_field(_observed_model(plan, project, key, body.document, regions), parts)
+            sources[origin] = value_at(_observed_model(plan, project, key, body.document, regions), parts)[1]
     alternatives = []
     for source, before in sources.items():
         if source.kind == "document":
