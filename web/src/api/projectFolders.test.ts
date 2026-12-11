@@ -123,17 +123,17 @@ describe('Studio project folder HTTP contracts', () => {
     const bad = snapshot();
     const train = bad.project.steps!.train;
     Object.assign(train.base, { unsupported: true });
-    const detail = { message: 'The presentation changed', current: 'd'.repeat(64), resource: 'presentation' };
+    const refusals = [{ code: 'revision_changed', current: 'd'.repeat(64), resource: 'presentation' }];
     const fetch = vi.fn()
       .mockResolvedValueOnce(Response.json(document('reaches', bad)))
-      .mockResolvedValueOnce(Response.json({ detail }, { status: 409 }));
+      .mockResolvedValueOnce(Response.json({ refusals }, { status: 409 }));
     vi.stubGlobal('fetch', fetch);
 
     await expect(openProjectFolder('reaches')).rejects.toMatchObject({ kind: 'response' });
     await expect(writeProjectPresentation('reaches', {
       revision: presentationRevision,
       presentation: { groups: [{ name: 'Calibration', collapsed: true }] },
-    })).rejects.toMatchObject({ kind: 'http', status: 409, detail });
+    })).rejects.toMatchObject({ kind: 'http', status: 409, refusals });
     expect(fetch).toHaveBeenLastCalledWith('/api/projects/reaches/presentation', expect.objectContaining({
       method: 'PUT',
       cache: 'no-store',

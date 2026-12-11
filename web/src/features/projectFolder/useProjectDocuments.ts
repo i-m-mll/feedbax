@@ -1,7 +1,7 @@
 import { useState, useSyncExternalStore } from 'react';
 import { importLoadedModel } from '@/api/projectFolders';
 import { catalogEntries, chooseStudioDocument, useAuthoringCatalog } from '@/api/studioAuthoring';
-import { landsOnGesture } from '@/api/request';
+import { concernsProject } from '@/api/request';
 import { shownError } from '@/api/shownErrors';
 import {
   studioAccessibleName, studioName, type StudioNameId,
@@ -196,7 +196,7 @@ export function useProjectDocuments({ editor, documents: shown, stepId, run, sco
       if (outcome.status === 'imported') onLoaded?.(outcome.document);
       else setUnfit({ model, problems: importProblems(outcome) });
     } catch (error) {
-      if (landsOnGesture(error)) setUnfit({ model, problems: [shownError(error)] });
+      if (!concernsProject(error)) setUnfit({ model, problems: [shownError(error)] });
       else onError(error);
     }
   }
@@ -217,7 +217,7 @@ export function useProjectDocuments({ editor, documents: shown, stepId, run, sco
     try {
       return await editor.command(work);
     } catch (error) {
-      if (landsOnGesture(error)) refuse(role, shownError(error));
+      if (!concernsProject(error)) refuse(role, shownError(error));
       else onError(error);
     }
   }

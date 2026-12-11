@@ -9,7 +9,7 @@ from uuid import UUID
 
 import orjson
 
-from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Header, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
@@ -75,11 +75,12 @@ from feedbax.contracts.studio_project import StudioProjectPlanChanged
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
-from feedbax.host import HostError, logs
-from feedbax.jobs import JobConflict, JobNotFound, JobService, stream_events
-from feedbax.orchestration.session import ProviderUnreachable, SessionError
+from feedbax.host import logs
+from feedbax.contracts.refusal import MachineApprovalUnavailable, MachineQuoteUnapproved, ReplayStartAfterBoundary, Refused, SessionRefused
+from feedbax.jobs import JobService, stream_events
+from feedbax.orchestration.session import SessionError
 from feedbax.web.api.projects import ProjectRevisionWatch, _project_response
-from feedbax.web.services.job_activity import FollowerStopped, HostEvent, JobActivity, studio_cursor
+from feedbax.web.services.job_activity import HostEvent, JobActivity, studio_cursor
 from feedbax.web.services.plan_step_events import PlanStepEvent
 from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection, saved_step_guards
 from feedbax.web.services.remote_runs import ProjectRemoteRuns
@@ -138,13 +139,8 @@ def _activity(request: Request) -> JobActivity:
     return request.app.state.job_activity
 
 
-def _activity_error(exc: FollowerStopped) -> HTTPException:
-    return HTTPException(503, detail={"code": "job_activity_stopped", "message": str(exc)})
-
-
-def _host_error(exc: HostError) -> HTTPException:
-    status = 503 if exc.code in {"unavailable", "disconnected", "protocol_version", "runtime_unavailable"} else 409
-    return HTTPException(status, detail={"code": exc.code, "message": str(exc)})
+def _session_refused(exc: SessionError) -> Refused:
+    return Refused(SessionRefused(detail=str(exc)))
 
 
 class _Sent(Response):
@@ -160,24 +156,18 @@ class _Sent(Response):
 def saved_train_runs(project_id: ProjectName, revision: Sha256, request: Request, response: Response) -> _Sent:
     """At once, each step's latest checked statuses and the others pending; starts a check whose steps arrive as
     ``plan_step_checked`` events."""
-    try:
-        return _Sent(_project_response(
-            response, lambda: request.app.state.project_plan.check(project_id, revision=revision),
-        ), headers=dict(response.headers))
-    except HostError as exc:
-        raise _host_error(exc) from exc
+    return _Sent(_project_response(
+        response, lambda: request.app.state.project_plan.check(project_id, revision=revision),
+    ), headers=dict(response.headers))
 
 
 @router.get("/projects/{project_id}/jobs/{job_id}/stopped-checkpoint")
 def stopped_checkpoint(
     project_id: ProjectName, job_id: str, revision: Sha256, request: Request, response: Response,
 ) -> StudioStoppedCheckpoint:
-    try:
-        return _project_response(response, lambda: request.app.state.project_plan.stopped_checkpoint(
-            project_id, revision=revision, job_id=job_id,
-        ))
-    except HostError as exc:
-        raise _host_error(exc) from exc
+    return _project_response(response, lambda: request.app.state.project_plan.stopped_checkpoint(
+        project_id, revision=revision, job_id=job_id,
+    ))
 
 
 @router.get("/projects/{project_id}/plan-structure", response_model=StudioPlanStructure)
@@ -191,12 +181,9 @@ def plan_structure(project_id: ProjectName, revision: Sha256, request: Request, 
 def plan_step(
     project_id: ProjectName, revision: Sha256, variant: str, step: str, request: Request, response: Response,
 ) -> StudioPlanStepCompiled:
-    try:
-        return _project_response(response, lambda: request.app.state.project_plan.step_structure(
-            project_id, revision=revision, variant=variant, step=step,
-        ))
-    except LookupError as exc:
-        raise HTTPException(404, detail=str(exc)) from exc
+    return _project_response(response, lambda: request.app.state.project_plan.step_structure(
+        project_id, revision=revision, variant=variant, step=step,
+    ))
 
 
 @router.get("/projects/{project_id}/run-followed", response_model_exclude_unset=True)
@@ -204,12 +191,9 @@ def run_followed(
     project_id: ProjectName, revision: Sha256, variant: str, step: str, row: str, request: Request, response: Response,
 ) -> StudioRunFollowed:
     """What one run follows, read when a followed field is shown."""
-    try:
-        return _project_response(response, lambda: request.app.state.project_plan.run_followed(
-            project_id, revision=revision, variant=variant, step=step, row=row,
-        ))
-    except LookupError as exc:
-        raise HTTPException(404, detail=str(exc)) from exc
+    return _project_response(response, lambda: request.app.state.project_plan.run_followed(
+        project_id, revision=revision, variant=variant, step=step, row=row,
+    ))
 
 
 @router.get("/projects/{project_id}/step-runs", response_model=StudioSavedTrainRuns)
@@ -217,26 +201,18 @@ def step_runs(
     project_id: ProjectName, revision: Sha256, variant: str, step: str, request: Request, response: Response,
 ) -> _Sent:
     """One step's checked runs, read now; starts no check."""
-    try:
-        return _Sent(_project_response(response, lambda: request.app.state.project_plan.step_runs(
-            project_id, revision=revision, variant=variant, step=step,
-        )), headers=dict(response.headers))
-    except LookupError as exc:
-        raise HTTPException(404, detail=str(exc)) from exc
-    except HostError as exc:
-        raise _host_error(exc) from exc
+    return _Sent(_project_response(response, lambda: request.app.state.project_plan.step_runs(
+        project_id, revision=revision, variant=variant, step=step,
+    )), headers=dict(response.headers))
 
 
 @router.get("/projects/{project_id}/step-trials")
 def step_trials(
     project_id: ProjectName, revision: Sha256, variant: str, step: str, request: Request, response: Response,
 ) -> StudioStepTrials:
-    try:
-        return _project_response(response, lambda: request.app.state.project_plan.step_trials(
-            project_id, revision=revision, variant=variant, step=step,
-        ))
-    except HostError as exc:
-        raise _host_error(exc) from exc
+    return _project_response(response, lambda: request.app.state.project_plan.step_trials(
+        project_id, revision=revision, variant=variant, step=step,
+    ))
 
 
 @router.post("/projects/{project_id}/run-details")
@@ -244,12 +220,9 @@ def run_details(
     project_id: ProjectName, body: StudioRunDetailsRead, request: Request, response: Response,
 ) -> StudioRunDetails:
     """The detail of the saved results of the runs a window shows."""
-    try:
-        return _project_response(response, lambda: request.app.state.project_plan.run_details(
-            project_id, revision=body.revision, keys=[RunKey(key.variant, key.step, key.row) for key in body.keys],
-        ))
-    except HostError as exc:
-        raise _host_error(exc) from exc
+    return _project_response(response, lambda: request.app.state.project_plan.run_details(
+        project_id, revision=body.revision, keys=[RunKey(key.variant, key.step, key.row) for key in body.keys],
+    ))
 
 
 @router.post("/projects/{project_id}/train-runs", status_code=202)
@@ -258,7 +231,7 @@ def run_saved_train(
     background: BackgroundTasks,
 ) -> StudioJobSubmission:
     if body.target != LOCAL_TARGET_ID:
-        raise HTTPException(409, detail="Review and approve the machine quote first.")
+        raise Refused(MachineQuoteUnapproved())
     folders = request.app.state.project_folders
 
     def admit() -> StudioJobSubmission:
@@ -272,24 +245,14 @@ def run_saved_train(
             again=ran if body.again else (), until=body.until,
         )
 
-    try:
-        submission = _project_response(response, admit)
-    except JobConflict as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
-    except HostError as exc:
-        raise _host_error(exc) from exc
+    submission = _project_response(response, admit)
     _activity(request).advance()
     background.add_task(_jobs(request).warm)
     return submission
 
 
 def _side_run_response[Result](response: Response, request: Request, operation: Callable[[SideRuns], Result]) -> Result:
-    try:
-        return _project_response(response, lambda: operation(request.app.state.side_runs))
-    except JobConflict as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
-    except HostError as exc:
-        raise _host_error(exc) from exc
+    return _project_response(response, lambda: operation(request.app.state.side_runs))
 
 
 @router.get("/projects/{project_id}/side-runs", response_model_exclude_unset=True)
@@ -341,12 +304,7 @@ def dismiss_side_run(project_id: ProjectName, side_run: str, request: Request, r
 def _keeping_response[Result](
     response: Response, request: Request, operation: Callable[[ResultKeeping], Result],
 ) -> Result:
-    try:
-        return _project_response(response, lambda: operation(request.app.state.result_keeping))
-    except JobConflict as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
-    except HostError as exc:
-        raise _host_error(exc) from exc
+    return _project_response(response, lambda: operation(request.app.state.result_keeping))
 
 
 @router.post("/projects/{project_id}/result-keeping/edit")
@@ -413,7 +371,7 @@ def result_hold(project_id: ProjectName, body: StudioResultHoldRequest, request:
 def _remote_runs(request: Request) -> ProjectRemoteRuns:
     remote = request.app.state.remote_runs
     if remote is None:
-        raise HTTPException(503, detail="Machine approval is unavailable.")
+        raise Refused(MachineApprovalUnavailable())
     return remote
 
 
@@ -429,8 +387,8 @@ def quote_saved_run(
 
     try:
         return _project_response(response, quote)
-    except (JobConflict, SessionError) as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
+    except SessionError as exc:
+        raise _session_refused(exc) from exc
 
 
 class _ApprovalResponse(Response):
@@ -454,10 +412,8 @@ def approve_saved_run(
         fresh = _project_response(
             response, lambda: remote.approve(request.app.state.project_folders, project_id, body.quote),
         )
-    except (JobConflict, SessionError) as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
-    except HostError as exc:
-        raise _host_error(exc) from exc
+    except SessionError as exc:
+        raise _session_refused(exc) from exc
     result = StudioMachineApprovalReceipt(session_id=body.quote)
     if fresh:
         return _ApprovalResponse(result, response.headers, lambda: remote.acknowledge_opening(body.quote))
@@ -468,7 +424,7 @@ def approve_saved_run(
 def saved_evaluation_replay(
     project_id: ProjectName, body: StudioSavedEvaluationReplayRequest, request: Request, response: Response,
 ) -> StudioTrialReplayResponse:
-    return _evaluation_response(
+    return _project_response(
         response, lambda: request.app.state.project_plan.evaluation_replay(project_id, body),
     )
 
@@ -478,38 +434,20 @@ def saved_light_product(
     project_id: ProjectName, revision: Sha256, job_id: str, role: str, member: str, request: Request,
 ) -> Response:
     response = Response()
-    try:
-        product = _project_response(response, lambda: request.app.state.project_plan.light_product(
-            project_id, revision, job_id, role, member,
-        ))
-    except JobNotFound as exc:
-        raise HTTPException(404, detail="Product is absent from the saved Plan.") from exc
-    except JobConflict as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
-    except HostError as exc:
-        raise _host_error(exc) from exc
+    product = _project_response(response, lambda: request.app.state.project_plan.light_product(
+        project_id, revision, job_id, role, member,
+    ))
     headers = {"Cache-Control": response.headers["cache-control"], "X-Content-Type-Options": "nosniff"}
     if product.content_security_policy is not None:
         headers["Content-Security-Policy"] = product.content_security_policy
     return Response(product.content, media_type=product.media_type, headers=headers)
 
 
-def _operation_product_response[Result](response: Response, read: Callable[[], Result]) -> Result:
-    try:
-        return _project_response(response, read)
-    except JobNotFound as exc:
-        raise HTTPException(404, detail="Data is absent from the saved operation product.") from exc
-    except JobConflict as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
-    except HostError as exc:
-        raise _host_error(exc) from exc
-
-
 @router.get("/projects/{project_id}/operation-products/{revision}/{job_id}/{role}", response_model_exclude_none=True)
 def saved_operation_dataset(
     project_id: ProjectName, revision: Sha256, job_id: str, role: str, request: Request, response: Response,
 ) -> DatasetDescriptor:
-    return _operation_product_response(response, lambda: request.app.state.project_plan.operation_dataset(
+    return _project_response(response, lambda: request.app.state.project_plan.operation_dataset(
         project_id, revision, job_id, role,
     ))
 
@@ -520,7 +458,7 @@ def saved_operation_dataset_page(
     field: Annotated[str, Query(min_length=1)], offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=MAX_OPERATION_DATASET_PAGE)] = 128,
 ) -> StudioOperationDatasetPage:
-    return _operation_product_response(response, lambda: request.app.state.project_plan.operation_dataset_page(
+    return _project_response(response, lambda: request.app.state.project_plan.operation_dataset_page(
         project_id, revision, job_id, role, field=field, offset=offset, limit=limit,
     ))
 
@@ -529,14 +467,7 @@ def saved_operation_dataset_page(
 def saved_figure_mean(
     project_id: ProjectName, body: StudioSavedFigureMeanRequest, request: Request, response: Response,
 ) -> Response:
-    try:
-        product = _project_response(response, lambda: request.app.state.project_plan.figure_mean(project_id, body))
-    except JobNotFound as exc:
-        raise HTTPException(404, detail="Figure is absent from the saved Plan.") from exc
-    except JobConflict as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
-    except HostError as exc:
-        raise _host_error(exc) from exc
+    product = _project_response(response, lambda: request.app.state.project_plan.figure_mean(project_id, body))
     return Response(
         product.content, media_type=product.media_type,
         headers={"Cache-Control": response.headers["cache-control"], "X-Content-Type-Options": "nosniff"},
@@ -547,32 +478,16 @@ def saved_figure_mean(
 def saved_evaluation_objective(
     project_id: ProjectName, body: StudioSavedEvaluationRead, request: Request, response: Response,
 ) -> StudioEvaluationObjectiveSeries:
-    return _evaluation_response(
+    return _project_response(
         response, lambda: request.app.state.project_plan.evaluation_objective(project_id, body),
     )
 
 
-def _evaluation_response[T](response: Response, read: Callable[[], T]) -> T:
-    try:
-        return _project_response(response, read)
-    except JobNotFound as exc:
-        raise HTTPException(404, detail="Evaluate receipt is absent from the saved Plan.") from exc
-    except JobConflict as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
-    except HostError as exc:
-        raise _host_error(exc) from exc
-
-
 @router.get("/jobs")
 def list_jobs(request: Request, project: str | None = None) -> StudioJobSnapshot:
-    try:
-        snapshot = _activity(request).snapshot(project=project)
-        remote = request.app.state.remote_runs
-        return remote.snapshot(snapshot, project=project) if remote is not None else snapshot
-    except FollowerStopped as exc:
-        raise _activity_error(exc) from exc
-    except HostError as exc:
-        raise _host_error(exc) from exc
+    snapshot = _activity(request).snapshot(project=project)
+    remote = request.app.state.remote_runs
+    return remote.snapshot(snapshot, project=project) if remote is not None else snapshot
 
 
 @router.get("/jobs/{job_id}/training-metrics", response_model=StudioTrainMetricHistory)
@@ -583,26 +498,16 @@ def train_metric_history(
     request: Request,
     response: Response,
 ) -> Response:
-    try:
-        store = _project_response(response, lambda: request.app.state.project_folders.read_authored_snapshot(
-            project, revision=None,
-        ).store_path)
-        history = _jobs(request).read_train_metric_history(store=store, job_id=job_id, intervals=intervals)
-        return Response(orjson.dumps(history, option=orjson.OPT_SERIALIZE_NUMPY), media_type="application/json")
-    except JobNotFound as exc:
-        raise HTTPException(404, detail="No completed Train metric history for this attempt.") from exc
-    except JobConflict as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
-    except HostError as exc:
-        raise _host_error(exc) from exc
+    store = _project_response(response, lambda: request.app.state.project_folders.read_authored_snapshot(
+        project, revision=None,
+    ).store_path)
+    history = _jobs(request).read_train_metric_history(store=store, job_id=job_id, intervals=intervals)
+    return Response(orjson.dumps(history, option=orjson.OPT_SERIALIZE_NUMPY), media_type="application/json")
 
 
 @router.get("/jobs/{job_id}/frame", response_model=StudioRunFrame)
 def job_frame(job_id: str, request: Request) -> Response:
-    try:
-        frame = _jobs(request).host.job_frame(job_id)
-    except HostError as exc:
-        raise _host_error(exc) from exc
+    frame = _jobs(request).host.job_frame(job_id)
     return Response(orjson.dumps({"frame": frame}), media_type="application/json")
 
 
@@ -616,10 +521,7 @@ def job_log(
 ) -> Response:
     """At most `limit` bytes of a job's log: its last lines, or with `start` those after it, waiting up to `wait`
     seconds for them."""
-    try:
-        part = _jobs(request).host.job_log(job_id, start=start, limit=limit, wait=wait)
-    except HostError as exc:
-        raise _host_error(exc) from exc
+    part = _jobs(request).host.job_log(job_id, start=start, limit=limit, wait=wait)
     return Response(orjson.dumps(part), media_type="application/json")
 
 
@@ -637,9 +539,7 @@ def stop_jobs(body: StudioJobStopRequest, request: Request) -> list[StudioJobSto
             else _jobs(request).stop(body.job_ids, body.mode)
         )
     except SessionError as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
-    except HostError as exc:
-        raise _host_error(exc) from exc
+        raise _session_refused(exc) from exc
     _activity(request).advance()
     return stopped
 
@@ -653,30 +553,19 @@ def resume_job(job_id: str, body: StudioJobResumeRequest, request: Request) -> S
             remote.resume(_jobs(request), job_id, body.token, until=body.until, guards=guards) if remote is not None
             else _jobs(request).resume(job_id, body.token, until=body.until, guards=guards)
         )
-    except JobNotFound as exc:
-        raise HTTPException(404, detail="Unknown job") from exc
-    except (JobConflict, SessionError) as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
-    except HostError as exc:
-        raise _host_error(exc) from exc
+    except SessionError as exc:
+        raise _session_refused(exc) from exc
     _activity(request).advance()
     return resumed
 
 
 @router.post("/jobs/{job_id}/seen")
 def acknowledge_job(job_id: str, request: Request) -> StudioActivityJob:
-    try:
-        remote = request.app.state.remote_runs
-        seen = (
-            remote.acknowledge(_jobs(request), job_id) if remote is not None
-            else _jobs(request).acknowledge(job_id)
-        )
-    except JobNotFound as exc:
-        raise HTTPException(404, detail="Unknown job") from exc
-    except JobConflict as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
-    except HostError as exc:
-        raise _host_error(exc) from exc
+    remote = request.app.state.remote_runs
+    seen = (
+        remote.acknowledge(_jobs(request), job_id) if remote is not None
+        else _jobs(request).acknowledge(job_id)
+    )
     _activity(request).put(seen)
     return seen
 
@@ -694,12 +583,8 @@ def list_sessions(request: Request) -> list[StudioLocalSession | StudioRemoteSes
 def close_session(session_id: UUID, request: Request) -> None:
     try:
         _remote_runs(request).close(session_id)
-    except JobNotFound as exc:
-        raise HTTPException(404, detail="Unknown machine") from exc
     except SessionError as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
-    except HostError as exc:
-        raise _host_error(exc) from exc
+        raise _session_refused(exc) from exc
 
 
 @router.put("/machine-spending", status_code=204)
@@ -707,8 +592,8 @@ def change_machine_spending(body: StudioSpendingChange, request: Request) -> Non
     """Change how machine spending is approved; the owner confirms with Touch ID."""
     try:
         _remote_runs(request).change_spending(body)
-    except (JobConflict, SessionError) as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
+    except SessionError as exc:
+        raise _session_refused(exc) from exc
 
 
 @router.post("/runpod-account/email-code")
@@ -716,8 +601,8 @@ def send_runpod_email_code(body: RunPodEmailCode, request: Request) -> RunPodEma
     """Ask RunPod to email a sign-in code; the code is then checked as the ``email_code`` method."""
     try:
         return _remote_runs(request).send_runpod_email_code(body)
-    except (JobConflict, SessionError) as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
+    except SessionError as exc:
+        raise _session_refused(exc) from exc
 
 
 @router.post("/runpod-account/check")
@@ -727,24 +612,24 @@ def check_runpod_account(
     """Read the RunPod account a connect method reaches; nothing is kept until it is connected."""
     try:
         return _remote_runs(request).check_runpod_account(body)
-    except (JobConflict, SessionError) as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
+    except SessionError as exc:
+        raise _session_refused(exc) from exc
 
 
 @router.post("/runpod-account/connect")
 def connect_runpod_account(body: RunPodAccountConnect, request: Request) -> RunPodAccountOutcome:
     try:
         return _remote_runs(request).connect_runpod_account(body.candidate)
-    except (JobConflict, SessionError) as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
+    except SessionError as exc:
+        raise _session_refused(exc) from exc
 
 
 @router.post("/runpod-account/disconnect")
 def disconnect_runpod_account(request: Request) -> RunPodAccountOutcome:
     try:
         return _remote_runs(request).disconnect_runpod_account()
-    except (JobConflict, SessionError) as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
+    except SessionError as exc:
+        raise _session_refused(exc) from exc
 
 
 @router.get("/runpod-machines/offers")
@@ -752,18 +637,16 @@ def runpod_machine_offers(request: Request) -> RunPodMachineOffers | RunPodNoAcc
     """The GPU types RunPod offers for a machine on the release's CUDA version or newer, read from RunPod now."""
     try:
         return _remote_runs(request).runpod_machine_offers()
-    except ProviderUnreachable as exc:
-        raise HTTPException(503, detail=str(exc)) from exc
-    except (JobConflict, SessionError) as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
+    except SessionError as exc:
+        raise _session_refused(exc) from exc
 
 
 @router.post("/runpod-machines")
 def add_runpod_machine(body: RunPodMachine, request: Request) -> RunPodMachineAdded:
     try:
         return _remote_runs(request).add_runpod_machine(body)
-    except (JobConflict, SessionError) as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
+    except SessionError as exc:
+        raise _session_refused(exc) from exc
 
 
 @router.get("/orchestration/targets")
@@ -775,10 +658,7 @@ def list_targets(
         catalog = _remote_runs(request).catalog(kind or ())
     else:
         catalog = jobs.targets.catalog(kinds=kind or (), session_submission=False)
-    try:
-        runtime = jobs.host.runtime_inventory()
-    except HostError as exc:
-        raise _host_error(exc) from exc
+    runtime = jobs.host.runtime_inventory()
     if runtime is None:
         return catalog
     return catalog.model_copy(update={
@@ -792,20 +672,14 @@ def list_targets(
 
 @router.get("/run-memory")
 def run_memory(request: Request) -> RunMemory:
-    try:
-        return RunMemory.model_validate(_jobs(request).host.memory())
-    except HostError as exc:
-        raise _host_error(exc) from exc
+    return RunMemory.model_validate(_jobs(request).host.memory())
 
 
 @router.put("/run-memory")
 def change_run_memory(body: RunMemoryChange, request: Request) -> RunMemory:
-    try:
-        return RunMemory.model_validate(
-            _jobs(request).host.memory(limit=body.limit, default=body.limit is None),
-        )
-    except HostError as exc:
-        raise _host_error(exc) from exc
+    return RunMemory.model_validate(
+        _jobs(request).host.memory(limit=body.limit, default=body.limit is None),
+    )
 
 
 @router.get("/events/history")
@@ -819,27 +693,18 @@ def venue_event_history(
 ) -> StudioJobEventHistory:
     """One project's events of a machine's Host stream after ``after`` and up to ``through``."""
     if after > through:
-        raise HTTPException(422, detail="Replay start follows its boundary.")
+        raise Refused(ReplayStartAfterBoundary())
     try:
         return _remote_runs(request).venue_history(
             StudioVenueStream(session_id=venue, stream_id=stream), after=after, through=through, projects=(project,),
         )
-    except JobNotFound as exc:
-        raise HTTPException(404, detail="Unknown machine history.") from exc
     except SessionError as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
-    except HostError as exc:
-        raise _host_error(exc) from exc
+        raise _session_refused(exc) from exc
 
 
 @router.get("/jobs/{job_id}/events")
 def run_events(job_id: str, request: Request) -> StudioRunEvents:
-    try:
-        return _activity(request).run_events(job_id)
-    except JobNotFound as exc:
-        raise HTTPException(404, detail="Unknown job.") from exc
-    except HostError as exc:
-        raise _host_error(exc) from exc
+    return _activity(request).run_events(job_id)
 
 
 def _stream_cursor(text: str | None) -> Cursor | None:

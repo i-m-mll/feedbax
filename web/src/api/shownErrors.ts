@@ -65,7 +65,7 @@ function errorReport(ref: string, error: unknown, extra: Partial<StudioErrorRepo
   const request = error instanceof ApiRequestError ? {
     kind: error.kind, path: error.path.slice(0, 2048), method: error.method, status: error.status,
     contract: error.violation?.contract, issues: error.violation?.issues.slice(0, 200).map((issue) => issue.slice(0, 1024)),
-    sent: json(error.sent), detail: json(error.detail),
+    sent: json(error.sent), detail: json(error.refusals.length ? error.refusals : error.defect),
   } : { kind: 'error' as const };
   return { ref, message: failure.message.slice(0, 4096), stack: stacks.slice(0, 16384), ...request, ...extra };
 }

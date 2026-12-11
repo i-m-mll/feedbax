@@ -451,7 +451,7 @@ def test_archive_import_creates_a_named_document_at_the_guarded_revision(native_
         query = {"name": "imported", "model": "point-mass", "revision": prior["revision"]}
         headers = {"Content-Type": "application/octet-stream"}
         rejected = client.post(url, params=query, content=b"not an archive", headers=headers)
-        assert rejected.status_code == 422, rejected.text
+        assert rejected.status_code == 200, rejected.text
         assert rejected.json()["status"] == "unreadable_archive"
         assert client.get(f"/api/projects/{prior['project_id']}").json()["revision"] == prior["revision"]
         imported = client.post(url, params=query, content=archive, headers=headers)

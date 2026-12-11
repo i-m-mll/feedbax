@@ -63,10 +63,11 @@ SERVER_TEXT_CODES = frozenset({
     "side_run_live", "side_run_path", "step_changed", "step_cycle", "store_check_refused", "store_refused",
     "studio_not_running", "studio_unreachable", "ticket_refused", "unbound_required", "undeclared_metric",
     "unknown_address", "unknown_result", "unknown_row", "unknown_run", "unknown_schema", "unknown_selector",
-    "unknown_side_run", "unsupported_plan"
+    "unknown_side_run", "unsupported_plan",
+    "folder_busy", "folder_refused", "help_edit_refused", "replay_refused", "session_refused",
 })
 """The codes whose text is still a sentence the server wrote. A code leaves this list when its sentence becomes
-parameters; no code joins it."""
+parameters; no code joins it except one that passes on another record's sentence by the plan (the launcher's, a machine session's, a help edit's and a replay's)."""
 
 
 def test_no_new_code_states_its_problem_in_server_text() -> None:

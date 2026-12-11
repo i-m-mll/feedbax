@@ -212,7 +212,8 @@ def _read_baseline(
 def _read_plan(
     project_dir: Path, registries: ApplicationRegistryBundle, *, capture_sources: bool = False,
 ) -> tuple[ProjectFolderLocation, TextProject, ProjectPlan, set[Path], dict[str, bytes]]:
-    from feedbax.project_folder import ProjectFolderInvalid, ProjectFolderLocation, ProjectFolderNotFound
+    from feedbax.contracts.refusal import Refused
+    from feedbax.project_folder import ProjectFolderInvalid, ProjectFolderLocation
     from feedbax.project_model_assets import portable_model_reader
 
     root, declaration = locate_text_project(project_dir)
@@ -221,7 +222,7 @@ def _read_plan(
         text = read_text_project_snapshot(location.path, declaration=declaration)
         if ProjectFolderLocation.selected(location.path) != location:
             raise ProjectReadError(root, "project folder changed while it was being read")
-    except (ProjectFolderInvalid, ProjectFolderNotFound) as error:
+    except (ProjectFolderInvalid, Refused) as error:
         raise ProjectReadError(root, str(error)) from error
 
     external = TextProjectExternalInputs(text)

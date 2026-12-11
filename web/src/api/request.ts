@@ -1,7 +1,8 @@
 import { serviceDidNotRespond, serviceResponded } from './connection';
 import { refusalText } from '@/components/activity/studioVocabulary';
 import {
-  ContractViolation, parseContract, refusalContracts, type ContractName, type ContractTypeMap, type Place, type Refusal,
+  ContractViolation, parseContract, refusalContracts, refusalTexts, type ContractName, type ContractTypeMap, type Place,
+  type Refusal, type RefusalKind,
 } from '@/generated/studioContracts';
 
 /**
@@ -14,7 +15,6 @@ export class ApiRequestError extends Error {
   readonly kind: ApiRequestErrorKind;
   readonly status: number | null;
   readonly path: string;
-  readonly detail: unknown;
   /** Why the service refused the request, when it answered with refusals. */
   readonly refusals: readonly Refusal[];
   /** The ref under which the service logged its own defect, when it answered with one. */
@@ -28,7 +28,7 @@ export class ApiRequestError extends Error {
     path: string,
     message: string,
     options: {
-      status?: number | null; cause?: unknown; detail?: unknown; refusals?: readonly Refusal[]; defect?: string;
+      status?: number | null; cause?: unknown; refusals?: readonly Refusal[]; defect?: string;
       method?: string; sent?: unknown;
     } = {},
   ) {
@@ -37,7 +37,6 @@ export class ApiRequestError extends Error {
     this.kind = kind;
     this.status = options.status ?? null;
     this.path = path;
-    this.detail = options.detail;
     this.refusals = options.refusals ?? [];
     this.defect = options.defect;
     this.method = options.method;
@@ -65,13 +64,11 @@ export function sentBody<K extends ContractName>(contract: K, body: ContractType
 }
 
 interface ErrorBody {
-  readonly detail?: unknown;
   readonly refusals?: readonly Refusal[];
   readonly defect?: string;
 }
 
-/** What a failed response's body says: its refusals, each checked against its code's contract; a defect's ref; or a
- * body not yet in those forms, as `detail`. */
+/** What a failed response's body says: its refusals, each checked against its code's contract, or a defect's ref. */
 async function parseErrorBody(response: Response): Promise<ErrorBody> {
   let body: unknown;
   try {
@@ -80,11 +77,9 @@ async function parseErrorBody(response: Response): Promise<ErrorBody> {
     return {};
   }
   if (!body || typeof body !== 'object') return {};
-  if ('refusals' in body && Array.isArray(body.refusals)) {
-    return { detail: body, refusals: body.refusals.map(parseRefusal) };
-  }
-  if ('defect' in body && typeof body.defect === 'string') return { detail: body, defect: body.defect };
-  return 'detail' in body ? { detail: body.detail } : {};
+  if ('refusals' in body && Array.isArray(body.refusals)) return { refusals: body.refusals.map(parseRefusal) };
+  if ('defect' in body && typeof body.defect === 'string') return { defect: body.defect };
+  return {};
 }
 
 function parseRefusal(item: unknown): Refusal {
@@ -101,17 +96,24 @@ function placeLabel(named: Place | string) {
   return typeof named === 'string' ? '' : named.step ?? '';
 }
 
-function detailMessage(detail: unknown): string {
-  if (typeof detail === 'string') return detail.trim();
-  if (detail && typeof detail === 'object' && 'message' in detail &&
-      typeof detail.message === 'string') {
-    return detail.message.trim();
+/** The error of a failed response: its refusals, as their text says them, or its defect's ref. */
+export async function failedResponse(path: string, response: Response, method: string | undefined): Promise<ApiRequestError> {
+  let body: ErrorBody;
+  try {
+    body = await parseErrorBody(response);
+  } catch (error) {
+    return new ApiRequestError('response', path, error instanceof Error ? error.message : String(error), {
+      cause: error, status: response.status, method,
+    });
   }
-  return '';
+  const refused = body.refusals?.map((refusal) => refusalText(refusal, placeLabel)).join(' ');
+  return new ApiRequestError('http', path, refused || `Request failed with status ${response.status}`, {
+    status: response.status, ...body, method,
+  });
 }
 
-/** The service's response to a request; `answers` are statuses besides success whose body is the route's answer. */
-export async function requestResponse(path: string, options?: RequestInit, answers: readonly number[] = []): Promise<Response> {
+/** The service's response to a request. */
+export async function requestResponse(path: string, options?: RequestInit): Promise<Response> {
   let response: Response;
   const headers = new Headers(options?.headers);
   if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
@@ -127,23 +129,7 @@ export async function requestResponse(path: string, options?: RequestInit, answe
   }
   serviceResponded();
 
-  if (!response.ok && !answers.includes(response.status)) {
-    let body: ErrorBody;
-    try {
-      body = await parseErrorBody(response);
-    } catch (error) {
-      throw new ApiRequestError('response', path, error instanceof Error ? error.message : String(error), {
-        cause: error, status: response.status, method: options?.method,
-      });
-    }
-    const refused = body.refusals?.map((refusal) => refusalText(refusal, placeLabel)).join(' ');
-    throw new ApiRequestError(
-      'http',
-      path,
-      refused || detailMessage(body.detail) || `Request failed with status ${response.status}`,
-      { status: response.status, ...body, method: options?.method },
-    );
-  }
+  if (!response.ok) throw await failedResponse(path, response, options?.method);
 
   return response;
 }
@@ -164,21 +150,31 @@ export function isUnanswered(error: unknown): error is ApiRequestError {
   return error instanceof ApiRequestError && error.kind === 'network';
 }
 
+const answerOrder: readonly RefusalKind[] = ['unavailable', 'conflict', 'refused'];
+
+/**
+ * How the service answered a failed request: the kind of its refusals (the most severe, when there are several), or
+ * `defect` when it answered with a defect's ref or in no form this page reads. Undefined for an error that is not an
+ * answer.
+ */
+export function answerKind(error: unknown): RefusalKind | 'defect' | undefined {
+  if (!(error instanceof ApiRequestError) || error.kind !== 'http') return undefined;
+  return answerOrder.find((kind) => error.refusals.some((refusal) => refusalTexts[refusal.code].kind === kind)) ?? 'defect';
+}
+
 /** The service did not answer, or failed answering: a fault of the connection or the service, not of the request. */
 export function isServiceFailure(error: unknown): error is ApiRequestError {
-  return error instanceof ApiRequestError && (error.kind === 'network' || (error.status ?? 0) >= 500);
+  const kind = answerKind(error);
+  return isUnanswered(error) || kind === 'unavailable' || kind === 'defect';
 }
 
-/** The service answered and refused the request for a reason of its own; the reason belongs on what was asked. */
-export function isRefusal(error: unknown): error is ApiRequestError {
-  return error instanceof ApiRequestError && error.kind === 'http' && !isServiceFailure(error) && !isHttpConflict(error);
+/** A failure that concerns the whole project, not the gesture that met it: the service failed, or the project changed
+ * outside the gesture. */
+export function concernsProject(error: unknown): boolean {
+  return isServiceFailure(error) || answerKind(error) === 'conflict';
 }
 
-/** A failure of the gesture itself, shown on what it acted on: a refusal by the service or by the edit's own checks. A service failure or an outside change concerns the whole project. */
-export function landsOnGesture(error: unknown): boolean {
-  return !isServiceFailure(error) && !isHttpConflict(error);
-}
-
-export function isHttpConflict(error: unknown): error is ApiRequestError {
-  return error instanceof ApiRequestError && error.kind === 'http' && error.status === 409;
+/** The service refused the request with `code`. */
+export function isRefusedAs(error: unknown, code: Refusal['code']): error is ApiRequestError {
+  return error instanceof ApiRequestError && error.refusals.some((refusal) => refusal.code === code);
 }

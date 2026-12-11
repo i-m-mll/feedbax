@@ -205,6 +205,11 @@ export type AttachmentElement = {
   "id": string;
 };
 
+export type AttemptNotOfRow = {
+  "code": "attempt_not_of_row";
+  "at"?: Place;
+};
+
 export type AttemptProvenance = {
   "feedbax_commit": string;
   "feedbax_dirty": boolean;
@@ -223,6 +228,18 @@ export type AuthoredExpressionValue = Scalar | AuthoredExpressionText;
 export type AuthoredFileAddress = {
   "kind": "document" | "step" | "variant" | "presentation" | "declaration";
   "id": string;
+};
+
+export type AuthoredFileExists = {
+  "code": "authored_file_exists";
+  "at"?: Place;
+  "file": string;
+};
+
+export type AuthoredFileMissing = {
+  "code": "authored_file_missing";
+  "at"?: Place;
+  "file": string;
 };
 
 export type AuthoredGraphVariation = {
@@ -455,6 +472,11 @@ export type CheckpointStateMismatch = {
   "at"?: Place;
 };
 
+export type CheckpointUnavailable = {
+  "code": "checkpoint_unavailable";
+  "at"?: Place;
+};
+
 export type CloseWhenIdle = {
   "kind"?: "close-when-idle";
   "seconds": number;
@@ -563,6 +585,11 @@ export type ComponentMigrationInfo = {
   "target_revision"?: number | null;
   "source_token"?: string | null;
   "description"?: string;
+};
+
+export type ComponentMissing = {
+  "code": "component_missing";
+  "at"?: Place;
 };
 
 export type ComponentPortAddress = {
@@ -700,6 +727,12 @@ export type DatasetDescriptor = {
   "coords"?: Record<string, FieldDescriptor>;
   "attrs"?: Record<string, JsonValue>;
   "schema_id"?: Name | null;
+};
+
+export type DatasetFieldMissing = {
+  "code": "dataset_field_missing";
+  "at"?: Place;
+  "field": string;
 };
 
 export type DatasetInputPort = {
@@ -1213,6 +1246,23 @@ export type FileRevisionUnavailable = {
   "addresses": Array<ReplayFileAddress | ReplayDeclarationAddress>;
 };
 
+export type FolderBusy = {
+  "code": "folder_busy";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type FolderNotListed = {
+  "code": "folder_not_listed";
+  "at"?: Place;
+};
+
+export type FolderRefused = {
+  "code": "folder_refused";
+  "at"?: Place;
+  "detail": string;
+};
+
 export type FollowedReference = {
   "of": string;
   "input"?: string | null;
@@ -1336,6 +1386,17 @@ export type GuardViolation = {
   "update": number;
   "replicate": number;
   "values": Array<GuardValue>;
+};
+
+export type HelpEditRefused = {
+  "code": "help_edit_refused";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type HelpNotEditable = {
+  "code": "help_not_editable";
+  "at"?: Place;
 };
 
 export type HoldAttachment = {
@@ -1522,6 +1583,11 @@ export type JaxOperation = {
   "floating_point_bits": 32 | 64;
 };
 
+export type JobActivityStopped = {
+  "code": "job_activity_stopped";
+  "at"?: Place;
+};
+
 export type JobConflicted = {
   "code": "job_conflict";
   "at"?: Place;
@@ -1534,6 +1600,12 @@ export type JobError = {
   "phase"?: string | null;
   "path"?: string | null;
   "guard"?: GuardViolation | null;
+};
+
+export type JobMissing = {
+  "code": "job_missing";
+  "at"?: Place;
+  "job": string;
 };
 
 export type JobOutcome = {
@@ -1673,6 +1745,16 @@ export type LocalTargetProfile = {
 export type LocatedSpan = {
   "path": NodePath;
   "span": TextSpan;
+};
+
+export type MachineApprovalUnavailable = {
+  "code": "machine_approval_unavailable";
+  "at"?: Place;
+};
+
+export type MachineQuoteUnapproved = {
+  "code": "machine_quote_unapproved";
+  "at"?: Place;
 };
 
 export type MakeAbsent = {
@@ -2464,6 +2546,16 @@ export type PlaceCards = {
   "rerouted"?: Array<ModelAddress>;
 };
 
+export type PlanHasNoRun = {
+  "code": "plan_has_no_run";
+  "at"?: Place;
+};
+
+export type PlanHasNoStep = {
+  "code": "plan_has_no_step";
+  "at"?: Place;
+};
+
 export type PlanarDynamicsSpec = {
   "gravity"?: [number, number];
   "joint_dampers"?: Record<string, JointDampingMode>;
@@ -2596,10 +2688,21 @@ export type ProjectFileUnavailable = {
   "at"?: Place;
 };
 
+export type ProjectFolderReplaced = {
+  "code": "project_folder_replaced";
+  "at"?: Place;
+};
+
 export type ProjectInvalid = {
   "code": "project_invalid";
   "at"?: Place;
   "detail": string;
+};
+
+export type ProjectMissing = {
+  "code": "project_missing";
+  "at"?: Place;
+  "project": string;
 };
 
 export type ProjectModelArchive = string;
@@ -2634,6 +2737,12 @@ export type ProtocolDiffers = {
   "at"?: Place;
   "service": number;
   "client": number;
+};
+
+export type ProviderNotAnswering = {
+  "code": "provider_unreachable";
+  "at"?: Place;
+  "provider": string;
 };
 
 export type PythonTaskSelection = {
@@ -2677,7 +2786,7 @@ export type Reduction = "mean" | "sum" | "last" | "max";
 
 export type Reference = StepReference | RunReference | OmittedReference | DocumentInputReference | FollowedReference;
 
-export type Refusal = ValueMissing | ValueWrongType | ValueNotAbove | ValueBelowMinimum | ValueNotBelow | ValueAboveMaximum | ValueNotOneOf | TextTooLong | TextTooShort | TooManyItems | TooFewItems | ValueNotExpected | ValueNotValid | MissingStep | StepCycle | MissingDocument | DocumentCycle | BadPointer | BadReference | MissingAuthority | BadExternalContent | InvalidPayload | AuthoredGraphVariation | InvalidDelta | InvalidSweep | UnknownRow | UnboundRequired | UnknownSchema | InvalidDocument | UnsupportedPlan | ModelsDiffer | BlockedInput | MissingPackage | PackageUnavailable | ExpressionParse | ExpressionUnknownName | ExpressionDuplicateName | ExpressionUnknownFunction | ExpressionPluginMissing | ExpressionArity | ExpressionTypeMismatch | ExpressionUnitMismatch | ExpressionLevelTooFine | ExpressionOutOfScope | ExpressionCycle | ExpressionUnboundedLength | ExpressionLengthBudget | ExpressionMissingLimit | ExpressionListCount | ExpressionStructure | CannotRunRequest | CheckpointMisfit | SetFieldInvalid | ModelOwnerUnsupported | UndeclaredMetric | CheckpointReplicatesDiffer | CheckpointMethodNeeded | CheckpointStateMismatch | ModelHasNoComponents | ObjectiveHasNoEnabledTerms | SetNeedsTask | InputNotKept | NotReproducible | ResultsUnread | StatusUnavailable | ProjectInvalid | InvalidProjectInput | JobConflicted | RuleRefused | HostUnavailable | HostRefused | ProjectFileUnavailable | RevisionChanged | RunsUnconfirmed | TrialViewUnavailable | ModelEditRefusal | UnknownRun | AmbiguousRun | SideRunKind | SideRunPath | SideRunIsARow | StepChanged | SideRunLive | UnknownSideRun | UnknownResult | NotAnOperation | ReadByHeavyStep | ReleaseRefused | UnknownCommand | InvalidArguments | AdmissionRejected | NoteWithoutSet | AgainWithoutRuns | UnknownAddress | AddressNamesNothing | KeepOfRow | NoAnalyzeOperation | NotATrainRun | NoAttemptToResume | CannotResume | RetirementRefused | RetirementOfKept | UnknownSelector | PackagesUnloadable | StoreCheckRefused | StoreRefused | StudioNotRunning | ServiceFailed | ProjectTicketRefused | StudioUnreachable | TicketWaiting | ProtocolDiffers | CommandFailed | ProducerHasNoResult | OutputNotKept | UpdateNotSaved | NoSuchOutput | ProducerChanged | OutputUnreadable | ResultNotKept | SelectionValueMissing | FileRevisionUnavailable;
+export type Refusal = ValueMissing | ValueWrongType | ValueNotAbove | ValueBelowMinimum | ValueNotBelow | ValueAboveMaximum | ValueNotOneOf | TextTooLong | TextTooShort | TooManyItems | TooFewItems | ValueNotExpected | ValueNotValid | MissingStep | StepCycle | MissingDocument | DocumentCycle | BadPointer | BadReference | MissingAuthority | BadExternalContent | InvalidPayload | AuthoredGraphVariation | InvalidDelta | InvalidSweep | UnknownRow | UnboundRequired | UnknownSchema | InvalidDocument | UnsupportedPlan | ModelsDiffer | BlockedInput | MissingPackage | PackageUnavailable | ExpressionParse | ExpressionUnknownName | ExpressionDuplicateName | ExpressionUnknownFunction | ExpressionPluginMissing | ExpressionArity | ExpressionTypeMismatch | ExpressionUnitMismatch | ExpressionLevelTooFine | ExpressionOutOfScope | ExpressionCycle | ExpressionUnboundedLength | ExpressionLengthBudget | ExpressionMissingLimit | ExpressionListCount | ExpressionStructure | CannotRunRequest | CheckpointMisfit | SetFieldInvalid | ModelOwnerUnsupported | UndeclaredMetric | CheckpointReplicatesDiffer | CheckpointMethodNeeded | CheckpointStateMismatch | ModelHasNoComponents | ObjectiveHasNoEnabledTerms | SetNeedsTask | InputNotKept | NotReproducible | ResultsUnread | StatusUnavailable | ProjectInvalid | InvalidProjectInput | JobConflicted | RuleRefused | HostUnavailable | HostRefused | ProjectFileUnavailable | RevisionChanged | RunsUnconfirmed | TrialViewUnavailable | ModelEditRefusal | UnknownRun | AmbiguousRun | SideRunKind | SideRunPath | SideRunIsARow | StepChanged | SideRunLive | UnknownSideRun | UnknownResult | NotAnOperation | ReadByHeavyStep | ReleaseRefused | UnknownCommand | InvalidArguments | AdmissionRejected | NoteWithoutSet | AgainWithoutRuns | UnknownAddress | AddressNamesNothing | KeepOfRow | NoAnalyzeOperation | NotATrainRun | NoAttemptToResume | CannotResume | RetirementRefused | RetirementOfKept | UnknownSelector | PackagesUnloadable | StoreCheckRefused | StoreRefused | StudioNotRunning | ServiceFailed | ProjectTicketRefused | StudioUnreachable | TicketWaiting | ProtocolDiffers | CommandFailed | ProducerHasNoResult | OutputNotKept | UpdateNotSaved | NoSuchOutput | ProducerChanged | OutputUnreadable | ProjectMissing | ProjectFolderReplaced | AuthoredFileMissing | AuthoredFileExists | JobMissing | FolderBusy | FolderRefused | FolderNotListed | JobActivityStopped | ProviderNotAnswering | SessionRefused | MachineQuoteUnapproved | MachineApprovalUnavailable | ReplayStartAfterBoundary | PlanHasNoStep | PlanHasNoRun | ComponentMissing | HelpNotEditable | HelpEditRefused | ReplayRefused | AttemptNotOfRow | CheckpointUnavailable | DatasetFieldMissing | ResultNotKept | SelectionValueMissing | FileRevisionUnavailable;
 
 export type RegisteredComponent = {
   "kind": "definition";
@@ -2861,7 +2970,18 @@ export type ReplayMean = {
   "kind": "mean";
 };
 
+export type ReplayRefused = {
+  "code": "replay_refused";
+  "at"?: Place;
+  "detail": string;
+};
+
 export type ReplaySelection = ReplayTrial | ReplayTrials | ReplayAggregate | ReplayMean;
+
+export type ReplayStartAfterBoundary = {
+  "code": "replay_start_after_boundary";
+  "at"?: Place;
+};
 
 export type ReplayTrial = {
   "kind": "trial";
@@ -3421,6 +3541,12 @@ export type SequenceValue = {
 
 export type ServiceFailed = {
   "code": "service_failed";
+  "at"?: Place;
+  "detail": string;
+};
+
+export type SessionRefused = {
+  "code": "session_refused";
   "at"?: Place;
   "detail": string;
 };
@@ -8749,6 +8875,143 @@ export const refusalTexts = {
       "output": "name"
     }
   },
+  "project_missing": {
+    "kind": "refused",
+    "template": "The project does not exist.",
+    "slots": {
+      "project": "key"
+    }
+  },
+  "project_folder_replaced": {
+    "kind": "refused",
+    "template": "The project folder was replaced.",
+    "slots": {}
+  },
+  "authored_file_missing": {
+    "kind": "refused",
+    "template": "There is no authored file at {file}.",
+    "slots": {
+      "file": "name"
+    }
+  },
+  "authored_file_exists": {
+    "kind": "refused",
+    "template": "An authored file already exists at {file}.",
+    "slots": {
+      "file": "name"
+    }
+  },
+  "job_missing": {
+    "kind": "refused",
+    "template": "Studio has no record of it.",
+    "slots": {
+      "job": "key"
+    }
+  },
+  "folder_busy": {
+    "kind": "conflict",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "folder_refused": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "folder_not_listed": {
+    "kind": "refused",
+    "template": "That folder is not listed.",
+    "slots": {}
+  },
+  "job_activity_stopped": {
+    "kind": "unavailable",
+    "template": "Studio is not following runs now.",
+    "slots": {}
+  },
+  "provider_unreachable": {
+    "kind": "unavailable",
+    "template": "{provider} did not answer.",
+    "slots": {
+      "provider": "name"
+    }
+  },
+  "session_refused": {
+    "kind": "conflict",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "machine_quote_unapproved": {
+    "kind": "conflict",
+    "template": "Review and approve the machine quote first.",
+    "slots": {}
+  },
+  "machine_approval_unavailable": {
+    "kind": "unavailable",
+    "template": "Machine approval is unavailable.",
+    "slots": {}
+  },
+  "replay_start_after_boundary": {
+    "kind": "refused",
+    "template": "Replay start follows its boundary.",
+    "slots": {}
+  },
+  "plan_has_no_step": {
+    "kind": "refused",
+    "template": "The plan has no such step.",
+    "slots": {}
+  },
+  "plan_has_no_run": {
+    "kind": "refused",
+    "template": "The plan has no such run.",
+    "slots": {}
+  },
+  "component_missing": {
+    "kind": "refused",
+    "template": "There is no such component.",
+    "slots": {}
+  },
+  "help_not_editable": {
+    "kind": "conflict",
+    "template": "This Studio was not started for editing help.",
+    "slots": {}
+  },
+  "help_edit_refused": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "replay_refused": {
+    "kind": "refused",
+    "template": "{detail}",
+    "slots": {
+      "detail": "server"
+    }
+  },
+  "attempt_not_of_row": {
+    "kind": "refused",
+    "template": "The selected attempt does not belong to this row.",
+    "slots": {}
+  },
+  "checkpoint_unavailable": {
+    "kind": "refused",
+    "template": "The selected Train checkpoint is unavailable.",
+    "slots": {}
+  },
+  "dataset_field_missing": {
+    "kind": "refused",
+    "template": "The dataset has no field {field}.",
+    "slots": {
+      "field": "authored"
+    }
+  },
   "result_not_kept": {
     "kind": "refused",
     "template": "This output was not kept.",
@@ -8897,6 +9160,29 @@ export const refusalContracts = {
   "no_such_output": "NoSuchOutput",
   "producer_changed": "ProducerChanged",
   "output_unreadable": "OutputUnreadable",
+  "project_missing": "ProjectMissing",
+  "project_folder_replaced": "ProjectFolderReplaced",
+  "authored_file_missing": "AuthoredFileMissing",
+  "authored_file_exists": "AuthoredFileExists",
+  "job_missing": "JobMissing",
+  "folder_busy": "FolderBusy",
+  "folder_refused": "FolderRefused",
+  "folder_not_listed": "FolderNotListed",
+  "job_activity_stopped": "JobActivityStopped",
+  "provider_unreachable": "ProviderNotAnswering",
+  "session_refused": "SessionRefused",
+  "machine_quote_unapproved": "MachineQuoteUnapproved",
+  "machine_approval_unavailable": "MachineApprovalUnavailable",
+  "replay_start_after_boundary": "ReplayStartAfterBoundary",
+  "plan_has_no_step": "PlanHasNoStep",
+  "plan_has_no_run": "PlanHasNoRun",
+  "component_missing": "ComponentMissing",
+  "help_not_editable": "HelpNotEditable",
+  "help_edit_refused": "HelpEditRefused",
+  "replay_refused": "ReplayRefused",
+  "attempt_not_of_row": "AttemptNotOfRow",
+  "checkpoint_unavailable": "CheckpointUnavailable",
+  "dataset_field_missing": "DatasetFieldMissing",
   "result_not_kept": "ResultNotKept",
   "selection_value_missing": "SelectionValueMissing",
   "file_revision_unavailable": "FileRevisionUnavailable"
@@ -9510,6 +9796,13 @@ export const AttachmentElementSchema: z.ZodType<AttachmentElement> = z.lazy(() =
   }).strict()
 );
 
+export const AttemptNotOfRowSchema: z.ZodType<AttemptNotOfRow> = z.lazy(() =>
+  z.object({
+    "code": z.literal("attempt_not_of_row"),
+    "at": PlaceSchema.optional(),
+  }).strict()
+);
+
 export const AttemptProvenanceSchema: z.ZodType<AttemptProvenance> = z.lazy(() =>
   z.object({
     "feedbax_commit": z.string().min(1),
@@ -9537,6 +9830,22 @@ export const AuthoredFileAddressSchema: z.ZodType<AuthoredFileAddress> = z.lazy(
   z.object({
     "kind": z.union([z.literal("document"), z.literal("step"), z.literal("variant"), z.literal("presentation"), z.literal("declaration")]),
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+  }).strict()
+);
+
+export const AuthoredFileExistsSchema: z.ZodType<AuthoredFileExists> = z.lazy(() =>
+  z.object({
+    "code": z.literal("authored_file_exists"),
+    "at": PlaceSchema.optional(),
+    "file": z.string(),
+  }).strict()
+);
+
+export const AuthoredFileMissingSchema: z.ZodType<AuthoredFileMissing> = z.lazy(() =>
+  z.object({
+    "code": z.literal("authored_file_missing"),
+    "at": PlaceSchema.optional(),
+    "file": z.string(),
   }).strict()
 );
 
@@ -9852,6 +10161,13 @@ export const CheckpointStateMismatchSchema: z.ZodType<CheckpointStateMismatch> =
   }).strict()
 );
 
+export const CheckpointUnavailableSchema: z.ZodType<CheckpointUnavailable> = z.lazy(() =>
+  z.object({
+    "code": z.literal("checkpoint_unavailable"),
+    "at": PlaceSchema.optional(),
+  }).strict()
+);
+
 export const CloseWhenIdleSchema: z.ZodType<CloseWhenIdle> = z.lazy(() =>
   z.object({
     "kind": z.literal("close-when-idle").optional(),
@@ -9987,6 +10303,13 @@ export const ComponentMigrationInfoSchema: z.ZodType<ComponentMigrationInfo> = z
     "target_revision": z.union([z.number().int().safe().gt(0), z.null()]).optional(),
     "source_token": z.union([z.string(), z.null()]).optional(),
     "description": z.string().optional(),
+  }).strict()
+);
+
+export const ComponentMissingSchema: z.ZodType<ComponentMissing> = z.lazy(() =>
+  z.object({
+    "code": z.literal("component_missing"),
+    "at": PlaceSchema.optional(),
   }).strict()
 );
 
@@ -10168,6 +10491,14 @@ export const DatasetDescriptorSchema: z.ZodType<DatasetDescriptor> = z.lazy(() =
     "coords": z.record(NameSchema, FieldDescriptorSchema).optional(),
     "attrs": z.record(z.string(), jsonValueSchema).optional(),
     "schema_id": z.union([NameSchema, z.null()]).optional(),
+  }).strict()
+);
+
+export const DatasetFieldMissingSchema: z.ZodType<DatasetFieldMissing> = z.lazy(() =>
+  z.object({
+    "code": z.literal("dataset_field_missing"),
+    "at": PlaceSchema.optional(),
+    "field": z.string(),
   }).strict()
 );
 
@@ -10856,6 +11187,29 @@ export const FileRevisionUnavailableSchema: z.ZodType<FileRevisionUnavailable> =
   }).strict()
 );
 
+export const FolderBusySchema: z.ZodType<FolderBusy> = z.lazy(() =>
+  z.object({
+    "code": z.literal("folder_busy"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const FolderNotListedSchema: z.ZodType<FolderNotListed> = z.lazy(() =>
+  z.object({
+    "code": z.literal("folder_not_listed"),
+    "at": PlaceSchema.optional(),
+  }).strict()
+);
+
+export const FolderRefusedSchema: z.ZodType<FolderRefused> = z.lazy(() =>
+  z.object({
+    "code": z.literal("folder_refused"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
 export const FollowedReferenceSchema: z.ZodType<FollowedReference> = z.lazy(() =>
   z.object({
     "of": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -11014,6 +11368,21 @@ export const GuardViolationSchema: z.ZodType<GuardViolation> = z.lazy(() =>
     "update": z.number().int().safe().min(1),
     "replicate": z.number().int().safe().min(0),
     "values": z.array(GuardValueSchema),
+  }).strict()
+);
+
+export const HelpEditRefusedSchema: z.ZodType<HelpEditRefused> = z.lazy(() =>
+  z.object({
+    "code": z.literal("help_edit_refused"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const HelpNotEditableSchema: z.ZodType<HelpNotEditable> = z.lazy(() =>
+  z.object({
+    "code": z.literal("help_not_editable"),
+    "at": PlaceSchema.optional(),
   }).strict()
 );
 
@@ -11267,6 +11636,13 @@ export const JaxOperationSchema: z.ZodType<JaxOperation> = z.lazy(() =>
   }).strict()
 );
 
+export const JobActivityStoppedSchema: z.ZodType<JobActivityStopped> = z.lazy(() =>
+  z.object({
+    "code": z.literal("job_activity_stopped"),
+    "at": PlaceSchema.optional(),
+  }).strict()
+);
+
 export const JobConflictedSchema: z.ZodType<JobConflicted> = z.lazy(() =>
   z.object({
     "code": z.literal("job_conflict"),
@@ -11282,6 +11658,14 @@ export const JobErrorSchema: z.ZodType<JobError> = z.lazy(() =>
     "phase": z.union([z.string(), z.null()]).optional(),
     "path": z.union([z.string(), z.null()]).optional(),
     "guard": z.union([GuardViolationSchema, z.null()]).optional(),
+  }).strict()
+);
+
+export const JobMissingSchema: z.ZodType<JobMissing> = z.lazy(() =>
+  z.object({
+    "code": z.literal("job_missing"),
+    "at": PlaceSchema.optional(),
+    "job": z.string(),
   }).strict()
 );
 
@@ -11471,6 +11855,20 @@ export const LocatedSpanSchema: z.ZodType<LocatedSpan> = z.lazy(() =>
   z.object({
     "path": NodePathSchema,
     "span": TextSpanSchema,
+  }).strict()
+);
+
+export const MachineApprovalUnavailableSchema: z.ZodType<MachineApprovalUnavailable> = z.lazy(() =>
+  z.object({
+    "code": z.literal("machine_approval_unavailable"),
+    "at": PlaceSchema.optional(),
+  }).strict()
+);
+
+export const MachineQuoteUnapprovedSchema: z.ZodType<MachineQuoteUnapproved> = z.lazy(() =>
+  z.object({
+    "code": z.literal("machine_quote_unapproved"),
+    "at": PlaceSchema.optional(),
   }).strict()
 );
 
@@ -12523,6 +12921,20 @@ export const PlaceCardsSchema: z.ZodType<PlaceCards> = z.lazy(() =>
   }).strict()
 );
 
+export const PlanHasNoRunSchema: z.ZodType<PlanHasNoRun> = z.lazy(() =>
+  z.object({
+    "code": z.literal("plan_has_no_run"),
+    "at": PlaceSchema.optional(),
+  }).strict()
+);
+
+export const PlanHasNoStepSchema: z.ZodType<PlanHasNoStep> = z.lazy(() =>
+  z.object({
+    "code": z.literal("plan_has_no_step"),
+    "at": PlaceSchema.optional(),
+  }).strict()
+);
+
 export const PlanarDynamicsSpecSchema: z.ZodType<PlanarDynamicsSpec> = z.lazy(() =>
   z.object({
     "gravity": z.tuple([z.number().finite(), z.number().finite()]).optional(),
@@ -12697,11 +13109,26 @@ export const ProjectFileUnavailableSchema: z.ZodType<ProjectFileUnavailable> = z
   }).strict()
 );
 
+export const ProjectFolderReplacedSchema: z.ZodType<ProjectFolderReplaced> = z.lazy(() =>
+  z.object({
+    "code": z.literal("project_folder_replaced"),
+    "at": PlaceSchema.optional(),
+  }).strict()
+);
+
 export const ProjectInvalidSchema: z.ZodType<ProjectInvalid> = z.lazy(() =>
   z.object({
     "code": z.literal("project_invalid"),
     "at": PlaceSchema.optional(),
     "detail": z.string(),
+  }).strict()
+);
+
+export const ProjectMissingSchema: z.ZodType<ProjectMissing> = z.lazy(() =>
+  z.object({
+    "code": z.literal("project_missing"),
+    "at": PlaceSchema.optional(),
+    "project": z.string(),
   }).strict()
 );
 
@@ -12754,6 +13181,14 @@ export const ProtocolDiffersSchema: z.ZodType<ProtocolDiffers> = z.lazy(() =>
     "at": PlaceSchema.optional(),
     "service": z.number().int().safe(),
     "client": z.number().int().safe(),
+  }).strict()
+);
+
+export const ProviderNotAnsweringSchema: z.ZodType<ProviderNotAnswering> = z.lazy(() =>
+  z.object({
+    "code": z.literal("provider_unreachable"),
+    "at": PlaceSchema.optional(),
+    "provider": z.string(),
   }).strict()
 );
 
@@ -12815,7 +13250,7 @@ export const ReferenceSchema: z.ZodType<Reference> = z.lazy(() =>
 );
 
 export const RefusalSchema: z.ZodType<Refusal> = z.lazy(() =>
-  z.union([ValueMissingSchema, ValueWrongTypeSchema, ValueNotAboveSchema, ValueBelowMinimumSchema, ValueNotBelowSchema, ValueAboveMaximumSchema, ValueNotOneOfSchema, TextTooLongSchema, TextTooShortSchema, TooManyItemsSchema, TooFewItemsSchema, ValueNotExpectedSchema, ValueNotValidSchema, MissingStepSchema, StepCycleSchema, MissingDocumentSchema, DocumentCycleSchema, BadPointerSchema, BadReferenceSchema, MissingAuthoritySchema, BadExternalContentSchema, InvalidPayloadSchema, AuthoredGraphVariationSchema, InvalidDeltaSchema, InvalidSweepSchema, UnknownRowSchema, UnboundRequiredSchema, UnknownSchemaSchema, InvalidDocumentSchema, UnsupportedPlanSchema, ModelsDifferSchema, BlockedInputSchema, MissingPackageSchema, PackageUnavailableSchema, ExpressionParseSchema, ExpressionUnknownNameSchema, ExpressionDuplicateNameSchema, ExpressionUnknownFunctionSchema, ExpressionPluginMissingSchema, ExpressionAritySchema, ExpressionTypeMismatchSchema, ExpressionUnitMismatchSchema, ExpressionLevelTooFineSchema, ExpressionOutOfScopeSchema, ExpressionCycleSchema, ExpressionUnboundedLengthSchema, ExpressionLengthBudgetSchema, ExpressionMissingLimitSchema, ExpressionListCountSchema, ExpressionStructureSchema, CannotRunRequestSchema, CheckpointMisfitSchema, SetFieldInvalidSchema, ModelOwnerUnsupportedSchema, UndeclaredMetricSchema, CheckpointReplicatesDifferSchema, CheckpointMethodNeededSchema, CheckpointStateMismatchSchema, ModelHasNoComponentsSchema, ObjectiveHasNoEnabledTermsSchema, SetNeedsTaskSchema, InputNotKeptSchema, NotReproducibleSchema, ResultsUnreadSchema, StatusUnavailableSchema, ProjectInvalidSchema, InvalidProjectInputSchema, JobConflictedSchema, RuleRefusedSchema, HostUnavailableSchema, HostRefusedSchema, ProjectFileUnavailableSchema, RevisionChangedSchema, RunsUnconfirmedSchema, TrialViewUnavailableSchema, ModelEditRefusalSchema, UnknownRunSchema, AmbiguousRunSchema, SideRunKindSchema, SideRunPathSchema, SideRunIsARowSchema, StepChangedSchema, SideRunLiveSchema, UnknownSideRunSchema, UnknownResultSchema, NotAnOperationSchema, ReadByHeavyStepSchema, ReleaseRefusedSchema, UnknownCommandSchema, InvalidArgumentsSchema, AdmissionRejectedSchema, NoteWithoutSetSchema, AgainWithoutRunsSchema, UnknownAddressSchema, AddressNamesNothingSchema, KeepOfRowSchema, NoAnalyzeOperationSchema, NotATrainRunSchema, NoAttemptToResumeSchema, CannotResumeSchema, RetirementRefusedSchema, RetirementOfKeptSchema, UnknownSelectorSchema, PackagesUnloadableSchema, StoreCheckRefusedSchema, StoreRefusedSchema, StudioNotRunningSchema, ServiceFailedSchema, ProjectTicketRefusedSchema, StudioUnreachableSchema, TicketWaitingSchema, ProtocolDiffersSchema, CommandFailedSchema, ProducerHasNoResultSchema, OutputNotKeptSchema, UpdateNotSavedSchema, NoSuchOutputSchema, ProducerChangedSchema, OutputUnreadableSchema, ResultNotKeptSchema, SelectionValueMissingSchema, FileRevisionUnavailableSchema])
+  z.union([ValueMissingSchema, ValueWrongTypeSchema, ValueNotAboveSchema, ValueBelowMinimumSchema, ValueNotBelowSchema, ValueAboveMaximumSchema, ValueNotOneOfSchema, TextTooLongSchema, TextTooShortSchema, TooManyItemsSchema, TooFewItemsSchema, ValueNotExpectedSchema, ValueNotValidSchema, MissingStepSchema, StepCycleSchema, MissingDocumentSchema, DocumentCycleSchema, BadPointerSchema, BadReferenceSchema, MissingAuthoritySchema, BadExternalContentSchema, InvalidPayloadSchema, AuthoredGraphVariationSchema, InvalidDeltaSchema, InvalidSweepSchema, UnknownRowSchema, UnboundRequiredSchema, UnknownSchemaSchema, InvalidDocumentSchema, UnsupportedPlanSchema, ModelsDifferSchema, BlockedInputSchema, MissingPackageSchema, PackageUnavailableSchema, ExpressionParseSchema, ExpressionUnknownNameSchema, ExpressionDuplicateNameSchema, ExpressionUnknownFunctionSchema, ExpressionPluginMissingSchema, ExpressionAritySchema, ExpressionTypeMismatchSchema, ExpressionUnitMismatchSchema, ExpressionLevelTooFineSchema, ExpressionOutOfScopeSchema, ExpressionCycleSchema, ExpressionUnboundedLengthSchema, ExpressionLengthBudgetSchema, ExpressionMissingLimitSchema, ExpressionListCountSchema, ExpressionStructureSchema, CannotRunRequestSchema, CheckpointMisfitSchema, SetFieldInvalidSchema, ModelOwnerUnsupportedSchema, UndeclaredMetricSchema, CheckpointReplicatesDifferSchema, CheckpointMethodNeededSchema, CheckpointStateMismatchSchema, ModelHasNoComponentsSchema, ObjectiveHasNoEnabledTermsSchema, SetNeedsTaskSchema, InputNotKeptSchema, NotReproducibleSchema, ResultsUnreadSchema, StatusUnavailableSchema, ProjectInvalidSchema, InvalidProjectInputSchema, JobConflictedSchema, RuleRefusedSchema, HostUnavailableSchema, HostRefusedSchema, ProjectFileUnavailableSchema, RevisionChangedSchema, RunsUnconfirmedSchema, TrialViewUnavailableSchema, ModelEditRefusalSchema, UnknownRunSchema, AmbiguousRunSchema, SideRunKindSchema, SideRunPathSchema, SideRunIsARowSchema, StepChangedSchema, SideRunLiveSchema, UnknownSideRunSchema, UnknownResultSchema, NotAnOperationSchema, ReadByHeavyStepSchema, ReleaseRefusedSchema, UnknownCommandSchema, InvalidArgumentsSchema, AdmissionRejectedSchema, NoteWithoutSetSchema, AgainWithoutRunsSchema, UnknownAddressSchema, AddressNamesNothingSchema, KeepOfRowSchema, NoAnalyzeOperationSchema, NotATrainRunSchema, NoAttemptToResumeSchema, CannotResumeSchema, RetirementRefusedSchema, RetirementOfKeptSchema, UnknownSelectorSchema, PackagesUnloadableSchema, StoreCheckRefusedSchema, StoreRefusedSchema, StudioNotRunningSchema, ServiceFailedSchema, ProjectTicketRefusedSchema, StudioUnreachableSchema, TicketWaitingSchema, ProtocolDiffersSchema, CommandFailedSchema, ProducerHasNoResultSchema, OutputNotKeptSchema, UpdateNotSavedSchema, NoSuchOutputSchema, ProducerChangedSchema, OutputUnreadableSchema, ProjectMissingSchema, ProjectFolderReplacedSchema, AuthoredFileMissingSchema, AuthoredFileExistsSchema, JobMissingSchema, FolderBusySchema, FolderRefusedSchema, FolderNotListedSchema, JobActivityStoppedSchema, ProviderNotAnsweringSchema, SessionRefusedSchema, MachineQuoteUnapprovedSchema, MachineApprovalUnavailableSchema, ReplayStartAfterBoundarySchema, PlanHasNoStepSchema, PlanHasNoRunSchema, ComponentMissingSchema, HelpNotEditableSchema, HelpEditRefusedSchema, ReplayRefusedSchema, AttemptNotOfRowSchema, CheckpointUnavailableSchema, DatasetFieldMissingSchema, ResultNotKeptSchema, SelectionValueMissingSchema, FileRevisionUnavailableSchema])
 );
 
 export const RegisteredComponentSchema: z.ZodType<RegisteredComponent> = z.lazy(() =>
@@ -13056,8 +13491,23 @@ export const ReplayMeanSchema: z.ZodType<ReplayMean> = z.lazy(() =>
   }).strict()
 );
 
+export const ReplayRefusedSchema: z.ZodType<ReplayRefused> = z.lazy(() =>
+  z.object({
+    "code": z.literal("replay_refused"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
 export const ReplaySelectionSchema: z.ZodType<ReplaySelection> = z.lazy(() =>
   z.union([ReplayTrialSchema, ReplayTrialsSchema, ReplayAggregateSchema, ReplayMeanSchema])
+);
+
+export const ReplayStartAfterBoundarySchema: z.ZodType<ReplayStartAfterBoundary> = z.lazy(() =>
+  z.object({
+    "code": z.literal("replay_start_after_boundary"),
+    "at": PlaceSchema.optional(),
+  }).strict()
 );
 
 export const ReplayTrialSchema: z.ZodType<ReplayTrial> = z.lazy(() =>
@@ -13849,6 +14299,14 @@ export const SequenceValueSchema: z.ZodType<SequenceValue> = z.lazy(() =>
 export const ServiceFailedSchema: z.ZodType<ServiceFailed> = z.lazy(() =>
   z.object({
     "code": z.literal("service_failed"),
+    "at": PlaceSchema.optional(),
+    "detail": z.string(),
+  }).strict()
+);
+
+export const SessionRefusedSchema: z.ZodType<SessionRefused> = z.lazy(() =>
+  z.object({
+    "code": z.literal("session_refused"),
     "at": PlaceSchema.optional(),
     "detail": z.string(),
   }).strict()
@@ -19563,11 +20021,14 @@ export interface ContractTypeMap {
   ApplySet: ApplySet;
   AssemblyViewUIState: AssemblyViewUIState;
   AttachmentElement: AttachmentElement;
+  AttemptNotOfRow: AttemptNotOfRow;
   AttemptProvenance: AttemptProvenance;
   AuthoredCheckpointRule: AuthoredCheckpointRule;
   AuthoredExpressionText: AuthoredExpressionText;
   AuthoredExpressionValue: AuthoredExpressionValue;
   AuthoredFileAddress: AuthoredFileAddress;
+  AuthoredFileExists: AuthoredFileExists;
+  AuthoredFileMissing: AuthoredFileMissing;
   AuthoredGraphVariation: AuthoredGraphVariation;
   AuthoredValue: AuthoredValue;
   AuthoringRegistry_StudioAuthoringDeclaration_: AuthoringRegistry_StudioAuthoringDeclaration_;
@@ -19609,6 +20070,7 @@ export interface ContractTypeMap {
   CheckpointRule: CheckpointRule;
   CheckpointRuleAxis: CheckpointRuleAxis;
   CheckpointStateMismatch: CheckpointStateMismatch;
+  CheckpointUnavailable: CheckpointUnavailable;
   CloseWhenIdle: CloseWhenIdle;
   CodeDifference: CodeDifference;
   CollapseGraph: CollapseGraph;
@@ -19623,6 +20085,7 @@ export interface ContractTypeMap {
   ComponentListPayload: ComponentListPayload;
   ComponentListResponse: ComponentListResponse;
   ComponentMigrationInfo: ComponentMigrationInfo;
+  ComponentMissing: ComponentMissing;
   ComponentPortAddress: ComponentPortAddress;
   ComponentPortEnd: ComponentPortEnd;
   ComponentSpec: ComponentSpec;
@@ -19645,6 +20108,7 @@ export interface ContractTypeMap {
   CutComponents: CutComponents;
   DataDerivedAxisRange: DataDerivedAxisRange;
   DatasetDescriptor: DatasetDescriptor;
+  DatasetFieldMissing: DatasetFieldMissing;
   DatasetInputPort: DatasetInputPort;
   DatasetOutputPort: DatasetOutputPort;
   DatasetPort: DatasetPort;
@@ -19732,6 +20196,9 @@ export interface ContractTypeMap {
   FigureTraceMeta: FigureTraceMeta;
   FileDifference: FileDifference;
   FileRevisionUnavailable: FileRevisionUnavailable;
+  FolderBusy: FolderBusy;
+  FolderNotListed: FolderNotListed;
+  FolderRefused: FolderRefused;
   FollowedReference: FollowedReference;
   FollowedValue: FollowedValue;
   FunctionClass: FunctionClass;
@@ -19748,6 +20215,8 @@ export interface ContractTypeMap {
   Guard: Guard;
   GuardValue: GuardValue;
   GuardViolation: GuardViolation;
+  HelpEditRefused: HelpEditRefused;
+  HelpNotEditable: HelpNotEditable;
   HoldAttachment: HoldAttachment;
   HostRefused: HostRefused;
   HostRuntime: HostRuntime;
@@ -19781,8 +20250,10 @@ export interface ContractTypeMap {
   InvalidProjectInput: InvalidProjectInput;
   InvalidSweep: InvalidSweep;
   JaxOperation: JaxOperation;
+  JobActivityStopped: JobActivityStopped;
   JobConflicted: JobConflicted;
   JobError: JobError;
+  JobMissing: JobMissing;
   JobOutcome: JobOutcome;
   JobProgress: JobProgress;
   JobReceipt: JobReceipt;
@@ -19808,6 +20279,8 @@ export interface ContractTypeMap {
   LocalTarget: LocalTarget;
   LocalTargetProfile: LocalTargetProfile;
   LocatedSpan: LocatedSpan;
+  MachineApprovalUnavailable: MachineApprovalUnavailable;
+  MachineQuoteUnapproved: MachineQuoteUnapproved;
   MakeAbsent: MakeAbsent;
   MakePresent: MakePresent;
   ManualCombination: ManualCombination;
@@ -19934,6 +20407,8 @@ export interface ContractTypeMap {
   Place: Place;
   PlaceCard: PlaceCard;
   PlaceCards: PlaceCards;
+  PlanHasNoRun: PlanHasNoRun;
+  PlanHasNoStep: PlanHasNoStep;
   PlanarDynamicsSpec: PlanarDynamicsSpec;
   PlanarWrapGeometry: PlanarWrapGeometry;
   PlotlyLayout: PlotlyLayout;
@@ -19956,7 +20431,9 @@ export interface ContractTypeMap {
   Project: Project;
   ProjectConfiguration: ProjectConfiguration;
   ProjectFileUnavailable: ProjectFileUnavailable;
+  ProjectFolderReplaced: ProjectFolderReplaced;
   ProjectInvalid: ProjectInvalid;
+  ProjectMissing: ProjectMissing;
   ProjectModelArchive: ProjectModelArchive;
   ProjectTicketRefused: ProjectTicketRefused;
   ProjectValueEdit: ProjectValueEdit;
@@ -19966,6 +20443,7 @@ export interface ContractTypeMap {
   ProjectWindowSlot: ProjectWindowSlot;
   ProjectWindowView: ProjectWindowView;
   ProtocolDiffers: ProtocolDiffers;
+  ProviderNotAnswering: ProviderNotAnswering;
   PythonTaskSelection: PythonTaskSelection;
   RangeAxis: RangeAxis;
   RangeValues: RangeValues;
@@ -20003,7 +20481,9 @@ export interface ContractTypeMap {
   ReplayDeclarationAddress: ReplayDeclarationAddress;
   ReplayFileAddress: ReplayFileAddress;
   ReplayMean: ReplayMean;
+  ReplayRefused: ReplayRefused;
   ReplaySelection: ReplaySelection;
+  ReplayStartAfterBoundary: ReplayStartAfterBoundary;
   ReplayTrial: ReplayTrial;
   ReplayTrials: ReplayTrials;
   ReportBlock: ReportBlock;
@@ -20098,6 +20578,7 @@ export interface ContractTypeMap {
   SelectorSetting: SelectorSetting;
   SequenceValue: SequenceValue;
   ServiceFailed: ServiceFailed;
+  SessionRefused: SessionRefused;
   SessionTarget: SessionTarget;
   SessionTargetProfile: SessionTargetProfile;
   SetAxis: SetAxis;
@@ -20782,11 +21263,14 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   ApplySet: ApplySetSchema,
   AssemblyViewUIState: AssemblyViewUIStateSchema,
   AttachmentElement: AttachmentElementSchema,
+  AttemptNotOfRow: AttemptNotOfRowSchema,
   AttemptProvenance: AttemptProvenanceSchema,
   AuthoredCheckpointRule: AuthoredCheckpointRuleSchema,
   AuthoredExpressionText: AuthoredExpressionTextSchema,
   AuthoredExpressionValue: AuthoredExpressionValueSchema,
   AuthoredFileAddress: AuthoredFileAddressSchema,
+  AuthoredFileExists: AuthoredFileExistsSchema,
+  AuthoredFileMissing: AuthoredFileMissingSchema,
   AuthoredGraphVariation: AuthoredGraphVariationSchema,
   AuthoredValue: AuthoredValueSchema,
   AuthoringRegistry_StudioAuthoringDeclaration_: AuthoringRegistry_StudioAuthoringDeclaration_Schema,
@@ -20828,6 +21312,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   CheckpointRule: CheckpointRuleSchema,
   CheckpointRuleAxis: CheckpointRuleAxisSchema,
   CheckpointStateMismatch: CheckpointStateMismatchSchema,
+  CheckpointUnavailable: CheckpointUnavailableSchema,
   CloseWhenIdle: CloseWhenIdleSchema,
   CodeDifference: CodeDifferenceSchema,
   CollapseGraph: CollapseGraphSchema,
@@ -20842,6 +21327,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   ComponentListPayload: ComponentListPayloadSchema,
   ComponentListResponse: ComponentListResponseSchema,
   ComponentMigrationInfo: ComponentMigrationInfoSchema,
+  ComponentMissing: ComponentMissingSchema,
   ComponentPortAddress: ComponentPortAddressSchema,
   ComponentPortEnd: ComponentPortEndSchema,
   ComponentSpec: ComponentSpecSchema,
@@ -20864,6 +21350,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   CutComponents: CutComponentsSchema,
   DataDerivedAxisRange: DataDerivedAxisRangeSchema,
   DatasetDescriptor: DatasetDescriptorSchema,
+  DatasetFieldMissing: DatasetFieldMissingSchema,
   DatasetInputPort: DatasetInputPortSchema,
   DatasetOutputPort: DatasetOutputPortSchema,
   DatasetPort: DatasetPortSchema,
@@ -20951,6 +21438,9 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   FigureTraceMeta: FigureTraceMetaSchema,
   FileDifference: FileDifferenceSchema,
   FileRevisionUnavailable: FileRevisionUnavailableSchema,
+  FolderBusy: FolderBusySchema,
+  FolderNotListed: FolderNotListedSchema,
+  FolderRefused: FolderRefusedSchema,
   FollowedReference: FollowedReferenceSchema,
   FollowedValue: FollowedValueSchema,
   FunctionClass: FunctionClassSchema,
@@ -20967,6 +21457,8 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   Guard: GuardSchema,
   GuardValue: GuardValueSchema,
   GuardViolation: GuardViolationSchema,
+  HelpEditRefused: HelpEditRefusedSchema,
+  HelpNotEditable: HelpNotEditableSchema,
   HoldAttachment: HoldAttachmentSchema,
   HostRefused: HostRefusedSchema,
   HostRuntime: HostRuntimeSchema,
@@ -21000,8 +21492,10 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   InvalidProjectInput: InvalidProjectInputSchema,
   InvalidSweep: InvalidSweepSchema,
   JaxOperation: JaxOperationSchema,
+  JobActivityStopped: JobActivityStoppedSchema,
   JobConflicted: JobConflictedSchema,
   JobError: JobErrorSchema,
+  JobMissing: JobMissingSchema,
   JobOutcome: JobOutcomeSchema,
   JobProgress: JobProgressSchema,
   JobReceipt: JobReceiptSchema,
@@ -21027,6 +21521,8 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   LocalTarget: LocalTargetSchema,
   LocalTargetProfile: LocalTargetProfileSchema,
   LocatedSpan: LocatedSpanSchema,
+  MachineApprovalUnavailable: MachineApprovalUnavailableSchema,
+  MachineQuoteUnapproved: MachineQuoteUnapprovedSchema,
   MakeAbsent: MakeAbsentSchema,
   MakePresent: MakePresentSchema,
   ManualCombination: ManualCombinationSchema,
@@ -21153,6 +21649,8 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   Place: PlaceSchema,
   PlaceCard: PlaceCardSchema,
   PlaceCards: PlaceCardsSchema,
+  PlanHasNoRun: PlanHasNoRunSchema,
+  PlanHasNoStep: PlanHasNoStepSchema,
   PlanarDynamicsSpec: PlanarDynamicsSpecSchema,
   PlanarWrapGeometry: PlanarWrapGeometrySchema,
   PlotlyLayout: PlotlyLayoutSchema,
@@ -21175,7 +21673,9 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   Project: ProjectSchema,
   ProjectConfiguration: ProjectConfigurationSchema,
   ProjectFileUnavailable: ProjectFileUnavailableSchema,
+  ProjectFolderReplaced: ProjectFolderReplacedSchema,
   ProjectInvalid: ProjectInvalidSchema,
+  ProjectMissing: ProjectMissingSchema,
   ProjectModelArchive: ProjectModelArchiveSchema,
   ProjectTicketRefused: ProjectTicketRefusedSchema,
   ProjectValueEdit: ProjectValueEditSchema,
@@ -21185,6 +21685,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   ProjectWindowSlot: ProjectWindowSlotSchema,
   ProjectWindowView: ProjectWindowViewSchema,
   ProtocolDiffers: ProtocolDiffersSchema,
+  ProviderNotAnswering: ProviderNotAnsweringSchema,
   PythonTaskSelection: PythonTaskSelectionSchema,
   RangeAxis: RangeAxisSchema,
   RangeValues: RangeValuesSchema,
@@ -21222,7 +21723,9 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   ReplayDeclarationAddress: ReplayDeclarationAddressSchema,
   ReplayFileAddress: ReplayFileAddressSchema,
   ReplayMean: ReplayMeanSchema,
+  ReplayRefused: ReplayRefusedSchema,
   ReplaySelection: ReplaySelectionSchema,
+  ReplayStartAfterBoundary: ReplayStartAfterBoundarySchema,
   ReplayTrial: ReplayTrialSchema,
   ReplayTrials: ReplayTrialsSchema,
   ReportBlock: ReportBlockSchema,
@@ -21317,6 +21820,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   SelectorSetting: SelectorSettingSchema,
   SequenceValue: SequenceValueSchema,
   ServiceFailed: ServiceFailedSchema,
+  SessionRefused: SessionRefusedSchema,
   SessionTarget: SessionTargetSchema,
   SessionTargetProfile: SessionTargetProfileSchema,
   SetAxis: SetAxisSchema,

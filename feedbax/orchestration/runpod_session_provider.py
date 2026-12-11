@@ -22,6 +22,7 @@ from uuid import UUID
 
 from pydantic import Field, SecretStr, TypeAdapter
 
+from feedbax.contracts.refusal import ProviderNotAnswering, Refused
 from feedbax.contracts.execution_target import VenueObservation
 from feedbax.contracts.jobs import GPU_COMPUTE_SLOTS, ComputeSlots, RunPodMachineOffer
 from feedbax.contracts.strict_json import strict_validate_json
@@ -39,7 +40,7 @@ from feedbax.orchestration.runpod import (
     classify_pod_state,
 )
 from feedbax.orchestration.session import (
-    Nonempty, Positive, ProviderBill, ProviderMachineObservation, ProviderResource, ProviderUnreachable, SessionError,
+    Nonempty, Positive, ProviderBill, ProviderMachineObservation, ProviderResource, SessionError,
     SessionLaunch, SessionModel, SessionOpeningFailed, SessionOpeningUnconfirmed, SessionRequest, running_ms,
 )
 
@@ -102,8 +103,11 @@ def _venue_observation(pod: Mapping[str, object], ssh: Literal["unpublished", "p
     )
 
 
-class _ControlPlaneUnavailable(ProviderUnreachable):
+class _ControlPlaneUnavailable(Refused):
     """A bounded RunPod REST request failed in transport."""
+
+    def __init__(self) -> None:
+        super().__init__(ProviderNotAnswering(provider="RunPod"))
 
 
 type MajorMinor = Annotated[str, Field(pattern=r"^[0-9]+\.[0-9]+$")]
@@ -385,7 +389,7 @@ class RunPodAcquisition:
             "include": "AVAILABILITY", "product": "POD", "cloud": "SECURE", "minCudaVersion": min_cuda_version,
         })
         if reply.status in (401, 403, 408, 429) or reply.status >= 500:
-            raise ProviderUnreachable(f"RunPod could not list its GPU types (HTTP {reply.status}).")
+            raise Refused(ProviderNotAnswering(provider="RunPod"))
         rows = (reply.body or {}).get("gpus")
         if reply.status != 200 or not isinstance(rows, list):
             raise SessionError("RunPod did not list its GPU types.")
@@ -416,7 +420,7 @@ class RunPodAcquisition:
                 body=body, timeout_seconds=timeout_seconds,
             )
         except (OSError, RunPodDriverError):
-            raise _ControlPlaneUnavailable("RunPod control-plane transport failed.") from None
+            raise _ControlPlaneUnavailable() from None
 
     def _pages(self, path: str, key: str, *, paginated: bool) -> Iterator[object]:
         params: dict[str, str | int] = {"limit": 100} if paginated else {}
@@ -525,7 +529,7 @@ class RunPodAcquisition:
             "minCudaVersion": config.cuda_version,
         }, timeout_seconds=timeout_seconds)
         if reply.status in (401, 403, 408, 429) or reply.status >= 500:
-            raise ProviderUnreachable(f"RunPod could not answer the quote request (HTTP {reply.status}).")
+            raise Refused(ProviderNotAnswering(provider="RunPod"))
         body = reply.body or {}
         price = body.get("price")
         hourly = price.get("secure") if isinstance(price, Mapping) else None
@@ -615,8 +619,6 @@ class RunPodAcquisition:
                     raise SessionError("RunPod could not verify the authorized immutable image.")
                 try:
                     self._verify_quote(config, timeout_seconds=self._before_cutoff(launch))
-                except ProviderUnreachable:
-                    raise
                 except SessionError as error:
                     raise SessionOpeningFailed(f"RunPod did not submit pod creation: {error}") from error
                 self._before_cutoff(launch)
@@ -657,7 +659,7 @@ class RunPodAcquisition:
                 write_json(path, state.model_dump(mode="json"))
             try:
                 observed_quote = self._verify_quote(config, timeout_seconds=self._before_cutoff(launch))
-            except SessionError as error:
+            except (SessionError, Refused) as error:
                 raise SessionOpeningFailed(f"RunPod did not submit pod creation: {error}") from error
             pod_body = self._pod_body(state, config)
             self._check_startup_allowance(launch, config)
@@ -758,7 +760,7 @@ class RunPodAcquisition:
             reply = self._api("GET", _POD_BILLING, params={
                 "podId": _identity(resource.id), "bucketSize": "day", "lastN": 31,
             })
-        except ProviderUnreachable:
+        except Refused:
             return None
         records = (reply.body or {}).get("records")
         if reply.status != 200 or not isinstance(records, list):
@@ -1021,7 +1023,7 @@ class RunPodAcquisition:
                 raise SessionError("RunPod cannot release the boot secret while an owned pod remains.")
             try:
                 reply = self._api("DELETE", path, timeout_seconds=self._remaining(deadline))
-            except SessionError:
+            except (SessionError, Refused):
                 if self._owned_detail(resource, path, timeout_seconds=self._remaining(deadline)) is None:
                     return
                 raise

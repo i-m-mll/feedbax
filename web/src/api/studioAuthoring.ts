@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { ApiRequestError, asApiRequestError, requestJson, sentBody } from '@/api/request';
+import { ApiRequestError, asApiRequestError, failedResponse, requestJson, sentBody } from '@/api/request';
 import { composedDrawn, type Composed } from '@/api/jobs';
 import type { CatalogEntry } from '@/components/ui/CatalogPicker';
 import {
@@ -248,11 +248,7 @@ async function askRules<Request extends ContractName, Answer extends ContractNam
     if (signal.aborted) throw error;
     throw new ApiRequestError('network', path, 'The rules process did not answer.', { cause: error, method: 'POST' });
   }
-  if (!response.ok) {
-    throw new ApiRequestError('http', path, `The rules process refused the request with status ${response.status}.`, {
-      status: response.status, method: 'POST',
-    });
-  }
+  if (!response.ok) throw await failedResponse(path, response, 'POST');
   try {
     return parseContract(answer, await response.json());
   } catch (error) {

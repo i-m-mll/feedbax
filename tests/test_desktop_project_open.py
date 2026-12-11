@@ -166,8 +166,8 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
         assert list(projects.iterdir()) == [created_path]
         assert browser.post(ticket_url, json={"project_folder": str(repo)}, headers=origin).status_code == 403
         assert browser.get("/api/projects/agent%20checkout/open").status_code == 422
-        assert browser.get("/api/projects/external-unknown/open").status_code == 404
-        assert browser.get(f"/api/projects/{repo}/open").status_code == 404
+        assert browser.get("/api/projects/external-unknown/open").status_code == 422
+        assert browser.get(f"/api/projects/{repo}/open").status_code == 422
 
         selected = select(repo)
         project_id = selected["project"]["id"]
@@ -225,7 +225,7 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
         repo.unlink()
         write_train(repo)
         assert select(repo)["project"] != selected["project"]
-        assert browser.get(f"{url}/open").status_code == 404
+        assert browser.get(f"{url}/open").status_code == 422
         assert read_text_project_snapshot(moved).revision == new_revision
 
 
@@ -270,7 +270,7 @@ def test_replacement_after_grant_lookup_cannot_receive_a_write(tmp_path, monkeyp
         json={"revision": before.revision, "name": "changed"},
         headers=origin,
     )
-    assert response.status_code == 404, response.text
+    assert response.status_code == 422, response.text
     assert not (repo / STUDIO_WRITE_LOCK_FILENAME).exists()
     assert read_text_project_snapshot(repo).revision == read_text_project_snapshot(moved).revision == before.revision
 

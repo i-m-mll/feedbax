@@ -118,7 +118,7 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(inline_ho
         export = {
             "revision": revision, "key": key("train"), "job_id": trained["id"], "completed_updates": coordinate,
         }
-        assert client.post(f"{path}/loaded-models/export", json=export | {"key": key("baseline")}).status_code == 404
+        assert client.post(f"{path}/loaded-models/export", json=export | {"key": key("baseline")}).status_code == 422
         output = client.post(f"{path}/loaded-models/export", json=export)
         assert output.status_code == 200, output.text
         assert output.headers["Content-Disposition"].endswith(f'train-{coordinate}.feedbax-model"')

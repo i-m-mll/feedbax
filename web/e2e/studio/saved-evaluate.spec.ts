@@ -310,7 +310,7 @@ async function runSavedEvaluation(page: Page, request: APIRequestContext, info: 
   const wrongJob = await request.post(replayPath, {
     data: { revision, key: base.key, job_id: train.job_id, show: { kind: 'trial', id: await shownTrial(page, projectPath, base) } },
   });
-  expect(wrongJob.status()).toBe(404);
+  expect((await wrongJob.json() as { refusals: { code: string }[] }).refusals.map(({ code }) => code)).toEqual(['job_missing']);
 
   await page.reload();
   const reopened = (await plan()).window_map!.evaluations!.filter(({ result }) => result);

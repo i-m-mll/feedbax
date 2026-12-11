@@ -21,7 +21,7 @@ import {
   stopStudioJobs,
   warmStudioWorkers,
 } from '@/api/jobs';
-import { ApiRequestError } from '@/api/request';
+import { isRefusedAs } from '@/api/request';
 import type {
   StudioActivityJob, StudioCursor, StudioJobEvent, StudioJobLog, StudioJobSnapshot, StudioRunFrame, StudioTrainMetricHistory,
 } from '@/generated/studioContracts';
@@ -326,7 +326,7 @@ export function useStudioRunEvents(projectId: string, jobIds: readonly string[])
           const [local, remote] = await Promise.all([
             fetchStudioRunEvents(jobId, signal).then(({ events }) => events, (error: unknown) => {
               // A run that only a machine holds is not in this Mac's Host.
-              if (venue && error instanceof ApiRequestError && error.status === 404) return [];
+              if (venue && isRefusedAs(error, 'job_missing')) return [];
               throw error;
             }),
             venue

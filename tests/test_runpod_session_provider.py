@@ -12,6 +12,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
+from feedbax.contracts.refusal import Refused
 from feedbax.contracts.execution_target import VenueObservation
 from feedbax.orchestration import runpod, runpod_session_provider
 from feedbax.orchestration.repo_snapshot import RepoSnapshotRecord, SealedRepoSnapshot
@@ -20,7 +21,7 @@ from feedbax.orchestration.runpod_session_provider import (
     RunPodAcquisition, RunPodResources, SshIdentity, _BOOT_COMMAND, _BOOT_KEY, _fresh_boot_host_key,
 )
 from feedbax.orchestration.session import (
-    KeepOpen, ProviderBill, ProviderResource, ProviderUnreachable, SessionAuthorization, SessionDriver, SessionError, SessionLaunch,
+    KeepOpen, ProviderBill, ProviderResource, SessionAuthorization, SessionDriver, SessionError, SessionLaunch,
     SessionOpeningFailed, SessionOpeningRejected, SessionRequest,
 )
 from tests.support.runpod_session import FakeRunPod, FakeRunPodCutoff, runpod_platform, runpod_resources
@@ -67,7 +68,7 @@ def test_runpod_gate_guards_all_mutations(tmp_path):
         assert request.method == "GET"
         raise httpx.ConnectError("fixture outage", request=request)
 
-    with pytest.raises(ProviderUnreachable, match="transport failed"):
+    with pytest.raises(Refused, match="RunPod did not answer"):
         _provider(tmp_path, unavailable, None).review_quote(launch.request)
 
     cutoff = FakeRunPodCutoff(("/usr/bin/true",))
@@ -187,7 +188,7 @@ def test_runpod_recovers_exactly_one_create_or_leaves_it_unresolved(tmp_path, pa
             raise httpx.ReadTimeout("lost create response", request=request)
         return fake.handle(request)
 
-    with pytest.raises(SessionError, match="transport failed"):
+    with pytest.raises(Refused, match="RunPod did not answer"):
         _provider(tmp_path, lose_reply, cutoff).acquire(launch)
     assert attempted
     resumed = _provider(tmp_path, lose_reply, cutoff)
@@ -277,9 +278,9 @@ def test_runpod_open_closes_only_definitive_uninitialized_openings(tmp_path, mon
     driver = SessionDriver(tmp_path / "driver", provider, verify_authorization=lambda _: None)
     expected = f"RunPod HTTP {failure}" if isinstance(failure, int) else {
         "deadline": "SSH readiness exceeded", "read-deadline": "SSH readiness exceeded",
-        "ambiguous": "transport failed",
+        "ambiguous": "RunPod did not answer",
     }[failure]
-    with pytest.raises(SessionError, match=expected):
+    with pytest.raises((SessionError, Refused), match=expected):
         driver.open(launch.request, launch.authorization, adoption_token="x" * 32)
     session = driver.record(launch.request.id)
     assert set(fake.pods) == {"other"}
@@ -414,7 +415,7 @@ def test_unconfirmed_create_fails_at_startup_but_preserves_cleanup_until_end(tmp
 
     now = record.launch.ends_at_ms
     if unavailable:
-        with pytest.raises(ProviderUnreachable):
+        with pytest.raises(Refused):
             driver().close(launch.request.id)
         assert driver().record(launch.request.id).phase == "closing"
         assert set(fake.secrets) == {fake.secret_id}
@@ -538,7 +539,7 @@ def test_the_catalog_lists_secure_single_gpu_offers_on_the_release_cuda_cheapest
     assert fake.catalog_queries == [{"include": "AVAILABILITY", "product": "POD", "cloud": "SECURE", "minCudaVersion": "12.8"}]
     assert not any(method != "GET" for method, _ in fake.requests)
     fake.handle = lambda request: httpx.Response(403)
-    with pytest.raises(ProviderUnreachable):
+    with pytest.raises(Refused):
         _provider(tmp_path, fake.handle, None).catalog("12.8")
 
 
@@ -672,7 +673,7 @@ def test_an_opening_whose_boot_secret_was_never_created_closes_owning_nothing(tm
 
     driver, environment = _runpod_driver(tmp_path, lose_secret)
     launch = _launch(resources, environment=environment.digest)
-    with pytest.raises(ProviderUnreachable):
+    with pytest.raises(Refused):
         driver.open(launch.request, launch.authorization, adoption_token="x" * 32)
     with pytest.raises(SessionOpeningFailed, match="did not create the boot secret"):
         driver.open(launch.request, launch.authorization, adoption_token="x" * 32)

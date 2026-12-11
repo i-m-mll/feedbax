@@ -15,6 +15,7 @@ from uuid import UUID
 
 from pydantic import Field, JsonValue
 
+from feedbax.contracts.refusal import Refused
 from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
 from feedbax.contracts.execution_target import SESSION_RUN_KINDS, OpeningStep, SessionTarget, TargetId
 from feedbax.contracts.jobs import JobStatus, StudioJobSubmission
@@ -463,7 +464,7 @@ class ApprovedSessionRuns:
                     try:
                         session = self._attach(self.driver, session_id)
                         recovered = session._recover_submission(identity, delegated)
-                    except (HostError, OSError, SessionError):
+                    except (HostError, OSError, SessionError, Refused):
                         if any(resource.kind == "venue" and (
                             resource == record.venue or resource.intent == launch.intent
                         ) for resource in self.driver.inventory()):

@@ -5,13 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Annotated, NamedTuple
 
-from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Body, Query, Request, Response
 
 from feedbax.contracts.base import diagnostic_detail
-from feedbax.contracts.authored_arrays import AuthoredArrayBudgetError
-from feedbax.contracts.canonical_json import CanonicalJsonError
 from feedbax.contracts.expression_site import ExpressionPartSite
-from feedbax.contracts.refusal import Refused, TrialViewUnavailable
+from feedbax.contracts.refusal import ProjectFileUnavailable, Refused, ReplayRefused, TrialViewUnavailable
 from feedbax.contracts.model_edit import (
     EvaluateModelRequest, EvaluateModelState,
     ModelAttachmentDefaults, ModelAttachmentDefaultsRequest,
@@ -74,9 +72,7 @@ from feedbax.contracts.studio_scene import (
 from feedbax.contracts.studio_field import ModelFieldRequest, ModelFieldResponse, TrainFieldRequest, TrainFieldResponse
 from feedbax.web.services.job_activity import studio_cursor
 from feedbax.web.services.project_folder import (
-    ProjectFileExists,
     ProjectFolderInvalid,
-    ProjectFolderNotFound,
     ProjectFolderService,
     revision_changed,
 )
@@ -89,25 +85,8 @@ _NO_STORE = {"Cache-Control": "no-store"}
 def _project_response[Result](response: Response, operation: Callable[[], Result]) -> Result:
     try:
         snapshot = operation()
-    except ProjectFolderNotFound as exc:
-        raise HTTPException(404, detail=str(exc), headers=_NO_STORE) from exc
-    except (ProjectFolderInvalid, CanonicalJsonError, AuthoredArrayBudgetError) as exc:
-        raise HTTPException(422, detail=str(exc), headers=_NO_STORE) from exc
-    except ProjectFileExists as exc:
-        raise HTTPException(
-            409,
-            detail={"code": "authored_file_exists", "message": f"An authored file already exists at {exc}."},
-            headers=_NO_STORE,
-        ) from exc
     except OSError as exc:
-        raise HTTPException(
-            503,
-            detail={
-                "code": "project_file_unavailable",
-                "message": "Project file operation could not be confirmed.",
-            },
-            headers=_NO_STORE,
-        ) from exc
+        raise Refused(ProjectFileUnavailable()) from exc
     response.headers.update(_NO_STORE)
     return snapshot
 
@@ -363,7 +342,7 @@ def read_scene_geometry(
     project_id: ProjectName, body: StudioSceneGeometryRequest, request: Request, response: Response,
 ) -> StudioSceneGeometryResponse:
     from feedbax.contracts.studio_scene import ScenePlannedRequest, SceneRecordedRequest
-    from feedbax.jobs import JobConflict, JobNotFound
+    from feedbax.jobs import JobConflict
     from feedbax.planner.project_plan import RunKey
     from feedbax.studio.scene_geometry import planned_scene_pose, prepare_scene_geometry
     from feedbax.web.services.trial_authoring import read_run_trial_sample
@@ -393,8 +372,6 @@ def read_scene_geometry(
                 snapshot.project, body.document_id, body.draw, bundle,
                 planned=planned, retained=retained,
             )
-        except JobNotFound as error:
-            raise HTTPException(404, detail="No retained Evaluate result for this Scene.", headers=_NO_STORE) from error
         except (ValueError, JobConflict) as error:
             raise ProjectFolderInvalid(diagnostic_detail(error)) from error
         return StudioSceneGeometryResponse(
@@ -437,7 +414,7 @@ def _compile_saved_revision(folders, project_id: str, revision: str) -> None:
     """Start a revision's compile as soon as it is written, so the requests that follow the edit find it compiling."""
     try:
         folders.plan_progress(project_id, revision=revision)
-    except (ProjectFolderNotFound, ProjectFolderInvalid, Refused, OSError):
+    except (ProjectFolderInvalid, Refused, OSError):
         pass  # The window's own read of the plan reports the failure, or a later write replaced the revision.
 
 
@@ -528,7 +505,7 @@ def read_evaluate_model(
             ).state,
         )
     except (KeyError, ValueError) as error:
-        raise HTTPException(422, detail=diagnostic_detail(error), headers=_NO_STORE) from error
+        raise Refused(ReplayRefused(detail=diagnostic_detail(error))) from error
 
 
 @router.put("/{project_id}/presentation", response_model_exclude_unset=True)
@@ -568,10 +545,7 @@ def new_project(body: StudioProjectNew, request: Request, response: Response) ->
     return document
 
 
-@router.post(
-    "/{project_id}/loaded-models/import", status_code=201,
-    responses={422: {"model": StudioLoadedModelImportResult}},
-)
+@router.post("/{project_id}/loaded-models/import", status_code=201)
 def import_model_archive(
     project_id: ProjectName, query: Annotated[StudioLoadedModelImportQuery, Query()],
     raw: Annotated[bytes, Body(media_type="application/octet-stream")],
@@ -581,7 +555,7 @@ def import_model_archive(
 
     result = _project_response(response, lambda: import_loaded_model(request.app.state.project_folders, project_id, query, raw))
     if result.root.status != "imported":
-        response.status_code = 422
+        response.status_code = 200
     return result
 
 
@@ -683,7 +657,7 @@ class ProjectRevisionWatch:
                 if fingerprint == self._fingerprints.get(folder):
                     continue
                 revision = self._service.revision(folder)
-            except (ProjectFolderInvalid, OSError):
+            except (ProjectFolderInvalid, Refused, OSError):
                 self._fingerprints.pop(folder, None)
                 if folder not in self._unreadable:
                     self._unreadable.add(folder)

@@ -57,7 +57,7 @@ from feedbax.contracts.jobs import (
 )
 from feedbax.contracts.loaded_model import ImportedModelProvenance
 from feedbax.contracts.model_origin import ModelOrigin, ModelProductKey
-from feedbax.contracts.refusal import Place, Refused, RunsUnconfirmed
+from feedbax.contracts.refusal import JobMissing, Place, Refused, RunsUnconfirmed
 from feedbax.contracts.live_evaluate import LIVE_EVALUATE_POINT, LiveEvaluationObservation
 from feedbax.contracts.manifest import (
     TrainingRunManifest,
@@ -224,8 +224,9 @@ def stream_events(
     return events
 
 
-class JobNotFound(LookupError):
-    pass
+def job_missing(job: str) -> Refused:
+    """The refusal of a job, attempt or machine that is not there."""
+    return Refused(JobMissing(job=job))
 
 
 class JobConflict(ValueError):
@@ -1391,10 +1392,10 @@ class JobService(PlanJobReader):
             view = SuccessView(provider)
             ref = view.attempt_ref(job_id)
             if ref is None:
-                raise JobNotFound(job_id)
+                raise job_missing(job_id)
             receipt = view.read_receipt(ref)
             if receipt.attempt != job_id or not receipt.request.id.startswith("train:") or not receipt.products.get("metrics"):
-                raise JobNotFound(job_id)
+                raise job_missing(job_id)
             if receipt.continuation is None:
                 raise ValueError("The exact Train receipt has no final update coordinate")
             clock = receipt.continuation.clock
@@ -1423,7 +1424,7 @@ class JobService(PlanJobReader):
             try:
                 return self._retained_store_evaluation(job_id, view)
             except JobConflict as error:
-                raise JobNotFound(job_id) from error
+                raise job_missing(job_id) from error
 
         store = str(plan.store_path)
         address = plan_attempt_key(run.key)
@@ -1437,12 +1438,12 @@ class JobService(PlanJobReader):
             and job["data"].get("manifest_root") == store
         ]
         if (selected := next((job for job in candidates if job["id"] == job_id), None)) is None:
-            raise JobNotFound(job_id)
+            raise job_missing(job_id)
         if selected["request"] == run.request_id:
             try:
                 return self._retained_evaluation(selected, view)
             except JobConflict as error:
-                raise JobNotFound(job_id) from error
+                raise job_missing(job_id) from error
 
         def is_addressed(job: dict[str, Any]) -> bool:
             return job["data"].get("run_key") == address or address in addresses.get(job["id"], ())
@@ -1460,7 +1461,7 @@ class JobService(PlanJobReader):
                 if job["id"] == job_id:
                     return result
                 break
-        raise JobNotFound(job_id)
+        raise job_missing(job_id)
 
     @inspect_without_recording()
     def read_evaluation_objective_attempt(
@@ -1471,28 +1472,28 @@ class JobService(PlanJobReader):
             checkpoint_objective_root=str(store),
         )["jobs"]
         if not rows:
-            raise JobNotFound(job_id)
+            raise job_missing(job_id)
         (job,) = rows
         if job["request"] != request_id or job["data"].get("manifest_root") != str(store):
-            raise JobNotFound(job_id)
+            raise job_missing(job_id)
         if job["state"] == "succeeded":
             return self._retained_evaluation(job, ResultView(store))
         if job.get("checkpoint_objective_error"):
             raise JobConflict("The live Evaluate checkpoint evidence could not be authenticated.")
         evidence = job.get("checkpoint_objective")
         if evidence is None:
-            raise JobNotFound(job_id)
+            raise job_missing(job_id)
         return LiveEvaluationObservation.model_validate(evidence)
 
     @staticmethod
     def _retained_store_evaluation(job_id: str, view: ResultView) -> EvaluationResult:
         ref = view.attempt_ref(job_id)
         if ref is None:
-            raise JobNotFound(job_id)
+            raise job_missing(job_id)
         try:
             success = view.read_receipt(ref)
             if success.attempt != job_id or not success.request.id.startswith("evaluate:"):
-                raise JobNotFound(job_id)
+                raise job_missing(job_id)
             standing = view.standing(success.request.id, ref)
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise JobConflict(f"The completed Evaluate receipt cannot be authenticated: {error}") from error
@@ -2261,7 +2262,7 @@ class JobService(PlanJobReader):
         if previous is None:
             rows = self.host.jobs(job_id=job_id, include_launch=True)
             if not rows or not _is_studio_job(rows[0]):
-                raise JobNotFound(job_id)
+                raise job_missing(job_id)
             row = rows[0]
             kind = row["request"].partition(":")[0]
             if kind != "train":
@@ -2318,7 +2319,7 @@ class JobService(PlanJobReader):
     def acknowledge(self, job_id: str) -> StudioActivityJob:
         rows = self.host.jobs(job_id=job_id)
         if not rows or not _is_studio_job(rows[0]):
-            raise JobNotFound(job_id)
+            raise job_missing(job_id)
         if rows[0]["state"] in _LIVE_STATES:
             raise JobConflict("Only a finished run can be acknowledged.")
         self.host.record_put(_seen_key(job_id), {"seen": True})
@@ -2355,7 +2356,7 @@ class JobService(PlanJobReader):
         """One Studio job's events in order, as its run shows them: without continuation markers."""
         rows = self.host.jobs(job_id=job_id)
         if not rows or not _is_studio_job(rows[0]):
-            raise JobNotFound(job_id)
+            raise job_missing(job_id)
         events: list[StudioJobEvent] = []
         after = 0
         while True:

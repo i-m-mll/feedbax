@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 
 from pydantic import TypeAdapter, ValidationError
 
+from feedbax.contracts.refusal import Refused
 from feedbax.project_files import ProjectFiles
 from feedbax._atomic import sync_parent_directories, write_bytes_atomic
 from feedbax._secure_fs import directory_open_flags, rename_no_replace
@@ -215,7 +216,7 @@ def main() -> None:
         reply = {"error": {"code": error.code, "message": str(error)}}
     except ValidationError:
         reply = {"error": {"code": "invalid_admission", "message": "Invalid venue admission request."}}
-    except (SessionError, OSError, ValueError) as error:
+    except (SessionError, Refused, OSError, ValueError) as error:
         reply = {"error": {"code": "invalid_admission", "message": str(error)}}
     print(json.dumps(reply))
 

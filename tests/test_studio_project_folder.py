@@ -1119,7 +1119,7 @@ def test_new_projects_are_durable_openable_and_distinct(tmp_path, serve):
     assert len(names) == 2
     assert {entry.name for entry in projects.iterdir()} == names
     reopened = serve(projects)
-    assert reopened.post("/api/projects", json={"name": "control"}).status_code == 409
+    assert reopened.post("/api/projects", json={"name": "control"}).status_code == 422
     for document in documents:
         snapshot = document["snapshot"]
         project_id = snapshot["project_id"]
@@ -1202,9 +1202,9 @@ def test_delete_project_requires_the_listed_home_identity(tmp_path):
         outside = app.state.project_folders.open_native_folder(external)[0].snapshot.project_id
         (root / "alias").symlink_to(external, target_is_directory=True)
         (root / "remove" / "outside").symlink_to(external, target_is_directory=True)
-        assert client.delete(f"/api/projects/{outside}").status_code == 404
-        assert client.delete("/api/projects/alias").status_code == 404
-        assert client.delete("/api/projects/remove").status_code == 404
+        assert client.delete(f"/api/projects/{outside}").status_code == 422
+        assert client.delete("/api/projects/alias").status_code == 422
+        assert client.delete("/api/projects/remove").status_code == 422
 
         listed, = client.get("/api/projects").json()["projects"]
         url = f"/api/projects/{listed['project_id']}"
@@ -1212,7 +1212,7 @@ def test_delete_project_requires_the_listed_home_identity(tmp_path):
         assert deleted.status_code == 204, deleted.text
         assert deleted.content == b""
         assert deleted.headers["Cache-Control"] == "no-store"
-        assert client.delete(url).status_code == 404
+        assert client.delete(url).status_code == 422
         assert client.get("/api/projects").json()["projects"] == []
         assert set(root.iterdir()) == {root / "alias"}
         assert load_text_project(external).configuration.project == "keep"
@@ -1235,7 +1235,7 @@ def test_delete_project_does_not_remove_a_folder_replaced_after_verification(tmp
         return renamed(source, destination, **kwargs)
 
     monkeypatch.setattr(project_folder, "rename_no_replace", replace_before_rename)
-    assert client.delete(f"/api/projects/{project_id}").status_code == 404
+    assert client.delete(f"/api/projects/{project_id}").status_code == 422
     assert (target / "retained").exists()
     assert load_text_project(original).configuration.project == "target"
     assert set(root.iterdir()) == {target, original}
@@ -1291,7 +1291,7 @@ def test_rename_changes_only_the_declaration_and_checks_authored_revision(study,
     reopened = serve(root.parent)
     opened = reopened.get(f"{_URL}/open").json()
     assert {key: opened[key] for key in ("configuration", "snapshot")} == renamed
-    assert reopened.get("/api/projects/renamed/open").status_code == 404
+    assert reopened.get("/api/projects/renamed/open").status_code == 422
 
 
 def test_open_uses_managed_folder_ids_and_refuses_directory_symlinks(tmp_path, serve):
@@ -1303,7 +1303,7 @@ def test_open_uses_managed_folder_ids_and_refuses_directory_symlinks(tmp_path, s
     (projects / "alias").symlink_to(external, target_is_directory=True)
     client = serve(projects)
     assert client.get("/api/projects/alias/open").status_code == 422
-    assert client.get("/api/projects/external/open").status_code == 404
+    assert client.get("/api/projects/external/open").status_code == 422
     assert set(client.get("/api/projects/external.json/open").json()) == {"defect"}
 
 
@@ -1336,13 +1336,13 @@ def test_create_named_file_uses_project_cas_and_never_replaces_an_entry(tmp_path
     document = response.json()
     assert document["snapshot"]["presentation_revision"] == created["presentation_revision"]
     duplicate = client.post(url, json={"revision": document["snapshot"]["revision"], "files": [train]})
-    assert duplicate.status_code == 409
-    assert duplicate.json()["detail"]["code"] == "authored_file_exists"
+    assert duplicate.status_code == 422
+    assert [refusal["code"] for refusal in duplicate.json()["refusals"]] == ["authored_file_exists"]
     assert json.loads(step_file.read_bytes()) == train["step"]
     duplicate_batch = client.post(url, json={
         "revision": document["snapshot"]["revision"], "files": [task | {"id": "new-task"}, train],
     })
-    assert duplicate_batch.status_code == 409
+    assert duplicate_batch.status_code == 422
     assert not (root / "documents/new-task.json").exists()
     reopened = serve(projects).get(f"/api/projects/{project_id}/open").json()
     assert {key: reopened[key] for key in ("configuration", "snapshot")} == document
@@ -1874,7 +1874,7 @@ def test_the_chosen_readers_of_a_document_share_one_document_based_on_it(tmp_pat
             "chosen_steps": ["train", "third"],
         })
         assert refused.status_code == 422, refused.text
-        assert member_name(documents, "training-3") in refused.json()["detail"]
+        assert member_name(documents, "training-3") in refused.json()["refusals"][0]["detail"]
 
 
 def test_a_continuation_keeps_the_document_it_read_when_its_parent_moves(tmp_path):
@@ -2161,7 +2161,7 @@ def test_create_project_from_shipped_example_uses_the_requested_name(tmp_path):
         assert "point-mass-reaching" in {entry["id"] for entry in examples.json()["examples"]}
         assert not projects.exists()
         missing = client.post("/api/projects", json={"name": "my-reaching", "example": "missing"})
-        assert missing.status_code == 404
+        assert missing.status_code == 422
         created = client.post("/api/projects", json={"name": "my-reaching", "example": "point-mass-reaching"})
         assert created.status_code == 201, created.text
         assert created.json()["configuration"]["project"] == "my-reaching"

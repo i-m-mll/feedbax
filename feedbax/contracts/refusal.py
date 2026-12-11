@@ -938,3 +938,113 @@ class ProducerChanged(
 class OutputUnreadable(Refusal, code="output_unreadable", text="The saved {output} cannot be read."):
     producer: Key
     output: Name
+
+
+class ProjectMissing(Refusal, code="project_missing", text="The project does not exist."):
+    project: Key
+
+
+class ProjectFolderReplaced(Refusal, code="project_folder_replaced", text="The project folder was replaced."):
+    pass
+
+
+class AuthoredFileMissing(Refusal, code="authored_file_missing", text="There is no authored file at {file}."):
+    file: Name
+
+
+class AuthoredFileExists(Refusal, code="authored_file_exists", text="An authored file already exists at {file}."):
+    file: Name
+
+
+class JobMissing(Refusal, code="job_missing", text="Studio has no record of it."):
+    job: Key
+
+
+class FolderBusy(Refusal, code="folder_busy", text="{detail}", kind="conflict"):
+    """The launcher is already changing folders."""
+
+    detail: ServerText
+
+
+class FolderRefused(Refusal, code="folder_refused", text="{detail}"):
+    """The launcher refused the folder."""
+
+    detail: ServerText
+
+
+class FolderNotListed(Refusal, code="folder_not_listed", text="That folder is not listed."):
+    pass
+
+
+class JobActivityStopped(
+    Refusal, code="job_activity_stopped", text="Studio is not following runs now.", kind="unavailable",
+):
+    pass
+
+
+class ProviderNotAnswering(
+    Refusal, code="provider_unreachable", text="{provider} did not answer.", kind="unavailable",
+):
+    provider: Name
+
+
+class SessionRefused(Refusal, code="session_refused", text="{detail}", kind="conflict"):
+    """A machine session that cannot do what was asked."""
+
+    detail: ServerText
+
+
+class MachineQuoteUnapproved(
+    Refusal, code="machine_quote_unapproved", text="Review and approve the machine quote first.", kind="conflict",
+):
+    pass
+
+
+class MachineApprovalUnavailable(
+    Refusal, code="machine_approval_unavailable", text="Machine approval is unavailable.", kind="unavailable",
+):
+    pass
+
+
+class ReplayStartAfterBoundary(Refusal, code="replay_start_after_boundary", text="Replay start follows its boundary."):
+    pass
+
+
+class PlanHasNoStep(Refusal, code="plan_has_no_step", text="The plan has no such step."):
+    """``at.variant`` and ``at.step`` are the step asked for."""
+
+
+class PlanHasNoRun(Refusal, code="plan_has_no_run", text="The plan has no such run."):
+    """``at`` is the run asked for."""
+
+
+class ComponentMissing(Refusal, code="component_missing", text="There is no such component."):
+    pass
+
+
+class HelpNotEditable(
+    Refusal, code="help_not_editable", text="This Studio was not started for editing help.", kind="conflict",
+):
+    pass
+
+
+class HelpEditRefused(Refusal, code="help_edit_refused", text="{detail}"):
+    detail: ServerText
+
+
+class ReplayRefused(Refusal, code="replay_refused", text="{detail}"):
+    """A replay of a project's history that cannot be read."""
+
+    detail: ServerText
+
+
+class AttemptNotOfRow(Refusal, code="attempt_not_of_row", text="The selected attempt does not belong to this row."):
+    pass
+
+
+class CheckpointUnavailable(Refusal, code="checkpoint_unavailable", text="The selected Train checkpoint is unavailable."):
+    pass
+
+
+class DatasetFieldMissing(Refusal, code="dataset_field_missing", text="The dataset has no field {field}."):
+    field: Authored

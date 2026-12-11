@@ -1,6 +1,6 @@
 import clsx from 'clsx';
 import { Component, useEffect, useState, type ErrorInfo, type ReactNode } from 'react';
-import { ApiRequestError } from '@/api/request';
+import { isServiceFailure, isUnanswered } from '@/api/request';
 import { isStudioDefect, shownError, shownRenderFailure } from '@/api/shownErrors';
 import { studioName, studioReason, studioRunStatus, type StudioNameId, type StudioRunStatusId } from './studioVocabulary';
 import { Button } from '@/components/ui/Button';
@@ -34,7 +34,7 @@ export function studioRegionIssue(name: StudioNameId, error: unknown): StudioReg
   const shown = shownError(error, studioReason('unavailable', studioName(name)));
   if (isStudioDefect(error)) return { reason: shown, defect: true };
   return {
-    reason: error instanceof Error && !(error instanceof ApiRequestError && (error.status ?? 0) >= 500)
+    reason: error instanceof Error && !(isServiceFailure(error) && !isUnanswered(error))
       ? studioReason('observed', shown)
       : studioReason('unavailable', studioName(name)),
     detail: shown,

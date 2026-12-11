@@ -12,7 +12,7 @@ import { SceneAxesToggle, SceneCanvas, SceneDrawer, SceneElementInspector, Scene
 import { meanInitialPose, recordedStates, trialScene, type SceneReason, type SceneTrial, type StateValues } from '@/components/scene/trialScene';
 import { emptyScene, fittedCamera, sceneElements, zoomScene, type Scene, type SceneCamera, type SceneLayer, type SceneTool, type SceneView } from '@/components/scene/sceneView';
 import { atRest, useSceneGeometry, type SceneDraw } from '@/components/scene/useSceneGeometry';
-import { isHttpConflict } from '@/api/request';
+import { answerKind } from '@/api/request';
 import { studioRegionIssue, type StudioRegionIssue } from '@/components/activity/StudioRegion';
 import type { PlanStepView, RunAddress } from '@/features/pipeline/planView';
 import type { PipelineSelection } from '@/features/pipeline/selection';
@@ -342,7 +342,7 @@ function useSceneDetail({ editor, activeView, sceneTrial, checkpoints, elements,
   const view: SceneView = failure ?? (!posed ? { kind: 'empty' }
     : posed.kind === 'failed' ? {
       kind: 'failed', issue: studioRegionIssue('scene', posed.error),
-      retry: isHttpConflict(posed.error) ? () => editor.connected() : posed.retry,
+      retry: answerKind(posed.error) === 'conflict' ? () => editor.connected() : posed.retry,
     }
       : scene ? sceneDraws(scene) ? { kind: 'drawn', scene } : { kind: 'empty' } : { kind: 'loading' });
   const selection = useSceneSelection(elements, scene);

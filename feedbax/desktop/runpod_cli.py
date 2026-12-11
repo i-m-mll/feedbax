@@ -145,15 +145,17 @@ def _offer_lines(offers: Sequence[RunPodMachineOffer]) -> list[str]:
 
 
 def _machines(client: RemoteRunsClient, args: argparse.Namespace) -> int:
+    from feedbax.contracts.refusal import ProviderNotAnswering, Refused
     from feedbax.jobs import JobConflict
-    from feedbax.orchestration.session import ProviderUnreachable
 
     try:
         read = client.runpod_machine_offers()
     except JobConflict as error:
         print(error, file=sys.stderr)
         return 1
-    except ProviderUnreachable:
+    except Refused as refused:
+        if not isinstance(refused.refusals[0], ProviderNotAnswering):
+            raise
         print("RunPod did not answer. Try again.", file=sys.stderr)
         return 1
     if isinstance(read, RunPodNoAccount):
@@ -214,6 +216,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     from feedbax.desktop.release import addressed_home
     from feedbax.desktop.remote_control import RemoteRunsClient
+    from feedbax.contracts.refusal import Refused
     from feedbax.jobs import JobConflict
     from feedbax.orchestration.session import SessionError
 
@@ -266,6 +269,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     except JobConflict:
         print("This Studio cannot connect a RunPod account.", file=sys.stderr)
         return 1
-    except SessionError:
+    except (SessionError, Refused):
         print("Studio is not running.", file=sys.stderr)
         return 1

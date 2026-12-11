@@ -208,11 +208,11 @@ def test_same_name_load_reuses_pins_and_repairs_missing_assets_at_the_checked_re
         latest = expect(client.get("/api/projects/original"))["revision"]
         store = ImmutableArtifactBlobProvider(root / "results")
         changed = _different_archive(tmp_path / "other", archive, first, components)
-        assert load(client, "original", changed, revision=latest).status_code == 409
+        assert load(client, "original", changed, revision=latest).status_code == 422
 
         asset = root / loaded.archive_path("portable")
         asset.write_bytes(b"different user bytes")
-        assert load(client, "original", archive, revision=latest).status_code == 409
+        assert load(client, "original", archive, revision=latest).status_code == 422
         assert asset.read_bytes() == b"different user bytes"
         asset.unlink()
         rmtree(store.root)

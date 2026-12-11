@@ -256,7 +256,7 @@ export async function importLoadedModel(id: string, query: StudioLoadedModelImpo
   try {
     const response = await requestResponse(path, {
       method: 'POST', body: archive, signal, cache: 'no-store', headers: { 'Content-Type': 'application/octet-stream' },
-    }, [422]);
+    });
     return parseContract('StudioLoadedModelImportResult', await response.json());
   } catch (error) {
     throw asApiRequestError(error, path);

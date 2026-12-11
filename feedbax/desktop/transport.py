@@ -29,7 +29,7 @@ from feedbax.contracts.project_io import PROJECT_DECLARATION_SUFFIX, locate_text
 from feedbax.desktop.control import CONTROL_ROUTE, Endpoint, TicketFault, TicketRefused
 from feedbax.process_state import Use
 from feedbax.project_folder import ProjectFolderInvalid, ProjectFolderLocation
-from feedbax.web.services.project_folder import ProjectFolderNotFound
+from feedbax.contracts.refusal import Refused
 
 if TYPE_CHECKING:
     from feedbax.desktop.backends import Backends
@@ -364,7 +364,7 @@ class DesktopTransport:
                 return
             except TicketRefused as error:
                 refusal = error
-            except ProjectFolderNotFound:
+            except Refused:
                 refusal = TicketRefused(TicketFault.NOT_FOUND)
             except (OSError, ValueError) as error:
                 _LOG.info("Could not open Studio project: %s", error)
@@ -407,7 +407,7 @@ class DesktopTransport:
                     self.app.state.project_folders.represented_declaration,
                     request.project_id, request.folder_inode,
                 )
-            except (OSError, ValueError):
+            except (OSError, ValueError, Refused):
                 return {"declaration": None}
             return {"declaration": str(path)}
 

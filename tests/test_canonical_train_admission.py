@@ -80,7 +80,7 @@ def test_completed_short_train_metrics_plot_exact_updates(inline_host, tmp_path,
             assert client.get(endpoint, params={"project": project}).status_code == 422
             for intervals in (0, 1025):
                 assert client.get(endpoint, params={"project": project, "intervals": intervals}).status_code == 422
-            assert client.get(endpoint, params={"project": project, "intervals": 256}).status_code == 404
+            assert client.get(endpoint, params={"project": project, "intervals": 256}).status_code == 422
         finally:
             release.touch()
 
@@ -119,7 +119,7 @@ def test_completed_short_train_metrics_plot_exact_updates(inline_host, tmp_path,
             manifest_id=manifest.id, manifest_sha256=sha256(altered_receipt).hexdigest(),
         ), job_id, "train_loss")
         assert best.value == condition("train_loss") == float(stored[-1])
-        assert client.get(endpoint, params={"project": "another-project", "intervals": 256}).status_code == 404
+        assert client.get(endpoint, params={"project": "another-project", "intervals": 256}).status_code == 422
 
         store.object_path(history.chunks[0][1].container).unlink()
         assert client.get(endpoint, params={"project": project, "intervals": 256}).status_code == 409

@@ -886,7 +886,7 @@ def test_a_step_read_of_the_plan_structure_is_that_steps_event(tmp_path, monkeyp
         })
     (event,) = [event for event in events if event.step.step_id == CHAIN[-1]]
     assert StudioPlanStepCompiled.model_validate(reply.json()) == event
-    assert absent.status_code == 404, absent.text
+    assert absent.status_code == 422, absent.text
 
 
 def _unordered(structure: dict) -> dict:

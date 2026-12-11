@@ -54,7 +54,8 @@ from feedbax.contracts.studio_analyze import (
 from feedbax.contracts.studio_place import path_parts
 from feedbax.contracts.table_document import table_default_format, table_field_dtype, table_header
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch
-from feedbax.jobs import JobConflict, JobNotFound
+from feedbax.contracts.refusal import Refused
+from feedbax.jobs import JobConflict
 from feedbax.planner.project_plan import EVALUATION_MODEL, PlannedAnalyzeRun, ProjectPlan, RunKey
 from feedbax.plot.templates import FigureTemplateRegistry
 from feedbax.project_members import figure_role_names, generated_name
@@ -749,7 +750,7 @@ def analyze_authoring(
             _state_models(project, plan, row, service.folders.registries.components, regions),
             ModelRegistryPorts(service.folders.registries.components),
         ) if analysis is not None and row is not None else {}
-    except (JobConflict, JobNotFound, KeyError, ValueError) as error:
+    except (JobConflict, Refused, KeyError, ValueError) as error:
         raise ProjectFolderInvalid(diagnostic_detail(error)) from error
     planned_states = row.dataset_inputs.get("states") if row is not None and states_available else None
     member = planned_states.coordinates.get(MEMBER) if planned_states is not None else None
