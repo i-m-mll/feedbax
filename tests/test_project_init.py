@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import tomllib
 from pathlib import Path
@@ -20,6 +19,7 @@ from feedbax.governance.agent_instructions import (
 )
 from feedbax.governance.cli import run_init
 from feedbax.governance.science_surface import POLICY_SCHEMA_VERSION
+from tests.support.git_fixtures import fixture_git_environment, run_fixture_git
 
 
 PROJECT_DECLARATION_FILENAME = "spinnaker-study.feedbax"
@@ -94,30 +94,15 @@ def test_the_output_rule_is_root_anchored(tmp_path: Path) -> None:
     (root / "results" / "lock.json").touch()
     (root / "web" / "src" / "results").mkdir(parents=True)
     (root / "web" / "src" / "results" / "contract.ts").touch()
-    env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
-    subprocess.run(["git", "init", "-q", root], check=True, env=env)
+    run_fixture_git(root, "init", "-q")
 
-    root_output = subprocess.run(
-        ["git", "-C", root, "check-ignore", "--no-index", "-q", "results/lock.json"],
-        check=False,
-        env=env,
-    )
-    nested_source = subprocess.run(
-        [
-            "git",
-            "-C",
-            root,
-            "check-ignore",
-            "--no-index",
-            "-q",
-            "web/src/results/contract.ts",
-        ],
-        check=False,
-        env=env,
-    )
+    def ignored(path: str) -> bool:
+        return subprocess.run(
+            ["git", "-C", root, "check-ignore", "--no-index", "-q", path], env=fixture_git_environment(),
+        ).returncode == 0
 
-    assert root_output.returncode == 0
-    assert nested_source.returncode == 1
+    assert ignored("results/lock.json")
+    assert not ignored("web/src/results/contract.ts")
 
 
 # --- what it writes is what Feedbax reads -----------------------------------

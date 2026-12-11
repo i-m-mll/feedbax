@@ -14,6 +14,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.checked_runs import whole_train_runs
 from tests.support.managed_train_fixture import managed_evaluation_step
 from tests.support.saved_project import save_project
+from tests.support.studio_edits import store_edit
 from tests.support.evaluate_documents import MASS, _based, _data, _model, _reads, with_mass
 from tests.support.saved_update_series import definition
 from tests.support.application_registry import application_registries
@@ -42,7 +43,7 @@ class _Studio:
 
     def write(self, files):
         assert files and all(file["patches"] for file in files), files
-        return _json(self.client.patch(_URL, json={"revision": self.before["revision"], "files": files}))
+        return store_edit(self.client, _URL, self.before["revision"], files)
 
     def model_edit(self, document, command, *, files=()):
         result = self.post(

@@ -14,7 +14,7 @@ import pytest
 from feedbax._distribution_provenance import PROVENANCE_PATH, build_provenance_from_git
 from feedbax.orchestration.project_lock import ProjectLock, seal_project_lock
 from feedbax.orchestration.repo_snapshot import RepoSnapshotSourceFault
-from tests.support.git_fixtures import run_fixture_git
+from tests.support.git_fixtures import git_repository, run_fixture_git
 
 PYPROJECT = """[project]
 name = "fixture-science"
@@ -56,19 +56,10 @@ module-root = ""
 NATIVE = "fixture_science-0.1-cp312-cp312-macosx_14_0_arm64.whl"
 
 
-def _commit(repository: Path, files: dict[str, str]) -> None:
-    for path, text in files.items():
-        (repository / path).parent.mkdir(parents=True, exist_ok=True)
-        (repository / path).write_text(text)
-    run_fixture_git(repository, "init")
-    run_fixture_git(repository, "add", ".")
-    run_fixture_git(repository, "commit", "-m", "fixture")
-
-
 def _feedbax(tmp_path: Path) -> Path:
     """A Feedbax checkout beside the project's repository, where ``LOCAL`` names it."""
     checkout = tmp_path / "feedbax"
-    _commit(checkout, {"pyproject.toml": FEEDBAX, "feedbax/__init__.py": ""})
+    git_repository(checkout, {"pyproject.toml": FEEDBAX, "feedbax/__init__.py": ""})
     return checkout
 
 
@@ -82,7 +73,7 @@ def _project(tmp_path: Path, pyproject: str = PYPROJECT, lock: str = REGISTRY) -
         "project/uv.lock": lock,
         **{f"project/src/{path}": text for path, text in PACKAGE.items()},
     }
-    _commit(repository, files)
+    git_repository(repository, files)
     return root
 
 

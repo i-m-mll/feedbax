@@ -279,7 +279,7 @@ def test_approved_runpod_offer_opens_in_another_region_and_projects_its_stages(
 def test_remote_train_syncs_the_project_lock_at_the_quoted_commit(host, native_execution, monkeypatch):
     from feedbax.persistence.train_metrics import read_final_train_metrics
     from feedbax.project_environment import ENVIRONMENT_VARIABLE
-    from tests.support.git_fixtures import run_fixture_git
+    from tests.support.git_fixtures import git_repository, run_fixture_git
     from tests.support.managed_train_fixture import managed_train_project
 
     run = native_execution
@@ -335,10 +335,7 @@ def observe(state, ctx):
         ["uv", "lock", "--python", sys.executable], cwd=project, env=os.environ | {"VIRTUAL_ENV": ""},
         check=True, capture_output=True, text=True, timeout=HANG_SECONDS,
     )
-    run_fixture_git(repository, "init")
-    run_fixture_git(repository, "add", ".")
-    run_fixture_git(repository, "commit", "-m", "Locked training method")
-    commit = run_fixture_git(repository, "rev-parse", "HEAD").strip()
+    commit = git_repository(repository, message="Locked training method")
 
     site = run.controller / "package-site"
     subprocess.run(

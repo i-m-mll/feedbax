@@ -26,10 +26,10 @@ from feedbax.revision import (
     resolve_feedbax_provenance,
     resolve_feedbax_revision,
 )
-from tests.support.git_fixtures import fixture_git_environment
+from tests.support.git_fixtures import fixture_git_environment, git_repository
 from tests.support.hang import HANG_SECONDS
 
-pytestmark = pytest.mark.xdist_group(name="wheel_provenance")
+pytestmark = [pytest.mark.xdist_group(name="wheel_provenance"), pytest.mark.usefixtures("fresh_checkout_revisions")]
 
 
 def _run(
@@ -215,13 +215,7 @@ def provenance_package(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, 
     package = root / "feedbax"
     package.mkdir()
     (package / "__init__.py").write_text("", encoding="utf-8")
-    _run(["git", "init", "--quiet"], cwd=root)
-    _run(["git", "add", "feedbax"], cwd=root)
-    _run(
-        ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-         "commit", "--quiet", "-m", "package identity"],
-        cwd=root,
-    )
+    git_repository(root, message="package identity")
     encoded = build_provenance_from_git(root)
     (package / "_distribution_provenance.json").write_bytes(encoded)
     return package, json.loads(encoded)["revision"]
@@ -291,13 +285,7 @@ def test_wheel_rejects_conflicting_checkout_identity(
 ) -> None:
     package_root, wheel_revision = wheel_package
     checkout_root = package_root.parent
-    _run(["git", "init", "--quiet"], cwd=checkout_root)
-    _run(["git", "config", "user.email", "conflict@example.com"], cwd=checkout_root)
-    _run(["git", "config", "user.name", "Conflict Test"], cwd=checkout_root)
-    _run(["git", "config", "commit.gpgsign", "false"], cwd=checkout_root)
-    _run(["git", "add", "--force", "feedbax/__init__.py"], cwd=checkout_root)
-    _run(["git", "commit", "--quiet", "-m", "conflicting checkout"], cwd=checkout_root)
-    checkout_revision = _run(["git", "rev-parse", "HEAD"], cwd=checkout_root).stdout.strip()
+    checkout_revision = git_repository(checkout_root, paths=("feedbax/__init__.py",))
     assert checkout_revision != wheel_revision
 
     with pytest.raises(FeedbaxRevisionError, match="conflicting Feedbax revision identities"):

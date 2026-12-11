@@ -20,19 +20,13 @@ from feedbax.orchestration.repo_snapshot import (
     seal_repo_snapshot,
     verify_repo_snapshot,
 )
-from tests.support.git_fixtures import run_fixture_git
+from tests.support.git_fixtures import git_repository, run_fixture_git
 from tests.support.hang import HANG_SECONDS
 
 
 def _repo(tmp_path: Path) -> Path:
     root = tmp_path / "tracked repo"
-    root.mkdir()
-    run_fixture_git(root, "init")
-    (root / ".gitignore").write_text("*.secret\nignored-dir/\n", encoding="utf-8")
-    (root / "tracked.txt").write_text("committed\n", encoding="utf-8")
-    (root / "space name.txt").write_text("space\n", encoding="utf-8")
-    run_fixture_git(root, "add", ".gitignore", "tracked.txt", "space name.txt")
-    run_fixture_git(root, "commit", "-m", "fixture")
+    git_repository(root, {".gitignore": "*.secret\nignored-dir/\n", "tracked.txt": "committed\n", "space name.txt": "space\n"})
     return root
 
 
@@ -58,16 +52,10 @@ def test_snapshot_contains_only_tracked_working_tree_bytes(tmp_path: Path) -> No
 
 def test_feedbax_snapshot_carries_verified_distribution_provenance(tmp_path: Path) -> None:
     root = tmp_path / "feedbax"
-    package = root / "feedbax"
-    package.mkdir(parents=True)
-    run_fixture_git(root, "init")
-    (root / "pyproject.toml").write_text(
-        '[project]\nname = "feedbax"\nversion = "0.0.0"\n',
-        encoding="utf-8",
-    )
-    (package / "__init__.py").write_text('VALUE = "sealed"\n', encoding="utf-8")
-    run_fixture_git(root, "add", "pyproject.toml", "feedbax/__init__.py")
-    run_fixture_git(root, "commit", "-m", "Feedbax fixture")
+    git_repository(root, {
+        "pyproject.toml": '[project]\nname = "feedbax"\nversion = "0.0.0"\n',
+        "feedbax/__init__.py": 'VALUE = "sealed"\n',
+    })
 
     snapshot = seal_repo_snapshot("provider", root, snapshot_parent=tmp_path / "snapshots")
     provenance = snapshot.staging_root.joinpath(*PROVENANCE_PATH.split("/"))
@@ -300,7 +288,6 @@ Path(result).write_text(json.dumps(payload), encoding="utf-8")
 def _bulky_repo(root: Path) -> Path:
     """Build a repo whose seal takes long enough for concurrent sealers to interleave."""
     root.mkdir(parents=True)
-    run_fixture_git(root, "init")
     for index in range(48):
         package = root / f"package {index % 6}"
         package.mkdir(exist_ok=True)
@@ -308,8 +295,7 @@ def _bulky_repo(root: Path) -> Path:
         module.write_text(f"VALUE = {index}\n" + "# padding\n" * 64, encoding="utf-8")
         if index % 8 == 0:
             module.chmod(0o755)
-    run_fixture_git(root, "add", "-A")
-    run_fixture_git(root, "commit", "-m", "concurrent fixture")
+    git_repository(root)
     return root
 
 

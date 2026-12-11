@@ -346,6 +346,11 @@ def job_row(host, name, state=None):
     return rows[0] if rows and (state is None or rows[0]["state"] == state) else None
 
 
+def ended(host, job_id) -> dict:
+    """Wait for the job ``job_id`` to end and return its row."""
+    return wait_until(lambda: row if (row := job_row(host, job_id)) and row["outcome"] is not None else None)
+
+
 def run_rows(jobs, folders, plan, keys, *, name: str | None = None, again=()) -> list[dict]:
     """Admit the runs ``keys`` of the saved ``plan`` through ``jobs`` and wait for each job to end; each job's row, in
     admission order. Every run must be admitted and must succeed."""
@@ -354,7 +359,7 @@ def run_rows(jobs, folders, plan, keys, *, name: str | None = None, again=()) ->
     rows = []
     for item in items:
         assert item.disposition == "admitted", item
-        row = wait_until(lambda job=item.job_id: current if (current := job_row(jobs.host, job))["outcome"] else None)
+        row = ended(jobs.host, item.job_id)
         assert row["state"] == "succeeded", row["outcome"]
         rows.append(row)
     return rows
