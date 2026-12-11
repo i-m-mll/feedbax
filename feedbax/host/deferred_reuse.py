@@ -277,7 +277,7 @@ class DeferredAdmissions:
             self._execute_or_block(row, pending, "an input it reads changed", quick=quick, long=long)
             return
         try:
-            files = file_differences(view, published.receipt, SourceCatalog(_ROOTS.validate_json(pending["roots"])))
+            files = file_differences(view, published, SourceCatalog(_ROOTS.validate_json(pending["roots"])))
         except _UNAVAILABLE:
             self._execute_or_block(row, pending, "its result cannot be read", quick=quick, long=long)
             return

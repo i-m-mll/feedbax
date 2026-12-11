@@ -1,19 +1,19 @@
 """What a Store says about its results, kept while what they read is unchanged.
 
-A kept value is a function of the Store objects it parsed, of the result refs it looked up, of the few files the
-Store keeps outside its objects, and of the Store's damage records. It is used again while each ref it looked up and
-each file it read, its parsed objects included, stat the same and no damage has been recorded or cleared since. The
-objects it only checked for soundness are not looked at again. Which result is current is read on every request.
+A kept value is a function of what it read of one Store, each part by the name the Store's journal gives it: a ref
+(``refs/<name>``), an object (``objects/<digest>``), or a damage record (``integrity/<digest>``, or ``integrity/``
+for the whole set). A view begins with one call to the journal on the cursor the Store's accounts hold, and a value
+is used again while the journal has named nothing it read since it was computed; when the journal cannot say what
+changed, nothing kept is used. Which result is current is a ref, kept like any other value.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable, Iterator
+from collections.abc import Callable, Hashable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
 from hashlib import sha256
-import os
 from pathlib import Path
 from threading import Lock, RLock
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -37,7 +37,9 @@ from feedbax.contracts.request_identity import DecodedRequest, effective_binding
 from feedbax.contracts.request_refs import (
     BestCandidate, BestRank, ContentRef, ProductRef, RequestId, is_synthesized_model_product,
 )
-from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, _file_state
+from feedbax.feeds import Changed, Cursor
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.committed import attempt_ref_name
 from feedbax.persistence.effective_success import SuccessView, run_ref_name, terminal_train_subject
 from feedbax.persistence.evidence import (
     EvidenceSegment, read_evidence_segment, read_sources, segment_objects, walk_evidence,
@@ -49,26 +51,28 @@ from feedbax.persistence.store_damage import (
 if TYPE_CHECKING:
     from feedbax.planner.project_plan import ProjectPlan
 
-type _FileState = tuple[int, ...] | None
-type _Source = Path | tuple[Literal["authored", "attempt"], str]
-"""A file the Store keeps outside its objects, or a ref of a committed result: a request's run ref or an attempt's
-ref."""
+DAMAGE = "integrity/"
+"""The name a value reads when it reads which objects have damage records: every damage record's name moves it."""
+
+
+def _object(ref: ContentObjectRef) -> str:
+    return f"objects/{ref.sha256}"
+
+
+@dataclass(frozen=True)
+class StoreRead:
+    """What a kept value read of a Store, by the journal's names, and the accounts' advance it was read after."""
+
+    names: frozenset[str]
+    at: int
 
 
 @dataclass
 class _Reads:
-    """What one computation has read: each file's state and each result ref, from before the read."""
+    """What one computation has read, by name."""
 
-    sources: dict[_Source, Any] = field(default_factory=dict)
+    names: set[str] = field(default_factory=set)
     complete: bool = True
-
-
-@dataclass(frozen=True)
-class StoreStamp:
-    """What a kept value read from a Store, and the Store's damage records when it read them."""
-
-    sources: dict[_Source, Any]
-    damage: Hashable
 
 
 class _ObservedStore(ImmutableArtifactBlobProvider):
@@ -76,16 +80,11 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
 
     _computing: list[_Reads]
     _bytes: dict[tuple[str, int], bytes]
-    _states: dict[Path, _FileState]
     _sound: set[str]
-    _damage: list[Hashable]
-    _damaged: list[frozenset[str]]
 
     def __init__(self, root: Path) -> None:
         super().__init__(root)
-        for name, value in (
-            ("_computing", []), ("_bytes", {}), ("_states", {}), ("_sound", set()), ("_damage", []), ("_damaged", []),
-        ):
+        for name, value in (("_computing", []), ("_bytes", {}), ("_sound", set())):
             object.__setattr__(self, name, value)
 
     @contextmanager
@@ -101,21 +100,22 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
             self._computing.pop()
             if self._computing:
                 parent = self._computing[-1]
-                parent.sources.update(reads.sources)
+                parent.names |= reads.names
                 parent.complete &= reads.complete
             else:
                 self._bytes.clear()
 
-    def reuse(self, sources: dict[_Source, Any]) -> None:
+    def record(self, *names: str) -> None:
+        """Record that the current computation read ``names``."""
         if self._computing:
-            self._computing[-1].sources.update(sources)
+            self._computing[-1].names.update(names)
 
-    def record(self, source: _Source, value: Any) -> None:
-        if self._computing:
-            self._computing[-1].sources.setdefault(source, value)
+    def reuse(self, names: Iterable[str]) -> None:
+        self.record(*names)
 
     def check_sound(self, ref: ContentObjectRef) -> None:
         """Look up known damage once per object."""
+        self.record(f"{DAMAGE}{ref.sha256}")
         if ref.sha256 not in self._sound:
             require_sound(self, ref)
             self._sound.add(ref.sha256)
@@ -125,51 +125,21 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
         return not self._computing or self._computing[-1].complete
 
     def damage_changed(self) -> None:
-        """Forget the damage records read in this request, after it has recorded one."""
-        folder = self.root / "integrity"
-        self._damage.clear()
-        self._damaged.clear()
+        """Forget the damage looked up in this request, after it has recorded some."""
         self._sound.clear()
-        for path in [path for path in self._states if path.is_relative_to(folder)]:
-            del self._states[path]
 
-    def damage_state(self) -> Hashable:
-        """The state of the damage records' folders, read once per request: recording or clearing damage changes it."""
-        if not self._damage:
-            folder = self.root / "integrity"
-            try:
-                names = sorted(name for name in os.listdir(folder) if not name.startswith("."))
-                state: Hashable = (
-                    self.path_state(folder), tuple((name, self.path_state(folder / name)) for name in names),
-                )
-            except FileNotFoundError:
-                state = None
-            self._damage.append(state)
-        return self._damage[0]
-
-    def damaged_digests(self) -> frozenset[str]:
-        """The digests the damage records name, listed once per request."""
-        if not self._damaged:
-            self._damaged.append(frozenset(damaged_digests(self)))
-        return self._damaged[0]
-
-    def path_state(self, path: Path) -> _FileState:
-        if path not in self._states:
-            try:
-                self._states[path] = _file_state(path.lstat())
-            except FileNotFoundError:
-                self._states[path] = None
-        return self._states[path]
+    def read_ref(self, name: str):
+        self.record(f"refs/{name}")
+        return super().read_ref(name)
 
     @contextmanager
-    def reading(self, path: Path | None = None) -> Iterator[None]:
-        """Read inside the current computation: a read that fails leaves it incomplete, and a file is recorded."""
+    def reading(self, *names: str) -> Iterator[None]:
+        """Read inside the current computation: a read that fails leaves it incomplete, and ``names`` are recorded."""
         if not self._computing:
             yield
             return
         reads = self._computing[-1]
-        if path is not None:
-            reads.sources.setdefault(path, self.path_state(path))
+        reads.names.update(names)
         try:
             yield
         except BaseException:
@@ -180,7 +150,7 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
         if not self._computing or not isinstance(object_ref, ContentObjectRef) or size_bytes is not None:
             return super().get_object(object_ref, size_bytes=size_bytes)
         source = object_ref.root
-        with self.reading(self.object_path(object_ref)):
+        with self.reading(_object(object_ref)):
             if source not in self._bytes:
                 self._bytes[source] = super().get_object(object_ref)
                 _counted(object_ref)
@@ -190,12 +160,14 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
     def open_owned_object(
         self, object_ref: ContentObjectRef, *, allow_damaged: bool = False,
     ) -> Iterator[Path]:
-        with self.reading(), super().open_owned_object(object_ref, allow_damaged=allow_damaged) as path:
+        with self.reading(_object(object_ref)), super().open_owned_object(
+            object_ref, allow_damaged=allow_damaged,
+        ) as path:
             _counted(object_ref)
             yield path
 
     def verify_object(self, object_ref: ContentObjectRef, *, verifier: str = "object verification") -> None:
-        with self.reading():
+        with self.reading(_object(object_ref)):
             if not self._computing or object_ref.root not in self._bytes:
                 super().verify_object(object_ref, verifier=verifier)
                 _counted(object_ref)
@@ -207,33 +179,70 @@ def _counted(ref: ContentObjectRef) -> None:
 
 
 @dataclass
-class _Stamped:
-    value: StoreStamp | None = None
+class _Recorded:
+    value: StoreRead | None = None
 
 
 @dataclass(frozen=True)
 class _Kept:
     value: Any
-    stamp: StoreStamp
+    read: StoreRead
 
 
 class _StoreAccounts:
-    """One Store's kept values, limited to what recent requests used."""
+    """One Store's kept values, limited to what recent requests used, and the journal cursor they are current at.
+
+    Each call to the journal that names something is one advance. A value read after advance ``a`` is current while
+    no name it read has moved in a later advance and the journal has not answered ``ReadAgain`` since."""
 
     def __init__(self) -> None:
         self._lock = Lock()
+        self._following = Lock()
         self._entries: dict[Hashable, _Kept] = {}
         self._used: dict[Hashable, int] = {}
         self._requests = 0
         self._last_project_read = 0
+        self._cursor: Cursor | None = None
+        self._advance = 0
+        self._floor = 0
+        """The advance of the last ``ReadAgain``: nothing read before it is current."""
+        self._moved: dict[str, int] = {}
+        """By name, the last advance that named it, since the floor."""
 
     def begin(self) -> int:
         with self._lock:
             self._requests += 1
             return self._requests
 
+    def follow(self, store: ImmutableArtifactBlobProvider) -> int:
+        """Apply what the Store's journal names after the kept cursor; the advance a value read from now on is read
+        after."""
+        with self._following:
+            answer = store.changes(self._cursor)
+            with self._lock:
+                if not isinstance(answer, Changed):
+                    self._advance += 1
+                    self._floor = self._advance
+                    self._moved.clear()
+                    self._entries.clear()
+                    self._used.clear()
+                elif answer.names:
+                    self._advance += 1
+                    for name in answer.names:
+                        self._moved[name] = self._advance
+                        if name.startswith(DAMAGE):
+                            self._moved[DAMAGE] = self._advance
+                self._cursor = answer.cursor
+                return self._advance
+
+    def current(self, read: StoreRead) -> bool:
+        """Whether nothing ``read`` read has moved since it was read."""
+        moved = self._moved
+        return read.at >= self._floor and all(moved.get(name, 0) <= read.at for name in read.names)
+
     def get(self, key: Hashable) -> _Kept | None:
-        return self._entries.get(key)
+        kept = self._entries.get(key)
+        return kept if kept is not None and self.current(kept.read) else None
 
     def publish(self, key: Hashable, kept: _Kept, request: int) -> None:
         with self._lock:
@@ -311,72 +320,66 @@ class ResultView(SuccessView):
         super().__init__(_ObservedStore(root))
         self._accounts = _store_accounts(self.store.root)
         self._request = self._accounts.begin()
+        self._at = self._accounts.follow(self.store)
         self.plan = plan
         self.decoded_receipts: set[tuple[str, int]] = set()
         """The receipts this view decoded from the Store rather than found kept."""
         self.lock = RLock()
         """Held while reading through this view, which reads in one thread at a time."""
 
-    def keep[T](self, key: Hashable, compute: Callable[[], T], *, file: Path | None = None) -> T:
-        """Return a function of Store content, computed again if anything it read has changed.
+    def keep[T](self, key: Hashable, compute: Callable[[], T]) -> T:
+        """Return a function of Store content, computed again if the journal has named anything it read.
 
-        ``compute`` reads only through this view, and ``file`` outside it. A computation in which a
-        read fails is not kept.
+        ``compute`` reads only through this view. A computation in which a read fails is not kept.
         """
-        kept = self._kept(key)
+        kept = self._accounts.get(key)
         if kept is None:
-            with self.recorded() as stamp:
-                if file is None:
-                    value = compute()
-                else:
-                    with self.store.reading(file):
-                        value = compute()
-            if stamp.value is None:
+            with self.recorded() as read:
+                value = compute()
+            if read.value is None:
                 return value
-            kept = _Kept(value, stamp.value)
+            kept = _Kept(value, read.value)
         else:
-            self.store.reuse(kept.stamp.sources)
+            self.store.reuse(kept.read.names)
         self._accounts.publish(key, kept, self._request)
         return cast(T, kept.value)
 
-    def _kept(self, key: Hashable) -> _Kept | None:
-        kept = self._accounts.get(key)
-        return kept if kept is not None and self.unchanged(kept.stamp) else None
-
     @contextmanager
-    def recorded(self) -> Iterator[_Stamped]:
-        """Record what the block reads through this view; its stamp is set when every read succeeded."""
-        damage = self.store.damage_state()
-        stamped = _Stamped()
+    def recorded(self) -> Iterator[_Recorded]:
+        """Record what the block reads through this view; its value is set when every read succeeded."""
+        at = self._at
+        recorded = _Recorded()
         with self.store.recording() as reads:
-            yield stamped
+            yield recorded
         if reads.complete:
-            stamped.value = StoreStamp(reads.sources, damage)
+            recorded.value = StoreRead(frozenset(reads.names), at)
 
-    def unchanged(self, stamp: StoreStamp) -> bool:
-        """Whether everything ``stamp`` records reads the same in this view."""
-        if stamp.damage != self.store.damage_state():
-            return False
-        for source, before in stamp.sources.items():
-            if isinstance(source, Path):
-                current = self.store.path_state(source)
-            else:
-                committed = self._committed
-                ref = (committed.authored_ref if source[0] == "authored" else committed.attempt_ref)(source[1])
-                current = ref.root if ref is not None else None
-            if current != before:
-                return False
-        return True
+    def current(self, read: StoreRead) -> bool:
+        """Whether the journal has named nothing ``read`` read since."""
+        return self._accounts.current(read)
+
+    def read_store_id(self) -> str | None:
+        """The Store's identity, kept once it exists: only a Store replaced whole changes it, and that reads again."""
+        if (kept := self._accounts.get("store id")) is not None:
+            return cast(str, kept.value)
+        found = self.store.read_store_id()
+        if found is not None:
+            self._accounts.publish("store id", _Kept(found, StoreRead(frozenset(), self._at)), self._request)
+        return found
 
     def authored_ref(self, request_id: RequestId) -> ContentObjectRef | None:
-        ref = super().authored_ref(request_id)
-        self.store.record(("authored", request_id), ref.root if ref is not None else None)
-        return ref
+        def read() -> ContentObjectRef | None:
+            self.store.record(f"refs/{run_ref_name(request_id)}")
+            return super(ResultView, self).authored_ref(request_id)
+
+        return self.keep(("authored", request_id), read)
 
     def attempt_ref(self, attempt: str) -> ContentObjectRef | None:
-        ref = super().attempt_ref(attempt)
-        self.store.record(("attempt", attempt), ref.root if ref is not None else None)
-        return ref
+        def read() -> ContentObjectRef | None:
+            self.store.record(f"refs/{attempt_ref_name(attempt)}")
+            return super(ResultView, self).attempt_ref(attempt)
+
+        return self.keep(("attempt", attempt), read)
 
     def finish_project_read(self) -> None:
         self._accounts.finish_project_read(self._request)
@@ -432,7 +435,7 @@ class ResultView(SuccessView):
         return self.keep(("source", ref.root), lambda: self.store.get_object(ref))
 
     def terminal_train_subject(self, run: RequestId) -> TerminalTrainSubject | None:
-        with self.store.reading(self.store._ref_path(run_ref_name(run))):
+        with self.store.reading(f"refs/{run_ref_name(run)}"):
             return terminal_train_subject(self.store, run, read=self.terminal_train_subject_at)
 
     def terminal_train_subject_at(
@@ -485,7 +488,14 @@ class ResultView(SuccessView):
         self.store.check_sound(ref)
 
     def damaged(self) -> frozenset[str]:
-        return frozenset() if checking_explicitly(self.store) else self.store.damaged_digests()
+        if checking_explicitly(self.store):
+            return frozenset()
+
+        def listed() -> frozenset[str]:
+            self.store.record(DAMAGE)
+            return frozenset(damaged_digests(self.store))
+
+        return self.keep("damaged", listed)
 
     def standing(self, request: RequestId, ref: ContentObjectRef) -> ResultStanding | str:
         """Read a result's standing, or say why something it owns cannot be read: a function of the Store alone.
@@ -530,6 +540,7 @@ class ResultView(SuccessView):
             if self.store.read_completely() and not isinstance(error, READ_FAILURES):
                 observe_unreadable(self.store, success.evaluation_manifest or ref, error)
                 self.store.damage_changed()
+                self._at = self._accounts.follow(self.store)
             return f"Cannot assess the committed result: {error}"
 
     def job_standing(self, job: dict[str, Any]) -> ResultStanding | str:

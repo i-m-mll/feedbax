@@ -1,5 +1,7 @@
 from feedbax.host.store import Store
 from feedbax.host_evidence import KeptHostEvidence
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.store_damage import clear_damage, record_damage
 
 TRAIN = "train:on-a-machine"
 
@@ -56,12 +58,12 @@ def test_kept_evidence_compares_checkpoints_again_after_the_store_records_damage
     assert read()["checkpoint_differences"] == {}
     host.differences = {"evaluated": {"detail": "damaged"}}
     assert read()["checkpoint_differences"] == {}, "no damage is recorded, so the kept comparison stands"
-    record = tmp_path / "integrity" / "ab" / ("ab" + "0" * 62)
-    record.parent.mkdir(parents=True)
-    record.write_text("{}")
+    store = ImmutableArtifactBlobProvider(tmp_path)
+    damaged = store.store_object(b"checkpoint")
+    record_damage(store, damaged, ValueError("The bytes changed."), verifier="test")
     assert read()["checkpoint_differences"] == {"evaluated": {"detail": "damaged"}}
     host.differences = {}
-    record.unlink()
+    clear_damage(store, damaged.sha256)
     assert read()["checkpoint_differences"] == {}
 
 

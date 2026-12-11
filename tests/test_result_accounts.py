@@ -25,9 +25,11 @@ from feedbax.jobs import PlanJobReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView, store_request
 from feedbax.persistence.evidence import stage_evidence, store_execution_evidence
+from feedbax.persistence.retirement import apply_retirement, plan_retirement, select_attempts
 from feedbax.persistence.store_damage import record_damage
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.device_number import _stat_path
 from tests.support.host import job_row, token, wait_until
 from tests.support.silent_files import silent_backend_files
 from tests.support.object_memo import forget_read_objects, in_host_process
@@ -203,14 +205,20 @@ def _record_damage(reports):
         record_damage(reports.store, ref, ValueError("The bytes changed."), verifier="test")
 
 
+def _retire(reports):
+    planned = plan_retirement(reports.store, select_attempts(reports.store, attempts=["other"], selectors=("test",)))
+    apply_retirement(planned, planned.plan.id, reason="test", source="test")
+
+
 @pytest.mark.parametrize(("earlier", "change", "expected"), [
     (None, _edit_source, ("other", JobStatus.SUCCEEDED, "current")),
     (None, _change_lock, ("other", JobStatus.SUCCEEDED, "current")),
     (None, _publish_again, ("newest", JobStatus.SUCCEEDED, "current")),
     (None, _record_damage, ("other", JobStatus.CORRUPT, None)),
+    (None, _retire, None),
 ])
 def test_a_process_that_has_read_before_replies_like_a_new_one_after_a_change(reports, earlier, change, expected):
-    """A change to anything the answer depends on must show in the next read."""
+    """A change to anything the answer depends on must show in the next read; a retired result is no longer one."""
     request = reports.other.receipt.request.id
     (other,) = reports.read()[request]
     assert other.validity.state == "current"
@@ -223,6 +231,9 @@ def test_a_process_that_has_read_before_replies_like_a_new_one_after_a_change(re
     reports.backend()
     assert warm == reports.shown()
     assert warm != before
+    if expected is None:
+        assert request not in warm
+        return
     (row,), _ = warm[request]
     assert (row.job_id, row.status, row.validity and row.validity.state) == expected
 
@@ -270,25 +281,67 @@ def _assessed(monkeypatch) -> Iterator[Counter[str]]:
         yield counts
 
 
-def test_a_check_of_unchanged_results_decides_reads_and_looks_up_nothing(tmp_path, monkeypatch):
-    """Caught: every check decides each result's validity again, reads its receipt or looks up each object it owns for
-    damage, so a warm check costs time per row, per earlier attempt and per object of a receipt.
+@contextmanager
+def _store_files(store: ImmutableArtifactBlobProvider, monkeypatch) -> Iterator[Counter[str]]:
+    """Count each stat, lstat, open and listing of a path in the Store other than its journal while the block runs,
+    by the path's place in the Store. A reader's check that the Store's folder is no link is not counted."""
+    import builtins
+    import io
+    import os
 
-    Varies what is asked, the project's other results, and the earlier attempts of the asked requests."""
+    root = str(store.root)
+    touched: Counter[str] = Counter()
+
+    def note(path, dir_fd=None) -> None:
+        found = _stat_path(path, dir_fd)
+        if found.startswith(root + os.sep) and found != os.path.join(root, "journal"):
+            touched[os.path.relpath(found, root)] += 1
+
+    with monkeypatch.context() as patch:
+        for module, call in (
+            (os, "stat"), (os, "lstat"), (os, "open"), (os, "listdir"), (os, "scandir"), (io, "open"),
+            (builtins, "open"),
+        ):
+            def counted(path=".", *args, _original=getattr(module, call), dir_fd=None, **kwargs):
+                note(path, dir_fd)
+                if dir_fd is not None:
+                    kwargs["dir_fd"] = dir_fd
+                return _original(path, *args, **kwargs)
+            patch.setattr(module, call, counted)
+        yield touched
+
+
+def test_a_check_of_unchanged_results_decides_reads_and_looks_up_nothing(tmp_path, monkeypatch):
+    """Caught: every check decides each result's validity again, reads its receipt, looks up each object it owns for
+    damage, or reads the Store's refs, damage records or objects to learn that nothing changed, so a warm check costs
+    time per row, per earlier attempt and per object of a receipt; or a publish of one request makes the next check
+    compute again what results of other requests read.
+
+    Varies what is asked, the project's other results, the earlier attempts of the asked requests, and the checks
+    made before."""
     variants = {
         "few asked": dict(asked=2, others=0, history=0),
         "more asked": dict(asked=6, others=0, history=0),
         "other results": dict(asked=2, others=6, history=0),
         "earlier attempts": dict(asked=2, others=0, history=3),
+        "earlier checks": dict(asked=2, others=0, history=0, checks=4),
     }
+    published: dict[str, Counter[str]] = {}
     for name, sizes in variants.items():
+        checks = sizes.pop("checks", 1)
         reports = _results(tmp_path / name, **sizes)
         with _assessed(monkeypatch) as cold:
-            first = reports.read()
+            for _ in range(checks):
+                first = reports.read()
         assert cold["observe_files"] >= sizes["asked"], (name, cold)
-        with _assessed(monkeypatch) as warm:
+        with _assessed(monkeypatch) as warm, _store_files(reports.store, monkeypatch) as touched:
             assert reports.read() == first
-        assert warm == Counter(), (name, warm)
+        assert (warm, touched) == (Counter(), Counter()), (name, warm, +touched)
+        reports.jobs.append(reports.job(reports.publish("asked-0-again", "Asked 0")))
+        with _assessed(monkeypatch) as published[name]:
+            reports.read()
+        assert published[name]["observe_files"] == 1, (name, published[name])
+    assert len({frozenset(counts.items()) for counts in published.values()}) == 1, published
 
 
 def test_a_change_observes_again_only_the_results_that_read_it(tmp_path, monkeypatch):

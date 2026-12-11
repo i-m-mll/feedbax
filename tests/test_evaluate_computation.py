@@ -38,6 +38,7 @@ from feedbax.host.evaluate_computation import EvaluationComputation, RolloutExec
 from feedbax.mapped_call import DoesNotFit, Ran, prepare as prepare_call
 from feedbax.host import evaluate_worker
 from feedbax.host.evaluate_worker import _prepare_initial_rollout, _record_rollouts, _rollouts, _scored_product
+from feedbax.persistence.evidence import trace_files
 from feedbax.validity.admission import observe_files, observe_notice
 from feedbax.planner.project_plan import compile_project
 from feedbax.validity.computation import _walk_operations, compare_computation
@@ -554,7 +555,7 @@ def test_a_rollout_notice_places_a_scoring_edit_inside_and_a_product_wrapper_edi
             (trace,), catalog=source_catalog(project), registry=registry, environment=trace.environment,
             read_object=store.get_object,
         )
-        assert not observe_files((trace,), catalog=source_catalog(project))
+        assert not observe_files(trace_files(trace), catalog=source_catalog(project))
         replay = EvaluationComputation()
         _record_rollouts(prepare(), replay, None)
         former, current = trace.computation, replay.snapshot()

@@ -5,6 +5,7 @@ from contextlib import ExitStack
 
 from fastapi.testclient import TestClient
 
+from feedbax import result_accounts
 from feedbax.cli import main
 from feedbax.contracts.jobs import JobStatus, StudioJobSubmission
 from feedbax.contracts.project_io import dump_text_project
@@ -203,6 +204,8 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(inline_host, tm
     with writable_store_object(receipt):
         raw = receipt.read_bytes()
         receipt.write_bytes(raw[:-1] + b" ")
+        # Bytes changed in place are found by a reader that reads them: here, a process that has kept nothing.
+        result_accounts._store_accounts.cache_clear()
         assert compare(JobStatus.CORRUPT).result is None
         receipt.write_bytes(raw)
 

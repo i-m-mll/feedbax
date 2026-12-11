@@ -511,7 +511,7 @@ class PlanJobReader:
         # for a whole plan's. Each still decides which results are current.
         reading = self._result_locks.setdefault(view.store.root, Lock())
         manifest_root = str(store)
-        store_id = view.store.read_store_id()
+        store_id = view.read_store_id()
         host_answered = True
         try:
             snapshot = self._host_evidence.read(
@@ -1720,7 +1720,7 @@ class JobService(PlanJobReader):
         reads = self.open_store(current.store_path, current.project_root, current.plan)
         view, observer = reads.view, reads.validity
         assert observer is not None
-        store_id = view.store.read_store_id()
+        store_id = view.read_store_id()
 
         def evidence(
             store_id: str | None = store_id, attempt: int = attempt,
@@ -3338,7 +3338,7 @@ def _verified_training_receipt(
         path = canonical_manifest_path("TrainingRunManifest", receipt.manifest_id, root=view.store.root)
         return receipt, view.keep(
             ("training manifest", job_id, receipt.manifest_sha256),
-            lambda: _read_training_metric_names(path, receipt, job_id), file=path,
+            lambda: _read_training_metric_names(path, receipt, job_id),
         )
     except (OSError, ValueError):
         return None

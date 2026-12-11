@@ -1,9 +1,10 @@
 """Validity values a backend keeps under what they read: a result's decision, the observation of its traces' files,
 and its notice.
 
-A value reads the Store, through a `ResultView` that records its index entries and files; the first-party files the
+A value reads the Store, through a `ResultView` that records the names of what it read; the first-party files the
 receipt's traces name, through a catalog that records each file's digest; and, for a notice, the registry and
-environment. It is used again while what it read reads the same. The files are verified by the backend's file feed:
+environment. It is used again while what it read reads the same. Its Store reads are verified by the Store's journal,
+which the view follows when it begins. Its files are verified by the backend's file feed:
 a value's files outside Feedbax are named to it when the value is computed, and a change the feed names drops the
 values that read the file and tells the subscribers which requests' values went. A decision to reuse a result and a
 command's status ask for their values ``exact``, which stats their files first.
@@ -28,7 +29,7 @@ from feedbax.validity.source import SourceCatalog, SourceFile
 
 if TYPE_CHECKING:
     from feedbax.contracts.request_refs import RequestId
-    from feedbax.result_accounts import ResultView, StoreStamp
+    from feedbax.result_accounts import ResultView, StoreRead
     from feedbax.validity.project_admission import ProjectValidity
 
 type _File = tuple[Path, str, str]
@@ -42,7 +43,7 @@ type Dropped = Mapping[Path, frozenset[RequestId]]
 @dataclass(frozen=True)
 class _Kept:
     value: object
-    store: StoreStamp
+    store: StoreRead
     files: Mapping[_File, _Digest]
     names: frozenset[str]
     """The files of ``files`` outside Feedbax as the file feed names them."""
@@ -156,9 +157,15 @@ class KeptValidity:
             return self._environments.setdefault(environment, len(self._environments))
 
     def _told(self, answer: Answer) -> None:
+        """Drop the values that read a file the feed names, unless the feed's stamp of it is the one they were read at,
+        as when an exact read here appended the change after reading it again."""
         if isinstance(answer, Changed):
             with self._lock:
-                dropped = self._forget(answer.names)
+                dropped = self._forget(
+                    name for name in answer.names
+                    if name not in answer.values or name not in self._stamps
+                    or self._stamps[name] != answer.values[name]
+                )
             self._tell(dropped)
         else:
             with self._lock:
@@ -204,8 +211,8 @@ class KeptValidity:
         kept = self._entries.get(key)
         if kept is not None and exact and kept.names and self._verify(kept.names):
             kept = None
-        if kept is not None and kept.environment == environment and view.unchanged(kept.store):
-            view.store.reuse(kept.store.sources)
+        if kept is not None and kept.environment == environment and view.current(kept.store):
+            view.store.reuse(kept.store.names)
             if isinstance(sources, _RecordingSources):
                 for file, digest in kept.files.items():
                     sources.read_files.setdefault(file, digest)

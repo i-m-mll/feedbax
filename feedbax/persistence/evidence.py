@@ -92,10 +92,18 @@ def recorded_files(store: ImmutableArtifactBlobProvider, receipt: Success) -> fr
 
     found: set[RecordedFile] = set()
     for item in walk_evidence((receipt.evidence,), read, lambda item: item.trace.prefixes):
-        indeterminate = set(item.trace.indeterminate_files)
-        found.update((file.path, file.sha256, file.path in indeterminate) for file in item.trace.files)
-        found.update((path, None, True) for path in indeterminate - {file.path for file in item.trace.files})
+        found |= trace_files(item.trace)
     return frozenset(item for item in found if item[0].scope != "feedbax")
+
+
+def trace_files(trace: CodeTrace | StoredCodeTrace) -> frozenset[RecordedFile]:
+    """Each file one trace recorded, in any scope."""
+    indeterminate = set(trace.indeterminate_files)
+    paths = {file.path for file in trace.files}
+    return frozenset({
+        *((file.path, file.sha256, file.path in indeterminate) for file in trace.files),
+        *((path, None, True) for path in indeterminate - paths),
+    })
 
 
 def read_result_provenance(store: ImmutableArtifactBlobProvider, receipt: Success) -> AttemptProvenance | None:

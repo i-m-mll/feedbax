@@ -12,6 +12,7 @@ from feedbax.dataset import Dataset, Variable
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import publish_dataset
 from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.evidence import trace_files
 from feedbax.validity.admission import decide_validity, observe_files, observe_notice
 from feedbax.validity.environment import read_environment
 from feedbax.validity.light_products import light_product_matches
@@ -62,7 +63,7 @@ def test_code_registry_and_environment_differences_are_a_notice_and_only_evidenc
         (trace,), catalog=catalog,
         registry={(after.family, after.requested_key): after}, environment={"jax": "0.8.3"}, read_object=store.get_object,
     )
-    files = observe_files((trace,), catalog=catalog)
+    files = observe_files(trace_files(trace), catalog=catalog)
     assert notice is not None
     assert RegistryDifference(before=before, after=after) in notice.code
     assert {difference.path for difference in notice.code if difference.kind == "source"} == {driver}
@@ -86,7 +87,7 @@ def test_an_unsettled_data_read_puts_a_result_out_of_date_and_an_unsettled_impor
     )
     catalog = SourceCatalog({"project": tmp_path})
     notice = observe_notice((trace,), catalog=catalog, registry={}, environment={}, read_object=store.get_object)
-    result = decide_validity(store.store_object(b"receipt"), file_differences=observe_files((trace,), catalog=catalog))
+    result = decide_validity(store.store_object(b"receipt"), file_differences=observe_files(trace_files(trace), catalog=catalog))
     assert result.state == "stale"
     (reason,) = result.reasons
     assert (reason.kind, reason.path, reason.status) == ("file", data, "indeterminate")
@@ -109,7 +110,7 @@ def test_a_changed_file_inside_feedbax_is_a_code_notice_and_a_changed_project_fi
     catalog = SourceCatalog({scope: tmp_path / scope for scope in ("feedbax", "project")})
 
     def validity(trace: CodeTrace):
-        return decide_validity(receipt, file_differences=observe_files((trace,), catalog=catalog))
+        return decide_validity(receipt, file_differences=observe_files(trace_files(trace), catalog=catalog))
 
     both = validity(trace)
     assert (both.state, [reason.path for reason in both.reasons]) == ("stale", [authored])
