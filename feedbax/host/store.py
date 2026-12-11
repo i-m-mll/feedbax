@@ -102,6 +102,8 @@ CREATE TABLE jobs (
 CREATE INDEX jobs_by_end ON jobs(ended_at_ms);
 CREATE INDEX jobs_by_state ON jobs(state, slot, seq);
 CREATE INDEX jobs_by_continues ON jobs(continues, seq);
+CREATE INDEX jobs_by_collected_resume ON jobs(json_extract(launch, '$.payload.collected_resume'))
+WHERE json_extract(launch, '$.payload.collected_resume') IS NOT NULL;
 CREATE INDEX jobs_by_request ON jobs(request, seq);
 CREATE INDEX jobs_by_run_key ON jobs(json_extract(data, '$.run_key'));
 CREATE INDEX jobs_by_store ON jobs(store_id, request, state, seq);
@@ -203,7 +205,7 @@ CREATE TABLE completion_rejections (
 );
 CREATE TABLE deferred_reuses (
     job TEXT PRIMARY KEY REFERENCES jobs(id),
-    attempt TEXT NOT NULL REFERENCES jobs(id),
+    attempt TEXT NOT NULL,
     receipt TEXT NOT NULL,
     policy TEXT NOT NULL CHECK (policy IN ('selected','automatic','prerequisite','unconfirmed')),
     threshold_seconds REAL NOT NULL CHECK (threshold_seconds >= 0),
@@ -839,146 +841,6 @@ class Store:
         stored = view.store._store_file(path, sha256=product["binding_sha256"], size_bytes=size)
         return TrainJobEntry(attempt=row["id"], request=request, inputs=inputs, binding=stored, checkpoints=checkpoints)
 
-    def mirror_collected_train(
-        self, job: dict, state: str, receipt: list[str | int], error: dict | None, progress: dict | None,
-        delivery: int, submitted_at_ms: int, ended_at_ms: int,
-    ) -> None:
-        """Record an ended Train attempt only after its receipt or entry is committed to this Host's Store."""
-        from feedbax.persistence.train_job import read_train_job
-
-        self._validate_job(job)
-        payload = job["launch"]["payload"]
-        data = job["data"]
-        root = payload["manifest_root"]
-        if (
-            state not in {"succeeded", "stopped", "failed", "interrupted"}
-            or (error is not None) != (state in {"failed", "interrupted"})
-            or not TRAIN_REQUEST_ID.fullmatch(job["request"])
-            or type(delivery) is not int or delivery < 1 or job["edges"] or job["slot"] != "compute"
-            or job["launch"]["warm_entrypoint"] != TRAINING_ENTRYPOINT
-            or job["launch"].get("project_root") is None
-            or (payload["project_id"], payload["request_id"], root)
-            != (job["project"], job["request"], data.get("manifest_root"))
-            or data.get("collected_train") is not True
-        ):
-            raise HostError("invalid_request", "Collected Train differs from its terminal attempt.")
-        request = RequestObject.model_validate({
-            "id": job["request"], "object": payload["canonical_request"]["request"],
-            "documents": payload["canonical_request"]["documents"],
-        })
-        view = self._success_view(root)
-        checkpoint = None
-        train_entry = None
-        outcome: dict = {"outcome": state}
-        if state == "succeeded":
-            ref = ContentObjectRef.model_validate(receipt)
-            if view.attempt_ref(job["id"]) != ref:
-                raise HostError("invalid_request", "Collected Train success differs from its admitted Store receipt.")
-            success = view.read_owned_success(ref).receipt
-            if success.request != request or success.target != attempt_target(data.get("target")):
-                raise HostError("invalid_request", "Collected Train success differs from its admitted Store receipt.")
-            outcome.update(store_success=receipt, receipt={"manifest_id": job["id"], "manifest_sha256": ref.sha256})
-        else:
-            ref = ContentObjectRef.model_validate(receipt)
-            entry = read_train_job(view.store, job["id"], expected=ref)
-            if entry.request != request:
-                raise HostError("invalid_request", "Collected Train entry differs from its stored binding.")
-            train_entry = ref.model_dump(mode="json")
-            if error is not None:
-                outcome["error"] = {"code": require_text(error.get("code"), "error code"),
-                                    "message": require_text(error.get("message"), "error message")}
-                if isinstance(guard := error.get("guard"), dict):
-                    outcome["error"]["guard"] = guard
-            checkpoint = {"completed_updates": entry.recovery.pointer.completed_updates}
-        self._mirror_collected_terminal(
-            job, state, outcome, progress, checkpoint, delivery, submitted_at_ms, ended_at_ms,
-            train_entry=train_entry,
-        )
-
-    def mirror_collected_evaluate(
-        self, job: dict, receipt: list[str | int], progress: dict | None, delivery: int,
-        submitted_at_ms: int, ended_at_ms: int,
-    ) -> None:
-        """Record the terminal attempt only after its exact Store receipt is admitted locally."""
-        from feedbax.persistence.canonical_evaluate import (
-            BoundEvaluationJobInput, decode_rollout_request, evaluation_manifest_id,
-        )
-
-        self._validate_job(job)
-        payload = BoundEvaluationJobInput.model_validate(job["launch"]["payload"])
-        root = str(payload.manifest_root)
-        if (
-            not job["request"].startswith("evaluate:") or type(delivery) is not int or delivery < 1
-            or job["continues"] is not None or job["edges"] or job["slot"] != "compute"
-            or job["launch"]["warm_entrypoint"] != EVALUATE_ENTRYPOINT
-            or (payload.project_id, payload.request_id, root)
-            != (job["project"], job["request"], job["data"].get("manifest_root"))
-            or job["data"].get("collected_evaluate") is not True
-        ):
-            raise HostError("invalid_request", "Collected Evaluate differs from its terminal attempt.")
-        ref = ContentObjectRef.model_validate(receipt)
-        view = self._success_view(root)
-        if view.attempt_ref(job["id"]) != ref:
-            raise HostError("invalid_request", "Collected Evaluate differs from its admitted Store receipt.")
-        success = view.read_owned_success(ref).receipt
-        manifest = success.evaluation_manifest
-        if (
-            success.attempt != job["id"] or success.request.id != job["request"]
-            or success.request.object != payload.canonical_request.request or manifest is None
-            or success.target != attempt_target(job["data"].get("target"))
-        ):
-            raise HostError("invalid_request", "Collected Evaluate differs from its admitted Store receipt.")
-        _, _, subject = decode_rollout_request(job["request"], view.store.get_object(success.request.object))
-        if subject != payload.canonical_request.subject:
-            raise HostError("invalid_request", "Collected Evaluate changed its canonical subject.")
-        outcome = {
-            "outcome": "succeeded",
-            "store_success": receipt,
-            "receipt": {"manifest_id": evaluation_manifest_id(job["id"]), "manifest_sha256": manifest.sha256},
-        }
-        self._mirror_collected_terminal(
-            job, "succeeded", outcome, progress, None, delivery, submitted_at_ms, ended_at_ms,
-        )
-
-    def _mirror_collected_terminal(
-        self, job: dict, state: str, outcome: dict, progress: dict | None, checkpoint: dict | None, delivery: int,
-        submitted_at_ms: int, ended_at_ms: int, *, train_entry: list | None = None,
-    ) -> None:
-        if any(type(value) is not int or value < 0 for value in (submitted_at_ms, ended_at_ms)):
-            raise HostError("invalid_request", "Collected attempt times must be Unix epoch milliseconds.")
-        data = job["data"]
-        store_id = _managed_store_id(job["launch"], initialize=True)
-        with self.db:
-            if (previous := self.get(job["id"])) is not None:
-                if previous["store_id"] not in (None, store_id) or (
-                    previous["project"], previous["request"], previous["continues"], previous["state"],
-                    json.loads(previous["outcome"] or "null"),
-                    json.loads(previous["data"]), json.loads(previous["launch"]),
-                    json.loads(previous["progress"] or "null"), json.loads(previous["checkpoint"] or "null"),
-                    previous["delivery"], json.loads(previous["train_entry"] or "null"),
-                ) != (
-                    job["project"], job["request"], job["continues"], state, outcome,
-                    data, job["launch"], progress, checkpoint, delivery, train_entry,
-                ):
-                    raise HostError("job_id_conflict", "Collected attempt conflicts with the existing job.")
-                return
-            if job["continues"] is not None:
-                previous = self.get(job["continues"])
-                if previous is None or (previous["project"], previous["request"]) != (job["project"], job["request"]):
-                    raise HostError("invalid_resume", "Collect the exact continued Train attempt first.")
-            self.db.execute(
-                """INSERT INTO jobs(id, project, store_id, request, launch, slot, continues, data,
-                   state, progress, checkpoint, outcome, delivery, train_entry, submitted_at_ms, ended_at_ms)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (job["id"], job["project"], store_id, job["request"], dump(job["launch"]), "compute", job["continues"], dump(data),
-                 state, dump(progress) if progress is not None else None,
-                 dump(checkpoint) if checkpoint is not None else None, dump(outcome), delivery,
-                 dump(train_entry) if train_entry is not None else None, submitted_at_ms, ended_at_ms),
-            )
-            recorded = self.get(job["id"])
-            assert recorded is not None
-            self.append(recorded, "terminal", {"outcome": outcome["outcome"]})
-
     def _is_managed_launch(self, row: sqlite3.Row, entrypoint: str) -> bool:
         launch = json.loads(row["launch"])
         return (
@@ -1563,15 +1425,18 @@ class Store:
                             })
                             continue
                     by_id = self.get(job["id"])
-                    continues = job["continues"]
+                    continues = job["continues"] or job["launch"]["payload"].get("collected_resume")
                     if (
                         continues is not None
                         and "run_key" in job["data"]
                         and continues == record.get("continues")
                     ):
                         continued = self.db.execute(
-                            f"SELECT 1 FROM jobs WHERE id=? AND {_STUDIO_CONTINUATION}",
-                            (continues,),
+                            f"""SELECT 1 FROM jobs WHERE id=? AND {_STUDIO_CONTINUATION}
+                                UNION ALL SELECT 1 FROM jobs
+                                WHERE json_extract(launch, '$.payload.collected_resume')=?
+                                  AND json_type(data, '$.run_key') IS NOT NULL""",
+                            (continues, continues),
                         ).fetchone()
                         if continued:
                             raise HostError("invalid_resume", "This run already has a continuation.")
@@ -1861,7 +1726,6 @@ class Store:
                 or not is_checkpoint_producer(
                     parent_launch, continues=parent["continues"],
                     manifest_root=parent_launch["payload"].get("manifest_root") if job["store_id"] else root,
-                    collected=json.loads(parent["data"]).get("collected_train", False),
                 )
             ):
                 raise HostError("invalid_request", f"{path}: Best candidate edge differs from its canonical input.")
@@ -1881,9 +1745,6 @@ class Store:
                 producer = self.get(tip)
                 assert producer is not None
             if producer["state"] != "succeeded":
-                return
-            if json.loads(producer["data"]).get("collected_train"):
-                self._terminal_pin(producer)
                 return
             completion = json.loads(producer["outcome"])["completion"]
             binding = read_stored_training_binding(root, producer["id"], completion["binding_sha256"])
@@ -1905,8 +1766,17 @@ class Store:
         job_id, continues = job["id"], job["continues"]
         payload = job["launch"]["payload"]
         collected = payload.get("collected_resume")
-        if collected is not None and (collected != continues or job["launch"]["warm_entrypoint"] != TRAINING_ENTRYPOINT):
-            raise HostError("invalid_resume", "Collected recovery must name the continued Train attempt.")
+        if collected is not None:
+            from feedbax.persistence.train_job import read_train_job
+
+            if continues not in (None, collected) or job["launch"]["warm_entrypoint"] != TRAINING_ENTRYPOINT:
+                raise HostError("invalid_resume", "Collected recovery must name the continued Train attempt.")
+            try:
+                recovery = read_train_job(self._success_view(payload["manifest_root"]).store, collected)
+                if recovery.request.id != job["request"]:
+                    raise ValueError("Collected recovery differs from the original Train request")
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                raise HostError("invalid_resume", str(error)) from error
         if continues is not None:
             source = self.get(continues)
             if (
@@ -1920,16 +1790,7 @@ class Store:
             self.db.execute("UPDATE jobs SET continues=? WHERE id=?", (continues, job_id))
             if "run_key" in job["data"]:
                 self.append(source, "continued", {})
-            if collected is not None:
-                from feedbax.persistence.train_job import read_train_job
-
-                try:
-                    recovery = read_train_job(self._success_view(payload["manifest_root"]).store, collected)
-                    if recovery.request.id != job["request"]:
-                        raise ValueError("Collected recovery differs from the original Train request")
-                except (OSError, ValueError, KeyError, TypeError) as error:
-                    raise HostError("invalid_resume", str(error)) from error
-            else:
+            if collected is None:
                 # A Train's continuation takes its predecessor from the binding it resumes; only its dataset edges
                 # carry over.
                 self.db.execute(
@@ -2032,7 +1893,8 @@ class Store:
         requests: list[str] | None = None,
         states: list[str] | None = None,
     ) -> list[dict]:
-        """Read job rows and their lifecycle times. Older venue mirrors recorded only local custody time.
+        """Read job rows and their lifecycle times. A job's `continues` is the attempt it continues: its row's, or for a
+        continuation of an attempt collected from another Host, which has no row here, the one its launch names.
 
         With ``requests``, reads only the jobs made for those requests; with ``states``, only the jobs in those states,
         through ``jobs_by_state``."""
@@ -2062,7 +1924,9 @@ class Store:
             params += states
         where = "WHERE " + " AND ".join(conditions) if conditions else ""
         rows = self.db.execute(
-            f"SELECT jobs.*, {_STUDIO_CONTINUATION} AS continued FROM jobs {where} ORDER BY jobs.seq",
+            f"""SELECT jobs.*, {_STUDIO_CONTINUATION} AS continued,
+                       COALESCE(jobs.continues, json_extract(jobs.launch, '$.payload.collected_resume')) AS resumes
+                FROM jobs {where} ORDER BY jobs.seq""",
             params,
         )
         result = []
@@ -2075,7 +1939,6 @@ class Store:
                     "store_id",
                     "request",
                     "slot",
-                    "continues",
                     "state",
                     "stop_mode",
                     "delivery",
@@ -2090,6 +1953,7 @@ class Store:
                     for key in JSON_COLUMNS
                 }
             )
+            view["continues"] = row["resumes"]
             view["continued"] = bool(row["continued"])
             if include_launch:
                 view["launch"] = json.loads(row["launch"])
@@ -2501,7 +2365,6 @@ class Store:
             )
             if is_checkpoint_producer(
                 json.loads(row["launch"]), continues=None, manifest_root=manifest_root,
-                collected=json.loads(row["data"]).get("collected_train", False),
             )
         ]
         if len(anchors) != 1:
@@ -2684,22 +2547,14 @@ class Store:
         return completion, None
 
     def _terminal_pin(self, attempt: sqlite3.Row) -> TerminalTrainSubject:
-        """Pin a succeeded Train's terminal model from its Store receipt.
-
-        A collected attempt has no native completion: its proof is the Store's admitted receipt for the attempt.
-        """
+        """Pin a succeeded Train's terminal model from its Store receipt."""
         from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
         from feedbax.persistence.evaluation_subject import terminal_train_subject_at
 
         outcome = json.loads(attempt["outcome"] or "{}")
         root = json.loads(attempt["launch"])["payload"]["manifest_root"]
         ref = ContentObjectRef.model_validate(outcome.get("store_success"))
-        if json.loads(attempt["data"]).get("collected_train"):
-            self._require_completion_store(attempt, root)
-            if self._success_view(root).attempt_ref(attempt["id"]) != ref:
-                raise CompletionFileError("Collected Train success differs from its admitted Store receipt.")
-        else:
-            self._check_completion_identity(attempt, outcome)
+        self._check_completion_identity(attempt, outcome)
         return terminal_train_subject_at(
             ImmutableArtifactBlobProvider(Path(root)), ref, attempt["request"], attempt=attempt["id"],
         )

@@ -368,7 +368,7 @@ def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_pat
             if event["job_id"] == attempt and event["kind"] == "terminal"
         ]
         assert len(terminal) == 1
-        resumed = JobService(host, new_application_registry_bundle()).resume(attempt, "resume", guards=no_guards)
+        resumed = JobService(host, new_application_registry_bundle()).resume(plan, attempt, "resume", guards=no_guards)
         assert resumed.continues == attempt
         (successor,) = host.jobs(job_id=resumed.job_id, include_launch=True)
         assert successor["launch"]["payload"]["resume"] == before["checkpoint"]

@@ -23,7 +23,6 @@ from feedbax.contracts.project_inputs import ProjectName
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.request_refs import RequestId
 from feedbax.contracts.strict_json import strict_model_validate_json
-from feedbax.host.client import HostClient
 from feedbax.host.plan_history import plan_run_key
 from feedbax.host import logs as host_logs
 from feedbax.host.protocol import LIVE_STATES, EventPage, HostCursor, HostError, StopMode
@@ -67,7 +66,7 @@ class Delegation(SessionModel):
     continues: tuple[dict[str, JsonValue], ...] = Field(default=(), exclude_if=lambda value: not value)
     """For a Resume: the attempt the one delegated Train continues, last, after the attempts it continues in turn.
 
-    Each is the attempt as this Mac's Host holds it; its entry is shipped and it is mirrored on the venue as here.
+    Each names its entry in this Mac's Store, which is shipped to the venue's Store (``continued_attempts``).
     """
 
     @property
@@ -76,26 +75,20 @@ class Delegation(SessionModel):
         return str(self.continues[-1]["id"]) if self.continues else None
 
 
-_PORTABLE_DATA = ("run_key", "stage_id", "scenario_id", "label", "coordinates", "revision", "target")
+def continued_attempts(store: ImmutableArtifactBlobProvider, request: RequestId, job_id: str) -> tuple[dict[str, JsonValue], ...]:
+    """Train attempt ``job_id`` and those it continues, earliest first, as entries in ``store`` name them: what a
+    machine needs to resume it."""
+    from feedbax.persistence.train_job import held_train_job_ref, train_lineage
 
-
-def continued_attempts(host: HostClient, job_id: str) -> tuple[dict[str, JsonValue], ...]:
-    """The Train attempt ``job_id`` and those it continues, earliest first, as a venue mirrors them."""
+    lineage = train_lineage(store, request, job_id)
+    if not lineage or lineage[0].attempt != job_id:
+        raise JobConflict("This run has no checkpoint to resume.")
     chain = []
-    attempt: str | None = job_id
-    while attempt is not None:
-        rows = host.jobs(job_id=attempt, include_launch=True)
-        if not rows or not str(rows[0]["request"]).startswith("train:") or rows[0].get("train_entry") is None:
-            raise JobConflict("This run has no checkpoint to resume.")
-        row = rows[0]
-        chain.append({
-            key: row[key] for key in (
-                "id", "project", "request", "state", "continues", "delivery", "progress", "outcome",
-                "submitted_at_ms", "ended_at_ms", "train_entry",
-            )
-        } | {"data": {key: row["data"][key] for key in _PORTABLE_DATA if key in row["data"]}})
-        attempt = row["continues"]
-    return tuple(reversed(chain))
+    for entry in reversed(lineage):
+        ref = held_train_job_ref(store, entry.attempt)
+        assert ref is not None, "an entry train_lineage read is named in the Store"
+        chain.append({"id": entry.attempt, "request": request, "train_entry": ref.model_dump(mode="json")})
+    return tuple(chain)
 
 
 def _ship_upstream(source: ImmutableArtifactBlobProvider, destination: RemoteStore, requests: Sequence[RequestId]) -> None:
@@ -509,13 +502,9 @@ def admit_saved_delegation(
         return jobs.admit_plan(
             folders, reviewed, run_keys=request.run_keys, token=token, placement=placement, until=request.until,
         )
-    for attempt in request.continues:
-        jobs.mirror_session_attempt(
-            attempt, project=reviewed.project_id, store=reviewed.store_path, project_root=reviewed.project_root,
-        )
     guards = {step: planned.guards for (_, step), planned in reviewed.plan.steps.items()}
     return jobs.resume_submission(
-        resumed, token, placement=placement, until=request.until,
+        reviewed, resumed, token, placement=placement, until=request.until,
         guards=lambda _project, step: guards.get(step, ()),
     )
 

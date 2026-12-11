@@ -30,7 +30,7 @@ from feedbax.host import HostError
 from feedbax.contracts.refusal import AnyRefusal, Refused
 from feedbax.host.logs import LogPart
 from feedbax.host.protocol import JsonObject
-from feedbax.jobs import JobConflict, JobService
+from feedbax.jobs import JobConflict, JobService, ResumedRun
 from feedbax.orchestration.session import SessionError
 from feedbax.orchestration.session_jobs import Delegation
 
@@ -61,6 +61,7 @@ class _Stop(StrictModel):
 
 
 class _Resume(StrictModel):
+    run: ResumedRun
     job_id: str
     token: str
     until: int | None = None
@@ -145,7 +146,9 @@ def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Ca
 
     @app.post(ROUTE + "/resume", include_in_schema=False)
     def resume(body: _Resume):
-        return answer(lambda: owner.resume(local(), body.job_id, body.token, until=body.until, guards=body.guards))
+        return answer(lambda: owner.resume(
+            local(), body.run, body.job_id, body.token, until=body.until, guards=body.guards,
+        ))
 
     @app.post(ROUTE + "/acknowledge", include_in_schema=False)
     def acknowledge(body: _Job):
@@ -287,9 +290,12 @@ class RemoteRunsClient:
         return _STOPPED.validate_python(self._call("stop", _Stop(job_ids=list(job_ids), mode=mode)))
 
     def resume(
-        self, local: JobService, job_id: str, token: str, *, until: int | None, guards: tuple[Guard, ...],
+        self, local: JobService, run: ResumedRun, job_id: str, token: str, *, until: int | None,
+        guards: tuple[Guard, ...],
     ) -> StudioActivityJob | None:
-        raw = self._call("resume", _Resume(job_id=job_id, token=token, until=until, guards=guards), timeout=120)
+        raw = self._call(
+            "resume", _Resume(run=run, job_id=job_id, token=token, until=until, guards=guards), timeout=120,
+        )
         return StudioActivityJob.model_validate(raw) if raw is not None else None
 
     def acknowledge(self, local: JobService, job_id: str) -> StudioActivityJob | None:

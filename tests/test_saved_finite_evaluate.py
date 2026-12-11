@@ -128,7 +128,7 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
         row = job_row(host, item.job_id, "queued")
         assert row["delivery"] == 0 and not row["edges"][0]["satisfied"]
 
-    resumed = jobs.resume(producer.job_id, token=token("resume"), guards=no_guards)
+    resumed = jobs.resume(plan, producer.job_id, token=token("resume"), guards=no_guards)
     wait_until(lambda: (tmp_path / "resumed-interior").exists())
     host.policy(compute=2)
     try:
@@ -362,7 +362,7 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
     plan, by_step = save()
     service = ProjectPlanService(folders, jobs)
     assert service.read(project, revision=plan.revision).evaluations[by_step["late"].key].can_run
-    resumed = jobs.resume(producer.job_id, token=token("resume"), guards=no_guards)
+    resumed = jobs.resume(plan, producer.job_id, token=token("resume"), guards=no_guards)
     wait_until(lambda: (tmp_path / "resumed-interior").exists())
     pending(last)
     try:

@@ -189,7 +189,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     (stopped,) = jobs.stop((queued.job_id,), "checkpoint")
     assert stopped.job.status == "stopped" and not stopped.job.can_resume
     with pytest.raises(JobConflict, match="resubmit the saved Evaluate row"):
-        jobs.resume(queued.job_id, token("evaluate-resume"), guards=no_guards)
+        jobs.resume(plan, queued.job_id, token("evaluate-resume"), guards=no_guards)
     release.touch()
 
     trained = wait_until(lambda: job_row(host, source.job_id, "succeeded"))

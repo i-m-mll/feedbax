@@ -336,7 +336,7 @@ def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(inline
     }
     restart(inline_host)
     assert saved_evaluation().checkpoint_attempt.model_dump(mode="json") == attempt
-    resumed = jobs.resume(producer.job_id, token("resume"), guards=no_guards)
+    resumed = jobs.resume(plan, producer.job_id, token("resume"), guards=no_guards)
     try:
         wait_until(lambda: (tmp_path / "resumed-interior").exists())
         # The worker has published update 4; the Host reports it once it has read that event.

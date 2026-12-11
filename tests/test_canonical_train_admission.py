@@ -451,7 +451,7 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(inline_host
 
     restart(inline_host)
     assert jobs.admit_plan(folders, reviewed, run_keys=(child, prefix), token=token("chain")) == submitted
-    prefix_resume = jobs.resume(prefix_id, token=token("resume-prefix"), guards=no_guards)
+    prefix_resume = jobs.resume(reviewed, prefix_id, token=token("resume-prefix"), guards=no_guards)
     assert prefix_resume.actor == StudioSubmissionActor(client="studio")
     attempts = {job.job_id: job for job in jobs.activity_snapshot(project=project).rows}
     assert attempts[prefix_id].actor == actor
@@ -479,8 +479,8 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(inline_host
     assert initialization["metadata"]["manifest_sha256"] == producer["checkpoint"]["manifest_sha256"]
 
     restart(inline_host)
-    resumed = jobs.resume(child_id, token=token("resume-child"), guards=no_guards)
-    assert jobs.resume(child_id, token=token("resume-child"), guards=no_guards).job_id == resumed.job_id
+    resumed = jobs.resume(reviewed, child_id, token=token("resume-child"), guards=no_guards)
+    assert jobs.resume(reviewed, child_id, token=token("resume-child"), guards=no_guards).job_id == resumed.job_id
     child_done = wait_until(lambda: job_row(inline_host, resumed.job_id, "succeeded"))
     verify_bound_training_completion(reviewed.store_path, child_done["outcome"]["completion"])
     store = SuccessView(ImmutableArtifactBlobProvider(reviewed.store_path))

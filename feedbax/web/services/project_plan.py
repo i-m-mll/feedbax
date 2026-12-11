@@ -2556,12 +2556,13 @@ def read_settled_project_plan(
             local = by_request.get(observed.request_id, ())
             if any(attempt.job_id == observed.job_id for attempt in local):
                 continue
-            by_request[observed.request_id] = (*local, PlanJobAttempt(
+            at = next((index for index, attempt in enumerate(local) if attempt.continues == observed.job_id), len(local))
+            by_request[observed.request_id] = (*local[:at], PlanJobAttempt(
                 observed.job_id, observed.status, observed.phase, observed.progress, observed.reason, None,
                 running_since_ms=observed.running_since_ms, continues=observed.continues, collection_progress=observed.collection_progress,
                 target=observed.target,
                 guard=observed.outcome.error.guard if observed.outcome is not None and observed.outcome.error is not None else None,
-            ))
+            ), *local[at:])
         jobs = replace(jobs, by_request=MappingProxyType(by_request))
     if checked is not None:
         jobs = checked.jobs.joined(jobs)

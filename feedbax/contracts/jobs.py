@@ -1177,12 +1177,11 @@ class RemoteOpening(StrictModel):
 
 
 class RemoteHeldAttempt(StrictModel):
-    """A terminal attempt whose content a Store on this Mac holds; it becomes a local job in its environment."""
+    """A terminal attempt whose content a Store on this Mac holds, as the machine it ran on last reported it: how it
+    ended, which this Mac's Host has no row for."""
 
     session_id: UUID
     store: str
-    environment: str | None
-    """The project's uv environment, or None for Studio's own runtime."""
     attempt: dict[str, JsonValue]
 
 

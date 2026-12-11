@@ -26,13 +26,12 @@ class CheckpointSelection:
     producer_request: RequestId | None = None
 
 
-def is_checkpoint_producer(
-    launch: dict, *, continues: str | None, manifest_root: str, collected: bool = False,
-) -> bool:
+def is_checkpoint_producer(launch: dict, *, continues: str | None, manifest_root: str) -> bool:
+    """Whether a job is the first attempt of a Train lineage on this Host: it continues no attempt, here or collected."""
     payload = launch["payload"]
     return (
         continues is None
-        and not collected
+        and payload.get("collected_resume") is None
         and payload.get("canonical_request") is not None
         and payload.get("manifest_root") == manifest_root
     )

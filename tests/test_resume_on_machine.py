@@ -94,7 +94,7 @@ def test_a_lost_train_resumes_on_a_second_machine(private_host, tmp_path, monkey
         destination = ImmutableArtifactBlobProvider(reviewed.store_path)
 
         def observe():
-            remote.observe(folders, local_jobs)
+            remote.observe(local_jobs)
 
         def machine(run_keys):
             opening = TargetRegistry((profile,), (provider,)).session_request(
@@ -138,8 +138,9 @@ def test_a_lost_train_resumes_on_a_second_machine(private_host, tmp_path, monkey
         held = read_train_job(destination, cut)
         provider.lose(opened.venue)
         (gate / "hold-32").unlink()
-        lost = wait_until(lambda: observe() or private_host.jobs(job_id=cut))
-        assert [row["state"] for row in lost] == ["interrupted"]
+        lost = wait_until(lambda: observe() or [held.attempt for held in owner.state().held if held.attempt["id"] == cut])
+        assert [attempt["state"] for attempt in lost] == ["interrupted"]
+        assert not private_host.jobs(job_id=cut), "a collected attempt has no row on this Host"
 
         revision = folders.read_plan(project, revision=None).revision
         key = {"variant": child.variant, "step": child.step, "row": child.row}
@@ -153,7 +154,7 @@ def test_a_lost_train_resumes_on_a_second_machine(private_host, tmp_path, monkey
         second = approved.json()["session_id"]
 
         # Approved for a machine, the attempt cannot also resume here or on a third machine.
-        here = client.post(f"/api/jobs/{cut}/resume", json={"token": "here"})
+        here = client.post(f"/api/projects/{project}/jobs/{cut}/resume", json={"token": "here"})
         assert here.status_code == 409, here.text
         again = client.post(f"/api/projects/{project}/train-runs/quote", json={
             "revision": revision, "run_keys": [key], "target": profile.id, "continues": cut,
@@ -161,16 +162,17 @@ def test_a_lost_train_resumes_on_a_second_machine(private_host, tmp_path, monkey
         assert again.status_code == 409, again.text
 
         def continuation():
+            # The continuation on the second machine, as that machine reports it, once its success is collected here.
             owner.advance_openings()
             observe()
-            rows = [row for row in private_host.jobs(project=project) if row["continues"] == cut]
-            return rows if rows and rows[0]["state"] == "succeeded" else None
+            jobs = [job for machine in owner.state().machines for job in machine.jobs if job.continues == cut]
+            ref = SuccessView(destination).attempt_ref(jobs[0].job_id) if jobs else None
+            return ref is not None and (jobs[0], ref)
 
-        (resumed,) = wait_until(continuation)
-        assert resumed["data"]["target"]["session_id"] == second
-        result = SuccessView(destination).read_owned_success(
-            ContentObjectRef.model_validate(resumed["outcome"]["store_success"]),
-        ).receipt
+        resumed, resumed_ref = wait_until(continuation)
+        assert str(resumed.target.session_id) == second
+        assert not private_host.jobs(job_id=resumed.job_id), "a collected attempt has no row on this Host"
+        result = SuccessView(destination).read_owned_success(resumed_ref).receipt
         recovered = held.recovery.pointer
         assert result.recovery == CheckpointOccurrenceRef(
             run_id=recovered.run_id, transaction_id=recovered.transaction_id, manifest_sha256=recovered.manifest_sha256,
@@ -184,6 +186,6 @@ def test_a_lost_train_resumes_on_a_second_machine(private_host, tmp_path, monkey
 
         history = ProjectPlanService(folders, local_jobs).read(project, revision=revision).history[child]
         assert history.status == JobStatus.SUCCEEDED
-        assert history.result.receipt.manifest_sha256 == ContentObjectRef.model_validate(
-            resumed["outcome"]["store_success"],
-        ).sha256, "the continuation's result is the request's result here"
+        assert history.result.receipt.manifest_sha256 == resumed_ref.sha256, (
+            "the continuation's result is the request's result here"
+        )

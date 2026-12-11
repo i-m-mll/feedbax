@@ -537,13 +537,15 @@ def stop_jobs(body: StudioJobStopRequest, request: Request) -> list[StudioJobSto
     return stopped
 
 
-@router.post("/jobs/{job_id}/resume", status_code=202)
-def resume_job(job_id: str, body: StudioJobResumeRequest, request: Request) -> StudioActivityJob:
+@router.post("/projects/{project_id}/jobs/{job_id}/resume", status_code=202)
+def resume_job(project_id: ProjectName, job_id: str, body: StudioJobResumeRequest, request: Request) -> StudioActivityJob:
     remote = request.app.state.remote_runs
-    guards = saved_step_guards(request.app.state.project_folders)
+    folders = request.app.state.project_folders
+    reviewed = folders.read_plan(project_id, revision=None)
+    guards = saved_step_guards(folders)
     resumed = (
-        remote.resume(_jobs(request), job_id, body.token, until=body.until, guards=guards) if remote is not None
-        else _jobs(request).resume(job_id, body.token, until=body.until, guards=guards)
+        remote.resume(_jobs(request), reviewed, job_id, body.token, until=body.until, guards=guards) if remote is not None
+        else _jobs(request).resume(reviewed, job_id, body.token, until=body.until, guards=guards)
     )
     _activity(request).advance()
     return resumed

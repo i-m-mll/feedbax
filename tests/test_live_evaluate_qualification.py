@@ -124,7 +124,7 @@ def test_live_evaluate_train_stop_and_independent_cancellation(host, tmp_path, m
     restart(host)
     assert evaluation_points(host, evaluation) == prefix
     assert service.evaluation_objective(project, read) == paused_curve
-    resumed = jobs.resume(producer, token("resume"), guards=no_guards)
+    resumed = jobs.resume(plan, producer, token("resume"), guards=no_guards)
     try:
         wait_until(lambda: (tmp_path / "cancel.reached").exists())
         continued_curve = service.evaluation_objective(project, read)

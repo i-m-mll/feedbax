@@ -603,18 +603,12 @@ def _step_7(db: sqlite3.Connection) -> None:
     _log.info("Host database: reduced %d events to notices and deleted %d event files.", reduced, deleted)
 
 
-def _step_8(db: sqlite3.Connection) -> None:
-    """End each Train still queued under the launch an earlier release wrote, which carried a copy of the request's
-    spec and named its readers' updates `checkpoint_catalog`, with an outcome that says to run it again; then block
-    the queued jobs that waited on it, as the Host does when a job ends."""
+def _end_for_earlier_release(db: sqlite3.Connection, ended: list[tuple[str, str]]) -> int:
+    """End each live job of `ended` with an outcome that says to run it again, then block the queued jobs that waited
+    on it, as the Host does when a job ends; the number blocked."""
     refusal = AdmittedByEarlierRelease()
     outcome = _dump({"outcome": "failed", "error": {"code": refusal.code, "message": refusal.text()}})
     now = time.time()
-    ended = db.execute(
-        """SELECT id, project FROM jobs WHERE state='queued' AND json_extract(launch, '$.warm_entrypoint')=?
-           AND json_type(launch, '$.payload.spec') IS NOT NULL""",
-        (TRAINING_ENTRYPOINT,),
-    ).fetchall()
     pending = []
     for job, project in ended:
         db.execute(
@@ -647,13 +641,78 @@ def _step_8(db: sqlite3.Connection) -> None:
                 )
                 blocked += 1
                 pending.append((job, True))
+    return blocked
+
+
+def _step_8(db: sqlite3.Connection) -> None:
+    """End each Train still queued under the launch an earlier release wrote, which carried a copy of the request's
+    spec and named its readers' updates `checkpoint_catalog`, with an outcome that says to run it again; then block
+    the queued jobs that waited on it, as the Host does when a job ends."""
+    ended = db.execute(
+        """SELECT id, project FROM jobs WHERE state='queued' AND json_extract(launch, '$.warm_entrypoint')=?
+           AND json_type(launch, '$.payload.spec') IS NOT NULL""",
+        (TRAINING_ENTRYPOINT,),
+    ).fetchall()
+    blocked = _end_for_earlier_release(db, ended)
     _log.info(
         "Host database: ended %d Trains queued by an earlier release and %d jobs that waited on them.", len(ended), blocked,
     )
 
 
+_STEP_9 = """
+CREATE TEMP TABLE mirrors AS SELECT id FROM jobs
+WHERE json_extract(data, '$.collected_train') IS 1 OR json_extract(data, '$.collected_evaluate') IS 1;
+ALTER TABLE deferred_reuses RENAME TO deferred_reuses_before;
+CREATE TABLE deferred_reuses (
+    job TEXT PRIMARY KEY REFERENCES jobs(id),
+    attempt TEXT NOT NULL,
+    receipt TEXT NOT NULL,
+    policy TEXT NOT NULL CHECK (policy IN ('selected','automatic','prerequisite','unconfirmed')),
+    threshold_seconds REAL NOT NULL CHECK (threshold_seconds >= 0),
+    roots TEXT NOT NULL,
+    confirmed INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO deferred_reuses SELECT * FROM deferred_reuses_before;
+DROP TABLE deferred_reuses_before;
+CREATE INDEX jobs_by_collected_resume ON jobs(json_extract(launch, '$.payload.collected_resume'))
+WHERE json_extract(launch, '$.payload.collected_resume') IS NOT NULL;
+"""
+
+
+def _step_9(db: sqlite3.Connection) -> None:
+    """Delete the rows an earlier release made for attempts collected from another Host, which the Store's entries
+    and receipts and the venue history stand for now. A live job that reads one, by an edge or a reservation not
+    confirmed, ends with an outcome that says to run it again. The rows' events and addresses, the edges and
+    reservations of ended jobs that name them, and the `continues` of their continuations, whose launch names the
+    collected attempt, go with them; a reused row keeps its reservation, whose attempt is a name and no longer a row's
+    key."""
+    run_script(db, _STEP_9)
+    (count,) = db.execute("SELECT count(*) FROM mirrors").fetchone()
+    ended = db.execute(
+        f"""SELECT id, project FROM jobs WHERE state IN {_LIVE} AND (
+               EXISTS (SELECT 1 FROM edges WHERE edges.job=jobs.id AND edges.parent IN (SELECT id FROM mirrors))
+               OR EXISTS (SELECT 1 FROM deferred_reuses r WHERE r.job=jobs.id AND NOT r.confirmed
+                          AND r.attempt IN (SELECT id FROM mirrors)))"""
+    ).fetchall()
+    blocked = _end_for_earlier_release(db, ended)
+    db.execute("DELETE FROM edges WHERE parent IN (SELECT id FROM mirrors) OR job IN (SELECT id FROM mirrors)")
+    db.execute(
+        f"""DELETE FROM deferred_reuses WHERE attempt IN (SELECT id FROM mirrors)
+            AND job IN (SELECT id FROM jobs WHERE state IN {_TERMINAL} AND state<>'reused')"""
+    )
+    db.execute("UPDATE jobs SET continues=NULL WHERE continues IN (SELECT id FROM mirrors)")
+    for table in ("events", "attempt_addresses", "publications", "completion_rejections"):
+        db.execute(f"DELETE FROM {table} WHERE job IN (SELECT id FROM mirrors)")
+    db.execute("DELETE FROM jobs WHERE id IN (SELECT id FROM mirrors)")
+    db.execute("DROP TABLE temp.mirrors")
+    _log.info(
+        "Host database: deleted %d rows of collected attempts, and ended %d jobs that read them and %d that waited.",
+        count, len(ended), blocked,
+    )
+
+
 STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (
-    _step_1, _step_2, _step_3, _step_4, _step_5, _step_6, _step_7, _step_8,
+    _step_1, _step_2, _step_3, _step_4, _step_5, _step_6, _step_7, _step_8, _step_9,
 )
 """Step `n` carries a database from version `n - 1` to version `n`."""
 

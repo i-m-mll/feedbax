@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
 from feedbax.contracts.execution_target import HostRuntime
 from feedbax.host import logs
@@ -599,27 +599,6 @@ class HostClient:
         """Name ``receipt``, the kept receipt superseding the success job ``job`` published, as that job's success,
         and end the viewer hold on its output. Starts no Host."""
         self._call("keep_success", start_host=False, job=job, receipt=receipt)
-
-    def mirror_collected_train(
-        self, job: Job, *, state: str, receipt: Json, error: JsonObject | None, progress: JsonObject | None,
-        delivery: int, submitted_at_ms: int, ended_at_ms: int,
-    ) -> None:
-        self._call(
-            "mirror_collected_train", job=asdict(job), state=state,
-            receipt=receipt, error=error, progress=progress, delivery=delivery,
-            submitted_at_ms=submitted_at_ms, ended_at_ms=ended_at_ms,
-        )
-
-    def mirror_collected_evaluate(
-        self, job: Job, *, receipt: Json,
-        progress: Mapping[str, Any] | None, delivery: int,
-        submitted_at_ms: int, ended_at_ms: int,
-    ) -> None:
-        self._call(
-            "mirror_collected_evaluate", job=asdict(job), receipt=receipt,
-            progress=None if progress is None else dict(progress), delivery=delivery,
-            submitted_at_ms=submitted_at_ms, ended_at_ms=ended_at_ms,
-        )
 
     def submissions(
         self,

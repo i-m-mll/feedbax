@@ -213,7 +213,7 @@ _Events.append = append
     assert service.evaluation_objective(project, read) == active_curve
     assert jobs.admit_plan(folders, plan, run_keys=run_keys, token=token("joint")) == admission
 
-    resumed = jobs.resume(producer, token("exact-resume"), guards=no_guards)
+    resumed = jobs.resume(plan, producer, token("exact-resume"), guards=no_guards)
     wait_until(lambda: job_row(host, resumed.job_id, "succeeded"))
     result = wait_until(lambda: job_row(host, evaluation, "succeeded"))
     wait_until(lambda: job_row(host, ordinary, "succeeded"))

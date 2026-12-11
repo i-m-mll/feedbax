@@ -1356,7 +1356,6 @@ _WRITERS: dict[str, _Writer] = {
         op: lambda host, message, fence, op=op: partial(host._store_write, op, message)
         for op in (
             "policy", "memory", "stop", "mark_satisfied", "record_put", "hold_output", "keep_success",
-            "mirror_collected_train", "mirror_collected_evaluate",
         )
     },
 }

@@ -107,7 +107,6 @@ class CurrentCheckpoints:
                     (self.project, request),
                 )
                 if row["state"] != "reused" and self._belongs(row, request)
-                and not json.loads(row["data"]).get("collected_train")
                 and is_checkpoint_producer(json.loads(row["launch"]), continues=None, manifest_root=self.root)
             ]
             anchor = native[0] if len(native) == 1 else None
@@ -117,9 +116,8 @@ class CurrentCheckpoints:
     def _native_anchor(self, row: Row | None, request: RequestId) -> str | None:
         while row is not None and self._belongs(row, request):
             if row["continues"] is None:
-                launch, data = json.loads(row["launch"]), json.loads(row["data"])
-                if is_checkpoint_producer(launch, continues=None, manifest_root=launch["payload"].get("manifest_root"),
-                                          collected=data.get("collected_train", False)):
+                launch = json.loads(row["launch"])
+                if is_checkpoint_producer(launch, continues=None, manifest_root=launch["payload"].get("manifest_root")):
                     return row["id"]
                 break
             row = self.host.get(row["continues"])

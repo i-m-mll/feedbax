@@ -40,7 +40,9 @@ def resume_saved_project(args: argparse.Namespace, output: CommandOutput, backen
             output.refused(NoAttemptToResume(run=run, at=at) if key in trains else NotATrainRun(run=run, at=at))
             continue
         try:
-            resumed = jobs.resume(attempts[-1].job_id, uuid4().hex, guards=guards, until=args.until, actor=actor)
+            resumed = jobs.resume(
+                view.settled, attempts[-1].job_id, uuid4().hex, guards=guards, until=args.until, actor=actor,
+            )
         except (JobConflict, Refused) as error:
             refused = True
             output.refused(CannotResume(run=run, detail=str(error), at=at))

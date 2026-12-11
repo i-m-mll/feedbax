@@ -84,8 +84,8 @@ def test_a_guarded_run_until_then_resume_is_the_uninterrupted_request(inline_hos
     assert stopped["checkpoint"]["completed_updates"] == 6
 
     with pytest.raises(JobConflict, match="already at update 6"):
-        jobs.resume(first.job_id, token("behind"), guards=guards, until=6)
-    second = jobs.resume(first.job_id, token("resume-guarded"), guards=guards)
+        jobs.resume(reviewed, first.job_id, token("behind"), guards=guards, until=6)
+    second = jobs.resume(reviewed, first.job_id, token("resume-guarded"), guards=guards)
     failed = _finished(inline_host, second.job_id)
     assert failed["state"] == "failed"
     error = failed["outcome"]["error"]
@@ -98,7 +98,7 @@ def test_a_guarded_run_until_then_resume_is_the_uninterrupted_request(inline_hos
     saved = json.loads(step.read_text())
     del saved["guards"]
     step.write_text(json.dumps(saved))
-    third = jobs.resume(second.job_id, token("resume-unguarded"), guards=guards)
+    third = jobs.resume(reviewed, second.job_id, token("resume-unguarded"), guards=guards)
     done = _finished(inline_host, third.job_id)
     assert done["state"] == "succeeded", done["outcome"]
     assert done["request"] == request_id
@@ -189,7 +189,7 @@ def test_a_segment_shorter_than_five_updates_rechecks_equal(inline_host, tmp_pat
     (first,) = jobs.admit_plan(folders, reviewed, run_keys=(_TRAIN,), token=token("until"), until=until).items
     assert first.disposition == "admitted", first.reason
     assert _finished(inline_host, first.job_id)["checkpoint"]["completed_updates"] == until
-    second = jobs.resume(first.job_id, token("resume"), guards=saved_step_guards(folders))
+    second = jobs.resume(reviewed, first.job_id, token("resume"), guards=saved_step_guards(folders))
     assert _finished(inline_host, second.job_id)["state"] == "succeeded"
     success, _ = _losses(reviewed.store_path, second.job_id)
     checked = recheck_train(ResultReplay(

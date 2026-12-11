@@ -71,7 +71,7 @@ def trained_pairs(
     if history:
         run((keys["train-0"], keys["evaluate-0"]), "first")
         (stopped,) = run((keys["train-0"],), "until", again=(keys["train-0"],), until=2, state="stopped")
-        resumed = jobs.resume(stopped.job_id, token(f"{name}-resume"), guards=no_guards, until=3).job_id
+        resumed = jobs.resume(plan, stopped.job_id, token(f"{name}-resume"), guards=no_guards, until=3).job_id
         _settled(host, resumed, "stopped")
-        _settled(host, jobs.resume(resumed, token(f"{name}-end"), guards=no_guards).job_id)
+        _settled(host, jobs.resume(plan, resumed, token(f"{name}-end"), guards=no_guards).job_id)
     run(tuple(keys.values()), "all", again=(keys["evaluate-0"],) if history else ())

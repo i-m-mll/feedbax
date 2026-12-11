@@ -76,8 +76,7 @@ def test_a_train_checkpoint_resolves_the_same_from_every_origin(inline_host, tmp
     take_custody(
         ImmutableArtifactBlobProvider(venue.store_path), attempt, project=resumed.project_id, store=resumed.store_path,
     )
-    jobs.mirror_session_attempt(attempt, project=resumed.project_id, store=resumed.store_path, project_root=resumed.project_root)
-    settled_row(inline_host, jobs.resume(job, token("resume"), guards=no_guards).job_id, "succeeded")
+    settled_row(inline_host, jobs.resume(resumed, job, token("resume"), guards=no_guards).job_id, "succeeded")
     stores["collected then resumed here"] = resumed.store_path
 
     expected = {origin: _resolve(store, request, updates) for origin, store in stores.items()}
