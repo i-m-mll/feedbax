@@ -3445,8 +3445,12 @@ class _Compiler:
             MappingProxyType(dict(self.parts)),
             tuple(self.outputs[0].diagnostics),
             MappingProxyType({}),
-            SourceSnapshot(self.project, self.variant_sites, self.source_sweeps, self.registries)
-            if self.source_sweeps is not None else None,
+            SourceSnapshot(
+                # A project changes by replacing its documents and steps, which are never changed in place.
+                self.project.model_copy(update={
+                    "documents": dict(self.project.documents), "steps": dict(self.project.steps),
+                }), self.variant_sites, self.source_sweeps, self.registries,
+            ) if self.source_sweeps is not None else None,
             MappingProxyType(dict(self.variants)),
             MappingProxyType({
                 name: _variant_label(self.variant_rows[name], number)
