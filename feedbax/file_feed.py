@@ -17,12 +17,13 @@ import logging
 import os
 import stat
 from collections.abc import Callable, Iterable, Mapping
+from functools import cache
 from os import path as os_path
 from threading import Event, Lock, Thread
 from typing import Literal, Protocol
 from uuid import uuid4
 
-from feedbax.feeds import Answer, Cursor, Journal
+from feedbax.feeds import Answer, Cursor, Follower, Journal
 
 _log = logging.getLogger(__name__)
 
@@ -239,6 +240,15 @@ class FileFeed:
             self._stamps.update({name: stamps[name] for name in changed})
         if changed:
             self.journal.append(changed)
+
+
+@cache
+def process_files() -> tuple[FileFeed, Follower]:
+    """The process's one file source and its one follower, started when first asked for."""
+    files = FileFeed()
+    follower = Follower(files.changes, files.journal.cursor, name="process-files")
+    follower.start()
+    return files, follower
 
 
 def _keys_of(name: str) -> frozenset[str]:

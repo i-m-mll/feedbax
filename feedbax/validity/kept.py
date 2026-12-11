@@ -14,7 +14,6 @@ from __future__ import annotations
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
-from functools import cache
 from itertools import count
 from os import path as os_path
 from pathlib import Path
@@ -24,7 +23,7 @@ import weakref
 
 from feedbax.contracts.code_validity import SourcePath
 from feedbax.feeds import Answer, Changed, Follower
-from feedbax.file_feed import FileFeed, FileStamp
+from feedbax.file_feed import FileFeed, FileStamp, process_files
 from feedbax.validity.source import SourceCatalog, SourceFile
 
 if TYPE_CHECKING:
@@ -50,15 +49,6 @@ class _Kept:
     environment: int | None
     root: Path
     request: RequestId
-
-
-@cache
-def _backend_files() -> tuple[FileFeed, Follower]:
-    """The process's file feed and its one follower, started when a value first names a file."""
-    files = FileFeed()
-    follower = Follower(files.changes, files.journal.cursor, name="kept-validity-files")
-    follower.start()
-    return files, follower
 
 
 class _RecordingSources(SourceCatalog):
@@ -124,7 +114,7 @@ class KeptValidity:
         with self._lock:
             if self._files is None:
                 if self._given is None:
-                    files, follower = _backend_files()
+                    files, follower = process_files()
                 else:
                     files = self._given
                     follower = self._following.enter_context(Follower(

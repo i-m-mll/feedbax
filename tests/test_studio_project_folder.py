@@ -53,6 +53,7 @@ from tests.support import external_method_witness
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.event_stream import frames_until
 from tests.support.hang import HANG_SECONDS
+from tests.support.project_files import changed
 from tests.support.host import job_row, token
 from tests.support.saved_project import save_project
 from tests.support.studio_edits import prepared, store_edit
@@ -907,6 +908,7 @@ def test_in_place_plan_reuses_both_read_modes_and_checks_external_pins(tmp_path,
 
     payload["training_config"]["n_batches"] += 1
     external.write_bytes(json.dumps(payload).encode())
+    changed(external)
     for mode in modes:
         plan = read(mode)
         assert any(problem.code == ResolutionCode.BAD_EXTERNAL_CONTENT for problem in plan.diagnostics)
@@ -914,6 +916,7 @@ def test_in_place_plan_reuses_both_read_modes_and_checks_external_pins(tmp_path,
     assert compiles == 2
 
     external.write_bytes(pinned)
+    changed(external)
     for mode in modes:
         plan = read(mode)
         assert not plan.diagnostics

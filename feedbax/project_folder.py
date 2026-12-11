@@ -5,6 +5,7 @@ from __future__ import annotations
 from base64 import b64decode, b64encode
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from itertools import chain
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -83,11 +84,12 @@ from feedbax.planner.compile_session import CompiledSteps, CompileSession, Sessi
 from feedbax.planner.kept_compile import KeptCompiles, KeptProject
 from feedbax.planner.project_plan import (
     ProjectPlan, ProjectPlanMemo, RunKey, _Compiler, _PlanWork, compile_project, compiler_authority,
-    open_compiler, project_variants, same_plan_inputs,
+    open_compiler, project_variants,
 )
 from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic, ResolutionCode, compose_document
 from feedbax.plugins.declarations import declaration_package
 from feedbax.project_environment import CompileCode, PackageAvailability
+from feedbax.project_files import ProjectFiles
 from feedbax.contracts.project_sweep import GeneratedAxis, NamedAxis, Sweep, model_field_path, model_field_target
 from feedbax.contracts.report_document import REPORT_DOCUMENT_SCHEMA_ID, ReportDocument
 from feedbax.contracts.result_address import ANALYSIS_SCHEMA, analysis_elements, payload_elements
@@ -614,6 +616,36 @@ class _SavedSession:
     session: CompileSession
     authority: tuple[object, ...]
     ticket: int
+    files: ProjectFiles
+    position: int
+    """Where the file feed's news stood when the session started."""
+
+    def unchanged(self, readers: BaseReaders, steps: Collection[StepAt] | None) -> bool:
+        """Whether no file the session's compile read has changed since it started, and each Store read of
+        ``steps`` and the steps they read, or of every step without ``steps``, reads the same now."""
+        plan = self.session.published()
+        if plan is None:
+            return True
+        prepared = plan.edges.prepared
+        parts = plan.parts.values() if steps is None else (
+            plan.parts[at] for at in {at for step in steps if step in plan.parts for at in plan.closure(step)}
+            if at in plan.parts
+        )
+        files = (file for part in plan.parts.values() for file in part.reads.files)
+        if self.files.changed_since(self.position, chain((read for read in prepared if not isinstance(read, tuple)), files)):
+            return False
+        store = {read: value for read, value in prepared.items() if isinstance(read, tuple)}
+        for part in parts:
+            store.update(part.reads.store)
+        inputs = readers.inputs()
+        for (kind, key), value in store.items():
+            try:
+                now: object = inputs[kind](key)
+            except (OSError, ValueError) as error:
+                now = type(error), str(error)
+            if now != value:
+                return False
+        return True
 
 
 type SettledStepsListener = Callable[[SettledProjectPlan, CompiledSteps], None]
@@ -677,16 +709,16 @@ class SavedPlanMemo(ProjectPlanMemo):
         return None
 
     def session(
-        self, stamp: tuple[object, ...], readers: BaseReaders,
+        self, stamp: tuple[object, ...], readers: BaseReaders, files: ProjectFiles,
         start: Callable[[Callable[[], _PlanWork | None]], CompileSession], authority: tuple[object, ...],
+        steps: Collection[StepAt] | None = None,
     ) -> CompileSession:
-        """The session for ``stamp`` while every input it read reads the same, else a new one, which starts from the
-        work of the session before it or of the latest preview."""
+        """The session for ``stamp`` while no file it read has changed and the Store reads of ``steps`` read the same,
+        else a new one, which starts from the work of the session before it or of the latest preview and computes
+        only the entries whose reads changed."""
         with self.lock:
             saved = self.sessions.get(stamp)
-            if saved is not None and not saved.session.failed and (
-                (observed := saved.session.observed()) is None or same_plan_inputs(readers, observed)
-            ):
+            if saved is not None and not saved.session.failed and saved.unchanged(readers, steps):
                 self.sessions.move_to_end(stamp)
                 return saved.session
             for other in self.sessions.values():
@@ -699,10 +731,11 @@ class SavedPlanMemo(ProjectPlanMemo):
             def previous() -> _PlanWork | None:
                 return (predecessor.session.work() if predecessor is not None else None) or work
 
+            position = files.position
             session = start(previous)
             self.started.add(session)
             self.sessions.pop(stamp, None)
-            self.sessions[stamp] = _SavedSession(session, authority, ticket)
+            self.sessions[stamp] = _SavedSession(session, authority, ticket, files, position)
             if len(self.sessions) > _SAVED_PLAN_CACHE_SIZE:
                 self.sessions.popitem(last=False)
             return session
@@ -782,7 +815,7 @@ def compile_saved_project(
     """
     settle, session = _saved_session(
         text, registries, project_id=project_id, store=store, readers=readers, memo=memo, packages=packages,
-        publish_models=publish_models,
+        publish_models=publish_models, steps=steps,
     )
     wanted = None if source_runs is None else frozenset(source_runs)
     if session is None:
@@ -852,11 +885,15 @@ class _Settle:
 def _saved_session(
     text: TextProject, registries: ApplicationRegistryBundle, *, project_id: str, store: Path, readers: BaseReaders,
     memo: SavedPlanMemo | None = None, packages: PackageAvailability | None = None, publish_models: bool = True,
+    steps: Collection[StepAt] | None = None,
 ) -> tuple[_Settle, CompileSession | None]:
-    """How to bind a plan to the revision, and the revision's compile session unless its readers read per run."""
+    """How to bind a plan to the revision, and the revision's compile session unless its readers read per run; the
+    session's Store reads of ``steps``, or of every step, are verified."""
+    files = ProjectFiles(text.root)
     readers = replace(
         readers, terminal_train=terminal_train_reader(store),
         imported_model=portable_model_reader(text.root, store, registries.components, publish=publish_models),
+        files=files,
     )
     settle = _Settle(text, project_id, store, readers, packages)
     if readers.run is not None:
@@ -881,16 +918,13 @@ def _saved_session(
                 kept.bind(text.root, registries)
                 if work is None:
                     work = kept.read()
-            compiler = open_compiler(text.project, readers, registries, work)
-            if kept is not None and compiler.previous is not work:
-                kept.restart()
-            return compiler
+            return open_compiler(text.project, readers, registries, work)
 
         return CompileSession(
             open, listener=told if listener is not None else None, keep=kept.keep if kept is not None else None,
         )
 
-    return settle, memo.session(stamp, readers, start, authority)
+    return settle, memo.session(stamp, readers, files, start, authority, steps)
 
 
 def _may_read_figure_pin(project: Project, regions: StoredRegionResolver) -> bool:

@@ -2091,7 +2091,7 @@ def test_a_damaged_kept_step_is_compiled_again_and_written_again(kept_code, tmp_
     """Caught: a damaged cache file fails the plan read, or stays damaged so that every later process pays for it."""
     first, compiled = _kept_read(kept_code, tmp_path / "cache")
     (kept,) = (tmp_path / "cache").glob("*/*")
-    damaged = sorted(path for path in kept.iterdir() if path.name != "reads.pickle")[0]
+    damaged = sorted(kept.iterdir())[0]
     damaged.write_bytes(damaged.read_bytes()[:40])
     again, composed = _kept_read(kept_code, tmp_path / "cache")
     assert again == first and 0 < composed.total() < compiled.total()
@@ -2099,25 +2099,121 @@ def test_a_damaged_kept_step_is_compiled_again_and_written_again(kept_code, tmp_
 
 
 def test_kept_work_is_not_used_once_a_store_object_it_read_reads_differently(kept_code, tmp_path):
-    """Caught: a new process uses work that relied on a Store object which has since changed."""
+    """Caught: a new process uses an entry that relied on a Store object which has since changed."""
     from feedbax.planner.kept_compile import KeptCompiles
-    from feedbax.planner.project_plan import BaseReaders, _PlanWork, open_compiler
+    from feedbax.planner.project_plan import BaseReaders, _AuthoredInputs, _PlanReads, _PlanWork, _StepWork, _work
 
     registries = application_registries()
     project = ProjectFolder(kept_code, registries).read("branching").project
+    at = ("default", "wide")
     compiles = KeptCompiles(tmp_path / "cache", lambda _root: "code")
     kept = compiles.project("branching")
     kept.bind(kept_code / "branching", registries)
-    kept.keep(_PlanWork(external_reads={"terminal_train": {"run": "before"}}), (), complete=True)
+    work = _PlanWork()
+    reads = _PlanReads(BaseReaders(terminal_train=lambda _name: "before"))
+    readers = reads.recording(BaseReaders(terminal_train=lambda _name: "before"))
+    _work(
+        None, work.group(at), "compositions", at, (), _AuthoredInputs(project), reads,
+        lambda _read, _previous: readers.terminal_train("run"),
+    )
+    kept.keep(work, (at,), complete=True)
     compiles.flush()
     for stored, reused in (("before", True), ("after", False)):
         kept = KeptCompiles(tmp_path / "cache", lambda _root: "code").project("branching")
         kept.bind(kept_code / "branching", registries)
-        work = kept.read()
-        assert work is not None
-        readers = BaseReaders(terminal_train=lambda _name, stored=stored: stored)
-        compiler = open_compiler(project, readers, registries, work)
-        assert (compiler.previous is work) == reused
+        group = _StepWork()
+        _work(
+            kept.read().groups.get(at), group, "compositions", at, (), _AuthoredInputs(project),
+            _PlanReads(BaseReaders(terminal_train=lambda _name, stored=stored: stored)), lambda _read, _previous: stored,
+        )
+        assert (group.computed == 0) == reused
+
+
+def _figure_pins(projects: Path, steps: int, readers: int, others: int) -> Path:
+    """Project ``pins`` with ``steps`` Analyze steps, the first ``readers`` of which draw a figure pinned to the file
+    ``inputs/changed.json``, and the rest one pinned to one of ``others`` other files; returns the changed file."""
+    from feedbax.contracts.base import sha256_bytes
+    from feedbax.contracts.project import RootDocument, Step
+    from tests.support.project_analyze_plan import _project
+
+    project = _project()
+    analysis = project.documents.pop("velocity-analysis")
+    figure = project.documents.pop("velocity-figure")
+    del project.steps["analyze"]
+    root = projects / "pins"
+    pinned = json.dumps({"payload": figure.payload}).encode()
+    names = ["changed", *(f"other-{number}" for number in range(others))]
+    for name in names:
+        project.documents[f"{name}-figure"] = figure.model_copy(update={"payload": {
+            "path": f"inputs/{name}.json", "sha256": sha256_bytes(pinned), "pointer": "/payload",
+        }})
+        payload = deepcopy(analysis.payload)
+        payload["views"]["profile"]["figure"] = {"document": f"{name}-figure"}
+        project.documents[f"{name}-analysis"] = RootDocument.model_validate(
+            analysis.model_dump(mode="json", by_alias=True, exclude_unset=True) | {"payload": payload},
+        )
+    for number in range(steps):
+        name = "changed" if number < readers else names[1 + number % others]
+        project.steps[f"analyze-{number}"] = Step.model_validate({
+            "label": f"Analyze {number}", "kind": "analyze", "base": {"document": f"{name}-analysis"},
+            "inputs": {"states": {"step": "baseline"}},
+        })
+    save_project(root, project)
+    (root / "inputs").mkdir()
+    for name in names:
+        (root / "inputs" / f"{name}.json").write_bytes(pinned)
+    return root / "inputs" / "changed.json"
+
+
+@pytest.mark.parametrize(("steps", "readers", "others"), [(2, 1, 1), (4, 1, 1), (4, 2, 1), (4, 1, 3)])
+def test_a_changed_external_file_compiles_only_the_steps_that_read_it_and_a_warm_read_reads_no_file(
+    steps, readers, others, tmp_path, monkeypatch,
+):
+    """Caught: a changed external file compiles every step again, discards the kept compile, or leaves a step that
+    read it unchanged; a warm plan read stats or reads an external file; a file touched without a change of content
+    computes anything; the steps a file or document is read by are not those that read it."""
+    from feedbax.contracts.code_validity import SourcePath
+    from feedbax.contracts.project_io import TextProjectExternalInputs
+    from feedbax.file_feed import FileFeed
+    from tests.support.project_analyze_plan import _operations
+    from tests.support.project_files import changed
+
+    projects = tmp_path / "projects"
+    file = _figure_pins(projects, steps, readers, others)
+    cache = tmp_path / "cache"
+    folders = ProjectFolder(projects, application_registries(operations=_operations()), compile_cache=cache)
+    reading = {f"analyze-{number}" for number in range(readers)}
+
+    def computed() -> set[str]:
+        settled = folders.read_plan("pins", revision=None)
+        return {step for (_, step), count in settled.computed.items() if count}
+
+    assert reading < computed()
+    plan = folders.read_plan("pins", revision=None).plan
+    assert {step for _, step in plan.edges.files[SourcePath(scope="project", path="inputs/changed.json")]} == reading
+    assert {step for _, step in plan.edges.documents["default", "changed-figure"]} == reading
+
+    reads = Counter()
+    for target in (TextProjectExternalInputs, FileFeed):
+        original = target.read
+
+        def counted(*args, original=original, name=target.__name__, **kwargs):
+            reads[name] += 1
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(target, "read", counted)
+    folders.read_plan("pins", revision=None)
+    assert reads == Counter()
+
+    file.write_bytes(file.read_bytes())
+    changed(file)
+    assert computed() == set()
+    file.write_bytes(b"{}")
+    changed(file)
+    assert computed() == reading
+    folders.close()
+    (kept,) = cache.glob("*/*")
+    assert len(list(kept.iterdir())) == len(plan.parts)
 
 
 def _recorded_project(rows: int, others: int) -> Project:
@@ -2159,7 +2255,7 @@ def test_a_new_process_misses_no_kept_entry_of_a_plugin_method_whose_metric_pick
     assert first.keys() == set(project.steps)
     assert _kept_misses(kept_code, tmp_path / "cache", array_metric_bundle)[1] == Counter()
     (kept,) = (tmp_path / "cache").glob("*/*")
-    assert len(list(kept.iterdir())) == len(project.steps) + 1, "one file per step, and the external reads"
+    assert len(list(kept.iterdir())) == len(project.steps), "one file per step"
     assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
 
 

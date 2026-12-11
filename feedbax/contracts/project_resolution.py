@@ -7,12 +7,14 @@ from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
 from enum import StrEnum
 from functools import cached_property, partial
-from typing import TYPE_CHECKING, Any, cast
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from pydantic import JsonValue, ValidationError
 from pydantic_core import to_json, to_jsonable_python
 
 from feedbax._recent import Recent
+from feedbax.contracts.code_validity import SourcePath
 from feedbax.contracts.base import diagnostic_detail, sha256_bytes, validation_failures
 from feedbax.contracts.expression_values import TextSpan
 from feedbax.contracts.identity import content_key, read_payload
@@ -321,6 +323,24 @@ class ResolvedImportedModel:
 
 _NOT_AN_INPUT = {"input": False}
 
+FILE_READERS = frozenset({"external", "figure_external"})
+"""The readers whose names are files under the project's folder; every other input reader reads the Store."""
+
+type FileRead = SourcePath | Path
+"""Where a file a compile read is: by scope and path under a known root, else by its absolute path."""
+
+
+class PlanFiles(Protocol):
+    """Where the files the readers of `FILE_READERS` name are, and what each holds now."""
+
+    def locate(self, name: str) -> FileRead:
+        """The file a file reader reads for ``name``."""
+        ...
+
+    def digest(self, file: FileRead) -> str | None:
+        """The SHA-256 of ``file``'s content now; None when it is absent or cannot be read."""
+        ...
+
 
 @dataclass(frozen=True)
 class BaseReaders:
@@ -337,6 +357,8 @@ class BaseReaders:
     terminal_train: Callable[[str], TerminalTrainSource | None] | None = None
     imported_model: Callable[[LoadedModelRead], ResolvedImportedModel] | None = None
     stored_regions: StoredRegionResolver | None = field(default=None, metadata=_NOT_AN_INPUT)
+    files: PlanFiles | None = field(default=None, metadata=_NOT_AN_INPUT)
+    """Where the file readers' names are, which a compile that keeps its work records each file read by."""
 
     def inputs(self) -> dict[str, Callable[[Any], Any]]:
         """The readers of what a compile reads from outside the project, by field: every reader but those marked
