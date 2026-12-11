@@ -24,6 +24,11 @@ def _budget_problem(detail, file, path):
     _budget_text(detail, path)
 
 
+def _located_budget_problem(refusal, file, path):
+    assert refusal["at"]["file"].endswith(file)
+    _budget_text(refusal["detail"], path)
+
+
 def _budget_text(detail, path):
     assert path in detail
     assert "289 scalars" in detail and "256" in detail
@@ -118,5 +123,5 @@ def test_untyped_document_settings_use_the_same_budget_on_patch_and_read(study):
     malformed = client.get(_URL)
     assert malformed.status_code == 422, malformed.text
     (refusal,) = malformed.json()["refusals"]
-    assert refusal["code"] == "project_invalid"
-    _budget_problem(refusal["detail"], file, path)
+    assert refusal["code"] == "invalid_project_input"
+    _located_budget_problem(refusal, file, path)

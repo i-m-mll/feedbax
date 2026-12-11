@@ -1933,9 +1933,10 @@ class ProjectFolder:
         """The project the folder's state holds, which must be readable and, given ``declaration``, declared by it."""
         text = state.text
         if not isinstance(text, TextProject):
-            raise ProjectFolderInvalid(str(text))
+            raise ProjectFolderInvalid(str(text)) from text
         if declaration is not None and text.declaration != declaration:
-            raise ProjectFolderInvalid(str(ProjectReadError(text.root / declaration, "not the folder's project declaration")))
+            wrong = ProjectReadError(text.root / declaration, "not the folder's project declaration")
+            raise ProjectFolderInvalid(str(wrong)) from wrong
         return text
 
     def _variant_names(self, text: TextProject) -> dict[str, StudioProjectMemberNames]:
