@@ -24,9 +24,9 @@ from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.trial_replay import trial_rows
 from tests.support.saved_project import save_project
 from tests.support.document_train_pair import authored_documents, document_project
-from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until
+from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until, stream_start
 from tests.support.finite_train import damaged_checkpoint_model, install_finite_gate
-from tests.support.host import no_guards
+from tests.support.host import no_guards, resume
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 
 
@@ -115,7 +115,7 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
 
     (producer,) = launch("producer", "train").items
     source = host.jobs(job_id=producer.job_id, include_launch=True)[0]
-    assert source["launch"]["payload"]["checkpoint_catalog"] == [2, 4]
+    assert source["launch"]["payload"]["demanded"] == [2, 4]
     admitted = launch("consumers", "ordered", "cadence")
     assert all(item.disposition == "admitted" for item in admitted.items)
     wait_until(lambda: (tmp_path / "before-stop").exists())
@@ -128,7 +128,7 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
         row = job_row(host, item.job_id, "queued")
         assert row["delivery"] == 0 and not row["edges"][0]["satisfied"]
 
-    resumed = jobs.resume(producer.job_id, token=token("resume"), guards=no_guards)
+    resumed = resume(jobs, plan, producer.job_id, token=token("resume"), guards=no_guards)
     wait_until(lambda: (tmp_path / "resumed-interior").exists())
     host.policy(compute=2)
     try:
@@ -139,7 +139,7 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
     terminal(resumed.job_id, "succeeded")
     restart(host)
     assert launch("consumers", "ordered", "cadence") == admitted
-    events = host.events(projects=(plan.project_id,))["events"]
+    events = host.events(stream_start(host), projects=(plan.project_id,))["events"]
 
     position = "/v1/model/state/plant/effector~1position"
     target = "/v1/task/output/target_pos"
@@ -150,10 +150,9 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
         ("ordered", "cadence"), rows, ([4, 2], [2, 4]),
         ([resumed.job_id, producer.job_id], [producer.job_id, resumed.job_id]), strict=True,
     ):
-        binding = row["edges"][0]["binding"]["checkpoint_selection"]
-        assert binding["requested"] == coordinates
-        assert binding["lineage"] == [producer.job_id, resumed.job_id]
-        assert [item["producer_job_id"] for item in binding["members"]] == attempts
+        held = row["edges"][0]["binding"]["held"]["checkpoints"]
+        assert [item["pointer"]["completed_updates"] for item in held] == coordinates
+        assert [item["pointer"]["run_id"] for item in held] == attempts
         assert row["delivery"] == 1
         assert [
             event["data"] for event in events
@@ -167,15 +166,10 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
         assert "evaluation_spec" not in receipt.model_dump() and "effective_binding" not in receipt.metadata
         effective_bindings.append(effective)
         assert receipt.input_training_runs == []
-        assert receipt.provenance.metadata["checkpoint_selection"]["lineage_tip"] == resumed.job_id
-        assert [item.id for item in receipt.provenance.parents] == [
-            item["checkpoint"]["transaction_id"] for item in binding["members"]
-        ]
-        assert [item.metadata["publication_cursor"] for item in receipt.provenance.parents] == [
-            item["publication_cursor"] for item in binding["members"]
-        ]
+        assert receipt.provenance.metadata["checkpoint_selection"]["requested"] == coordinates
+        assert [item.id for item in receipt.provenance.parents] == [item["pointer"]["transaction_id"] for item in held]
         assert [item.metadata["manifest_sha256"] for item in receipt.provenance.parents] == [
-            item["checkpoint"]["manifest_sha256"] for item in binding["members"]
+            item["pointer"]["manifest_sha256"] for item in held
         ]
         planned = settled.evaluations[by_step[name].key].result
         assert planned.receipt == result.receipt
@@ -257,27 +251,26 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
     (short_evaluation,) = launch("short-consumer", "short-selection").items
     assert short_evaluation.disposition == "admitted"
     terminal(short.job_id, "succeeded")
-    short_binding = terminal(short_evaluation.job_id, "succeeded")["edges"][0]["binding"]["checkpoint_selection"]
-    assert [member["checkpoint"]["completed_updates"] for member in short_binding["members"]] == [1, 2]
+    short_binding = terminal(short_evaluation.job_id, "succeeded")["edges"][0]["binding"]["held"]
+    assert [member["pointer"]["completed_updates"] for member in short_binding["checkpoints"]] == [1, 2]
 
     save_project(folders.root / project, _fixture(late=True))
     edited = folders.read_plan(project, revision=None)
     by_edited_step = {run.key.step: run for run in edited.plan.runs}
     assert by_edited_step["train"].request_id == by_step["train"].request_id
     late = by_edited_step["late"]
-    assert not service.read(project, revision=edited.revision).evaluations[late.key].can_run
+    assert service.read(project, revision=edited.revision).evaluations[late.key].can_run  # 6 was published, off the catalogue
     (late_item,) = jobs.admit_plan(folders, edited, run_keys=(late.key,), token=token("late")).items
-    assert late_item.disposition == "rejected"
-    assert late_item.reason == "/inputs/subject/checkpoint: admitted Train catalogue omits requested batches"
+    assert terminal(late_item.job_id, "succeeded")["edges"] == []
     (stale_train,) = launch("stale-producer", "train").items
     assert stale_train.disposition == "rejected"
-    assert stale_train.reason == "/checkpoint_catalog: the reviewed publication demand changed."
+    assert stale_train.reason == "/demanded: the reviewed publication demand changed."
     train_attempts = [
         row for row in host.jobs(project=plan.project_id, include_launch=True)
         if row["request"] == by_step["train"].request_id
     ]
     assert {row["id"] for row in train_attempts} == {producer.job_id, resumed.job_id}
-    assert all(row["launch"]["payload"]["checkpoint_catalog"] == [2, 4] for row in train_attempts)
+    assert all(row["launch"]["payload"]["demanded"] == [2, 4] for row in train_attempts)
 
 
 @pytest.mark.real_process(
@@ -350,22 +343,17 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
     checkpoint = stopped["outcome"]["checkpoint"]
     assert checkpoint["completed_updates"] == 3
     assert host.stopped_checkpoint(producer.job_id, project=plan.project_id, manifest_root=str(plan.store_path)) == 3
-    assert "checkpoint_catalog" not in host.jobs(job_id=producer.job_id, include_launch=True)[0]["launch"]["payload"]
+    assert "demanded" not in host.jobs(job_id=producer.job_id, include_launch=True)[0]["launch"]["payload"]
     evaluated = terminal(exact.job_id, "succeeded")
     binding = evaluated["edges"][0]["binding"]
-    selection = binding["checkpoint_selection"]
-    (member,) = selection["members"]
-    assert selection["requested"] == [3] and selection["lineage"] == [producer.job_id]
-    assert member["checkpoint"] == checkpoint["pointer"]
-    assert member["producer_job_id"] == producer.job_id
+    (member,) = binding["held"]["checkpoints"]
+    assert member["pointer"] == checkpoint["pointer"] and member["pointer"]["run_id"] == producer.job_id
     assert evaluated["delivery"] == 1
     restart(host)
     pending(last)
     assert launch("consumers", "last", "exact") == [last, exact]
     past, future = launch("around-stop", "past", "future")
-    absent = terminal(past.job_id, "blocked")
-    assert absent["outcome"]["error"]["code"] == "input_unavailable"
-    assert absent["delivery"] == 0 and not absent["edges"][0]["satisfied"]
+    assert past.disposition == "rejected" and "Update 1 was not saved" in past.reason  # 1 is behind the stop at 3
     pending(future)
 
     # A coordinate authored after admission uses the retained publication in the same lineage.
@@ -374,12 +362,12 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
     plan, by_step = save()
     service = ProjectPlanService(folders, jobs)
     assert service.read(project, revision=plan.revision).evaluations[by_step["late"].key].can_run
-    resumed = jobs.resume(producer.job_id, token=token("resume"), guards=no_guards)
+    resumed = resume(jobs, plan, producer.job_id, token=token("resume"), guards=no_guards)
     wait_until(lambda: (tmp_path / "resumed-interior").exists())
     pending(last)
     try:
         host.policy(compute=2)
-        released = terminal(future.job_id, "succeeded")["edges"][0]["binding"]["checkpoint_selection"]
+        released = terminal(future.job_id, "succeeded")["edges"][0]["binding"]["held"]
         assert job_row(host, resumed.job_id, "running") is not None
     finally:
         (tmp_path / "finish-train").touch()
@@ -390,10 +378,8 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
     last_result = jobs.read_evaluation_result(store=plan.store_path, job_id=last.job_id)
     with last_result.open_states() as states:
         assert states.data("checkpoint").tolist() == [6]
-    assert released["requested"] == [4]
-    assert released["lineage"] == [producer.job_id, resumed.job_id]
-    (resumed_member,) = released["members"]
-    assert resumed_member["producer_job_id"] == resumed.job_id
+    (resumed_member,) = released["checkpoints"]
+    assert resumed_member["pointer"]["completed_updates"] == 4 and resumed_member["pointer"]["run_id"] == resumed.job_id
     restart(host)
     assert job_row(host, exact.job_id)["edges"][0]["binding"] == binding
     assert job_row(host, last.job_id)["edges"][0]["binding"]["terminal"] == bound_terminal
@@ -403,8 +389,7 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
     assert receipt.input_training_runs == []
     (parent,) = receipt.provenance.parents
     assert parent.id == checkpoint["pointer"]["transaction_id"]
-    assert parent.metadata["publication_cursor"] == member["publication_cursor"]
-    assert parent.metadata["transaction_root_sha256"] == checkpoint["pointer"]["transaction_root_sha256"]
+    assert parent.metadata["manifest_sha256"] == checkpoint["pointer"]["manifest_sha256"]
     settled = service.read(project, revision=plan.revision)
     planned = settled.evaluations[by_step["exact"].key].result
     assert planned.receipt == result.receipt
@@ -428,12 +413,7 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
     steps["missing"] = evaluate({"at": 3}, source="short")
     plan, by_step = save()
     (missing,) = launch("missing", "missing")
-    unavailable = terminal(missing.job_id, "blocked")
-    assert unavailable["delivery"] == 0 and not unavailable["edges"][0]["satisfied"]
-    assert unavailable["outcome"]["error"] == {
-        "code": "input_unavailable", "path": "/inputs/subject/checkpoint",
-        "message": "Producer closed without checkpoint coordinates [3].",
-    }
+    assert missing.disposition == "rejected" and "Update 3 was not saved" in missing.reason
 
     # Native Host continuations can branch even though Studio Resume offers a single child.
     (tmp_path / "resume-model-factor").write_text("1.25")
@@ -459,9 +439,9 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
         folders, plan, run_keys=(future_run.key,), token=token("evaluate-current-sibling"),
     ).items
     assert fresh.disposition == "admitted"
-    future_selection = terminal(fresh.job_id, "succeeded")["edges"][0]["binding"]["checkpoint_selection"]
-    assert future_selection["lineage"] == [producer.job_id, sibling.id]
-    assert future_selection["members"][0]["producer_job_id"] == sibling.id
+    assert terminal(fresh.job_id, "succeeded")["edges"] == []
+    (launched,) = host.jobs(job_id=fresh.job_id, include_launch=True)
+    assert launched["launch"]["payload"]["canonical_request"]["held"]["checkpoints"][0]["pointer"]["run_id"] == sibling.id
     assert service.read(project, revision=plan.revision).evaluations[future_run.key].result.validity.state == "current"
 
     # Check both new and already pinned consumers after valid reuse. Observed Store damage is durable.
@@ -476,21 +456,16 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
         wait_until(lambda: job_row(host, gate.id, "running"))
         (late,) = launch("late", "late")
         assert late.disposition == "admitted"
-        pinned = wait_until(lambda: (
-            row["edges"][0]["binding"] if (row := job_row(host, late.job_id, "queued")) else None
-        ))
-        assert pinned == binding
+        (queued,) = host.jobs(job_id=late.job_id, include_launch=True)
+        assert queued["launch"]["payload"]["canonical_request"]["held"] == binding["held"]
         with damaged_checkpoint_model(checkpoint):
             assert host.stopped_checkpoint(producer.job_id, project=plan.project_id, manifest_root=str(plan.store_path)) is None
             (corrupt,) = launch("corrupt", "exact")
-            rejected = terminal(corrupt.job_id, "blocked")
-            assert not rejected["edges"][0]["satisfied"]
+            assert corrupt.disposition == "rejected"
             release.touch()
             refused = terminal(late.job_id, "blocked")
-            assert refused["edges"][0]["binding"] == binding
-            for row in (rejected, refused):
-                assert row["outcome"]["error"]["code"] == "dependency_corrupt"
-                assert row["delivery"] == 0 and "receipt" not in row["outcome"]
+            assert refused["outcome"]["error"]["code"] == "dependency_corrupt"
+            assert refused["delivery"] == 0 and "receipt" not in refused["outcome"]
     finally:
         release.touch()
 
@@ -566,6 +541,51 @@ def test_saved_fixed_evaluate_reuses_only_equal_current_train_model(inline_host,
 
     (replacement,) = submit("refresh", evaluate, reuse=True)
     rerun = succeed(replacement)
-    [edge] = rerun["edges"]
-    assert edge["binding"]["checkpoint_selection"]["members"][0]["producer_job_id"] == changed.job_id
+    (launched,) = host.jobs(job_id=replacement.job_id, include_launch=True)
+    (checkpoint,) = launched["launch"]["payload"]["canonical_request"]["held"]["checkpoints"]
+    assert rerun["edges"] == [] and checkpoint["pointer"]["run_id"] == changed.job_id
     assert service.read(project, revision=saved.revision).evaluations[evaluate.key].result.validity.state == "current"
+
+
+def test_a_reader_admitted_while_its_train_runs_waits_for_an_update_only_the_rule_saves(
+    inline_host, tmp_path, monkeypatch,
+):
+    """A Train admitted for readers of updates 2 and 4 saves its last update, 6, by its rule; a reader of 2 and 6
+    can run while it runs, waits for it and binds the updates it saved."""
+    from feedbax.training.method_runtime import TrainingLoop
+    from tests.support.hang import hold_until
+
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    run_block, release = TrainingLoop.run_block, tmp_path / "release"
+
+    def held(self, state, *, completed, count, limit=None):
+        if completed >= 4:
+            (tmp_path / "held").touch()
+            hold_until(release.exists, "release")
+        return run_block(self, state, completed=completed, count=count, limit=limit)
+
+    monkeypatch.setattr(TrainingLoop, "run_block", held)
+    jobs = JobService(inline_host, new_application_registry_bundle())
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
+    project = "rule-saved"
+    save_project(folders.root / project, _fixture())
+    plan = folders.read_plan(project, revision=None)
+    train = next(run for run in plan.plan.runs if run.key.step == "train")
+    (producer,) = jobs.admit_plan(folders, plan, run_keys=(train.key,), token=token("producer")).items
+    assert inline_host.jobs(job_id=producer.job_id, include_launch=True)[0]["launch"]["payload"]["demanded"] == [2, 4]
+    wait_until(lambda: (tmp_path / "held").exists())
+
+    save_project(folders.root / project, _fixture(late=True))
+    edited = folders.read_plan(project, revision=None)
+    late = next(run for run in edited.plan.runs if run.key.step == "late")
+    assert ProjectPlanService(folders, jobs).read(project, revision=edited.revision).evaluations[late.key].can_run
+    (reader,) = jobs.admit_plan(folders, edited, run_keys=(late.key,), token=token("late")).items
+    assert reader.disposition == "admitted", reader.reason
+    (edge,) = job_row(inline_host, reader.job_id, "queued")["edges"]
+    assert edge["job_id"] == producer.job_id and not edge["satisfied"]
+
+    release.touch()
+    finished = wait_until(lambda: job_row(inline_host, reader.job_id, "succeeded"))
+    (bound,) = finished["edges"]
+    assert [member["pointer"]["completed_updates"] for member in bound["binding"]["held"]["checkpoints"]] == [2, 6]

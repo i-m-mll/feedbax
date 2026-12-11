@@ -1,6 +1,7 @@
 """Require every managed command to honor the shared CLI output contract."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -9,9 +10,9 @@ from feedbax.bin.project_commands import PROJECT_COMMANDS
 from feedbax.cli import main
 from feedbax.contracts.jobs import (
     StudioJobSubmission,
-    StudioProjectWindowMapProblem,
     StudioSavedTrainRuns,
 )
+from feedbax.contracts.refusal import Refusal, declared_refusals
 from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.project import Project, step_text
 from feedbax.contracts.project_io import (
@@ -26,10 +27,12 @@ from feedbax.contracts.store_check import CheckResult, ProjectScope
 from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.planner.project_plan import compile_project
-from feedbax.project_folder import ProjectRevisionConflict, resave_project_declaration
+from feedbax.contracts.refusal import Refused, RevisionChanged
+from feedbax.project_folder import resave_project_declaration
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.app import create_app
 from feedbax.host import HostClient
+from tests.support.refusals import written_refusals
 from tests.support.application_registry import application_regions, application_registries
 from tests.support.checked_runs import whole_train_runs
 from tests.support.commands import command
@@ -156,12 +159,12 @@ def test_check_locates_unrolled_family_in_a_fresh_based_project(tmp_path, capsys
     assert not store.exists()
     assert main(["check", str(tmp_path), "--attempt", "missing", "--json"]) == 2
     captured = capsys.readouterr()
-    assert captured.out == "" and StudioProjectWindowMapProblem.model_validate_json(captured.err).code == "io_error"
+    assert captured.out == "" and written_refusals(captured.err)[0].code == "project_file_unavailable"
     assert not store.exists()
     store.mkdir()
     assert main(["check", str(tmp_path), "--store", "--json"]) == 2
     captured = capsys.readouterr()
-    assert captured.out == "" and StudioProjectWindowMapProblem.model_validate_json(captured.err).code == "io_error"
+    assert captured.out == "" and written_refusals(captured.err)[0].code == "project_file_unavailable"
     assert not tuple(store.iterdir())
 
 
@@ -241,7 +244,7 @@ def test_check_can_resave_a_declaration_without_changing_its_project(tmp_path, c
     assert len(requests) == (2 if with_variants else 1) and not plan.diagnostics
 
     assert main(["check", str(path), "--attempt", "some-run", "--fix-declaration", "--json"]) == 2
-    assert StudioProjectWindowMapProblem.model_validate_json(capsys.readouterr().err).code == "invalid_arguments"
+    assert written_refusals(capsys.readouterr().err)[0].code == "invalid_arguments"
     assert path.read_bytes() == old
     assert main(["check", str(path), "--fix-declaration", "--json"]) == 0
     captured = capsys.readouterr()
@@ -255,8 +258,9 @@ def test_check_can_resave_a_declaration_without_changing_its_project(tmp_path, c
     assert after.manifest == before.manifest
     assert {run.key: run.request_id for run in compile_project(after.project, application_registries()).runs} == requests
     assert resave_project_declaration(after) is after
-    with pytest.raises(ProjectRevisionConflict):
+    with pytest.raises(Refused) as changed:
         resave_project_declaration(before)
+    assert isinstance(changed.value.refusals[0], RevisionChanged)
     assert path.read_bytes() == original[name]
 
 
@@ -297,12 +301,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
         else:
             payload = response.model_validate_json(out)
             assert len(out.splitlines()) == 1
-        problems = []
-        for line in err.splitlines():
-            problem = StudioProjectWindowMapProblem.model_validate_json(line)
-            assert problem.code and problem.address and problem.path
-            problems.append(problem)
-        return payload, problems
+        return payload, written_refusals(err)
 
     def comparable_status(view):
         # Studio includes trial-condition previews for editing.
@@ -318,7 +317,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
         _, problems = call([name, "--not-a-real-flag", "--json"], 2)
         (problem,) = problems
         assert problem.code == "invalid_arguments"
-        assert problem.address == problem.path == "--not-a-real-flag"
+        assert problem.at.path == "--not-a-real-flag"
         assert "suggest" not in problem.detail and "did you mean" not in problem.detail
         results[name], problems = call([name, *args, "--json"], 0, model)
         assert problems == []
@@ -339,13 +338,13 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
             object_path.write_bytes(altered)
             damaged, problems = call(["check", str(declaration), "--store", "--json"], 1, CheckResult)
             assert damaged.scope.verified_objects == before_damage.scope.verified_objects - 1
-            assert [problem.address for problem in problems] == [payload.object_id]
+            assert not problems and [finding.address for finding in damaged.findings] == [payload.object_id]
             assert object_path.read_bytes() == altered
         finally:
             object_path.write_bytes(original)
     # The damage stays recorded, and a project check reports it, until a Store check settles it.
-    _, problems = call(["check", str(declaration), "--json"], 1, CheckResult)
-    assert [problem.address for problem in problems] == [payload.object_id]
+    recorded, problems = call(["check", str(declaration), "--json"], 1, CheckResult)
+    assert not problems and [finding.address for finding in recorded.findings] == [payload.object_id]
     call(["check", str(declaration), "--store", "--json"], 0, CheckResult)
     assert call(["check", str(declaration), "--json"], 0, CheckResult)[1] == []
 
@@ -379,7 +378,6 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
         response = client.get("/api/projects/authoring/catalog")
         assert response.status_code == 200
         studio_catalog = StudioAuthoringCatalog.model_validate(response.json())
-        assert studio_catalog.step_inputs == results["describe"].step_inputs
         assert studio_catalog.analyze_inputs == results["describe"].analyze_inputs
 
     selected, problems = call(["describe", "step:report", "--json"], 0, AuthoringCatalog)
@@ -387,9 +385,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
     assert selected.step_payloads == {"report": results["describe"].step_payloads["report"]}
     assert selected.document_families == selected.registries == {}
     _, problems = call(["describe", "step:missing", "--json"], 2)
-    assert [(problem.code, problem.address) for problem in problems] == [
-        ("unknown_selector", "step:missing"),
-    ]
+    assert [(problem.code, problem.at.path) for problem in problems] == [("unknown_selector", "step:missing")]
 
     check_args = ["plan", str(walkthrough), "--json", "--check", str(baseline)]
     unchanged, problems = call(check_args, 0, StudioSavedTrainRuns)
@@ -407,8 +403,8 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
 
     _, problems = call(["run", str(walkthrough), "report", "--json"], 2)
     (unconfirmed,) = problems
-    assert (unconfirmed.code, unconfirmed.address) == ("runs_unconfirmed", "/runs")
-    assert "train" in unconfirmed.detail and "--start-long" in unconfirmed.detail
+    assert (unconfirmed.code, unconfirmed.at.path) == ("runs_unconfirmed", "/runs")
+    assert "train" in {run.step for run in unconfirmed.runs}
     assert not host.jobs(project=ProjectFolderLocation.selected(walkthrough).project_id)
 
     _edit(
@@ -431,8 +427,8 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
             result, problems = call([name, str(walkthrough), "--json"], 2, cases[name][0])
         project_errors[name] = problems
         assert any(
-            problem.address == "steps/analyze.json"
-            and problem.path == "payload.operations.align.operation"
+            problem.at.file == "steps/analyze.json"
+            and problem.at.path == "payload.operations.align.operation"
             for problem in problems
         )
         if result is not None:
@@ -527,7 +523,7 @@ def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inli
         code, out, err = command(state, *args)
         if "--json" not in args:
             return code, out, err
-        return code, out, [StudioProjectWindowMapProblem.model_validate_json(line) for line in err.splitlines()]
+        return code, out, written_refusals(err)
 
     def attempt():
         code, out, _ = call("status", declaration, "--json")
@@ -545,7 +541,7 @@ def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inli
     assert (stopped.job_id, stopped.status.value, stopped.progress.completed) == (first, "stopped", 5)
 
     code, _, problems = call("resume", declaration, "train", "--until", "5", "--json")
-    assert code == 1 and [(problem.code, problem.address) for problem in problems] == [("cannot_resume", "train")]
+    assert code == 1 and [(problem.code, problem.run.step) for problem in problems] == [("cannot_resume", "train")]
     code, _, problems = call("resume", declaration, "missing", "--json")
     assert code == 2 and problems[0].code == "unknown_run"
 
@@ -575,12 +571,12 @@ def test_a_side_run_is_launched_listed_promoted_and_dismissed_from_the_command_l
         code, out, err = command(state, *args)
         if "--json" not in args:
             return code, out, err
-        return code, out, [StudioProjectWindowMapProblem.model_validate_json(line) for line in err.splitlines()]
+        return code, out, written_refusals(err)
 
     code, _, problems = call("run", declaration, "train", "--note", "alone", "--json")
     assert code == 2 and problems[0].code == "note_without_set"
     code, _, problems = call("run", declaration, "train", "--set", "training_config.no_such=1", "--json")
-    assert code == 2 and (problems[0].code, problems[0].path) == ("side_run_path", "training_config.no_such")
+    assert code == 2 and (problems[0].code, problems[0].at.path) == ("side_run_path", "training_config.no_such")
 
     code, out, _ = call(
         "run", declaration, "train", "--set", "training_config.batch_size=2", "--until", "5", "--note", "small",
@@ -630,7 +626,7 @@ def test_results_are_kept_stopped_recomputed_and_listed_from_the_command_line(
 
     def call(*args):
         code, out, err = command(state, *args, "--project-dir", project, "--json")
-        return code, out, [StudioProjectWindowMapProblem.model_validate_json(line) for line in err.splitlines()]
+        return code, out, written_refusals(err)
 
     def settled(submission):
         return [ended(inline_host, item.job_id) for item in submission.items if item.disposition == "admitted"]

@@ -5,7 +5,7 @@ from feedbax.builtins.training import StandardTrainingSettings
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_inputs import BoundRank, SubsetTerms, subset_to_rows
-from feedbax.planner.project_plan import ProjectPlanMemo, RunKey, compile_project
+from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.contracts.project_resolution import ResolutionCode
 from feedbax.contracts.project_sweep import (
     model_field_path,
@@ -19,6 +19,7 @@ from feedbax.contracts.request_refs import BatchMember, InputMember, LastMember,
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
 from feedbax.compiler.model_document import complete_model_fields
 from tests.support.application_registry import application_registries
+from tests.support.incremental_compile import Incremental
 from tests.support.managed_train_fixture import (
     managed_evaluation_step,
     managed_train_payload,
@@ -83,8 +84,8 @@ def test_named_document_difference_reaches_steps_based_on_it_and_updates_memoize
         "axes": {"seed": {"values": {"fixed": {"patches": {"seed": {"value": 2}}}}}},
     }
     project = Project.model_validate(data)
-    memo = ProjectPlanMemo()
-    first = compile_project(project, application_registries(), memo=memo)
+    incremental = Incremental()
+    first = incremental(project, application_registries())
     fit = next(run for run in first.runs if run.key.step == "fit")
     sibling = next(run for run in first.runs if run.key.step == "sibling")
     keys = [fit.key, sibling.key]
@@ -99,7 +100,7 @@ def test_named_document_difference_reaches_steps_based_on_it_and_updates_memoize
     slots = data["steps"]["fit"]["base"]["inline"]["trial_documents"]
     slots["model"] = {"document": "point-mass-2"}
     scoped = Project.model_validate(data)
-    plan = compile_project(scoped, application_registries(), source_runs=keys, memo=memo)
+    plan = incremental(scoped, application_registries(), source_runs=keys)
     assert plan == compile_project(scoped, application_registries(), source_runs=keys)
     requests = {run.key: run.request_id for run in plan.runs}
     assert requests[fit.key] != fit.request_id
@@ -115,7 +116,7 @@ def test_named_document_difference_reaches_steps_based_on_it_and_updates_memoize
     slots["model"] = {"document": "point-mass"}
     del data["documents"]["point-mass-2"]
     shared = Project.model_validate(data)
-    plan = compile_project(shared, application_registries(), source_runs=keys, memo=memo)
+    plan = incremental(shared, application_registries(), source_runs=keys)
     assert plan == compile_project(shared, application_registries(), source_runs=keys)
     assert plan.sources[fit.key][slot + path].name == "point-mass"
 
@@ -252,9 +253,9 @@ def test_chained_train_pairs_named_and_generated_rows_before_and_after_suffix_ed
             },
         }
     }
-    memo = ProjectPlanMemo()
+    incremental = Incremental()
     selected = RunKey("alternate", "flat", "rate=fast--seed=b")
-    before = compile_project(Project.model_validate(data), application_registries(), memo=memo, source_runs=[selected])
+    before = incremental(Project.model_validate(data), application_registries(), source_runs=[selected])
     assert not before.diagnostics
     runs = {run.key: run for run in before.runs}
     assert len(runs) == 2 * (3 + 5 + 3)
@@ -289,7 +290,7 @@ def test_chained_train_pairs_named_and_generated_rows_before_and_after_suffix_ed
         }
     }
     edited = Project.model_validate(data)
-    after = compile_project(edited, application_registries(), memo=memo, source_runs=[selected])
+    after = incremental(edited, application_registries(), source_runs=[selected])
     assert after == compile_project(edited, application_registries(), source_runs=[selected])
     assert not after.diagnostics
     assert {run.key for run in after.runs} == set(runs)
@@ -331,8 +332,8 @@ def test_checkpoint_subset_pairs_surviving_ids_even_with_one_candidate():
     rewarm_step["deltas"] = [layer for layer in rewarm_step["deltas"] if layer["layer_id"] != "initialize"]
     checkpoint = data["steps"]["flat"]["inputs"]["checkpoint"]
     checkpoint["where"] = {"rule": "seed=b"}
-    memo = ProjectPlanMemo()
-    plan = compile_project(Project.model_validate(data), application_registries(), memo=memo)
+    incremental = Incremental()
+    plan = incremental(Project.model_validate(data), application_registries())
     assert not plan.diagnostics
     flat = [run for run in plan.runs if run.key.step == "flat"]
     assert {run.key.row for run in flat} == {"rate=fast--seed=b", "rate=slow--seed=b"}
@@ -343,7 +344,7 @@ def test_checkpoint_subset_pairs_surviving_ids_even_with_one_candidate():
     assert [run.inputs["checkpoint"].producer for run in rewarm] == [run.key for run in flat]
 
     checkpoint["where"] = {"clauses": [{"seed": [{"id": "b", "label": "b"}]}]}
-    explicit = compile_project(Project.model_validate(data), application_registries(), memo=memo)
+    explicit = incremental(Project.model_validate(data), application_registries())
     assert explicit == compile_project(Project.model_validate(data), application_registries())
     assert not explicit.diagnostics
     flat = [run for run in explicit.runs if run.key.step == "flat"]
@@ -659,3 +660,42 @@ def test_source_projection_uses_last_writer_and_only_the_requested_run_keys():
     )
     without_sources = compile_project(project, application_registries())
     assert plan.runs == without_sources.runs and plan.requests == without_sources.requests
+
+
+def _searched_extra(held_by_third: bool) -> Project:
+    """`branching()` with an element `extra` that `wide` holds, Analyze card `third` that holds it when
+    ``held_by_third``, and two Reports that each find it by searching the cards."""
+    from tests.support.compile_projects import branching
+
+    data = branching().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    extra = data["documents"]["velocity-analysis"]["payload"]["views"]["profile"] | {"label": "Extra"}
+    wide = data["documents"]["wide-analysis"]
+    wide["differences"]["/views/extra"] = {"value": extra}
+    data["documents"]["third-analysis"] = wide | {
+        "label": "Third", "differences": {"/views/extra": {"value": extra}} if held_by_third else {},
+    }
+    data["steps"]["third"] = data["steps"]["wide"] | {"label": "Third", "base": {"document": "third-analysis"}}
+    searched = {"velocity_summary": {"step": "evaluate", "element": "extra", "product": "figure"}}
+    data["steps"]["report"] |= {"inputs": searched}
+    data["steps"]["report-2"] = data["steps"]["report"] | {"label": "Report 2"}
+    return Project.model_validate(data)
+
+
+def test_a_save_that_puts_a_searched_element_in_a_second_card_gives_each_searching_step_the_problem(tmp_path):
+    """Caught: a step that found an element by searching the Analyze cards is carried past a save that puts the
+    element in a second card, keeping its old card where a fresh compile states that two cards hold it."""
+    from feedbax.project_folder import ProjectFolder
+    from tests.support.saved_project import save_project
+
+    def problems() -> set[str | None]:
+        plan = folders.read_plan("searched", revision=folders.read("searched").revision).plan
+        return {problem.step for problem in plan.diagnostics if problem.path == "inputs.velocity_summary.element"}
+
+    save_project(tmp_path / "searched", _searched_extra(False))
+    folders = ProjectFolder(tmp_path, application_registries())
+    try:
+        assert problems() == set()
+        save_project(tmp_path / "searched", _searched_extra(True))
+        assert problems() == {"report", "report-2"}
+    finally:
+        folders.close()

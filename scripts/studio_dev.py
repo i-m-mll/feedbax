@@ -28,7 +28,8 @@ from typing import BinaryIO
 
 from feedbax.backends import BackendProcess, BackendSupervisor, rules_process, stop_process
 from feedbax.desktop.release import AppPaths
-from feedbax.host import HostClient, HostError, require_matching_host
+from feedbax.contracts.refusal import Refused
+from feedbax.host import HostClient, require_matching_host
 from feedbax.host.io import OWNER_ENV
 from feedbax.host.platform import end_with
 from feedbax.host.python import python_argv
@@ -113,11 +114,13 @@ class Runtime(NamedTuple):
 STUDIO_RUNTIME = Runtime(Path(sys.executable), ROOT, {})
 
 
-def backend_runtime(folder: Path | None) -> Runtime | str:
+def backend_runtime(folder: Path | None, paths: AppPaths) -> Runtime | str:
     """The runtime of the backend that serves ``folder``, or why there is none."""
     if folder is None:
         return STUDIO_RUNTIME
-    environment = project_environment(folder, uv=shutil.which("uv"), feedbax=StudioFeedbax(host_source(), ROOT))
+    environment = project_environment(
+        folder, uv=shutil.which("uv"), feedbax=StudioFeedbax(host_source(), ROOT), store=paths.cache / "bytecode",
+    )
     if isinstance(environment, EnvironmentFailure):
         return str(environment)
     if isinstance(environment, StudioRuntime):
@@ -178,7 +181,7 @@ class BrowserBackends:
         for root, record in self.saved.items():
             if root == primary.record.root or not record.folders:
                 continue
-            runtime = backend_runtime(root)
+            runtime = backend_runtime(root, self.paths)
             if isinstance(runtime, str):
                 print(runtime, file=sys.stderr, flush=True)
             else:
@@ -259,7 +262,7 @@ class BrowserBackends:
         location.verify_declaration()
         with self.supervisor.gate(environment_root(location.path)):
             if running is None:
-                runtime = backend_runtime(location.path)
+                runtime = backend_runtime(location.path, self.paths)
                 if isinstance(runtime, str):
                     raise ValueError(runtime)
                 running = self.start(runtime)
@@ -407,10 +410,10 @@ def serve(home: Path, args: argparse.Namespace, scope: ExitStack, backend_app: s
             ProjectFolderLocation.selected(args.project).verify_declaration()
         except (OSError, ValueError) as error:
             raise SystemExit(str(error)) from error
-    runtime = backend_runtime(args.project)
+    paths = AppPaths.resolve(instance_root=home)
+    runtime = backend_runtime(args.project, paths)
     if isinstance(runtime, str):
         raise SystemExit(runtime)
-    paths = AppPaths.resolve(instance_root=home)
     port = args.port or (3009 if args.preview or args.preview_from else 3008)
     backend_port = args.backend_port or (0 if args.preview or args.preview_from else port + 5000)
     if args.owner is not None:
@@ -426,8 +429,8 @@ def serve(home: Path, args: argparse.Namespace, scope: ExitStack, backend_app: s
     print(f"Studio data home: {home}", flush=True)
     # Saved-project reads observe the host without starting it, so the launcher starts it.
     try:
-        require_matching_host(HostClient(paths.host, interpreter=Path(sys.executable)))
-    except HostError as error:
+        require_matching_host(HostClient(paths.host, interpreter=Path(sys.executable)), host_source())
+    except Refused as error:
         raise SystemExit(str(error)) from error
 
     frontend = None

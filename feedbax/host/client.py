@@ -11,9 +11,15 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
 from feedbax.contracts.execution_target import HostRuntime
+from feedbax.contracts.refusal import (
+    HostClientClosed, HostDidNotStart, HostDidNotStop, HostDisconnected, HostSourceDiffers, HostUnanswered,
+    MessageTooLarge, OutcomeUnknown, Refused,
+)
+from feedbax.host import logs
+from feedbax.host.errors import failure
 from feedbax.host.io import OWNER_ENV, decode_line, encode, private_directory, socket_path
 from feedbax.host.protocol import (
     HANG_SECONDS,
@@ -23,9 +29,11 @@ from feedbax.host.protocol import (
     WRITES,
     Edge,
     EventPage,
+    HostCursor,
+    JobEventPage,
+    ReadAgainPage,
     ShutdownMode,
     Job,
-    HostError,
     Json,
     JsonObject,
     Launch,
@@ -36,7 +44,7 @@ from feedbax.host.protocol import (
 )
 from feedbax.host.python import python_argv
 from feedbax.host.records import Admission, AdmissionItem, JobsSnapshot, TouchedRequests
-from feedbax.host.source import host_source
+from feedbax.host.source import HostSource
 from feedbax.home import HOST_ROOT_VARIABLE, home_directory
 
 
@@ -69,21 +77,16 @@ def launch_host(
     return process
 
 
-class Unanswered(HostError):
-    """A request that may have reached the Host, whose answer did not arrive: a write in it may have committed."""
+class Unanswered(Refused):
+    """A request that may have reached the Host, whose answer did not arrive: a write in it may have committed. The
+    transport's error is its cause."""
 
-    def __init__(self, message: str):
-        super().__init__("disconnected", message)
+    def __init__(self) -> None:
+        super().__init__(HostUnanswered())
 
 
 class HostSilent(Unanswered):
     """A write whose answer did not arrive from a Host that then stopped answering `ping`."""
-
-
-_OUTCOME_UNKNOWN = (
-    "The Host stopped answering during the admission, so whether it started the runs is unknown. "
-    "Running the command again is safe."
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,8 +116,8 @@ class _WhileWriting:
     def __call__(self) -> bool:
         try:
             reply = self._ping(self.window)
-        except HostError as error:
-            raise HostSilent("The Host stopped answering.") from error
+        except Refused as error:
+            raise HostSilent() from error
         return "writing" in reply or time.monotonic() < self._deadline
 
 
@@ -150,8 +153,9 @@ class StdioAttachment:
         if not isinstance(reply, dict) or reply.keys() not in ({"value"}, {"error"}):
             raise EOFError("Host attachment returned an invalid reply.")
         if "error" in reply and (
-            not isinstance(reply["error"], dict) or reply["error"].keys() != {"code", "message"}
-            or any(not isinstance(value, str) for value in reply["error"].values())
+            not isinstance(error := reply["error"], dict)
+            or not (error.keys() == {"defect"} and isinstance(error["defect"], str))
+            and not (error.keys() == {"refusals"} and isinstance(error["refusals"], list) and error["refusals"])
         ):
             raise EOFError("Host attachment returned an invalid error reply.")
         return cast(JsonObject, reply)
@@ -182,21 +186,17 @@ def _running(pid: int) -> bool:
     return True
 
 
-def require_matching_host(host: "HostClient") -> None:
-    """Refuse the Host at `host`'s root, starting it if `host` may, unless it loaded this process's Feedbax source."""
-    expected = host_source()
+def require_matching_host(host: "HostClient", expected: HostSource) -> None:
+    """Refuse the Host at `host`'s root, starting it if `host` may, unless it loaded the Feedbax source `expected`."""
     running = host.ping()
     source = running.get("source")
     if not isinstance(source, dict) or source.get("sha256") != expected["sha256"]:
         reported_path = source.get("package", "unreported") if isinstance(source, dict) else "unreported"
         reported_digest = source.get("sha256", "unreported") if isinstance(source, dict) else "unreported"
-        raise HostError(
-            "source_differs",
-            f"Studio cannot use Host PID {running['pid']} at {host.root}. "
-            f"The Host loaded {reported_path} ({reported_digest}); "
-            f"this process uses {expected['package']} ({expected['sha256']}). "
-            "Stop that Host when its jobs are safe to stop, then try again.",
-        )
+        raise Refused(HostSourceDiffers(
+            pid=running["pid"], loaded=reported_path, loaded_sha256=reported_digest,
+            package=expected["package"], sha256=expected["sha256"],
+        ))
 
 
 @contextlib.contextmanager
@@ -286,9 +286,7 @@ class HostClient:
                         continue
                     starting = process.returncode is None or held
                     if not starting or time.monotonic() >= deadline:
-                        raise HostError(
-                            "unavailable", f"Host did not start. See {self.root / 'host.log'}."
-                        ) from error
+                        raise Refused(HostDidNotStart()) from error
                     time.sleep(0.02)
 
     def _host_lock_held(self) -> bool:
@@ -304,7 +302,7 @@ class HostClient:
     def _exchange(self, message: bytes, *, timeout: float, wait: Wait, start_host: bool) -> JsonObject:
         with self._start_lock:
             if self._closed:
-                raise HostError("closed", "This Host client is closed.")
+                raise Refused(HostClientClosed())
         """The answer to `message`. A failure once the message may have reached the Host raises `Unanswered`; one
         before raises the transport's own error."""
         if self._attachment is not None:
@@ -313,22 +311,24 @@ class HostClient:
             try:
                 reply = self._attachment(message, wait=wait, start_host=start_host)
             except (OSError, EOFError) as error:
-                raise Unanswered(str(error)) from error
-            if cast(dict[str, str], reply.get("error", {})).get("code") == "unanswered":
-                raise Unanswered(cast(dict[str, str], reply["error"])["message"])
+                raise Unanswered() from error
+            if "error" in reply:
+                failed = failure(cast(JsonObject, reply["error"]))
+                if isinstance(failed, Refused) and isinstance(failed.refusals[0], HostUnanswered):
+                    raise Unanswered() from failed
             return reply
         connect = self._connect_or_start if start_host else self._connect
         with connect(timeout) as sock:
             with self._start_lock:
                 if self._closed:
-                    raise HostError("closed", "This Host client is closed.")
+                    raise Refused(HostClientClosed())
                 self._open.add(sock)
             try:
                 sock.sendall(message)
                 sock.settimeout(wait.window)
                 return _receive(sock, wait)
             except (OSError, EOFError) as error:
-                raise Unanswered(str(error)) from error
+                raise Unanswered() from error
             finally:
                 with self._start_lock:
                     self._open.discard(sock)
@@ -346,15 +346,14 @@ class HostClient:
             request["background"] = True
         message = encode({"version": VERSION, "op": op, **request})
         if len(message) > MAX_RPC_BYTES:
-            raise HostError("message_too_large", "Host message exceeds size limit.")
+            raise Refused(MessageTooLarge())
         timeout = HANG_SECONDS if timeout is None else timeout
         try:
             reply = self._exchange(message, timeout=timeout, wait=self.wait(op, timeout), start_host=start_host)
         except (OSError, EOFError) as error:
-            raise HostError("disconnected", str(error)) from error
+            raise Refused(HostDisconnected()) from error
         if "error" in reply:
-            error = cast(dict[str, str], reply["error"])
-            raise HostError(error["code"], error["message"])
+            raise failure(cast(JsonObject, reply["error"]))
         return reply["value"]
 
     def wait(self, op: str, timeout: float) -> Wait:
@@ -413,7 +412,7 @@ class HostClient:
             if any(edge.authenticated_completion for edge in job.edges):
                 return True
             request = job.launch.payload.get("canonical_request")
-            return job.launch.payload.get("held") is not None or (
+            return bool(job.launch.payload.get("checkpoints")) or (
                 isinstance(request, dict) and (request.get("terminal") is not None or request.get("held") is not None)
             )
 
@@ -432,7 +431,7 @@ class HostClient:
                 ),
             )
         except HostSilent as error:
-            raise HostError("outcome_unknown", _OUTCOME_UNKNOWN) from error
+            raise Refused(OutcomeUnknown()) from error
         except Unanswered as error:
             return self._admitted(token, error)
 
@@ -447,10 +446,10 @@ class HostClient:
                 if not writing:
                     raise lost
                 time.sleep(0.05)
-        except HostError as error:
-            if error is lost or error.code == "closed":
+        except Refused as error:
+            if error is lost or isinstance(error.refusals[0], HostClientClosed):
                 raise
-            raise HostError("outcome_unknown", _OUTCOME_UNKNOWN) from lost
+            raise Refused(OutcomeUnknown()) from lost
 
     def jobs(
         self,
@@ -482,7 +481,6 @@ class HostClient:
         start_host: bool = True,
         checkpoint_progress_root: str | None = None,
         checkpoint_objective_root: str | None = None,
-        terminal_train: tuple[str, list[str]] | None = None,
         checkpoint_admission: tuple[str, list[str]] | None = None,
         attempt_addresses: tuple[str, list[str]] | None = None,
         live_store_id: str | None = None,
@@ -515,7 +513,6 @@ class HostClient:
                 **({"states": list(states)} if states is not None else {}),
                 **({"launch_states": list(launch_states)} if launch_states is not None else {}),
                 **({"reading": list(reading)} if reading is not None else {}),
-                **({"terminal_train": list(terminal_train)} if terminal_train is not None else {}),
                 **({"checkpoint_admission": list(checkpoint_admission)} if checkpoint_admission is not None else {}),
                 **({"attempt_addresses": list(attempt_addresses)} if attempt_addresses is not None else {}),
                 **({"checkpoint_progress_root": checkpoint_progress_root} if checkpoint_progress_root is not None else {}),
@@ -525,28 +522,22 @@ class HostClient:
                 ),
             ),
         )
-        if subjects := snapshot.get("terminal_train_subjects"):
-            from feedbax.contracts.effective_success import TerminalTrainSubject
-
-            snapshot["terminal_train_subjects"] = {
-                attempt: TerminalTrainSubject.model_validate(pin) for attempt, pin in subjects.items()
-            }
         return snapshot
 
     def touched_requests(
-        self, *, project: str, after: int, live_store_id: str | None = None, held_store: str | None = None,
-    ) -> TouchedRequests:
-        """``held_store`` adds what the Host holds (`feedbax.host.held_outputs.held_state`) for that Store id."""
-        return cast(TouchedRequests, self._call(
+        self, *, project: str, after: HostCursor, live_store_id: str | None = None,
+    ) -> TouchedRequests | ReadAgainPage:
+        """The requests an event after ``after`` touched (`feedbax.host.store.Store.touched_requests`)."""
+        return cast(TouchedRequests | ReadAgainPage, self._call(
             "touched_requests", start_host=False, project=project, after=after,
             **({"live_store_id": live_store_id} if live_store_id is not None else {}),
-            **({"held_store": held_store} if held_store is not None else {}),
         ))
 
-    def checkpoint_producer(self, *, project: str, manifest_root: str, request: str) -> str | None:
-        return cast(str | None, self._call(
-            "checkpoint_producer", project=project,
-            manifest_root=manifest_root, request=request,
+    def output_facts(self, *, project: str, manifest_root: str, requests: Sequence[str]) -> JsonObject:
+        """What the Host says of each of ``requests`` (`feedbax.persistence.outputs.HostFacts`, as JSON): its live job
+        and the updates it will save, and its newest attempt."""
+        return cast(JsonObject, self._call(
+            "output_facts", project=project, manifest_root=manifest_root, requests=list(requests),
         ))
 
     def stopped_checkpoint(self, job_id: str, *, project: str, manifest_root: str) -> int | None:
@@ -554,11 +545,27 @@ class HostClient:
             "stopped_checkpoint", start_host=False, job_id=job_id, project=project, manifest_root=manifest_root,
         ))
 
+    def job_frame(self, job_id: str) -> JsonObject | None:
+        """The latest frame of a Train attempt or of the nearest attempt it continues: `job_id` (the attempt that made
+        it), `completed_updates` and `trajectory`. None when none has one."""
+        return cast(JsonObject | None, self._call("job_frame", job_id=job_id))
+
+    def job_log(self, job_id: str, *, start: int | None = None, limit: int = logs.LIMIT, wait: float = 0) -> logs.LogPart:
+        """At most `limit` bytes of a job's log over its deliveries, as `{text, start, end}` byte offsets: with no
+        `start` its last lines, else from `start`, waiting up to `wait` seconds for it to grow past `start`."""
+        return cast(logs.LogPart, self._call(
+            "job_log", job_id=job_id, start=start, limit=limit, wait=wait, timeout=wait + HANG_SECONDS,
+        ))
+
     def checkpoint_for_export(self, *, job_id: str, project: str, manifest_root: str, update: int) -> JsonObject | None:
         return cast(JsonObject | None, self._call(
             "checkpoint_for_export", start_host=False, job_id=job_id, project=project,
             manifest_root=manifest_root, update=update,
         ))
+
+    def continuation(self, attempt: str) -> str | None:
+        """The Studio job that continues ``attempt``, or None while it can still be continued."""
+        return cast(str | None, self._call("continuation", attempt=attempt))
 
     def record_get(self, key: str) -> JsonObject | None:
         return cast(JsonObject | None, self._call("record_get", key=key))
@@ -586,27 +593,6 @@ class HostClient:
         and end the viewer hold on its output. Starts no Host."""
         self._call("keep_success", start_host=False, job=job, receipt=receipt)
 
-    def mirror_collected_train(
-        self, job: Job, *, state: str, receipt: Json, error: JsonObject | None, progress: JsonObject | None,
-        delivery: int, submitted_at_ms: int, ended_at_ms: int,
-    ) -> None:
-        self._call(
-            "mirror_collected_train", job=asdict(job), state=state,
-            receipt=receipt, error=error, progress=progress, delivery=delivery,
-            submitted_at_ms=submitted_at_ms, ended_at_ms=ended_at_ms,
-        )
-
-    def mirror_collected_evaluate(
-        self, job: Job, *, receipt: Json,
-        progress: Mapping[str, Any] | None, delivery: int,
-        submitted_at_ms: int, ended_at_ms: int,
-    ) -> None:
-        self._call(
-            "mirror_collected_evaluate", job=asdict(job), receipt=receipt,
-            progress=None if progress is None else dict(progress), delivery=delivery,
-            submitted_at_ms=submitted_at_ms, ended_at_ms=ended_at_ms,
-        )
-
     def submissions(
         self,
         *,
@@ -617,16 +603,18 @@ class HostClient:
 
     def events(
         self,
-        after: int = 0,
+        after: HostCursor | None,
         *,
         projects: Sequence[str] = (),
         limit: int = 256,
         wait: float = 0,
         start_host: bool = True,
         background: bool = False,
-    ) -> EventPage:
+    ) -> EventPage | ReadAgainPage:
+        """The events after ``after``, or ``read_again`` with the head when the Host cannot answer from it: it is
+        None, of another Host database, or ahead of the head."""
         return cast(
-            EventPage,
+            EventPage | ReadAgainPage,
             self._call(
                 "events",
                 start_host=start_host,
@@ -638,6 +626,10 @@ class HostClient:
                 timeout=wait + HANG_SECONDS,
             ),
         )
+
+    def job_events(self, job: str, *, after: int = 0, limit: int = 4096) -> JobEventPage:
+        """One job's events after position ``after``, in order; ``more`` says whether later ones remain."""
+        return cast(JobEventPage, self._call("job_events", job=job, after=after, limit=limit))
 
     def stop(self, job_ids: Sequence[str], mode: StopMode) -> list[JsonObject]:
         return cast(list[JsonObject], self._call("stop", job_ids=list(job_ids), mode=mode))
@@ -658,7 +650,7 @@ class HostClient:
         the result is `deferred`. Otherwise it is `exited`, or `absent` when no Host answered. A Host that was
         already exiting, on a signal or because its owner exited, closes the request unanswered and ends no job;
         the result is then `exited` with no jobs. This client starts no Host after it has ended one. A Host that
-        does not answer, or that outlives `timeout` seconds, raises `HostError`.
+        does not answer, or that outlives `timeout` seconds, is refused.
         """
         deadline = time.monotonic() + timeout
         result = self._call_existing("shutdown", timeout=timeout, mode=mode)
@@ -670,7 +662,7 @@ class HostClient:
         pid = cast(int | None, result.get("pid"))
         while (pid is not None and _running(pid)) or self._host_lock_held():
             if time.monotonic() >= deadline:
-                raise HostError("shutdown_timeout", f"The Host at {self.root} did not exit within {timeout} s.")
+                raise Refused(HostDidNotStop(seconds=timeout))
             time.sleep(0.02)
         return result if result["status"] == "absent" else {"status": "exited", "jobs": result["jobs"]}
 
@@ -683,7 +675,7 @@ class HostClient:
         """
         try:
             return cast(JsonObject, self._call(op, timeout=timeout, start_host=False, **request))
-        except HostError as error:
+        except Refused as error:
             cause = error.__cause__
             if self._attachment is not None or not isinstance(
                 cause, (FileNotFoundError, ConnectionRefusedError, ConnectionResetError, EOFError)

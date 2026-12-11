@@ -42,6 +42,7 @@ from feedbax.contracts.model_values import ModelFacts
 from feedbax.contracts.portable import Ports
 from feedbax.runtime.graph import Component, Graph
 from feedbax.application.bundle import BootstrapState
+from tests.support.project_files import changing
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.checked_runs import whole_train_runs, with_run_details
 from tests.support.model_archive import delay_archive, publish_archive
@@ -326,7 +327,7 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
         imported = expect(client.post(f"{path}/loaded-models/import", params={
             "revision": revision, "name": "ensemble", "model": "point-mass",
         }, content=archive, headers={"Content-Type": "application/octet-stream"}), 201)
-        revision = imported["snapshot"]["revision"]
+        revision = imported["members"]["revision"]
         catalog = expect(client.post(f"{path}/authoring/analyze", json={"revision": revision, "key": key("analyze")}))
         outputs = catalog["operation_outputs"]
         for name, role, variable, dims in (
@@ -419,7 +420,7 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
             "revision": revision, "files": change["files"], "created": change["created"],
         }))
         revision = saved["revision"]
-        operations = saved["project"]["documents"]["velocity-analysis"]["payload"]["operations"]
+        operations = saved["documents"]["velocity-analysis"]["payload"]["operations"]
         assert operations["unwired"]["inputs"] == {"states": {"input": "states"}}
         assert not plan_problems()
 
@@ -445,20 +446,21 @@ def test_archive_import_creates_a_named_document_at_the_guarded_revision(native_
             {"target": "target-in", "decode": "readout-in"}.get(key, key): wire
             for key, wire in authored["payload"]["interior"]["wires"].items()
         }
-        model_file.write_text(json.dumps(authored))
+        with changing(model_file):
+            model_file.write_text(json.dumps(authored))
         prior = client.get(f"/api/projects/{project}").json()
         url = f"/api/projects/{project}/loaded-models/import"
         query = {"name": "imported", "model": "point-mass", "revision": prior["revision"]}
         headers = {"Content-Type": "application/octet-stream"}
         rejected = client.post(url, params=query, content=b"not an archive", headers=headers)
-        assert rejected.status_code == 422, rejected.text
+        assert rejected.status_code == 200, rejected.text
         assert rejected.json()["status"] == "unreadable_archive"
         assert client.get(f"/api/projects/{prior['project_id']}").json()["revision"] == prior["revision"]
         imported = client.post(url, params=query, content=archive, headers=headers)
         assert imported.status_code == 201, imported.text
         saved = imported.json()
         assert saved["document"] == "imported"
-        payload = LoadedModelDocument.model_validate(saved["snapshot"]["project"]["documents"]["imported"]["payload"])
+        payload = LoadedModelDocument.model_validate(saved["members"]["documents"]["imported"]["payload"])
         assert payload.lower().weights == checkpoint.tree
         assert payload.model.document == "point-mass"
         assert client.post(url, params=query, content=archive, headers=headers).status_code == 409

@@ -18,10 +18,10 @@ import { gpuComputeSlots } from '@/generated/studioContracts';
 import { StudioJobsProvider, useStudioJobActions, useStudioJobs, useStudioJobsProject, useStudioUnreadableJobs } from '@/hooks/useStudioJobs';
 import { RegionSkeleton, StudioRegion, StudioRegionBoundary, studioRegionIssue, type StudioRegionState } from './StudioRegion';
 import { StudioRunInspector } from './StudioRunInspector';
-import { StudioCollectionProgress, StudioRunProgress, StudioRunReason, StudioRunStatus } from './StudioRunStatus';
+import { isLive, StudioCollectionProgress, StudioRunProgress, StudioRunReason, StudioRunStatus } from './StudioRunStatus';
 import {
   studioDateTime, studioDefinitionStatus, studioMachinePower, studioMachineStatus, studioMoney, studioName, studioOpeningStep, studioReason,
-  studioRunPodProblem, studioStep, studioStock, studioBytes, type StudioResultState, type StudioRunStatusId,
+  studioRunPodProblem, studioStep, studioStock, studioBytes, type StudioResultState,
 } from './studioVocabulary';
 
 /** The state a finished job's result is in, where the window knows its validity. */
@@ -36,19 +36,6 @@ import { SegmentedControl } from '@/components/ui/SegmentedControl';
 import { TextField } from '@/components/ui/TextField';
 import { StudioName } from '@/help/StudioName';
 
-
-const liveStatuses = new Set<StudioRunStatusId>([
-  'queued',
-  'awaiting_authorization',
-  'starting',
-  'running',
-  'stopping',
-  'collecting',
-]);
-
-function isLive(job: StudioActivityJob) {
-  return liveStatuses.has(job.status);
-}
 
 const activityTime = (job: StudioActivityJob) => job.ended_at_ms ?? job.submitted_at_ms;
 
@@ -108,7 +95,7 @@ function ActivityRun({
     if (item?.error) setFailure(studioRegionIssue('run', new Error(item.error.message)).reason);
   });
 
-  const resume = () => execute(async () => { await actions.resume(job.job_id); });
+  const resume = () => execute(async () => { await actions.resume(job); });
 
   return (
     <li

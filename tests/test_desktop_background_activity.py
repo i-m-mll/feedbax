@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import asyncio
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -27,11 +29,17 @@ from tests.support.host import (
     HELD_UNTIL_STOPPED, admit, held_until_released, job_row, restart, run_job, wait_until,
 )
 from tests.support.hang import HANG_SECONDS
-from tests.support.host import no_guards
+from tests.support.host import no_guards, resume
 from tests.support.desktop_background_activity import _project
 from tests.support.application_registry import application_registries
 
 ACTIVITY = "/_desktop/activity"
+
+
+def _worker_token(host, job: str) -> str:
+    """The token of the worker that served `job`, which the Host checked against the worker's acceptance."""
+    with closing(sqlite3.connect(host.root / "host.sqlite")) as db:
+        return db.execute("SELECT worker_token FROM jobs WHERE id=?", (job,)).fetchone()[0]
 
 
 @pytest.mark.real_process(
@@ -95,8 +103,9 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
         initial_cursor = control.get(ACTIVITY).json()["cursor"]
         assert control.post("/_desktop/ticket", json={"activity": True, "project_id": "reach"}).status_code == 422
         exchange(browser, {"project_id": "reach"})
-        assert browser.get(ACTIVITY, headers=origin).status_code == 403
-        assert browser.post(f"{ACTIVITY}/stop", headers=origin, json={"mode": "force"}).status_code == 403
+        denied = browser.get(ACTIVITY, headers=origin)
+        assert denied.status_code == 422 and [item["code"] for item in denied.json()["refusals"]] == ["desktop_unauthorised"]
+        assert browser.post(f"{ACTIVITY}/stop", headers=origin, json={"mode": "force"}).status_code == 422
 
         hold = tmp_path / "release"
         gate = run_job("unrelated", held_until_released(hold))
@@ -128,16 +137,16 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
         assert any(job["job_id"] == completed for job in jobs)
         finished = wait_until(lambda: job_row(host, completed, "succeeded"))
         assert finished["progress"]["completed"] == 160
-        terminal = control.get(ACTIVITY, params={"after": initial_cursor}).json()
+        terminal = control.get(ACTIVITY, params={"after": json.dumps(initial_cursor)}).json()
         while terminal["terminal"] is None:
-            assert terminal["cursor"] > initial_cursor
+            assert terminal["cursor"]["position"] > initial_cursor["position"]
             initial_cursor = terminal["cursor"]
-            terminal = control.get(ACTIVITY, params={"after": initial_cursor}).json()
+            terminal = control.get(ACTIVITY, params={"after": json.dumps(initial_cursor)}).json()
         assert terminal["count"] == 0
         assert terminal["terminal"] == {
             "id": completed, "project": finished["project"], "name": "Train", "status": "succeeded",
         }
-        assert control.get(ACTIVITY, params={"after": terminal["cursor"]}).json()["terminal"] is None
+        assert control.get(ACTIVITY, params={"after": json.dumps(terminal["cursor"])}).json()["terminal"] is None
         assert control.get(ACTIVITY).json()["terminal"] is None
 
         stopping = launch(reopened, "long")
@@ -164,11 +173,11 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
 
         failed_probe = admit_probe("failed", "raise RuntimeError('failed')")
         wait_until(lambda: job_row(host, failed_probe.id, "failed"))
-        observed = control.get(ACTIVITY, params={"after": terminal["cursor"]}).json()
+        observed = control.get(ACTIVITY, params={"after": json.dumps(terminal["cursor"])}).json()
         while observed["terminal"] is None:
-            assert observed["cursor"] > terminal["cursor"]
+            assert observed["cursor"]["position"] > terminal["cursor"]["position"]
             terminal = observed
-            observed = control.get(ACTIVITY, params={"after": terminal["cursor"]}).json()
+            observed = control.get(ACTIVITY, params={"after": json.dumps(terminal["cursor"])}).json()
         assert observed["terminal"]["id"] == failed_probe.id
         assert observed["terminal"]["status"] == "failed"
 
@@ -247,12 +256,9 @@ def test_warming_rewarms_idle_host_after_restart(private_host, tmp_path, monkeyp
         item, = submitted.json()["items"]
         assert item["disposition"] == "admitted"
         job = item["job_id"]
-        done = wait_until(lambda: job_row(host, job, "succeeded"))
-        log = host.root / "deliveries" / job / str(done["delivery"]) / "events.jsonl"
-        with log.open() as stream:
-            acceptance = json.loads(stream.readline())
+        wait_until(lambda: job_row(host, job, "succeeded"))
         profile, = replacement
-        assert acceptance == {"kind": "accepted", "data": {"token": profile.parent.name}}
+        assert _worker_token(host, job) == profile.parent.name
 
 
 @pytest.mark.parametrize("desktop_owned", [False, True], ids=["standalone", "desktop-owned"])
@@ -292,11 +298,8 @@ def test_warming_after_restart_keeps_one_idle_worker_for_the_next_train(
         (item,) = submitted.json()["items"]
         job = item["job_id"]
         minimal_worker.release(tmp_path, job)
-        done = wait_until(lambda: job_row(host, job, "succeeded"))
-        log = host.root / "deliveries" / job / str(done["delivery"]) / "events.jsonl"
-        with log.open() as stream:
-            acceptance = json.loads(stream.readline())
-        assert acceptance == {"kind": "accepted", "data": {"token": replacement.parent.name}}
+        wait_until(lambda: job_row(host, job, "succeeded"))
+        assert _worker_token(host, job) == replacement.parent.name
         assert workers() - original == {replacement}, "The pool keeps a worker beside the one that served the Train."
 
 
@@ -306,9 +309,8 @@ def test_warming_after_restart_keeps_one_idle_worker_for_the_next_train(
 )
 def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_path, monkeypatch, private_hosts):
     from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
-    from feedbax.host import HostError
+    from feedbax.contracts.refusal import Refused
     from feedbax.host.process import process_group_member_pids
-    from feedbax.host.io import append
     from feedbax.jobs import JobService
     from tests.support.application_registry import new_application_registry_bundle
     from feedbax.host.method_checkpoint import read_method_checkpoint
@@ -349,16 +351,15 @@ def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_pat
             ).model
             assert model is not None
             model.provider.verify_object(model.replicas[0].arrays)
-            before_cursor = host.events()["head"]
+            before_cursor = host.events(None)["cursor"]
             result = asyncio.run(app.state.desktop_jobs.stop("interrupt", timeout_seconds=8))
             assert result["status"] == "ready_to_stop", result
             assert not host.address.exists()
             assert process_group_member_pids(before["worker_pid"]) == ((), None)
-            with pytest.raises(HostError, match="No such file"):
+            with pytest.raises(Refused) as absent:
                 jobs.host.ping()
+            assert isinstance(absent.value.__cause__, FileNotFoundError)
             assert not host.address.exists()
-        log = root / "deliveries" / attempt / str(before["delivery"]) / "events.jsonl"
-        append(log, "terminal", {"outcome": "failed"}, sync=True)
         assert host.retire_runtime(runtime, str(release), "interrupt") == {"status": "absent"}
         assert host.ping()["pid"] != owner
         interrupted = job_row(host, attempt, "interrupted")
@@ -369,7 +370,7 @@ def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_pat
             if event["job_id"] == attempt and event["kind"] == "terminal"
         ]
         assert len(terminal) == 1
-        resumed = JobService(host, new_application_registry_bundle()).resume(attempt, "resume", guards=no_guards)
+        resumed = resume(JobService(host, new_application_registry_bundle()), plan, attempt, "resume", guards=no_guards)
         assert resumed.continues == attempt
         (successor,) = host.jobs(job_id=resumed.job_id, include_launch=True)
         assert successor["launch"]["payload"]["resume"] == before["checkpoint"]

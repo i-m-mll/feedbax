@@ -1,4 +1,4 @@
-import { asApiRequestError, isHttpConflict, requestJson, requestResponse, sentBody } from '@/api/request';
+import { ApiRequestError, asApiRequestError, requestJson, requestResponse, sentBody } from '@/api/request';
 import {
   parseContract,
   type ContractTypeMap,
@@ -11,13 +11,15 @@ import {
   type ModelUndoRequest,
   type StudioAuthoredFiles,
   type StudioAuthoredFilesRead,
-  type StudioAuthoredFileRevisionsUnavailable,
+  type FileRevisionUnavailable,
+  type ModelEditRefusal,
   type StudioLoadedModelExportRequest,
   type StudioLoadedModelImportQuery,
   type StudioMemberCommand,
   type StudioMemberNameRequest,
   type StudioPresentationWrite,
   type StudioProjectCreateFiles,
+  type StudioProjectMembersRead,
   type StudioProjectNew,
   type StudioProjectPatch,
   type StudioProjectPatchBatch,
@@ -31,14 +33,14 @@ function projectPath(id: string) {
   return `${projectsPath}/${encodeURIComponent(id)}`;
 }
 
-async function readFolder<K extends 'StudioProjectSnapshot' | 'StudioProjectDocument'>(
+async function readFolder<K extends 'StudioProjectMembers' | 'StudioProjectDocument' | 'StudioProjectOpened'>(
   contract: K, id: string | undefined, path: string, options: RequestInit,
 ): Promise<ContractTypeMap[K]> {
   try {
     const response = await requestJson(path, { ...options, cache: 'no-store' });
-    const actualId = contract === 'StudioProjectDocument'
-      ? parseContract('StudioProjectDocument', response).snapshot.project_id
-      : parseContract('StudioProjectSnapshot', response).project_id;
+    const actualId = contract === 'StudioProjectMembers'
+      ? parseContract('StudioProjectMembers', response).project_id
+      : parseContract(contract as 'StudioProjectDocument' | 'StudioProjectOpened', response).snapshot.project_id;
     if (id !== undefined && actualId !== id) throw new Error('Response project ID does not match the folder');
     // Keep authored JSON as received. Zod's reconstructed records can discard own keys such as "__proto__".
     return response as ContractTypeMap[K];
@@ -103,23 +105,23 @@ export function createProjectFolder(body: StudioProjectNew, signal?: AbortSignal
 }
 
 export function openProjectFolder(id: string, signal?: AbortSignal) {
-  return readFolder('StudioProjectDocument', undefined, `${projectPath(id)}/open`, { signal });
+  return readFolder('StudioProjectOpened', undefined, `${projectPath(id)}/open`, { signal });
 }
 
 export function readProjectFolder(id: string, signal?: AbortSignal) {
-  return readFolder('StudioProjectDocument', id, `${projectPath(id)}/open`, { signal });
+  return readFolder('StudioProjectOpened', id, `${projectPath(id)}/open`, { signal });
 }
 
 export function renameProjectFolder(id: string, body: StudioProjectRename, signal?: AbortSignal) {
   const path = `${projectPath(id)}/rename`;
-  return readFolder('StudioProjectDocument', id, path, {
+  return readFolder('StudioProjectMembers', id, path, {
     method: 'POST', body: sentBody('StudioProjectRename', body, path), signal,
   });
 }
 
 export function createProjectFiles(id: string, body: StudioProjectCreateFiles, signal?: AbortSignal) {
   const path = `${projectPath(id)}/files`;
-  return readFolder('StudioProjectDocument', id, path, {
+  return readFolder('StudioProjectMembers', id, path, {
     method: 'POST', body: sentBody('StudioProjectCreateFiles', body, path), signal,
   });
 }
@@ -131,7 +133,7 @@ export async function commandProjectMember(id: string, body: StudioMemberCommand
       method: 'POST', body: sentBody('StudioMemberCommand', body, path), signal, cache: 'no-store',
     });
     const result = parseContract('StudioMemberCommandResult', response);
-    if (result.snapshot.project_id !== id) throw new Error('Response project ID does not match the folder');
+    if (result.members.project_id !== id) throw new Error('Response project ID does not match the folder');
     // Keep authored JSON as received, as readFolder does.
     return response as typeof result;
   } catch (error) {
@@ -154,7 +156,15 @@ export async function nameProjectMember(id: string, body: StudioMemberNameReques
 export async function patchProjectFolder(id: string, body: StudioProjectPatch | StudioProjectPatchBatch, signal?: AbortSignal) {
   const path = projectPath(id);
   const payload = 'files' in body ? sentBody('StudioProjectPatchBatch', body, path, 'PATCH') : sentBody('StudioProjectPatch', body, path, 'PATCH');
-  return readFolder('StudioProjectSnapshot', id, path, { method: 'PATCH', body: payload, signal });
+  return readFolder('StudioProjectMembers', id, path, { method: 'PATCH', body: payload, signal });
+}
+
+/** The members of `body.files` at `body.revision`, to merge into the snapshot of the revision before it. */
+export function readProjectMembers(id: string, body: StudioProjectMembersRead, signal?: AbortSignal) {
+  const path = `${projectPath(id)}/members`;
+  return readFolder('StudioProjectMembers', id, path, {
+    method: 'POST', body: sentBody('StudioProjectMembersRead', body, path), signal,
+  });
 }
 
 /**
@@ -163,28 +173,30 @@ export async function patchProjectFolder(id: string, body: StudioProjectPatch | 
  */
 export async function readProjectFiles(
   id: string, body: StudioAuthoredFilesRead, signal?: AbortSignal,
-): Promise<StudioAuthoredFiles | StudioAuthoredFileRevisionsUnavailable> {
+): Promise<StudioAuthoredFiles | FileRevisionUnavailable> {
   const path = `${projectPath(id)}/files/read`;
   try {
     return parseContract('StudioAuthoredFiles', await requestJson(path, {
       method: 'POST', body: sentBody('StudioAuthoredFilesRead', body, path), signal, cache: 'no-store',
     }));
   } catch (error) {
-    if (isHttpConflict(error)) return parseContract('StudioAuthoredFileRevisionsUnavailable', error.detail);
+    const unavailable = error instanceof ApiRequestError
+      ? error.refusals.find((refusal): refusal is FileRevisionUnavailable => refusal.code === 'file_revision_unavailable') : undefined;
+    if (unavailable) return unavailable;
     throw asApiRequestError(error, path);
   }
 }
 
 export function replayProjectHistory(id: string, body: StudioProjectReplay, signal?: AbortSignal) {
   const path = `${projectPath(id)}/history/replay`;
-  return readFolder('StudioProjectSnapshot', id, path, {
+  return readFolder('StudioProjectMembers', id, path, {
     method: 'POST', body: sentBody('StudioProjectReplay', body, path), signal,
   });
 }
 
 export async function writeProjectPresentation(id: string, body: StudioPresentationWrite, signal?: AbortSignal) {
   const path = `${projectPath(id)}/presentation`;
-  return readFolder('StudioProjectSnapshot', id, path, { method: 'PUT', body: sentBody('StudioPresentationWrite', body, path, 'PUT'), signal });
+  return readFolder('StudioProjectMembers', id, path, { method: 'PUT', body: sentBody('StudioPresentationWrite', body, path, 'PUT'), signal });
 }
 
 type ModelRequest = 'ModelEditRequest' | 'ModelUndoRequest' | 'ModelConnectionReviewRequest' | 'ModelProjectionRequest' | 'ModelFieldRequest' | 'EvaluateModelRequest'
@@ -205,6 +217,12 @@ async function modelRequest<K extends ModelRequest, R extends ModelResponse>(
   } catch (error) {
     throw asApiRequestError(error, path);
   }
+}
+
+/** Why the service refused a Model edit, on the Model element in its place, when `error` is that refusal. */
+export function modelEditRefusal(error: unknown): ModelEditRefusal | undefined {
+  return error instanceof ApiRequestError
+    ? error.refusals.find((refusal): refusal is ModelEditRefusal => refusal.code === 'model_edit_refused') : undefined;
 }
 
 export function editModel(id: string, body: ModelEditRequest, signal?: AbortSignal) {
@@ -247,7 +265,7 @@ export async function importLoadedModel(id: string, query: StudioLoadedModelImpo
   try {
     const response = await requestResponse(path, {
       method: 'POST', body: archive, signal, cache: 'no-store', headers: { 'Content-Type': 'application/octet-stream' },
-    }, [422]);
+    });
     return parseContract('StudioLoadedModelImportResult', await response.json());
   } catch (error) {
     throw asApiRequestError(error, path);

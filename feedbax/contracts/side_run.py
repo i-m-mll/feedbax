@@ -18,6 +18,7 @@ from feedbax.contracts.project import Sha256
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.project_sweep import PatchValue, SweepTarget
 from feedbax.contracts.request_refs import RequestId
+from feedbax.contracts.studio_project import StudioProjectMembers
 
 SIDE_RUN_SCHEMA = "feedbax.side_run.v1"
 SIDE_RUN_REFS = "side-runs"
@@ -108,17 +109,9 @@ class StudioSideRunLaunched(StrictModel):
 
 
 class StudioSideRunPromoted(StrictModel):
-    revision: Sha256
+    members: StudioProjectMembers
+    """What the save of the copy changed."""
     run: StudioSavedTrainKey
     """The copy of the run that Promote made."""
     kept: bool
     """The side run is still listed: the step changed since its launch, so the copy has another request."""
-
-
-class StudioSideRunRefusal(StrictModel):
-    code: Literal[
-        "unknown_run", "ambiguous_run", "side_run_kind", "side_run_path", "side_run_is_a_row", "step_changed",
-        "side_run_live", "unknown_side_run",
-    ]
-    path: str
-    detail: str

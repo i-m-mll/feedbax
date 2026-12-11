@@ -186,7 +186,7 @@ def test_each_named_operation_has_core_and_http_file_parity(tmp_path, monkeypatc
             operation, body, partial(model_document_store, core, operation),
         )
         assert isinstance(result, AppliedModelEdit), (operation, result)
-        changed = (result.snapshot.revision, result.snapshot.presentation_revision) != (
+        changed = (result.members.revision, result.members.presentation_revision) != (
             before.revision, before.presentation_revision,
         )
         assert changed == (operation != "copy"), operation
@@ -203,9 +203,9 @@ def test_each_named_operation_has_core_and_http_file_parity(tmp_path, monkeypatc
             reply = response.json()["result"]
             assert reply["status"] == "applied", (operation, reply)
             assert (reply.get("undo_token") is not None) == (result.change is not None), operation
-            snapshot = reply["snapshot"]
-            assert snapshot["revision"] == result.snapshot.revision, operation
-            assert snapshot["presentation_revision"] == result.snapshot.presentation_revision, operation
+            members = reply["members"]
+            assert members["revision"] == result.members.revision, operation
+            assert members["presentation_revision"] == result.members.presentation_revision, operation
             assert reply["changed"] == [address.model_dump(mode="json") for address in result.changed], operation
             assert reply.get("clipboard") == (
                 result.clipboard.model_dump(mode="json", exclude_unset=True) if result.clipboard else None
@@ -224,14 +224,12 @@ def test_named_files_and_patch_batches_have_core_and_http_parity(tmp_path, model
     with TestClient(create_app(projects_dir=served)) as client:
         url = "/api/projects/project"
 
-        def compare(method, suffix, body, result, *, envelope=False):
+        def compare(method, suffix, body, result):
             response = client.request(
                 method, url + suffix, json=body.model_dump(mode="json", by_alias=True, exclude_unset=True),
             )
             assert response.is_success, response.text
             saved = response.json()
-            if envelope:
-                saved, result = saved["snapshot"], result.snapshot
             assert saved["revision"] == result.revision
             assert saved["presentation_revision"] == result.presentation_revision
             assert _files(direct) == _files(served)
@@ -245,7 +243,7 @@ def test_named_files_and_patch_batches_have_core_and_http_parity(tmp_path, model
             {"kind": "step", "id": "next", "step": {"label": "Step", "kind": "train", "base": {"step": "train"}}},
         ):
             body = StudioProjectCreateFiles.model_validate({"revision": snapshot.revision, "files": [file]})
-            snapshot = compare("POST", "/files", body, core.create_files("project", body), envelope=True)
+            snapshot = compare("POST", "/files", body, core.create_files("project", body))
         patch = {"address": {"kind": "document", "id": "settings"},
                  "patches": [{"op": "replace", "path": "/payload/id", "value": "two"}]}
         body = StudioProjectPatch.model_validate({"revision": snapshot.revision, **patch})
@@ -262,5 +260,8 @@ def test_named_files_and_patch_batches_have_core_and_http_parity(tmp_path, model
         )
         snapshot = compare("PUT", "/presentation", body, core.write_presentation("project", body))
         rename = StudioProjectRename(revision=snapshot.revision, name="renamed")
-        compare("POST", "/rename", rename, core.rename("project", rename), envelope=True)
+        renamed = compare("POST", "/rename", rename, core.rename("project", rename))
+        assert renamed.name == "renamed"
+        assert [(file.kind, file.id) for file in renamed.files] == [("declaration", "declaration")]
+        assert renamed.revision == core.read("project").revision
         assert "project" not in json.loads((direct / "project" / "renamed.feedbax").read_bytes())

@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import httpx
+import psutil
 import pytest
 from fastapi.testclient import TestClient
 
@@ -27,7 +28,7 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.execution_target import SessionTargetProfile, attempt_target
 from feedbax.contracts.jobs import GPU_COMPUTE_SLOTS
 from feedbax.contracts.project import Project
-from feedbax.host.protocol import HostError
+from feedbax.contracts.refusal import Refused
 from feedbax.orchestration.repo_snapshot import seal_repo_snapshot
 from feedbax.orchestration.repo_tree import snapshot_tree_identity
 from feedbax.orchestration.runpod import SubprocessRunPodTransport
@@ -41,7 +42,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
-from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote, remote_opening_rows
+from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote, remote_facts, remote_opening_rows
 from tests.support.checked_runs import whole_train_runs
 from tests.support.runpod_native import ACCOUNT_KEY, NativeLoopbackRunPod
 from tests.support.runpod_session import runpod_platform, runpod_resources
@@ -51,6 +52,7 @@ from tests.support.session_rehearsal import EVALUATE, ISSUER_KEY, PROJECT, TRAIN
 from tests.support.host import wait_until
 from tests.support.hang import HANG_SECONDS
 from tests.support.saved_project import save_project
+from tests.support.project_files import changing
 from tests.support.application_registry import application_registries
 
 
@@ -101,17 +103,19 @@ os.execvp(forwarded[0], forwarded)
 
 
 def _terminate_local_venue(venue):
+    """End every process the venue runs (its watchdog, Host, workers and an admission still writing to it), then
+    delete it."""
     if not venue.exists():
         return
     (venue / "ready").unlink(missing_ok=True)
-    rows = subprocess.check_output(["ps", "-axo", "pid=,command="], timeout=HANG_SECONDS, text=True)
-    for line in rows.splitlines():
-        pid, _, command = line.strip().partition(" ")
-        watchdog = f"watchdog.py --config {venue / 'watchdog.json'}"
-        host = f"-m feedbax.host --root {venue / 'host'} serve --require-session"
-        if watchdog in command or host in command:
-            with suppress(ProcessLookupError):
-                os.kill(int(pid), signal.SIGTERM)
+    running = []
+    for process in psutil.process_iter(["cmdline"]):
+        if any(str(venue) in part for part in process.info["cmdline"] or ()):
+            with suppress(psutil.NoSuchProcess):
+                process.terminate()
+                running.append(process)
+    _, alive = psutil.wait_procs(running, timeout=HANG_SECONDS)
+    assert not alive, alive
     for directory, _, _ in os.walk(venue):
         Path(directory).chmod(0o700)
     shutil.rmtree(venue)
@@ -394,7 +398,7 @@ def observe(state, ctx):
             assert approved.status_code == 202, approved.text
 
             def terminal():
-                opening = remote_opening_rows(remote.state(), reviewed).get(TRAIN)
+                opening = remote_opening_rows(remote_facts(remote.state()), reviewed).get(TRAIN)
                 assert opening is None or opening.status != "failed", opening.reason if opening else None
                 return terminal_without_rpc(run.venue / "host" / "host.sqlite", count=1)
 
@@ -482,7 +486,8 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
     assert session.host.policy()["compute"] == 6
     assert opened.realization.probe["placement"]["compute_slots"] == 6
     changed_file = next(name for name in approved_files if name.endswith(".json"))
-    (project_root / changed_file).write_bytes(approved_files[changed_file] + b"\n")
+    with changing(project_root / changed_file):
+        (project_root / changed_file).write_bytes(approved_files[changed_file] + b"\n")
     assert local_folders.read_plan(project_id, revision=None).revision != approved.revision
     gate.touch()
     rows = wait_until(lambda: terminal_without_rpc(venue / "host" / "host.sqlite"))
@@ -498,7 +503,7 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
     assert {name: (saved / name).read_bytes() for name in approved_files} == approved_files
     first = session.poll(limit=1)
     second = reconnected.poll(limit=1)
-    assert second["events"][0]["cursor"] > first["cursor"]
+    assert second["events"][0]["cursor"] > first["cursor"]["position"]
     assert openings.resume(request.id) == submitted
     train_id, evaluate_id = (item.job_id for item in submitted.items)
     venue_rows = reconnected.host.jobs_snapshot(include_launch=True)["jobs"]
@@ -537,9 +542,9 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
         ).fetchone()
     adopted = SessionDriver(controller / "adopted", provider, verify_authorization=verifier)
     assert adopted.adopt(request, authorization, adoption_token=adoption).epoch == 1
-    with pytest.raises(HostError) as stale:
+    with pytest.raises(Refused) as stale:
         driver.close(request.id)
-    assert stale.value.code == "session_fenced"
+    assert stale.value.refusals[0].code == "session_fenced"
     foreign = {"id": "foreign-pod", "name": "another user's job"}
     fake.pods["foreign-pod"] = foreign
     close = adopted.close(request.id)

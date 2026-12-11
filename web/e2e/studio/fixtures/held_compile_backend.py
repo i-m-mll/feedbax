@@ -34,7 +34,9 @@ def _hold_steps(gate: Path) -> None:
         first = gate.read_text().strip() if gate.exists() else at[1]
         if at[1] != first:
             named = (at[0], first)
-            if named in session._order() and named not in session._state.published:
+            state = session._stepping
+            assert state is not None
+            if named in state.order() and named not in state.published:
                 step(session, named)
             wait_while(gate)
         step(session, at)

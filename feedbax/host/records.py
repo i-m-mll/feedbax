@@ -1,21 +1,18 @@
 """Typed Host admission and snapshot records above the worker bootstrap boundary."""
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from pydantic import TypeAdapter
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.host.protocol import Disposition, Job, JsonObject, ReusePolicy
-
-if TYPE_CHECKING:
-    from feedbax.contracts.effective_success import TerminalTrainSubject
-
+from feedbax.host.protocol import Disposition, HostCursor, Job, JsonObject, ReusePolicy
 
 @dataclass(frozen=True, slots=True)
 class TerminalReuse:
     receipt: ContentObjectRef
-    anchor: str | None
+    producer: str
+    """The Train request whose terminal Model the reused Evaluate read."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,7 +31,7 @@ class AdmissionItem:
     job: Job | None = None
     disposition: Literal["reused", "rejected"] | None = None
     reason: JsonObject | str | None = None
-    checked_through: int | None = None
+    checked_through: HostCursor | None = None
     terminal_reuse: TerminalReuse | None = None
     deferred_reuse: DeferredReuse | None = None
     force_execution: bool = False
@@ -60,35 +57,53 @@ class Admission(TypedDict):
     items: list[AdmissionResult]
 
 
-class HeldState(TypedDict):
-    """What a Host holds of the outputs Stores do not keep (`feedbax.host.held_outputs.held_state`)."""
+class HeldRequests(TypedDict):
+    """What a Host holds for one Store of the outputs Stores do not keep: a request's entry changes only with an event
+    of that request."""
 
     requests: dict[str, int]
     """The size of each output held for one Store, by producer request."""
+
+
+class HeldState(HeldRequests):
+    """What a Host holds of the outputs Stores do not keep (`feedbax.host.held_outputs.held_state`): its own reply,
+    with the totals over every Store, which change with no event of a request."""
+
     bytes: int
     failed_bytes: int
     """The bytes of held objects that no live job reads: held for runs that ended without success."""
 
 
 class TouchedRequests(TypedDict):
-    cursor: int
+    cursor: HostCursor
     requests: list[str]
-    held: NotRequired[HeldState]
 
 
-class JobsSnapshot(TypedDict):
-    cursor: int
-    oldest_cursor: int
+class JobsEvidence(TypedDict):
+    """The Host evidence of jobs and requests, as of a cursor."""
+
+    cursor: HostCursor
     jobs: list[JsonObject]
     requests: NotRequired[list[str]]
     """With a read of named requests, the requests whose jobs it holds in full."""
     attempt_addresses: NotRequired[dict[str, list[str]]]
-    terminal_train_subjects: NotRequired[dict[str, "TerminalTrainSubject"]]
     checkpoint_differences: NotRequired[dict[str, JsonObject]]
     checkpoint_catalogs: NotRequired[dict[str, list[int]]]
-    """The coordinates each current Train producer publishes, native or held in the Store, by request."""
+    """The updates each Train saves, by its rule and its readers' demand, by request."""
     finished_checkpoints: NotRequired[dict[str, list[int]]]
     """The checkpoint coordinates each finished Train producer published, by request."""
     retained_checkpoints: NotRequired[dict[str, list[int]]]
     """Published coordinates of Train lineages that closed without success, by request."""
+
+
+class JobsSnapshot(JobsEvidence):
+    """The Host's reply to a read of jobs."""
+
     held: NotRequired[HeldState]
+    """With ``held_store``, what the Host holds now."""
+
+
+class KeptEvidence(JobsEvidence):
+    """What kept Host evidence returns: the entries of the Store's held outputs, and no totals."""
+
+    held: NotRequired[HeldRequests]

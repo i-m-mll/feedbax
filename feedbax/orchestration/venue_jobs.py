@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from base64 import b64decode
 from collections.abc import Collection, Iterator
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import json
 import os
@@ -15,6 +15,8 @@ from tempfile import TemporaryDirectory
 
 from pydantic import TypeAdapter, ValidationError
 
+from feedbax.contracts.refusal import Refused, SessionRefused
+from feedbax.project_files import ProjectFiles
 from feedbax._atomic import sync_parent_directories, write_bytes_atomic
 from feedbax._secure_fs import directory_open_flags, rename_no_replace
 from feedbax.contracts.execution_target import SessionTarget
@@ -33,7 +35,8 @@ from feedbax.contracts.strict_json import strict_json_loads, strict_model_valida
 from feedbax.contracts.worker_environment import FORWARDED_KEYS
 from feedbax.host.client import HostClient
 from feedbax.host.io import private_directory
-from feedbax.host.protocol import HostError, SessionAccess
+from feedbax.host.errors import defect_reply, failure, refused_reply
+from feedbax.host.protocol import SessionAccess
 from feedbax.jobs import JobService
 from feedbax.planner.compile_session import StepAt
 from feedbax.project_environment import WorkerRuntime
@@ -95,10 +98,7 @@ class VenueJobs:
         call = _Admission(delegation=request, token=token, access=access, placement=placement)
         reply = strict_json_loads(self.connection.run(argv, call.model_dump_json().encode()))
         if "error" in reply:
-            error = reply["error"]
-            if error["code"] == "invalid_admission":
-                raise SessionError(error["message"])
-            raise HostError(error["code"], error["message"])
+            raise failure(reply["error"])
         return StudioJobSubmission.model_validate(reply["value"])
 
 
@@ -151,34 +151,35 @@ class _DelegatedProjectPlans:
     bundle: ApplicationRegistryBundle
     memo: SavedPlanMemo = field(default_factory=SavedPlanMemo, repr=False, compare=False)
 
-    @contextmanager
-    def _review(
-        self, project_id: str, *, write: bool, steps: Collection[StepAt] | None = None,
-    ) -> Iterator[SettledProjectPlan]:
+    def _review(self, project_id: str, *, steps: Collection[StepAt] | None = None) -> SettledProjectPlan:
         if project_id != self.request.project:
             raise SessionError("The venue project differs from the authenticated delegation.")
-        with _folder_lock(self.location, write=write) as folder:
+        with _folder_lock(self.location, write=False) as folder:
             text = read_text_project_snapshot(folder.path)
-            if text.revision != self.request.revision or project_semantic_root(text.project) != self.request.semantic_root:
-                raise SessionError("Authored snapshot differs from the saved delegation.")
-            read_pin = TextProjectExternalInputs(text, authority=self.location.path.parent).read
-            yield compile_saved_project(
-                text, self.bundle, project_id=self.request.project, store=self.store,
-                readers=BaseReaders(figure_external=read_pin), memo=self.memo, steps=steps,
-            )
+        if text.revision != self.request.revision or project_semantic_root(text.project) != self.request.semantic_root:
+            raise SessionError("Authored snapshot differs from the saved delegation.")
+        authority = self.location.path.parent
+        read_pin = TextProjectExternalInputs(text, authority=authority).read
+        files = ProjectFiles(text.root, text.store_path, authority=authority)
+        return compile_saved_project(
+            text, self.bundle, project_id=self.request.project, store=self.store,
+            readers=BaseReaders(figure_external=read_pin, files=files), memo=self.memo, steps=steps,
+        )
 
     def read_plan(
         self, project_id: str, *, revision: str | None, steps: Collection[StepAt] | None = None,
     ) -> SettledProjectPlan:
         if revision != self.request.revision:
             raise SessionError("The requested revision differs from the authenticated delegation.")
-        with self._review(project_id, write=False, steps=steps) as plan:
-            return plan
+        return self._review(project_id, steps=steps)
 
-    def admission_plan(
-        self, project_id: str, *, steps: Collection[StepAt] | None = None,
-    ) -> AbstractContextManager[SettledProjectPlan]:
-        return self._review(project_id, write=True, steps=steps)
+    def admission_plan(self, project_id: str, *, steps: Collection[StepAt] | None = None) -> SettledProjectPlan:
+        return self._review(project_id, steps=steps)
+
+    @contextmanager
+    def holding_revision(self, project_id: str, revision: str) -> Iterator[bool]:
+        with _folder_lock(self.location, write=False) as folder:
+            yield read_text_project_snapshot(folder.path).revision == revision
 
 
 def _serve(args: argparse.Namespace, call: _Admission) -> StudioJobSubmission:
@@ -209,12 +210,14 @@ def main() -> None:
         call = strict_model_validate_json(_Admission, sys.stdin.buffer.read())
         result = _serve(args, call)
         reply = {"value": result.model_dump(mode="json")}
-    except HostError as error:
-        reply = {"error": {"code": error.code, "message": str(error)}}
+    except Refused as refused:
+        reply = refused_reply(refused)
     except ValidationError:
-        reply = {"error": {"code": "invalid_admission", "message": "Invalid venue admission request."}}
+        reply = refused_reply(Refused(SessionRefused(detail="Invalid venue admission request.")))
     except (SessionError, OSError, ValueError) as error:
-        reply = {"error": {"code": "invalid_admission", "message": str(error)}}
+        reply = refused_reply(Refused(SessionRefused(detail=str(error))))
+    except Exception as error:
+        reply = defect_reply(error, "a venue admission")
     print(json.dumps(reply))
 
 

@@ -1,7 +1,6 @@
 """Ordinary folder inputs and read-only custody evidence for the mounted Train test."""
 
 from copy import deepcopy
-import json
 import os
 from pathlib import Path
 import sys
@@ -16,7 +15,6 @@ from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.desktop.release import AppPaths
 from feedbax.examples import load_shipped_projects
 from feedbax.host import HostClient
-from feedbax.host.plan_history import plan_run_key
 from feedbax.host.job_completion import verify_bound_training_completion
 from feedbax.jobs import JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -28,6 +26,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.browser_seed_actions import FileSeed, HomeSeed, NonSeed, print_action
+from tests.support.host import stream_start
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.saved_project import save_project
 
@@ -250,10 +249,11 @@ def observe(
     stopped = jobs[stopped_attempt]
     assert (stopped["state"], child_job["continues"]) == ("stopped", stopped_attempt)
     assert child_job["launch"]["payload"]["resume"] == stopped["checkpoint"]
-    (edge,) = child_job["edges"]
+    source_ref, _ = train_success(job, store)
+    (edge,) = stopped["edges"]
     assert edge["satisfied"] and edge["authenticated_completion"]
-    assert edge["binding"] == {"dependency_job_id": attempt, "completion": completion}
-    assert stopped["edges"] == child_job["edges"]
+    assert edge["binding"]["terminal"]["receipt"] == source_ref.model_dump(mode="json")
+    assert not any(edge["authenticated_completion"] for edge in child_job["edges"])
     child_completion = child_job["outcome"]["completion"]
     child_binding = verify_bound_training_completion(store.root, child_completion)
     assert child_completion["producer_job_id"] == successor_attempt
@@ -268,10 +268,9 @@ def observe(
     predecessor = completion_checkpoint(store.root, completion["checkpoint"])
     stopped_checkpoint = PublishedTrainingCheckpoint.model_validate(stopped["checkpoint"])
     assert child_binding.spec.checkpoint_initialization == "initialize_from"
-    assert child_binding.checkpoint_input is not None
-    assert child_binding.checkpoint_input.checkpoint == predecessor
+    assert child_binding.canonical_request.start is not None
+    assert child_binding.canonical_request.start.pointer == predecessor.pointer
     assert child_binding.resume == stopped_checkpoint
-    source_ref, _ = train_success(job, store)
     _, child_receipt = train_success(child_job, store)
     (source,) = child_receipt.inputs["checkpoint"]
     assert source.selection is not None and source.selection.receipt == source_ref
@@ -280,18 +279,8 @@ def observe(
         stopped_attempt, stopped_checkpoint.pointer.manifest_sha256,
     )
 
-    ref = view.jobs.plan_ref
-    assert ref is not None
-    admitted_plan = json.loads(store.get_object(ContentObjectRef.model_validate(ref["plan"])))
-    assert admitted_plan == {
-        "revision": revision,
-        "semantic_root": view.settled.semantic_root,
-        "requests": {
-            plan_run_key(key.variant, key.step, key.row): row.request_id for key, row in rows.items()
-        },
-    }
     terminal_loss = last_train_loss(
-        host.events(projects=(project,), limit=1024)["events"], successor_attempt,
+        host.events(stream_start(host), projects=(project,), limit=1024)["events"], successor_attempt,
     )
     return {
         "project": project, "revision": revision, "semantic_root": view.settled.semantic_root,
@@ -307,7 +296,6 @@ def observe(
             "resumed_from": stopped["checkpoint"]["completed_updates"],
             "terminal_loss": terminal_loss,
         },
-        "admitted_plan": admitted_plan,
         "checkpoint_input": checkpoint.reference.model_dump(mode="json"),
     }
 
@@ -325,27 +313,25 @@ def observe_swept(home: Path, project: str, successors: list[str]):
     paths = AppPaths.resolve(instance_root=home)
     host = HostClient(paths.host, interpreter=None)
     jobs = {job["id"]: job for job in host.jobs_snapshot(project=project, start_host=False)["jobs"]}
-    events = host.events(projects=(project,), limit=1024)["events"]
+    events = host.events(stream_start(host), projects=(project,), limit=1024)["events"]
     root = ProjectFolderService(paths.web / "projects", application_registries()).read_plan(project, revision=None).store_path
     result = {}
     for attempt in successors:
         job = jobs[attempt]
-        (edge,) = job["edges"]
-        assert edge["satisfied"] and edge["authenticated_completion"]
-        source = edge["binding"]["completion"]
-        producer = source["producer_job_id"]
-        assert source == jobs[producer]["outcome"]["completion"]
+        store = ImmutableArtifactBlobProvider(root)
         completion = job["outcome"]["completion"]
         assert (completion["producer_job_id"], completion["request_id"]) == (attempt, job["request"])
-        verify_bound_training_completion(root, source)
         binding = verify_bound_training_completion(root, completion)
         policy = binding.spec.continuation
-        assert policy is not None and binding.checkpoint_input is not None
+        start = binding.canonical_request.start
+        assert policy is not None and start is not None
+        source_ref = start.receipt
+        producer = SuccessView(store).read_receipt(source_ref).attempt
+        source = jobs[producer]["outcome"]["completion"]
+        verify_bound_training_completion(root, source)
         predecessor = completion_checkpoint(root, source["checkpoint"])
-        assert binding.checkpoint_input.checkpoint == predecessor
+        assert start.pointer == predecessor.pointer
         assert policy.source_completed_updates == predecessor.completed_updates
-        store = ImmutableArtifactBlobProvider(root)
-        source_ref, _ = train_success(jobs[producer], store)
         _, receipt = train_success(job, store)
         (selected,) = receipt.inputs["checkpoint"]
         assert selected.selection is not None and selected.selection.receipt == source_ref
@@ -392,10 +378,6 @@ def observe_history(home: Path, project: str, revision: str):
         output[role] = result.model_dump(mode="json")
         assert job["continues"] is None and result.progress is not None
         assert completion["checkpoint"]["completed_updates"] == result.progress.completed
-    ref = view.jobs.plan_ref
-    assert ref is not None
-    store = ImmutableArtifactBlobProvider(view.settled.store_path)
-    output["admitted_plan"] = json.loads(store.get_object(ContentObjectRef.model_validate(ref["plan"])))
     return output
 
 

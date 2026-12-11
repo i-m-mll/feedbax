@@ -3,16 +3,19 @@ import { payloadOf, stepKeys, storedDocument, storedStep, trainPlan } from './fi
 import type { APIRequestContext, Page } from '@playwright/test';
 import {
   setDocumentSchemaId, type StudioLoadedModelImportResult, type StudioProjectDocument, type StudioProjectSnapshot,
-  type StudioProjectWindowMapProblem, } from '../../src/generated/studioContracts';
+  type Refusal, } from '../../src/generated/studioContracts';
 import { appendManagedFiles, fixture, mapStep, runProjectFixture, seedManagedProject, stepTrials } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
-import { studioName } from '../../src/components/activity/studioVocabulary';
+import { problemPackage, studioName } from '../../src/components/activity/studioVocabulary';
 import { editsSaved, tab, windowInspector } from './fixtures/page';
 
 /** The Problems the Service reports, one per place and reason whatever the number of runs it holds for. */
-function serviceProblems(problems: readonly StudioProjectWindowMapProblem[]) {
-  return new Set(problems.filter(({ code }) => code !== 'blocked_input').map((problem) => JSON.stringify(problem.package != null
-    ? [problem.package] : [problem.step, problem.variant, problem.place, problem.path, problem.detail]))).size;
+function serviceProblems(problems: readonly Refusal[]) {
+  return new Set(problems.filter(({ code }) => code !== 'blocked_input').map((problem) => {
+    const { at = {}, ...parameters } = problem;
+    const name = problemPackage(problem);
+    return JSON.stringify(name !== undefined ? [name] : [at.step ?? null, at.variant ?? null, at.part ?? null, at.path ?? null, parameters]);
+  })).size;
 }
 
 const variables = (page: Page) => page.locator('[data-slot="primary"]').getByRole('table', { name: studioName('variables'), exact: true });
@@ -59,7 +62,7 @@ async function holdCampaign(request: APIRequestContext) {
   expect(loaded.status(), await loaded.text()).toBe(201);
   const result = await loaded.json() as StudioLoadedModelImportResult;
   if (result.status !== 'imported') throw new Error(`The archive did not load: ${JSON.stringify(result)}`);
-  return appendManagedFiles(request, result.snapshot, await fixture('loaded-check-files'));
+  return appendManagedFiles(request, result.members, await fixture('loaded-check-files'));
 }
 
 // Catches a view that fails to render a Set entry family, a lowered Set member, a trial family, an Objective family, a

@@ -8,7 +8,7 @@ shows, not the Host's other jobs or the submissions it accepted before.
 
 from collections import Counter
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -16,12 +16,13 @@ import sqlite3
 
 import pytest
 
+from feedbax.feeds import Cursor
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.model_checkpoint import model_replica_array_path
 from feedbax.contracts.project import Project
 from feedbax.contracts.jobs import StudioActivityJob
-from feedbax.host import AdmissionItem, Edge, HostClient
-from feedbax.jobs import JobService, take_custody
+from feedbax.host import AdmissionItem, Edge, HostClient, ladder
+from feedbax.jobs import JobService, host_cursor, take_custody
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.method_checkpoint import verify_method_checkpoint_content
@@ -98,7 +99,6 @@ def collected(tmp_path, monkeypatch):
         jobs = JobService(here, registries)
         for row in trained.values():
             take_custody(ImmutableArtifactBlobProvider(review.store_path), row, project=local.project_id, store=local.store_path)
-            jobs.mirror_session_attempt(row, project=local.project_id, store=local.store_path, project_root=local.project_root)
         items = jobs.admit_plan(
             folders, local, run_keys=tuple(keys[step] for step in ("short", "long", "read-short", "read-long")),
             token=token("here"),
@@ -240,7 +240,7 @@ def _activity_reads(tmp_path: Path, *, shown: int, others: int, history: int) ->
         gate = inline_job("gate", held_until_released(release), project=project)
         host.admit(token("gate"), [AdmissionItem(gate.id, gate)], record={})
         wait_until(lambda: host.jobs(job_id=gate.id)[0]["state"] == "running")
-        after = host.events(wait=0)["head"]
+        after = host_cursor(host.events(None)["cursor"])
         _admit_rows(host, "shown", project, store, [f"shown-{index}" for index in range(shown)], waiting_on=gate.id)
         replies: Counter[str] = Counter()
         call = host._call
@@ -275,9 +275,9 @@ def test_activity_marks_the_row_a_later_submission_gave_another_request(tmp_path
     with inline_host_at(root) as host:
         (a,) = _admit_rows(host, "a", project, store, [address], actor=False)
         (b,) = _admit_rows(host, "b", project, store, [address], actor=False)
-    with sqlite3.connect(root / "host.sqlite") as database:
+    with closing(sqlite3.connect(root / "host.sqlite")) as database, database:
         database.execute("DROP TABLE address_requests")
-    database.close()
+        ladder.STEPS[0](database)
 
     def activity(host):
         rows = JobService(host, new_application_registry_bundle()).activity_snapshot(project=project).rows
@@ -309,7 +309,7 @@ def test_a_host_whose_submissions_sum_past_the_message_cap_still_serves_activity
         (shown,) = _admit_rows(host, "shown", project, store, ["shown"])
         service = JobService(host, new_application_registry_bundle())
         assert [row.job_id for row in service.activity_snapshot(project=project).rows] == [shown.id]
-        page = service.activity_page(after=0, wait=0)
+        page = service.activity_page(after=Cursor(host.ping()["stream_id"], 0), wait=0)
         assert {entry.activity.job_id for entry in page.entries if entry.activity is not None} == {shown.id}
 
 
@@ -389,9 +389,10 @@ def _standing_read(tmp_path: Path, monkeypatch, *, asked: int, others: int, hist
     first asked request also has a live attempt, queued behind a held job."""
     from hashlib import sha256
 
-    from feedbax.contracts.artifact_custody import ContentObjectRef
-    from feedbax.contracts.effective_success import INDEX_REF, SuccessIndex
+    from datetime import UTC, datetime
+
     from feedbax.host_evidence import _LAUNCH_READ
+    from feedbax.persistence.committed import attempt_ref_name, attempt_value, run_ref_name, run_value
     from feedbax.persistence.effective_success import SuccessView
 
     name = f"{asked}-{others}-{history}"
@@ -430,11 +431,14 @@ def _standing_read(tmp_path: Path, monkeypatch, *, asked: int, others: int, hist
         )
         host.admit(token("live"), [AdmissionItem(job.id, job) for job in (gate, live)], record={})
         wait_until(lambda: host.jobs(job_id=gate.id)[0]["state"] == "running")
-        ref = {job.id: ContentObjectRef((sha256(job.id.encode()).hexdigest(), 1)) for job in jobs}
-        ImmutableArtifactBlobProvider(root).compare_and_swap_ref(INDEX_REF, expected=None, replacement=SuccessIndex(
-            authored={request: ref[made[-1].id] for request, made in attempts.items()},
-            attempts=ref,
-        ).model_dump(mode="json"))
+        store = ImmutableArtifactBlobProvider(root)
+        ref = {job.id: store.store_object(job.id.encode()) for job in jobs}
+        for job, receipt in ref.items():
+            store.compare_and_swap_ref(
+                attempt_ref_name(job), expected=None, replacement=attempt_value(receipt, datetime.now(UTC)),
+            )
+        for request, made in attempts.items():
+            store.compare_and_swap_ref(run_ref_name(request), expected=None, replacement=run_value(ref[made[-1].id]))
         with monkeypatch.context() as patch:
             patch.setattr(SuccessView, "read_receipt", counted)
             reply = host.jobs_snapshot(

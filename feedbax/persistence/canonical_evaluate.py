@@ -16,7 +16,7 @@ from feedbax.contracts.base import ParentRef, Provenance, StrictModel
 from feedbax.contracts.dataset import (
     DATASET_MEDIA_TYPE as STATES_MEDIA_TYPE, REPLICATE_DIM, DatasetDescriptor, DatasetProductRef,
 )
-from feedbax.contracts.effective_success import HeldTrainSubject, TerminalTrainSubject
+from feedbax.contracts.effective_success import CheckpointPublicationSource, HeldTrainSubject, TerminalTrainSubject
 from feedbax.contracts.jobs import (
     JobReceipt, ReplayAggregate, ReplayMean, ReplaySelection, ReplayTrial,
     StudioEvaluationCheckpoint, StudioEvaluationCheckpointGap,
@@ -65,14 +65,12 @@ from feedbax.contracts.trial_clock import TrialMeanSelection
 from feedbax.contracts.trial_record import StudioTrialReplayResponse, TrialReplayMean
 from feedbax.contracts.task_document import TaskSource, PythonTaskSelection, TaskDocument
 from feedbax.persistence.evaluation_trial_records import read_linear_state_track, read_trial_layout, read_trial_record
-from feedbax.persistence.checkpoint_selection import selected_coordinates
-from feedbax.persistence.best_selection import completion_score
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.content_retention import EVALUATE_ATTEMPT_PREFIX
 from feedbax.persistence.project_subject import imported_model_provenance, read_imported_model
 
 if TYPE_CHECKING:
-    from feedbax.execution.trial_record import SetChoice
+    from feedbax.execution.trial_record import SetChoices
     from feedbax.compiler.linear_state_geometry import LinearStatePoint
     from feedbax.component_registry import ComponentRegistry
     from feedbax.contracts.effective_success import BoundMember
@@ -101,11 +99,7 @@ class EvaluationRequestBinding(StrictModel):
             raise ValueError("A pinned Train subject requires its checkpoint selection")
         if self.terminal is not None and self.held is not None:
             raise ValueError("Evaluate pins one Train subject")
-        if self.held is not None and (
-            not isinstance(self.checkpoint, ProductRef) or self.held.producer.id != self.checkpoint.request_id
-            or tuple(item.pointer.completed_updates for item in self.held.checkpoints)
-            != evaluation_checkpoint_coordinates(self.checkpoint)
-        ):
+        if self.held is not None and not held_selects(self.held, self.checkpoint):
             raise ValueError("Held Train checkpoints differ from the selected updates")
         if self.model is not None and not is_synthesized_model_product(self.model):
             raise ValueError("Synthesize supplies one model without a selector")
@@ -294,36 +288,58 @@ def verify_synthesized_rollout(
     verify_rollout_trial_axis(store, manifest, effective)
 
 
-def best_bound_rank(subject: BestRank, binding: dict, *, root: Path | None = None) -> int:
+def best_bound_rank(subject: BestRank, binding: dict, *, store: ImmutableArtifactBlobProvider | None = None) -> int:
+    """The position of a ranked Evaluate's winner in its binding, which binds the winner's terminal Model; with
+    ``store``, each candidate's score is read again from its Train receipt."""
+    from feedbax.contracts.effective_success import read_success_object
+    from feedbax.persistence.train_metrics import final_metric_score
+
     evidence = binding["best_rank"]
     if (evidence["key"], evidence["rank"]) != (subject.key, subject.rank):
         raise ValueError("Best binding differs from the requested rank.")
     candidates = evidence["candidates"]
     scores = []
     for candidate, claim in zip(subject.candidates, candidates, strict=True):
-        completion = claim["completion"]
         score = claim["score"]
-        if (
-            completion["request_id"] != candidate.reference.request_id
-            or type(score) not in (int, float)
-            or (root is not None and completion_score(root, completion, subject.metric) != score)
-        ):
+        if type(score) not in (int, float):
             raise ValueError("Best binding differs from its authenticated candidate result.")
+        if store is not None:
+            pin = TerminalTrainSubject.model_validate(claim["terminal"])
+            success = read_success_object(pin.receipt, store.get_object)
+            request = candidate.reference.request_id
+            if success.request.id != request or final_metric_score(store, success, request, subject.metric) != score:
+                raise ValueError("Best binding differs from its authenticated candidate result.")
         scores.append(score)
     winner = subject.winner(scores)
-    if binding["completion"] != candidates[winner]["completion"]:
-        raise ValueError("Evaluate completion differs from the ranked Train subject.")
+    if binding["terminal"] != candidates[winner]["terminal"]:
+        raise ValueError("Evaluate subject differs from the ranked Train subject.")
     return winner
 
 
+def best_rank_metadata(subject: BestRank, binding: dict) -> dict:
+    """What a ranked Evaluate's manifest records of its ranking."""
+    evidence = binding["best_rank"]
+    return {
+        "rank": evidence["rank"], "key": evidence["key"],
+        "candidates": [
+            {
+                "request_id": candidate.reference.request_id,
+                "receipt_sha256": TerminalTrainSubject.model_validate(claim["terminal"]).receipt.sha256,
+                "score": claim["score"],
+            }
+            for candidate, claim in zip(subject.candidates, evidence["candidates"], strict=True)
+        ],
+    }
+
+
 def exact_evaluation_subject(
-    subject: ProductRef | BestRank, binding: dict, *, root: Path | None = None,
+    subject: ProductRef | BestRank, binding: dict, *, store: ImmutableArtifactBlobProvider | None = None,
 ) -> ProductRef:
     if isinstance(subject, ProductRef):
         if "best_rank" in binding:
             raise ValueError("Fixed Evaluate subject received Best evidence.")
         return subject
-    return subject.candidates[best_bound_rank(subject, binding, root=root)].reference
+    return subject.candidates[best_bound_rank(subject, binding, store=store)].reference
 
 
 def state_key(owner: str, symbol: str) -> str:
@@ -337,83 +353,64 @@ def evaluation_manifest_id(job_id: str) -> str:
     return f"{EVALUATE_ATTEMPT_PREFIX}{job_id}"
 
 
-def evaluation_subject_provenance(binding: dict) -> tuple[list[ParentRef], Provenance]:
-    """Project the exact Host edge into an Evaluate receipt without reselection."""
-    if selection := binding.get("checkpoint_selection"):
-        members = selection["members"]
-        metadata = {
-            "checkpoint_selection": {
-                "anchor": binding["dependency_job_id"],
-                **{key: selection[key] for key in ("requested", "selector_sha256", "lineage", "lineage_tip")},
-            },
-        }
-        if "live_evaluation_points" in binding:
-            _LIVE_POINTS.validate_python(binding["live_evaluation_points"])
-            metadata["live_evaluation_points"] = binding["live_evaluation_points"]
-        train = []
-        if "gaps" in selection:
-            closure = selection["closure"]
-            product = closure["product"]
-            metadata["checkpoint_selection"]["gaps"] = selection["gaps"]
-            metadata["checkpoint_selection"]["closure"] = {
-                "kind": closure["kind"],
-                "attempt": product["producer_job_id"],
-                "checkpoint": product["checkpoint"]["transaction_root_sha256"],
-            }
-            if closure["kind"] == "completion":
-                receipt = JobReceipt.model_validate(product["receipt"])
-                train.append(ParentRef(
-                    kind="TrainingRunManifest", id=receipt.manifest_id, role="coverage_closure",
-                    metadata={"manifest_sha256": receipt.manifest_sha256},
-                ))
-    else:
-        completion = binding["completion"]
-        members = [completion]
-        metadata = {}
-        receipt = JobReceipt.model_validate(completion["receipt"])
-        train = [ParentRef(
-            kind="TrainingRunManifest", id=receipt.manifest_id, role="subject",
-            metadata={"manifest_sha256": receipt.manifest_sha256},
-        )]
-        if best := binding.get("best_rank"):
-            metadata["best_rank"] = {
-                "rank": best["rank"], "key": best["key"],
-                "candidates": [
-                    {
-                        "attempt": claim["completion"]["producer_job_id"],
-                        "request_id": claim["completion"]["request_id"],
-                        "receipt_sha256": claim["completion"]["receipt"]["manifest_sha256"],
-                        "binding_sha256": claim["completion"]["binding_sha256"],
-                        "score": claim["score"],
-                    }
-                    for claim in best["candidates"]
-                ],
-            }
-    parents = []
-    for member in members:
-        point = member["checkpoint"]
-        attributes = {
-            "manifest_sha256": point["manifest_sha256"],
-            "completed_updates": point["completed_updates"],
-            "producer_job_id": point["run_id"],
-        }
-        if selection:
-            attributes.update({
-                "publication_cursor": member["publication_cursor"],
-                "binding_sha256": member["binding_sha256"],
-                "producer_request_id": member["request_id"],
-                "transaction_root_sha256": point["transaction_root_sha256"],
-            })
-        parents.append(ParentRef(
-            kind="TrainingCheckpointTransactionManifest", id=point["transaction_id"],
-            role="checkpoint", metadata=attributes,
-        ))
-    return train, Provenance(parents=parents, metadata=metadata)
+def live_points_metadata(binding: dict) -> list:
+    """The points a live Evaluate scored while its Train ran, as its manifest records them beside its checkpoints."""
+    _LIVE_POINTS.validate_python(binding["live_evaluation_points"])
+    return binding["live_evaluation_points"]
 
 
-def held_train_provenance(pin: HeldTrainSubject) -> tuple[list[ParentRef], Provenance]:
-    """Project pinned held Train checkpoints into an Evaluate receipt."""
-    return [], Provenance(
+def held_selects(pin: HeldTrainSubject, reference: object) -> bool:
+    """Whether held checkpoints are what a Train checkpoint ``reference`` selects: its requested updates, in order,
+    less the gaps, where a gap is allowed only for a series selector and only with the closure that accounts for it."""
+    if not isinstance(reference, ProductRef) or pin.producer.id != reference.request_id:
+        return False
+    requested = evaluation_checkpoint_coordinates(reference) or ()
+    held = tuple(item.pointer.completed_updates for item in pin.checkpoints)
+    if held == requested:
+        return True
+    return (
+        isinstance(reference.select, UpdateSeriesMember) and pin.closure is not None
+        and held == tuple(update for update in requested if update in set(held))
+    )
+
+
+def verify_held_closure(store: ImmutableArtifactBlobProvider, pin: HeldTrainSubject) -> None:
+    """Check the closure held checkpoints carry: its checkpoint is a retained publication of the producer, and a
+    completion's receipt is the Train's terminal at that checkpoint."""
+    from feedbax.persistence.checkpoint_publication import read_retained_checkpoint
+    from feedbax.persistence.evaluation_subject import verify_train_terminal
+
+    if (closure := pin.closure) is None:
+        return
+    read_retained_checkpoint(store, closure.checkpoint, pin.producer)
+    if closure.receipt is not None:
+        verify_train_terminal(store, closure.receipt, closure.checkpoint, closure.checkpoint.pointer.completed_updates)
+
+
+def held_train_provenance(
+    pin: HeldTrainSubject, requested: tuple[int, ...], store: ImmutableArtifactBlobProvider,
+) -> tuple[list[ParentRef], Provenance]:
+    """Project pinned held Train checkpoints into an Evaluate receipt: the publications it read, the updates it
+    requested, and, when some were not saved, those gaps and the closure that accounts for them."""
+    held = {source.pointer.completed_updates for source in pin.checkpoints}
+    selection: dict = {"requested": list(requested)}
+    train = []
+    if (closure := pin.closure) is not None:
+        selection["gaps"] = [
+            {"update": update, "reason": "checkpoint_unavailable"} for update in requested if update not in held
+        ]
+        selection["closure"] = {
+            "kind": closure.kind, "attempt": closure.checkpoint.pointer.run_id,
+            "checkpoint": closure.checkpoint.pointer.transaction_root_sha256,
+        }
+        if closure.receipt is not None:
+            from feedbax.contracts.manifest import load_manifest_bytes
+
+            train.append(ParentRef(
+                kind="TrainingRunManifest", id=load_manifest_bytes(store.get_object(closure.receipt)).id,
+                role="coverage_closure", metadata={"manifest_sha256": closure.receipt.sha256},
+            ))
+    return train, Provenance(
         parents=[
             ParentRef(
                 kind="TrainingCheckpointTransactionManifest", id=source.pointer.transaction_id, role="checkpoint",
@@ -427,9 +424,7 @@ def held_train_provenance(pin: HeldTrainSubject) -> tuple[list[ParentRef], Prove
             )
             for source in pin.checkpoints
         ],
-        metadata={"checkpoint_selection": {
-            "requested": [source.pointer.completed_updates for source in pin.checkpoints],
-        }},
+        metadata={"checkpoint_selection": selection},
     )
 
 
@@ -523,11 +518,14 @@ def verify_evaluation_receipt(
     if "terminal" in binding:
         from feedbax.persistence.evaluation_subject import read_terminal_train_subject, terminal_train_provenance
 
-        if not isinstance(subject, ProductRef) or not isinstance(subject.select, LastMember):
+        selected = exact_evaluation_subject(subject, binding, store=store)
+        if not isinstance(selected.select, LastMember):
             raise ValueError("Store terminal subject requires an authored last checkpoint")
         pin = TerminalTrainSubject.model_validate(binding["terminal"])
-        success, _ = read_terminal_train_subject(store, pin, subject.request_id)
+        success, _ = read_terminal_train_subject(store, pin, selected.request_id)
         train, provenance = terminal_train_provenance(pin, success)
+        if isinstance(subject, BestRank):
+            provenance.metadata["best_rank"] = best_rank_metadata(subject, binding)
         if manifest.input_training_runs != train or manifest.provenance != provenance or "placement" in manifest.metadata:
             raise ValueError("Evaluate receipt differs from its exact Store subject provenance")
         return result
@@ -535,51 +533,22 @@ def verify_evaluation_receipt(
         from feedbax.persistence.checkpoint_publication import read_retained_checkpoint
 
         pin = HeldTrainSubject.model_validate(binding["held"])
-        if (
-            not isinstance(subject, ProductRef) or pin.producer.id != subject.request_id
-            or tuple(item.pointer.completed_updates for item in pin.checkpoints)
-            != evaluation_checkpoint_coordinates(subject)
-        ):
+        if not held_selects(pin, subject):
             raise ValueError("Held Train checkpoints differ from the authored Evaluate subject")
         for source in pin.checkpoints:
             read_retained_checkpoint(store, source, pin.producer)
-        train, provenance = held_train_provenance(pin)
+        verify_held_closure(store, pin)
+        train, provenance = held_train_provenance(pin, evaluation_checkpoint_coordinates(subject), store)
+        live = "live_evaluation_points" in binding
+        if live:
+            provenance.metadata["live_evaluation_points"] = live_points_metadata(binding)
         if (
             manifest.input_training_runs != train or manifest.provenance != provenance
-            or manifest.metadata.get("placement", "ordinary") != "ordinary"
+            or manifest.metadata.get("placement", "ordinary") != ("live" if live else "ordinary")
         ):
             raise ValueError("Evaluate receipt differs from its exact held Train provenance")
         return result
-    selected_subject = exact_evaluation_subject(subject, binding)
-    if (coordinates := evaluation_checkpoint_coordinates(selected_subject)) is not None:
-        selection = binding["checkpoint_selection"]
-        members = selection["members"]
-        if (
-            list(coordinates) != selection["requested"]
-            or ("gaps" in selection and not isinstance(subject.select, UpdateSeriesMember))
-            or selected_coordinates(selection) != tuple(
-                member["checkpoint"]["completed_updates"] for member in members
-            )
-        ):
-            raise ValueError("Evaluate checkpoint selection differs from its authored coordinates.")
-        if "gaps" in selection:
-            members = [*members, selection["closure"]["product"]]
-    else:
-        members = [binding["completion"]]
-    if any(
-        member["request_id"] != selected_subject.request_id
-        for member in members
-    ):
-        raise ValueError("Evaluate checkpoint evidence differs from its admitted Train subject.")
-    train, provenance = evaluation_subject_provenance(binding)
-    if (
-        ("live_evaluation_points" in binding) != (manifest.metadata.get("placement") == "live")
-        or manifest.input_training_runs != train
-        or manifest.provenance.parents != provenance.parents
-        or manifest.provenance.metadata != provenance.metadata
-    ):
-        raise ValueError("Evaluate receipt differs from its accepted checkpoint provenance.")
-    return result
+    raise ValueError("Evaluate binding names no Train subject")
 
 
 def states_ref(manifest: EvaluationRunManifest) -> DatasetProductRef:
@@ -706,7 +675,7 @@ class EvaluationResult:
 
     def replay(
         self, show: ReplaySelection, *, checkpoint: int | None = None, replicate: int | None = None,
-        components: ComponentRegistry | None = None, set_choices: Sequence[SetChoice] | None = None,
+        components: ComponentRegistry | None = None, set_choices: Sequence[SetChoices] | None = None,
     ) -> StudioTrialReplayResponse:
         """Read trial records for one retained replicate and checkpoint, each naming the Set entries it got."""
         from feedbax.dataset_replicates import select_replicate
@@ -789,12 +758,21 @@ class EvaluationResult:
         if not isinstance(selection, dict) or selection["requested"] != requested:
             raise ValueError("The result does not cover the saved checkpoint rule.")
         objective_hash = rollout_objective_sha256(objective)
-        lineage = selection["lineage"]
-        if not lineage or len(set(lineage)) != len(lineage) or (
-            lineage[0] != selection["anchor"] or lineage[-1] != selection["lineage_tip"]
-        ):
-            raise ValueError("Invalid Evaluate checkpoint lineage.")
-        checkpoints = [_objective_checkpoint(parent) for parent in manifest.provenance.parents]
+        source = self._subject_input.evaluation_subject if self._subject_input is not None else None
+        if source is None:
+            raise ValueError("Evaluate result names no checkpoint lineage.")
+        cursors = {
+            (point.checkpoint.run_id, point.checkpoint.transaction_id): point.publication_cursor
+            for point in _LIVE_POINTS.validate_python(manifest.provenance.metadata.get("live_evaluation_points", ()))
+        }
+        checkpoints = [
+            _held_objective_checkpoint(source.producer.id, item).model_copy(update={
+                "publication_cursor": cursors.get((item.pointer.run_id, item.pointer.transaction_id)),
+            })
+            for item in source.checkpoints
+        ]
+        closing = (source.closure.checkpoint.pointer.run_id,) if source.closure is not None else ()
+        lineage = list(dict.fromkeys((*(checkpoint.job_id for checkpoint in checkpoints), *closing)))
         gaps = [StudioEvaluationCheckpointGap.model_validate(gap) for gap in selection.get("gaps", ())]
         updates = [checkpoint.completed_updates for checkpoint in checkpoints]
         if (
@@ -829,16 +807,12 @@ class EvaluationResult:
         )
 
 
-def _objective_checkpoint(parent: ParentRef) -> StudioEvaluationCheckpoint:
-    if parent.kind != "TrainingCheckpointTransactionManifest" or parent.role != "checkpoint":
-        raise ValueError("Evaluate provenance has an unexpected checkpoint parent.")
-    meta = parent.metadata
+def _held_objective_checkpoint(producer: str, source: CheckpointPublicationSource) -> StudioEvaluationCheckpoint:
+    pointer = source.pointer
     return StudioEvaluationCheckpoint(
-        job_id=meta["producer_job_id"], request_id=meta["producer_request_id"],
-        completed_updates=meta["completed_updates"],
-        transaction=JobReceipt(manifest_id=parent.id, manifest_sha256=meta["manifest_sha256"]),
-        transaction_root_sha256=meta["transaction_root_sha256"],
-        binding_sha256=meta["binding_sha256"], publication_cursor=meta["publication_cursor"],
+        job_id=pointer.run_id, request_id=producer, completed_updates=pointer.completed_updates,
+        transaction=JobReceipt(manifest_id=pointer.transaction_id, manifest_sha256=pointer.manifest_sha256),
+        transaction_root_sha256=pointer.transaction_root_sha256, binding_sha256=source.train_binding.sha256,
     )
 
 

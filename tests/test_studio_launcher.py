@@ -9,9 +9,9 @@ from urllib.request import urlopen
 import psutil
 import pytest
 
+from feedbax.contracts.refusal import Refused
 from feedbax.desktop.release import AppPaths
-from feedbax.host import HostClient, HostError, require_matching_host
-from feedbax.host import client as host_client
+from feedbax.host import HostClient, require_matching_host
 from feedbax.host.io import OWNER_ENV
 from feedbax.host.source import host_source
 from tests.support.hang import HANG_SECONDS
@@ -26,17 +26,16 @@ def _free_port() -> int:
         return probe.getsockname()[1]
 
 
-def test_a_host_of_different_source_bytes_is_refused(local_host, monkeypatch):
+def test_a_host_of_different_source_bytes_is_refused(local_host):
     """Caught: a client planning with one Feedbax while a Host of another computes."""
     host = local_host
     launched = host.ping()
     assert launched["source"] == host_source()
-    require_matching_host(host)
-    monkeypatch.setattr(host_client, "host_source", lambda: {**host_source(), "sha256": "0" * 64})
+    require_matching_host(host, host_source())
 
-    with pytest.raises(HostError) as error:
-        require_matching_host(host)
-    assert error.value.code == "source_differs"
+    with pytest.raises(Refused) as error:
+        require_matching_host(host, {**host_source(), "sha256": "0" * 64})
+    assert error.value.refusals[0].code == "source_differs"
     assert host_identity(host.ping()) == host_identity(launched)
 
 
@@ -65,7 +64,7 @@ def test_a_test_launcher_and_its_host_exit_with_the_test_runner(tmp_path):
         def answering():
             try:
                 return host.ping()["pid"]
-            except HostError:
+            except Refused:
                 return None
 
         def serving():

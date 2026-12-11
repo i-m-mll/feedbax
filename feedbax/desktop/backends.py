@@ -16,20 +16,21 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from threading import Lock
-
-from fastapi import HTTPException
+from threading import Event, Lock, Thread
 
 from feedbax._private_json import read_private_json, write_private_json
 from feedbax.backends import BackendProcess, BackendSupervisor
 from feedbax.contracts.base import StrictModel
-from feedbax.desktop.control import (
-    Endpoint, TicketFault, TicketRefused, _ControlRefused, bind_studio, call_control, call_ticket,
+from feedbax.contracts.refusal import (
+    BackendExited, BackendFailed, BackendUnavailable, Refused, RunningServiceDiffers, ServiceStopping, WindowMustReconnect,
+    declared_refusals,
 )
+from feedbax.desktop.control import Endpoint, bind_studio, call_control, call_ticket
 from feedbax.desktop.release import AppPaths, ServiceRuntime
-from feedbax.host import HostClient, HostError, require_matching_host
+from feedbax.host import HostClient, require_matching_host
 from feedbax.host.python import python_argv
 from feedbax.host.source import host_source
+from feedbax.process_state import IDLE_SECONDS
 from feedbax.project_environment import (
     ENVIRONMENT_VARIABLE, EnvironmentFailure, EnvironmentFault, StudioFeedbax, StudioRuntime, UvProject,
     environment_root, project_environment,
@@ -56,6 +57,8 @@ class BackendRecord(StrictModel):
     folders: tuple[OpenedFolder, ...]
     remote_runs: Path | None = None
     """The app's control socket, where its one owner of remote runs answers; None when the app has no machines."""
+    idle_seconds: float = IDLE_SECONDS
+    """How long nothing must use the backend before it may end."""
 
     @classmethod
     def read(cls, path: Path) -> BackendRecord:
@@ -73,9 +76,10 @@ class _Backend:
     record: BackendRecord
     process: BackendProcess
     lock: Lock = field(default_factory=Lock)
-    closed: TicketRefused | None = None
+    closed: Refused | None = None
     calls: set[socket.socket] = field(default_factory=set)
     """The ticket calls waiting on the backend, which closing it shuts down."""
+    ended: Event = field(default_factory=Event)
 
     def ticket(self, location: ProjectFolderLocation, declaration: str) -> dict:
         """The backend's ready state, waited for as long as the backend runs: its startup imports the project's
@@ -104,15 +108,15 @@ class _Backend:
         try:
             try:
                 return call_ticket(self.control, selected, timeout=None, connected=connected)
-            except (OSError, http.client.HTTPException, ValueError, KeyError) as error:
+            except (OSError, http.client.HTTPException, ValueError, KeyError, Refused) as error:
                 with self.lock:
                     closed = self.closed
                 if closed is not None:
                     raise _again(closed) from error
-                if isinstance(error, TicketRefused):
+                if isinstance(error, Refused):
                     raise
                 _LOG.warning("Project backend ticket failed: %s", error)
-                raise TicketRefused(TicketFault.BACKEND_FAILED) from error
+                raise Refused(BackendFailed()) from error
             finally:
                 with self.lock:
                     self.calls.difference_update(held)
@@ -123,14 +127,15 @@ class _Backend:
                     self.record = previous
             raise
 
-    def close(self, refusal: TicketRefused | None = None) -> None:
+    def close(self, refusal: Refused | None = None) -> None:
         """Refuse tickets from now on with ``refusal``, by default because the Service stops, and answer the ticket
         calls in flight with it."""
         with self.lock:
             if self.closed is not None:
                 return
-            self.closed = refusal if refusal is not None else TicketRefused(TicketFault.STOPPING)
+            self.closed = refusal if refusal is not None else Refused(ServiceStopping())
             calls = tuple(self.calls)
+        self.ended.set()
         for call in calls:
             with suppress(OSError):
                 call.shutdown(socket.SHUT_RDWR)
@@ -158,8 +163,8 @@ class _Phases:
             return function(*args)
 
 
-def _again(refusal: TicketRefused) -> TicketRefused:
-    return TicketRefused(refusal.fault, status=refusal.status, log=refusal.log, feedbax=refusal.feedbax)
+def _again(refusal: Refused) -> Refused:
+    return Refused(*refusal.refusals)
 
 
 def _error_log() -> Path | None:
@@ -177,19 +182,23 @@ def _error_log() -> Path | None:
 def _call(control: Path, action: str, body: dict, *, timeout: float) -> dict:
     try:
         return call_control(control, action, body=body, timeout=timeout)
-    except _ControlRefused as error:
-        raise HTTPException(error.status, str(error)) from error
     except (ConnectionError, FileNotFoundError, TimeoutError) as error:
-        raise HTTPException(503, "The project backend is unavailable.") from error
+        raise Refused(BackendUnavailable()) from error
 
 
 class Backends:
-    """One backend per uv project and one Host for the Studio home. A backend that exits ends alone, and the next
-    ticket for its environment starts another."""
+    """One backend per uv project and one Host for the Studio home. A backend that exits, or that no window, command
+    or job has used for ``idle_seconds``, ends alone, and the next ticket for its environment starts another.
+    ``holds_window`` says whether a scripted window is open on an environment's backend."""
 
-    def __init__(self, paths: AppPaths, runtime: ServiceRuntime, *, remote_runs: Path | None = None) -> None:
+    def __init__(
+        self, paths: AppPaths, runtime: ServiceRuntime, *, remote_runs: Path | None = None,
+        idle_seconds: float = IDLE_SECONDS, holds_window: Callable[[Path], bool] = lambda root: False,
+    ) -> None:
         self._paths = paths
         self._remote_runs = remote_runs
+        self._idle_seconds = idle_seconds
+        self._holds_window = holds_window
         self._uv = str(runtime.uv)
         self._frontend = runtime.frontend
         self._runtime = runtime
@@ -208,8 +217,10 @@ class Backends:
 
     def ticket(
         self, location: ProjectFolderLocation, declaration: str, *,
-        preparing: Callable[[], None], starting: Callable[[], None],
+        preparing: Callable[[], None], starting: Callable[[], None], routed: Callable[[Path], None] = lambda root: None,
     ) -> dict | None:
+        """The ready state of a ticket from the backend of the project's environment; ``routed`` hears that
+        environment's root before the backend is asked, while no backend of it can end."""
         root = environment_root(location.path)
         if root is None:
             return None
@@ -220,34 +231,37 @@ class Backends:
         try:
             with timed("the environment check"):
                 environment = project_environment(
-                    location.path, uv=self._uv, feedbax=self._feedbax, preparing=preparing,
+                    location.path, uv=self._uv, feedbax=self._feedbax, store=self._paths.cache / "bytecode",
+                    preparing=preparing,
                 )
             if isinstance(environment, EnvironmentFailure):
                 _LOG.info("%s", environment)
-                fault = (
-                    TicketFault.SYNC_FAILED if environment.fault is EnvironmentFault.NO_UV
-                    else TicketFault(environment.fault.value)
+                code = "sync_failed" if environment.fault is EnvironmentFault.NO_UV else environment.fault.value
+                refusal = declared_refusals()[code]
+                raise Refused(
+                    refusal(feedbax=str(environment.feedbax)) if environment.feedbax is not None and code == "feedbax_differs"
+                    else refusal(),
                 )
-                raise TicketRefused(fault, feedbax=environment.feedbax)
             if isinstance(environment, StudioRuntime):
                 return None
+            routed(root)
             with ThreadPoolExecutor(max_workers=1, thread_name_prefix="studio-host") as checks:
                 matching = checks.submit(timed.call, "the Host check", require_matching_host, HostClient(
                     self._paths.host, interpreter=self._runtime.host_interpreter(environment.interpreter),
-                ))
+                ), self._feedbax.source)
                 try:
                     with timed("the backend's start"):
                         backend = self._supervisor.serve(root, lambda: self._start(root, environment, starting))
                 except (OSError, ValueError) as error:
                     _LOG.warning("Could not start project backend: %s", error)
-                    raise TicketRefused(TicketFault.BACKEND_FAILED) from error
+                    raise Refused(BackendFailed()) from error
                 if backend is None:
-                    raise TicketRefused(TicketFault.STOPPING)
+                    raise Refused(ServiceStopping())
                 try:
                     matching.result()
-                except HostError as error:
+                except Refused as error:
                     _LOG.warning("Project Host check failed: %s", error)
-                    raise TicketRefused(TicketFault.HOST_DIFFERS) from error
+                    raise Refused(RunningServiceDiffers()) from error
             with timed("the backend's ticket"):
                 ready = backend.ticket(location, declaration)
             if ready["source"]["sha256"] != environment.source["sha256"]:
@@ -257,7 +271,7 @@ class Backends:
                     ready = backend.ticket(location, declaration)
                 if ready["source"]["sha256"] != environment.source["sha256"]:
                     _LOG.warning("The restarted backend of %s started from other Feedbax source.", root)
-                    raise TicketRefused(TicketFault.BACKEND_FAILED)
+                    raise Refused(BackendFailed())
             return ready
         finally:
             gate.release()
@@ -282,6 +296,7 @@ class Backends:
                 port=endpoint.port, generation=endpoint.generation, session=secrets.token_urlsafe(32),
                 frontend=self._frontend, preferences=self._paths.settings / "studio.json",
                 last_seen=self._paths.last_seen, folders=(), remote_runs=self._remote_runs,
+                idle_seconds=self._idle_seconds,
             )
             record.write(record_path)
 
@@ -304,17 +319,49 @@ class Backends:
             self._supervisor.watch(
                 root, process, f"studio-backend-{endpoint.port}",
                 before_exit=lambda result: backend.close(
-                    TicketRefused(TicketFault.BACKEND_EXITED, status=result, log=self._log)
-                    if isinstance(result, int) else TicketRefused(TicketFault.BACKEND_FAILED)
+                    Refused(BackendExited(status=result, **({"log": str(self._log)} if self._log is not None else {})))
+                    if isinstance(result, int) else Refused(BackendFailed())
                 ),
             )
+            Thread(
+                target=self._end_when_unused, args=(root, backend), name=f"studio-backend-{endpoint.port}-use",
+                daemon=True,
+            ).start()
             return backend
+
+    def _end_when_unused(self, root: Path, backend: _Backend) -> None:
+        """Ask ``backend`` whether it is unused each time it could be, and close it when it has ended. The question is
+        asked under the environment's gate, so that no ticket is being issued while it is decided, and not while a
+        scripted window is open on the backend."""
+        wait = self._idle_seconds
+        while not backend.ended.wait(wait):
+            wait = self._idle_seconds
+            gate = self._supervisor.gate(root)
+            if not gate.acquire(blocking=False):
+                continue
+            try:
+                if self._holds_window(root):
+                    continue
+                try:
+                    answer = call_control(backend.control, "end-unused", body={}, timeout=None)
+                except (OSError, http.client.HTTPException, ValueError, Refused) as error:
+                    _LOG.warning("Could not ask the backend of %s whether it is used: %s", root, error)
+                    continue
+                if not answer["ended"]:
+                    wait = answer["idle_in"]
+                    continue
+                if self._supervisor.discard(root, backend):
+                    _LOG.info("Ending the backend of %s, which nothing has used for %g s.", root, self._idle_seconds)
+                    backend.close()
+                return
+            finally:
+                gate.release()
 
     def represented(self, generation: str, body: dict) -> dict:
         for backend in self._supervisor.active():
             if backend.record.generation == generation:
                 return _call(backend.control, "represented-project", body, timeout=0.5)
-        raise HTTPException(409, "The project window needs to reconnect.")
+        raise Refused(WindowMustReconnect())
 
     def close(self) -> None:
         self._supervisor.close()

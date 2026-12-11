@@ -16,7 +16,7 @@ from feedbax.contracts.project import Project
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.contracts.store_check import CheckResult
 from feedbax.cli import main as cli_main
-from feedbax.host import HostError
+from feedbax.contracts.refusal import Refused
 from feedbax.jobs import JobService
 from feedbax.persistence.array_container import ArrayContainerError, ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -87,12 +87,10 @@ def test_accepted_saved_evaluate_recovers_committed_store_attempt(private_host, 
     admit(inline_host, token("retry-gate"), gate)
     wait_until(lambda: job_row(inline_host, gate.id, "running"))
     store = ImmutableArtifactBlobProvider(plan.store_path)
-    from feedbax.contracts.effective_success import INDEX_REF
-
-    previous_index = store.read_ref(INDEX_REF)
+    previous = SuccessView(store).attempt_refs()
     (stopped,) = submit("stop-before-publication").items
     assert jobs.stop((stopped.job_id,), "checkpoint")[0].job.status == "stopped"
-    assert store.read_ref(INDEX_REF) == previous_index
+    assert SuccessView(store).attempt_refs() == previous
     submission = submit("evaluate")
     (evaluate,) = submission.items
     assert evaluate.disposition == "admitted"
@@ -145,8 +143,8 @@ def test_accepted_saved_evaluate_recovers_committed_store_attempt(private_host, 
         def recovered():
             try:
                 return job_row(inline_host, attempt, "failed" if damage else "succeeded")
-            except HostError as error:
-                if error.code != "disconnected":
+            except Refused as error:
+                if error.refusals[0].code not in ("host_disconnected", "host_unanswered"):
                     raise
                 return None
 
@@ -167,8 +165,6 @@ def test_accepted_saved_evaluate_recovers_committed_store_attempt(private_host, 
 
 
 def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host, tmp_path, monkeypatch, capsys):
-    from feedbax.contracts.effective_success import INDEX_REF
-
     jobs, folders, plan, runs, train = _trained(inline_host, tmp_path, monkeypatch)
     project = PROJECT
     store = ImmutableArtifactBlobProvider(plan.store_path)
@@ -180,7 +176,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
     prior = wait_until(lambda: job_row(inline_host, first.job_id, "succeeded"))
     (evaluate,) = submit("evaluate").items
     attempt = evaluate.job_id
-    result = wait_until(lambda: job_row(inline_host, attempt, "succeeded"))
+    wait_until(lambda: job_row(inline_host, attempt, "succeeded"))
     committed = SuccessView(store).read_attempt(attempt)
     assert committed.receipt.supersedes.model_dump(mode="json") == prior["outcome"]["store_success"]
     attempt_roots = {evaluation_manifest_id(first.job_id), evaluation_manifest_id(attempt)}
@@ -201,7 +197,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
     train_raw = train_path.read_bytes()
     project_root = folders.root / project
     check = ["check", str(project_root), "--json"]
-    before = store.read_ref(INDEX_REF)
+    before = SuccessView(store).attempt_refs()
 
     def checked(args, status):
         capsys.readouterr()
@@ -220,7 +216,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
     try:
         report, diagnostics = checked(["--attempt", attempt], 1)
         assert report.findings[0].address == train_success.receipt.request.object.object_id
-        assert diagnostics[0]["path"] == str(producer_request)
+        assert report.findings[0].path == str(producer_request) and diagnostics == []
         assert any(finding.code == "check_incomplete" for finding in report.findings)
     finally:
         parked_request.rename(producer_request)
@@ -239,8 +235,8 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
         model_path.write_bytes(model_raw[:-1] + bytes([model_raw[-1] ^ 1]))
     try:
         checked(["--attempt", train["id"]], 1)
-        binding = next(edge["binding"] for edge in result["edges"] if edge["authenticated_completion"])
-        pin = TerminalTrainSubject.model_validate(binding["terminal"])
+        (launched,) = inline_host.jobs(job_id=attempt, include_launch=True)
+        pin = TerminalTrainSubject.model_validate(launched["launch"]["payload"]["canonical_request"]["terminal"])
         with pytest.raises(ArtifactBlobIntegrityError, match=model_array.sha256):
             read_terminal_train_subject(store, pin, runs["train"].request_id)
         new_definition = _definition()
@@ -249,9 +245,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
         new_plan = folders.read_plan(project, revision=None)
         new_evaluate = next(run for run in new_plan.plan.runs if run.kind == "evaluate")
         (new_reader,) = jobs.admit_plan(folders, new_plan, run_keys=(new_evaluate.key,), token=token("blocked")).items
-        assert new_reader.disposition == "admitted"
-        blocked = wait_until(lambda: job_row(inline_host, new_reader.job_id, "blocked"))
-        assert blocked["delivery"] == 0 and model_array.sha256 in blocked["outcome"]["error"]["message"]
+        assert new_reader.disposition == "rejected" and model_array.sha256 in new_reader.reason
         requests = {runs["train"].request_id, runs["evaluate"].request_id}
         attempts = jobs.read_plan_attempts(project=plan.project_id, store=plan.store_path, requests=requests)
         assert any(row.job_id == attempt and row.status == "succeeded"
@@ -265,9 +259,9 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
             train_path.write_bytes(damaged_train)
             report, diagnostics = checked(["--attempt", train["id"]], 1)
             assert [entry.address for entry in report.findings] == [train_slot.object_id]
-            assert [entry["path"] for entry in diagnostics] == [str(train_path)]
+            assert [entry.path for entry in report.findings] == [str(train_path)] and diagnostics == []
             assert train_path.read_bytes() == damaged_train
-            assert store.read_ref(INDEX_REF) == before
+            assert SuccessView(store).attempt_refs() == before
             requests = {runs["train"].request_id, runs["evaluate"].request_id}
             attempts = jobs.read_plan_attempts(project=plan.project_id, store=plan.store_path, requests=requests)
             (train_result,) = attempts.by_request[runs["train"].request_id]
@@ -332,8 +326,8 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
         for selection in (["--store"], ["--attempt", attempt], ["--attempt", prior["id"]], []):
             report, diagnostics = checked(selection, 1)
             assert [entry.address for entry in report.findings] == [states_binding.object_ref.object_id]
-            assert [entry["path"] for entry in diagnostics] == [str(path)]
-        assert path.read_bytes() == altered and store.read_ref(INDEX_REF) == before
+            assert [entry.path for entry in report.findings] == [str(path)] and diagnostics == []
+        assert path.read_bytes() == altered and SuccessView(store).attempt_refs() == before
         from feedbax.jobs import JobConflict
         from feedbax.persistence.store_damage import read_damage
 

@@ -17,7 +17,7 @@ from feedbax.persistence.train_metrics import metric_segments, read_metric_prefi
 from feedbax.planner.project_plan import RunKey
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import saved_step_guards
-from tests.support.host import job_row, token, wait_until
+from tests.support.host import job_row, resume, token, wait_until
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_stored_train_payload
 from tests.support.application_registry import application_registries
 
@@ -41,7 +41,7 @@ def _saved(folders, guards=(), *, name="guarded", evaluate=False):
         files.append({"kind": "step", "id": "evaluate", "step": managed_evaluation_step("train")})
     snapshot = folders.create_files(snapshot.project_id, StudioProjectCreateFiles.model_validate({
         "revision": snapshot.revision, "files": files,
-    })).snapshot
+    }))
     return folders.read_plan(snapshot.project_id, revision=snapshot.revision)
 
 
@@ -84,8 +84,8 @@ def test_a_guarded_run_until_then_resume_is_the_uninterrupted_request(inline_hos
     assert stopped["checkpoint"]["completed_updates"] == 6
 
     with pytest.raises(JobConflict, match="already at update 6"):
-        jobs.resume(first.job_id, token("behind"), guards=guards, until=6)
-    second = jobs.resume(first.job_id, token("resume-guarded"), guards=guards)
+        resume(jobs, reviewed, first.job_id, token("behind"), guards=guards, until=6)
+    second = resume(jobs, reviewed, first.job_id, token("resume-guarded"), guards=guards)
     failed = _finished(inline_host, second.job_id)
     assert failed["state"] == "failed"
     error = failed["outcome"]["error"]
@@ -98,7 +98,7 @@ def test_a_guarded_run_until_then_resume_is_the_uninterrupted_request(inline_hos
     saved = json.loads(step.read_text())
     del saved["guards"]
     step.write_text(json.dumps(saved))
-    third = jobs.resume(second.job_id, token("resume-unguarded"), guards=guards)
+    third = resume(jobs, reviewed, second.job_id, token("resume-unguarded"), guards=guards)
     done = _finished(inline_host, third.job_id)
     assert done["state"] == "succeeded", done["outcome"]
     assert done["request"] == request_id
@@ -162,6 +162,7 @@ def test_a_guard_holds_at_every_update_of_its_range_for_every_replicate():
 
 def test_a_launch_with_another_until_or_guards_attaches_to_the_live_attempt(inline_host, tmp_path):
     from tests.support.inline_host import deliveries_held
+    from tests.support.project_files import changing
 
     jobs = JobService(inline_host, application_registries())
     folders = _folders(tmp_path, "live")
@@ -169,7 +170,8 @@ def test_a_launch_with_another_until_or_guards_attaches_to_the_live_attempt(inli
     with deliveries_held():
         (live,) = jobs.admit_plan(folders, reviewed, run_keys=(_TRAIN,), token=token("first"), until=6).items
         step = reviewed.project_root / "steps" / "train.json"
-        step.write_text(json.dumps(json.loads(step.read_text()) | {"guards": [{"holds": "finite(train_loss)"}]}))
+        with changing(step):
+            step.write_text(json.dumps(json.loads(step.read_text()) | {"guards": [{"holds": "finite(train_loss)"}]}))
         guarded = folders.read_plan(reviewed.project_id, revision=None)
         assert guarded.plan.steps["default", "train"].guards
         (again,) = jobs.admit_plan(folders, guarded, run_keys=(_TRAIN,), token=token("second")).items
@@ -189,7 +191,7 @@ def test_a_segment_shorter_than_five_updates_rechecks_equal(inline_host, tmp_pat
     (first,) = jobs.admit_plan(folders, reviewed, run_keys=(_TRAIN,), token=token("until"), until=until).items
     assert first.disposition == "admitted", first.reason
     assert _finished(inline_host, first.job_id)["checkpoint"]["completed_updates"] == until
-    second = jobs.resume(first.job_id, token("resume"), guards=saved_step_guards(folders))
+    second = resume(jobs, reviewed, first.job_id, token("resume"), guards=saved_step_guards(folders))
     assert _finished(inline_host, second.job_id)["state"] == "succeeded"
     success, _ = _losses(reviewed.store_path, second.job_id)
     checked = recheck_train(ResultReplay(

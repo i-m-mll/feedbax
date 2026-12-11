@@ -7,8 +7,6 @@ import json
 import pytest
 
 from feedbax.cli import main
-from feedbax.contracts.jobs import JobReceipt
-from feedbax.contracts.manifest import canonical_manifest_path
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import ElementChange, PlanRequests, RunKey, compile_project, diff_plan_requests
 from feedbax.planner.plan_requests import dump_plan_requests, load_plan_requests
@@ -17,7 +15,7 @@ from feedbax.contracts.request_identity import decode_request, encode_request
 from feedbax.contracts.request_refs import BestRank, ProductRef
 from feedbax.contracts.studio_project import StudioProjectPatchBatch
 from feedbax.contracts.studio_subset import StudioSubsetToRowsRequest
-from feedbax.persistence.best_selection import rank_train_metric
+from feedbax.persistence.train_metrics import final_metric_score
 from feedbax.jobs import JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
@@ -228,12 +226,11 @@ def test_saved_grouped_best_binds_and_freezes_each_group(inline_host, tmp_path, 
             current if (current := job_row(inline_host, ids[run.key]))["outcome"] is not None else None
         ))
         assert row["state"] == "succeeded", row["outcome"]
-    scores = {}
-    for run in trains:
-        attempt = ids[run.key]
-        receipt = JobReceipt.model_validate(job_row(inline_host, attempt)["outcome"]["receipt"])
-        path = canonical_manifest_path("TrainingRunManifest", receipt.manifest_id, root=saved.store_path)
-        scores[run.key] = rank_train_metric(ImmutableArtifactBlobProvider(saved.store_path), path.read_bytes(), receipt, attempt, "train_loss").value
+    view = SuccessView(ImmutableArtifactBlobProvider(saved.store_path))
+    scores = {
+        run.key: final_metric_score(view.store, view.read_attempt(ids[run.key]).receipt, run.request_id, "train_loss")
+        for run in trains
+    }
 
     restart(inline_host)
     checked = service.read(project, revision=saved.revision)
@@ -248,7 +245,6 @@ def test_saved_grouped_best_binds_and_freezes_each_group(inline_host, tmp_path, 
         row.key.row: checked.evaluations.detail(RunKey(row.key.variant, row.key.step, row.key.row)).bound_subject
         for row in response.window_map.evaluations
     }
-    view = SuccessView(ImmutableArtifactBlobProvider(saved.store_path))
     expected = {}
     snapshots = []
     for group in groups:
@@ -262,7 +258,7 @@ def test_saved_grouped_best_binds_and_freezes_each_group(inline_host, tmp_path, 
             assert bound_subject.producer_job_id == ids[winner] and bound_subject.completed_updates == 4
             proof, = view.read_attempt(ids[run.key]).receipt.inputs["subject"]
             assert len(proof.evaluation_subject.ranked_candidates) == 2
-            assert [claim.attempt for claim in proof.evaluation_subject.ranked_candidates] == [
+            assert [view.read_receipt(claim.receipt).attempt for claim in proof.evaluation_subject.ranked_candidates] == [
                 ids[candidate] for candidate in candidates
             ]
             digests.add(bound_subject.selection_sha256)
@@ -279,12 +275,10 @@ def test_saved_grouped_best_binds_and_freezes_each_group(inline_host, tmp_path, 
         roots=(ReceiptRoot(receipt=success.ref),), include_ancestry=True,
     ))
     for candidate in bound.evaluation_subject.ranked_candidates:
-        assert candidate.receipt in closure and candidate.checkpoint.train_binding in closure
-        assert candidate.producer.object in closure and candidate.checkpoint.transaction in closure
+        assert candidate.receipt in closure and view.read_receipt(candidate.receipt).request.object in closure
     primary, other = bound.evaluation_subject.ranked_candidates
-    swapped = primary.model_copy(update={"receipt": other.receipt, "attempt": other.attempt})
-    changed = bound.evaluation_subject.model_copy(update={"ranked_candidates": (swapped, other)})
-    with pytest.raises(ValueError, match="exact checkpoint"):
+    changed = bound.evaluation_subject.model_copy(update={"ranked_candidates": (other, other)})
+    with pytest.raises(ValueError, match="different candidate"):
         evaluation_subject_objects(
             view.store, decoded, decoded.inputs["subject"][0], bound.model_copy(update={"evaluation_subject": changed}),
         )
@@ -299,7 +293,7 @@ def test_saved_grouped_best_binds_and_freezes_each_group(inline_host, tmp_path, 
     with pytest.raises(ProjectFolderInvalid, match="every Best rank"):
         service.subset_to_rows(project, body.model_copy(update={"attempts": attempts[1:]}))
     recipe = service.subset_to_rows(project, body)
-    snapshot = folders.patch_snapshot(project, StudioProjectPatchBatch(revision=recipe.revision, files=recipe.files))
+    snapshot = folders.read(project, revision=folders.patch(project, StudioProjectPatchBatch(revision=recipe.revision, files=recipe.files)).revision)
     rows = snapshot.project.steps["baseline"].inputs["subject"].where.bound_ranks
     assert [(row.key, row.variant, row.row) for row in rows] == [
         (key, winner.variant, winner.row) for key, winner in expected.items()

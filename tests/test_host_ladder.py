@@ -1,0 +1,238 @@
+"""The conversion of a Host database written before the ladder, and the refusal of one this code cannot read.
+
+`tests/fixtures/host_ladder` was made once, on the code before the ladder, by running on a local Host a Train with
+checkpoints whose first delivery was lost before it was accepted and requeued, which was then interrupted and
+resumed; a live Evaluate of its checkpoints and an ordinary one; and a job that printed and failed. It holds the
+database as an SQL dump, the Host's `deliveries/`, and the project with the files of its Store that these reads
+open. `@ROOT@` stands for the directory they were made in, and `@CHECKOUT@` for the checkout the workers ran from.
+Nothing regenerates or edits them.
+
+A step of the ladder adds an assertion only for something a job shows after conversion that would differ if the
+step were wrong and that no assertion here catches. Its expected value is a literal read from the dump or a
+property; never a recorded reply, and never the step's own statement run on the unconverted database.
+"""
+
+from contextlib import closing
+from pathlib import Path
+import json
+import shutil
+import sqlite3
+
+import pytest
+
+from feedbax.contracts.refusal import Refused
+from feedbax.host import frames, ladder, logs
+from feedbax.host.store import Store, jobs_written_to_store
+
+FIXTURE = Path(__file__).parent / "fixtures" / "host_ladder"
+HOST = Path("local-home", "state", "host")
+PROJECT = "external-2dc5de466b347c9205dcd326a8da934bd30aaa80df2ff8afbe0c14cbc76aea44"
+PRODUCER = "5a72f4fe31584b099a0e6d7edb0b9ee3"
+LIVE_EVALUATE = "518dfb06dc824929a593ba470317c165"
+ORDINARY_EVALUATE = "30289faa9cbe4ba4915abc4ba6829b08"
+RESUMED = "9c8c565595f94fcfbc11306212a657bf"
+FAILING = "failing"
+
+
+def _restored(root: Path) -> Path:
+    """The fixture's database at `root`, at the version the code before the ladder left it."""
+    def text(path: Path) -> str:
+        return path.read_text().replace("@ROOT@", str(root))
+
+    host = root / HOST
+    shutil.copytree(FIXTURE / "projects", root / "projects")
+    shutil.copytree(FIXTURE / "deliveries", host / "deliveries")
+    for path in (host / "deliveries").rglob("*"):
+        if path.is_file():
+            path.write_text(text(path))
+    database = host / "host.sqlite"
+    with closing(sqlite3.connect(database)) as db:
+        db.executescript(text(FIXTURE / "host.sql"))
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 0
+    return database
+
+
+def _schema(db: sqlite3.Connection) -> dict:
+    """What a statement of the Host can observe of a database's schema, whatever order its columns were added in."""
+    def normal(sql: str) -> str:
+        return " ".join(sql.replace("IF NOT EXISTS ", "").replace('"', "").split())
+
+    tables = [name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+    return {
+        "columns": {table: sorted(tuple(row)[1:] for row in db.execute(f"PRAGMA table_xinfo({table})")) for table in tables},
+        "indexes and triggers": sorted(
+            (kind, name, normal(sql)) for kind, name, sql in db.execute(
+                "SELECT type, name, sql FROM sqlite_master WHERE type IN ('index', 'trigger') AND sql IS NOT NULL"
+            )
+        ),
+    }
+
+
+def test_a_database_written_before_the_ladder_converts_to_the_schema_of_a_new_one_and_keeps_its_jobs(tmp_path):
+    database = _restored(tmp_path)
+    host = Store(database)
+    with closing(host.db):
+        assert {
+            job["id"]: (job["state"], job["submitted_at_ms"], job["ended_at_ms"])
+            for job in host.jobs(project=None, request=None, job_id=None, include_launch=False)
+        } == {
+            PRODUCER: ("interrupted", 1796962660347, 1796962666788),
+            LIVE_EVALUATE: ("succeeded", 1796962660350, 1796962675848),
+            ORDINARY_EVALUATE: ("succeeded", 1796962660351, 1796962676694),
+            RESUMED: ("succeeded", 1796962666887, 1796962671694),
+            FAILING: ("failed", 1796962676698, 1796962676782),
+        }
+        for update, root in ((6, PRODUCER), (8, RESUMED)):
+            exported = host.checkpoint_for_export(
+                job_id=RESUMED, project=PROJECT, manifest_root=str(tmp_path / "projects/ladder/results"), update=update,
+            )
+            assert exported["completed_updates"] == update
+            assert exported["checkpoint_root"] == str(tmp_path / "projects/ladder/results/checkpoints" / root)
+        directory = database.parent / frames.DIRECTORY
+        for job, updates in ((PRODUCER, 4), (RESUMED, 8)):
+            frame = frames.latest(host.db, directory, job)
+            assert (frame["job_id"], frame["completed_updates"], "trajectory" in frame) == (job, updates, True)
+        assert frames.latest(host.db, directory, ORDINARY_EVALUATE) is None
+        frames.path(directory, RESUMED).unlink()
+        assert frames.latest(host.db, directory, RESUMED)["job_id"] == PRODUCER
+        assert not host.db.execute("SELECT 1 FROM events WHERE kind='frame' AND data LIKE '%trajectory%'").fetchall()
+        assert logs.read(database.parent / logs.DELIVERIES / FAILING)["text"].splitlines() == ["out line", "err line"]
+        converted = _schema(host.db)
+    new = Store(tmp_path / "new.sqlite")
+    with closing(new.db):
+        assert converted == _schema(new.db)
+
+
+def test_a_database_at_a_version_this_code_does_not_know_is_refused(tmp_path):
+    database = tmp_path / "host.sqlite"
+    Store(database).db.close()
+    with closing(sqlite3.connect(database)) as db:
+        db.execute(f"PRAGMA user_version={ladder.VERSION + 1}")
+    with pytest.raises(Refused) as refused:
+        Store(database)
+    assert refused.value.refusals[0].code == "host_database_unknown"
+    with pytest.raises(Refused) as refused:
+        jobs_written_to_store(database, "store", since=None, until=None)
+    assert refused.value.refusals[0].code == "host_database_unknown"
+
+
+def test_the_store_command_refuses_a_database_the_host_has_not_converted(tmp_path):
+    database = _restored(tmp_path)
+    with pytest.raises(Refused) as refused:
+        jobs_written_to_store(database, "store", since=None, until=None)
+    assert refused.value.refusals[0].code == "host_database_unconverted"
+
+
+def test_a_train_queued_under_the_earlier_launch_ends_with_an_outcome_that_says_to_run_it_again(tmp_path):
+    database = _restored(tmp_path)
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute(
+            """INSERT INTO jobs(id, project, request, launch, slot, data, state)
+               SELECT 'queued-train', project, request, launch, slot, data, 'queued' FROM jobs WHERE id=?""",
+            (PRODUCER,),
+        )
+    host = Store(database)
+    with closing(host.db):
+        (job,) = host.jobs(project=None, request=None, job_id="queued-train", include_launch=False)
+        assert (job["state"], job["outcome"]["error"]["code"]) == ("failed", "admitted_by_earlier_release")
+        assert job["ended_at_ms"] is not None
+
+
+def test_a_collected_attempts_row_is_deleted_and_its_continuation_kept(tmp_path):
+    database = _restored(tmp_path)
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute(
+            """INSERT INTO jobs(id, project, request, launch, slot, data, state)
+               SELECT 'collected', project, request, launch, slot, json_set(data, '$.collected_train', json('true')),
+                      'stopped' FROM jobs WHERE id=?""",
+            (PRODUCER,),
+        )
+        db.execute("INSERT INTO events(job, project, kind, data, time) SELECT 'collected', project, 'terminal', '{}', 0 FROM jobs WHERE id=?", (PRODUCER,))
+        db.execute(
+            """INSERT INTO jobs(id, project, request, launch, slot, continues, data, state)
+               SELECT 'continuation', project, request, launch, slot, 'collected', data, 'succeeded' FROM jobs WHERE id=?""",
+            (PRODUCER,),
+        )
+        db.execute("INSERT INTO edges(job, parent, publication, satisfied) VALUES (?, 'collected', '', 1)", (ORDINARY_EVALUATE,))
+    host = Store(database)
+    with closing(host.db):
+        assert host.jobs(project=None, request=None, job_id="collected", include_launch=False) == []
+        (continuation,) = host.jobs(project=None, request=None, job_id="continuation", include_launch=False)
+        assert continuation["continues"] is None
+        (evaluate,) = host.jobs(project=None, request=None, job_id=ORDINARY_EVALUATE, include_launch=False)
+        assert "collected" not in {edge["job_id"] for edge in evaluate["edges"]}
+        assert host.db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_a_reuse_of_a_collected_attempt_keeps_its_reservation(tmp_path):
+    database = _restored(tmp_path)
+    with closing(sqlite3.connect(database)) as db, db:
+        # The ordinary Evaluate stands for a collected attempt's row, which a later admission reused.
+        db.execute(
+            "UPDATE jobs SET data=json_set(data, '$.collected_evaluate', json('true')) WHERE id=?", (ORDINARY_EVALUATE,),
+        )
+        db.execute(
+            """INSERT INTO jobs(id, project, request, launch, slot, data, state, outcome)
+               SELECT 'reused', project, request, launch, slot, json_remove(data, '$.collected_evaluate'), 'reused',
+                      json_object('outcome', 'reused', 'retained_attempt', id) FROM jobs WHERE id=?""",
+            (ORDINARY_EVALUATE,),
+        )
+        db.execute(
+            """INSERT INTO deferred_reuses(job, attempt, receipt, policy, threshold_seconds, roots, confirmed)
+               SELECT 'reused', id, json_extract(outcome, '$.store_success'), 'selected', 0, '{}', 1
+               FROM jobs WHERE id=?""",
+            (ORDINARY_EVALUATE,),
+        )
+    host = Store(database)
+    with closing(host.db):
+        assert host.jobs(project=None, request=None, job_id=ORDINARY_EVALUATE, include_launch=False) == []
+        (reused,) = host.jobs(project=None, request=None, job_id="reused", include_launch=False)
+        assert (reused["state"], reused["outcome"]["retained_attempt"]) == ("reused", ORDINARY_EVALUATE)
+        assert [tuple(row) for row in host.db.execute("SELECT attempt FROM deferred_reuses WHERE job='reused'")] == [(ORDINARY_EVALUATE,)]
+        assert host.db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_a_continuation_in_the_new_launch_form_of_an_old_form_attempt_is_read_at_each_update(tmp_path):
+    """Caught: export and live placement refusing a Train lineage whose continuation was launched in the form without
+    `spec` while the attempt it resumes was launched with it, as a continuation that changed its bound input."""
+    import json
+
+    from feedbax.persistence.checkpoint_selection import CheckpointSelection
+
+    database = _restored(tmp_path)
+    host = Store(database)
+    with closing(host.db):
+        launch = json.loads(host.get(RESUMED)["launch"])
+        del launch["payload"]["spec"]
+        with host.db:
+            host.db.execute("UPDATE jobs SET launch=? WHERE id=?", (json.dumps(launch), RESUMED))
+        root = tmp_path / "projects/ladder/results"
+        for update, attempt in ((6, PRODUCER), (8, RESUMED)):
+            exported = host.checkpoint_for_export(job_id=RESUMED, project=PROJECT, manifest_root=str(root), update=update)
+            assert exported["checkpoint_root"] == str(root / "checkpoints" / attempt)
+        bound = host._completion_candidate(PRODUCER, CheckpointSelection((6, 8), False), tip=RESUMED).binding
+        assert [member["producer_job_id"] for member in bound["checkpoint_selection"]["members"]] == [PRODUCER, RESUMED]
+
+
+def test_a_train_continued_from_a_completion_keeps_its_predecessor(tmp_path):
+    database = _restored(tmp_path)
+    completion = {
+        "producer_job_id": PRODUCER, "request_id": "train:predecessor",
+        "checkpoint": {"completed_updates": 8}, "receipt": {}, "binding_sha256": "0" * 64, "files": [],
+    }
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute(
+            """INSERT INTO jobs(id, project, request, launch, slot, data, state)
+               SELECT 'continuation', project, request, launch, slot, data, 'succeeded' FROM jobs WHERE id=?""",
+            (RESUMED,),
+        )
+        db.execute(
+            "INSERT INTO edges VALUES ('continuation', ?, '', 1, 1, ?)",
+            (PRODUCER, json.dumps({"dependency_job_id": PRODUCER, "completion": completion})),
+        )
+    host = Store(database)
+    with closing(host.db):
+        (job,) = host.jobs(project=None, request=None, job_id="continuation", include_launch=False)
+        assert job["data"]["checkpoint_source"] == {
+            "job_id": PRODUCER, "request_id": "train:predecessor", "completed_updates": 8,
+        }

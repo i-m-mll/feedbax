@@ -20,7 +20,7 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
     import httpx
 
     from feedbax.desktop.connection import SessionRefused, open_window
-    from feedbax.desktop.control import TicketFault, TicketRefused
+    from feedbax.contracts.refusal import Refused, ServiceStopping
     from feedbax.desktop.release import SERVICE_PROTOCOL, addressed_home
     from feedbax.desktop.service import ServiceFailed, StudioNotRunning, await_install, service_at
 
@@ -29,9 +29,10 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
     where = str(cwd / project)
     addressed = addressed_home(home)
 
-    def refuse(code: str, detail: str) -> int:
-        output.error(code, detail, path=where, address=where)
-        return 2
+    def refuse(refusal) -> int:
+        from feedbax.contracts.refusal import Place
+
+        return output.refused(refusal.within(Place(file=where)))
 
     states: list[str] = []
 
@@ -69,8 +70,8 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
         while True:
             try:
                 return send()
-            except TicketRefused as refused:
-                if refused.fault != TicketFault.STOPPING:
+            except Refused as refused:
+                if not any(isinstance(item, ServiceStopping) for item in refused.refusals):
                     raise
             except (FileNotFoundError, ConnectionRefusedError):
                 pass
@@ -80,28 +81,38 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
 
     try:
         response = settled()
-    except StudioNotRunning as error:
-        return refuse("studio_not_running", str(error))
-    except ServiceFailed as error:
-        return refuse("service_failed", str(error))
-    except TicketRefused as error:
-        return refuse(f"ticket_{error.fault}", f"Studio refused the project: {error}.")
-    except TimeoutError as error:
-        if not states:
-            return refuse("studio_unreachable", f"Studio did not answer: {error}")
-        return refuse(
-            "ticket_waiting",
-            f"Studio was still {states[-1]} the project's backend after {_TICKET_SECONDS} s without a word.",
-        )
-    except (SessionRefused, httpx.HTTPError, OSError) as error:
-        return refuse("studio_unreachable", f"Studio did not answer: {error}")
-    if isinstance(response, _Protocol):
-        return refuse(
-            "protocol_differs", f"the Studio Service speaks protocol {response}; this command speaks {SERVICE_PROTOCOL}.",
-        )
-    if isinstance(response, str):
-        return refuse("command_failed", response)
-    return response
+    except (StudioNotRunning, ServiceFailed, Refused, TimeoutError, SessionRefused, httpx.HTTPError, OSError) as error:
+        response = error
+    if isinstance(response, int) and not isinstance(response, _Protocol):
+        return response
+    from feedbax.contracts.refusal import Place
+
+    return output.refused(_refusal(response, states).within(Place(file=where)))
+
+
+def _refusal(answer: BaseException | _Protocol | str, states: list[str]):
+    """Why the command has no exit code from the project's backend: what reaching it raised, the protocol of a Service
+    that is not this command's, or what the backend answered in its place."""
+    from feedbax.contracts import refusal
+    from feedbax.contracts.refusal import Refused
+    from feedbax.desktop.release import SERVICE_PROTOCOL
+    from feedbax.desktop.service import ServiceFailed, StudioNotRunning
+
+    match answer:
+        case StudioNotRunning():
+            return refusal.StudioNotRunning(detail=str(answer))
+        case ServiceFailed():
+            return refusal.ServiceFailed(detail=str(answer))
+        case Refused():
+            return answer.refusals[0]
+        case TimeoutError() if states:
+            return refusal.TicketWaiting(state=states[-1], seconds=_TICKET_SECONDS)
+        case BaseException():
+            return refusal.StudioUnreachable(detail=str(answer))
+        case _Protocol():
+            return refusal.ProtocolDiffers(service=int(answer), client=SERVICE_PROTOCOL)
+        case str():
+            return refusal.CommandFailed(detail=answer)
 
 
 class _Protocol(int):

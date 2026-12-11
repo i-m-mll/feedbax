@@ -8,7 +8,7 @@ from feedbax.compiler.model_attachment import resolve_effective_model
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.model_attachment import MODEL_DIFFERENCE_BATCHES
 from feedbax.contracts.project import Project
-from feedbax.planner.project_plan import ProjectPlanMemo, RunKey, compile_project
+from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.contracts.project_sweep import Sweep, SweepExpansionError, axis_to_list, expand_sweep, model_field_path
 from feedbax.contracts.request_identity import decode_request
 from tests.support.application_registry import application_registries, installed_component_registry, new_application_registry_bundle
@@ -17,6 +17,7 @@ from tests.support.saved_project import save_project
 from tests.support.document_train_pair import authored, document_project
 from tests.support.model_documents import read_changed_model
 from tests.support.model_document_plan import add_attachment, attachment_address, attachment_owner, model_controller
+from tests.support.incremental_compile import Incremental
 
 
 __all__ = ("authored",)
@@ -128,10 +129,10 @@ def test_addressed_rules_list_conversion_and_scoped_variant(authored):
             "draws": {"first": 0.4, "second": 0.5},
         }},
     }
-    memo = ProjectPlanMemo()
+    incremental = Incremental()
 
     def requests():
-        plan = compile_project(Project.model_validate(raw), application_registries(), memo=memo)
+        plan = incremental(Project.model_validate(raw), application_registries())
         assert not plan.diagnostics
         trains = [run for run in plan.runs if run.key.step == "train"]
         assert {
@@ -159,7 +160,7 @@ def test_addressed_rules_list_conversion_and_scoped_variant(authored):
 
     missing = deepcopy(raw)
     missing["documents"][_TRAINED]["differences"] = {}
-    plan = compile_project(Project.model_validate(missing), application_registries(), memo=memo)
+    plan = incremental(Project.model_validate(missing), application_registries())
     assert len(plan.diagnostics) == 2
     assert all(
         (problem.document, model_field_path(problem.model_address)) == (_TRAINED, target) for problem in plan.diagnostics

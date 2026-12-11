@@ -24,14 +24,17 @@ sweep of leaked processes and the `real_process` marker's rule.
 """
 
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from functools import cache
 import asyncio
+import gc
 import itertools
+import json
 import os
 from pathlib import Path
 import signal
+import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -41,11 +44,14 @@ from typing import TYPE_CHECKING, TypeVar
 
 import pytest
 
-from feedbax.host import AdmissionItem, HostClient, HostError, Job, Launch
+from feedbax.contracts.refusal import Refused
+from feedbax.host import AdmissionItem, HostClient, Job, Launch
 from feedbax.host import client as _client_module
 from feedbax.desktop.release import AppPaths
+from feedbax.file_feed import process_files as _process_files
 from feedbax.home import HOME_VARIABLE
 from feedbax.host.io import OWNER_ENV
+from feedbax.host.protocol import HostCursor
 from scripts.full_suite import PROCESS_MARKS
 from tests.support.hang import HANG_SECONDS
 
@@ -53,6 +59,25 @@ from tests.support.hang import HANG_SECONDS
 def no_guards(_project: str, _step: str) -> tuple:
     """A Resume's step guards when its step has none."""
     return ()
+
+
+def resume(jobs, plan, job_id: str, token: str, *, guards=no_guards, remote=None, **options):
+    """Resume attempt ``job_id`` as the page does: naming the saved row of ``plan`` whose request it ran, with
+    the guards ``guards`` reads for its step; through ``remote``'s machines when given."""
+    from feedbax.jobs import resumed_run
+    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+    from feedbax.persistence.train_job import read_named_train_job
+
+    rows = [row for row in jobs.host.jobs(job_id=job_id) if row["project"] == plan.project_id]
+    request = rows[0]["request"] if rows else read_named_train_job(
+        ImmutableArtifactBlobProvider(plan.store_path), job_id,
+    ).request.id
+    (key,) = [run.key for run in plan.plan.runs if run.request_id == request]
+    run = resumed_run(plan, key)
+    step = tuple(guards(run.project, key.step))
+    if remote is not None:
+        return remote.resume(jobs, run, job_id, token, guards=step, **options)
+    return jobs.resume(run, job_id, token, guards=step, **options)
 
 if TYPE_CHECKING:
     from tests.support.inline_host import InlineHost
@@ -92,8 +117,8 @@ def _client(root: Path) -> HostClient:
 def _answering(root: Path) -> int | None:
     try:
         return _client(root).ping()["pid"]
-    except HostError as error:
-        if error.code != "disconnected":
+    except Refused as error:
+        if error.refusals[0].code not in ("host_disconnected", "host_unanswered"):
             raise
         return None
 
@@ -199,8 +224,8 @@ def restart(host: HostClient) -> None:
         def new_pid():
             try:
                 pid = host.ping()["pid"]
-            except HostError as error:
-                if error.code != "disconnected":
+            except Refused as error:
+                if error.refusals[0].code not in ("host_disconnected", "host_unanswered"):
                     raise
                 return None
             return pid if pid != before else None
@@ -234,10 +259,11 @@ def wait_until(read: Callable[[], T]) -> T:
             )
         if listening is not None and cursor is not None:
             try:
-                cursor = listening.events(cursor, limit=1, wait=_LISTEN_SECONDS, start_host=False)["head"]
+                page = listening.events(cursor, limit=1, wait=_LISTEN_SECONDS, start_host=False)
+                cursor = page["head"] if "head" in page else page["cursor"]
                 continue
-            except HostError as error:
-                if error.code != "disconnected":
+            except Refused as error:
+                if error.refusals[0].code not in ("host_disconnected", "host_unanswered"):
                     raise
                 cursor = None
         time.sleep(_STEP_SECONDS)
@@ -278,11 +304,16 @@ HELD_UNTIL_STOPPED = "import threading\nthreading.Event().wait()\n"
 """Source of a job that holds its slot until it is stopped."""
 
 
-def _head(client: HostClient) -> int | None:
+def stream_start(host: HostClient) -> HostCursor:
+    """The cursor before the first event of the Host's current database."""
+    return {"instance": host.ping()["stream_id"], "position": 0}
+
+
+def _head(client: HostClient) -> HostCursor | None:
     try:
-        return client.events(0, limit=1, start_host=False)["head"]
-    except HostError as error:
-        if error.code != "disconnected":
+        return client.events(None, start_host=False)["cursor"]
+    except Refused as error:
+        if error.refusals[0].code not in ("host_disconnected", "host_unanswered"):
             raise
         return None
 
@@ -292,7 +323,7 @@ def _live_jobs(client: HostClient | None) -> str:
         return "No Host was being followed."
     try:
         live = [f"{job['id']}: {job['state']}" for job in client.jobs() if job["outcome"] is None]
-    except HostError as error:
+    except Refused as error:
         return f"The Host did not answer: {error}."
     return f"Live jobs: {', '.join(live) or 'none'}."
 
@@ -302,6 +333,24 @@ def host_home(host: HostClient) -> Path:
     home = host.root.parents[1]
     assert AppPaths.resolve(instance_root=home).host == host.root, f"The Host at {host.root} belongs to no home."
     return home
+
+
+def vm_steps(db: sqlite3.Connection, operation: Callable[[], T]) -> tuple[int, T]:
+    """The SQLite virtual-machine steps `operation` takes on `db`, and what it returned; the measure of the Host's
+    count tests."""
+    steps = 0
+
+    def step() -> int:
+        nonlocal steps
+        steps += 1
+        return 0
+
+    db.set_progress_handler(step, 1)
+    try:
+        value = operation()
+    finally:
+        db.set_progress_handler(None, 0)
+    return steps, value
 
 
 def token(name: str) -> str:
@@ -344,6 +393,16 @@ def admit(host, token, *jobs):
 def job_row(host, name, state=None):
     rows = host.jobs(job_id=name)
     return rows[0] if rows and (state is None or rows[0]["state"] == state) else None
+
+
+def evaluation_points(host, job_id: str) -> list[dict]:
+    """The points the live Evaluate `job_id` accepted, in the order accepted, each with the cursor of the checkpoint
+    publication it scores."""
+    with closing(sqlite3.connect(host.root / "host.sqlite")) as db:
+        rows = db.execute(
+            "SELECT publication_cursor, data FROM evaluation_points WHERE evaluation=? ORDER BY rowid", (job_id,)
+        ).fetchall()
+    return [json.loads(data) | {"publication_cursor": cursor} for cursor, data in rows]
 
 
 def ended(host, job_id) -> dict:
@@ -552,6 +611,40 @@ def _no_follower_left() -> Iterator[None]:
     left = [thread for thread in threading.enumerate() if thread.name == FOLLOWER_THREAD and thread not in before]
     if left:
         pytest.fail(f"The test left {len(left)} {FOLLOWER_THREAD} thread(s) running; close each JobActivity.")
+
+
+_watched_before: pytest.StashKey[frozenset[str]] = pytest.StashKey()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_setup(item: pytest.Item) -> Iterator[None]:
+    try:
+        return (yield)
+    finally:
+        item.stash[_watched_before] = _watched()
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> Iterator[None]:
+    """Fail a test that leaves the process's file source watching what it read: what a reader watched leaves with it.
+    What a wider fixture holds was watched when the test's setup ended. Outermost, so that the captured log records,
+    whose tracebacks hold the frames of a refused request, are let go first."""
+    result = yield
+    watched = item.stash.get(_watched_before, frozenset())
+    if _watched() - watched:
+        # The test's fixture values are let go here, as pytest does after this hook, and readers in reference cycles
+        # release their handles when collected.
+        if isinstance(item, pytest.Function):
+            item.funcargs.clear()
+        gc.collect()
+        if watches := _watched() - watched:
+            pytest.fail(f"The test left the process's file source watching {sorted(watches)}; close each reader.")
+    return result
+
+
+def _watched() -> frozenset[str]:
+    """What the process's file source watches, without starting it."""
+    return _process_files()[0].watches() if _process_files.cache_info().currsize else frozenset()
 
 
 _LEAK_GRACE_SECONDS = 1.0

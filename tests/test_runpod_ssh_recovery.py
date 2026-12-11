@@ -15,7 +15,8 @@ from time import monotonic
 
 import pytest
 
-from feedbax.host import HostClient, HostError
+from feedbax.contracts.refusal import Refused
+from feedbax.host import HostClient
 from feedbax.host.client import StdioAttachment
 from feedbax.orchestration.runpod import SubprocessRunPodTransport
 from feedbax.persistence.ssh_store import SSHStoreConnection
@@ -140,10 +141,11 @@ def test_silent_runpod_ssh_stall_expires_and_replays_the_same_stream(tmp_path, m
                 started = monotonic()
                 stalled.set()
                 # OpenSSH sends two 5-second probes, then exits on the next timer tick.
-                with pytest.raises(HostError, match="exited with status 255") as error:
+                with pytest.raises(Refused) as error:
                     call.result(timeout=HANG_SECONDS)
                 elapsed = monotonic() - started
-                assert error.value.code == "disconnected" and 8 < elapsed <= 18  # real clock: OpenSSH's stall timers end the call 8 to 18 s after the freeze
+                assert "exited with status 255" in str(error.value.__cause__)
+                assert error.value.refusals[0].code in ("host_disconnected", "host_unanswered") and 8 < elapsed <= 18  # real clock: OpenSSH's stall timers end the call 8 to 18 s after the freeze
                 assert relay.result(timeout=HANG_SECONDS), "The peer closed before the SSH client detected the stall."
                 assert jobs.history.observation(request.id) == before
             finally:
@@ -153,11 +155,11 @@ def test_silent_runpod_ssh_stall_expires_and_replays_the_same_stream(tmp_path, m
             wait_until(lambda: job_row(jobs.host, worker.id, "succeeded"))
             reattached = attach(driver, request.id)
             page = reattached.poll()
-            assert page["events"] and page["cursor"] > before[1]
+            assert page["events"] and page["cursor"]["position"] > before[1]
             assert all(event["cursor"] > before[1] and event["job_id"] == worker.id for event in page["events"])
-            assert reattached.history.cursors()[request.id] == (before[0], page["cursor"])
+            assert reattached.history.cursors()[request.id] == (before[0], page["cursor"]["position"])
             _, replayed = reattached.history.events(
-                request.id, before[0], after=before[1], through=page["cursor"], projects=[worker.project],
+                request.id, before[0], after=before[1], through=page["cursor"]["position"], projects=[worker.project],
             )
             assert list(replayed) == page["events"]
             assert reattached.poll()["events"] == []

@@ -5,13 +5,14 @@ from __future__ import annotations
 import argparse
 from uuid import uuid4
 
-from .project_commands import CommandBackend, CommandOutput, project_failures
+from .project_commands import CommandBackend, CommandOutput, file_unavailable
 
 
 def resume_saved_project(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
     from feedbax.contracts.jobs import StudioSubmissionActor
-    from feedbax.host import HostError
-    from feedbax.jobs import JobConflict, JobNotFound
+    from feedbax.contracts.model_origin import ModelProductKey
+    from feedbax.contracts.refusal import CannotResume, NoAttemptToResume, NotATrainRun, Place, Refused
+    from feedbax.jobs import JobConflict, resumed_run
     from feedbax.web.services.project_plan import saved_step_guards
     from .project_plan import _address
     from .run import select_runs
@@ -22,33 +23,31 @@ def resume_saved_project(args: argparse.Namespace, output: CommandOutput, backen
     )
     try:
         view = backend.read_project(args.project_dir, args.runs, status=output.status)
-    except project_failures() as error:
-        output.failure(error, path=args.project_dir)
-        return 2
+    except OSError as error:
+        raise file_unavailable(error, args.project_dir) from error
     plan = view.settled.plan
-    chosen = select_runs(plan, args.runs, output)
-    if isinstance(chosen, int):
-        return chosen
+    chosen = select_runs(plan, args.runs)
     trains = {run.key for run in plan.runs if run.kind == "train"}
     guards = saved_step_guards(backend.state.project_folders)
     refused = False
+    at = Place(path="/runs")
     for key in chosen[0]:
         address = _address(key, plan)
+        run = ModelProductKey.model_validate(key, from_attributes=True)
         attempts = view.attempts_by_run.get(key, ())
         if key not in trains or not attempts:
             refused = True
-            detail = "has no Train attempt to resume." if key in trains else "is not a Train run."
-            output.error("cannot_resume", f"{address} {detail}", path="/runs", address=address)
+            output.refused(NoAttemptToResume(run=run, at=at) if key in trains else NotATrainRun(run=run, at=at))
             continue
         try:
-            resumed = jobs.resume(attempts[-1].job_id, uuid4().hex, guards=guards, until=args.until, actor=actor)
-        except (JobConflict, JobNotFound) as error:
+            resumed = jobs.resume(
+                resumed_run(view.settled, key), attempts[-1].job_id, uuid4().hex,
+                guards=guards(view.settled.project_id, key.step), until=args.until, actor=actor,
+            )
+        except (JobConflict, Refused) as error:
             refused = True
-            output.error("cannot_resume", f"{address}: {error}", path="/runs", address=address)
+            output.refused(CannotResume(run=run, detail=str(error), at=at))
             continue
-        except HostError as error:
-            output.failure(error, path=args.project_dir)
-            return 2
         if output.json:
             output.response(resumed)
         else:

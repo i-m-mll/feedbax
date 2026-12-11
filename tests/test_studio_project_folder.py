@@ -19,6 +19,7 @@ from pydantic import Field, JsonValue
 import pytest
 
 from feedbax.contracts.project import json_pointer_parts
+from feedbax.contracts.refusal import Refused
 from feedbax._atomic import write_bytes_atomic
 from feedbax import project_folder
 from feedbax.contracts import request_identity
@@ -45,13 +46,15 @@ from feedbax.training.methods import TrainingMethodDeclaration, TrainingMethodRe
 from feedbax.studio.authoring import project_train_fields
 from feedbax.studio.selection import StoredEdit, TrainSelection
 from feedbax.contracts.matrix_core import apply_override_patches
-from feedbax.web.api import jobs
+from feedbax.jobs import JobService
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
 from tests.support import external_method_witness
 from tests.support.managed_train_fixture import managed_train_project
-from tests.support.event_stream import frames_until
+from tests.support.event_stream import frames_until, opened_at
 from tests.support.hang import HANG_SECONDS
+from tests.support.project_files import changing
+from tests.support.host import job_row, token
 from tests.support.saved_project import save_project
 from tests.support.studio_edits import prepared, store_edit
 from tests.support.application_registry import application_registries
@@ -132,7 +135,10 @@ def _edit_mass(client: TestClient, url: str, snapshot, value: float):
     assert response.status_code == 200, response.text
     result = response.json()["result"]
     assert result["status"] == "applied", result
-    return result["snapshot"]
+    current = client.get(url).json()
+    assert result["members"]["revision"] == current["revision"]
+    assert result["members"]["presentation_revision"] == current["presentation_revision"]
+    return current
 
 
 def _settings(root: Path):
@@ -157,17 +163,19 @@ def _folder_state(root: Path):
     }
 
 
+def _semantic_root(client, snapshot):
+    return client.app.state.project_folders.read_plan(
+        snapshot["project_id"], revision=snapshot["revision"], steps=(),
+    ).semantic_root
+
+
 def _read_plan(client, root, snapshot, *source_runs):
     before = _folder_state(root)
     result = client.app.state.project_folders.read_plan(
         snapshot["project_id"], revision=snapshot["revision"], source_runs=source_runs
     )
     assert _folder_state(root) == before
-    assert (result.project_id, result.revision, result.semantic_root) == (
-        snapshot["project_id"],
-        snapshot["revision"],
-        snapshot["semantic_root"],
-    )
+    assert (result.project_id, result.revision) == (snapshot["project_id"], snapshot["revision"])
     assert result.configuration.store == "results"
     return result.plan
 
@@ -199,7 +207,7 @@ def test_plan_reads_an_incomplete_named_train_at_each_settled_revision(tmp_path)
                 f"{url}/files", json={"revision": snapshot["revision"], "files": [entry]}
             )
             assert response.status_code == 201, response.text
-            snapshot = response.json()["snapshot"]
+            snapshot = snapshot | {"revision": response.json()["revision"]}
         response = client.patch(
             url,
             json={
@@ -215,7 +223,8 @@ def test_plan_reads_an_incomplete_named_train_at_each_settled_revision(tmp_path)
             },
         )
         assert response.status_code == 200, response.text
-        snapshot = response.json()
+        snapshot = client.get(url).json()
+        assert snapshot["revision"] == response.json()["revision"]
         selected = RunKey("default", "train", "default")
         mass = "/payload/trial_documents/model/interior/components/plant/fields/mass"
         before = _read_plan(client, root, snapshot, selected)
@@ -254,9 +263,10 @@ def test_plan_reads_an_incomplete_named_train_at_each_settled_revision(tmp_path)
         )
         assert definition.payload["trial_documents"]["model"]["interior"]["components"]["plant"]["fields"]["mass"] == 1.5
         files = _folder_state(root)
-        with pytest.raises(project_folder.ProjectRevisionConflict) as conflict:
+        with pytest.raises(Refused) as conflict:
             app.state.project_folders.read_plan(snapshot["project_id"], revision=snapshot["revision"])
-        assert (conflict.value.resource, conflict.value.current) == ("project", current["revision"])
+        (changed,) = conflict.value.refusals
+        assert (changed.resource, changed.current) == ("project", current["revision"])
         assert _folder_state(root) == files
         assert not (root / "results").exists()
 
@@ -281,7 +291,7 @@ def test_train_authoring_keeps_composed_steps_and_incompatible_documents_intact(
         },
     )
     assert response.status_code == 201, response.text
-    revision = response.json()["snapshot"]["revision"]
+    revision = response.json()["revision"]
     original = _folder_state(root)
     url = f"{_URL}/authoring/train/train"
     projection = client.post(url, json={"revision": revision})
@@ -563,7 +573,8 @@ def test_checkpoint_carryover_uses_only_the_exact_paired_predecessors(tmp_path):
         }
         saved = client.patch(_URL, json={"revision": before["revision"], "files": reviewed["files"]})
         assert saved.status_code == 200, saved.text
-        after = saved.json()
+        after = _read(client)
+        assert after["revision"] == saved.json()["revision"]
         assert after["project"]["steps"]["train"] == before["project"]["steps"]["train"]
         stale = client.post(url, json={"revision": before["revision"], "change": change})
         assert stale.status_code == 409, stale.text
@@ -657,7 +668,8 @@ def test_variant_model_authoring_preserves_sweeps_and_request_scope(study):
     assert recipe["patches"][0]["value"][target] == {"op": "replace", "value": 3}
     snapshot = client.patch(_URL, json={"revision": before["revision"], **recipe})
     assert snapshot.status_code == 200, snapshot.text
-    after = snapshot.json()
+    after = _read(client)
+    assert after["revision"] == snapshot.json()["revision"]
     assert after["project"]["documents"] == before["project"]["documents"]
     assert after["project"]["steps"] == before["project"]["steps"]
     sweep = before["project"]["sweep"]
@@ -753,9 +765,18 @@ def test_plan_preserves_full_variant_lineage_and_named_subset_after_edit(study):
     }
     assert after.subsets == before.subsets and after.sources == before.sources
 
+    reselected = _patch(
+        client, edited.json()["revision"], "2", kind="document", name="selected", path="/payload/clauses/0/seed/0/id",
+    )
+    assert reselected.status_code == 200, reselected.text
+    narrowed = _read_plan(client, root, reselected.json())
+    assert {variant: narrowed.subsets[variant, "follow", "checkpoint"].members for variant in narrowed.variants} == {
+        variant: (RunKey(variant, "fit", "seed=2"),) for variant in narrowed.variants
+    }
+
     broken = _patch(
         client,
-        edited.json()["revision"],
+        reselected.json()["revision"],
         "missing",
         kind="step",
         name="follow",
@@ -789,19 +810,21 @@ def test_in_flight_plan_keeps_the_revision_it_loaded(study, monkeypatch):
         return open_compiler(project, *args, **kwargs)
 
     monkeypatch.setattr(project_folder, "open_compiler", pause_old_compile)
-    with ThreadPoolExecutor(max_workers=1) as pool:
+    with ThreadPoolExecutor(max_workers=2) as pool:
         previous = pool.submit(
             service.read_plan, "reach", revision=opened["revision"], source_runs=(selected,)
         )
         try:
             assert entered.wait(HANG_SECONDS)
             changed = _edit_mass(client, _URL, opened, 4)
-            current = _read_plan(client, root, changed, selected)
+            # The project's one compile thread reads the newer revision once the older one's documents are read.
+            reading = pool.submit(_read_plan, client, root, changed, selected)
         finally:
             release.set()
         old = previous.result(timeout=HANG_SECONDS)
+        current = reading.result(timeout=HANG_SECONDS)
 
-    assert (old.revision, old.semantic_root) == (opened["revision"], opened["semantic_root"])
+    assert old.revision == opened["revision"]
     assert (
         old.plan.selected_definitions[selected].payload["trial_documents"]["model"]["interior"]["components"]["plant"]["fields"]["mass"]
         == 1.5
@@ -811,6 +834,45 @@ def test_in_flight_plan_keeps_the_revision_it_loaded(study, monkeypatch):
         == 4
     )
     assert _read_plan(client, root, changed, selected) == current
+
+
+def test_an_admission_keeps_no_reader_waiting_and_submits_the_revision_saved_while_it_decided(study, inline_host):
+    """Catches an admission that holds its project's lock while it compiles and decides, so that a read of the project
+    waits for it, or that submits the plan of a revision a save replaced meanwhile."""
+    _, client = study
+    opened = _read(client)
+    folders = client.app.state.project_folders
+    reviewed = folders.read_plan("reach", revision=opened["revision"])
+    decided = Event()
+    release = Event()
+    admission_plan = folders.admission_plan
+
+    def pause_first(*args, **kwargs):
+        plan = admission_plan(*args, **kwargs)
+        if not decided.is_set():
+            decided.set()
+            assert release.wait(HANG_SECONDS)
+        return plan
+
+    folders.admission_plan = pause_first
+    jobs = JobService(inline_host, application_registries())
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        admission = pool.submit(
+            jobs.admit_plan, folders, reviewed, run_keys=(RunKey("default", "fit", "seed=10"),), token=token("unlocked"),
+        )
+        try:
+            assert decided.wait(HANG_SECONDS)
+            assert _read(client)["revision"] == opened["revision"]
+            saved = _patch(client, opened["revision"], 3)
+            assert saved.status_code == 200, saved.text
+        finally:
+            release.set()
+        (item,) = admission.result(timeout=HANG_SECONDS).items
+
+    revision = _read(client)["revision"]
+    assert item.disposition == "admitted"
+    assert revision != opened["revision"]
+    assert job_row(inline_host, item.job_id)["data"]["revision"] == revision
 
 
 @pytest.mark.parametrize("source_first", [False, True])
@@ -832,16 +894,19 @@ def test_in_place_plan_reuses_both_read_modes_and_checks_external_pins(tmp_path,
     external.write_bytes(pinned)
     snapshot = folders.open_native_folder(root)[0].snapshot
 
+    # A compile state is opened, or advanced from an earlier one, once per distinct input it reads.
     compiles = 0
-    original = project_folder.open_compiler
 
-    @wraps(original)
-    def counted(*args, **kwargs):
-        nonlocal compiles
-        compiles += 1
-        return original(*args, **kwargs)
+    def counted(original):
+        @wraps(original)
+        def made(*args, **kwargs):
+            nonlocal compiles
+            compiles += 1
+            return original(*args, **kwargs)
+        return made
 
-    monkeypatch.setattr(project_folder, "open_compiler", counted)
+    monkeypatch.setattr(project_folder, "open_compiler", counted(project_folder.open_compiler))
+    monkeypatch.setattr(project_folder, "advance", counted(project_folder.advance))
     run = RunKey("default", "train", "default")
     modes = [frozenset({run}), frozenset()]
     if not source_first:
@@ -865,14 +930,16 @@ def test_in_place_plan_reuses_both_read_modes_and_checks_external_pins(tmp_path,
     assert compiles == 1
 
     payload["training_config"]["n_batches"] += 1
-    external.write_bytes(json.dumps(payload).encode())
+    with changing(external):
+        external.write_bytes(json.dumps(payload).encode())
     for mode in modes:
         plan = read(mode)
         assert any(problem.code == ResolutionCode.BAD_EXTERNAL_CONTENT for problem in plan.diagnostics)
         assert read(mode) == plan
     assert compiles == 2
 
-    external.write_bytes(pinned)
+    with changing(external):
+        external.write_bytes(pinned)
     for mode in modes:
         plan = read(mode)
         assert not plan.diagnostics
@@ -1004,15 +1071,14 @@ def test_incremental_plan_matches_fresh_compilation_and_skips_unchanged_work(tmp
     })
     assert response.status_code == 200, response.text
     assert response.json()["result"]["status"] == "applied", response.text
-    snapshot = response.json()["result"]["snapshot"]
+    snapshot = _read(client)
+    assert response.json()["result"]["members"]["revision"] == snapshot["revision"]
     document_edit, counts = check(first)
-    # Independent alone reads the document, so its row is resolved and encoded; the new revision's plan has no
-    # definitions, so first's is resolved again.
-    assert counts["encode_request"] == 1 and counts["resolve"] == 2
-    assert {
-        run.key for run, old in zip(document_edit.runs, inlined.runs, strict=True)
-        if run.request_id != old.request_id
-    } == {independent}
+    # Independent alone reads the document, so its row is resolved and encoded; fit read nothing the edit changed, so
+    # the new revision carries first's definition with fit's part.
+    assert counts["encode_request"] == 1 and counts["resolve"] == 1
+    inlined_ids = {run.key: run.request_id for run in inlined.runs}
+    assert {run.key for run in document_edit.runs if run.request_id != inlined_ids[run.key]} == {independent}
 
     fit = load_text_project(root).project.steps["fit"].model_dump(mode="json", exclude_unset=True)
     values = fit["sweep"]["axes"]["seed"]["values"]
@@ -1046,7 +1112,7 @@ def test_new_projects_are_durable_openable_and_distinct(tmp_path, serve):
     app = create_app(projects_dir=projects)
 
     with TestClient(app) as client:
-        assert client.post("/api/projects").status_code == 422
+        assert set(client.post("/api/projects").json()) == {"defect"}
         assert client.post("/api/projects", json={"name": "untitled-123abc"}).status_code == 422
     assert not projects.exists()
 
@@ -1063,7 +1129,7 @@ def test_new_projects_are_durable_openable_and_distinct(tmp_path, serve):
         finally:
             client.close()
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with TestClient(app), ThreadPoolExecutor(max_workers=2) as pool:
         creates = [pool.submit(create, name) for name in ("control", "experiment")]
         documents = [creation.result() for creation in creates]
 
@@ -1073,7 +1139,7 @@ def test_new_projects_are_durable_openable_and_distinct(tmp_path, serve):
     assert len(names) == 2
     assert {entry.name for entry in projects.iterdir()} == names
     reopened = serve(projects)
-    assert reopened.post("/api/projects", json={"name": "control"}).status_code == 409
+    assert reopened.post("/api/projects", json={"name": "control"}).status_code == 422
     for document in documents:
         snapshot = document["snapshot"]
         project_id = snapshot["project_id"]
@@ -1088,7 +1154,8 @@ def test_new_projects_are_durable_openable_and_distinct(tmp_path, serve):
         response = reopened.get(f"/api/projects/{project_id}/open")
         assert response.status_code == 200
         assert response.headers["Cache-Control"] == "no-store"
-        assert response.json() == document
+        opened = response.json()
+        assert {key: opened[key] for key in ("configuration", "snapshot")} == document
         assert reopened.get(f"/api/projects/{project_id}").json() == snapshot
 
 
@@ -1155,9 +1222,9 @@ def test_delete_project_requires_the_listed_home_identity(tmp_path):
         outside = app.state.project_folders.open_native_folder(external)[0].snapshot.project_id
         (root / "alias").symlink_to(external, target_is_directory=True)
         (root / "remove" / "outside").symlink_to(external, target_is_directory=True)
-        assert client.delete(f"/api/projects/{outside}").status_code == 404
-        assert client.delete("/api/projects/alias").status_code == 404
-        assert client.delete("/api/projects/remove").status_code == 404
+        assert client.delete(f"/api/projects/{outside}").status_code == 422
+        assert client.delete("/api/projects/alias").status_code == 422
+        assert client.delete("/api/projects/remove").status_code == 422
 
         listed, = client.get("/api/projects").json()["projects"]
         url = f"/api/projects/{listed['project_id']}"
@@ -1165,7 +1232,7 @@ def test_delete_project_requires_the_listed_home_identity(tmp_path):
         assert deleted.status_code == 204, deleted.text
         assert deleted.content == b""
         assert deleted.headers["Cache-Control"] == "no-store"
-        assert client.delete(url).status_code == 404
+        assert client.delete(url).status_code == 422
         assert client.get("/api/projects").json()["projects"] == []
         assert set(root.iterdir()) == {root / "alias"}
         assert load_text_project(external).configuration.project == "keep"
@@ -1188,7 +1255,7 @@ def test_delete_project_does_not_remove_a_folder_replaced_after_verification(tmp
         return renamed(source, destination, **kwargs)
 
     monkeypatch.setattr(project_folder, "rename_no_replace", replace_before_rename)
-    assert client.delete(f"/api/projects/{project_id}").status_code == 404
+    assert client.delete(f"/api/projects/{project_id}").status_code == 422
     assert (target / "retained").exists()
     assert load_text_project(original).configuration.project == "target"
     assert set(root.iterdir()) == {target, original}
@@ -1203,7 +1270,9 @@ def test_rename_changes_only_the_declaration_and_checks_authored_revision(study,
         "presentation": presentation,
     })
     assert response.status_code == 200, response.text
-    saved = response.json()
+    saved = client.get(f"{_URL}/open").json()["snapshot"]
+    assert response.json()["revision"] == saved["revision"]
+    assert response.json()["presentation_revision"] == saved["presentation_revision"]
     store = root / "results"
     store.mkdir()
     (store / "retained").write_bytes(b"existing store contents")
@@ -1222,9 +1291,10 @@ def test_rename_changes_only_the_declaration_and_checks_authored_revision(study,
     assert response.status_code == 200, response.text
     assert response.headers["Cache-Control"] == "no-store"
     renamed = response.json()
-    assert renamed["configuration"] == {**initial["configuration"], "project": "renamed"}
-    current = renamed["snapshot"]
-    assert current["revision"] != saved["revision"]
+    assert renamed["name"] == "renamed"
+    assert [file["kind"] for file in renamed["files"]] == ["declaration"]
+    current = client.get(f"{_URL}/open").json()["snapshot"]
+    assert renamed["revision"] == current["revision"] != saved["revision"]
     assert current == {**saved, "revision": current["revision"]}
     assert not declaration.exists()
     assert (root / "renamed.feedbax").read_bytes() == original_declaration
@@ -1236,14 +1306,15 @@ def test_rename_changes_only_the_declaration_and_checks_authored_revision(study,
 
     stale = client.post(f"{_URL}/rename", json={"revision": saved["revision"], "name": "stale"})
     assert stale.status_code == 409
-    assert stale.json()["detail"]["current"] == current["revision"]
+    assert stale.json()["refusals"][0]["current"] == current["revision"]
     assert _patch(client, saved["revision"], 9).status_code == 409
-    assert client.post(
-        f"{_URL}/rename", json={"revision": current["revision"], "name": "renamed"}
-    ).json() == renamed
+    unchanged = client.post(f"{_URL}/rename", json={"revision": current["revision"], "name": "renamed"}).json()
+    assert unchanged["revision"] == current["revision"] and unchanged["files"] == []
     reopened = serve(root.parent)
-    assert reopened.get(f"{_URL}/open").json() == renamed
-    assert reopened.get("/api/projects/renamed/open").status_code == 404
+    opened = reopened.get(f"{_URL}/open").json()
+    assert opened["configuration"] == {**initial["configuration"], "project": "renamed"}
+    assert opened["snapshot"] == current
+    assert reopened.get("/api/projects/renamed/open").status_code == 422
 
 
 def test_open_uses_managed_folder_ids_and_refuses_directory_symlinks(tmp_path, serve):
@@ -1255,8 +1326,8 @@ def test_open_uses_managed_folder_ids_and_refuses_directory_symlinks(tmp_path, s
     (projects / "alias").symlink_to(external, target_is_directory=True)
     client = serve(projects)
     assert client.get("/api/projects/alias/open").status_code == 422
-    assert client.get("/api/projects/external/open").status_code == 404
-    assert client.get("/api/projects/external.json/open").status_code == 422
+    assert client.get("/api/projects/external/open").status_code == 422
+    assert set(client.get("/api/projects/external.json/open").json()) == {"defect"}
 
 
 def test_create_named_file_uses_project_cas_and_never_replaces_an_entry(tmp_path, serve):
@@ -1269,7 +1340,7 @@ def test_create_named_file_uses_project_cas_and_never_replaces_an_entry(tmp_path
     train = {"kind": "step", "id": "train", "step": {"label": "Step", "kind": "train", "base": {"inline": {}}}}
     response = client.post(url, json={"revision": created["revision"], "files": [train]})
     assert response.status_code == 201, response.text
-    step_revision = response.json()["snapshot"]
+    step_revision = response.json()
     root = projects / document["configuration"]["project"]
     step_file = root / "steps/train.json"
     assert json.loads(step_file.read_bytes()) == train["step"]
@@ -1280,23 +1351,28 @@ def test_create_named_file_uses_project_cas_and_never_replaces_an_entry(tmp_path
     }}
     rejected = client.post(url, json={"revision": created["revision"], "files": [task]})
     assert rejected.status_code == 409
-    assert rejected.json()["detail"]["current"] == step_revision["revision"]
+    assert rejected.json()["refusals"][0]["current"] == step_revision["revision"]
     assert not (root / "documents/task.json").exists()
 
     response = client.post(url, json={"revision": step_revision["revision"], "files": [task]})
     assert response.status_code == 201, response.text
-    document = response.json()
-    assert document["snapshot"]["presentation_revision"] == created["presentation_revision"]
-    duplicate = client.post(url, json={"revision": document["snapshot"]["revision"], "files": [train]})
-    assert duplicate.status_code == 409
-    assert duplicate.json()["detail"]["code"] == "authored_file_exists"
+    members = response.json()
+    assert members["presentation_revision"] == created["presentation_revision"]
+    duplicate = client.post(url, json={"revision": members["revision"], "files": [train]})
+    assert duplicate.status_code == 422
+    assert [refusal["code"] for refusal in duplicate.json()["refusals"]] == ["authored_file_exists"]
     assert json.loads(step_file.read_bytes()) == train["step"]
     duplicate_batch = client.post(url, json={
-        "revision": document["snapshot"]["revision"], "files": [task | {"id": "new-task"}, train],
+        "revision": members["revision"], "files": [task | {"id": "new-task"}, train],
     })
-    assert duplicate_batch.status_code == 409
+    assert duplicate_batch.status_code == 422
     assert not (root / "documents/new-task.json").exists()
-    assert serve(projects).get(f"/api/projects/{project_id}/open").json() == document
+    written = client.get(f"/api/projects/{project_id}/open").json()
+    assert written["snapshot"]["revision"] == members["revision"]
+    reopened = serve(projects).get(f"/api/projects/{project_id}/open").json()
+    assert {key: reopened[key] for key in ("configuration", "snapshot")} == {
+        key: written[key] for key in ("configuration", "snapshot")
+    }
 
 
 def test_rename_and_patch_from_one_revision_have_one_winner(study):
@@ -1321,12 +1397,12 @@ def test_rename_and_patch_from_one_revision_have_one_winner(study):
     assert sorted([renamed.status_code, patched.status_code]) == [200, 409]
     opened = client.get(f"{_URL}/open").json()
     if renamed.is_success:
-        assert opened == renamed.json()
-        assert patched.json()["detail"]["current"] == opened["snapshot"]["revision"]
-        assert opened["snapshot"]["semantic_root"] == original["semantic_root"]
+        assert renamed.json()["revision"] == opened["snapshot"]["revision"]
+        assert renamed.json()["name"] == opened["configuration"]["project"] == "renamed"
+        assert patched.json()["refusals"][0]["current"] == opened["snapshot"]["revision"]
     else:
-        assert opened["snapshot"] == patched.json()
-        assert renamed.json()["detail"]["current"] == opened["snapshot"]["revision"]
+        assert opened["snapshot"]["revision"] == patched.json()["revision"]
+        assert renamed.json()["refusals"][0]["current"] == opened["snapshot"]["revision"]
         assert opened["configuration"]["project"] == "reach"
         assert _settings(root) == 3
 
@@ -1340,7 +1416,6 @@ def test_named_document_edit_reopens_and_presentation_leaves_authored_identity(s
     authored_file.chmod(0o644)
     saved = _edit_mass(client, _URL, before, 3)
     assert saved["revision"] != before["revision"]
-    assert saved["semantic_root"] != before["semantic_root"]
     current_files = {entry["address"]["id"]: entry["revision"] for entry in saved["file_revisions"]}
     assert current_files["fit"] == file_revisions["fit"]
     assert current_files[_MODEL] != file_revisions[_MODEL]
@@ -1373,10 +1448,12 @@ def test_named_document_edit_reopens_and_presentation_leaves_authored_identity(s
     assert placed["presentation"]["steps"] == presentation["steps"]
     assert placed["presentation_revision"] != saved["presentation_revision"]
     assert placed["revision"] == saved["revision"]
-    assert placed["semantic_root"] == saved["semantic_root"]
     assert authored_file.read_bytes() == authored_bytes
     assert compile_project(load_text_project(root).project, application_registries()) == plan_before
-    assert _read(serve(root.parent)) == placed
+    assert _read(serve(root.parent)) == _read(client)
+    assert placed["revision"] == _read(client)["revision"]
+    assert placed["presentation"] == _read(client)["presentation"]
+    assert placed["presentation_revision"] == _read(client)["presentation_revision"]
 
     presentation_bytes = (root / "presentation.json").read_bytes()
     invalid = client.put(
@@ -1390,7 +1467,7 @@ def test_named_document_edit_reopens_and_presentation_leaves_authored_identity(s
             },
         },
     )
-    assert invalid.status_code == 422
+    assert set(invalid.json()) == {"defect"}
     assert (root / "presentation.json").read_bytes() == presentation_bytes
     stale = client.put(
         f"{_URL}/presentation",
@@ -1400,8 +1477,8 @@ def test_named_document_edit_reopens_and_presentation_leaves_authored_identity(s
         },
     )
     assert stale.status_code == 409
-    assert stale.json()["detail"]["current"] == placed["presentation_revision"]
-    assert stale.json()["detail"]["resource"] == "presentation"
+    assert stale.json()["refusals"][0]["current"] == placed["presentation_revision"]
+    assert stale.json()["refusals"][0]["resource"] == "presentation"
 
 
 def test_named_sweep_edit_preserves_value_ids_order_and_other_request(study):
@@ -1444,27 +1521,31 @@ def test_competing_writers_from_one_revision_have_one_winner(study, serve):
     (winner,) = (value for value, response in results.items() if response.status_code == 200)
     (loser,) = (response for response in results.values() if response.status_code == 409)
     assert _settings(root) == winner
-    assert loser.json()["detail"]["current"] == load_text_project(root).revision
+    assert loser.json()["refusals"][0]["current"] == load_text_project(root).revision
 
 
 def test_external_revision_and_invalid_batch_preserve_external_bytes(study):
     root, client = study
     baseline = _read(client)
+    baseline_root = _semantic_root(client, baseline)
     path = root / "documents/settings.json"
-    path.write_bytes(path.read_bytes() + b"\n")
+    with changing(path):
+        path.write_bytes(path.read_bytes() + b"\n")
     reformatted = _read(client)
     assert reformatted["revision"] != baseline["revision"]
-    assert reformatted["semantic_root"] == baseline["semantic_root"]
+    reformatted_root = _semantic_root(client, reformatted)
+    assert reformatted_root == baseline_root
     assert _patch(client, baseline["revision"], 3).status_code == 409
 
     body = json.loads(path.read_bytes())
     body["payload"]["training_config"]["n_batches"] = 9
     data = json.dumps(body, indent=4).encode()
-    write_bytes_atomic(path, data)
+    with changing(path):
+        write_bytes_atomic(path, data)
     assert _settings(root) == 9
     assert _patch(client, reformatted["revision"], 3).status_code == 409
     latest = _read(client)
-    assert latest["semantic_root"] != reformatted["semantic_root"]
+    assert _semantic_root(client, latest) != reformatted_root
     response = client.patch(
         _URL,
         json={
@@ -1529,7 +1610,7 @@ def test_multi_file_patch_recovers_one_revision_after_interruption(study, monkey
         before_write = _folder_state(root)
         conflict = client.patch(_URL, json={**body, "presentation_revision": "0" * 64})
         assert conflict.status_code == 409
-        assert conflict.json()["detail"]["resource"] == "presentation"
+        assert conflict.json()["refusals"][0]["resource"] == "presentation"
         assert _folder_state(root) == before_write
         body["presentation_revision"] = before["presentation_revision"]
     fail = True
@@ -1564,7 +1645,8 @@ def test_multi_file_patch_recovers_one_revision_after_interruption(study, monkey
 def test_unreadable_presentation_does_not_hide_the_authored_project(study):
     root, client = study
     before = _read(client)
-    (root / "presentation.json").write_bytes(b"{")
+    with changing(root / "presentation.json"):
+        (root / "presentation.json").write_bytes(b"{")
     broken = _read(client)
     assert broken["presentation"] is None
     assert broken["presentation_error"] == "unreadable_presentation"
@@ -1595,40 +1677,59 @@ def test_project_and_authored_paths_cannot_point_outside_the_root(study, tmp_pat
 
 
 @pytest.mark.parametrize("through_core", [False, True], ids=["raw-text", "core-edit"])
-def test_existing_event_stream_observes_an_external_edit(study, monkeypatch, through_core):
+def test_an_open_window_hears_of_an_external_edit_by_name(study, through_core):
+    """Caught: an edit by another writer (a text editor, or another process's Studio core) reaches an open window as
+    no frame, as a frame without the file it changed, or as one whose revision the window cannot chain from its own."""
     root, client = study
-    before = load_text_project(root).revision
-    monkeypatch.setattr(jobs, "_FOLDER_OBSERVATION_INTERVAL", 0.01)
+    read = _read(client)
+    before = read["revision"]
+    after = opened_at(client.app)
+    path = root / "documents/settings.json"
+    if through_core:
+        from feedbax.contracts.studio_project import StudioProjectPatch
 
-    def edit() -> None:
-        if through_core:
-            from feedbax.contracts.studio_project import StudioProjectPatch
-
-            project_folder.ProjectFolder(root.parent, application_registries()).patch(root.name, StudioProjectPatch.model_validate({
-                "revision": before,
-                "address": {"kind": "document", "id": _SETTINGS},
-                "patches": [{"op": "replace", "path": _VALUE, "value": 11}],
-            }))
-        else:
-            path = root / "documents/settings.json"
-            document = json.loads(path.read_bytes())
-            document["payload"]["training_config"]["n_batches"] = 11
+        project_folder.ProjectFolder(root.parent, application_registries()).patch(root.name, StudioProjectPatch.model_validate({
+            "revision": before,
+            "address": {"kind": "document", "id": _SETTINGS},
+            "patches": [{"op": "replace", "path": _VALUE, "value": 11}],
+        }))
+    else:
+        document = json.loads(path.read_bytes())
+        document["payload"]["training_config"]["n_batches"] = 11
+        with changing(path):
             write_bytes_atomic(path, json.dumps(document).encode())
 
-    def until(frames):
-        revisions = [frame for frame in frames if frame.event == "project_revision"]
-        if len(revisions) == 1 and frames[-1] is revisions[0]:
-            edit()
-        return len(revisions) == 2
-
-    frames = asyncio.run(frames_until(client.app, "folder=reach", until))
-    observations = [frame.data for frame in frames if frame.event == "project_revision"]
-    assert [notice["revision"] for notice in observations] == [
-        before,
-        load_text_project(root).revision,
-    ]
-    assert observations[0]["revision"] != observations[1]["revision"]
+    frames = asyncio.run(frames_until(
+        client.app, f"{after}&folder={read['project_id']}", lambda frames: any(frame.event == "documents" for frame in frames),
+    ))
+    [notice] = [frame.data for frame in frames if frame.event == "documents"]
+    assert notice["before"] == before
+    assert notice["revision"] == load_text_project(root).revision != before
+    assert notice["files"] == [{"kind": "document", "id": _SETTINGS}]
     assert _settings(root) == 11
+
+
+def test_a_folder_that_stops_parsing_has_its_window_read_it_again(study):
+    """Caught: a followed folder whose files stop parsing, or parse again, says nothing to its window, which keeps the
+    last revision and never reads the refusal that says why, or the project once it is repaired."""
+    root, client = study
+    project = _read(client)["project_id"]
+    after = opened_at(client.app)
+    path = root / "documents/settings.json"
+    data = path.read_bytes()
+    with changing(path):
+        path.write_bytes(b"{")
+    assert client.get(_URL).status_code == 422
+    with changing(path):
+        path.write_bytes(data)
+    frames = asyncio.run(frames_until(
+        client.app, f"{after}&folder={project}",
+        lambda frames: [frame.event for frame in frames].count("project_read_again") == 2,
+    ))
+    assert [frame.event for frame in frames if frame.id is not None and frame.event != "heartbeat"] == [
+        "project_read_again", "project_read_again",
+    ]
+    assert _read(client)["revision"] == load_text_project(root).revision
 
 
 _BATCHES = "/training_config/n_batches"
@@ -1825,7 +1926,7 @@ def test_the_chosen_readers_of_a_document_share_one_document_based_on_it(tmp_pat
             "chosen_steps": ["train", "third"],
         })
         assert refused.status_code == 422, refused.text
-        assert member_name(documents, "training-3") in refused.json()["detail"]
+        assert member_name(documents, "training-3") in refused.json()["refusals"][0]["detail"]
 
 
 def test_a_continuation_keeps_the_document_it_read_when_its_parent_moves(tmp_path):
@@ -2112,7 +2213,7 @@ def test_create_project_from_shipped_example_uses_the_requested_name(tmp_path):
         assert "point-mass-reaching" in {entry["id"] for entry in examples.json()["examples"]}
         assert not projects.exists()
         missing = client.post("/api/projects", json={"name": "my-reaching", "example": "missing"})
-        assert missing.status_code == 404
+        assert missing.status_code == 422
         created = client.post("/api/projects", json={"name": "my-reaching", "example": "point-mass-reaching"})
         assert created.status_code == 201, created.text
         assert created.json()["configuration"]["project"] == "my-reaching"
@@ -2143,3 +2244,35 @@ def test_a_train_checkpoint_rule_is_written_as_typed_and_omitted_at_its_default(
             "revision": train.revision, "change": {"field": field, "value": [{"every": 0}]},
         })
         assert refused.status_code == 422
+
+
+def test_a_composition_problem_travels_with_the_document_composed(tmp_path):
+    """Caught: the Problem of a based document whose ancestor is broken is sent under the ancestor's file alone, so a
+    save that repairs the ancestor leaves it held by the window, or a save of another document sends it again."""
+    from feedbax.contracts.studio_project import StudioProjectFilePatch, StudioProjectPatchBatch
+    from feedbax.project_folder import ProjectFolder
+    from tests.support.compile_projects import branching
+
+    raw = branching().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    raw["documents"]["middle"] = raw["documents"]["wide-analysis"] | {
+        "label": "Middle", "differences": {"/operations/nowhere/params/scale": {"value": 1}},
+    }
+    raw["documents"]["wide-analysis"]["base"] = {"document": "middle"}
+    save_project(tmp_path / "chain", Project.model_validate(raw))
+    folders = ProjectFolder(tmp_path, application_registries())
+
+    def save(revision, name, patch):
+        return folders.patch("chain", StudioProjectPatchBatch(revision=revision, files=[
+            StudioProjectFilePatch.model_validate({"address": {"kind": "document", "id": name}, "patches": [patch]}),
+        ]))
+
+    read = folders.read("chain")
+    assert [problem.at.file for problem in read.problems["wide-analysis"]] == ["documents/middle.json"]
+    unrelated = save(read.revision, "velocity-figure", {"op": "replace", "path": "/label", "value": "Figure"})
+    assert "wide-analysis" not in unrelated.recomposed and not unrelated.problems
+    repaired = save(unrelated.revision, "middle", {
+        "op": "remove", "path": "/differences/~1operations~1nowhere~1params~1scale",
+    })
+    assert {"middle", "wide-analysis"} <= set(repaired.recomposed) and not repaired.problems
+    assert not folders.read("chain").problems
+    folders.close()

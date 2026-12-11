@@ -1,7 +1,6 @@
 """Bind an authored Report to saved figure elements through the pure Plan."""
 
 from copy import deepcopy
-from dataclasses import replace
 
 from fastapi.testclient import TestClient
 import pytest
@@ -17,7 +16,7 @@ from feedbax.planner import project_plan
 from feedbax.planner.project_plan import (
     ElementChange,
     ElementKey,
-    ProjectPlanMemo,
+    PLAN_CONTENT,
     RunKey,
     compile_project,
     diff_analyze_elements,
@@ -33,6 +32,7 @@ from tests.support.application_registry import application_registries
 from tests.support.documents import editing
 from tests.support.project_analyze_plan import _operations
 from tests.support.project_report_plan import _REPORT, _compile, report_project
+from tests.support.incremental_compile import Incremental
 from tests.support.saved_project import save_project
 
 
@@ -89,8 +89,8 @@ def test_an_empty_report_keeps_its_row_and_reports_the_old_figure_input(tmp_path
     (row,) = [row for row in window.rows if row.key.step == "report"]
     assert row.status.value == "cannot_run"
     assert {
-        problem.path for problem in window.problems
-        if (problem.variant, problem.step, problem.row) == (row.key.variant, row.key.step, row.key.row)
+        problem.at.path for problem in window.problems
+        if (problem.at.variant, problem.at.step, problem.at.row) == (row.key.variant, row.key.step, row.key.row)
     } == {"payload.blocks", "inputs.velocity_summary"}
 
 
@@ -128,11 +128,11 @@ def test_report_binds_the_typed_figure_and_preserves_other_requests():
 def test_report_text_and_upstream_figure_edits_have_distinct_attribution():
     project = report_project()
     operations = _operations()
-    memo = ProjectPlanMemo()
-    initial = _compile(project, operations, memo)
+    incremental = Incremental()
+    initial = _compile(project, operations, incremental)
     with editing(project, "velocity-report") as report:
         report["blocks"][0]["markdown"] += "\n\nThe reset sample is included."
-    text_edit = _compile(project, operations, memo)
+    text_edit = _compile(project, operations, incremental)
     assert text_edit == _compile(project, operations)
     assert {
         key: change
@@ -142,7 +142,7 @@ def test_report_text_and_upstream_figure_edits_have_distinct_attribution():
 
     with editing(project, "velocity-figure") as figure:
         figure["theme"] = "plotly_dark"
-    figure_edit = _compile(project, operations, memo)
+    figure_edit = _compile(project, operations, incremental)
     assert figure_edit == _compile(project, operations)
     assert {
         key: change
@@ -157,7 +157,6 @@ def test_report_text_and_upstream_figure_edits_have_distinct_attribution():
 def test_second_figure_edit_and_analyze_sibling_diagnostic_keep_precise_authority():
     project = report_project()
     operations = _operations()
-    memo = ProjectPlanMemo()
     with editing(project, "velocity-analysis") as analysis:
         alternate = deepcopy(analysis["views"]["profile"])
         alternate["figure"] = {"document": "alternate-figure"}
@@ -171,13 +170,14 @@ def test_second_figure_edit_and_analyze_sibling_diagnostic_keep_precise_authorit
     project.steps["report"].inputs["other"] = StepReference(
         step="analyze", element="alternate", product="figure"
     )
-    original = _compile(project, operations, memo)
+    incremental = Incremental()
+    original = _compile(project, operations, incremental)
     assert [item.element for item in original.diagnostics] == ["unrelated"]
     assert _report_run(original).inputs.keys() == {"velocity_summary", "other"}
 
     with editing(project, "alternate-figure") as figure:
         figure["theme"] = "plotly_dark"
-    revised = _compile(project, operations, memo)
+    revised = _compile(project, operations, incremental)
     assert revised == _compile(project, operations)
     old, new = _report_run(original), _report_run(revised)
     assert old.inputs["velocity_summary"] == new.inputs["velocity_summary"]
@@ -409,7 +409,11 @@ def test_analyze_edit_only_lowers_the_edited_steps_rows(compile_forty_step_proje
     expected = compile_project(text.project, application_registries(operations=operations), source_runs=(key,))
     assert len(revised.steps) == 40
     assert not expected.diagnostics
-    assert replace(revised, requests={}, documents={}) == replace(expected, requests={}, documents={})
+    # A revision's plan holds the steps it carried before the steps it compiled again, so its rows are compared by key.
+    compared = [name for name in PLAN_CONTENT if name not in ("requests", "part_documents", "rows", "runs")]
+    assert [getattr(revised, name) for name in compared] == [getattr(expected, name) for name in compared]
+    for name in ("rows", "runs"):
+        assert {row.key: row for row in getattr(revised, name)} == {row.key: row for row in getattr(expected, name)}
     assert revised.requests.keys() == expected.requests.keys()
 
 

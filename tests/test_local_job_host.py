@@ -21,17 +21,17 @@ from pathlib import Path
 import psutil
 import pytest
 
-from feedbax.host import AdmissionItem, Edge, HostClient, HostError, Job, Launch
+from feedbax.contracts.refusal import Refused
+from feedbax.contracts.jobs import StudioActivityJob
+from feedbax.host import AdmissionItem, Edge, HostClient, HostDefect, Job, Launch
 from tests.support import minimal_worker
-from tests.support.application_registry import application_registries, new_application_registry_bundle
+from tests.support.application_registry import new_application_registry_bundle
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import (
-    HELD_UNTIL_STOPPED, admit, held_until_released, job_row, restart, run_job, until_exists, wait_until,
+    HELD_UNTIL_STOPPED, admit, held_until_released, job_row, restart, run_job, stream_start, until_exists, wait_until,
     wait_until_async,
 )
 from tests.support.inline_host import inline_host_at, serving_at
-from tests.support.host import no_guards
-from tests.support.saved_project import save_project
 
 
 def _exited(client: HostClient) -> bool:
@@ -69,9 +69,12 @@ print("live", flush=True)
     wait_until(lambda: executions.exists() and job_row(local_host, main.id, "running"))
     before = local_host.jobs_snapshot()
     assert before["jobs"][0]["state"] == "running"
+    events = local_host.root / "deliveries" / main.id / str(before["jobs"][0]["delivery"]) / "events.jsonl"
+    assert events.exists()
     restart(local_host)
     release.touch()
     finished = wait_until(lambda: job_row(local_host, main.id, "succeeded"))
+    wait_until(lambda: not events.exists())
     assert finished["worker_pid"] == before["jobs"][0]["worker_pid"]
     assert finished["delivery"] == 1
     assert executions.read_text().splitlines() == ["started"]
@@ -81,7 +84,7 @@ print("live", flush=True)
     assert len(local_host.jobs()) == 1
     tail = local_host.events(before["cursor"], projects=["project"])
     assert sum(event["kind"] == "terminal" for event in tail["events"]) == 1
-    assert any(event["data"].get("line") == "completed" for event in tail["events"])
+    assert local_host.job_log(main.id)["text"].splitlines()[-2:] == ["live", "completed"]
     other = local_host.events(before["cursor"], projects=["other"])
     assert other["events"] == []
     assert other["cursor"] == tail["head"]
@@ -116,6 +119,29 @@ with open(os.environ["FEEDBAX_HOST_EVENT_LOG"], "a") as stream:
     release.touch()
     wait_until(lambda: job_row(local_host, dependent.id, "succeeded"))
     wait_until(lambda: job_row(local_host, blocked.id, "blocked"))
+    wait_until(lambda: job_row(local_host, parent.id, "succeeded"))
+    notices = {event["kind"]: event["data"] for event in local_host.job_events(parent.id)["events"]}
+    assert notices["publication"] == {"key": "checkpoint:7"}
+    assert notices["terminal"] == {"outcome": "succeeded"}
+
+
+def test_a_key_published_again_fails_the_job_only_when_its_data_differs(local_host):
+    def publishing(name, *data):
+        lines = "".join(
+            json.dumps({"kind": "publication", "data": {"key": "checkpoint:1"} | item}) + "\n" for item in data
+        )
+        return run_job(name, f"""
+import os
+with open(os.environ["FEEDBAX_HOST_EVENT_LOG"], "a") as stream:
+    stream.write({lines!r})
+""")
+
+    same = publishing("same", {"step": 1}, {"step": 1})
+    different = publishing("different", {"step": 1}, {"step": 2})
+    admit(local_host, "published-again", same, different)
+    assert wait_until(lambda: job_row(local_host, same.id, "succeeded"))
+    failed = wait_until(lambda: job_row(local_host, different.id, "failed"))
+    assert failed["outcome"]["error"]["code"] == "worker_event_protocol"
 
 
 @pytest.mark.parametrize("stop_first", [False, True])
@@ -165,9 +191,9 @@ def test_warm_entrypoint_reports_checkpoint_stop_and_typed_error(local_host, tmp
     independent = Job("independent", "project", "request", minimal_worker.launch(tmp_path))
     admit(local_host, "rerun", independent)
     wait_until(lambda: job_row(local_host, independent.id, "running"))
-    with pytest.raises(HostError) as refusal:
+    with pytest.raises(Refused) as refusal:
         admit(local_host, "resume", continued)
-    assert refusal.value.code == "invalid_resume"
+    assert refusal.value.refusals[0].code == "attempt_already_running"
     local_host.stop([independent.id], "checkpoint")
     wait_until(lambda: job_row(local_host, independent.id, "stopped"))
     admit(local_host, "resume", continued)
@@ -176,8 +202,19 @@ def test_warm_entrypoint_reports_checkpoint_stop_and_typed_error(local_host, tmp
     assert failed["outcome"]["error"]["code"] == "update_failed"
 
 
-def test_studio_resume_retires_only_the_continued_attempt(local_host):
-    from feedbax.jobs import JobService
+def test_studio_resume_retires_only_the_continued_attempt(local_host, monkeypatch, tmp_path):
+    from feedbax.jobs import JobConflict, JobService, ResumedRun
+
+    class Resumed:
+        """The launch of this worker's continuation, which reads none of a Train's inputs."""
+
+        def model_copy(self, update):
+            return self
+
+        def model_dump(self, **_):
+            return {}
+
+    monkeypatch.setattr(JobService, "_resumed_train", staticmethod(lambda *args, **kwargs: Resumed()))
 
     worker = "import os\n" + until_exists('os.environ["FEEDBAX_HOST_STOP_FILE"]') + """
 import json
@@ -189,9 +226,13 @@ with Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]).open("a") as log:
     }}) + "\\n")
 """
     job = replace(
-        run_job("first", worker, request="train:example"),
+        run_job("first", worker, request="train:" + "0" * 64),
         data={"run_key": "run", "stage_id": "train", "scenario_id": "base",
-              "label": "Train", "coordinates": {}},
+              "label": "Train", "coordinates": {}, "manifest_root": str(tmp_path)},
+    )
+    run = ResumedRun(
+        project=job.project, request=job.request, store=tmp_path, project_root=tmp_path,
+        data={key: value for key, value in job.data.items() if key != "manifest_root"},
     )
     admit(local_host, "first", job)
     service = JobService(local_host, new_application_registry_bundle())
@@ -202,30 +243,32 @@ with Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]).open("a") as log:
         wait_until(lambda: job_row(local_host, job_id, "stopped"))
 
     def eligible():
-        return {row.job_id for row in service.jobs().jobs if "resume" in row.allowed_actions}
+        return {
+            row.job_id for row in service.activity_snapshot().rows
+            if isinstance(row, StudioActivityJob) and "resume" in row.allowed_actions
+        }
 
     stop(job.id)
     assert eligible() == {job.id}
-    cursor = service.jobs().cursor
-    successor = service.resume(job.id, "resume", guards=no_guards)
+    cursor = service.activity_snapshot().cursor
+    successor = service.resume(run, job.id, "resume", guards=())
     assert successor.continues == job.id
-    assert service.resume(job.id, "resume", guards=no_guards).job_id == successor.job_id
+    assert service.resume(run, job.id, "resume", guards=()).job_id == successor.job_id
     assert eligible() == set()
-    _, events = service.events(after=cursor, projects=(), wait=0, machine=True)
+    page = service.activity_page(after=cursor, wait=0)
     assert any(
-        event.job_id == job.id and event.activity is not None
-        and not event.activity.can_resume and "resume" not in event.activity.allowed_actions
-        for event in events.events
+        entry.event["job_id"] == job.id and isinstance(entry.activity, StudioActivityJob)
+        and not entry.activity.can_resume and "resume" not in entry.activity.allowed_actions
+        for entry in page.entries
     )
 
     stop(successor.job_id)
     restart(local_host)
     assert eligible() == {successor.job_id}
-    with pytest.raises(HostError) as refusal:
-        service.resume(job.id, "retired", guards=no_guards)
-    assert refusal.value.code == "invalid_resume"
+    with pytest.raises(JobConflict, match="already has a continuation"):
+        service.resume(run, job.id, "retired", guards=())
 
-    newest = service.resume(successor.job_id, "current", guards=no_guards)
+    newest = service.resume(run, successor.job_id, "current", guards=())
     assert newest.continues == successor.job_id
 
 
@@ -236,6 +279,7 @@ def test_force_escalates_and_separates_interruption_from_worker_fault(local_host
         f"""
 import os
 import signal
+import sqlite3
 import time
 from pathlib import Path
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -285,30 +329,31 @@ def test_host_that_dies_committing_a_terminal_commits_it_on_the_next_host(local_
     restart(local_host)
     row = wait_until(lambda: (row := job_row(local_host, job.id))["outcome"] is not None and row)
     assert (row["state"], row["delivery"]) == ("succeeded", 1), row
-    terminals = [event for event in local_host.events()["events"] if event["kind"] == "terminal"]
+    terminals = [event for event in local_host.events(stream_start(local_host))["events"] if event["kind"] == "terminal"]
     assert [event["job_id"] for event in terminals] == [job.id]
 
 
 def test_admission_of_cyclic_dependencies_leaves_no_partial_jobs(local_host):
     a = run_job("a", "", edges=(Edge("b"),))
     b = run_job("b", "", edges=(Edge("a"),))
-    with pytest.raises(HostError, match="cyclic dependency"):
+    with pytest.raises(HostDefect):
         admit(local_host, "cycle", a, b)
     assert local_host.jobs() == []
     assert local_host.submissions(token="cycle") == []
-    assert local_host.events()["events"] == []
+    assert local_host.events(stream_start(local_host))["events"] == []
 
 
-def test_an_operation_that_cannot_read_its_store_answers_with_the_file_error(local_host, tmp_path, caplog):
+def test_an_operation_that_cannot_read_its_store_answers_with_a_defect_whose_cause_is_logged(local_host, tmp_path, caplog):
     """Caught: the Host closing the connection unanswered and unlogged when an operation met a file error, which a
     client reported as "host socket closed before a complete message" and as a Studio that is not running."""
     blocking = tmp_path / "blocking"
     blocking.write_text("")
-    with pytest.raises(HostError) as raised:
-        local_host.checkpoint_producer(project="p", manifest_root=str(blocking / "results"), request="train:t")
-    assert raised.value.code == "io_failed"
-    assert str(blocking) in str(raised.value)
-    assert any(record.exc_info and record.name == "feedbax.host" for record in caplog.records)
+    with pytest.raises(HostDefect) as raised:
+        local_host.output_facts(project="p", manifest_root=str(blocking / "results"), requests=["train:t"])
+    assert any(
+        record.exc_info and raised.value.ref in record.getMessage() and str(blocking) in str(record.exc_info[1])
+        for record in caplog.records
+    )
     assert local_host.ping()["pid"] == os.getpid()
 
 
@@ -323,767 +368,14 @@ def test_admit_rechecks_success_after_service_snapshot(local_host):
         AdmissionItem("unrelated", unrelated),
         AdmissionItem("followup", followup, checked_through=initial_cursor),
     ]
-    with pytest.raises(HostError) as changed:
+    with pytest.raises(Refused) as changed:
         local_host.admit("followup", items, record={})
-    assert changed.value.code == "admission_changed"
+    assert changed.value.refusals[0].code == "admission_changed"
     assert job_row(local_host, "unrelated") is None
     assert local_host.submissions(token="followup") == []
     # Explicit rerun is independent of the service's previously observed success.
     admit(local_host, "followup", followup)
     wait_until(lambda: job_row(local_host, followup.id, "succeeded"))
-
-
-@pytest.fixture
-def completion_worker(tmp_path):
-    (tmp_path / "completion_fixture.py").write_text("""
-from hashlib import sha256
-import json
-import os
-from pathlib import Path
-import time
-
-def main(args):
-    mode, = args
-    payload = json.loads(Path(os.environ["FEEDBAX_HOST_INPUT"]).read_text())
-    stop = Path(os.environ["FEEDBAX_HOST_STOP_FILE"])
-    root = Path(payload["manifest_root"])
-    job_id = os.environ["FEEDBAX_HOST_JOB_ID"]
-    with Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]).open("a", buffering=1) as events:
-        def emit(kind, data):
-            print(json.dumps({"kind": kind, "data": data}), file=events)
-        def member(label, value):
-            relative = f"{job_id}-{label}.json"
-            raw = json.dumps(value).encode()
-            (root / relative).write_bytes(raw)
-            return {"path": relative, "sha256": sha256(raw).hexdigest(), "size_bytes": len(raw)}
-        input_member = member("binding", payload)
-        digest = input_member["sha256"]
-        emit("binding", {"binding_sha256": digest, "resume": payload.get("resume")})
-        if mode == "failed":
-            emit("result", {"outcome": "failed"})
-            return 1
-        checkpoint = {"completed_updates": 1, "attempt": job_id}
-        emit("publication", {"key": "checkpoint:1", "checkpoint": checkpoint})
-""" + until_exists('root / f"release-{job_id}"', "stop", indent="        ") + """        if stop.exists():
-            emit("result", {"outcome": "stopped", "checkpoint": checkpoint})
-            return 0
-        if mode == "missing":
-            emit("result", {"outcome": "succeeded"})
-            return 0
-        checkpoint = {"completed_updates": 2, "attempt": job_id}
-        receipt_file = member("receipt", checkpoint)
-        checkpoint_file = member("checkpoint", checkpoint)
-        receipt = {"manifest_id": job_id, "manifest_sha256": receipt_file["sha256"]}
-        completion = {
-            "producer_job_id": job_id,
-            "request_id": payload["request_id"] if mode != "wrong_request" else "different",
-            "binding_sha256": digest,
-            "receipt": receipt, "checkpoint": checkpoint,
-            "files": [input_member, receipt_file, checkpoint_file],
-        }
-        emit("result", {
-            "outcome": "succeeded", "receipt": receipt, "checkpoint": checkpoint,
-            "completion": completion,
-        })
-        return 0
-""")
-
-    def producer(job_id, *, request="same-request", continues=None, resume=None, mode="complete"):
-        launch = Launch(
-            (sys.executable, mode),
-            cwd=str(tmp_path),
-            warm_entrypoint="completion_fixture:main",
-            payload={
-                "manifest_root": str(tmp_path),
-                "project_id": "project",
-                "request_id": request,
-                "resume": resume,
-            },
-        )
-        return Job(job_id, "project", request, launch, continues=continues)
-
-    return producer
-
-
-def _completion_consumer(tmp_path, anchor, *, gated=True):
-    output = tmp_path / "consumed.jsonl"
-    source = f"""
-import os
-from pathlib import Path
-bindings = Path(os.environ["FEEDBAX_HOST_COMPLETION_BINDINGS"]).read_text().strip()
-with open({str(output)!r}, "a") as stream:
-    print(bindings, file=stream)
-"""
-    edges = (Edge(anchor, authenticated_completion=True),)
-    if gated:
-        edges = (*edges, Edge("gate"))
-    return run_job("consumer", source, edges=edges, slot="light")
-
-
-def _completion_gate(tmp_path, *, project="project"):
-    release = tmp_path / "open-gate"
-    return run_job("gate", held_until_released(release), project=project)
-
-
-def _bound_edge(host, job_id="consumer"):
-    row = job_row(host, job_id)
-    return next(edge["binding"] for edge in row["edges"] if edge.get("authenticated_completion"))
-
-
-def test_authenticated_completion_pins_the_explicit_attempt_across_restart(
-    local_host,
-    tmp_path,
-    completion_worker,
-):
-    original = completion_worker("original")
-    consumer = _completion_consumer(tmp_path, original.id)
-    gate = _completion_gate(tmp_path)
-    submission = admit(local_host, "authenticated-phases", consumer, original, gate)
-    with pytest.raises(HostError, match="has no such dependency"):
-        local_host.mark_satisfied(consumer.id, Edge(original.id))
-    wait_until(lambda: job_row(local_host, original.id)["checkpoint"])
-    assert job_row(local_host, consumer.id)["state"] == "queued"
-
-    local_host.stop([original.id], "checkpoint")
-    stopped = wait_until(lambda: job_row(local_host, original.id, "stopped"))
-    restart(local_host)
-    assert job_row(local_host, consumer.id)["state"] == "queued"
-    assert _bound_edge(local_host) is None
-
-    rerun = completion_worker("unrelated-rerun")
-    admit(local_host, "unrelated", rerun)
-    (tmp_path / "release-unrelated-rerun").touch()
-    wait_until(lambda: job_row(local_host, rerun.id, "succeeded"))
-    assert _bound_edge(local_host) is None
-
-    continued = completion_worker("explicit", continues=original.id, resume=stopped["checkpoint"])
-    admit(local_host, "explicit", continued)
-    (tmp_path / "release-explicit").touch()
-    pinned = wait_until(lambda: _bound_edge(local_host))
-    assert pinned["dependency_job_id"] == original.id
-    assert pinned["completion"]["producer_job_id"] == continued.id
-    assert pinned["completion"]["checkpoint"]["completed_updates"] == 2
-    restart(local_host)
-    assert _bound_edge(local_host) == pinned
-    assert admit(local_host, "authenticated-phases", consumer, original, gate) == submission
-    (tmp_path / "open-gate").touch()
-    assert wait_until(lambda: job_row(local_host, consumer.id, "succeeded"))["delivery"] == 1
-    assert json.loads((tmp_path / "consumed.jsonl").read_text()) == {"bindings": [pinned]}
-    events = [event for event in local_host.events()["events"] if event["job_id"] == consumer.id]
-    assert [event["data"] for event in events if event["kind"] == "dependency_bound"] == [pinned]
-
-
-def test_authenticated_completion_rejects_tamper_after_pinning(
-    local_host,
-    tmp_path,
-    completion_worker,
-):
-    producer = completion_worker("producer")
-    consumer = _completion_consumer(tmp_path, producer.id)
-    admit(local_host, "tamper", producer, consumer, _completion_gate(tmp_path))
-    (tmp_path / "release-producer").touch()
-    pinned = wait_until(lambda: _bound_edge(local_host))
-    (tmp_path / "producer-checkpoint.json").write_text('{"changed":true}')
-    (tmp_path / "open-gate").touch()
-    blocked = wait_until(lambda: job_row(local_host, consumer.id, "blocked"))
-    assert blocked["outcome"]["error"]["code"] == "dependency_corrupt"
-    assert blocked["delivery"] == 0
-    assert _bound_edge(local_host) == pinned
-    assert not (tmp_path / "consumed.jsonl").exists()
-
-
-@pytest.mark.parametrize(
-    ("first_result", "success_source"),
-    [
-        ("stopped", "original"),
-        ("failed", "original"),
-        ("missing-product", "original"),
-        ("wrong-input", "original"),
-        ("corrupt-success", "original"),
-        ("stopped", "first"),
-    ],
-)
-def test_authenticated_completion_resolves_exact_resume_branches(
-    local_host, tmp_path, completion_worker, first_result, success_source
-):
-    original = completion_worker("original")
-    consumer = _completion_consumer(tmp_path, original.id)
-    gate = _completion_gate(tmp_path)
-    submission = admit(local_host, "resume-branches", original, consumer, gate)
-
-    def stop(job):
-        wait_until(lambda: job_row(local_host, job.id)["checkpoint"])
-        local_host.stop([job.id], "checkpoint")
-        return wait_until(lambda: job_row(local_host, job.id, "stopped"))
-
-    original_checkpoint = stop(original)["checkpoint"]
-    first_input = original_checkpoint
-    if first_result == "wrong-input":
-        first_input = original_checkpoint | {"completed_updates": True}
-    first = completion_worker(
-        "first",
-        continues=original.id,
-        resume=first_input,
-        mode={
-            "failed": "failed",
-            "missing-product": "missing",
-            "corrupt-success": "wrong_request",
-        }.get(first_result, "complete"),
-    )
-    admit(local_host, "first-resume", first)
-    if first_result == "stopped":
-        first_row = stop(first)
-    else:
-        (tmp_path / "release-first").touch()
-        first_state = "failed" if first_result == "failed" else "succeeded"
-        first_row = wait_until(lambda: job_row(local_host, first.id, first_state))
-    restart(local_host)
-    assert job_row(local_host, consumer.id)["state"] == "queued"
-    assert _bound_edge(local_host) is None
-    rejection_stage = {"wrong-input": "continuation", "corrupt-success": "completion"}.get(
-        first_result
-    )
-
-    def check_rejections(dependents):
-        rejections = [
-            event for event in local_host.events()["events"] if event["kind"] == "dependency_rejected"
-        ]
-        assert [event["job_id"] for event in rejections] == (
-            [dependent.id for dependent in dependents] if rejection_stage is not None else []
-        )
-        for event in rejections:
-            assert event["data"]["dependency_job_id"] == original.id
-            assert event["data"]["candidate_job_id"] == first.id
-            assert event["data"]["stage"] == rejection_stage
-            assert event["data"]["error"]["code"] == "dependency_corrupt"
-
-    check_rejections((consumer,))
-
-    source_checkpoint = (
-        original_checkpoint if success_source == original.id else first_row["checkpoint"]
-    )
-    selected = completion_worker("selected", continues=success_source, resume=source_checkpoint)
-    admit(local_host, "successful-resume", selected)
-    (tmp_path / "release-selected").touch()
-    settled = wait_until(lambda: job_row(local_host, selected.id, "succeeded"))
-    pinned = wait_until(lambda: _bound_edge(local_host))
-    assert pinned == {
-        "dependency_job_id": original.id,
-        "completion": settled["outcome"]["completion"],
-    }
-
-    # A descendant on a different branch can succeed after the first pin.
-    later_source = (
-        first.id if first_result == "stopped" and success_source == original.id else original.id
-    )
-    later_checkpoint = first_row["checkpoint"] if later_source == first.id else original_checkpoint
-    later = completion_worker("later", continues=later_source, resume=later_checkpoint)
-    admit(local_host, "later-resume", later)
-    (tmp_path / "release-later").touch()
-    newer = wait_until(lambda: job_row(local_host, later.id, "succeeded"))
-    assert newer["outcome"]["receipt"] != pinned["completion"]["receipt"]
-    fresh = replace(consumer, id="fresh-consumer", request="fresh-consumer")
-    fresh_submission = admit(local_host, "fresh-consumer", fresh)
-    assert wait_until(lambda: _bound_edge(local_host, fresh.id)) == pinned
-    restart(local_host)
-    assert _bound_edge(local_host) == _bound_edge(local_host, fresh.id) == pinned
-    assert admit(local_host, "resume-branches", original, consumer, gate) == submission
-    assert admit(local_host, "fresh-consumer", fresh) == fresh_submission
-
-    (tmp_path / "open-gate").touch()
-    for dependent in (consumer, fresh):
-        assert wait_until(lambda: job_row(local_host, dependent.id, "succeeded"))["delivery"] == 1
-    restart(local_host)
-    deliveries = (tmp_path / "consumed.jsonl").read_text().splitlines()
-    assert [json.loads(row) for row in deliveries] == [{"bindings": [pinned]}] * 2
-    check_rejections((consumer, fresh))
-    assert [
-        (event["job_id"], event["data"])
-        for event in local_host.events()["events"]
-        if event["kind"] == "dependency_bound"
-    ] == [(consumer.id, pinned), (fresh.id, pinned)]
-
-
-def test_authenticated_completion_keeps_a_corrupt_pin_when_a_sibling_succeeds(
-    local_host, tmp_path, completion_worker
-):
-    original = completion_worker("original")
-    consumer = _completion_consumer(tmp_path, original.id)
-    admit(local_host, "corrupt-pin", original, consumer, _completion_gate(tmp_path))
-    wait_until(lambda: job_row(local_host, original.id)["checkpoint"])
-    local_host.stop([original.id], "checkpoint")
-    checkpoint = wait_until(lambda: job_row(local_host, original.id, "stopped"))["checkpoint"]
-
-    first = completion_worker("first", continues=original.id, resume=checkpoint)
-    admit(local_host, "first-resume", first)
-    (tmp_path / "release-first").touch()
-    pinned = wait_until(lambda: _bound_edge(local_host))
-    (tmp_path / "first-checkpoint.json").write_text('{"changed":true}')
-
-    later = completion_worker("later", continues=original.id, resume=checkpoint)
-    admit(local_host, "later-resume", later)
-    (tmp_path / "release-later").touch()
-    succeeded = wait_until(lambda: job_row(local_host, later.id, "succeeded"))
-    fresh = replace(consumer, id="fresh-consumer", request="fresh-consumer")
-    admit(local_host, "fresh-consumer", fresh)
-    healthy = wait_until(lambda: _bound_edge(local_host, fresh.id))
-    assert healthy["completion"] == succeeded["outcome"]["completion"]
-
-    restart(local_host)
-    assert _bound_edge(local_host) == pinned
-    assert _bound_edge(local_host, fresh.id) == healthy
-    (tmp_path / "open-gate").touch()
-    blocked = wait_until(lambda: job_row(local_host, consumer.id, "blocked"))
-    assert blocked["outcome"]["error"]["code"] == "dependency_corrupt"
-    assert blocked["delivery"] == 0
-    assert wait_until(lambda: job_row(local_host, fresh.id, "succeeded"))["delivery"] == 1
-    assert json.loads((tmp_path / "consumed.jsonl").read_text()) == {"bindings": [healthy]}
-
-
-@pytest.mark.parametrize(
-    ("mode", "code"),
-    [
-        ("failed", "input_unavailable"),
-        ("missing", "input_unavailable"),
-        ("wrong_request", "dependency_corrupt"),
-    ],
-)
-def test_authenticated_completion_reports_definitive_dependency_errors(
-    local_host,
-    tmp_path,
-    completion_worker,
-    mode,
-    code,
-):
-    producer = completion_worker("producer", mode=mode)
-    consumer = _completion_consumer(tmp_path, producer.id, gated=False)
-    admit(local_host, "definitive", producer, consumer)
-    (tmp_path / "release-producer").touch()
-    blocked = wait_until(lambda: job_row(local_host, consumer.id, "blocked"))
-    assert blocked["outcome"]["error"]["code"] == code
-    assert blocked["delivery"] == 0
-    assert not (tmp_path / "consumed.jsonl").exists()
-
-
-@pytest.mark.real_process(
-    "A real Train worker's completion is bound to its attempt across two Host restarts and a "
-    "Studio resume."
-)
-def test_real_studio_worker_resume_binds_completion_after_daemon_restart(
-    private_host, tmp_path, monkeypatch, request
-):
-    host = private_host
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-
-    from feedbax.contracts.artifact_custody import ContentObjectRef
-    from feedbax.contracts.receipt_validity import ResultReplay
-    from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
-    from feedbax.persistence.completion import read_completion_bindings
-    from feedbax.host.job_completion import verify_bound_training_completion
-    from feedbax.jobs import JobService
-    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-    from feedbax.persistence.effective_success import SuccessView
-    from feedbax.persistence.method_checkpoint import LATEST_NAME, retain_checkpoint_evidence
-    from feedbax.persistence.train_metrics import metric_segments, read_metric_prefix, train_metrics_ref
-    from feedbax.persistence.checkpoint_errors import CheckpointCustodyError
-    from feedbax.training.method_runtime import TrainingLoop
-    from feedbax.host.training_worker import check_train
-    from feedbax.persistence.evidence import read_execution_evidence, read_result_evidence, release_checkpoint_evidence, stage_checkpoint_evidence
-    from feedbax.web.api import jobs, projects
-    from feedbax.web.services.project_folder import ProjectFolderService
-    from feedbax.web.services.project_plan import ProjectPlanService
-    from feedbax.web.services.job_activity import JobActivity
-    from feedbax.contracts.project import Project
-    from tests.support.document_train_pair import authored_documents, document_project
-
-    # Pause only the original attempt at its first committed update so the
-    # actual host can deliver the checkpoint stop before the next update.
-    stop_ready = tmp_path / "stop-ready"
-    folder = "document-resume"
-    project_root = tmp_path / "projects" / folder
-    (tmp_path / "gated_training.py").write_text(f"""
-import os
-import time
-from pathlib import Path
-from feedbax.training.method_runtime import TrainingLoop
-run_block = TrainingLoop.run_block
-
-def pause_first_update(self, state, *, completed, count, limit=None):
-    result = run_block(self, state, completed=completed, count=count, limit=limit)
-    if completed == 0:
-        Path({str(stop_ready)!r}).touch()
-{until_exists('os.environ["FEEDBAX_HOST_STOP_FILE"]', indent="        ")}    return result
-
-TrainingLoop.run_block = pause_first_update
-""")
-
-    service = JobService(HostClient(host.root, interpreter=None), new_application_registry_bundle())
-    monkeypatch.setattr(
-        service,
-        "_training_worker",
-        replace(
-            service._training_worker,
-            env=service._training_worker.env | {
-                "JAX_PLATFORMS": "cpu",
-                "PYTHONPATH": os.pathsep.join((str(project_root), str(tmp_path), str(Path(__file__).resolve().parents[1]))),
-            },
-            preload=(*service._training_worker.preload, "gated_training", "metric_wrapper"),
-        ),
-    )
-    app = FastAPI()
-    app.include_router(jobs.router)
-    app.include_router(projects.router)
-    app.state.job_service = service
-    app.state.job_activity = JobActivity(service)
-
-    def close_studio():
-        # As the application lifespan does: the follower's long poll ends with the client.
-        service.host.close()
-        app.state.job_activity.close()
-
-    request.addfinalizer(close_studio)
-    app.state.remote_runs = None
-    app.state.project_folders = ProjectFolderService(tmp_path / "projects", application_registries())
-    app.state.project_plan = ProjectPlanService(app.state.project_folders, service)
-    client = TestClient(app)
-    raw = document_project(authored_documents())
-    raw["steps"]["train"]["base"]["inline"]["training_config"]["checkpoints"] = [{"every": 1}]
-    save_project(app.state.project_folders.root / folder, Project.model_validate(raw))
-    wrapper = project_root / "metric_wrapper.py"
-    wrapper_code = """from feedbax.persistence.train_metrics import MetricDelta
-
-import numpy as np
-
-original = MetricDelta.write
-
-def add_metric(self, start, end, metrics, *, replicas):
-    return original(self, start, end, {**metrics, "wrapper": np.full((end - start, replicas), 1)}, replicas=replicas)
-
-MetricDelta.write = add_metric
-"""
-    wrapper.write_text(wrapper_code)
-    opened = app.state.project_folders.read_plan(folder, revision=None)
-    project = opened.project_id
-    revision = opened.revision
-    submission = {
-        "token": "ordinary-m1",
-        "revision": revision,
-        "run_keys": [{"variant": "default", "step": "train", "row": "default"}],
-    }
-    run_path = f"/api/projects/{project}/train-runs"
-    submitted = client.post(run_path, json=submission)
-    assert submitted.status_code == 202, submitted.text
-    producer = submitted.json()["items"][0]["job_id"]
-
-    def in_store(job):
-        # Completion edges join jobs of one Store, and a job has a Store when its launch binds a request.
-        return replace(job, launch=replace(job.launch, payload={
-            "project_id": project, "request_id": job.request, "manifest_root": str(opened.store_path),
-            "canonical_request": {"test": "completion probe"},
-        }))
-
-    consumer = in_store(run_job(
-        "consumer",
-        f"""
-import json
-from pathlib import Path
-from {read_completion_bindings.__module__} import {read_completion_bindings.__name__}
-from {verify_bound_training_completion.__module__} import {verify_bound_training_completion.__name__}
-bindings = read_completion_bindings()["bindings"]
-assert len(bindings) == 1
-verify_bound_training_completion(Path({str(opened.store_path)!r}), bindings[0]["completion"])
-Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
-""",
-        project=project,
-        edges=(Edge(producer, authenticated_completion=True), Edge("gate")),
-        slot="light",
-    ))
-    # Give this probe Studio job metadata so its events reach the public
-    # projection. The withheld publication keeps it out of worker delivery.
-    visible_consumer = replace(
-        in_store(run_job(
-            "visible-consumer",
-            "raise AssertionError('Withheld publication must prevent delivery')",
-            project=project,
-            request=f"train:{'0' * 64}",
-            edges=(
-                Edge(producer, authenticated_completion=True),
-                Edge("gate", "withheld"),
-            ),
-            slot="light",
-        )),
-        data={key: value for key, value in job_row(host, producer)["data"].items() if key != "target"},
-    )
-    internal = admit(
-        host,
-        "real-completion",
-        consumer,
-        visible_consumer,
-        _completion_gate(tmp_path, project=project),
-    )
-    collision = client.post(run_path, json=submission | {"token": "real-completion"})
-    assert collision.status_code == 409, collision.text
-    hidden_stop = client.post("/api/jobs/stop", json={"job_ids": [consumer.id], "mode": "force"})
-    assert hidden_stop.status_code == 202, hidden_stop.text
-    assert hidden_stop.json()[0]["error"]["code"] == "unknown_job"
-    assert client.post(f"/api/jobs/{consumer.id}/seen").status_code == 404
-    hidden_resume = client.post(
-        f"/api/jobs/{consumer.id}/resume", json={"token": "internal-resume"}
-    )
-    assert hidden_resume.status_code == 404
-    wait_until(lambda: stop_ready.exists() or job_row(host, producer)["outcome"])
-    assert stop_ready.exists(), job_row(host, producer)
-    stopping = client.post("/api/jobs/stop", json={"job_ids": [producer], "mode": "checkpoint"})
-    assert stopping.status_code == 202, stopping.text
-    wait_until(lambda: job_row(host, producer)["outcome"])
-    stopped = job_row(host, producer)
-    assert stopped["state"] == "stopped", stopped
-    assert stopped["train_entry"]
-    checkpoint = stopped["checkpoint"]
-    assert checkpoint["completed_updates"] == 1
-    producer_root = Path(checkpoint["checkpoint_root"])
-    provider = ImmutableArtifactBlobProvider(opened.store_path)
-    staged_name = f"execution/checkpoints/{producer}"
-    pointer = CheckpointLatestPointer.model_validate(checkpoint["pointer"])
-    durable = provider.read_ref(f"checkpoints/{producer}/{pointer.transaction_id}")
-    assert durable and provider.read_ref(staged_name) is None
-    rejected = provider.store_object(b"not the checkpoint's accepted evidence")
-    stage_checkpoint_evidence(provider, producer, rejected)
-    with pytest.raises(CheckpointCustodyError):
-        retain_checkpoint_evidence(provider, producer_root, pointer, evidence=(rejected,))
-    assert provider.read_ref(staged_name) is not None
-    release_checkpoint_evidence(provider, producer)
-    assert provider.read_ref(f"checkpoints/{producer}/{pointer.transaction_id}") == durable
-    from feedbax.persistence.train_job import read_train_job
-
-    stopped_store_entry = read_train_job(provider, producer)
-    stopped_prefix = stopped_store_entry.recovery.metrics_prefix
-    assert stopped_prefix is not None
-    assert job_row(host, consumer.id)["state"] == "queued"
-    assert _bound_edge(host) is None
-    cursor = host.jobs_snapshot()["cursor"]
-    restart(host)
-    assert job_row(host, consumer.id)["state"] == "queued"
-
-    mismatched = replace(
-        run_job("mismatched-resume", "pass", project=project, request=stopped["request"]),
-        continues=producer,
-    )
-    admit(host, "mismatched-continuation", mismatched)
-    wait_until(lambda: job_row(host, mismatched.id, "succeeded"))
-    assert job_row(host, consumer.id)["state"] == "queued"
-    assert _bound_edge(host) is None
-
-    resumed = client.post(f"/api/jobs/{producer}/resume", json={"token": "ordinary-m1-resumed"})
-    assert resumed.status_code == 202, resumed.text
-    continuation = resumed.json()
-    continued = continuation["job_id"]
-    assert continuation["continues"] == producer
-    assert continuation["request_id"] == stopped["request"]
-    resumed_launch = host.jobs(job_id=continued, include_launch=True)[0]["launch"]
-    assert resumed_launch["payload"]["resume"] == checkpoint
-    wait_until(lambda: job_row(host, continued)["outcome"])
-    finished = job_row(host, continued)
-    assert finished["state"] == "succeeded", finished
-    assert finished["outcome"]["store_success"]
-    store = ImmutableArtifactBlobProvider(Path(resumed_launch["payload"]["manifest_root"]))
-    reference = ContentObjectRef.model_validate(finished["outcome"]["store_success"])
-    receipt = SuccessView(store).read_receipt(reference)
-    trace = read_result_evidence(store, receipt).trace
-    history = read_metric_prefix(store, train_metrics_ref(receipt), completed=2, origin=0)
-    assert history.chunks[0][0] == stopped_prefix
-    assert [segment[("wrapper",)].tolist() for segment in metric_segments(store, history)] == [[1], [1]]
-    history_response = client.get(f"/api/jobs/{continued}/training-metrics", params={"project": project, "intervals": 256})
-    assert history_response.status_code == 200, history_response.text
-    assert history_response.json()["ends"] == [1, 2]
-    (previous,) = trace.prefixes
-    assert read_execution_evidence(store, previous).trace.computation.completed_steps == 1
-    assert trace.computation.completed_steps == 1
-
-    def unexpected_update(*args, **kwargs):
-        raise AssertionError("An exact Train check ran a numerical update")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(TrainingLoop, "run_block", unexpected_update)
-        evidence = check_train(ResultReplay(
-            store_root=store.root, request_id=stopped["request"],
-            receipt=reference, checks=("code",),
-        ))
-    assert evidence.code.outcome == "equal", evidence
-    from feedbax.validity.admission import observe_files, observe_notice
-    from feedbax.validity.source import SourceCatalog
-
-    wrapper.write_text(wrapper_code.replace('replicas), 1)', 'replicas), 2)'))
-    project_trace = trace.model_copy(update={
-        "sources": tuple(source for source in trace.sources if source.path.scope == "project"),
-        "indeterminate": tuple(path for path in trace.indeterminate if path.scope == "project"),
-    })
-    catalog = SourceCatalog({"project": project_root})
-    notice = observe_notice(
-        (project_trace,), catalog=catalog, read_object=store.get_object,
-        registry={(item.family, item.requested_key): item for item in trace.registry}, environment=trace.environment,
-    )
-    assert not observe_files((project_trace,), catalog=catalog)
-    assert notice is not None and any(
-        change.path.path == wrapper.name and "add_metric" in change.functions
-        for change in notice.outside_computation if getattr(change, "path", None) is not None
-    )
-    pinned = wait_until(lambda: _bound_edge(host) or job_row(host, consumer.id, "blocked"))
-    assert "completion" in pinned, (pinned, finished["outcome"])
-    completion = pinned["completion"]
-    assert pinned["dependency_job_id"] == producer
-    assert completion["producer_job_id"] == continued
-    assert completion["receipt"] == finished["outcome"]["receipt"]
-    assert completion["checkpoint"] == finished["checkpoint"]["pointer"]
-    assert completion["checkpoint"]["completed_updates"] == 2
-    restart(host)
-    assert _bound_edge(host) == pinned
-    latest = Path(finished["checkpoint"]["checkpoint_root"]) / LATEST_NAME
-    latest.write_text("This mutable pointer is outside the pinned completion closure.")
-    (tmp_path / "open-gate").touch()
-    terminal = wait_until(lambda: job_row(host, consumer.id)["outcome"])
-    assert terminal["outcome"] == "succeeded", host.events()["events"][-10:]
-    assert job_row(host, consumer.id)["delivery"] == 1
-    assert json.loads((tmp_path / "verified.json").read_text()) == pinned
-    raw = host.events(after=cursor, projects=(project,))
-    assert [
-        event["data"]
-        for event in raw["events"]
-        if event["job_id"] == consumer.id and event["kind"] == "dependency_bound"
-    ] == [pinned]
-    (refusal,) = [
-        event
-        for event in raw["events"]
-        if event["job_id"] == visible_consumer.id and event["kind"] == "dependency_rejected"
-    ]
-    assert refusal["data"]["candidate_job_id"] == mismatched.id
-    assert refusal["data"]["stage"] == "continuation"
-    hidden_history = client.get(
-        "/api/events/history",
-        params={"project": project, "after": refusal["cursor"] - 1, "through": refusal["cursor"]},
-    )
-    assert hidden_history.status_code == 200, hidden_history.text
-    assert hidden_history.json() == {"cursor": refusal["cursor"], "oldest_cursor": 0, "events": []}
-    history = client.get(
-        "/api/events/history", params={"project": project, "after": cursor, "through": raw["head"]}
-    )
-    assert history.status_code == 200, history.text
-    assert history.json()["cursor"] == raw["head"]
-    public = history.json()["events"]
-    assert any(event["job_id"] == visible_consumer.id for event in public)
-    assert {event["job_id"] for event in public} == {continued, visible_consumer.id}
-    (published,) = [
-        event["data"]
-        for event in public
-        if event["job_id"] == continued and event["kind"] == "terminal"
-    ]
-    assert published["receipt"] == completion["receipt"]
-    listed = client.get("/api/jobs", params={"project": project})
-    assert listed.status_code == 200, listed.text
-    (shown,) = [job for job in listed.json()["jobs"] if job["job_id"] == continued]
-    assert shown["status"] == "succeeded" and not shown["can_resume"]
-    assert shown["progress"]["completed"] == shown["progress"]["total"] == 2
-    assert not any(
-        event["kind"] in {"dependency_bound", "dependency_rejected"}
-        or {"completion", "completion_error"} & event["data"].keys()
-        for event in public
-    ), "Detailed history exposed host-only completion evidence."
-
-    async def observe_folder():
-        from httpx import ASGITransport, AsyncClient
-
-        notices = []
-        replay = []
-        changed = asyncio.Event()
-
-        async def receive():
-            await changed.wait()
-            return {"type": "http.disconnect"}
-
-        async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://testserver"
-        ) as http:
-
-            async def send(message):
-                if message["type"] != "http.response.body" or changed.is_set():
-                    return
-                body = message.get("body", b"").decode()
-                if body.startswith("event: project_revision\n"):
-                    assert "id:" not in body
-                    notice = json.loads(body.split("data: ", 1)[1])
-                    notices.append(notice["revision"])
-                    if len(notices) == 1:
-                        edit = await http.post(
-                            f"/api/projects/{folder}/files",
-                            json={
-                                "revision": revision,
-                                "files": [{
-                                    "kind": "step",
-                                    "id": "observe",
-                                    "step": {"label": "Step", "kind": "train", "base": {"inline": {}}},
-                                }],
-                            },
-                        )
-                        assert edit.status_code == 201, edit.text
-                        assert edit.json()["snapshot"]["revision"] != revision
-                elif body.startswith("id: "):
-                    replay.append(body)
-                if len(notices) == 2 and any("\nevent: replay_complete\n" in frame for frame in replay):
-                    changed.set()
-
-            scope = {
-                "type": "http",
-                "asgi": {"version": "3.0", "spec_version": "2.3"},
-                "method": "GET",
-                "path": "/api/events",
-                "query_string": f"machine=true&project={project}&folder={folder}".encode(),
-                "headers": [(b"last-event-id", str(cursor).encode())],
-                "http_version": "1.1",
-                "scheme": "http",
-                "server": ("testserver", 80),
-            }
-            await asyncio.wait_for(app(scope, receive, send), timeout=HANG_SECONDS)
-        return notices, replay
-
-    notices, replay = asyncio.run(observe_folder())
-    current = client.get(f"/api/projects/{folder}").json()
-    assert notices == [revision, current["revision"]]
-    assert any(f"id: {raw['head']}\nevent: replay_complete\n" in frame for frame in replay)
-    assert not any(
-        '"kind":"dependency_bound"' in frame
-        or '"kind":"dependency_rejected"' in frame
-        or '"completion":' in frame
-        or '"completion_error":' in frame
-        for frame in replay
-    )
-    assert any('"kind":"terminal"' in frame and continued in frame for frame in replay)
-
-
-def test_resumed_consumer_inherits_its_pinned_completion(local_host, tmp_path, completion_worker):
-    producer = completion_worker("producer")
-    consumer = _completion_consumer(tmp_path, producer.id)
-    admit(local_host, "dependencies", producer, consumer, _completion_gate(tmp_path))
-    (tmp_path / "release-producer").touch()
-    pinned = wait_until(lambda: _bound_edge(local_host))
-    assert local_host.stop([consumer.id], "checkpoint")[0]["state"] == "stopped"
-    assert job_row(local_host, consumer.id)["delivery"] == 0
-
-    newer = completion_worker("new-producer")
-    admit(local_host, "newer", newer)
-    (tmp_path / "release-new-producer").touch()
-    wait_until(lambda: job_row(local_host, newer.id, "succeeded"))
-    resumed = Job(
-        "resumed-consumer",
-        consumer.project,
-        consumer.request,
-        consumer.launch,
-        slot=consumer.slot,
-        continues=consumer.id,
-    )
-    admit(local_host, "resume-consumer", resumed)
-    wait_until(lambda: job_row(local_host, resumed.id, "succeeded"))
-    assert json.loads((tmp_path / "consumed.jsonl").read_text()) == {"bindings": [pinned]}
 
 
 @pytest.mark.real_process("A Host process sent SIGTERM exits at once, ending a worker still importing and a client's long poll.")
@@ -1109,9 +401,9 @@ def test_sigterm_ends_the_host_without_waiting_for_a_warm_or_a_long_poll(tmp_pat
 
     def waiting():
         # A reply would mean the Host served the poll to its end before exiting.
-        with pytest.raises(HostError) as ended:
-            HostClient(client.root, interpreter=Path(sys.executable)).events(after=0, wait=30)
-        assert ended.value.code == "disconnected"
+        with pytest.raises(Refused) as ended:
+            HostClient(client.root, interpreter=Path(sys.executable)).events(stream_start(client), wait=30)
+        assert ended.value.refusals[0].code in ("host_disconnected", "host_unanswered")
 
     def connections():
         return len(psutil.Process(pid).net_connections(kind="unix"))
@@ -1201,11 +493,11 @@ def test_shutdown_raises_for_a_host_that_does_not_answer(tmp_path):
             listener.listen()
             with ThreadPoolExecutor(1) as pool:
                 pool.submit(lambda: listener.accept()[0].close())
-                with pytest.raises(HostError) as unanswered:
+                with pytest.raises(Refused) as unanswered:
                     HostClient(client.root, interpreter=Path(sys.executable)).shutdown()
         finally:
             client.address.unlink()
-    assert unanswered.value.code == "disconnected"
+    assert unanswered.value.refusals[0].code in ("host_disconnected", "host_unanswered")
 
 
 def test_shutdown_of_a_host_already_exiting_waits_for_it_to_exit(tmp_path):
@@ -1414,7 +706,7 @@ def test_a_slow_store_read_delays_no_other_request(tmp_path, monkeypatch):
             await asyncio.to_thread(entered.wait, HANG_SECONDS)
             answered = await asyncio.to_thread(lambda: (
                 client.ping()["pid"],
-                client.events(wait=0)["events"],
+                client.events(stream_start(client), wait=0)["events"],
                 client.record_get("key"),
                 client.jobs_snapshot(project="other")["jobs"],
             ))
@@ -1437,7 +729,7 @@ def test_a_slow_admission_delays_only_the_writes_after_it(tmp_path, monkeypatch)
         try:
             await asyncio.to_thread(entered.wait, HANG_SECONDS)
             ping = await asyncio.to_thread(client.ping)
-            read = await asyncio.to_thread(lambda: (client.events(wait=0)["events"], client.record_get("after")))
+            read = await asyncio.to_thread(lambda: (client.events(stream_start(client), wait=0)["events"], client.record_get("after")))
             after = asyncio.create_task(asyncio.to_thread(client.record_put, "after", {}))
             await wait_until_async(lambda: len(host.requests) == 2)
             queued = not after.done()
@@ -1452,6 +744,17 @@ def test_a_slow_admission_delays_only_the_writes_after_it(tmp_path, monkeypatch)
     assert _run_host(tmp_path, probe) == ("admit", ([], None), True, True, {})
 
 
+def test_a_malformed_call_is_a_defect_with_a_ref_and_its_cause_in_the_log(tmp_path, caplog):
+    """Caught: a call the protocol does not allow answered as a refusal carrying the exception's own text."""
+
+    async def probe(host, task):
+        return await asyncio.to_thread(_request, host, "events", after=None, projects=[], limit=0, wait=0)
+
+    (ref,) = _run_host(tmp_path, probe)["error"].values()
+    (logged,) = [record for record in caplog.records if ref in record.getMessage()]
+    assert "Invalid event limit" in str(logged.exc_info[1])
+
+
 def test_a_read_that_writes_fails(tmp_path, monkeypatch):
     from feedbax.host.store import Store
 
@@ -1463,9 +766,9 @@ def test_a_read_that_writes_fails(tmp_path, monkeypatch):
 
     async def probe(host, task):
         failed = await asyncio.to_thread(_request, host, "submissions", id=None, token=None)
-        return failed["error"]["code"], await asyncio.to_thread(_request, host, "record_get", key="written")
+        return set(failed["error"]), await asyncio.to_thread(_request, host, "record_get", key="written")
 
-    assert _run_host(tmp_path, probe) == ("host_failed", {"value": None})
+    assert _run_host(tmp_path, probe) == ({"defect"}, {"value": None})
 
 
 def test_shutdown_ends_a_connection_accepted_before_its_handler_ran(tmp_path):

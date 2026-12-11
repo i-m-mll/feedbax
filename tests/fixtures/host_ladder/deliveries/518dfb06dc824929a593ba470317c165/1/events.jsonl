@@ -1,0 +1,12 @@
+{"kind":"accepted","data":{"token":"e296e4a22327d154a3f600e85313a740"}}
+{"kind":"phase","data":{"phase":"binding","elapsed_seconds":2.6669877115637064e-06,"at_ms":1796962673035}}
+{"kind":"phase","data":{"phase":"restoring","elapsed_seconds":0.004079209000337869,"at_ms":1796962673039}}
+{"kind":"phase","data":{"phase":"running","elapsed_seconds":0.4225756670057308,"at_ms":1796962673458}}
+{"kind":"progress","data":{"fraction":0.0,"completed":0,"total":4}}
+{"kind":"memory_claim","data":{"claim":1,"need":526167752,"least":525471324}}
+{"kind":"progress","data":{"fraction":0.5125,"completed":2,"total":4,"remaining_seconds":0.5813471981701898}}
+{"kind":"memory_use","data":{"predicted":4058824,"measured":1654784}}
+{"kind":"progress","data":{"fraction":1.0,"completed":4,"total":4}}
+{"kind":"phase","data":{"phase":"finalizing","elapsed_seconds":1.0853918339998927,"at_ms":1796962674121}}
+{"kind": "result", "data": {"outcome": "succeeded", "completed_updates": 0, "elapsed_seconds": 1.1031146250024904, "receipt": {"manifest_id": "feedbax-evaluate-attempt:518dfb06dc824929a593ba470317c165", "manifest_sha256": "83c4922b65ea4e6a3451a3c222a72cc07dd430a173f856e9529f8983a6d43a17"}}}
+{"kind":"terminal","data":{"outcome":"succeeded","completed_updates":0,"elapsed_seconds":1.1031146250024904,"receipt":{"manifest_id":"feedbax-evaluate-attempt:518dfb06dc824929a593ba470317c165","manifest_sha256":"83c4922b65ea4e6a3451a3c222a72cc07dd430a173f856e9529f8983a6d43a17"},"execution_evidence":["5c229e13071f530f1f6a2b3f34b7d72afe78c0d7a7cdbf6dccd33bcea89e625e",84407]}}

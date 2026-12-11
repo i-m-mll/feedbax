@@ -11,6 +11,7 @@ from pydantic import TypeAdapter, ValidationError
 from pydantic_core import to_json
 
 from feedbax.contracts.document_kinds import document_kind_named, role_schemas
+from feedbax.contracts.step_kinds import STEP_KINDS
 from feedbax.contracts.base import diagnostic_detail, sha256_bytes, validation_failures
 from feedbax.execution.trial_resolution import TrialPair, compile_unpaired_task, pair_trial_source
 from feedbax.contracts.expression_storage import (
@@ -96,7 +97,7 @@ from feedbax.web.services.evaluate_sources import (
 )
 from feedbax.web.services.pinned_model_labels import pinned_model_labels
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
-from feedbax.execution.trial_record import SetChoice
+from feedbax.execution.trial_record import SetChoices
 from feedbax.web.services.set_authoring import prepare_set_entry_task, set_entry_member_count, trial_set_choices, trial_set_fields
 from feedbax.web.services.trial_views import PreparedTrialView, TrialExpressionField
 from feedbax.web.services.store_choice import EditStore, all_readers_store, choose_store
@@ -1042,7 +1043,7 @@ def _stored_objective_view(
     plan, key, definition, regions: StoredRegionResolver, objective=None,
 ) -> StoredObjectiveDocument | None:
     step = plan.steps[key.variant, key.step]
-    if step.kind in ("train", "synthesize"):
+    if STEP_KINDS[step.kind].produces_model:
         slots, _ = trial_document_slots(definition.payload)
         value = slots.get("objective")
         return StoredObjectiveDocument.model_validate(value) if value is not None else None
@@ -1312,7 +1313,7 @@ def _pairing_documents(plan, key, bundle, regions: StoredRegionResolver, definit
     kind = plan.steps[key.variant, key.step].kind
     if kind == "evaluate":
         return _evaluate_documents(plan, key, definition, bundle, regions, first=first, objective=objective)
-    if kind not in {"train", "synthesize"}:
+    if not STEP_KINDS[kind].produces_model:
         raise ProjectFolderInvalid("The selected run has no authored trial pairing.")
     documents = _authored_producer_documents(kind, definition, bundle, first=first, objective=objective)
     if kind == "train" and not first and isinstance(documents, TrialDocuments):
@@ -1334,7 +1335,7 @@ def read_run_trial_sample(
     plan = folders.read_plan(project, revision=revision, source_runs=(key,), steps={(key.variant, key.step)}).plan
     definition = _definition(plan, key)
     run = plan.row(key)
-    if isinstance(run, PlannedRun) and run.kind in {"train", "synthesize"}:
+    if isinstance(run, PlannedRun) and STEP_KINDS[run.kind].produces_model:
         spec = decode_request(plan.requests[run.request_id], plan.documents.__getitem__).spec
         if isinstance(spec, (DocumentTrainingRequestSpec, SynthesisRequestSpec)):
             documents = spec.trial_documents
@@ -1350,7 +1351,7 @@ def read_run_trial_sample(
     return documents, graph
 
 
-def read_run_set_choices(folders: ProjectFolderService, project: str, revision: str, key: RunKey) -> list[SetChoice]:
+def read_run_set_choices(folders: ProjectFolderService, project: str, revision: str, key: RunKey) -> list[SetChoices]:
     """Each entry a trial of the selected run can get of each Set its step uses in trials."""
     plan = folders.read_plan(project, revision=revision, source_runs=(key,), steps={(key.variant, key.step)}).plan
     return trial_set_choices(plan.variant_projects[key.variant], plan.run_set_fields(key))
@@ -1474,7 +1475,7 @@ def _set_condition_edit(expression, path, body, folders, project, settled, key, 
     whole = isinstance(scope, StudioTrialStepScope)
     fields = step_set_fields(project.steps, key.step) if whole else settled.plan.run_set_fields(key)
     if (
-        project.steps[key.step].kind not in {"train", "evaluate"} or len(path) != 3 or path[-1] != "condition"
+        not STEP_KINDS[project.steps[key.step].kind].sets_in_trials or len(path) != 3 or path[-1] != "condition"
         or path[1] not in fields
     ):
         raise ProjectFolderInvalid("The selected Set condition is unavailable.")
@@ -1537,7 +1538,7 @@ def _prepare_edits(
             made = trial_field_sweep_edit(
                 expression.edit, swept, key.step, source.payload, bundle.expression_functions,
                 (lambda edits: document_write(project, shown, edits, {key.step}, readers, regions=regions))
-                if step.kind in {"train", "synthesize"}
+                if STEP_KINDS[step.kind].produces_model
                 else lambda edits: evaluation_document_write(
                     project, plan, shown, edits, {key.step}, "task", variant, regions=regions,
                 ),
@@ -1603,7 +1604,7 @@ def _prepare_edits(
         isinstance(documents, _InitialTrialDocuments) or step.kind == "evaluate" and edited_role == "objective"
     ):
         document_path = f"inputs.{edited_role}"
-    elif step.kind in {"train", "synthesize"} and edited_role is not None:
+    elif STEP_KINDS[step.kind].produces_model and edited_role is not None:
         field, _ = _changed_value(documents, definition, edited_role)
         _, prefix = trial_document_slots(definition.payload)
         document_path = f"payload.{prefix}{field}"
@@ -1680,7 +1681,7 @@ def _prepare_edits(
         candidates = [(kind, label, repr(stored_scope), stored)]
 
     def controlling(plan, missed):
-        if step.kind not in {"train", "synthesize"}:
+        if not STEP_KINDS[step.kind].produces_model:
             return
         writes = _producer_trial_writes(change, project, definition, documents, projected)
         if not writes or any(write.op != "replace" for write in writes):
@@ -1860,7 +1861,7 @@ def _validate_files(
     """Calculate each store's reach on the authored definitions before preparing its files."""
     regions = folders.regions
     possible = {
-        row.key for row in settled.plan.rows if row.kind in {"train", "evaluate", "synthesize"}
+        row.key for row in settled.plan.rows if STEP_KINDS[row.kind].trial_documents
     }
     if not selected <= possible:
         raise ProjectFolderInvalid("The selected runs no longer belong to this edit.")
@@ -1967,7 +1968,7 @@ def _changed_runs(before, after, reached) -> frozenset[RunKey]:
                 if (definition := plan.selected_definitions.get(row.key)) is not None else None,
                 row.document_ids, row.coordinates, row.train, placement(plan, row),
             )
-            for row in plan.rows if row.kind in {"train", "evaluate", "synthesize"}
+            for row in plan.rows if STEP_KINDS[row.kind].trial_documents
             and (row.key in authored or row.key.step in reached)
         }
 
@@ -2178,7 +2179,7 @@ def document_choice(
     settled = folders.read_plan(project_id, revision=snapshot.revision, source_runs=(key,))
     plan = settled.plan
     step = plan.steps.get((key.variant, key.step))
-    if step is None or step.kind not in ("train", "evaluate", "synthesize"):
+    if step is None or not STEP_KINDS[step.kind].trial_documents:
         raise ProjectFolderInvalid("The selected run has no authored trial pairing.")
     project = snapshot.project
     regions = folders.regions
@@ -2231,7 +2232,7 @@ def trial_authoring(
     settled = folders.read_plan(project_id, revision=snapshot.revision, source_runs=(key,))
     plan = settled.plan
     step = plan.steps.get((key.variant, key.step))
-    if step is None or step.kind not in ("train", "evaluate", "synthesize"):
+    if step is None or not STEP_KINDS[step.kind].trial_documents:
         raise ProjectFolderInvalid("The selected run has no authored trial pairing.")
     try:
         project = snapshot.project
@@ -2391,7 +2392,7 @@ def trial_authoring(
     sites = FieldSiteIndex()
     menu_fields: dict[str, TrialExpressionField] = {}
     objective_use = (
-        ObjectiveUse.INHERITED if objective_source is not None and objective_source.kind in {"train", "synthesize"}
+        ObjectiveUse.INHERITED if objective_source is not None and objective_source.kind != "own"
         else ObjectiveUse.TRAIN
     )
     for path, site in projected.fields.items():

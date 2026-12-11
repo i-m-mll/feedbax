@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 
 from feedbax.desktop.control import CONTROL_ROUTE, Endpoint, bind_studio
 from feedbax.desktop.release import SERVICE_PROTOCOL, AppPaths, Release, ServiceRuntime
-from feedbax.host import HostClient, HostError
+from feedbax.host import HostClient
 
 if TYPE_CHECKING:
     from feedbax.desktop.transport import ScriptedWindows
@@ -57,16 +57,16 @@ def _service_lock(directory: Path, descriptor: int | None):
 def _register_stop(app, server, windows: ScriptedWindows) -> None:
     """A deferred stop waits while a scripted client holds a window, a job runs or a remote session is live; a
     checkpoint or forced stop ends held windows as it ends jobs."""
-    from fastapi import HTTPException
+    from feedbax.contracts.refusal import Refused, ServiceAlreadyStopping, StopModeUnknown
 
     @app.post(CONTROL_ROUTE + "/stop")
     async def stop(request: dict):
         disposition = request.get("disposition")
         if disposition not in ("defer", "checkpoint", "force"):
-            raise HTTPException(422, "select defer, checkpoint, or force")
+            raise Refused(StopModeUnknown())
         async with windows.deciding:
             if server.should_exit:
-                raise HTTPException(409, "Studio service is already stopping")
+                raise Refused(ServiceAlreadyStopping())
             if disposition == "defer" and (held := windows.listed()):
                 return {
                     "status": "deferred", "disposition": disposition,
@@ -260,8 +260,11 @@ async def _serve(
             "runtime": runtime,
         }
 
-    backends = Backends(paths, service, remote_runs=paths.service_socket if remote_runs is not None else None)
     windows = ScriptedWindows()
+    backends = Backends(
+        paths, service, remote_runs=paths.service_socket if remote_runs is not None else None,
+        holds_window=windows.holds,
+    )
     transport.register_ticket_route(
         lambda: server.should_exit,
         rebind_arrangement=register_preferences(app, paths.settings / "studio.json"),
@@ -309,15 +312,7 @@ def _retire_host(release: Release, paths: AppPaths, disposition: str, seconds: f
     host = HostClient(paths.host, interpreter=None)
     deadline = time.monotonic() + seconds
     while True:
-        try:
-            result = host.retire_runtime(str(release.resource("python")), str(release.contents), disposition)
-        except HostError as error:
-            if error.code == "invalid_request":
-                raise RuntimeError(
-                    "The running Host does not support installed-runtime retirement. "
-                    "Stop that Host before replacing or uninstalling Studio."
-                ) from error
-            raise
+        result = host.retire_runtime(str(release.resource("python")), str(release.contents), disposition)
         if result["status"] in ("absent", "released"):
             return {"status": "ready_to_stop", "disposition": disposition}
         if result["status"] == "deferred":

@@ -11,10 +11,12 @@ import socket
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
-from enum import StrEnum
 from pathlib import Path
 
+from pydantic import TypeAdapter
+
 from feedbax._private_json import read_private_json, write_private_json
+from feedbax.contracts.refusal import AnyRefusal, BackendFailed, Refused, ServiceFailed
 from feedbax.desktop.release import AppPaths
 
 CONTROL_ROUTE = "/_desktop"
@@ -23,61 +25,25 @@ WAIT_NOTICE_SECONDS = 1.0
 _PORT = "port.json"
 
 
-class _ControlRefused(ValueError):
-    def __init__(self, status: int, detail: str) -> None:
-        self.status = status
-        super().__init__(detail)
+TICKET_CODES = frozenset({
+    "lock_stale", "sync_failed", "no_feedbax", "feedbax_differs", "host_differs", "not_found", "project_invalid",
+    "backend_failed", "backend_exited", "stopping",
+})
+"""The faults a ticket stream's ``refused`` line states, which the Rust shell reads by these strings."""
+_REFUSALS = TypeAdapter(list[AnyRefusal])
+_REFUSAL = TypeAdapter(AnyRefusal)
 
 
-class TicketFault(StrEnum):
-    LOCK_STALE = "lock_stale"
-    SYNC_FAILED = "sync_failed"
-    NO_FEEDBAX = "no_feedbax"
-    FEEDBAX_DIFFERS = "feedbax_differs"
-    HOST_DIFFERS = "host_differs"
-    NOT_FOUND = "not_found"
-    PROJECT_INVALID = "project_invalid"
-    BACKEND_FAILED = "backend_failed"
-    BACKEND_EXITED = "backend_exited"
-    STOPPING = "stopping"
+def ticket_state(refused: Refused) -> dict:
+    """The ``refused`` line of a ticket stream: the refusal's code as the fault, and its other members."""
+    (refusal,) = refused.refusals
+    return {"state": "refused", "fault": refusal.code} | refusal.model_dump(mode="json", exclude={"code"})
 
 
-class TicketRefused(ValueError):
-    """A refused ticket; a ``BACKEND_EXITED`` refusal gives the backend's exit ``status`` and the ``log`` it wrote to,
-    when that is a file, and a ``FEEDBAX_DIFFERS`` refusal the Feedbax project the environment must lock."""
-
-    def __init__(
-        self, fault: TicketFault, *, status: int | None = None, log: Path | None = None, feedbax: Path | None = None,
-    ) -> None:
-        self.fault = fault
-        self.status = status
-        self.log = log
-        self.feedbax = feedbax
-        super().__init__(fault)
-
-    def state(self) -> dict:
-        """The ``refused`` line of a ticket stream."""
-        return {"state": "refused", "fault": self.fault} | (
-            {"status": self.status} if self.status is not None else {}
-        ) | ({"log": str(self.log)} if self.log is not None else {}) | (
-            {"feedbax": str(self.feedbax)} if self.feedbax is not None else {}
-        )
-
-    @classmethod
-    def from_state(cls, state: dict) -> TicketRefused:
-        log, feedbax = state.get("log"), state.get("feedbax")
-        return cls(
-            TicketFault(state["fault"]), status=state.get("status"), log=Path(log) if log is not None else None,
-            feedbax=Path(feedbax) if feedbax is not None else None,
-        )
-
-    def __str__(self) -> str:
-        if self.fault is TicketFault.FEEDBAX_DIFFERS and self.feedbax is not None:
-            return f"the project must lock Studio's Feedbax project at {self.feedbax}"
-        if self.fault is not TicketFault.BACKEND_EXITED:
-            return str(self.fault)
-        log = f"; its log is {self.log}" if self.log is not None else ""
-        return f"the project's backend exited with status {self.status}{log}"
+def ticket_refused(state: dict) -> Refused:
+    """The refusal a ``refused`` line states."""
+    members = {name: value for name, value in state.items() if name not in ("state", "fault")}
+    return Refused(_REFUSAL.validate_python({"code": state["fault"]} | members))
 
 
 @dataclass(frozen=True)
@@ -136,7 +102,9 @@ def call_control(
         response = connection.getresponse()
         data = json.load(response)
         if response.status >= 400:
-            raise _ControlRefused(response.status, data.get("detail", f"local service HTTP {response.status}"))
+            if "refusals" in data:
+                raise Refused(*_REFUSALS.validate_python(data["refusals"]))
+            raise Refused(ServiceFailed(detail=f"The local service failed (defect {data.get('defect', response.status)})."))
         return data
     finally:
         connection.close()
@@ -180,10 +148,10 @@ def _ticket(
                     yield state
                     return
                 if state["state"] == "refused":
-                    raise TicketRefused.from_state(state)
+                    raise ticket_refused(state)
                 if on_state is not None:
                     on_state(state["state"])
-        raise TicketRefused(TicketFault.BACKEND_FAILED)
+        raise Refused(BackendFailed())
     finally:
         connection.close()
 

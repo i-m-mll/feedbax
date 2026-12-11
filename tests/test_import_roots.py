@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 ARRAYS = ("jax", "equinox", "diffrax", "optax")
 PLOTTING = ("plotly",)
-WEB = ("anyio", "fastapi", "httpx", "starlette", "uvicorn")
+WEB = ("anyio", "fastapi", "httpx", "starlette", "uvicorn", "watchfiles")
 
 ROWS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     # The root facade and the plugin facade are what a downstream package imports first; their exports are lazy.
@@ -74,3 +74,27 @@ def test_importing_a_module_leaves_its_forbidden_roots_unloaded(row, tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout.splitlines()[-1]) == {}
+
+
+_REGISTRY = """
+import asyncio, json
+from jax._src import xla_bridge
+from feedbax.application.composition import compose_application
+asyncio.run(compose_application())
+print(json.dumps(xla_bridge.backends_are_initialized()))
+"""
+
+
+@pytest.mark.real_process("The registry loads in a fresh interpreter, where nothing else has started the JAX runtime.")
+def test_loading_the_registry_starts_no_jax_runtime(tmp_path):
+    """Caught: a registry template, presentation or default built with JAX operations at load, which starts the XLA
+    runtime and compiles eager operations in every backend's start."""
+    env = {name: value for name, value in os.environ.items() if name != "FEEDBAX_HOME"} | {
+        "HOME": str(tmp_path), "PYTHONPATH": os.pathsep.join(filter(None, (str(ROOT), os.environ.get("PYTHONPATH")))),
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", _REGISTRY], cwd=tmp_path, env=env, capture_output=True, text=True, check=False,
+        timeout=HANG_SECONDS,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout.splitlines()[-1]) is False

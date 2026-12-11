@@ -12,38 +12,36 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from feedbax.contracts.refusal import Refused
 from feedbax.contracts.checkpoint_projection import ContinuationEncoding
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.effective_success import Product
-from feedbax.contracts.jobs import JobReceipt, StudioSubmissionActor, StudioTrainMetricHistory
+from feedbax.contracts.jobs import StudioSubmissionActor, StudioTrainMetricHistory
 from feedbax.contracts.manifest import canonical_manifest_path, load_manifest
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.request_identity import decode_request
-from feedbax.contracts.request_refs import ContentRef, NamedMember, ProductRef
+from feedbax.contracts.request_refs import NamedMember, ProductRef
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef, read_store_closure_ref
 from feedbax.contracts.studio_project import StudioProjectCreateFiles, StudioProjectPatch
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
-from feedbax.host import HostError, Job, Launch
+from feedbax.host import Job, Launch
 from feedbax.persistence.completion import CompletionFileError
-from feedbax.persistence.best_selection import rank_train_metric
 from feedbax.host.job_completion import verify_bound_training_completion, verify_training_model_product
-from feedbax.jobs import JobConflict, JobService, _result_intact
-from feedbax.result_accounts import ResultView
+from feedbax.jobs import JobConflict, JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView, run_ref_name
 from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.store_sync import sync_store
 from feedbax.persistence.train_metrics import manifest_metric_history, metric_segments, read_final_train_metrics, read_metric_prefix, train_metrics_ref
-from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput, StoredTrainBinding, verify_training_request_binding
+from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput, StoredTrainBinding
+from feedbax.persistence.train_job import read_named_train_job
 from feedbax.persistence.evidence import receipt_evidence_objects
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
-from tests.support.checked_runs import whole_train_runs
 from tests.support.managed_train_fixture import managed_stored_train_payload
 from tests.support.finite_train import install_inline_finite_gate
-from tests.support.host import admit, held_until_released, job_row, restart, inline_job, run_job, token, wait_until
-from tests.support.host import no_guards
+from tests.support.host import admit, held_until_released, job_row, restart, inline_job, run_job, token, wait_until, stream_start
+from tests.support.host import no_guards, resume
 from tests.support.canonical_train_admission import CHAIN_UPDATES, saved_chain, saved_step
 from tests.support.application_registry import application_registries
 
@@ -63,7 +61,7 @@ def test_completed_short_train_metrics_plot_exact_updates(inline_host, tmp_path,
                 "kind": "step", "id": "train",
                 "step": {"label": "Train", "kind": "train", "base": {"inline": managed_stored_train_payload(batches=3)}},
             }],
-        })).snapshot
+        }))
         gate = inline_job(token("metric-history-gate"), held_until_released(release), project=project)
         admit(inline_host, token("metric-history-gate-admission"), gate)
         try:
@@ -77,10 +75,11 @@ def test_completed_short_train_metrics_plot_exact_updates(inline_host, tmp_path,
             assert attempt["disposition"] == "admitted", attempt
             job_id = attempt["job_id"]
             endpoint = f"/api/jobs/{job_id}/training-metrics"
-            assert client.get(endpoint, params={"project": project}).status_code == 422
+            # A request that fails its contract is the caller's defect.
+            assert set(client.get(endpoint, params={"project": project}).json()) == {"defect"}
             for intervals in (0, 1025):
-                assert client.get(endpoint, params={"project": project, "intervals": intervals}).status_code == 422
-            assert client.get(endpoint, params={"project": project, "intervals": 256}).status_code == 404
+                assert set(client.get(endpoint, params={"project": project, "intervals": intervals}).json()) == {"defect"}
+            assert client.get(endpoint, params={"project": project, "intervals": 256}).status_code == 422
         finally:
             release.touch()
 
@@ -113,56 +112,11 @@ def test_completed_short_train_metrics_plot_exact_updates(inline_host, tmp_path,
         assert float(stored[-1]) == manifest.summary_metrics["train_loss"]
         request_id = success.receipt.request.id
         condition = read_final_train_metrics(store, success.receipt, request_id)
-        altered_summary = manifest.model_copy(update={"summary_metrics": {"train_loss": -123.0}})
-        altered_receipt = altered_summary.model_dump_json().encode()
-        best = rank_train_metric(store, altered_receipt, JobReceipt(
-            manifest_id=manifest.id, manifest_sha256=sha256(altered_receipt).hexdigest(),
-        ), job_id, "train_loss")
-        assert best.value == condition("train_loss") == float(stored[-1])
-        assert client.get(endpoint, params={"project": "another-project", "intervals": 256}).status_code == 404
+        assert condition("train_loss") == float(stored[-1])
+        assert client.get(endpoint, params={"project": "another-project", "intervals": 256}).status_code == 422
 
         store.object_path(history.chunks[0][1].container).unlink()
         assert client.get(endpoint, params={"project": project, "intervals": 256}).status_code == 409
-
-        legacy_blob = store.store_object(b'{"update":1,"metrics":{"train_loss":19}}\n')
-        legacy = SuccessView(store).publish_bound(
-            success.receipt.request, attempt="legacy-train", bindings=success.receipt.inputs,
-            continuation=success.receipt.continuation, products={**success.receipt.products, "metrics": (
-                Product(name="updates", content=ContentRef(
-                    sha256=legacy_blob.sha256, size=legacy_blob.size_bytes, media_type="application/x-ndjson",
-                )),
-            )},
-        )
-        legacy_row = row | {"id": legacy.receipt.attempt, "outcome": row["outcome"] | {
-            "store_success": legacy.ref.model_dump(mode="json"),
-        }}
-        jobs = client.app.state.job_service
-        jobs_snapshot = jobs.host.jobs_snapshot
-
-        def legacy_snapshot(**kwargs):
-            observed = jobs_snapshot(**kwargs)
-            return observed | {"jobs": [legacy_row if item["id"] == job_id else item for item in observed["jobs"]]}
-
-        monkeypatch.setattr(jobs.host, "jobs_snapshot", legacy_snapshot)
-        fresh_host = tmp_path / "fresh-host"
-
-        def read(reader):
-            (train,) = whole_train_runs(reader, project, snapshot.revision)["rows"]
-            assert train["result"] is None and train["status"] == "corrupt" and train["reason"]
-            return train["status"], train["reason"]
-
-        def fresh_read():
-            with monkeypatch.context() as env:
-                env.setenv("FEEDBAX_HOST_ROOT", str(fresh_host))
-                with TestClient(create_app(projects_dir=tmp_path / "projects", automatic_run="off")) as fresh:
-                    train = read(fresh)
-            assert not fresh_host.exists()
-            return train
-
-        before = fresh_read()
-        assert read(client) == before
-        assert not _result_intact(ResultView(store.root), legacy_row)
-        assert fresh_read() == before
 
 
 @pytest.mark.real_process(
@@ -195,7 +149,7 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
                     }],
                 }
             ),
-        ).snapshot
+        )
 
     train = RunKey("default", "train", "default")
     stable = RunKey("default", "stable", "default")
@@ -233,7 +187,6 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     )
     decoded = decode_request(encoded, lambda digest: store.get_object(refs[digest]))
     assert decoded.id == request_id
-    assert launch.spec == decoded.spec
 
     edited = folders.patch(
         project,
@@ -324,8 +277,8 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
                 return True
             try:
                 row = job_row(inline_host, attempt)
-            except HostError as error:
-                if error.code != "disconnected":
+            except Refused as error:
+                if error.refusals[0].code not in ("host_disconnected", "host_unanswered"):
                     raise
                 return marker.exists()
             if row and row["state"] in {"failed", "blocked", "stopped"}:
@@ -341,8 +294,8 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
         def recovered():
             try:
                 return job_row(inline_host, attempt, "failed" if damage_committed_state else "succeeded")
-            except HostError as error:
-                if error.code != "disconnected":
+            except Refused as error:
+                if error.refusals[0].code not in ("host_disconnected", "host_unanswered"):
                     raise
                 return None
 
@@ -425,10 +378,6 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     for ref in transferred:
         destination.verify_object(ref)
 
-    altered = launch.model_copy(update={"spec": launch.spec.model_copy(update={"seed": 512})})
-    with pytest.raises(ValueError, match="admitted execution settings"):
-        verify_training_request_binding(altered)
-
     document, *_ = launch.canonical_request.documents
     object_path = store.object_path(document)
     moved_object = object_path.with_suffix(".held")
@@ -448,10 +397,10 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     assert admitted["id"] == attempt and admitted["delivery"] == 1
     (terminal,) = [
         event
-        for event in inline_host.events(projects=(project,))["events"]
+        for event in inline_host.events(stream_start(inline_host), projects=(project,))["events"]
         if event["job_id"] == attempt and event["kind"] == "terminal"
     ]
-    assert terminal["request"] == request_id and terminal["data"]["receipt"] == receipt
+    assert terminal["request"] == request_id and admitted["outcome"]["receipt"] == receipt
     (raw_submission,) = inline_host.submissions(token="saved-train")
     assert raw_submission["record"]["command"]["requests"][item.run_key] == request_id
     assert json.loads(item.run_key) == ["default", "train", "default"]
@@ -498,9 +447,9 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(inline_host
 
     restart(inline_host)
     assert jobs.admit_plan(folders, reviewed, run_keys=(child, prefix), token=token("chain")) == submitted
-    prefix_resume = jobs.resume(prefix_id, token=token("resume-prefix"), guards=no_guards)
+    prefix_resume = resume(jobs, reviewed, prefix_id, token=token("resume-prefix"), guards=no_guards)
     assert prefix_resume.actor == StudioSubmissionActor(client="studio")
-    attempts = {job.job_id: job for job in jobs.jobs(project=project).jobs}
+    attempts = {job.job_id: job for job in jobs.activity_snapshot(project=project).rows}
     assert attempts[prefix_id].actor == actor
     succeeded = wait_until(lambda: job_row(inline_host, prefix_resume.job_id, "succeeded"))
     producer = succeeded["outcome"]["completion"]
@@ -508,10 +457,8 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(inline_host
     assert producer["checkpoint"]["completed_updates"] == CHAIN_UPDATES
     child_running = wait_until(lambda: job_row(inline_host, child_id, "running"))
     assert child_running["request"] == plan_rows[child].request_id
-    assert child_running["edges"][0]["binding"] == {
-        "dependency_job_id": prefix_id,
-        "completion": producer,
-    }
+    parent_receipt = SuccessView(ImmutableArtifactBlobProvider(reviewed.store_path)).attempt_ref(prefix_resume.job_id)
+    assert child_running["edges"][0]["binding"]["terminal"]["receipt"] == parent_receipt.model_dump(mode="json")
 
     wait_until(lambda: (tmp_path / "before-stop").exists())
     jobs.stop([child_id], "checkpoint")
@@ -528,8 +475,12 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(inline_host
     assert initialization["metadata"]["manifest_sha256"] == producer["checkpoint"]["manifest_sha256"]
 
     restart(inline_host)
-    resumed = jobs.resume(child_id, token=token("resume-child"), guards=no_guards)
-    assert jobs.resume(child_id, token=token("resume-child"), guards=no_guards).job_id == resumed.job_id
+    # Caught: a resumed reader taking the newest attempt of its predecessor instead of the one it was bound to.
+    gate.undo()
+    (newer_prefix,) = jobs.admit_plan(folders, reviewed, run_keys=(prefix,), token=token("newer"), again=(prefix,)).items
+    wait_until(lambda: job_row(inline_host, newer_prefix.job_id, "succeeded"))
+    resumed = resume(jobs, reviewed, child_id, token=token("resume-child"), guards=no_guards)
+    assert resume(jobs, reviewed, child_id, token=token("resume-child"), guards=no_guards).job_id == resumed.job_id
     child_done = wait_until(lambda: job_row(inline_host, resumed.job_id, "succeeded"))
     verify_bound_training_completion(reviewed.store_path, child_done["outcome"]["completion"])
     store = SuccessView(ImmutableArtifactBlobProvider(reviewed.store_path))
@@ -540,13 +491,22 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(inline_host
     (bound_input,) = child_success.receipt.inputs["checkpoint"]
     assert bound_input.selection.receipt == parent_success.ref
     assert bound_input.content == parent_success.receipt.products["checkpoint"][0].content
-    assert child_done["edges"][0]["binding"] == child_running["edges"][0]["binding"]
+    # A binding recorded before a start named its receipt states its predecessor by job; it reads as the same start.
+    recorded = StoredTrainBinding.model_validate_json(
+        store.store.get_object(read_named_train_job(store.store, child_id).binding),
+    )
+    start = recorded.canonical_request.start
+    assert start is not None and start.receipt == parent_success.ref
+    earlier = StoredTrainBinding.model_validate(recorded.model_dump(mode="json", exclude={"canonical_request": {"start"}}) | {
+        "checkpoint_input": {"producer_job_id": prefix_resume.job_id, "receipt": {}, "checkpoint": start.pointer},
+    })
+    assert earlier.launch(store.store).canonical_request == recorded.canonical_request
     (bound,) = [
         event
-        for event in inline_host.events(projects=(project,))["events"]
+        for event in inline_host.events(stream_start(inline_host), projects=(project,))["events"]
         if event["job_id"] == child_id and event["kind"] == "dependency_bound"
     ]
-    assert bound["data"] == child_done["edges"][0]["binding"]
+    assert bound["data"] == child_running["edges"][0]["binding"]
     resumed_checkpoint = _checkpoint(child_done)
     assert child_success.receipt.recovery.transaction_id == child_checkpoint.transaction_id
     gate.undo()

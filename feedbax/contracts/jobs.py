@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import AwareDatetime, ConfigDict, Field, FiniteFloat, JsonValue, SecretStr, model_validator
@@ -14,26 +14,23 @@ from feedbax.contracts.code_validity import AttemptProvenance
 from feedbax.contracts.execution_target import (
     AttemptTarget, ExecutionTargets, LOCAL_TARGET, LOCAL_TARGET_ID, OpeningObservation, OpeningStep, TargetId,
 )
-from feedbax.contracts.expression_values import TextSpan
 from feedbax.contracts.loaded_model import ImportedModelProvenance
 from feedbax.contracts.receipt_validity import ReceiptValidity, VersionNotice
 from feedbax.contracts.project import StepKind
 from feedbax.contracts.request_refs import RequestKind
+from feedbax.contracts.studio_api import TrainingTrajectoryPayload
 from feedbax.contracts.train_guard import GuardViolation
 from feedbax.contracts.model_origin import ModelOrigin, ModelProductKey
-from feedbax.contracts.project_inputs import NonemptyText, ProjectName, SelectedAxisValueProblem, StepReference, SubsetTerms
+from feedbax.contracts.project_inputs import NonemptyText, ProjectName, StepReference, SubsetTerms
 from feedbax.contracts.project_inputs import CheckpointRule
 from feedbax.contracts.project_sources import SourceKind, ValueSource
 from feedbax.contracts.project_sweep import SweepException
-from feedbax.contracts.studio_place import StudioPlace, definition_place, path_parts
+from feedbax.contracts.refusal import AnyRefusal
+from feedbax.contracts.studio_place import StudioPlace
 from feedbax.contracts.studio_refinements import validate_cross_field_refinements
 from feedbax.contracts.trial_clock import TrialMeanSelection
 from feedbax.contracts.validation_placement import ValidationPlacement
 from feedbax.host.protocol import StopMode
-
-
-if TYPE_CHECKING:
-    from feedbax.contracts.project_resolution import ProjectDiagnostic
 
 
 Token = Annotated[str, Field(min_length=1, max_length=128)]
@@ -294,7 +291,7 @@ class StudioEvaluationCheckpoint(StudioTrainCheckpointSource):
     transaction: JobReceipt
     transaction_root_sha256: str = Field(pattern=_DigestPattern)
     binding_sha256: str = Field(pattern=_DigestPattern)
-    publication_cursor: int = Field(gt=0)
+    publication_cursor: int | None = Field(default=None, gt=0)
 
 
 class StudioEvaluationObjectiveTerm(StrictModel):
@@ -585,50 +582,6 @@ class StudioProjectWindowMapEdge(StudioPlanEdge):
     """The reader's requested updates are already held by this producer's current request."""
 
 
-class StudioProjectWindowMapProblem(StrictModel):
-    code: str
-    path: str
-    detail: str
-    variant: str | None
-    step: str | None
-    row: str | None
-    place: StudioPlace | None
-    missing_subject: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    """The key of a reference target that does not exist."""
-    document_path: str | None = Field(default=None, exclude_if=lambda value: value is None)
-
-    address: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    layer: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    authored_path: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    blocked_by: StudioSavedTrainKey | None = Field(default=None, exclude_if=lambda value: value is None)
-    """The producer row a ``blocked_input`` row waits on."""
-    span: TextSpan | None = Field(default=None, exclude_if=lambda value: value is None)
-    selection_value: SelectedAxisValueProblem | None = Field(default=None, exclude_if=lambda value: value is None)
-    package: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    """The unavailable package of a ``missing_package`` or ``package_unavailable`` Problem; each package is one Problem."""
-
-    @classmethod
-    def from_diagnostic(cls, diagnostic: ProjectDiagnostic, *, declaration: str) -> StudioProjectWindowMapProblem:
-        source = f"steps/{diagnostic.step}.json" if diagnostic.step else declaration
-        # A document that is gone holds no place; its Problem is placed at the slot that names it.
-        held = None if diagnostic.document == diagnostic.missing_subject else diagnostic.document
-        return cls(
-            code=diagnostic.code, path=diagnostic.path, detail=diagnostic.detail,
-            variant=diagnostic.variant, step=diagnostic.step, row=diagnostic.row,
-            place=definition_place(
-                path_parts(diagnostic.path), lambda _slot: held,
-                element=diagnostic.element, element_name=diagnostic.element_name, member=diagnostic.model_address,
-                variation=lambda _name: diagnostic.variation_target, held_path=diagnostic.document_path,
-            ) if diagnostic.step else None,
-            missing_subject=diagnostic.missing_subject,
-            document_path=diagnostic.document_path, address=diagnostic.authored_file or source,
-            layer=diagnostic.layer, authored_path=diagnostic.authored_path,
-            span=diagnostic.span, selection_value=diagnostic.selection_value, package=diagnostic.package,
-            blocked_by=StudioSavedTrainKey.model_validate(diagnostic.blocked_by, from_attributes=True)
-            if diagnostic.blocked_by is not None else None,
-        )
-
-
 class StudioPlanRequestAddress(StrictModel):
     key: StudioSavedTrainKey
     element: str | None = None
@@ -736,7 +689,7 @@ class StudioPlanMap(StrictModel):
     steps: list[StudioPlanStep]
     rows: list[StudioPlanMapRow]
     edges: list[StudioPlanEdge]
-    problems: list[StudioProjectWindowMapProblem]
+    problems: list[AnyRefusal]
     requests: list[StudioPlanRequest] = Field(default_factory=list)
     evaluations: list[StudioPlanEvaluationRow] = Field(default_factory=list)
     analysis_elements: list[StudioPlanElement] = Field(default_factory=list, exclude_if=lambda value: not value)
@@ -827,11 +780,23 @@ class StudioPlanStepCheck(StudioPlanStepAddress):
     """The check this step's statuses came from. A later check has a higher number, within one backend process."""
 
 
-class StudioPlanStepFailure(StudioPlanStepAddress):
+class StudioCheckFailure(StrictModel):
+    """Why a check failed, in the form every boundary sends: the refusals it met, or the ref of the defect it hit."""
+
+    refusals: list[AnyRefusal] | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+    defect: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The ref under which the backend logged the defect."""
+
+    @model_validator(mode="after")
+    def _one_cause(self) -> "StudioCheckFailure":
+        if (self.refusals is None) == (self.defect is None):
+            raise ValueError("A failed check states its refusals or its defect, and not both")
+        return self
+
+
+class StudioPlanStepFailure(StudioPlanStepAddress, StudioCheckFailure):
     check: int = Field(ge=1)
     """The check that failed."""
-    code: str
-    """A Host error code the `train-runs` route gives, or `check_failed`."""
 
 
 class StudioSavedTrainRuns(StrictModel):
@@ -869,17 +834,13 @@ class StudioPlanStepChecked(StrictModel):
     runs: StudioSavedTrainRuns
 
 
-class StudioPlanCheckFailed(StrictModel):
-    """A check of some of a revision's steps failed, sent on the event connection in place of their shares.
-
-    ``code`` is a Host error code the `train-runs` route gives, or `check_failed` for any other failure.
-    """
+class StudioPlanCheckFailed(StudioCheckFailure):
+    """A check of some of a revision's steps failed, sent on the event connection in place of their shares."""
 
     project_id: ProjectName
     revision: str
     check: int = Field(ge=1)
     steps: list[StudioPlanStepAddress] = Field(min_length=1)
-    code: str
 
 
 class StudioSavedMachineQuoteRequest(StrictModel):
@@ -898,11 +859,6 @@ class StudioSavedTrainRunRequest(StudioSavedMachineQuoteRequest):
     """The long runs not in ``run_keys`` that the user confirmed to start."""
     again: bool = False
     """Run Again: run ``run_keys`` even if their results are current."""
-
-
-class StudioRunRefusal(StrictModel):
-    code: Literal["runs_unconfirmed"]
-    run_keys: list[StudioSavedTrainKey]
 
 
 class StudioMachineQuoteRow(StrictModel):
@@ -1154,7 +1110,6 @@ class StudioActivityJob(StrictModel):
     actor: StudioSubmissionActor | None = Field(default=None, exclude_if=lambda value: value is None)
     placement: Literal["live", "ordinary"] | None = Field(default=None, exclude_if=lambda value: value is None)
     target: AttemptTarget = LOCAL_TARGET
-    log_tail: list[str] = Field(default_factory=list, exclude_if=lambda lines: not lines)
     collection_progress: StoreTransferProgress | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
@@ -1230,12 +1185,11 @@ class RemoteOpening(StrictModel):
 
 
 class RemoteHeldAttempt(StrictModel):
-    """A terminal attempt whose content a Store on this Mac holds; it becomes a local job in its environment."""
+    """A terminal attempt whose content a Store on this Mac holds, as the machine it ran on last reported it: how it
+    ended, which this Mac's Host has no row for."""
 
     session_id: UUID
     store: str
-    environment: str | None
-    """The project's uv environment, or None for Studio's own runtime."""
     attempt: dict[str, JsonValue]
 
 
@@ -1275,11 +1229,20 @@ class StudioUnreadableJob(StrictModel):
     reason: str
 
 
+class StudioCursor(StrictModel):
+    """A place in the backend's change stream: ``instance`` is one backend process, ``position`` is ordered within it.
+
+    The page stores a cursor and passes it back; only its follower compares two, and only of one instance."""
+
+    instance: str = Field(min_length=1)
+    position: int = Field(ge=0)
+
+
 class StudioJobSnapshot(StrictModel):
     jobs: list[StudioActivityJob]
     unreadable: list[StudioUnreadableJob]
-    cursor: int = Field(ge=0)
-    oldest_cursor: int = Field(ge=0)
+    cursor: StudioCursor
+    """The backend's cursor, taken before the rows were read: they hold every change up to it."""
     sessions: list[StudioLocalSession | StudioRemoteSession]
     remote_version: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     machine_catalog_version: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
@@ -1316,6 +1279,8 @@ class StudioJobStopItem(StrictModel):
 
 
 class StudioJobResumeRequest(StrictModel):
+    run: StudioSavedTrainKey
+    """The saved Train row the attempt is a run of; the Resume is refused when that row has changed since."""
     token: Token
     until: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
     """The update the resumed attempt stops at; none runs it to the end."""
@@ -1335,7 +1300,6 @@ class StudioJobEvent(StrictModel):
 
 class StudioJobEventHistory(StrictModel):
     cursor: int = Field(ge=0)
-    oldest_cursor: int = Field(ge=0)
     events: list[StudioJobEvent]
 
 
@@ -1392,9 +1356,44 @@ class StudioTrainMetricHistory(StrictModel):
         return self
 
 
+class StudioRunEvents(StrictModel):
+    """One run's events in order, read after the backend's ``cursor``: they hold every change up to it, and may hold
+    later ones, which a reader applies by each event's own ``cursor`` (its identity within the run)."""
+
+    cursor: StudioCursor
+    events: list[StudioJobEvent]
+
+
+class StudioJobFrame(StrictModel):
+    """A Train attempt's latest frame: the trajectory of one sampled trial at an update. `job_id` made it: the attempt
+    asked for, or the nearest attempt it continues that has a frame."""
+
+    job_id: str
+    completed_updates: int = Field(ge=0)
+    trajectory: TrainingTrajectoryPayload
+
+
+class StudioRunFrame(StrictModel):
+    """The frame a run's scene shows; none before its lineage's first."""
+
+    frame: StudioJobFrame | None
+
+
+class StudioJobLog(StrictModel):
+    """Part of a job's log over its deliveries: `text` from byte offset `start` to `end`."""
+
+    text: str
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+
+
+class StudioMachinesChanged(StrictModel):
+    """The machines' state moved to ``version``: the machines display reads it again."""
+
+    version: int = Field(ge=0)
+
+
 class StudioEventWatermark(StrictModel):
-    cursor: int = Field(ge=0)
+    """The backend's cursor on a frame that carries no change: a wait that ended with nothing, or ``read_again``."""
 
-
-class StudioEventReset(StudioEventWatermark):
-    oldest_cursor: int = Field(ge=0)
+    cursor: StudioCursor

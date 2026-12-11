@@ -14,6 +14,7 @@ from tests.support.saved_project import save_project
 from tests.support.managed_train_fixture import managed_evaluation_step
 from tests.support.document_train_pair import authored_documents, document_project
 from tests.support.project_history_replay import DECLARATION, replay_body
+from tests.support.refusals import placed
 
 PROJECT = "documents"
 URL = f"/api/projects/{PROJECT}"
@@ -60,7 +61,15 @@ def _command(client, snapshot, command, status=200):
         "command": command,
     })
     assert response.status_code == status, response.text
-    return response.json()
+    result = response.json()
+    if status != 200:
+        return result
+    snapshot = _snapshot(client)
+    members = result["members"]
+    assert (members["revision"], members["presentation_revision"]) == (
+        snapshot["revision"], snapshot["presentation_revision"],
+    )
+    return result | {"snapshot": snapshot}
 
 
 def _requests(folders, revision):
@@ -106,9 +115,9 @@ def test_service_names_a_new_step_against_its_reviewed_revision(studio):
         }}],
     })
     assert saved.status_code == 201, saved.text
-    assert saved.json()["snapshot"]["project"]["steps"]["train"]["label"] == "Train"
+    assert saved.json()["steps"]["train"]["label"] == "Train"
     second = client.post(f"{root}/members/name", json={
-        "revision": saved.json()["snapshot"]["revision"], "member": member,
+        "revision": saved.json()["revision"], "member": member,
     })
     assert second.status_code == 200, second.text
     assert second.json() == {"id": "train-2", "label": "Train 2"}
@@ -134,7 +143,8 @@ def test_a_step_using_a_duplicate_diverges_alone(studio):
     view = response.json()
     response = client.patch(URL, json={"revision": view["revision"], "files": view["files"]})
     assert response.status_code == 200, response.text
-    used = response.json()
+    assert list(response.json()["steps"]) == ["train"]
+    used = client.get(URL).json()
     assert used["project"]["steps"]["train"]["base"]["inline"]["trial_documents"]["task"] == {"document": copy}
     assert used["project"]["steps"]["train-b"] == snapshot["project"]["steps"]["train-b"]
 
@@ -169,7 +179,7 @@ def test_a_step_uses_a_duplicated_model_whose_links_and_measures_resolve(studio)
     response = client.patch(URL, json={"revision": view["revision"], "files": view["files"]})
     assert response.status_code == 200, response.text
     revision = response.json()["revision"]
-    trial = response.json()["project"]["steps"]["train-b"]["base"]["inline"]["trial_documents"]
+    trial = response.json()["steps"]["train-b"]["base"]["inline"]["trial_documents"]
     assert trial["model"] == {"document": "arm"} and "model_name" not in trial
     assert trial["task"] == {"document": "task"} and trial["objective"] == {"document": "objective"}
     assert _requests(folders, revision) == requests
@@ -245,10 +255,12 @@ def test_a_step_duplicate_shares_its_sources_requests_until_it_differs(evaluated
     # One Undo removes the step.
     response = _replay(client, before, after)
     assert response.status_code == 200, response.text
-    assert response.json()["project"] == before["project"]
+    restored = _snapshot(client)
+    assert restored["project"] == before["project"]
+    assert response.json()["revision"] == restored["revision"]
     assert _files(folders).keys() == files.keys()
 
-    again = _command(client, response.json(), {"kind": "duplicate", "family": "steps", "member": "train"})["snapshot"]
+    again = _command(client, restored, {"kind": "duplicate", "family": "steps", "member": "train"})["snapshot"]
     response = client.patch(URL, json={
         "revision": again["revision"], "address": {"kind": "step", "id": "train-2"},
         "patches": [{"op": "replace", "path": "/base/inline/training_config/n_batches", "value": 3}],
@@ -362,7 +374,7 @@ def test_a_document_label_changes_no_key_reference_or_request(based):
     variant = _command(client, after, {"kind": "rename", "family": "documents", "member": "model-2", "label": "Heavy"})
     detached = _command(client, variant["snapshot"], {"kind": "detach", "member": "model-2"})["snapshot"]
     assert detached["project"]["documents"]["model-2"]["label"] == "Heavy"
-    _command(client, detached, {"kind": "rename", "family": "documents", "member": "reach-model", "label": None}, 422)
+    _command(client, detached, {"kind": "rename", "family": "documents", "member": "reach-model", "label": None}, 500)
     assert _snapshot(client)["project"]["documents"]["reach-model"]["label"] == "Arm"
     assert _requests(folders, detached["revision"]) == requests
 
@@ -381,7 +393,7 @@ def test_detach_stores_a_problem_for_the_evaluation_that_loses_its_model_base(ba
     saved = _snapshot(client)
     assert "base" not in saved["project"]["documents"]["model-2"]
     assert any(
-        item["step"] == "baseline" and item["path"] == "payload.trial_documents.model"
+        placed(item, "step") == "baseline" and placed(item, "path") == "payload.trial_documents.model"
         for item in detached["problems"]
     )
     state = client.post(f"{URL}/model/evaluate-model", json={
@@ -390,7 +402,7 @@ def test_detach_stores_a_problem_for_the_evaluation_that_loses_its_model_base(ba
     })
     assert state.status_code == 200, state.text
     assert state.json().get("resolved_model") is None
-    assert any(item["path"] == "payload.trial_documents.model" for item in state.json()["problems"])
+    assert any(placed(item, "path") == "payload.trial_documents.model" for item in state.json()["problems"])
     assert any(run.key.step == "train" for run in folders.read_plan(PROJECT, revision=saved["revision"]).plan.runs)
 
 
@@ -432,7 +444,7 @@ def test_a_train_with_only_a_model_takes_another_model_and_keeps_its_missing_obj
     assert "payload.trial_documents.objective" in paths and "payload.trial_documents" not in paths
 
     saved = _choose(client, revision, "model", "arm")
-    assert saved["project"]["steps"]["train"]["base"]["inline"]["trial_documents"]["model"] == {"document": "arm"}
+    assert saved["steps"]["train"]["base"]["inline"]["trial_documents"]["model"] == {"document": "arm"}
     paths, _ = _train_problems(folders, saved["revision"])
     assert "payload.trial_documents.objective" in paths and "payload.trial_documents" not in paths
 
@@ -468,4 +480,4 @@ def test_trial_authoring_does_not_choose_documents(studio):
         "revision": _snapshot(client)["revision"], "run": {"variant": "default", "step": "train", "row": "default"},
         "change": {"kind": "select_document", "role": "model", "document": "reach-model"},
     })
-    assert response.status_code == 422, response.text
+    assert set(response.json()) == {"defect"}, response.text

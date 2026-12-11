@@ -9,9 +9,11 @@ import sys
 from contextlib import suppress
 from pathlib import Path
 
-from feedbax.host.client import HostClient, Unanswered
+from feedbax.contracts.refusal import HostDisconnected, Refused, RootHeld, VenueUninitialized
+from feedbax.host.client import HostClient
+from feedbax.host.errors import defect_reply, refused_reply
 from feedbax.host.io import encode
-from feedbax.host.protocol import MAX_RPC_BYTES, ROOT_HELD_EXIT, HostError, JsonObject
+from feedbax.host.protocol import MAX_RPC_BYTES, ROOT_HELD_EXIT, JsonObject, MalformedCall
 from feedbax.host.session import SessionFence, initialize_session
 
 
@@ -34,19 +36,19 @@ def attach(root: Path, *, start_host: bool) -> None:
         reply: JsonObject
         try:
             if len(frame) > MAX_RPC_BYTES or not frame.endswith(b"\n"):
-                raise HostError("invalid_request", "Expected a complete Host request within the size limit.")
+                raise MalformedCall("Expected a complete Host request within the size limit.")
             if SessionFence.load(root) is None:
-                raise HostError("session_uninitialized", "This venue has no initialized session.")
+                raise Refused(VenueUninitialized())
             message = json.loads(frame)
             op = message.get("op") if isinstance(message, dict) else None
             wait = host.wait(op if isinstance(op, str) else "", 65)
             reply = host._exchange(frame, timeout=65, wait=wait, start_host=start_host)
-        except Unanswered as error:
-            reply = {"error": {"code": "unanswered", "message": str(error)}}
-        except HostError as error:
-            reply = {"error": {"code": error.code, "message": str(error)}}
+        except Refused as refused:
+            reply = refused_reply(refused)
+        except MalformedCall as error:
+            reply = defect_reply(error, "the venue relay")
         except (OSError, EOFError, ValueError, TypeError):
-            reply = {"error": {"code": "disconnected", "message": "The requested venue Host is unavailable."}}
+            reply = refused_reply(Refused(HostDisconnected()))
         sys.stdout.buffer.write(encode(reply))
         sys.stdout.buffer.flush()
         if len(frame) > MAX_RPC_BYTES or not frame.endswith(b"\n"):
@@ -72,9 +74,9 @@ def main() -> None:
             )
             try:
                 asyncio.run(run(root, required_expiry_ms=options.require_session_until_ms))
-            except HostError as error:
-                logging.getLogger("feedbax.host").error("%s: %s", error.code, error)
-                sys.exit(ROOT_HELD_EXIT if error.code == "root_held" else 1)
+            except Refused as refused:
+                logging.getLogger("feedbax.host").error("%s", refused)
+                sys.exit(ROOT_HELD_EXIT if isinstance(refused.refusals[0], RootHeld) else 1)
         case "attach":
             attach(root, start_host=not options.no_start)
         case "init-session":
@@ -83,8 +85,8 @@ def main() -> None:
                 parser.error("Session initialization request exceeds the size limit.")
             try:
                 initialize_session(root, **json.loads(data))
-            except HostError as error:
-                parser.exit(1, f"{error.code}: {error}\n")
+            except Refused as refused:
+                parser.exit(1, f"{refused.refusals[0].code}: {refused}\n")
             except (TypeError, ValueError, OSError):
                 parser.exit(1, "Could not initialize the venue session.\n")
 

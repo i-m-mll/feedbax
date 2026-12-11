@@ -9,12 +9,13 @@ import threading
 
 import pytest
 
+from feedbax.contracts.refusal import Refused
 from feedbax.contracts.operation import DatasetOutputPort, OperationDefinition
 from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.request_refs import InputMember, ProductRef
 from feedbax.contracts.figure_document import FigureDocument
 from feedbax.contracts.request_specs import AnalysisRequestSpec, RenderRequestSpec
-from feedbax.host import AdmissionItem, Edge, HostClient, HostError, Job, Launch
+from feedbax.host import AdmissionItem, Edge, HostClient, Job, Launch
 from feedbax.host.protocol import LIGHT_ENTRYPOINT
 from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery
 from feedbax.plugins.declarations import DistributionSource
@@ -62,7 +63,7 @@ def test_client_fails_as_soon_as_its_host_exits_at_start(private_hosts, monkeypa
     def ping():
         try:
             HostClient(root, interpreter=Path(sys.executable)).ping()
-        except HostError as error:
+        except Refused as error:
             errors.append(error)
 
     pinging = threading.Thread(target=ping, daemon=True)
@@ -70,7 +71,7 @@ def test_client_fails_as_soon_as_its_host_exits_at_start(private_hosts, monkeypa
     pinging.join(HANG_SECONDS)
     assert not pinging.is_alive(), "The client waited past its Host's exit."
     (error,) = errors
-    assert error.code == "unavailable" and "host.log" in str(error)
+    assert error.refusals[0].code == "host_did_not_start"
 
 
 @pytest.mark.real_process("A Host process admits light jobs with edges without importing JAX.")

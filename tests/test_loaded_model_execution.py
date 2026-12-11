@@ -23,6 +23,7 @@ from tests.support.checked_runs import whole_train_runs, with_run_details
 from tests.support.host import token, wait_until
 from tests.support.saved_project import save_project
 from tests.support.saved_light_run import saved_light_definition
+from tests.support.refusals import placed
 
 
 def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(inline_host, tmp_path, monkeypatch):
@@ -117,7 +118,7 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(inline_ho
         export = {
             "revision": revision, "key": key("train"), "job_id": trained["id"], "completed_updates": coordinate,
         }
-        assert client.post(f"{path}/loaded-models/export", json=export | {"key": key("baseline")}).status_code == 404
+        assert client.post(f"{path}/loaded-models/export", json=export | {"key": key("baseline")}).status_code == 422
         output = client.post(f"{path}/loaded-models/export", json=export)
         assert output.status_code == 200, output.text
         assert output.headers["Content-Disposition"].endswith(f'train-{coordinate}.feedbax-model"')
@@ -176,7 +177,7 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(inline_ho
         imported = expect(client.post(f"{path}/loaded-models/import", params={
             "revision": revision, "name": "fitted", "model": model_name,
         }, content=output.content, headers={"Content-Type": "application/octet-stream"}), 201)
-        revision = imported["snapshot"]["revision"]
+        revision = imported["members"]["revision"]
         edit = expect(client.post(f"{path}/authoring/train/train/start", json={
             "revision": revision, "source": inputs["subject"],
         }))
@@ -244,7 +245,7 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(inline_ho
         assert (next_result.continuation.clock.segment_start, next_result.continuation.clock.schedule_origin) == (0, 0)
         assert next_result.inputs["checkpoint"][0].selection is None
         window = with_run_details(client, "receiver", whole_train_runs(client, "receiver", revision))["window_map"]
-        assert any(item["step"] == "invalid-continue" for item in window["problems"])
+        assert any(placed(item, "step") == "invalid-continue" for item in window["problems"])
         (selected,) = [row for row in window["evaluations"] if row["key"]["step"] == "baseline"]
         assert selected["result"]["loaded_model"]["kind"] == "imported"
         assert selected["result"].get("checkpoint_source") is None

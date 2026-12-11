@@ -4,7 +4,7 @@ from copy import deepcopy
 import pytest
 
 from feedbax.planner.project_plan import RunKey
-from feedbax.contracts.effective_success import EvaluationSubjectValue, success_content_ref
+from feedbax.contracts.effective_success import EvaluationSubjectValue, HeldTrainSubject, success_content_ref
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.array_container import ArrayContainerReader
 from feedbax.persistence.effective_success import SuccessView
@@ -16,13 +16,14 @@ from feedbax.contracts.project import Project
 from feedbax.contracts.jobs import StudioSavedEvaluationRead
 from feedbax.contracts.request_identity import decode_request, encode_request
 from feedbax.contracts.request_refs import UpdateSeriesMember
-from feedbax.jobs import JobNotFound, JobService
+from feedbax.contracts.refusal import JobMissing, Refused
+from feedbax.jobs import JobService
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.saved_project import save_project
 from tests.support.host import admit, held_until_released, inline_job, job_row, restart, token, wait_until
 from tests.support.finite_train import install_inline_finite_gate
-from tests.support.host import no_guards
+from tests.support.host import no_guards, resume
 from tests.support.saved_update_series import definition
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 
@@ -99,6 +100,7 @@ def test_evaluate_series_reads_current_family_label_without_renaming_the_request
 
     from feedbax.contracts.jobs import JobReceipt, StudioEvaluationCheckpoint, StudioEvaluationObjectiveSeries
     from feedbax.persistence.canonical_evaluate import EvaluationResult
+    from feedbax.validity.kept import KeptValidity
 
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
     raw = definition([{"at": 2}])
@@ -106,6 +108,7 @@ def test_evaluate_series_reads_current_family_label_without_renaming_the_request
     family["over"] = {"k": "0..1"}
     jobs = Mock(spec=JobService)
     jobs.registries = new_application_registry_bundle()
+    jobs.kept_validity = KeptValidity()
     result = Mock(spec=EvaluationResult)
     jobs.read_evaluation_objective_attempt.return_value = result
     service = ProjectPlanService(folders, jobs)
@@ -143,6 +146,13 @@ def test_evaluate_series_reads_current_family_label_without_renaming_the_request
     assert requests[0] == requests[1]
 
 
+def launched_held(host, job_id: str) -> HeldTrainSubject:
+    """The held Train checkpoints an Evaluate was admitted with."""
+    return HeldTrainSubject.model_validate(
+        host.jobs(job_id=job_id, include_launch=True)[0]["launch"]["payload"]["canonical_request"]["held"],
+    )
+
+
 def test_saved_series_settles_late_partial_and_all_gap_results(inline_host, trained, tmp_path, monkeypatch):
     store_path, first, producer, finished = trained
     registry = new_application_registry_bundle()
@@ -150,7 +160,7 @@ def test_saved_series_settles_late_partial_and_all_gap_results(inline_host, trai
     project = "series"
     jobs = JobService(inline_host, registry)
     train = next(run for run in first.plan.runs if run.kind == "train")
-    assert "checkpoint_catalog" not in inline_host.jobs(job_id=producer.job_id, include_launch=True)[0]["launch"]["payload"]
+    assert "demanded" not in inline_host.jobs(job_id=producer.job_id, include_launch=True)[0]["launch"]["payload"]
 
     raw = _ruled([{"at": 4}, {"at": 1}, {"at": 2}, {"at": 3}])
     raw["steps"]["empty"] = deepcopy(raw["steps"]["baseline"])
@@ -170,11 +180,11 @@ def test_saved_series_settles_late_partial_and_all_gap_results(inline_host, trai
             row if (row := job_row(inline_host, item.job_id))["outcome"] is not None else None
         ))
         assert row["state"] == "succeeded", row["outcome"]
-        selection = row["edges"][0]["binding"]["checkpoint_selection"]
-        assert selection["requested"] == expected
+        held = launched_held(inline_host, item.job_id)
+        assert [source.pointer.completed_updates for source in held.checkpoints] == observed
         gaps = [{"update": update, "reason": "checkpoint_unavailable"} for update in expected if update not in observed]
-        assert selection["gaps"] == gaps
-        assert selection["closure"] == {"kind": "completion", "product": finished["outcome"]["completion"]}
+        assert held.closure.kind == "completion"
+        assert held.closure.receipt.sha256 == finished["outcome"]["receipt"]["manifest_sha256"]
         result = jobs.read_evaluation_result(store=plan.store_path, job_id=item.job_id)
         manifest = result._manifest()
         assert manifest.provenance.metadata["checkpoint_selection"]["gaps"] == gaps
@@ -250,8 +260,9 @@ def test_saved_series_settles_late_partial_and_all_gap_results(inline_host, trai
                 assert curve.trials == []
                 assert "trial" not in dataset.descriptor.dimensions
         wrong_row = results["empty" if step == "baseline" else "baseline"].key
-        with pytest.raises(JobNotFound):
+        with pytest.raises(Refused) as missing:
             service.evaluation_objective(project, read.model_copy(update={"key": wrong_row}))
+        assert isinstance(missing.value.refusals[0], JobMissing)
 
     raw["steps"]["empty"]["base"]["inline"]["params"]["seed"] += 1
     _save_reader(folders, project, raw, store_path)
@@ -270,10 +281,8 @@ def test_saved_series_settles_late_partial_and_all_gap_results(inline_host, trai
     try:
         closure_manifest.write_bytes(original + b" ")
         (corrupt,) = jobs.admit_plan(folders, new_plan, run_keys=(empty.key,), token=token("corrupt-closure")).items
-        assert corrupt.disposition == "admitted"
-        rejected = wait_until(lambda: job_row(inline_host, corrupt.job_id, "blocked"))
-        assert rejected["outcome"]["error"]["code"] == "dependency_corrupt"
-        assert rejected["delivery"] == 0
+        # A run manifest that differs from the digest its job receipt recorded is unreadable, refused at admission.
+        assert corrupt.disposition == "rejected" and "receipt cannot be read" in corrupt.reason
     finally:
         closure_manifest.write_bytes(original)
 
@@ -332,7 +341,7 @@ def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(inline
     }
     restart(inline_host)
     assert saved_evaluation().checkpoint_attempt.model_dump(mode="json") == attempt
-    resumed = jobs.resume(producer.job_id, token("resume"), guards=no_guards)
+    resumed = resume(jobs, plan, producer.job_id, token("resume"), guards=no_guards)
     try:
         wait_until(lambda: (tmp_path / "resumed-interior").exists())
         # The worker has published update 4; the Host reports it once it has read that event.
@@ -345,13 +354,11 @@ def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(inline
         (tmp_path / "finish-train").touch()
     wait_until(lambda: job_row(inline_host, resumed.job_id, "succeeded"))
     result = wait_until(lambda: job_row(inline_host, evaluate.job_id, "succeeded"))
-    selection = result["edges"][0]["binding"]["checkpoint_selection"]
-    assert selection["lineage"] == [producer.job_id, resumed.job_id]
-    assert selection["closure"]["product"]["producer_job_id"] == resumed.job_id
-    assert selection["gaps"] == [
-        {"update": 1, "reason": "checkpoint_unavailable"},
-    ]
-    assert [member["producer_job_id"] for member in selection["members"]] == [producer.job_id, resumed.job_id]
+    held = result["edges"][0]["binding"]["held"]
+    assert held["closure"]["kind"] == "completion"
+    assert held["closure"]["checkpoint"]["pointer"]["run_id"] == resumed.job_id
+    assert [checkpoint["pointer"]["completed_updates"] for checkpoint in held["checkpoints"]] == [2, 4]
+    assert [checkpoint["pointer"]["run_id"] for checkpoint in held["checkpoints"]] == [producer.job_id, resumed.job_id]
     evaluation = saved_evaluation()
     assert evaluation.checkpoint_attempt.model_dump(mode="json") == {
         "job_id": evaluate.job_id, "placement": attempt["placement"],
@@ -359,12 +366,9 @@ def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(inline
     curve = service.evaluation_objective(project, StudioSavedEvaluationRead(
         revision=plan.revision, key=evaluation.key, job_id=evaluate.job_id,
     ))
-    assert curve.lineage == selection["lineage"]
-    assert [point.checkpoint.publication_cursor for point in curve.points] == [
-        member["publication_cursor"] for member in selection["members"]
-    ]
+    assert curve.lineage == [producer.job_id, resumed.job_id]
     assert [point.checkpoint.transaction_root_sha256 for point in curve.points] == [
-        member["checkpoint"]["transaction_root_sha256"] for member in selection["members"]
+        checkpoint["pointer"]["transaction_root_sha256"] for checkpoint in held["checkpoints"]
     ]
 
 
@@ -380,9 +384,9 @@ def test_a_train_saves_exactly_the_updates_its_rule_states_and_its_last(inline_h
     (item,) = jobs.admit_plan(folders, plan, run_keys=(rows["baseline"].key,), token=token("read")).items
     row = wait_until(lambda: row if (row := job_row(inline_host, item.job_id))["outcome"] is not None else None)
     assert row["state"] == "succeeded", row["outcome"]
-    selection = row["edges"][0]["binding"]["checkpoint_selection"]
-    assert selection["requested"] == list(range(1, 8))
-    assert [gap["update"] for gap in selection.get("gaps", [])] == [2, 4, 6]
+    held = launched_held(inline_host, item.job_id)
+    assert [source.pointer.completed_updates for source in held.checkpoints] == [1, 3, 5, 7]
+    assert held.closure.kind == "completion"
     with jobs.read_evaluation_result(store=plan.store_path, job_id=item.job_id).open_states() as dataset:
         assert dataset.data("update").tolist() == [update for update in _SAVED if update]
 
@@ -390,7 +394,7 @@ def test_a_train_saves_exactly_the_updates_its_rule_states_and_its_last(inline_h
 # Catches a cadence counted from a continuation's start instead of the absolute update clock, and a step without a
 # rule that stops saving every 100 updates.
 def test_plan_states_the_updates_each_train_saves_on_the_absolute_clock():
-    from feedbax.planner.project_plan import ProjectPlanMemo, compile_project
+    from feedbax.planner.project_plan import compile_project
 
     raw = definition([{"every": 2}])
     del raw["steps"]["train"]["base"]["inline"]["training_config"]["checkpoints"]
@@ -406,7 +410,7 @@ def test_plan_states_the_updates_each_train_saves_on_the_absolute_clock():
             {"path": "training_config.n_batches", "op": "replace", "value": 270},
         ]}],
     }
-    plan = compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
+    plan = compile_project(Project.model_validate(raw), application_registries())
     saved = {row.key.step: row.train.saved_updates for row in plan.rows if row.train is not None}
     assert saved == {"train": (0, 100, 200, 250), "successor": (300, 400, 500, 520)}
 

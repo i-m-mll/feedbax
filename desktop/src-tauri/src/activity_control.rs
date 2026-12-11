@@ -37,11 +37,12 @@ impl Control {
         Ok(request.send()?.error_for_status()?.json()?)
     }
 
-    pub(crate) fn snapshot(&self, after: Option<u64>) -> service::Result<Snapshot> {
-        let url = after.map_or_else(
-            || PREFIX.to_owned(),
-            |cursor| format!("{PREFIX}?after={cursor}"),
-        );
+    /// `after` is a cursor an earlier snapshot returned, sent back as it came.
+    pub(crate) fn snapshot(&self, after: Option<&Value>) -> service::Result<Snapshot> {
+        let mut url = reqwest::Url::parse(PREFIX)?;
+        if let Some(cursor) = after {
+            url.query_pairs_mut().append_pair("after", &cursor.to_string());
+        }
         Self::send(self.0.get(url))
     }
 
@@ -81,8 +82,8 @@ impl Control {
 
 #[derive(Deserialize)]
 pub(crate) struct Snapshot {
-    pub(crate) cursor: Option<u64>,
-    pub(crate) after: Option<u64>,
+    pub(crate) cursor: Option<Value>,
+    pub(crate) after: Option<Value>,
     pub(crate) count: usize,
     pub(crate) terminal: Option<Terminal>,
     pub(crate) window: Option<Window>,

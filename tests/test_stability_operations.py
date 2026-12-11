@@ -209,7 +209,7 @@ def test_loaded_replicas_keep_finite_candidates_with_different_acceptance(inline
         imported = expect(client.post(f"{url}/loaded-models/import", params={
             "revision": revision, "name": "ensemble", "model": "pair",
         }, content=archive, headers={"Content-Type": "application/octet-stream"}), 201)
-        revision = imported["snapshot"]["revision"]
+        revision = imported["members"]["revision"]
         submission = expect(client.post(f"{url}/train-runs", json={
             "revision": revision, "token": token("stability-replicates"),
             "run_keys": [{"variant": "default", "step": "analyze", "row": "default"}],

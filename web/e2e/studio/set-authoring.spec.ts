@@ -118,7 +118,7 @@ test('authors a set across runs: Duplicate Run, Save Set, a set as a sweep, Inli
 
   // A refused Save Set lands on the axis's label, not on the step.
   const sets = (url: URL) => url.pathname === path + '/authoring/sets';
-  await page.route(sets, (route) => route.fulfill({ status: 422, json: { detail: 'The axis holds no values.' } }));
+  await page.route(sets, (route) => route.fulfill({ status: 422, json: { refusals: [{ code: 'invalid_sweep', detail: 'The axis holds no values.' }] } }));
   await sweepLabel(card('pair'), 'Run').click();
   await page.getByRole('menuitem', { name: studioName('saveSet'), exact: true }).click();
   await expect(sweepLabel(card('pair'), 'Run')).toHaveAccessibleDescription('The axis holds no values.');

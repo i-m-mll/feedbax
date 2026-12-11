@@ -16,7 +16,7 @@ from feedbax.contracts.base import ArtifactRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import ComputationUnavailable
 from feedbax.contracts.effective_success import (
-    Product, RequestObject, Success, TerminalTrainSubject, read_effective_request, read_success_request,
+    HeldTrainSubject, Product, RequestObject, Success, TerminalTrainSubject, read_effective_request, read_success_request,
     success_content_ref,
 )
 from feedbax.contracts.jobs import JobReceipt
@@ -39,7 +39,7 @@ from feedbax.contracts.rollout_dataset import RolloutModelOutput, UpdateAxis, ro
 from feedbax.contracts.semantic_values import model_state_key_parts, semantic_key
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
-from feedbax.persistence.completion import CompletionFileError, read_completion_bindings
+from feedbax.persistence.completion import read_completion_bindings
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset, publish_dataset
 from feedbax.persistence.evaluation_subject import read_terminal_train_subject, terminal_train_provenance
@@ -53,12 +53,12 @@ from feedbax.persistence.canonical_evaluate import (
     RolloutParameters,
     SynthesizedSubjectBinding,
     best_bound_rank,
+    best_rank_metadata,
     decode_evaluation_request,
     decode_rollout_request,
-    exact_evaluation_subject,
     evaluation_manifest_id,
     held_train_provenance,
-    evaluation_subject_provenance,
+    live_points_metadata,
     initial_evaluation_provenance,
     read_evaluation_objective,
     verified_imported_subject,
@@ -115,41 +115,6 @@ class PreparedRollout:
     objective: str | None
     varied: bool
     replicas: tuple[tuple[str, Graph], ...] = ()
-
-
-def _bound_native_subject(
-    request: BoundEvaluationJobInput, binding: dict, params: RolloutParameters,
-) -> tuple[tuple[tuple[PublishedTrainingCheckpoint, ResolvedTrainBinding], ...], RolloutParameters]:
-    from feedbax.host.job_completion import (
-        load_bound_checkpoint_selection,
-        verify_bound_training_completion,
-    )
-
-    from feedbax.persistence.completion import completion_checkpoint
-
-    requested = request.canonical_request.checkpoint
-    assert requested is not None
-    if isinstance(requested, BestRank):
-        winner = requested.candidates[best_bound_rank(requested, binding, root=request.manifest_root)]
-        subject, params = winner.reference, params.for_best_candidate(winner.key)
-    else:
-        subject = exact_evaluation_subject(requested, binding, root=request.manifest_root)
-    if (coordinates := evaluation_checkpoint_coordinates(subject)) is not None:
-        points = load_bound_checkpoint_selection(
-            binding, root=request.manifest_root, producer_request=subject.request_id,
-            coordinates=coordinates,
-            allow_gaps=isinstance(subject.select, UpdateSeriesMember),
-        )
-        return points, params
-    completion = binding["completion"]
-    if completion["request_id"] != subject.request_id:
-        raise CompletionFileError("Pinned completion differs from the authored Train subject.")
-    source = verify_bound_training_completion(request.manifest_root, completion)
-    if source.canonical_request is None:
-        raise CompletionFileError("Pinned subject is missing its canonical Train request.")
-    checkpoint = completion_checkpoint(request.manifest_root, completion["checkpoint"])
-    return ((checkpoint, source),), params
-
 
 
 def resolve_rollout(
@@ -667,15 +632,12 @@ def _series_dataset(
 ):
     points = {}
     if "live_evaluation_points" in binding:
-        pinned = {
-            member["publication_cursor"]: member["checkpoint"]
-            for member in binding["checkpoint_selection"]["members"]
-        }
+        pinned = [source.pointer for source in HeldTrainSubject.model_validate(binding["held"]).checkpoints]
         for raw in binding["live_evaluation_points"]:
             point = BoundLiveEvaluationPoint.model_validate(raw)
             if (
                 point.evaluation_job_id != job_id
-                or pinned.get(point.publication_cursor) != point.checkpoint.model_dump(mode="json")
+                or point.checkpoint not in pinned
                 or point.checkpoint.completed_updates in points
             ):
                 raise ValueError("Live Evaluate point differs from its settled checkpoint binding.")
@@ -869,8 +831,6 @@ def main(argv: Sequence[str]) -> int:
         raw_request = store.get_object(request.canonical_request.request)
         _, params, subject = decode_rollout_request(request.request_id, raw_request)
         decoded = decode_evaluation_request(raw_request)
-        if subject != request.canonical_request.subject:
-            raise ValueError("Launch subject differs from the canonical Evaluate request.")
         events.phase("restoring")
         launch = request.canonical_request
         registry = load_application().bundle
@@ -896,43 +856,50 @@ def main(argv: Sequence[str]) -> int:
                 objective_override=objective_override,
             )),)
             train, provenance = [], anchored.provenance(model_origin)
-        elif (held := launch.held) is not None:
-            from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
-
-            binding = {"held": held.model_dump(mode="json")}
-            pinned = []
-            for publication in held.checkpoints:
-                checkpoint, authored = read_retained_checkpoint(store, publication, held.producer)
-                coordinate = checkpoint.clock.completed_updates
-                pinned.append((coordinate, partial(
-                    _prepare_stored_rollout, store, model_product(checkpoint), authored, params, coordinate,
-                    registry=registry, objective_override=objective_override,
-                )))
-            members = tuple(pinned)
-            train, provenance = held_train_provenance(held)
-        elif launch.terminal is not None or "terminal" in (binding := read_host_completion_binding()):
-            if not isinstance(subject, ProductRef) or not isinstance(subject.select, LastMember):
-                raise ValueError("Store terminal subject requires an authored last checkpoint")
-            pin = launch.terminal or TerminalTrainSubject.model_validate(binding["terminal"])
-            binding = {"terminal": pin.model_dump(mode="json")}
-            source, authored = read_terminal_train_subject(store, pin, subject.request_id)
-            occurrence = source.continuation
-            assert occurrence is not None
-            coordinate = occurrence.clock.completed_updates
-            members = ((coordinate, partial(
-                _prepare_stored_rollout, store, pin.model, authored, params, coordinate, registry=registry,
-                objective_override=objective_override,
-            )),)
-            train, provenance = terminal_train_provenance(pin, source)
         else:
-            checkpoints, selected_params = _bound_native_subject(request, binding, params)
-            members = tuple(
-                (point.completed_updates, partial(
-                    prepare_rollout, source, point, selected_params, objective_override=objective_override,
-                ))
-                for point, source in checkpoints
+            binding = (
+                {"held": launch.held.model_dump(mode="json")} if launch.held is not None
+                else {"terminal": launch.terminal.model_dump(mode="json")} if launch.terminal is not None
+                else read_host_completion_binding()
             )
-            train, provenance = evaluation_subject_provenance(binding)
+            if "held" in binding:
+                from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
+
+                held = HeldTrainSubject.model_validate(binding["held"])
+                pinned = []
+                for publication in held.checkpoints:
+                    checkpoint, authored = read_retained_checkpoint(store, publication, held.producer)
+                    coordinate = checkpoint.clock.completed_updates
+                    pinned.append((coordinate, partial(
+                        _prepare_stored_rollout, store, model_product(checkpoint), authored, params, coordinate,
+                        registry=registry, objective_override=objective_override,
+                    )))
+                members = tuple(pinned)
+                train, provenance = held_train_provenance(held, evaluation_checkpoint_coordinates(subject), store)
+                if "live_evaluation_points" in binding:
+                    provenance.metadata["live_evaluation_points"] = live_points_metadata(binding)
+            elif "terminal" in binding:
+                selected, selected_params, best = subject, params, None
+                if isinstance(subject, BestRank):
+                    chosen = subject.candidates[best_bound_rank(subject, binding, store=store)]
+                    selected, selected_params = chosen.reference, params.for_best_candidate(chosen.key)
+                    best = best_rank_metadata(subject, binding)
+                if not isinstance(selected, ProductRef) or not isinstance(selected.select, LastMember):
+                    raise ValueError("Store terminal subject requires an authored last checkpoint")
+                pin = TerminalTrainSubject.model_validate(binding["terminal"])
+                source, authored = read_terminal_train_subject(store, pin, selected.request_id)
+                occurrence = source.continuation
+                assert occurrence is not None
+                coordinate = occurrence.clock.completed_updates
+                members = ((coordinate, partial(
+                    _prepare_stored_rollout, store, pin.model, authored, selected_params, coordinate,
+                    registry=registry, objective_override=objective_override,
+                )),)
+                train, provenance = terminal_train_provenance(pin, source)
+                if best is not None:
+                    provenance.metadata["best_rank"] = best
+            else:
+                raise ValueError("Evaluate binding names no Train subject")
         events.phase("running")
         is_series = isinstance(subject, ProductRef) and isinstance(subject.select, UpdateSeriesMember)
         with ExitStack() as opened:

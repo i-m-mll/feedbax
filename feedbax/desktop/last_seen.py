@@ -3,12 +3,13 @@
 import json
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
 from feedbax._private_json import read_private_json_value, write_private_json
 from feedbax.contracts.jobs import StudioLastSeen
 from feedbax.contracts.project_inputs import ProjectName
+from feedbax.contracts.refusal import LastSeenTooLarge, Refused
 
 _MAX_BYTES = 2 * 1024 * 1024
 
@@ -30,6 +31,6 @@ def register_last_seen(app: FastAPI, folder: Path) -> None:
     def set_last_seen(project_id: ProjectName, seen: StudioLastSeen) -> None:
         record = seen.model_dump(mode="json", exclude_unset=True)
         if len(json.dumps(record, separators=(",", ":"))) > _MAX_BYTES:
-            raise HTTPException(413, "The last-seen record exceeds its storage limit")
+            raise Refused(LastSeenTooLarge())
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         write_private_json(path(project_id), record)

@@ -15,6 +15,7 @@ from uuid import UUID
 
 from pydantic import Field, JsonValue
 
+from feedbax.contracts.refusal import Refused
 from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
 from feedbax.contracts.execution_target import SESSION_RUN_KINDS, OpeningStep, SessionTarget, TargetId
 from feedbax.contracts.jobs import JobStatus, StudioJobSubmission
@@ -22,11 +23,11 @@ from feedbax.contracts.project_inputs import ProjectName
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.request_refs import RequestId
 from feedbax.contracts.strict_json import strict_model_validate_json
-from feedbax.host.client import HostClient
 from feedbax.host.plan_history import plan_run_key
-from feedbax.host.protocol import LIVE_STATES, Event, EventPage, HostError, StopMode
+from feedbax.host import logs as host_logs
+from feedbax.host.protocol import LIVE_STATES, EventPage, HostCursor, StopMode
 from feedbax.host.records import JobsSnapshot
-from feedbax.jobs import JobConflict, JobService, attempt_evidence, take_custody
+from feedbax.jobs import JobConflict, JobService, attempt_evidence, resumed_run, take_custody
 from feedbax.orchestration.session import (
     Digest, Nonnegative, SessionAuthorization, SessionDriver, SessionError, SessionModel,
     SessionOpeningFailed, SessionOpeningRejected, SessionRecord, SessionRequest,
@@ -65,7 +66,7 @@ class Delegation(SessionModel):
     continues: tuple[dict[str, JsonValue], ...] = Field(default=(), exclude_if=lambda value: not value)
     """For a Resume: the attempt the one delegated Train continues, last, after the attempts it continues in turn.
 
-    Each is the attempt as this Mac's Host holds it; its entry is shipped and it is mirrored on the venue as here.
+    Each names its entry in this Mac's Store, which is shipped to the venue's Store (``continued_attempts``).
     """
 
     @property
@@ -74,29 +75,20 @@ class Delegation(SessionModel):
         return str(self.continues[-1]["id"]) if self.continues else None
 
 
-_PORTABLE_DATA = ("run_key", "stage_id", "scenario_id", "label", "coordinates", "revision", "target")
+def continued_attempts(store: ImmutableArtifactBlobProvider, request: RequestId, job_id: str) -> tuple[dict[str, JsonValue], ...]:
+    """Train attempt ``job_id`` and those it continues, earliest first, as entries in ``store`` name them: what a
+    machine needs to resume it."""
+    from feedbax.persistence.train_job import held_train_job_ref, train_lineage
 
-
-def continued_attempts(host: HostClient, job_id: str) -> tuple[dict[str, JsonValue], ...]:
-    """The Train attempt ``job_id`` and those it continues, earliest first, as a venue mirrors them."""
+    lineage = train_lineage(store, request, job_id)
+    if not lineage or lineage[0].attempt != job_id:
+        raise JobConflict("This run has no checkpoint to resume.")
     chain = []
-    attempt: str | None = job_id
-    while attempt is not None:
-        rows = host.jobs(job_id=attempt, include_launch=True)
-        if not rows or not str(rows[0]["request"]).startswith("train:") or rows[0].get("train_entry") is None:
-            raise JobConflict("This run has no checkpoint to resume.")
-        row = rows[0]
-        chain.append({
-            key: row[key] for key in (
-                "id", "project", "request", "state", "continues", "delivery", "progress", "outcome",
-                "submitted_at_ms", "ended_at_ms", "train_entry",
-            )
-        } | {
-            "data": {key: row["data"][key] for key in _PORTABLE_DATA if key in row["data"]},
-            "launch": {"payload": {"checkpoint_catalog": row["launch"]["payload"].get("checkpoint_catalog", [])}},
-        })
-        attempt = row["continues"]
-    return tuple(reversed(chain))
+    for entry in reversed(lineage):
+        ref = held_train_job_ref(store, entry.attempt)
+        assert ref is not None, "an entry train_lineage read is named in the Store"
+        chain.append({"id": entry.attempt, "request": request, "train_entry": ref.model_dump(mode="json")})
+    return tuple(chain)
 
 
 def _ship_upstream(source: ImmutableArtifactBlobProvider, destination: RemoteStore, requests: Sequence[RequestId]) -> None:
@@ -162,7 +154,7 @@ def freeze_saved_delegation(
         for key in run_keys for bindings in planned_input_groups(selected[key]).values() for binding in bindings
         if isinstance(binding.member.reference, ProductRef)
     }
-    text = folders.read_authored_snapshot(reviewed.project_id, revision=reviewed.revision)
+    text = folders.read_authored_snapshot(reviewed.project_id, revision=reviewed.revision, exact=True)
     return Delegation(
         project=reviewed.project_id, revision=reviewed.revision, semantic_root=reviewed.semantic_root,
         run_keys=tuple(run_keys), request_ids=requests,
@@ -463,7 +455,7 @@ class ApprovedSessionRuns:
                     try:
                         session = self._attach(self.driver, session_id)
                         recovered = session._recover_submission(identity, delegated)
-                    except (HostError, OSError, SessionError):
+                    except (OSError, SessionError, Refused):
                         if any(resource.kind == "venue" and (
                             resource == record.venue or resource.intent == launch.intent
                         ) for resource in self.driver.inventory()):
@@ -510,14 +502,10 @@ def admit_saved_delegation(
         return jobs.admit_plan(
             folders, reviewed, run_keys=request.run_keys, token=token, placement=placement, until=request.until,
         )
-    for attempt in request.continues:
-        jobs.mirror_session_attempt(
-            attempt, project=reviewed.project_id, store=reviewed.store_path, project_root=reviewed.project_root,
-        )
-    guards = {step: planned.guards for (_, step), planned in reviewed.plan.steps.items()}
+    (key,) = request.run_keys
     return jobs.resume_submission(
-        resumed, token, placement=placement, until=request.until,
-        guards=lambda _project, step: guards.get(step, ()),
+        resumed_run(reviewed, key), resumed, token, placement=placement, until=request.until,
+        guards=reviewed.plan.steps[key.variant, key.step].guards,
     )
 
 
@@ -607,28 +595,41 @@ class SessionJobs:
         return 0, None
 
     def poll(self, *, limit: int = 256, wait: float = 0) -> EventPage:
-        """Mirror a bounded batch and its high-water mark in one commit."""
+        """Mirror a bounded batch and its high-water mark in one commit, with the latest frame of each job that has a
+        `frame` notice in the batch and the new part of the log of each job live or with a notice in it."""
         observed = self._observation()
         stream = self._check_stream(observed)
-        before = observed[1] if observed is not None else 0
+        before: HostCursor = {"instance": stream, "position": observed[1] if observed is not None else 0}
         page = self.host.events(before, limit=limit, wait=wait)
-        if before < page["oldest_cursor"] or not before <= page["cursor"] <= page["head"]:
+        if "read_again" in page:
             raise SessionError("The venue Host event stream no longer matches the saved cursor.")
         snapshot = self.host.jobs_snapshot(include_launch=True)
-        self._record_observation(observed, stream, page["cursor"], snapshot, page["events"])
+        noticed = {event["job_id"] for event in page["events"]}
+        framed = {event["job_id"] for event in page["events"] if event["kind"] == "frame"}
+        live = {str(row["id"]) for row in snapshot["jobs"] if row["state"] in LIVE_STATES}
+        frames = {job: frame for job in sorted(framed) if (frame := self.host.job_frame(job)) is not None}
+        ends = self.history.log_ends(self.session_id)
+        logs = {job: self._log_after(job, ends.get(job)) for job in sorted(noticed | live)}
+        self.history.record(
+            self.session_id, observed, stream, page["cursor"]["position"], snapshot, page["events"],
+            frames=frames, logs=logs,
+        )
         return page
+
+    def _log_after(self, job: str, end: int | None) -> host_logs.LogPart:
+        """The part of ``job``'s log after ``end``; its last lines when none is kept, or when more was printed
+        since ``end`` than one read returns."""
+        if end is not None:
+            part = self.host.job_log(job, start=end)
+            if part["end"] - part["start"] < host_logs.LIMIT - 3:
+                return part
+        return self.host.job_log(job)
 
     def _check_stream(self, observed: tuple[str, int, JobsSnapshot] | None) -> str:
         stream = self.host.ping().get("stream_id")
         if not isinstance(stream, str) or (observed is not None and observed[0] != stream):
             raise SessionError("The venue Host no longer matches the saved event stream.")
         return stream
-
-    def _record_observation(
-        self, observed: tuple[str, int, JobsSnapshot] | None, stream: str, cursor: int,
-        snapshot: JobsSnapshot, events: Sequence[Event],
-    ) -> None:
-        self.history.record(self.session_id, observed, stream, cursor, snapshot, events)
 
     def collect_delegated(
         self, *, project: str, store: Path, pending: Mapping[str, str],

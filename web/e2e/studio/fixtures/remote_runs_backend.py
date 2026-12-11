@@ -9,7 +9,8 @@ from time import monotonic, sleep
 
 from feedbax.contracts.execution_target import KeepOpen, SessionTargetProfile
 from feedbax.desktop.release import AppPaths
-from feedbax.orchestration.session import ProviderBill, ProviderUnreachable, SessionDriver, SessionOpeningFailed
+from feedbax.contracts.refusal import ProviderNotAnswering, Refused
+from feedbax.orchestration.session import ProviderBill, SessionDriver, SessionOpeningFailed
 from feedbax.orchestration.session_jobs import SessionJobs
 from feedbax.orchestration.venue_jobs import VenueJobs
 from feedbax.web.app import create_app
@@ -24,7 +25,7 @@ from tests.support.session_rehearsal import ISSUER_KEY, _authorization
 class RehearsalVenue(LocalVenueProvider):
     def review_quote(self, request):
         if (self.root.parent / "provider-unreachable").exists():
-            raise ProviderUnreachable("The provider did not answer.")
+            raise Refused(ProviderNotAnswering(provider="The provider"))
         return StudioVenueQuote(self.hourly_microusd(request))
 
     def inventory(self):

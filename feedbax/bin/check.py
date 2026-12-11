@@ -3,11 +3,11 @@
 import argparse
 from pathlib import Path
 
-from feedbax.bin.project_commands import CommandOutput
+from feedbax.bin.project_commands import CommandOutput, file_unavailable
 
 
 _FINDING_WORDS = {
-    "damaged_object": "Damaged", "check_incomplete": "Incomplete", "uncommitted_supersession_time": "Uncommitted",
+    "damaged_object": "Damaged", "check_incomplete": "Incomplete",
 }
 
 
@@ -53,7 +53,9 @@ def run(args: argparse.Namespace, output: CommandOutput) -> int:
     from feedbax.contracts.project_io import locate_text_project, read_text_project_snapshot
     from feedbax.contracts.store_check import AttemptScope, CheckResult, ProjectScope, StoreScope
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+    from feedbax.contracts.refusal import Refused, StoreCheckRefused
     from feedbax.persistence.store_check import check_store, recorded_damage
+    from feedbax.web.families import family_refused
 
     try:
         root, declaration = locate_text_project(args.project_dir)
@@ -67,18 +69,18 @@ def run(args: argparse.Namespace, output: CommandOutput) -> int:
             )
         else:
             report = check_store(store, attempt=args.attempt)
-    except (OSError, ValueError) as error:
-        output.failure(error, path=args.project_dir)
-        return 2
+    except OSError as error:
+        raise file_unavailable(error, args.project_dir) from error
+    except ValueError as error:
+        raise (family_refused(error) or Refused(StoreCheckRefused(detail=str(error)))) from error
 
     if args.fix_declaration:
-        from feedbax.project_folder import ProjectRevisionConflict, resave_project_declaration
+        from feedbax.project_folder import resave_project_declaration
 
         try:
             updated = resave_project_declaration(project)
-        except (OSError, ValueError, ProjectRevisionConflict) as error:
-            output.failure(error, path=project.root / project.declaration)
-            return 2
+        except OSError as error:
+            raise file_unavailable(error, project.root / project.declaration) from error
         if updated is not project:
             output.write(f"Re-saved {project.declaration}")
         project = updated
@@ -102,11 +104,11 @@ def run(args: argparse.Namespace, output: CommandOutput) -> int:
                 output.write(f"{attempt}: verified {objects} objects, {size} bytes")
         for item in report.advice:
             output.write(f"Advice {item.address}:{item.path} {item.detail}")
-    for finding in report.findings:
-        output.error(
-            finding.code, finding.detail, path=finding.path, address=finding.address,
-            text=f"{_FINDING_WORDS[finding.code]} {finding.address} ({finding.path}): {finding.detail}",
-        )
+    if not output.json:
+        for finding in report.findings:
+            print(
+                f"{_FINDING_WORDS[finding.code]} {finding.address} ({finding.path}): {finding.detail}", file=output.stderr,
+            )
     if any(finding.code == "damaged_object" for finding in report.findings):
         return 1
     return 2 if report.findings else 0

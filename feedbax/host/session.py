@@ -13,7 +13,11 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from feedbax.host.io import private_directory, sync_directory, write_json
-from feedbax.host.protocol import HostError, SessionCloseClaim
+from feedbax.contracts.refusal import (
+    CollectionDiffers, Refused, VenueClosing, VenueExpired, VenueFenced, VenueFenceUnreadable, VenueInitialized,
+    VenueNotClosing,
+)
+from feedbax.host.protocol import SessionCloseClaim
 
 
 _FENCE_FILE = "controller-fence.json"
@@ -71,19 +75,19 @@ def initialize_session(
         epoch=0, closing=False, collections={},
     )
     if state.expires_at <= time.time():
-        raise HostError("session_expired", "Cannot initialize an expired session.")
+        raise Refused(VenueExpired())
     root = private_directory(root.resolve())
     with (root / "host.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         existing = SessionFence.load(root)
         if existing is not None:
             if existing.state != state:
-                raise HostError("session_initialized", "This venue Host already has a controller fence.")
+                raise Refused(VenueInitialized())
             return
         if (root / "host.sqlite").exists():
-            raise HostError("session_initialized", "A session requires a fresh Host root.")
+            raise Refused(VenueInitialized())
         if not write_json(root / _FENCE_FILE, asdict(state), exclusive=True):
-            raise HostError("session_initialized", "This venue Host already has a controller fence.")
+            raise Refused(VenueInitialized())
 
 
 class SessionFence:
@@ -110,7 +114,7 @@ class SessionFence:
     @property
     def state(self) -> _FenceState:
         if self._state is None:
-            raise HostError("session_unavailable", "The Host cannot verify its persisted controller fence.")
+            raise Refused(VenueFenceUnreadable())
         return self._state
 
     @property
@@ -130,20 +134,20 @@ class SessionFence:
             or type(access["epoch"]) is not int or access["epoch"] != state.epoch
             or not _matches(access["token"], state.controller_sha256)
         ):
-            raise HostError("session_fenced", "This request does not hold the current session controller fence.")
+            raise Refused(VenueFenced())
 
     def require_open(self) -> None:
         if self.expired:
-            raise HostError("session_expired", "The venue session has expired.")
+            raise Refused(VenueExpired())
         if self.state.closing:
-            raise HostError("session_closing", "The venue session has a durable close claim.")
+            raise Refused(VenueClosing())
 
     def epoch(self, session_id: str, operator: str, adoption_token: str) -> int:
         state = self.state
         if (session_id, operator) != (state.session_id, state.operator) or not _matches(
             adoption_token, state.adoption_sha256,
         ):
-            raise HostError("session_fenced", "Session adoption requires the verified driver capability.")
+            raise Refused(VenueFenced())
         return state.epoch
 
     def adopt(
@@ -152,7 +156,7 @@ class SessionFence:
         epoch = self.epoch(session_id, operator, adoption_token)
         self.require_open()
         if type(expected_epoch) is not int or expected_epoch != epoch:
-            raise HostError("session_fenced", "The venue controller epoch changed before adoption.")
+            raise Refused(VenueFenced())
         digest = _token_hash(controller_token)
         if digest in {self.state.adoption_sha256, self.state.controller_sha256}:
             raise ValueError("Session adoption requires a fresh controller capability.")
@@ -164,7 +168,7 @@ class SessionFence:
         if recorded == digest:
             return
         if recorded is not None:
-            raise HostError("collection_conflict", "This job has different acknowledged collection evidence.")
+            raise Refused(CollectionDiffers())
         self._persist(replace(self.state, collections=self.state.collections | {job_id: digest}))
 
     def claim_close(self) -> SessionCloseClaim:
@@ -175,7 +179,7 @@ class SessionFence:
     def recover_close(self, session_id: str, operator: str, adoption_token: str) -> SessionCloseClaim:
         self.epoch(session_id, operator, adoption_token)
         if not self.state.closing:
-            raise HostError("session_not_closing", "The venue has no durable close claim.")
+            raise Refused(VenueNotClosing())
         return self._close_claim()
 
     def _close_claim(self) -> SessionCloseClaim:
@@ -191,7 +195,7 @@ class SessionFence:
             sync_directory(self.path.parent)
             current = self.load(self.path.parent)
             if current is None:
-                raise HostError("session_unavailable", "The venue controller fence disappeared.")
+                raise Refused(VenueFenceUnreadable())
             self._state = current.state
             raise
         self._state = state

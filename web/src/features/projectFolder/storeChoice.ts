@@ -1,4 +1,4 @@
-import { isHttpConflict, isServiceFailure, isUnanswered } from '@/api/request';
+import { answerKind, isServiceFailure, isUnanswered } from '@/api/request';
 import { shownError } from '@/api/shownErrors';
 import { studioFormat, studioName, studioReason } from '@/components/activity/studioVocabulary';
 import type { AskChoice, Choice } from '@/components/ui/ChoiceMenu';
@@ -63,7 +63,7 @@ export async function sendWithStore<T>(
   try {
     chosen = await send(choice);
   } catch (error) {
-    if (error instanceof ProjectEditConflictError || isHttpConflict(error)) {
+    if (error instanceof ProjectEditConflictError || answerKind(error) === 'conflict') {
       return fail(studioReason('nameChangedDuringEdit', studioName('project')));
     }
     if (isServiceFailure(error) && !isUnanswered(error)) return fail(shownError(error));

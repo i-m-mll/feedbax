@@ -8,7 +8,7 @@ import socket
 import stat
 from pathlib import Path
 
-from .protocol import HostError, JsonObject
+from .protocol import JsonObject
 
 TOKEN_ENV = "FEEDBAX_PROCESS_IDENTITY"
 # The persistent JAX compilation cache of the Host's workers; `<root>/jax` when unset.
@@ -49,14 +49,16 @@ def sync_directory(path: Path) -> None:
         os.close(fd)
 
 
-def write_json(path: Path, value: JsonObject, *, exclusive: bool = False) -> bool:
-    """Publish complete JSON bytes at once. An exclusive write arbitrates accept/revoke."""
+def write_json(path: Path, value: JsonObject, *, exclusive: bool = False, sync: bool = True) -> bool:
+    """Publish complete JSON bytes at once. An exclusive write arbitrates accept/revoke. A write that is not `sync`
+    is complete when read but may be lost with the machine."""
     temp = path.parent / f".{path.name}.{secrets.token_hex(8)}"
     try:
         with temp.open("xb") as stream:
             stream.write(encode(value))
-            stream.flush()
-            os.fsync(stream.fileno())
+            if sync:
+                stream.flush()
+                os.fsync(stream.fileno())
         if exclusive:
             try:
                 os.link(temp, path)
@@ -64,7 +66,8 @@ def write_json(path: Path, value: JsonObject, *, exclusive: bool = False) -> boo
                 return False
         else:
             os.replace(temp, path)
-        sync_directory(path.parent)
+        if sync:
+            sync_directory(path.parent)
         return True
     finally:
         temp.unlink(missing_ok=True)
@@ -114,7 +117,7 @@ def receive(sock: socket.socket, limit: int) -> JsonObject:
 def decode_line(line: bytes, limit: int) -> JsonObject:
     """The message one received line carries, which ends at its newline and is at most `limit` bytes long."""
     if len(line) > limit:
-        raise HostError("message_too_large", "Host message exceeds size limit.")
+        raise ValueError("Host message exceeds size limit.")
     if not line.endswith(b"\n"):
         raise EOFError("host socket closed before a complete message")
     value = json.loads(line)

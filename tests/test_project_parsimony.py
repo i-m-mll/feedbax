@@ -54,9 +54,11 @@ from feedbax.web import app as studio_app
 from tests.support.application_registry import application_regions, application_registries
 from tests.support.checked_runs import whole_train_runs
 from tests.support.python_task import REACHING_TASK, reaching_python_task  # noqa: F401
+from tests.support.project_files import changing
 from tests.support import project_parsimony as parsimony
 from tests.support.project_parsimony import _meaning, read, verify_essential_keys, verify_parsimony
 from tests.support.saved_project import save_project
+from tests.support.refusals import placed
 
 _SHA = "d" * 64
 _OBJECT = {"sha256": _SHA, "size_bytes": 42}
@@ -291,20 +293,21 @@ def test_train_refuses_invalid_rule_and_scalar_edits_and_locates_seeded_values(t
             })
             assert refused.status_code == 422, refused.text
             assert "files" not in refused.json()
-            reason = refused.json()["detail"]
+            reason = refused.json()["refusals"][0]["detail"]
             assert reason and f"prices.{field}" not in reason
             assert step.read_bytes() == original
 
         for field, invalid in (("knots", "linspace(-1, 1, 3)"), ("ratio", -1)):
             seeded = json.loads(original)
             seeded["base"]["inline"]["settings"]["prices"][field] = invalid
-            step.write_text(json.dumps(seeded))
+            with changing(step):
+                step.write_text(json.dumps(seeded))
             seeded_revision = client.get(route).json()["revision"]
             plan = whole_train_runs(client, "sequence-fixture", seeded_revision)["window_map"]
             assert not plan["requests"]
-            problem, = (problem for problem in plan["problems"] if problem["step"] == "train")
-            assert problem["place"]["part"] == "method"
-            assert problem["place"]["setting"] == f"prices.{field}"
+            problem, = (problem for problem in plan["problems"] if placed(problem, "step") == "train")
+            assert placed(problem, "part")["part"] == "method"
+            assert placed(problem, "part")["setting"] == f"prices.{field}"
 
 
 @pytest.mark.usefixtures("reaching_python_task")

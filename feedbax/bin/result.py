@@ -6,37 +6,24 @@ from __future__ import annotations
 import argparse
 from uuid import uuid4
 
-from .project_commands import CommandBackend, CommandOutput, project_failures
+from .project_commands import CommandBackend, CommandOutput, file_unavailable
 
 
 def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
-    from feedbax.jobs import RunsUnconfirmed
-    from feedbax.project_folder import ProjectRevisionConflict
-    from feedbax.web.services.result_keeping import ResultKeepingRefused
-
     try:
         if args.result_command == "list":
             return _list(args, output, backend)
         if args.result_command == "recompute":
             return _recompute(args, output, backend)
         return _keep(args, output, backend, keep=args.result_command == "keep")
-    except ResultKeepingRefused as error:
-        output.error(error.code, error.detail, path=error.path, address=error.path)
-        return 2
-    except RunsUnconfirmed as error:
-        output.error("runs_unconfirmed", str(error), path="/runs", address="/runs")
-        return 2
-    except ProjectRevisionConflict as error:
-        output.error("project_changed", f"{error} Run the command again.", path=args.project_dir, address=args.project_dir)
-        return 2
-    except project_failures() as error:
-        output.failure(error, path=args.project_dir)
-        return 2
+    except OSError as error:
+        raise file_unavailable(error, args.project_dir) from error
 
 
 def _keep(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend, *, keep: bool) -> int:
     from feedbax.contracts.result_address import AddressProblem, ResultAddress, project_holders
     from feedbax.contracts.jobs import StudioSubmissionActor
+    from feedbax.contracts.refusal import KeepOfRow, Place, Refused, UnknownAddress
     from feedbax.contracts.result_keeping import StudioKeptRemoved, StudioResultKeepSaved
     from feedbax.web.services.result_keeping import KeptResults, MarkedNotKept, kept_results
 
@@ -50,17 +37,11 @@ def _keep(args: argparse.Namespace, output: CommandOutput, backend: CommandBacke
                 project, regions=backend.state.project_folders.regions,
             ).resolve(ResultAddress.parse(text), project.steps)
         except ValueError as error:
-            output.error("unknown_address", str(error), path=text, address=text)
-            return 2
+            raise Refused(UnknownAddress(detail=str(error), at=Place(path=text))) from error
         if isinstance(target, AddressProblem):
-            output.error("unknown_address", target.detail, path=text, address=text)
-            return 2
+            raise Refused(UnknownAddress(detail=target.detail, at=Place(path=text)))
         if target.row is not None or target.labels:
-            output.error(
-                "unknown_address", "Whether a result is kept is set for an operation or a step, not for a row.",
-                path=text, address=text,
-            )
-            return 2
+            raise Refused(KeepOfRow(at=Place(path=text)))
         targets.append(target)
     reached: dict[str, None] = {}
     kept: list[str] = []
@@ -98,6 +79,7 @@ def _keep(args: argparse.Namespace, output: CommandOutput, backend: CommandBacke
 
 def _recompute(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
     from feedbax.contracts.jobs import StudioSubmissionActor
+    from feedbax.contracts.refusal import NoAnalyzeOperation, Place, Refused
     from feedbax.contracts.result_keeping import StudioResultRecomputed
 
     from .project_plan import _addressed, _targets
@@ -105,17 +87,14 @@ def _recompute(args: argparse.Namespace, output: CommandOutput, backend: Command
 
     view = backend.read_project(args.project_dir, args.addresses, status=output.status)
     plan = view.settled.plan
-    targets = _targets(output, plan, args.addresses, None, backend.state.project_folders.regions)
-    if isinstance(targets, int):
-        return targets
+    targets = _targets(plan, args.addresses, None, backend.state.project_folders.regions)
     runs: dict = {}
     named = {(variant, target.card) for variant, listed in (targets or {}).items() for target in listed}
     for node in plan.elements_of(named):
         if node.kind == "analyze" and _addressed(node.key, targets, plan):
             runs.setdefault(node.key.run, []).append(node.request_id)
     if not runs:
-        output.error("unknown_address", "The addresses name no Analyze operation.", path="/results", address="/results")
-        return 2
+        raise Refused(NoAnalyzeOperation(at=Place(path="/results")))
     actor = StudioSubmissionActor(client="cli", label=backend.environment.get("FEEDBAX_ACTOR_LABEL"))
     submissions = []
     for run, requests in runs.items():

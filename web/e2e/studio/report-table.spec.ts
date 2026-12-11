@@ -84,7 +84,7 @@ test('tabulates an Analyze output and places the table in a Report', { tag: '@jo
   const stored = tableOf(formatted).table;
   expect(stored.rows).toEqual(['checkpoint', 'condition']);
   expect(stored.columns[1]).toEqual({ value: 'mean', format: '.2f' });
-  expect((await windowMap(formatted.revision)).problems.filter(({ step }) => step === 'peaks')).toEqual([]);
+  expect((await windowMap(formatted.revision)).problems.filter(({ at }) => at?.step === 'peaks')).toEqual([]);
 
   await runStep(page, path, 'peaks');
   await mapStep(page, 'peaks').click();
@@ -114,7 +114,7 @@ test('tabulates an Analyze output and places the table in a Report', { tag: '@jo
   await edit(() => addText.getByRole('button', { name: studioName('addText'), exact: true }).click());
   const removed = await edit(() => blocks.first().getByRole('button', { name: 'Remove 1', exact: true }).click());
   expect(storedStep(removed, 'report')?.inputs ?? {}).toEqual({});
-  expect((await windowMap(removed.revision)).problems.filter(({ step }) => step === 'report')).toEqual([]);
+  expect((await windowMap(removed.revision)).problems.filter(({ at }) => at?.step === 'report')).toEqual([]);
 
   await document.getByRole('button', { name: studioName('addTable'), exact: true }).click();
   const dialog = page.getByRole('dialog', { name: studioName('addTable'), exact: true });

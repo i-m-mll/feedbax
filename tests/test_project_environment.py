@@ -7,6 +7,7 @@ import sys
 
 from fastapi.testclient import TestClient
 
+from feedbax.desktop.release import AppPaths
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.app import create_app
 from scripts.studio_dev import backend_runtime
@@ -16,6 +17,7 @@ from tests.support.environment_project import (
 )
 from tests.support.hang import HANG_SECONDS
 from tests.support.saved_project import save_project
+from tests.support.refusals import placed
 
 
 
@@ -35,12 +37,12 @@ def test_a_package_the_project_cannot_load_is_one_problem_and_its_runs_cannot_ru
     problems = plan["window_map"]["problems"]
     unavailable = [problem for problem in problems if problem["code"] == "package_unavailable"]
     assert [problem["package"] for problem in unavailable] == ["environment_fixture"]
-    assert unavailable[0]["step"] is None
+    assert placed(unavailable[0], "step") is None
     assert {problem["detail"] for problem in problems if problem["code"] == "missing_package"} == {""}, (
         "a run needing the package repeats why it is unavailable"
     )
-    assert {problem["step"] for problem in problems if problem["code"] == "missing_package"} == {"analysis-0", "analysis-1"}
-    assert {problem["step"] for problem in problems if problem.get("package") is None} == {"analysis-2"}, (
+    assert {placed(problem, "step") for problem in problems if problem["code"] == "missing_package"} == {"analysis-0", "analysis-1"}
+    assert {placed(problem, "step") for problem in problems if problem.get("package") is None} == {"analysis-2"}, (
         "a misspelled key of a loaded package stays a Problem of its own step"
     )
     status = {row["key"]["step"]: row["status"] for row in plan["window_map"]["rows"]}
@@ -54,10 +56,10 @@ def test_a_model_component_from_a_package_it_cannot_load_is_the_same_one_problem
     with TestClient(create_app(projects_dir=tmp_path / "projects", automatic_run="off")) as client:
         plan = _window_map(client, "component")
     problems = plan["window_map"]["problems"]
-    assert [(problem["code"], problem["package"]) for problem in problems if problem["step"] is None] == [
+    assert [(problem["code"], problem["package"]) for problem in problems if placed(problem, "step") is None] == [
         ("package_unavailable", "environment_fixture"),
     ]
-    assert {problem["step"] for problem in problems if problem["code"] == "missing_package"} == {"train"}
+    assert {placed(problem, "step") for problem in problems if problem["code"] == "missing_package"} == {"train"}
 
 
 def test_an_authored_model_with_a_component_it_cannot_load_is_the_same_one_problem(local_host, tmp_path, monkeypatch):
@@ -67,12 +69,12 @@ def test_an_authored_model_with_a_component_it_cannot_load_is_the_same_one_probl
     with TestClient(create_app(projects_dir=tmp_path / "projects", automatic_run="off")) as client:
         plan = _window_map(client, "authored")
     problems = plan["window_map"]["problems"]
-    assert [(problem["code"], problem["package"]) for problem in problems if problem["step"] is None] == [
+    assert [(problem["code"], problem["package"]) for problem in problems if placed(problem, "step") is None] == [
         ("package_unavailable", "environment_fixture"),
     ]
-    (component,) = [problem for problem in problems if problem["step"] == "rollout"]
+    (component,) = [problem for problem in problems if placed(problem, "step") == "rollout"]
     assert component["code"] == "missing_package"
-    assert component["place"]["member"]["element"] == {"kind": "component", "id": "readout"}, (
+    assert placed(component, "part")["member"]["element"] == {"kind": "component", "id": "readout"}, (
         "the Problem is not on the component its Model view marks"
     )
     assert {row["status"] for row in plan["window_map"]["rows"]} == {"cannot_run"}
@@ -100,7 +102,7 @@ def test_a_stale_lock_stops_the_launch_with_uvs_reason(tmp_path):
     pyproject = tmp_path / "repository" / "pyproject.toml"
     pyproject.write_text(pyproject.read_text().replace('dependencies = ["feedbax[web]"]', 'dependencies = ["feedbax[web]", "idna"]'))
     lock = (tmp_path / "repository" / "uv.lock").read_bytes()
-    refusal = backend_runtime(folder)
+    refusal = backend_runtime(folder, AppPaths.resolve(instance_root=tmp_path / "home"))
     assert isinstance(refusal, str) and "--check" in refusal and "uv lock" in refusal, refusal
     assert (tmp_path / "repository" / "uv.lock").read_bytes() == lock
     assert not (tmp_path / "repository" / ".venv").exists()

@@ -42,7 +42,7 @@ def open_window(
     control socket ``control``, held for the life of the window and exchanged at the origin of the backend that serves
     the project for the window's session cookie.
 
-    Raises ``TicketRefused`` with the Service's fault, ``OSError`` when the socket does not answer, and
+    Raises ``Refused`` with the Service's fault, ``OSError`` when the socket does not answer, and
     ``SessionRefused`` when the backend refuses the exchange.
     """
     held = ExitStack()

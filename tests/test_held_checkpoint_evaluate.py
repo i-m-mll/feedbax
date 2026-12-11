@@ -14,6 +14,7 @@ from uuid import uuid4
 import numpy as np
 import pytest
 
+from feedbax.contracts.refusal import UpdateNotSaved
 from feedbax.contracts.execution_target import SessionTargetProfile
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import dump_text_project
@@ -41,6 +42,7 @@ from tests.support.application_registry import application_registries, new_appli
 from tests.support.finite_train import install_finite_gate
 from tests.support.host import token, wait_until
 from tests.support.publication_gate import publication_gate
+from tests.support.project_files import changing
 from tests.support.session_venue import (
     ENVIRONMENT,
     LocalVenueProvider,
@@ -51,7 +53,7 @@ from tests.support.session_venue import (
 from tests.support.store_transport import loopback_store
 from tests.support.saved_project import save_project
 from tests.support.document_train_pair import authored_documents, document_project
-from tests.support.host import no_guards
+from tests.support.host import no_guards, resume
 
 pytest_plugins = ["tests.support.exact_operation_checkpoint"]
 
@@ -130,21 +132,22 @@ def test_evaluate_reads_a_held_checkpoint_of_a_collected_train(private_host, tmp
         _, location = folders.open_native_id(reviewed.project_id)
         saved = read_text_project_snapshot(location.path)
         configuration = saved.configuration.model_copy(update={"store": str(destination)})
-        (location.path / saved.declaration).write_bytes(dump_text_project(saved.project, configuration, registries=folders.regions)[saved.declaration])
+        with changing(location.path / saved.declaration):
+            (location.path / saved.declaration).write_bytes(
+                dump_text_project(saved.project, configuration, registries=folders.regions)[saved.declaration],
+            )
         local = folders.read_plan(reviewed.project_id, revision=None)
         take_custody(source, stopped, project=local.project_id, store=local.store_path)
-        local_jobs.mirror_session_attempt(
-            stopped, project=local.project_id, store=local.store_path, project_root=local.project_root,
-        )
 
         service = ProjectPlanService(folders, local_jobs)
         settled = service.read(project, revision=local.revision)
         assert settled.evaluations[by_step["held"].key].can_run
+        # Update 4 is still to come, but from a Train with no job here to wait on: refused as update_not_saved.
         unheld = launch(local_jobs, local, "unheld", "local-unheld")
-        assert unheld.disposition == "rejected"
+        assert unheld.disposition == "rejected" and unheld.reason is not None
+        assert unheld.reason.endswith(UpdateNotSaved.template.format(updates=4, nearest=3)), unheld.reason
 
         train_request = by_step["train"].request_id
-        view = SuccessView(ImmutableArtifactBlobProvider(local.store_path))
         database = Store(private_host.root / "host.sqlite")
         cleanup.callback(database.db.close)
 
@@ -159,7 +162,8 @@ def test_evaluate_reads_a_held_checkpoint_of_a_collected_train(private_host, tmp
                     counting.setattr(ImmutableArtifactBlobProvider, name, count)
                 database.db.set_trace_callback(reads.append)
                 try:
-                    assert CurrentCheckpoints(database, view, local.project_id).held(train_request)
+                    view = SuccessView(ImmutableArtifactBlobProvider(local.store_path))
+                    assert CurrentCheckpoints(database, view, local.project_id).publications(train_request).attempts
                 finally:
                     database.db.set_trace_callback(None)
             return len(reads)
@@ -177,9 +181,12 @@ def test_evaluate_reads_a_held_checkpoint_of_a_collected_train(private_host, tmp
         np.testing.assert_allclose(held_total, control_total, rtol=1e-6)
         assert settled_state(service, project, local, by_step["held"]) == "current"
 
-        resumed = local_jobs.resume(train.job_id, token("local-resume"), guards=no_guards)
+        resumed = resume(local_jobs, local, train.job_id, token("local-resume"), guards=no_guards)
         terminal(private_host, resumed.job_id, "succeeded")
         assert settled_state(service, project, local, by_step["held"]) == "current"
+        unheld = launch(local_jobs, local, "unheld", "local-unheld-resumed")
+        assert unheld.disposition == "admitted", unheld.reason
+        terminal(private_host, unheld.job_id, "succeeded")
 
 
 def settled_state(service, project, plan, run):
@@ -199,6 +206,7 @@ def test_analyze_reads_a_held_checkpoint_of_a_collected_train(probe, tmp_path):
     probe.document("read-model", "read_weight")
     probe.analyze("held", "read-model", {"at": 2})
     probe.analyze("unheld", "read-model", {"at": 4})
+    probe.analyze("series", "read-model", [{"at": 2}, {"at": 4}])
     reviewed = probe.save()
     by_step = {row.key.step: row for row in reviewed.plan.rows}
     source = ImmutableArtifactBlobProvider(reviewed.store_path)
@@ -238,9 +246,6 @@ def test_analyze_reads_a_held_checkpoint_of_a_collected_train(probe, tmp_path):
         save_project(probe.folders.root / "probe", Project.model_validate(probe.raw), store=str(destination))
         local = probe.folders.read_plan("probe", revision=None)
         take_custody(source, stopped, project=local.project_id, store=local.store_path)
-        probe.jobs.mirror_session_attempt(
-            stopped, project=local.project_id, store=local.store_path, project_root=local.project_root,
-        )
 
         assert launch(probe.jobs, local, "unheld", "local-unheld").disposition == "rejected"
         analyzed = launch(probe.jobs, local, "held", "local-held")
@@ -260,9 +265,85 @@ def test_analyze_reads_a_held_checkpoint_of_a_collected_train(probe, tmp_path):
             return history.result.validity.state
 
         assert held_state() == "current"
-        resumed = probe.jobs.resume(train.job_id, token("local-resume"), guards=no_guards)
+        resumed = resume(probe.jobs, local, train.job_id, token("local-resume"), guards=no_guards)
         terminal(probe.host, resumed.job_id, "succeeded")
         assert held_state() == "current"
+
+        # 8f821c4: update 4, which only the continuation here published, is read through the collected attempt it
+        # resumed, alone and in a series with update 2.
+        for step, weights in (("unheld", [5.0]), ("series", [3.0, 5.0])):
+            item = launch(probe.jobs, local, step, f"local-{step}-after-resume")
+            assert item.disposition == "admitted", item.reason
+            row = terminal(probe.host, item.job_id, "succeeded")
+            receipt = SuccessView(store).read_success(ContentObjectRef.model_validate(row["outcome"]["store_success"])).receipt
+            (product,) = receipt.products["weight"]
+            with open_stored_dataset(store, dataset_member(product)) as data:
+                assert np.asarray(data.data("weight")).ravel().tolist() == pytest.approx(weights)
+
+
+@pytest.mark.real_process("Analyze steps read a collected Train that was resumed to success on another Host.")
+@pytest.mark.parametrize("with_train", [True, False], ids=["with its Train", "alone"])
+def test_readers_of_a_collected_train_resumed_here_succeed_or_state_a_problem(probe, tmp_path, with_train):
+    """A reader of a Train stopped on a machine, collected and resumed to success here, ends: it succeeds, or it is
+    refused or blocked with a reason. None waits on an edge nothing will bind."""
+    registries = application_registries()
+    venue = HostClient(tmp_path / "venue-host", interpreter=Path(sys.executable))
+    probe.raw["steps"]["train"]["base"]["inline"]["training_config"]["n_batches"] = 6
+    probe.document("read-model", "read_weight")
+    probe.analyze("early", "read-model", {"at": 2})
+    probe.analyze("late", "read-model", {"at": 4})
+    probe.analyze("series", "read-model", [{"at": 2}, {"at": 4}])
+    reviewed = probe.save()
+    by_step = {row.key.step: row for row in reviewed.plan.rows}
+
+    def ended(client, job):
+        def read():
+            (found,) = client.jobs(job_id=job, include_launch=True)
+            return found if found["outcome"] is not None else None
+
+        return wait_until(read)
+
+    def close_venue():
+        if venue.address.exists():
+            os.kill(venue.ping()["pid"], signal.SIGTERM)
+            wait_until(lambda: not venue.address.exists())
+        venue.prohibit_start()
+
+    with ExitStack() as cleanup:
+        venue.policy(compute=1)
+        cleanup.callback(close_venue)
+        gated = JobService(venue, registries)
+        install_finite_gate(gated, tmp_path, stop_at=3, resume_at=4)
+        (train,) = gated.admit_plan(
+            probe.folders, reviewed, run_keys=(by_step["train"].key,), token=token("venue-train"),
+        ).items
+        wait_until(lambda: (tmp_path / "before-stop").exists())
+        gated.stop((train.job_id,), "checkpoint")
+        stopped = ended(venue, train.job_id)
+        assert stopped["state"] == "stopped", stopped["outcome"]
+        close_venue()
+
+        save_project(probe.folders.root / "probe", Project.model_validate(probe.raw), store=str(tmp_path / "collected-results"))
+        local = probe.folders.read_plan("probe", revision=None)
+        take_custody(ImmutableArtifactBlobProvider(reviewed.store_path), stopped, project=local.project_id, store=local.store_path)
+        resumed = resume(probe.jobs, local, train.job_id, token("local-resume"), guards=no_guards)
+        assert not probe.host.jobs(job_id=train.job_id), "the collected attempt has no row here"
+        assert resumed.continues == train.job_id, "the continuation names the collected attempt it resumes"
+        assert ended(probe.host, resumed.job_id)["state"] == "succeeded"
+
+        readers = ("early", "late", "series")
+        steps = ("train", *readers) if with_train else readers
+        items = probe.jobs.admit_plan(
+            probe.folders, local, run_keys=tuple(by_step[step].key for step in steps), token=token("local"),
+        ).items
+        assert len(items) == len(steps)
+        for item in items:
+            step = json.loads(item.run_key.split("/")[0])[1]
+            if step == "train" or item.disposition == "rejected":
+                assert item.disposition != "rejected" or item.reason, step
+                continue
+            row = ended(probe.host, item.job_id)
+            assert row["state"] == "succeeded" or row["outcome"].get("error", {}).get("message"), (step, row["outcome"])
 
 
 ISSUER_KEY = b"fixture issuing key for held checkpoint reads"
@@ -342,10 +423,14 @@ def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(privat
     gate = tmp_path / "gate"
     machines = _Machines(tmp_path, gate)
     provider, owner, remote = machines.provider, machines.owner, machines.remote
-    service = ProjectPlanService(folders, local_jobs, remote.project_attempts, remote.opening_rows)
+    service = ProjectPlanService(folders, local_jobs, remote)
 
     def observe():
-        remote.observe(folders, local_jobs)
+        remote.observe(local_jobs)
+
+    def ended(job):
+        """How a collected attempt ended, as its machine last reported it."""
+        return next((held.attempt["state"] for held in owner.state().held if held.attempt["id"] == job), None)
 
     def held_at(name, job, update):
         store = ImmutableArtifactBlobProvider(plans[name].store_path)
@@ -385,7 +470,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(privat
         evaluate_here("finish", "held")
         assert validity("finish") == "current"
         (gate / "hold-2").unlink()
-        wait_until(lambda: observe() or ((rows := private_host.jobs(job_id=finishing.job_id)) and rows[0]["state"] == "succeeded"))
+        wait_until(lambda: observe() or ended(finishing.job_id) == "succeeded")
         assert validity("finish") == "current"
 
         # A Train held at update 4 after update 2 reached this Mac: 2 runs here, 4 waits on the machine.
@@ -410,10 +495,9 @@ def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(privat
 
         machines.provider.lose(state.venue)
         (gate / "hold-4").unlink()
-        (lost,) = wait_until(lambda: observe() or private_host.jobs(job_id=cut.job_id))
-        assert lost["state"] == "interrupted"
+        assert wait_until(lambda: observe() or ended(cut.job_id)) == "interrupted"
         assert validity("lost") == "current"
-        resumed = remote.resume(local_jobs, cut.job_id, "local-resume", guards=no_guards)
+        resumed = resume(local_jobs, plans["lost"], cut.job_id, "local-resume", guards=no_guards, remote=remote)
         assert local_terminal(resumed.job_id)["state"] == "succeeded"
         assert validity("lost") == "current"
 
@@ -429,8 +513,9 @@ def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machin
     from feedbax.persistence.train_job import (
         held_train_job_ref,
         hold_train_job,
-        read_held_lineage,
+        held_train_attempt,
         read_train_job,
+        train_lineage,
     )
     from feedbax.web.app import create_app
     from feedbax.web.services.project_plan import run_refusals, run_selection
@@ -451,10 +536,10 @@ def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machin
         plan = folders.read_plan("continued", revision=None)
         by_step = {run.key.step: run for run in plan.plan.runs}
         store = ImmutableArtifactBlobProvider(plan.store_path)
-        service = ProjectPlanService(folders, local_jobs, machines.remote.project_attempts, machines.remote.opening_rows)
+        service = ProjectPlanService(folders, local_jobs, machines.remote)
 
         def observe():
-            machines.remote.observe(folders, local_jobs)
+            machines.remote.observe(local_jobs)
 
         def held_at(job, update):
             ref = held_train_job_ref(store, job)
@@ -470,7 +555,9 @@ def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machin
         machines.provider.lose(state.venue)
         (gate / "hold-4").touch()
         (gate / "hold-2").unlink()
-        wait_until(lambda: observe() or [row["state"] for row in private_host.jobs(job_id=lost.job_id)] == ["interrupted"])
+        wait_until(lambda: observe() or [
+            held.attempt["state"] for held in machines.owner.state().held if held.attempt["id"] == lost.job_id
+        ] == ["interrupted"])
 
         key = {"variant": by_step["train"].key.variant, "step": "train", "row": by_step["train"].key.row}
         quoted = client.post("/api/projects/continued/train-runs/quote", json={
@@ -497,7 +584,7 @@ def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machin
         assert checkpoint["pointer"]["run_id"] == lost.job_id, "update 2 is the lost attempt's checkpoint"
 
         hold_train_job(store, read_train_job(store, lost.job_id))
-        lineage = read_held_lineage(store, by_step["train"].request_id)
+        lineage = train_lineage(store, by_step["train"].request_id, held_train_attempt(store, by_step["train"].request_id))
         assert [entry.attempt for entry in lineage] == [resumed, lost.job_id], "the late entry does not displace its continuation"
 
         validity = service.read("continued", revision=plan.revision).evaluations[by_step["held"].key].result.validity
@@ -536,12 +623,12 @@ def test_run_with_a_collected_succeeded_train_evaluates_its_last_checkpoint(priv
         _, location = folders.open_native_id(reviewed.project_id)
         saved = read_text_project_snapshot(location.path)
         configuration = saved.configuration.model_copy(update={"store": str(tmp_path / "collected-results")})
-        (location.path / saved.declaration).write_bytes(dump_text_project(saved.project, configuration, registries=folders.regions)[saved.declaration])
+        with changing(location.path / saved.declaration):
+            (location.path / saved.declaration).write_bytes(
+                dump_text_project(saved.project, configuration, registries=folders.regions)[saved.declaration],
+            )
         local = folders.read_plan(reviewed.project_id, revision=None)
         take_custody(ImmutableArtifactBlobProvider(reviewed.store_path), trained, project=local.project_id, store=local.store_path)
-        local_jobs.mirror_session_attempt(
-            trained, project=local.project_id, store=local.store_path, project_root=local.project_root,
-        )
 
         def evaluate(name):
             items = local_jobs.admit_plan(
@@ -608,9 +695,6 @@ def test_run_that_reuses_a_collected_train_reads_its_held_updates(probe, tmp_pat
         local = probe.folders.read_plan("probe", revision=None)
         keys = {row.key.step: row.key for row in local.plan.rows}
         take_custody(ImmutableArtifactBlobProvider(reviewed.store_path), trained, project=local.project_id, store=local.store_path)
-        probe.jobs.mirror_session_attempt(
-            trained, project=local.project_id, store=local.store_path, project_root=local.project_root,
-        )
 
         def run(name, *steps):
             items = probe.jobs.admit_plan(

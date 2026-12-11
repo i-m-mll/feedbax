@@ -167,6 +167,19 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatc
         assert json.loads(reserved["outcome"])["retained_attempt"] == old_plot.id
         assert [row["id"] for row in store.ready()] == [dependent.id]
         assert store.light_origins(store.get(dependent.id)) == {plot.id: retained.model_dump(mode="json")}
+        if action == "reuse":
+            # An earlier release made the retained attempt's row as one collected from another Host; step 9 deletes
+            # it, and its reader binds to the reservation's receipt.
+            with store.db:
+                store.db.execute(
+                    "UPDATE jobs SET data=json_set(data, '$.collected_evaluate', json('true')) WHERE id=?", (old_plot.id,),
+                )
+                store.db.execute("DROP INDEX jobs_by_collected_resume")
+                store.db.execute("PRAGMA user_version=8")
+            store.db.close()
+            store = Store(path)
+            assert store.get(old_plot.id) is None and store.get(new_plot.id)["state"] == "reused"
+            assert store.light_origins(store.get(dependent.id)) == {plot.id: retained.model_dump(mode="json")}
     elif action in {"rerun", "file_changed"}:
         assert [row["id"] for row in store.ready()] == [new_plot.id]
     else:

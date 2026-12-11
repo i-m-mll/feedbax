@@ -1,20 +1,26 @@
-"""A project revision's compile, kept open: a step that a request waits for compiles before the rest.
+"""A project's compile, kept open across its revisions: a step that a request waits for compiles before the rest.
+
+A session holds compile states, one per revision asked for. A state is opened from nothing, or advanced from an earlier
+one (`feedbax.planner.project_plan.advance`): it then holds every step of the earlier state that read nothing the
+revision changed, as the same part, and compiles only the others. An earlier state is not changed by an advance, so
+the plans of earlier revisions stay readable while something holds their state.
 
 One thread compiles a session's steps, one top-level step at a time under the session's lock. A request names the steps
-it needs and waits for them and the steps they read, and for no other; with nothing waiting, the thread compiles the
-remaining steps in the compiler's order until the session is cancelled, starting each only while the process answers
-no request (`answering`): a step nothing waits for would otherwise slow every request for its whole length. Closing the session stops the thread between
-steps and waits for it to end. After each top-level step the thread publishes
-the plan compiled so far, and tells its listener which steps that step completed.
+it needs in one state and waits for them and the steps they read, and for no other; with nothing waiting, the thread
+compiles the remaining steps of the latest state in the compiler's order until the session is cancelled, starting each
+only while the process answers no request (`answering`): a step nothing waits for would otherwise slow every request
+for its whole length. Closing the session stops the thread between steps and waits for it to end. After each top-level
+step the thread publishes the state's plan compiled so far, and tells its listener which steps that step completed.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from itertools import count
+import logging
 from threading import Condition, Lock, RLock, Thread
 from weakref import WeakSet
 
@@ -24,6 +30,7 @@ from feedbax.planner.project_plan import (
 )
 
 _numbers = count(1)
+_log = logging.getLogger(__name__)
 
 type StepAt = tuple[str, str]
 """A step of one variant: ``(variant, step)``."""
@@ -34,27 +41,47 @@ class CompiledSteps:
     """What one top-level step completed: the steps, in the order they completed, and the plan once they had."""
 
     session: int
-    """The session's `CompileSession.number`."""
+    """The number of the compile state, `CompileState.number`."""
     steps: tuple[StepAt, ...]
     plan: ProjectPlan
     diagnostics: Mapping[StepAt, tuple[ProjectDiagnostic, ...]]
     """The Problems that arose while each step compiled, the steps it reads excepted."""
     computed: Mapping[StepAt, int]
-    """For each step in ``steps``, the work entries this session has computed rather than taken from earlier work."""
+    """For each step in ``steps``, the work entries this state has computed rather than taken from earlier work."""
+
+
+@dataclass(frozen=True)
+class Advanced:
+    """A state advanced from another: the steps it carried, and its plan before it compiles any step."""
+
+    base: int
+    session: int
+    carried: frozenset[StepAt]
+    plan: ProjectPlan
 
 
 @dataclass(frozen=True)
 class CompiledPlan:
-    """A plan the session published, and for each step it holds the work entries the session computed for it."""
+    """A plan the state published, and the state's work as of that plan."""
 
     plan: ProjectPlan
-    computed: Mapping[StepAt, int]
+    work: _PlanWork
+    carried: frozenset[StepAt] = frozenset()
+
+    def computed(self, steps: Collection[StepAt]) -> dict[StepAt, int]:
+        """For each of ``steps`` the plan holds, the work entries the state computed for it; none for a step it
+        carried."""
+        return {
+            at: 0 if at in self.carried else self.work.groups[at].computed for at in steps if at in self.plan.parts
+        }
 
 
 type CompiledListener = Callable[[CompiledSteps], None]
+type AdvancedListener = Callable[[Advanced], None]
 
-type WorkKeeper = Callable[[_PlanWork, bool], None]
-"""Told, on the session's thread, of the work after each top-level step, and whether every step is compiled."""
+type WorkKeeper = Callable[[_PlanWork, tuple[StepAt, ...], bool], None]
+"""Told, on the session's thread, of the work after each top-level step, the steps it completed, and whether every
+step is compiled."""
 
 
 class _Requests:
@@ -112,49 +139,35 @@ class _Demand:
     plan: CompiledPlan | None = None
 
 
-@dataclass
-class _State:
-    background: bool
-    prepared: ProjectPlan | None = None
-    latest: ProjectPlan | None = None
-    published: dict[StepAt, None] = field(default_factory=dict)
-    computed: dict[StepAt, int] = field(default_factory=dict)
-    """The entries computed for each published step, as of the last step published."""
-    demands: list[_Demand] = field(default_factory=list)
-    running: bool = False
-    closed: bool = False
-    failure: BaseException | None = None
-    observed: dict[str, dict[object, object]] | None = None
-    work: _PlanWork | None = None
+class CompileState:
+    """One revision's compile in a session: the steps it carried, and those it compiled since."""
 
-
-class CompileSession:
-    """One compiler for one project revision, compiling on its own thread once something asks.
-
-    ``open`` makes the compiler, on the session's thread. With ``background``, the thread goes on to compile every
-    step once nothing waits, until `cancel`.
-    """
-
-    def __init__(
-        self, open: Callable[[], _Compiler], *, listener: CompiledListener | None = None, background: bool = True,
-        keep: WorkKeeper | None = None,
-    ) -> None:
+    def __init__(self, session: CompileSession, open: Callable[[], _Compiler] | None, compiler: _Compiler | None) -> None:
         self.number = next(_numbers)
-        """Distinguishes this session from every other in the process."""
-        self._open: Callable[[], _Compiler] | None = open
-        """Dropped once used: it reads the session before this one, which would otherwise stay alive."""
-        self._compiler: _Compiler | None = None
-        self._listener = listener
-        self._keep = keep
-        self._lock = RLock()
-        """Held while the compiler runs: by the session's thread for a step, by a request reading a definition."""
-        self._changed = Condition()
-        self._state = _State(background)
-        self._thread: Thread | None = None
+        """Distinguishes this state from every other in the process."""
+        self._session = session
+        self._open = open
+        """Dropped once used: it may read an earlier state, which would otherwise stay alive."""
+        self.compiler = compiler
+        self.prepared: ProjectPlan | None = None
+        self.latest: ProjectPlan | None = None
+        self.carried: frozenset[StepAt] = frozenset()
+        self.published: dict[StepAt, None] = {}
+        self.demands: list[_Demand] = []
+        self.wanted = False
+        """Whether a request waits for the state's documents to be read."""
+        self.failure: BaseException | None = None
+        self.work: _PlanWork | None = None
+        self._order: tuple[StepAt, ...] | None = None
+        if compiler is not None:
+            self.carried = frozenset(compiler.parts)
+            self.published = dict.fromkeys(compiler.parts)
+            self.prepared = compiler.snapshot(self.definition)
+            self.work = compiler.work.copy()
 
     @property
     def failed(self) -> bool:
-        return self._state.failure is not None
+        return self.failure is not None
 
     def plan(self, steps: Collection[StepAt] | None = None) -> CompiledPlan:
         """The plan once ``steps`` and the steps they read are compiled, or once every step is, without ``steps``.
@@ -162,12 +175,126 @@ class CompileSession:
         A step the project does not have is not waited for. The plan is the one published when the last of them
         compiled, so it holds no step compiled after.
         """
-        demand = _Demand(None if steps is None else frozenset(steps))
+        return self._session._plan(self, _Demand(None if steps is None else frozenset(steps)))
+
+    def progress(self) -> tuple[ProjectPlan, tuple[StepAt, ...]]:
+        """At once, after the documents are read: the plan before the state compiles any step, and every step in the
+        order the session compiles them with nothing asked. Starts the session's thread."""
+        return self._session._progress(self)
+
+    def published_plan(self) -> ProjectPlan | None:
+        """The plan published last, whose parts state what they read; none before the documents are read."""
+        with self._session._changed:
+            return self.latest if self.latest is not None else self.prepared
+
+    def current_work(self) -> _PlanWork | None:
+        """The compiler's work as of the last step published; none before the documents are read. The step in
+        progress is not waited for."""
+        with self._session._changed:
+            return self.work
+
+    def definition(self, key: RunKey) -> SelectedRunDefinition | None:
+        with self._session._lock:
+            assert self.compiler is not None
+            return self.compiler.run_definition(key)
+
+    def order(self) -> tuple[StepAt, ...]:
+        """Every step, in the order the session compiles them with nothing asked; read once the documents are."""
+        if self._order is None:
+            assert self.compiler is not None
+            self._order = self.compiler.order()
+        return self._order
+
+    def satisfied(self, demand: _Demand) -> bool:
+        order = self.order()
+        wanted = order if demand.steps is None else (at for at in order if at in demand.steps)
+        return all(at in self.published for at in wanted)
+
+    def pending(self, demand: _Demand) -> list[StepAt]:
+        return [
+            at for at in self.order() if (demand.steps is None or at in demand.steps) and at not in self.published
+        ]
+
+
+class CompileSession:
+    """One project's compiles, one state per revision asked for, on the session's own thread once something asks.
+
+    With ``background``, the thread goes on to compile every step of the latest state once nothing waits, until
+    `cancel`.
+    """
+
+    def __init__(
+        self, *, listener: CompiledListener | None = None, background: bool = True, keep: WorkKeeper | None = None,
+    ) -> None:
+        self._listener = listener
+        self._keep = keep
+        self._lock = RLock()
+        """Held while a compiler of the session runs: by the session's thread for a step, by a request reading a
+        definition or advancing a state."""
+        self._changed = Condition()
+        self._background = background
+        self._head: CompileState | None = None
+        """The state compiled in the background: the latest opened or advanced."""
+        self._waiting: list[CompileState] = []
+        """The states with a request waiting on them."""
+        self._running = False
+        self._closed = False
+        self._thread: Thread | None = None
+        self._stepping: CompileState | None = None
+
+    def open(self, open: Callable[[], _Compiler], numbered: Callable[[int], None] | None = None) -> CompileState:
+        """A new state, which ``open`` makes the compiler of on the session's thread, and which becomes the latest once
+        ``numbered`` has been given its number."""
+        state = CompileState(self, open, None)
+        if numbered is not None:
+            numbered(state.number)
         with self._changed:
-            state = self._state
-            if state.prepared is not None and self._satisfied(demand):
-                return CompiledPlan(state.latest if state.latest is not None else state.prepared, state.computed)
+            self._head = state
+            self._changed.notify_all()
+        return state
+
+    def advance(
+        self, base: CompileState, make: Callable[[_Compiler], _Compiler], told: AdvancedListener | None = None,
+    ) -> CompileState:
+        """A new state, whose compiler ``make`` advances from ``base``'s once the step in progress is done, and which
+        becomes the latest once ``told`` has been told of it. ``base`` must have read its documents."""
+        with self._lock:
+            assert base.compiler is not None
+            if base.failure is not None:
+                raise base.failure
+            state = CompileState(self, None, make(base.compiler))
+        if told is not None:
+            assert state.prepared is not None
+            told(Advanced(base.number, state.number, state.carried, state.prepared))
+        with self._changed:
+            self._head = state
+            self._changed.notify_all()
+        return state
+
+    def close(self) -> None:
+        """Stop compiling once the step in progress is done, answer each waiting request with `SessionClosed`, and wait
+        for the session's thread to end."""
+        with self._changed:
+            self._background = False
+            self._closed = True
+            for state in (*self._waiting, *((self._head,) if self._head is not None else ())):
+                if state.failure is None:
+                    state.failure = SessionClosed()
+            self._changed.notify_all()
+            thread = self._thread
+        if thread is not None:
+            thread.join()
+
+    def _plan(self, state: CompileState, demand: _Demand) -> CompiledPlan:
+        with self._changed:
+            if state.prepared is not None and state.satisfied(demand):
+                assert state.work is not None
+                return CompiledPlan(state.latest or state.prepared, state.work, state.carried)
+            if state.failure is not None:
+                raise state.failure
             state.demands.append(demand)
+            if state not in self._waiting:
+                self._waiting.append(state)
             self._run()
             self._changed.notify_all()
             while demand.plan is None and state.failure is None:
@@ -177,181 +304,132 @@ class CompileSession:
                 raise state.failure
             return demand.plan
 
-    def progress(self) -> tuple[ProjectPlan, tuple[StepAt, ...]]:
-        """At once, after the documents are read: the plan before any step, and every step in the order the session
-        compiles them with nothing asked. Starts the session's thread."""
+    def _progress(self, state: CompileState) -> tuple[ProjectPlan, tuple[StepAt, ...]]:
         with self._changed:
-            state = self._state
+            state.wanted = True
+            if state.prepared is None and state not in self._waiting:
+                self._waiting.append(state)
             self._run()
+            self._changed.notify_all()
             while state.prepared is None and state.failure is None:
                 self._changed.wait()
             if state.failure is not None:
                 raise state.failure
             assert state.prepared is not None
-            return state.prepared, self._order()
-
-    def cancel(self) -> None:
-        """Stop compiling in the background. Requests are still answered."""
-        with self._changed:
-            self._state.background = False
-            self._changed.notify_all()
-
-    def close(self) -> None:
-        """Stop compiling once the step in progress is done, answer each waiting request with `SessionClosed`, and wait
-        for the session's thread to end."""
-        with self._changed:
-            state = self._state
-            state.background = False
-            state.closed = True
-            if state.failure is None:
-                state.failure = SessionClosed()
-            self._changed.notify_all()
-            thread = self._thread
-        if thread is not None:
-            thread.join()
-
-    def observed(self) -> dict[str, dict[object, object]] | None:
-        """Every external read the published steps made, as `observing_plan_inputs` records them; none before the
-        documents are read."""
-        with self._changed:
-            return self._state.observed
-
-    def work(self) -> _PlanWork | None:
-        """The compiler's work as of the last step published, for a later session to start from; none before the
-        documents are read. The step in progress is not waited for."""
-        with self._changed:
-            return self._state.work
-
-    def definition(self, key: RunKey) -> SelectedRunDefinition | None:
-        with self._lock:
-            assert self._compiler is not None
-            return self._compiler.run_definition(key)
-
-    def _order(self) -> tuple[StepAt, ...]:
-        assert self._compiler is not None
-        return self._compiler.order()
-
-    def _satisfied(self, demand: _Demand) -> bool:
-        order = self._order()
-        wanted = order if demand.steps is None else (at for at in order if at in demand.steps)
-        return all(at in self._state.published for at in wanted)
+            return state.prepared, state.order()
 
     def _run(self) -> None:
         """Start the thread if it is not running. Called holding ``_changed``."""
-        if not self._state.running and self._state.failure is None:
-            self._state.running = True
+        if not self._running and not self._closed:
+            self._running = True
             self._thread = Thread(target=self._compile, name="compile-session", daemon=True)
             self._thread.start()
 
     def _next(self) -> StepAt | Held | None:
         """The first unpublished step of the waiting request with the fewest unpublished steps (the first to arrive
-        among equals), else the next step in order if compiling in the background, or `HELD` while a request is being
-        answered. Called holding ``_changed``."""
-        state = self._state
-        order = self._order()
+        among equals), else the next step in order of the latest state if compiling in the background, or `HELD`
+        while a request is being answered; None when nothing is left. The state it is of is left in ``_stepping``.
+        Called holding ``_changed``, with every waiting state's documents read."""
         pending = [
-            [at for at in order if (demand.steps is None or at in demand.steps) and at not in state.published]
-            for demand in state.demands
+            (state, steps) for state in self._waiting for demand in state.demands
+            if (steps := state.pending(demand))
         ]
         if pending:
-            return min(pending, key=len)[0]
-        if not state.background or (at := next((at for at in order if at not in state.published), None)) is None:
+            self._stepping, steps = min(pending, key=lambda item: len(item[1]))
+            return steps[0]
+        head = self._head
+        if not self._background or head is None or head.compiler is None or head.failure is not None or (
+            at := next((at for at in head.order() if at not in head.published), None)
+        ) is None:
             return None
         with _requests.lock:
             if _requests.count:
                 _requests.held.add(self)
                 return HELD
+        self._stepping = head
         return at
 
     def _compile(self) -> None:
-        try:
-            with collect_less_often():
-                while True:
-                    with self._changed:
-                        if self._state.closed:
-                            self._state.running = False
-                            return
-                        if self._state.prepared is None:
-                            at = None
-                        elif (at := self._next()) is HELD:
-                            self._changed.wait()
-                            continue
-                        elif at is None:
-                            self._state.running = False
-                            self._changed.notify_all()
-                            return
+        with collect_less_often():
+            while True:
+                with self._changed:
+                    if self._closed:
+                        self._running = False
+                        return
+                    opening = next((state for state in self._waiting if state.compiler is None), None)
+                    if opening is None and self._background and (head := self._head) is not None and (
+                        head.compiler is None and head.failure is None
+                    ):
+                        opening = head
+                    if opening is not None:
+                        stepping, at = opening, None
+                    elif (at := self._next()) is HELD:
+                        self._changed.wait()
+                        continue
+                    elif at is None:
+                        self._running = False
+                        self._changed.notify_all()
+                        return
+                    else:
+                        stepping = self._stepping
+                assert stepping is not None
+                try:
                     if at is None:
-                        self._prepare()
+                        self._prepare(stepping)
                     else:
                         self._step(at)
-        except BaseException as error:
-            with self._changed:
-                self._state.failure = error
-                self._state.running = False
-                self._changed.notify_all()
-            raise
+                except Exception as error:  # noqa: BLE001  The state's requests are answered with its failure.
+                    _log.exception("A compile of a project failed")
+                    with self._changed:
+                        stepping.failure = error
+                        self._waiting = [state for state in self._waiting if state is not stepping]
+                        self._changed.notify_all()
 
-    def _prepare(self) -> None:
+    def _prepare(self, state: CompileState) -> None:
         with self._lock:
-            open, self._open = self._open, None
+            open, state._open = state._open, None
             assert open is not None
-            self._compiler = compiler = open()
+            state.compiler = compiler = open()
             compiler.prepare()
-            prepared = compiler.snapshot(self.definition)
+            prepared = compiler.snapshot(state.definition)
             work = compiler.work.copy()
         with self._changed:
-            self._state.prepared = prepared
-            self._state.observed = work.external_reads
-            self._state.work = work
-            self._settle(prepared)
+            state.prepared = prepared
+            state.work = work
+            self._settle(state, prepared)
 
     def _step(self, at: StepAt) -> None:
-        compiler = self._compiler
-        assert compiler is not None
+        state = self._stepping
+        assert state is not None and state.compiler is not None
+        compiler = state.compiler
         with self._lock:
-            before = len(compiler.runs)
-            start = len(compiler.diagnostics)
+            before = len(compiler.parts)
             compiler.step(*at, ())
-            steps = tuple(compiler.runs)[before:]
-            plan = compiler.snapshot(self.definition)
+            steps = tuple(compiler.parts)[before:]
+            plan = compiler.snapshot(state.definition)
             work = compiler.work.copy()
-            diagnostics = _attribute(compiler.diagnostics[start:], steps)
-            if complete := len(compiler.runs) == len(compiler.order()):
+            if complete := len(compiler.parts) == len(state.order()):
                 compiler.trial_preparations.clear()
         if self._listener is not None:
             self._listener(CompiledSteps(
-                self.number, steps, plan, diagnostics, {at: work.computed[at] for at in steps},
+                state.number, steps, plan, {at: plan.parts[at].diagnostics for at in steps},
+                {at: work.groups[at].computed for at in steps},
             ))
         if self._keep is not None:
-            self._keep(work, complete)
+            self._keep(work, steps, complete)
         with self._changed:
-            self._state.latest = plan
-            self._state.published.update(dict.fromkeys(steps))
-            self._state.computed = {at: work.computed[at] for at in self._state.published}
-            self._state.observed = work.external_reads
-            self._state.work = work
-            self._settle(plan)
+            state.latest = plan
+            state.published.update(dict.fromkeys(steps))
+            state.work = work
+            self._settle(state, plan)
 
-    def _settle(self, plan: ProjectPlan) -> None:
-        """Answer each waiting request that ``plan`` completes. Called holding ``_changed``."""
-        state = self._state
+    def _settle(self, state: CompileState, plan: ProjectPlan) -> None:
+        """Answer each waiting request on ``state`` that ``plan`` completes. Called holding ``_changed``."""
         for demand in state.demands:
-            if self._satisfied(demand):
-                demand.plan = CompiledPlan(plan, state.computed)
+            if state.satisfied(demand):
+                assert state.work is not None
+                demand.plan = CompiledPlan(plan, state.work, state.carried)
         state.demands = [demand for demand in state.demands if demand.plan is None]
+        if not state.demands:
+            self._waiting = [waiting for waiting in self._waiting if waiting is not state]
         self._changed.notify_all()
-
-
-def _attribute(
-    diagnostics: list[ProjectDiagnostic], steps: tuple[StepAt, ...],
-) -> dict[StepAt, tuple[ProjectDiagnostic, ...]]:
-    """Each Problem by the step it names, or by the last step to complete (the one asked) when it names none of
-    ``steps``."""
-    owned: dict[StepAt, list[ProjectDiagnostic]] = {at: [] for at in steps}
-    for diagnostic in diagnostics:
-        owner = next((
-            at for at in steps
-            if at[1] == diagnostic.step and diagnostic.variant in (None, at[0])
-        ), steps[-1])
-        owned[owner].append(diagnostic)
-    return {at: tuple(found) for at, found in owned.items()}

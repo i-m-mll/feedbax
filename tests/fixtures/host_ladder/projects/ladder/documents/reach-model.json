@@ -1,0 +1,95 @@
+{
+  "schema": "feedbax.spec.model.v2",
+  "label": "Reach model",
+  "payload": {
+    "step_seconds": "0.01 s",
+    "ports": {
+      "inputs": {"task-input": {"label": "reach_target", "type": {"shape": [2], "unit": "m"}}},
+      "outputs": {"command": {"label": "command", "type": {"shape": [2]}}}
+    },
+    "interior": {
+      "components": {
+        "wrapper": {
+          "kind": "composite",
+          "label": "Wrapper",
+          "ports": {
+            "inputs": {"target": {"label": "Target", "type": {"shape": [2]}}},
+            "outputs": {"force": {"label": "Force", "type": {"shape": [2]}}}
+          },
+          "interior": {
+            "components": {
+              "controller": {
+                "kind": "composite",
+                "label": "Controller",
+                "ports": {
+                  "inputs": {"target": {"label": "Target", "type": {"shape": [2]}}},
+                  "outputs": {"force": {"label": "Force", "type": {"shape": [2]}}}
+                },
+                "interior": {
+                  "components": {
+                    "cell": {
+                      "kind": "leaf",
+                      "label": "Cell",
+                      "type": "feedbax.GRU",
+                      "fields": {"hidden_size": 100}
+                    },
+                    "readout": {
+                      "kind": "leaf",
+                      "label": "Readout",
+                      "type": "feedbax.Linear",
+                      "fields": {"output_size": 2, "trainable": false}
+                    }
+                  },
+                  "wires": {
+                    "target": {
+                      "source": {"owner": "inputs", "port": "target"},
+                      "target": {"owner": "component", "component": "cell", "port": "input"}
+                    },
+                    "carry": {
+                      "source": {"owner": "component", "component": "cell", "port": "hidden"},
+                      "target": {"owner": "component", "component": "cell", "port": "hidden"},
+                      "attachments": {"carry": {"kind": "delay"}}
+                    },
+                    "decode": {
+                      "source": {"owner": "component", "component": "cell", "port": "output"},
+                      "target": {"owner": "component", "component": "readout", "port": "input"}
+                    },
+                    "read": {
+                      "source": {"owner": "component", "component": "readout", "port": "output"},
+                      "target": {"owner": "outputs", "port": "force"}
+                    }
+                  }
+                }
+              }
+            },
+            "wires": {
+              "pass-target": {
+                "source": {"owner": "inputs", "port": "target"},
+                "target": {"owner": "component", "component": "controller", "port": "target"}
+              },
+              "pass-force": {
+                "source": {"owner": "component", "component": "controller", "port": "force"},
+                "target": {"owner": "outputs", "port": "force"}
+              }
+            }
+          }
+        },
+        "plant": {"kind": "leaf", "label": "Plant", "type": "feedbax.PointMass"}
+      },
+      "wires": {
+        "task-wire": {
+          "source": {"owner": "inputs", "port": "task-input"},
+          "target": {"owner": "component", "component": "wrapper", "port": "target"}
+        },
+        "plant-wire": {
+          "source": {"owner": "component", "component": "wrapper", "port": "force"},
+          "target": {"owner": "component", "component": "plant", "port": "force"}
+        },
+        "effector-wire": {
+          "source": {"owner": "component", "component": "wrapper", "port": "force"},
+          "target": {"owner": "outputs", "port": "command"}
+        }
+      }
+    }
+  }
+}

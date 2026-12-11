@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from dataclasses import asdict, replace
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -9,12 +10,14 @@ import signal
 
 import pytest
 
+from feedbax.feeds import Cursor
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, TRAINING_ENTRYPOINT
 from feedbax.contracts.computation_validity import EvaluatePrefix
 from feedbax.contracts.jobs import StudioSavedEvaluationRead
 from feedbax.contracts.live_evaluate import LiveEvaluationObservation, ScoredEvaluationPoint
 from feedbax.contracts.project import Project
-from feedbax.jobs import JobConflict, JobNotFound, JobService
+from feedbax.contracts.refusal import JobMissing, Refused
+from feedbax.jobs import JobConflict, JobService, stream_events
 from feedbax.persistence.array_container import ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
@@ -23,11 +26,10 @@ from feedbax.training.validation_placement import ValidationBudget, ValidationQu
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.application_registry import application_registries, new_application_registry_bundle
-from tests.support.managed_train_fixture import managed_train_payload
 from tests.support.saved_project import save_project
-from tests.support.host import job_row, restart, token, wait_until
+from tests.support.host import evaluation_points, job_row, restart, token, wait_until, stream_start
 from tests.support.saved_update_series import definition
-from tests.support.host import no_guards
+from tests.support.host import no_guards, resume
 
 
 @pytest.mark.real_process(
@@ -94,11 +96,7 @@ _Events.append = append
     attempts = {json.loads(item.run_key)[1]: item.job_id for item in admission.items}
     producer, evaluation, ordinary = (attempts[step] for step in ("train", "baseline", "other"))
 
-    def points(job_id):
-        return [
-            event["data"] for event in host.events(0, projects=(plan.project_id,))["events"]
-            if event["job_id"] == job_id and event["kind"] == "evaluation_point"
-        ]
+    points = partial(evaluation_points, host)
 
     wait_until(lambda: (tmp_path / "before-point").exists())
     prefix = wait_until(lambda: found if len(found := points(evaluation)) == 2 else None)
@@ -132,8 +130,9 @@ _Events.append = append
     assert [point.checkpoint.completed_updates for point in active_curve.points] == [2, 4]
     assert [point.total for point in active_curve.points] == [point["result"]["total"] for point in prefix]
     assert {"objective/total", "objective/terms/effort", "objective/coverage/effort"} <= checked
-    with pytest.raises(JobNotFound):
+    with pytest.raises(Refused) as missing:
         service.evaluation_objective(project, read.model_copy(update={"job_id": ordinary}))
+    assert isinstance(missing.value.refusals[0], JobMissing)
 
     store = ImmutableArtifactBlobProvider(plan.store_path)
     evidence = jobs.read_evaluation_objective_attempt(
@@ -185,18 +184,19 @@ _Events.append = append
     }
     assert not ordinary_attempt.points
     last_point_cursor = max(
-        event["cursor"] for event in host.events(after=0, projects=(plan.project_id,))["events"]
+        event["cursor"] for event in host.events(stream_start(host), projects=(plan.project_id,))["events"]
         if event["job_id"] == evaluation and event["kind"] == "evaluation_point"
     )
-    _, activity = jobs.events(after=last_point_cursor - 1, projects=(plan.project_id,), wait=0, machine=True)
+    page = jobs.activity_page(after=Cursor(host.ping()["stream_id"], last_point_cursor - 1), projects=(plan.project_id,), wait=0)
+    activity = stream_events(page.entries, projects=(plan.project_id,), machine=True)
     assert any(
         event.cursor == last_point_cursor and event.job_id == evaluation
         and event.kind == "activity" and event.activity is not None and not event.data
-        for event in activity.events
+        for event in activity
     )
     assert job_row(host, evaluation)["data"]["placement"] == "live"
     assert job_row(host, ordinary)["data"]["placement_detail"]["reason"] == "driver_occupied"
-    assert {item.job_id: item.placement for item in jobs.jobs(project=plan.project_id).jobs}[evaluation] == "live"
+    assert {row.job_id: row.placement for row in jobs.activity_snapshot(project=plan.project_id).rows}[evaluation] == "live"
     running = job_row(host, producer)
     assert running["request"] == rows["train"].request_id
     os.killpg(running["worker_pid"], signal.SIGKILL)
@@ -213,18 +213,20 @@ _Events.append = append
     assert service.evaluation_objective(project, read) == active_curve
     assert jobs.admit_plan(folders, plan, run_keys=run_keys, token=token("joint")) == admission
 
-    resumed = jobs.resume(producer, token("exact-resume"), guards=no_guards)
+    resumed = resume(jobs, plan, producer, token("exact-resume"), guards=no_guards)
     wait_until(lambda: job_row(host, resumed.job_id, "succeeded"))
     result = wait_until(lambda: job_row(host, evaluation, "succeeded"))
     wait_until(lambda: job_row(host, ordinary, "succeeded"))
     bound = result["edges"][0]["binding"]
-    assert bound["checkpoint_selection"]["lineage"] == [producer, resumed.job_id]
+    assert [checkpoint["pointer"]["run_id"] for checkpoint in bound["held"]["checkpoints"]] == [
+        producer, producer, producer, resumed.job_id,
+    ]
     assert [point["checkpoint"]["completed_updates"] for point in points(evaluation)] == [2, 4, 8]
     assert bound["live_evaluation_points"] == points(evaluation)
     assert points(ordinary) == []
 
     delegated = [
-        event["data"] for event in host.events(0, projects=(plan.project_id,))["events"]
+        event["data"] for event in host.events(stream_start(host), projects=(plan.project_id,))["events"]
         if event["job_id"] == evaluation and event["kind"] == "evaluation_delegated"
     ]
     assert [entry["producer_job_id"] for entry in delegated] == [producer, resumed.job_id]
@@ -294,14 +296,19 @@ def test_lost_pinned_continuation_does_not_wait_for_a_sibling(tmp_path, monkeypa
     from feedbax.host.live_evaluate import choose_evaluation
     from feedbax.host.store import Store, dump
 
+    from types import SimpleNamespace
+    from feedbax.host import store as host_store
+
     store = Store(tmp_path / "host.sqlite")
     checkpoint = {"completed_updates": 2}
-    train = {"spec": managed_train_payload(batches=4)}
+    train = {}
+    monkeypatch.setattr(host_store, "_train_launch", lambda row: SimpleNamespace(saved_updates=(4,)))
     parent_launch = {"payload": train, "warm_entrypoint": TRAINING_ENTRYPOINT}
     resume_launch = parent_launch | {"payload": train | {"resume": checkpoint}}
-    selector = {"kind": "update_series", "updates": [4]}
+    selector = {"kind": "update_series", "rule": [{"every": 4}], "updates": [4]}
+    reference = {"request_id": f"train:{'a' * 64}", "role": "checkpoint", "select": selector}
     evaluate_launch = {
-        "payload": {"canonical_request": {"checkpoint": {"select": selector}}},
+        "payload": {"canonical_request": {"request": ["0" * 64, 1], "checkpoint": reference}},
         "warm_entrypoint": EVALUATE_ENTRYPOINT,
     }
     with store.db:
@@ -334,7 +341,6 @@ def test_lost_pinned_continuation_does_not_wait_for_a_sibling(tmp_path, monkeypa
     with store.db:
         store.db.execute("UPDATE jobs SET checkpoint=? WHERE id='resumed'", (dump(checkpoint),))
     selection = CheckpointSelection((4,), requires_catalog=False, allows_gaps=True)
-    assert store._completion_candidate("parent", selection, observe=True).pending is None
     assert store._completion_candidate("parent", selection, tip="resumed", observe=True).pending == {
         "producer_job_id": "resumed",
         "producer_request_id": "train:request",
@@ -342,61 +348,3 @@ def test_lost_pinned_continuation_does_not_wait_for_a_sibling(tmp_path, monkeypa
         "next_update": 4,
         "recovery_update": 2,
     }
-
-
-def test_native_evaluate_refuses_a_completed_train_with_an_old_binding(tmp_path):
-    from hashlib import sha256
-    import sys
-
-    from feedbax.host.protocol import Edge, Job, Launch
-    from feedbax.host.records import AdmissionItem
-    from feedbax.host.store import Store, dump
-
-    store = Store(tmp_path / "host.sqlite")
-    root = tmp_path / "results"
-    project = "folder-handle"
-    train_request = f"train:{'1' * 64}"
-    evaluate_request = f"evaluate:{'2' * 64}"
-    train_label = "Reference network"
-    old_binding = {
-        "project_id": project,
-        "request_id": train_request,
-        "canonical_request": {"request": ["3" * 64, 100], "documents": []},
-    }
-    binding_path = root / "checkpoints" / "train" / "binding.json"
-    binding_path.parent.mkdir(parents=True)
-    raw = json.dumps(old_binding).encode()
-    binding_path.write_bytes(raw)
-    manifest_root = str(root)
-    train = Job("train", project, train_request, Launch(
-        (sys.executable,), warm_entrypoint=TRAINING_ENTRYPOINT,
-        payload={
-            "project_id": project, "request_id": train_request, "manifest_root": manifest_root,
-            "canonical_request": old_binding["canonical_request"],
-        },
-    ), data={"label": train_label, "manifest_root": manifest_root})
-    store.admit("admit-train", [AdmissionItem("train", train).to_payload()], {})
-    with store.db:
-        store.db.execute(
-            "UPDATE jobs SET state='succeeded', outcome=? WHERE id=?",
-            (dump({"completion": {"binding_sha256": sha256(raw).hexdigest()}}), train.id),
-        )
-    evaluate = Job("evaluate", project, evaluate_request, Launch(
-        (sys.executable,), warm_entrypoint=EVALUATE_ENTRYPOINT,
-        payload={
-            "project_id": project, "request_id": evaluate_request, "manifest_root": manifest_root,
-            "canonical_request": {"checkpoint": {
-                "request_id": train_request, "role": "checkpoint", "select": {"kind": "batch", "batch": 1},
-            }},
-        },
-    ), edges=(Edge(train.id, authenticated_completion=True),))
-
-    (result,) = store.admit(
-        "admit-evaluation", [{"run_key": "evaluate", "job": asdict(evaluate)}], {}, allow_completion=True,
-    )["items"]
-
-    assert result["disposition"] == "rejected"
-    path, _, detail = result["reason"].partition(": ")
-    assert path == "/inputs/subject"
-    assert train_label in detail
-    assert store.get(evaluate.id) is None

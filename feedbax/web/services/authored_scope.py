@@ -17,7 +17,8 @@ from feedbax.contracts.studio_scope import StoreKind, StudioStoreChoice
 from feedbax.planner.project_plan import ProjectPlan, compile_project
 from feedbax.project_folder import ProjectFolder, RevisionPlan, SettledProjectPlan
 from feedbax.studio.selection import StoredEdit
-from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectRevisionConflict
+from feedbax.web.services.project_folder import ProjectFolderInvalid
+from feedbax.project_folder import revision_changed
 from feedbax.web.services.store_choice import EditStore, choose_store
 
 
@@ -31,7 +32,7 @@ def choose_authored_store[T](
 ) -> EditStore[T] | list[StudioStoreChoice]:
     result = choose_store(revision, intent, selection, preferred, alternatives, choice=choice)
     if result == "stale":
-        raise ProjectRevisionConflict("project", revision)
+        raise revision_changed("project", revision)
     if result == "unavailable":
         raise ProjectFolderInvalid("The selection has no writable authored source.")
     return result
@@ -48,7 +49,7 @@ def preview_plan(
     """Compile an edited project, reusing the saved revision's compiler work for what the edit leaves unchanged."""
     return compile_project(
         project, folders.registries, readers=settled.readers, source_runs=source_runs, capture_sources=capture_sources,
-        memo=folders.plan_memo(settled.project_id),
+        previous=folders.plan_memo(settled.project_id).work(folders.registries),
     )
 
 
@@ -169,7 +170,7 @@ def choose_prepared_edit(
 
     if not selected:
         if choice is not None:
-            raise ProjectRevisionConflict("project", plans.revision)
+            raise revision_changed("project", plans.revision)
         return preferred[3]
 
     settled = plans.read()

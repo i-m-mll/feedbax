@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures/studio';
-import type { StudioLoadedModelImportResult, StudioProjectDocument } from '../../src/generated/studioContracts';
+import type { StudioLoadedModelImportResult, StudioProjectMembers } from '../../src/generated/studioContracts';
 import { seedManagedProject } from './fixtures/canonicalTrain';
 import { loadedModelImported } from './fixtures/seeds/loadedModel';
 import { pythonSeeds } from './fixtures/seeds/registry';
@@ -22,14 +22,14 @@ test('Load reports every problem of a model file at the Model picker, and shows 
         { kind: 'unexpected_slot', replica: '0', address: 'controller.extra', detail: 'not in the Model' },
         { kind: 'mismatched_slot', replica: '1', address: 'readout.weight', detail: 'shape (2, 8) ≠ (2, 4)' },
       ] } };
-      return route.fulfill({ status: 422, json: result });
+      return route.fulfill({ json: result });
     }
     const name = url.searchParams.get('name')!;
     const [file] = await loadedModelImported(name, url.searchParams.get('model')!);
     const created = await request.post(`${projectPath}/files`, { data: { revision: url.searchParams.get('revision'), files: [file] } });
     expect(created.status(), await created.text()).toBe(201);
     const result: StudioLoadedModelImportResult = {
-      status: 'imported', document: name, snapshot: (await created.json() as StudioProjectDocument).snapshot,
+      status: 'imported', document: name, members: await created.json() as StudioProjectMembers,
     };
     return route.fulfill({ status: 201, json: result });
   });

@@ -90,7 +90,7 @@ function withoutStep(runs: StudioSavedTrainRuns, id: string): StudioSavedTrainRu
       steps: map.steps.filter(({ variant, step_id }) => !mine({ variant, step: step_id })),
       rows: others(map.rows),
       edges: map.edges.filter(({ to_key }) => !mine(to_key)),
-      problems: map.problems.filter((problem) => !mine(problem)),
+      problems: map.problems.filter((problem) => !mine(problem.at ?? {})),
       requests: map.requests && others(map.requests),
       evaluations: map.evaluations && others(map.evaluations),
       analysis_elements: map.analysis_elements && others(map.analysis_elements),
@@ -131,7 +131,7 @@ export function withCheckFailed(runs: StudioSavedTrainRuns, event: StudioPlanChe
     const id = addressId(step);
     if (heldCheck(held, id) >= event.check) return held;
     const kept = withoutStep(held, id);
-    return { ...kept, failed: [...kept.failed ?? [], { ...step, check: event.check, code: event.code }] };
+    return { ...kept, failed: [...kept.failed ?? [], { ...step, check: event.check, refusals: event.refusals, defect: event.defect }] };
   }, runs);
 }
 
@@ -151,7 +151,7 @@ export function withCheckedSteps(plan: ShownPlan, runs: StudioSavedTrainRuns): S
     steps: map.steps.filter(({ variant, step_id }) => !mine({ variant, step: step_id })),
     rows: others(map.rows),
     edges: map.edges.filter(({ to_key }) => !mine(to_key)),
-    problems: map.problems.filter((problem) => !mine(problem)),
+    problems: map.problems.filter((problem) => !mine(problem.at ?? {})),
     requests: map.requests && others(map.requests),
     evaluations: map.evaluations && others(map.evaluations),
     analysis_elements: map.analysis_elements && others(map.analysis_elements),

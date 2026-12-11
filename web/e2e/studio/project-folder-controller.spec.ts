@@ -10,7 +10,7 @@ import { trainWithoutDocuments } from './fixtures/seeds/projectFolderController'
 import { stepOf, thaw } from './fixtures/seeds/registry';
 import { storedProject } from './fixtures/serviceViews';
 import { documentKeys, storedDocument, storedStep, storedValue, trainPlan } from './fixtures/stored';
-import { readSaved } from './fixtures/page';
+import { readSaved, recordProjectRequests } from './fixtures/page';
 import { studioName } from '../../src/components/activity/studioVocabulary';
 
 test.use({ studioFrontend: 'dev' });
@@ -73,6 +73,7 @@ test('File Rename marks invalid names and refuses a stale dialog', { tag: '@slow
     Object.defineProperty(window, '__FEEDBAX_STUDIO_MENU__', { value: bridge });
   });
   await page.goto(`/?project=${projectId}`);
+  const requests = recordProjectRequests(page);
 
   async function chooseRename() {
     await page.waitForFunction(() => {
@@ -116,6 +117,9 @@ test('File Rename marks invalid names and refuses a stale dialog', { tag: '@slow
   await submit.click();
   await expect(dialog).toBeHidden();
   expect(await readFile(join(root, 'renamed.feedbax'))).toEqual(bytes);
+  // A Rename is answered with the members it changed and the new name, which the window takes: it reads no project.
+  await page.waitForTimeout(500);
+  expect(requests.readsAfter('POST', '/rename')).toEqual([]);
   await expect(readFile(outside)).rejects.toMatchObject({ code: 'ENOENT' });
   await page.reload();
   await chooseRename();
@@ -201,7 +205,7 @@ test('M2 managed commands preserve edits, identity and names across Rename and r
   expect(blank.renamed.configuration.project).toBe('blank-name');
   expect(blank.after).toEqual(blank.renamed);
   expect(blank.renamed.snapshot).toMatchObject({
-    project_id: blank.original.project_id, file_revisions: [], semantic_root: blank.original.semantic_root,
+    project_id: blank.original.project_id, file_revisions: [],
   });
 
   await open(page, alias);

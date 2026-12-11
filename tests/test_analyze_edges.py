@@ -10,6 +10,7 @@ from tests.support.checked_runs import whole_train_runs
 from tests.support.documents import editing
 from tests.support.saved_project import save_project
 from tests.support.project_report_plan import report_project
+from tests.support.refusals import placed
 
 PROJECT = "edges"
 URL = f"/api/projects/{PROJECT}"
@@ -78,7 +79,7 @@ def test_split_and_merge_are_refused_for_a_shared_document(studio):
     before = _snapshot(client)["project"]
     assert folders.read_plan(PROJECT, revision=None).regroup_refused == {"analyze", "again"}
     refused = _command(client, {"kind": "split", "member": "analyze", "elements": ["profile"]}, status=422)
-    assert "shared" in refused["detail"]
+    assert "shared" in refused["refusals"][0]["detail"]
     _command(client, {"kind": "merge", "member": "analyze", "others": ["again"]}, status=422)
     assert _snapshot(client)["project"] == before
 
@@ -97,23 +98,23 @@ def test_split_and_merge_keep_a_broken_analyze_input_and_the_readable_operations
 
     moved = _command(client, {"kind": "split", "member": "analyze", "elements": ["profile"]})
     card = moved["member"]
-    assert moved["snapshot"]["project"]["steps"][card]["inputs"]["missing_role"] == [
+    assert _snapshot(client)["project"]["steps"][card]["inputs"]["missing_role"] == [
         {"step": "missing_evaluate"},
     ]
-    assert any(item["step"] == card and item["path"] == "inputs.missing_role" for item in moved["problems"])
+    assert any(placed(item, "step") == card and placed(item, "path") == "inputs.missing_role" for item in moved["problems"])
     merged = _command(client, {"kind": "merge", "member": "analyze", "others": [card]})
-    assert merged["snapshot"]["project"]["steps"]["analyze"]["inputs"]["missing_role"] == [
+    assert _snapshot(client)["project"]["steps"]["analyze"]["inputs"]["missing_role"] == [
         {"step": "missing_evaluate"},
     ]
-    revision = merged["snapshot"]["revision"]
+    revision = merged["members"]["revision"]
     response = client.post(f"{URL}/authoring/analyze", json={
         "revision": revision,
         "key": {"variant": "default", "step": "analyze", "row": "default"},
     })
     assert response.status_code == 200, response.text
     assert response.json()["operations"]
-    assert all(item["path"] != "inputs.missing_role" for item in response.json()["problems"])
+    assert all(placed(item, "path") != "inputs.missing_role" for item in response.json()["problems"])
     window = whole_train_runs(client, PROJECT, revision)["window_map"]
-    assert any(item["path"] == "inputs.missing_role" for item in window["problems"])
+    assert any(placed(item, "path") == "inputs.missing_role" for item in window["problems"])
     plan = folders.read_plan(PROJECT, revision=None).plan
     assert {key.name for key in plan.elements} == {"align", "summarize"}

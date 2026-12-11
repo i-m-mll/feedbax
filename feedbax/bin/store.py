@@ -23,25 +23,22 @@ _PACKET_REF = "packets/export"
 def _export_selection(
     store: ImmutableArtifactBlobProvider, args: argparse.Namespace
 ) -> StoreClosureRef:
-    from feedbax.contracts.effective_success import (
-        INDEX_REF,
-        decode_success_index,
-        read_committed_success,
-    )
+    from feedbax.contracts.effective_success import read_committed_success
     from feedbax.contracts.request_refs import NamedMember, ProductRef
     from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
+    from feedbax.persistence.committed import CommittedResults
 
     if args.member is not None and args.product is None:
         raise ValueError("--member requires --product")
     with store._exclusive_lock(create=False):
-        index = decode_success_index(store.read_ref(INDEX_REF))
-        if (ref := index.attempts.get(args.attempt)) is None:
+        committed = CommittedResults(store)
+        if (ref := committed.attempt_ref(args.attempt)) is None:
             from feedbax.persistence.retirement import no_committed_receipt
 
             raise ValueError(no_committed_receipt(store, args.attempt))
-        receipt = read_committed_success(index, ref, store.get_object)
+        receipt = read_committed_success(committed, ref, store.get_object)
         if receipt.attempt != args.attempt:
-            raise ValueError(f"Receipt differs from the indexed attempt {args.attempt!r}")
+            raise ValueError(f"Receipt differs from the committed attempt {args.attempt!r}")
 
     product = None
     if args.product is not None:
@@ -111,6 +108,7 @@ def _size(count: int) -> str:
 
 
 def _show_plan(planned: Planned, output: CommandOutput) -> None:
+    from feedbax.contracts.refusal import Place, RetirementRefused
     from feedbax.persistence.retirement import plan_listing
 
     plan = planned.plan
@@ -133,14 +131,13 @@ def _show_plan(planned: Planned, output: CommandOutput) -> None:
             size = sum(ref.size_bytes for ref in release.output if ref.sha256 in removed)
             output.write(f"{release.request}\t{release.label or '-'}\t{_size(size)}")
         for refusal in planned.refusals:
-            output.error("retirement_refused", refusal.detail, path=refusal.subject, address=refusal.subject)
+            output.refused(RetirementRefused(detail=refusal.detail, at=Place(path=refusal.subject)))
         return
     output.write(
         f"Removes {len(plan.objects)} objects ({_size(sum(ref.size_bytes for ref in plan.objects))}), "
         f"{sum(len(item.files) for item in items)} files, "
         f"{sum(len(item.refs) for item in items)} refs, "
         f"{sum(len(item.retention) for item in items) + len(plan.import_roots)} retention records, "
-        f"{sum(len(item.index) for item in items)} index entries, "
         f"{sum(len(item.manifest_rows) for item in items)} manifest rows"
     )
     output.write(
@@ -150,15 +147,15 @@ def _show_plan(planned: Planned, output: CommandOutput) -> None:
         if item.wrote_nothing:
             detail = "wrote nothing"
         else:
-            restored = sum(entry.after is not None for entry in item.index)
+            restored = sum(entry.after is not None for entry in item.refs)
             detail = (
-                f"{len(item.index)} index entries{f' ({restored} restored)' if restored else ''}, "
-                f"{len(item.refs)} refs, {len(item.files)} files, {len(item.retention)} retention records"
+                f"{len(item.refs)} refs{f' ({restored} restored)' if restored else ''}, "
+                f"{len(item.files)} files, {len(item.retention)} retention records"
                 + (", receipt scanned for references" if item.scanned else "")
             )
         output.write(f"{item.attempt}\t{item.request or '-'}\t{detail}")
     for refusal in planned.refusals:
-        output.error("retirement_refused", refusal.detail, path=refusal.subject, address=refusal.subject)
+        output.refused(RetirementRefused(detail=refusal.detail, at=Place(path=refusal.subject)))
 
 
 def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
@@ -270,6 +267,7 @@ def _not_kept(args: argparse.Namespace, output: CommandOutput, backend: CommandB
     """The current kept results whose nodes are now marked not kept, by the function `feedbax result list
     --marked-not-kept` lists them with, narrowed to ``--not-kept``'s address when it names one; 2 after refusing an
     address of a node marked kept."""
+    from feedbax.contracts.refusal import Place, Refused, RetirementOfKept
     from feedbax.persistence.retirement import Selection
     from feedbax.web.services.result_keeping import marks_kept
 
@@ -278,9 +276,7 @@ def _not_kept(args: argparse.Namespace, output: CommandOutput, backend: CommandB
     plan, marked = backend.state.result_keeping.marked_not_kept(backend.open_project(args.project_dir))
     address = args.not_kept
     if address:
-        targets = _targets(output, plan, [address], None, backend.state.project_folders.regions)
-        if isinstance(targets, int):
-            return targets
+        targets = _targets(plan, [address], None, backend.state.project_folders.regions)
         marked = [item for item in marked if _addressed(item.key, targets, plan)]
         kept = [
             target for variant, found in (targets or {}).items() for target in found
@@ -291,12 +287,7 @@ def _not_kept(args: argparse.Namespace, output: CommandOutput, backend: CommandB
             )
         ]
         if kept and not marked:
-            output.error(
-                "retirement_refused",
-                f"{address} is marked kept, so its output stays in the Store; Stop Keeping Result first.",
-                path=address, address=address,
-            )
-            return 2
+            raise Refused(RetirementOfKept(address=address, at=Place(path=address)))
     return Selection(
         selectors=(f"--not-kept {address}".rstrip(),), attempts=(),
         releases={item.request: item.label for item in marked},
@@ -348,11 +339,15 @@ def _retired(text: TextProject, args: argparse.Namespace, output: CommandOutput)
 
 
 def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
-    from feedbax.contracts.project_io import find_text_project, read_text_project_snapshot
-    from feedbax.host import HostError
+    from feedbax.contracts.project_io import locate_text_project
+    from feedbax.contracts.refusal import Refused, StoreRefused
+    from feedbax.web.families import family_refused
+
+    from .project_commands import file_unavailable
 
     try:
-        text = read_text_project_snapshot(find_text_project(backend.cwd / args.project_dir))
+        root, declaration = locate_text_project(backend.cwd / args.project_dir)
+        text = backend.state.project_folders.read_native(root, declaration=declaration)
         if args.store_command in ("export", "import"):
             return _transfer_packet(text, args, backend.cwd, output)
         if args.store_command == "retire":
@@ -362,9 +357,14 @@ def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend
 
         from feedbax.project_retention import inspect_project_retention
 
-        report = inspect_project_retention(text, backend.state.job_service.host, backend.state.bootstrap_state.bundle)
-    except (HostError, ValueError, OSError) as error:
-        output.failure(error, path=args.project_dir)
-        return 2
+        folders = backend.state.project_folders
+        report = inspect_project_retention(
+            text, backend.state.job_service.host, backend.state.bootstrap_state.bundle,
+            folders.saved_plan(text, publish_models=False).plan,
+        )
+    except ValueError as error:
+        raise (family_refused(error) or Refused(StoreRefused(detail=str(error)))) from error
+    except OSError as error:
+        raise file_unavailable(error, args.project_dir) from error
     print(json.dumps({"dry_run": True, **asdict(report)}, indent=2), file=output.stdout)
     return 2 if report.objects.gaps else 0

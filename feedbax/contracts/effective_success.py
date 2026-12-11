@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from typing import Annotated, Literal, TypeGuard
+from typing import Annotated, Literal, Protocol, TypeGuard
 
 from pydantic import AwareDatetime, ConfigDict, Field, JsonValue, model_validator
 
@@ -19,6 +19,7 @@ from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE, SemanticModelEncoding
 from feedbax.contracts.model_input import INITIAL_MODEL_MEDIA_TYPE, OBJECTIVE_INPUT_MEDIA_TYPE, TASK_INPUT_MEDIA_TYPE
 from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE
+from feedbax.contracts.outputs import OUTPUTS, declared_output, kind_of
 from feedbax.contracts.rollout import ResolvedRolloutBinding, ResolvedRolloutMember
 from feedbax.contracts.request_identity import DecodedRequest, decode_request, effective_binding_id
 from feedbax.contracts.request_refs import (
@@ -39,9 +40,6 @@ from feedbax.contracts.request_refs import (
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.plugins.declarations import DistributionSource
-
-
-INDEX_REF = "proof/effective-successes-v1"
 
 
 class RequestObject(ReferenceValue):
@@ -165,12 +163,6 @@ class CheckpointPublicationSource(ReferenceValue):
         return self
 
 
-class HeldTrainSubject(ReferenceValue):
-    """Checkpoints of a Train lineage held in the Store, pinned in requested order on an Evaluate or Analyze input."""
-
-    producer: RequestObject
-    checkpoints: Annotated[tuple[CheckpointPublicationSource, ...], Field(min_length=1)]
-
 
 class EvaluationClosure(ReferenceValue):
     kind: Literal["completion", "recovery"]
@@ -185,10 +177,9 @@ class EvaluationClosure(ReferenceValue):
 
 
 class BestCandidateEvidence(ReferenceValue):
-    attempt: Name
-    producer: RequestObject
+    """A ranked candidate's Train receipt, from which its score is read again."""
+
     receipt: ContentObjectRef
-    checkpoint: CheckpointPublicationSource
 
 
 class EvaluationSubjectSource(ReferenceValue):
@@ -200,7 +191,6 @@ class EvaluationSubjectSource(ReferenceValue):
         default=None, exclude_if=lambda value: value is None,
     )
     ranked_candidates: tuple[BestCandidateEvidence, ...] = Field(default=(), exclude_if=lambda items: not items)
-    metric_producer: ContentObjectRef | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class CheckpointModelSourceEvidence(ReferenceValue):
@@ -235,12 +225,20 @@ class CheckpointSeriesValue(ReferenceValue):
         return self
 
 
-class CheckpointSeriesSourceEvidence(ReferenceValue):
-    """The publications a series bound, in update order, and the Train's closure when updates are missing."""
+class HeldTrainSubject(ReferenceValue):
+    """Checkpoints of a Train lineage held in the Store, in requested order, that an Evaluate or a series reads, with
+    the closure that shows the lineage will not publish the requested updates missing from them. It holds no
+    checkpoint only with a closure: every requested update is then a gap."""
 
     producer: RequestObject
     checkpoints: tuple[CheckpointPublicationSource, ...]
     closure: EvaluationClosure | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def _closed_when_empty(self) -> HeldTrainSubject:
+        if not self.checkpoints and self.closure is None:
+            raise ValueError("Held Train checkpoints without a closure hold at least one checkpoint")
+        return self
 
 
 class BoundMember(EffectiveInputMember):
@@ -251,7 +249,7 @@ class BoundMember(EffectiveInputMember):
     checkpoint_model: CheckpointModelSourceEvidence | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
-    checkpoint_series: CheckpointSeriesSourceEvidence | None = Field(
+    checkpoint_series: HeldTrainSubject | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
     kept: bool = Field(default=True, exclude_if=lambda kept: kept)
@@ -383,59 +381,56 @@ class Success(ReferenceValue):
                 valid = projected == ["subject"] and len(subject) == 1
             if (
                 self.evaluation_manifest is None or not valid or not valid_documents
-                or not self.request.id.startswith("evaluate:") or set(self.products) != {"states"}
-                or len(self.products["states"]) != 1
+                or not self.request.id.startswith("evaluate:")
             ):
-                raise ValueError("Evaluate success requires its accepted manifest, one subject and states product")
+                raise ValueError("Evaluate success requires its accepted manifest and one subject")
+        kind = OUTPUTS[kind_of(self.request.id)]
+        for role, members in self.products.items():
+            if declared_output(self.request.id, role) is None:
+                raise ValueError(f"A {kind_of(self.request.id)} run makes no output {role!r}")
+            if len({member.name for member in members}) != len(members):
+                raise ValueError(f"Repeated product member in {role!r}")
+            if (output := kind.output(role)) is not None and (any(
+                member.recorded.media_type != output.media_type or output.item not in (None, member.name)
+                for member in members
+            ) or len(members) != 1 and output.items == "one"):
+                raise ValueError(f"Output {role!r} differs from its declaration")
         if self.continuation is not None and (
             not self.request.id.startswith("train:")
             or len(self.products.get("checkpoint", ())) != 1
             or not isinstance(checkpoint := self.products["checkpoint"][0], Product)
-            or checkpoint.name != "model"
-            or checkpoint.content.media_type != MODEL_TREE_MEDIA_TYPE
             or not checkpoint.content.tree
         ):
             raise ValueError("Continuation evidence requires one Train checkpoint occurrence")
         if self.recovery is not None and not self.request.id.startswith("train:"):
             raise ValueError("Only Train successes can record checkpoint recovery")
-        for role, members in self.products.items():
-            if len({member.name for member in members}) != len(members):
-                raise ValueError(f"Repeated product member in {role!r}")
-            if role == "checkpoint" and self.request.id.startswith("train:"):
-                for member in members:
-                    if (
-                        member.name == "model"
-                        and member.recorded.tree
-                        and member.recorded.media_type != MODEL_TREE_MEDIA_TYPE
-                    ):
-                        raise ValueError(
-                            "Train checkpoint/model tree requires the semantic model media type"
-                        )
         return self
 
 
-class SuccessIndex(ReferenceValue):
-    schema_version: Literal["feedbax.proof.success-index.v1"] = "feedbax.proof.success-index.v1"
-    authored: dict[RequestId, ContentObjectRef] = Field(default_factory=dict)
-    effective: dict[EffectiveBindingId, ContentObjectRef] = Field(default_factory=dict)
-    attempts: dict[Name, ContentObjectRef] = Field(default_factory=dict)
-    supersession_times: dict[Sha256, AwareDatetime] = Field(
-        default_factory=dict,
-        exclude_if=lambda times: not times,
-    )
-
-    """`attempts` names each attempt's newest receipt, which states where its output is. The attempt's earlier
-    custody receipts, each superseded by one that differs only in its products' form (`custody_pair`), stay committed
-    behind it with their own supersession times; Store check reports a time that names no committed receipt."""
+ATTEMPT_REF_SCHEMA = "feedbax.attempt_ref.v1"
 
 
-def decode_success_index(value: dict[str, JsonValue] | None) -> SuccessIndex:
-    if value is None:
-        return SuccessIndex()
-    index = SuccessIndex.model_validate(value)
-    if index.model_dump(mode="json") != value:
-        raise ValueError("Successful-result index has an incomplete or noncanonical schema")
-    return index
+class AttemptRef(ReferenceValue):
+    """The value of ``refs/attempts/<attempt>``: the attempt's newest receipt, committed to this Store, and when the
+    attempt's result was first accepted here. A later receipt of the same attempt (a keep or a release) replaces
+    ``receipt`` and leaves ``accepted``."""
+
+    schema_version: Literal["feedbax.attempt_ref.v1"] = ATTEMPT_REF_SCHEMA
+    receipt: ContentObjectRef
+    accepted: AwareDatetime
+
+
+def read_attempt_ref(value: dict[str, JsonValue]) -> AttemptRef:
+    attempt = AttemptRef.model_validate(value)
+    if attempt.model_dump(mode="json") != value:
+        raise ValueError("Attempt ref is incomplete or noncanonical")
+    return attempt
+
+
+class Committed(Protocol):
+    """Which receipt is each attempt's newest, as a Store or a transfer states it."""
+
+    def attempt_ref(self, attempt: str) -> ContentObjectRef | None: ...
 
 
 def success_content_ref(content: ContentRef) -> ContentObjectRef | ContentTreeRef:
@@ -449,7 +444,7 @@ def success_content_ref(content: ContentRef) -> ContentObjectRef | ContentTreeRe
 
 
 class UncommittedReceipt(ValueError):
-    """The Store's committed index has no attempt for this receipt."""
+    """The Store commits no attempt to this receipt."""
 
 
 def kept_form(products: Products) -> Products:
@@ -500,21 +495,21 @@ def custody_pair(newer: Success, ref: ContentObjectRef, older: Success) -> bool:
 
 
 def read_committed_success(
-    index: SuccessIndex,
+    committed: Committed,
     ref: ContentObjectRef,
     read_object: Callable[[ContentObjectRef], bytes],
 ) -> Success:
-    """The receipt at ``ref`` when ``index`` commits it: its attempt's newest receipt, or one of that attempt's earlier
-    custody receipts."""
+    """The receipt at ``ref`` when ``committed`` commits it: its attempt's newest receipt, or one of that attempt's
+    earlier custody receipts."""
     receipt = read_success_object(ref, read_object)
-    at = index.attempts.get(receipt.attempt)
+    at = committed.attempt_ref(receipt.attempt)
     while at != ref:
         newer = None if at is None else read_success_object(at, read_object)
         if newer is None or newer.supersedes is None:
-            raise UncommittedReceipt("Receipt has no attempt in this committed Store generation")
+            raise UncommittedReceipt("Receipt has no committed attempt in this Store")
         older = receipt if newer.supersedes == ref else read_success_object(newer.supersedes, read_object)
         if not custody_pair(newer, newer.supersedes, older):
-            raise UncommittedReceipt("Receipt has no attempt in this committed Store generation")
+            raise UncommittedReceipt("Receipt has no committed attempt in this Store")
         at = newer.supersedes
     return receipt
 

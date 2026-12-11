@@ -23,29 +23,14 @@ import time
 from feedbax._atomic import sync_directory
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, content_object_relative_path
 
-HELD_SCHEMA = """
-CREATE TABLE IF NOT EXISTS held_outputs (
-    store_id TEXT NOT NULL,
-    request TEXT NOT NULL,
-    job TEXT NOT NULL,
-    sha256 TEXT NOT NULL,
-    size INTEGER NOT NULL,
-    PRIMARY KEY (store_id, request)
-);
-CREATE INDEX IF NOT EXISTS held_outputs_by_digest ON held_outputs(sha256);
-CREATE TABLE IF NOT EXISTS viewer_holds (
-    store_id TEXT NOT NULL,
-    request TEXT NOT NULL,
-    renewed REAL NOT NULL,
-    PRIMARY KEY (store_id, request)
-);
-"""
-
 HELD_DIRECTORY = "held"
 """The directory under a Host root that holds the outputs Stores do not keep."""
 
 HOLD_SECONDS = 600.0
 """How long a viewer hold lasts after its last renewal."""
+
+RELEASED = "released"
+"""The kind of the event the Host appends on the producing job when it deletes a held output; its data is empty."""
 
 DISMISSED_PREFIX = "activity/seen/"
 """The Host record that Dismiss writes for a settled job."""
@@ -108,7 +93,6 @@ class HeldOutputs:
         self.db = db
         self.root = root
         self.clock = clock
-        self.db.executescript(HELD_SCHEMA)
         self.changed = True
         """Whether a job ended, a run was dismissed, a viewer hold lapsed or the Host started since the last
         `release`."""
@@ -184,24 +168,29 @@ class HeldOutputs:
         self.deadline = earliest + HOLD_SECONDS if earliest is not None else float("inf")
 
     def release(self) -> list[tuple[str, str]]:
-        """Delete every lapsed viewer hold and every held output that nothing needs, and return the (Store id,
-        request) of each output deleted."""
+        """Delete every lapsed viewer hold and every held output that nothing needs, appending a `RELEASED` event on
+        its producing job in the same transaction, and return the (Store id, request) of each output deleted."""
         with self.db:
             self._expire()
             released = [
-                (row[0], row[1], row[2]) for row in self.db.execute(
-                    f"SELECT store_id, request, sha256 FROM held_outputs held WHERE NOT {_NEEDED}"
+                (row[0], row[1], row[2], row[3]) for row in self.db.execute(
+                    f"SELECT store_id, request, sha256, job FROM held_outputs held WHERE NOT {_NEEDED}"
                 )
             ]
+            now = self.clock()
+            self.db.executemany(
+                "INSERT INTO events(job, project, kind, data, time) SELECT id, project, ?, '{}', ? FROM jobs WHERE id=?",
+                [(RELEASED, now, job) for *_, job in released],
+            )
             self.db.executemany(
                 "DELETE FROM held_outputs WHERE store_id=? AND request=?",
-                [(store_id, request) for store_id, request, _ in released],
+                [(store_id, request) for store_id, request, *_ in released],
             )
-        for digest in {digest for *_, digest in released}:
+        for digest in {digest for _, _, digest, _ in released}:
             if self.db.execute("SELECT 1 FROM held_outputs WHERE sha256=?", (digest,)).fetchone() is None:
                 self._path(digest).unlink(missing_ok=True)
         self.changed = False
-        return [(store_id, request) for store_id, request, _ in released]
+        return [(store_id, request) for store_id, request, *_ in released]
 
     def reconcile(self) -> None:
         """Make the held objects equal to the records: delete each file no record names, and each record whose file

@@ -1,6 +1,6 @@
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
 import type {
-  StudioProjectDocument, StudioProjectSnapshot, StudioSavedTrainKey, } from '../../../src/generated/studioContracts';
+  StudioProjectMembers, StudioProjectSnapshot, StudioSavedTrainKey, } from '../../../src/generated/studioContracts';
 import { mapStep } from './canonicalTrain';
 import { applyTo } from './controls';
 import { openView } from './page';
@@ -39,8 +39,8 @@ export async function authorEvaluateConditions({
   const creation = await created;
   expect(creation.status(), await creation.text()).toBe(201);
   const stepId = createdFiles(creation.request()).find(({ kind }) => kind === 'step')!.id;
-  const { snapshot } = await creation.json() as StudioProjectDocument;
-  const initialRows = (await plan(snapshot.revision)).window_map!;
+  const { revision: authoredStep } = await creation.json() as StudioProjectMembers;
+  const initialRows = (await plan(authoredStep)).window_map!;
   expect(initialRows.edges.filter(({ to_key }) => to_key.step === stepId && to_key.variant === train.variant)
     .map(({ from_key }) => from_key)).toEqual([train]);
 

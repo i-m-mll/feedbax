@@ -75,6 +75,7 @@ def _read_index(provider: ImmutableArtifactBlobProvider) -> ContentRetentionInde
 
 
 def _write_index(provider: ImmutableArtifactBlobProvider, index: ContentRetentionIndex) -> None:
+    provider.journal("retention")
     _write_new_or_replace(
         provider.root,
         _index_path(provider),

@@ -7,7 +7,8 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, AwareDatetime, Field, FiniteFloat, JsonValue, model_validator
 
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.jobs import StudioProjectWindowMapProblem
+from feedbax.contracts.jobs import StudioCursor
+from feedbax.contracts.refusal import AnyRefusal, Refusal
 from feedbax.contracts.project import Document, Project, Sha256, Step, StepKind
 from feedbax.contracts.project import OrderProjectValue as OrderProjectValue
 from feedbax.contracts.project import ProjectValueEdit as ProjectValueEdit
@@ -15,6 +16,7 @@ from feedbax.contracts.project import RemoveProjectValue as RemoveProjectValue
 from feedbax.contracts.project import SetProjectValue as SetProjectValue
 from feedbax.contracts.project_inputs import NonemptyText, ProjectName
 from feedbax.contracts.project_io import ProjectConfiguration
+from feedbax.contracts.project_sweep import Sweep
 from feedbax.contracts.report_document import ReportCompleteness
 
 
@@ -72,12 +74,6 @@ class StudioProjectRevision(StrictModel):
     presentation_revision: Sha256
 
 
-class StudioProjectPlanChanged(StrictModel):
-    """The subscribed folder's saved plan may have changed since its last read."""
-
-    project_id: ProjectName
-
-
 class AuthoredFileAddress(StrictModel):
     kind: Literal["document", "step", "variant", "presentation", "declaration"]
     id: ProjectName
@@ -117,7 +113,6 @@ class StudioProjectSnapshot(StudioProjectRevision):
     project: Project
     variant_names: dict[str, StudioProjectMemberNames]
     """Effective names keyed by expanded project variant."""
-    semantic_root: Sha256
     presentation: PresentationDocument | None
     presentation_error: Literal["unreadable_presentation"] | None = None
     file_revisions: list[StudioAuthoredFileRevision]
@@ -128,7 +123,65 @@ class StudioProjectSnapshot(StudioProjectRevision):
     """The composed payload of each based document whose base chain composes."""
     report_values: dict[ProjectName, StudioReportValues]
     """Effective completeness of each readable Report at this revision."""
-    problems: list[StudioProjectWindowMapProblem] = Field(default_factory=list)
+    problems: dict[ProjectName, list[AnyRefusal]] = Field(default_factory=dict)
+    """By document, the Problems its composition raised, each placed where it is about."""
+
+
+class StudioProjectDocumentsChanged(StrictModel):
+    """Authored files of a followed folder changed: its saved revision moved from ``before`` to ``revision``."""
+
+    project_id: ProjectName
+    before: Sha256
+    revision: Sha256
+    presentation_revision: Sha256
+    files: list[AuthoredFileAddress] = Field(min_length=1)
+
+
+class StudioProjectReadAgain(StrictModel):
+    """A followed folder became unreadable, or readable again: its window reads the project again."""
+
+    project_id: ProjectName
+
+
+class StudioProjectMembersRead(StrictModel):
+    """The members of ``files`` at ``revision``, which a window reads when a change names them."""
+
+    revision: Sha256
+    files: list[AuthoredFileAddress] = Field(min_length=1)
+
+
+class StudioProjectMembers(StudioProjectRevision):
+    """The members of the named authored files of one revision, and the values of the documents based on them: what a
+    save changed, or what a window reads after a change. A window merges them into the snapshot it holds.
+
+    ``cursor`` is the backend's: the window ignores changes of the stream at or before it."""
+
+    cursor: StudioCursor
+    files: list[AuthoredFileAddress]
+    """The authored files named: what the save wrote and what changed before it, or what the window asked for."""
+    documents: dict[ProjectName, Document | None]
+    """Each named document, None when it was removed."""
+    steps: dict[ProjectName, Step | None]
+    """Each named step, None when it was removed."""
+    sweep: Sweep | None
+    file_revisions: list[StudioAuthoredFileRevision]
+    """The revision of each named file that exists."""
+    declaration: StudioAuthoredDeclaration
+    settings: dict[str, JsonValue]
+    name: ProjectName | None = None
+    """The project's name, when the declaration is among the files named; None otherwise."""
+    recomposed: list[ProjectName]
+    """The documents whose composed payload, report values and problems this states: the named documents and the
+    documents based on them."""
+    composed: dict[str, JsonValue]
+    report_values: dict[ProjectName, StudioReportValues]
+    problems: dict[ProjectName, list[AnyRefusal]]
+    """By recomposed document, the Problems its composition raised; a recomposed document absent here raised none."""
+    variant_names: dict[str, StudioProjectMemberNames]
+    """The names of the named documents and steps in each variant; of every member when the sweep was named."""
+    presentation: PresentationDocument | None = None
+    """The presentation when it was named and can be read; None otherwise."""
+    presentation_error: Literal["unreadable_presentation"] | None = None
 
 
 class StudioProjectFilePatch(StrictModel):
@@ -185,9 +238,12 @@ class StudioAuthoredFiles(StrictModel):
     files: list[StudioAuthoredFile] = Field(min_length=1)
 
 
-class StudioAuthoredFileRevisionsUnavailable(StrictModel):
-    code: Literal["file_revision_unavailable"]
-    addresses: list[ReplayFileAddress | ReplayDeclarationAddress] = Field(min_length=1)
+class FileRevisionUnavailable(
+    Refusal, code="file_revision_unavailable", text="A revision of a project file is no longer held.",
+):
+    """The Service no longer holds one or more requested authored file revisions."""
+
+    addresses: tuple[ReplayFileAddress | ReplayDeclarationAddress, ...]
 
 
 class StudioReplayFile(StrictModel):
@@ -215,6 +271,12 @@ class StudioPresentationWrite(StrictModel):
 class StudioProjectDocument(StrictModel):
     configuration: ProjectConfiguration
     snapshot: StudioProjectSnapshot
+
+
+class StudioProjectOpened(StudioProjectDocument):
+    """A window's read of its project, with the backend's cursor taken before the read: its stream opens there."""
+
+    cursor: StudioCursor
 
 
 class StudioProjectListEntry(StrictModel):
@@ -343,8 +405,8 @@ class StudioMemberCommand(StrictModel):
 
 class StudioMemberCommandResult(StrictModel):
     member: ProjectName
-    snapshot: StudioProjectSnapshot
-    problems: list[StudioProjectWindowMapProblem] = Field(default_factory=list)
+    members: StudioProjectMembers
+    problems: list[AnyRefusal] = Field(default_factory=list)
 
 
 class StudioTrainStep(Step):

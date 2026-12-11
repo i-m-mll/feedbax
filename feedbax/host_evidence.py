@@ -2,12 +2,17 @@
 
 A read lists what it needs once, keeps it, and afterwards asks the Host only which requests an event after the cursor
 touched; it reads those again and nothing else (list, then watch from the cursor). A request an event touched that the
-read did not ask for is forgotten, to be read in full when it is asked for again. An address is read again after this
-backend admits at it, since an admission can give an address a job that no event names. What the Host holds for the
-Store changes without an event, so every read takes it from the Host call it makes, and none keeps it. How a finished
-Evaluate's or Analyze's checkpoint input compares with the Store's checkpoints also changes without an event, when a
-checkpoint is damaged in place; the Store's damage records say when, so a read whose Store records other damage than
-the kept evidence was compared with asks the Host to compare the asked results again and forgets the others.
+read did not ask for is forgotten, to be read in full when it is asked for again. When the Host cannot say what
+changed since the cursor, because its database is not the one read or the cursor is ahead of it, the evidence is
+dropped and read again. An address is read again after this
+backend admits at it, since an admission can give an address a job that no event names. What the Host holds for a
+request changes only with an event of that request (the terminal event that installs its output, the release that
+deletes it), so it is kept as the latest Host read gave it; the Host-wide byte totals of that read are not kept: only
+the Host's own reply carries them, and an admission reads that. How a finished
+Evaluate's or Analyze's checkpoint input compares with the Store's checkpoints changes without an event, when a
+checkpoint is damaged in place; the Store's journal names each damage record written or cleared, so a read after
+which the journal names one, or cannot say what changed, asks the Host to compare the asked results again and
+forgets the others.
 """
 
 from __future__ import annotations
@@ -20,9 +25,10 @@ from typing import Any, cast
 from feedbax.contracts.request_refs import RequestId
 from feedbax.host.client import HostClient
 from feedbax.host.protocol import LIVE_STATES
-from feedbax.host.records import HeldState, JobsSnapshot
+from feedbax.host.protocol import HostCursor
+from feedbax.host.records import HeldRequests, JobsSnapshot, KeptEvidence, TouchedRequests
+from feedbax.feeds import Changed, Cursor
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.store_damage import damaged_digests
 
 _LAUNCH_READ = (*LIVE_STATES, "stopped", "failed", "interrupted", "blocked")
 """States whose rows a reader of kept evidence reads the launch of; the Host returns no other launch."""
@@ -32,9 +38,9 @@ _LAUNCH_READ = (*LIVE_STATES, "stopped", "failed", "interrupted", "blocked")
 class _Evidence:
     """One project's kept evidence in one Store, valid as of ``cursor``."""
 
-    cursor: int
-    damage: tuple[str, ...]
-    """The Store's damage records when the kept checkpoint differences were compared."""
+    cursor: HostCursor
+    store: Cursor
+    """The Store journal's cursor when the kept checkpoint differences were compared."""
     rows: dict[str, dict[str, Any]] = field(default_factory=dict)
     own: dict[RequestId, tuple[str, ...]] = field(default_factory=dict)
     """The jobs of each request read in full."""
@@ -44,11 +50,12 @@ class _Evidence:
     catalogs: dict[RequestId, list[int]] = field(default_factory=dict)
     finished: dict[RequestId, list[int]] = field(default_factory=dict)
     retained: dict[RequestId, list[int]] = field(default_factory=dict)
-    terminal: dict[RequestId, dict[str, Any]] = field(default_factory=dict)
-    """Each Train request's terminal receipt by anchor job, for the Trains asked for."""
     addresses: dict[str, tuple[str, ...]] = field(default_factory=dict)
     """The jobs recorded at each address read."""
     address_requests: dict[str, frozenset[RequestId]] = field(default_factory=dict)
+    held: dict[RequestId, int] | None = None
+    """The size of each output the Host held for the Store at the latest read; an entry stands until an event of its
+    request. The Host-wide totals of that read are not kept."""
     lock: Lock = field(default_factory=Lock)
 
     def forget(self, requests: Iterable[RequestId]) -> None:
@@ -65,14 +72,13 @@ class _Evidence:
             for job in self.own.pop(request, ()):
                 self.differences.pop(job, None)
             self.derived.discard(request)
-            self.terminal.pop(request, None)
             for kept in (self.catalogs, self.finished, self.retained):
                 kept.pop(request, None)
 
-    def apply(self, snapshot: JobsSnapshot, read: Collection[RequestId], addresses: Collection[str],
-              terminal: Collection[RequestId]) -> None:
-        """Take in a Host read of the requests ``read`` with their checkpoint evidence, of ``addresses``, and of the
-        terminal receipts of the Trains ``terminal``."""
+    def apply(self, snapshot: JobsSnapshot, read: Collection[RequestId], addresses: Collection[str]) -> None:
+        """Take in a Host read of the requests ``read`` with their checkpoint evidence, and of ``addresses``."""
+        if "held" in snapshot:
+            self.held = snapshot["held"]["requests"]
         rows = cast(list[dict[str, Any]], snapshot["jobs"])
         full = set(snapshot.get("requests", read))
         jobs: dict[RequestId, list[str]] = {request: [] for request in full}
@@ -100,11 +106,6 @@ class _Evidence:
                     kept.pop(request, None)
                 else:
                     kept[request] = value
-        subjects = snapshot.get("terminal_train_subjects", {})
-        for request in terminal:
-            self.terminal[request] = {
-                job: subjects[job] for job in jobs.get(request, ()) if job in subjects
-            }
         addressed = snapshot.get("attempt_addresses", {})
         for address in addresses:
             ids = tuple(job for job, named in addressed.items() if address in named)
@@ -135,12 +136,8 @@ class _Evidence:
             else:
                 self.differences[job] = difference
 
-    def snapshot(
-        self, requests: Collection[RequestId], addresses: Collection[str], terminal: Collection[RequestId],
-        held: HeldState | None,
-    ) -> JobsSnapshot:
-        """What is kept of ``requests``, the requests at ``addresses`` and the terminal receipts of ``terminal``, with
-        ``held`` as read now, in the form of the Host's snapshot."""
+    def snapshot(self, requests: Collection[RequestId], addresses: Collection[str]) -> KeptEvidence:
+        """What is kept of ``requests`` and the requests at ``addresses``, in the form of the Host's snapshot."""
         wanted = set(requests).union(*(self.address_requests[address] for address in addresses))
         ids = [job for request in sorted(wanted) for job in self.own.get(request, ())]
         parents = {edge["job_id"] for job in ids for edge in self.rows[job]["edges"]} - set(ids)
@@ -150,19 +147,18 @@ class _Evidence:
         for address in addresses:
             for job in self.addresses[address]:
                 named.setdefault(job, []).append(address)
-        snapshot = JobsSnapshot(
-            cursor=self.cursor, oldest_cursor=0, jobs=jobs,
+        snapshot = KeptEvidence(
+            cursor=self.cursor, jobs=jobs,
             checkpoint_differences={job: self.differences[job] for job in ids if job in self.differences},
             checkpoint_catalogs={request: self.catalogs[request] for request in trains if request in self.catalogs},
             finished_checkpoints={request: self.finished[request] for request in trains if request in self.finished},
             retained_checkpoints={request: self.retained[request] for request in trains if request in self.retained},
             attempt_addresses=named,
-            terminal_train_subjects={
-                job: pin for request in terminal for job, pin in self.terminal.get(request, {}).items()
-            },
         )
-        if held is not None:
-            snapshot["held"] = held
+        if self.held is not None:
+            snapshot["held"] = HeldRequests(
+                requests={request: size for request, size in self.held.items() if request in wanted},
+            )
         return snapshot
 
 
@@ -175,43 +171,51 @@ class KeptHostEvidence:
 
     def read(
         self, host: HostClient, *, project: str, root: str, store_id: str | None,
-        requests: Collection[RequestId], addresses: Collection[str] = (), terminal: Collection[RequestId] = (),
-    ) -> JobsSnapshot:
+        requests: Collection[RequestId], addresses: Collection[str] = (),
+    ) -> KeptEvidence:
         """The Host's evidence of ``requests``: their jobs and the producer jobs their edges name, their checkpoint
-        evidence, the jobs recorded at ``addresses`` and the requests of those jobs, the terminal receipts of the
-        Trains ``terminal``, and what the Host holds for the Store ``store_id``, as of the returned cursor. Raises the
-        Host's error, keeping what it kept."""
+        evidence, the jobs recorded at ``addresses`` and the requests of those jobs, and the size of each output the Host
+        holds for the Store ``store_id``, as of the returned cursor, with no Host-wide totals. Raises the Host's error, keeping what it kept."""
         key = project, root, store_id
         with self._lock:
             evidence = self._kept.get(key)
-        if evidence is None:
-            damage = damaged_digests(ImmutableArtifactBlobProvider(root))
-            snapshot = self._read(host, project, root, store_id, requests, addresses, terminal)
-            evidence = _Evidence(snapshot["cursor"], damage)
-            evidence.apply(snapshot, set(requests) | set(terminal), addresses, terminal)
-            with self._lock:
-                self._kept.setdefault(key, evidence)
+        if evidence is not None:
             with evidence.lock:
-                return evidence.snapshot(requests, addresses, terminal, snapshot.get("held"))
+                touched = host.touched_requests(project=project, after=evidence.cursor, live_store_id=store_id)
+                if "read_again" not in touched:
+                    return self._advance(host, evidence, touched, project, root, store_id, requests, addresses)
+            with self._lock:
+                if self._kept.get(key) is evidence:
+                    del self._kept[key]
+        journal = ImmutableArtifactBlobProvider(root).changes(None).cursor
+        snapshot = self._read(host, project, root, store_id, requests, addresses)
+        evidence = _Evidence(snapshot["cursor"], journal)
+        evidence.apply(snapshot, set(requests), addresses)
+        with self._lock:
+            self._kept.setdefault(key, evidence)
         with evidence.lock:
-            touched = host.touched_requests(
-                project=project, after=evidence.cursor, live_store_id=store_id, held_store=store_id,
-            )
-            changed = set(touched["requests"])
-            asked = set(requests) | set(terminal)
-            damage = damaged_digests(ImmutableArtifactBlobProvider(root))
-            damaged = damage != evidence.damage
-            evidence.forget((evidence.derived if damaged else changed) - asked)
-            read = (set(requests) - evidence.derived) | (changed & asked) | (set(terminal) - evidence.terminal.keys())
-            unread = [address for address in addresses if address not in evidence.addresses]
-            if read or unread:
-                snapshot = self._read(host, project, root, store_id, read, unread, set(terminal) & read)
-                evidence.apply(snapshot, read, unread, set(terminal) & read)
-            if damaged:
-                evidence.compare(host, project, root, store_id, asked - read)
-                evidence.damage = damage
-            evidence.cursor = touched["cursor"]
-            return evidence.snapshot(requests, addresses, terminal, touched.get("held"))
+            return evidence.snapshot(requests, addresses)
+
+    def _advance(
+        self, host: HostClient, evidence: _Evidence, touched: TouchedRequests, project: str, root: str,
+        store_id: str | None, requests: Collection[RequestId], addresses: Collection[str],
+    ) -> KeptEvidence:
+        """Bring ``evidence`` to the cursor of ``touched``, reading again what it names among what is asked."""
+        changed = set(touched["requests"])
+        asked = set(requests)
+        journal = ImmutableArtifactBlobProvider(root).changes(evidence.store)
+        damaged = not isinstance(journal, Changed) or any(name.startswith("integrity/") for name in journal.names)
+        evidence.forget((evidence.derived if damaged else changed) - asked)
+        read = (set(requests) - evidence.derived) | (changed & asked)
+        unread = [address for address in addresses if address not in evidence.addresses]
+        if read or unread:
+            snapshot = self._read(host, project, root, store_id, read, unread)
+            evidence.apply(snapshot, read, unread)
+        if damaged:
+            evidence.compare(host, project, root, store_id, asked - read)
+        evidence.store = journal.cursor
+        evidence.cursor = touched["cursor"]
+        return evidence.snapshot(requests, addresses)
 
     def admitted(
         self, project: str, root: str, launched: Mapping[str, Collection[str]], reused: Mapping[str, str],
@@ -233,13 +237,12 @@ class KeptHostEvidence:
     @staticmethod
     def _read(
         host: HostClient, project: str, root: str, store_id: str | None, requests: Collection[RequestId],
-        addresses: Collection[str], terminal: Collection[RequestId],
+        addresses: Collection[str],
     ) -> JobsSnapshot:
-        asked = sorted(set(requests) | set(terminal))
+        asked = sorted(requests)
         return host.jobs_snapshot(
             project=project, start_host=False, include_launch=True, launch_states=_LAUNCH_READ, requests=asked,
             standing_root=root, checkpoint_progress_root=root, checkpoint_admission=(root, asked),
             attempt_addresses=(root, sorted(addresses)) if addresses else None,
-            terminal_train=(root, sorted(terminal)) if terminal else None,
             live_store_id=store_id, held_store=store_id,
         )

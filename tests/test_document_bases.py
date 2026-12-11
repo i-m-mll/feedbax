@@ -6,10 +6,11 @@ from copy import deepcopy
 from hypothesis import given, strategies as st
 
 from feedbax.contracts.project import Project, apply_differences, diff
-from feedbax.planner.project_plan import ProjectPlanMemo, compile_project
+from feedbax.planner.project_plan import compile_project
 from feedbax.contracts.project_resolution import ResolutionCode
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.application_registry import application_registries
+from tests.support.incremental_compile import Incremental
 
 MASS = "/interior/components/plant/fields/mass"
 SLOT = "/payload/trial_documents/model"
@@ -71,18 +72,18 @@ def test_a_based_document_plans_as_a_root_document_with_its_composed_content():
 def test_an_incremental_plan_follows_the_base_chain():
     data = _data()
     data["documents"]["model-2"]["differences"] = {MASS: {"value": 3.0}}
-    memo = ProjectPlanMemo()
-    first = _requests(compile_project(Project.model_validate(data), application_registries(), memo=memo))
+    incremental = Incremental()
+    first = _requests(incremental(Project.model_validate(data), application_registries()))
 
     _fields(data, "cell")["hidden_size"] = 5
     project = Project.model_validate(data)
-    changed = _requests(compile_project(project, application_registries(), memo=memo))
+    changed = _requests(incremental(project, application_registries()))
     assert changed == _requests(compile_project(project, application_registries()))
     assert changed["other"] != first["other"] and changed["fit"] != first["fit"]
 
     _fields(data, "plant")["mass"] = 5.0
     project = Project.model_validate(data)
-    overridden = _requests(compile_project(project, application_registries(), memo=memo))
+    overridden = _requests(incremental(project, application_registries()))
     assert overridden == _requests(compile_project(project, application_registries()))
     assert overridden["other"] == changed["other"] and overridden["fit"] != changed["fit"]
 

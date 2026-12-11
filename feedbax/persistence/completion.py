@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import BinaryIO, Iterator
 
 from feedbax.host.delivery import current_delivery
-from feedbax.host.protocol import TRAINING_ENTRYPOINT
 from feedbax._secure_fs import (
     SecurePathRigor,
     open_directory_chain,
@@ -35,24 +34,6 @@ def read_completion_bindings() -> dict:
     if hashlib.sha256(raw).hexdigest() != pinned.sha256:
         raise CompletionFileError("Host completion binding changed after assignment.")
     return strict_json_loads(raw)
-
-
-def train_source_slots(launch: dict) -> frozenset[str] | None:
-    if launch.get("warm_entrypoint") != TRAINING_ENTRYPOINT:
-        return None
-    payload = launch["payload"]
-    if not (payload.get("canonical_request") or {}).get("checkpoint"):
-        return None
-    value = payload["spec"].get("checkpoint_initialization")
-    if value == "initialize_from":
-        return frozenset({"model"})
-    from feedbax.contracts.request_specs import TrainContinuation
-
-    try:
-        policy = TrainContinuation.model_validate(value)
-    except ValueError as error:
-        raise CompletionFileError("Invalid Train checkpoint carryover policy") from error
-    return frozenset({"model", "extra"} if policy.state == "preserve" else {"model"})
 
 
 def completion_checkpoint(root: Path, checkpoint: dict) -> PublishedTrainingCheckpoint:
@@ -123,7 +104,7 @@ def completion_file(root: Path, relative: str) -> Iterator[tuple[BinaryIO, int]]
 
 
 def verify_completion_files(
-    root: Path, binding: dict, *, train_slots: frozenset[str] | None = None, checkpoint_model: bool = False,
+    root: Path, binding: dict, *, checkpoint_model: bool = False,
 ) -> None:
     """Rehash the producer-attested immutable byte closure before delivery."""
     try:
@@ -131,13 +112,9 @@ def verify_completion_files(
         if not root.is_absolute() or not isinstance(files, list) or not files:
             raise CompletionFileError("Completion requires an absolute root and file evidence.")
         store = ImmutableArtifactBlobProvider(root)
-        slots = _checkpoint_slot_paths(root, binding) if checkpoint_model or train_slots is not None else {}
-        selected = train_slots if train_slots is not None else frozenset({"model"})
-        ignored = {
-            path.as_posix() for name, path in slots.items()
-            if name not in selected
-        }
-        retained = {path.as_posix() for name, path in slots.items() if name in selected}
+        slots = _checkpoint_slot_paths(root, binding) if checkpoint_model else {}
+        ignored = {path.as_posix() for name, path in slots.items() if name != "model"}
+        retained = {path.as_posix() for name, path in slots.items() if name == "model"}
         paths = set()
         for item in files:
             relative = item["path"]

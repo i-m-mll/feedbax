@@ -3,12 +3,15 @@
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
+import sqlite3
 import sys
 
 import pytest
 
-from feedbax.host import AdmissionItem, HostError, Job, Launch
+from feedbax.contracts.refusal import Refused
+from feedbax.host import AdmissionItem, Job, Launch
 from feedbax.host.protocol import TRAINING_ENTRYPOINT
+from feedbax.host.ladder import _BEFORE_LADDER
 from feedbax.host.store import Store, dump
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 
@@ -67,31 +70,31 @@ def test_same_store_attaches_across_folders_and_another_store_admits(tmp_path, e
         assert distinct["id"] == other_store.id
 
 
-def test_upgrade_keeps_existing_activity_and_fences_preexisting_live_collisions(tmp_path, monkeypatch):
+def test_upgrade_keeps_existing_activity_and_fences_preexisting_live_collisions(tmp_path):
     store = ImmutableArtifactBlobProvider(tmp_path / "shared")
     store_id = store.store_id
     db_path = tmp_path / "host.sqlite3"
     first = train("first", "folder-a", tmp_path / "a", store)
     second = train("second", "folder-b", tmp_path / "b", store)
-    with monkeypatch.context() as previous:
-        previous.setattr(Store, "_upgrade_job_keys", lambda _: None)
-        host = Store(db_path)
-        with closing(host.db), host.db:
-            host.db.execute("""
-                CREATE UNIQUE INDEX one_live_job ON jobs(project, request)
-                WHERE state IN ('queued','assigned','running','stopping')
-            """)
-            for job in (first, second):
-                launch = AdmissionItem(job.id, job).to_payload()["job"]["launch"]
-                host.db.execute(
-                    "INSERT INTO jobs(id, project, request, launch, slot, data) VALUES (?,?,?,?,?,?)",
-                    (job.id, job.project, job.request, dump(launch), "compute", "{}"),
-                )
-                host.append(host.get(job.id), "queued", {})
+    with closing(sqlite3.connect(db_path)) as before, before:
+        before.executescript(_BEFORE_LADDER)
+        before.execute("""
+            CREATE UNIQUE INDEX one_live_job ON jobs(project, request)
+            WHERE state IN ('queued','assigned','running','stopping')
+        """)
+        for job in (first, second):
+            launch = AdmissionItem(job.id, job).to_payload()["job"]["launch"]
+            before.execute(
+                "INSERT INTO jobs(id, project, request, launch, slot, data) VALUES (?,?,?,?,?,?)",
+                (job.id, job.project, job.request, dump(launch), "compute", "{}"),
+            )
+            before.execute(
+                "INSERT INTO events(job, project, kind, data, time) VALUES (?,?,'queued','{}',0)", (job.id, job.project),
+            )
 
     host = Store(db_path)
     with closing(host.db):
-        assert [event["job_id"] for event in host.events(0, [second.project], 10)["events"]] == [second.id]
+        assert [event["job_id"] for event in host.events({"instance": host.instance, "position": 0}, [second.project], 10)["events"]] == [second.id]
         observed = host.jobs_snapshot(
             project="folder-c", request=REQUEST, job_id=None, include_launch=False, live_store_id=store_id,
         )
@@ -117,6 +120,6 @@ def test_checkpoint_export_refuses_replacement_store_at_the_same_path(tmp_path):
 
         root.rename(tmp_path / "original")
         assert ImmutableArtifactBlobProvider(root).store_id != original_id
-        with pytest.raises(HostError, match="belongs to a different Store") as refused:
+        with pytest.raises(Refused, match="belongs to a different Store") as refused:
             host.checkpoint_for_export(**export)
-        assert refused.value.code == "checkpoint_unavailable"
+        assert refused.value.refusals[0].code == "checkpoint_unreadable"

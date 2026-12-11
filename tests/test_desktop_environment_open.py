@@ -19,6 +19,7 @@ import psutil
 import pytest
 
 from feedbax.backends import end_group
+from feedbax.contracts.refusal import Refused
 from feedbax.desktop import backends
 from feedbax.desktop.backends import BackendRecord, Backends
 from feedbax.desktop.control import Endpoint, _LocalConnection, call, call_ticket
@@ -35,6 +36,7 @@ from tests.support.checked_runs import checked_train_runs
 from tests.support.environment_project import OPERATION, PACKAGE_SOURCE, analysis_step, environment_project
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
+from tests.support.refusals import placed
 from tests.support.uvicorn_thread import serving
 from tests.support.run_project_runtime import _fake_uv, install_package, _interpreter, uv_project
 from tests.support.application_registry import application_registries
@@ -123,7 +125,7 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
         }
 
     monkeypatch.setattr(backends, "project_environment", resolve)
-    monkeypatch.setattr(backends, "require_matching_host", lambda host: None)
+    monkeypatch.setattr(backends, "require_matching_host", lambda host, expected: None)
     monkeypatch.setattr(backends, "BackendProcess", Process)
     monkeypatch.setattr(backends, "call_control", represented)
     monkeypatch.setattr(backends, "call_ticket", respond)
@@ -205,7 +207,7 @@ def test_a_ticket_waits_for_a_starting_backend_until_it_exits_and_then_names_its
     monkeypatch.setattr(backends, "project_environment", lambda project, **_: UvProject(
         environment_root(project), Path(sys.executable), tmp_path / "feedbax", {"package": "", "sha256": "current"},
     ))
-    monkeypatch.setattr(backends, "require_matching_host", lambda host: None)
+    monkeypatch.setattr(backends, "require_matching_host", lambda host, expected: None)
     monkeypatch.setattr(backends, "BackendProcess", Process)
     monkeypatch.setattr(backends, "call_ticket", calling)
     supervisor = Backends(paths, release)
@@ -227,8 +229,9 @@ def test_a_ticket_waits_for_a_starting_backend_until_it_exits_and_then_names_its
         exits.set()
         waiting.join(HANG_SECONDS)
         (refused,) = outcome
-        assert isinstance(refused, backends.TicketRefused)
-        assert (refused.fault, refused.status) == (backends.TicketFault.BACKEND_EXITED, 3)
+        assert isinstance(refused, Refused)
+        (exited,) = refused.refusals
+        assert (exited.code, exited.status) == ("backend_exited", 3)
     finally:
         exits.set()
         waiting.join(HANG_SECONDS)
@@ -265,7 +268,7 @@ def test_opening_streams_before_backend_ready_and_syncs_only_after_an_edit(tmp_p
         def close(self):
             pass
 
-    def check_host(_host):
+    def check_host(_host, _expected):
         assert host_ready.wait(HANG_SECONDS)
 
     source = host_source()
@@ -304,7 +307,8 @@ def test_opening_streams_before_backend_ready_and_syncs_only_after_an_edit(tmp_p
                 backend_ready.set()
                 connection.close()
 
-            assert calls.read_text().splitlines() == ["lock", "workspace", "sync"]
+            compiled = ["lock", "workspace", "sync", "sync"]
+            assert calls.read_text().splitlines() == compiled
             connection = _LocalConnection(address, timeout=HANG_SECONDS)
             try:
                 connection.request(
@@ -314,12 +318,12 @@ def test_opening_streams_before_backend_ready_and_syncs_only_after_an_edit(tmp_p
                     assert [json.loads(line)["state"] for line in response][1:] == ["ready"]
             finally:
                 connection.close()
-            assert calls.read_text().splitlines() == ["lock", "workspace", "sync"]
+            assert calls.read_text().splitlines() == compiled
 
             lock = folder.parent / "uv.lock"
             lock.write_bytes(lock.read_bytes() + b"\n")
             call_ticket(address, body, timeout=HANG_SECONDS)
-            assert calls.read_text().splitlines() == ["lock", "workspace", "sync"] * 2
+            assert calls.read_text().splitlines() == [*compiled, "lock", "workspace", "sync"]
 
             lock.write_bytes(lock.read_bytes() + b"\n")
             secret = "uv's internal diagnostic"
@@ -516,7 +520,7 @@ def test_desktop_project_backend_runs_its_package_and_keeps_the_open_window_thro
                     return None
                 return (
                     any(row["key"]["step"] == "again" for row in plan["rows"])
-                    and not any(problem["step"] == "again" for problem in plan["problems"])
+                    and not any(placed(problem, "step") == "again" for problem in plan["problems"])
                 )
 
             wait_until(updated)

@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Annotated, NamedTuple
+from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Body, Query, Request, Response
 
 from feedbax.contracts.base import diagnostic_detail
-from feedbax.contracts.authored_arrays import AuthoredArrayBudgetError
-from feedbax.contracts.canonical_json import CanonicalJsonError
 from feedbax.contracts.expression_site import ExpressionPartSite
+from feedbax.contracts.refusal import ProjectFileUnavailable, ProjectInvalid, Refused, ReplayRefused, TrialViewUnavailable
 from feedbax.contracts.model_edit import (
     EvaluateModelRequest, EvaluateModelState,
     ModelAttachmentDefaults, ModelAttachmentDefaultsRequest,
@@ -34,7 +33,6 @@ from feedbax.contracts.studio_authoring import (
     StudioTrainStartRequest,
 )
 from feedbax.contracts.studio_project import (
-    StudioAuthoredFileRevisionsUnavailable,
     StudioAuthoredFiles,
     StudioAuthoredFilesRead,
     StudioMemberCommand,
@@ -44,6 +42,7 @@ from feedbax.contracts.studio_project import (
     StudioPresentationWrite,
     StudioProjectCreateFiles,
     StudioProjectDocument,
+    StudioProjectOpened,
     StudioProjectExample,
     StudioProjectExamples,
     StudioProjectList,
@@ -51,12 +50,14 @@ from feedbax.contracts.studio_project import (
     StudioProjectPatch,
     StudioProjectPatchBatch,
     StudioProjectRename,
+    StudioProjectMembers,
+    StudioProjectMembersRead,
     StudioProjectReplay,
-    StudioProjectRevision,
     StudioProjectSnapshot,
 )
 from feedbax.contracts.studio_sets import (
-    StudioSetEdit, StudioSetEditRequest, StudioSetsOffered, StudioSetsOfferedRequest, StudioSetView, StudioSetViewRequest,
+    StudioSetEdit, StudioSetEditRequest, StudioSetMembers, StudioSetMembersRequest, StudioSetsOffered,
+    StudioSetsOfferedRequest, StudioSetView, StudioSetViewRequest,
 )
 from feedbax.contracts.studio_trials import (
     StudioDocumentChoice, StudioDocumentChoiceRequest, StudioTrialAuthoring, StudioTrialAuthoringRequest, StudioTrialExpressionMenuRequest,
@@ -70,13 +71,10 @@ from feedbax.contracts.studio_scene import (
     StudioSceneGeometryResponse,
 )
 from feedbax.contracts.studio_field import ModelFieldRequest, ModelFieldResponse, TrainFieldRequest, TrainFieldResponse
+from feedbax.web.services.job_activity import studio_cursor
 from feedbax.web.services.project_folder import (
-    ProjectFileExists,
-    ProjectFileRevisionUnavailable,
     ProjectFolderInvalid,
-    ProjectFolderNotFound,
-    ProjectFolderService,
-    ProjectRevisionConflict,
+    revision_changed,
 )
 
 
@@ -87,34 +85,8 @@ _NO_STORE = {"Cache-Control": "no-store"}
 def _project_response[Result](response: Response, operation: Callable[[], Result]) -> Result:
     try:
         snapshot = operation()
-    except ProjectFolderNotFound as exc:
-        raise HTTPException(404, detail=str(exc), headers=_NO_STORE) from exc
-    except (ProjectFolderInvalid, CanonicalJsonError, AuthoredArrayBudgetError) as exc:
-        raise HTTPException(422, detail=str(exc), headers=_NO_STORE) from exc
-    except ProjectRevisionConflict as exc:
-        raise HTTPException(
-            409,
-            detail={"message": str(exc), "current": exc.current, "resource": exc.resource},
-            headers=_NO_STORE,
-        ) from exc
-    except ProjectFileExists as exc:
-        raise HTTPException(
-            409,
-            detail={"code": "authored_file_exists", "message": f"An authored file already exists at {exc}."},
-            headers=_NO_STORE,
-        ) from exc
-    except ProjectFileRevisionUnavailable as exc:
-        detail = StudioAuthoredFileRevisionsUnavailable(code="file_revision_unavailable", addresses=exc.addresses)
-        raise HTTPException(409, detail=detail.model_dump(mode="json"), headers=_NO_STORE) from exc
     except OSError as exc:
-        raise HTTPException(
-            503,
-            detail={
-                "code": "project_file_unavailable",
-                "message": "Project file operation could not be confirmed.",
-            },
-            headers=_NO_STORE,
-        ) from exc
+        raise Refused(ProjectFileUnavailable()) from exc
     response.headers.update(_NO_STORE)
     return snapshot
 
@@ -287,6 +259,15 @@ def read_set_view(
     )
 
 
+@router.post("/{project_id}/authoring/set-members")
+def read_set_members(
+    project_id: ProjectName, body: StudioSetMembersRequest, request: Request, response: Response,
+) -> StudioSetMembers:
+    from feedbax.web.services.set_authoring import set_members
+
+    return _project_response(response, lambda: set_members(request.app.state.project_folders, project_id, body))
+
+
 @router.post("/{project_id}/authoring/sets-offered")
 def read_sets_offered(
     project_id: ProjectName, body: StudioSetsOfferedRequest, request: Request, response: Response,
@@ -329,13 +310,6 @@ def choose_document(
     ))
 
 
-def _trial_view_unavailable() -> HTTPException:
-    return HTTPException(
-        409, detail={"code": "trial_view_unavailable", "message": "Reload trial authoring before requesting another expression menu."},
-        headers=_NO_STORE,
-    )
-
-
 @router.post("/{project_id}/authoring/trials/expression-menu")
 def read_trial_expression_menu(
     project_id: ProjectName, body: StudioTrialExpressionMenuRequest, request: Request, response: Response,
@@ -346,7 +320,7 @@ def read_trial_expression_menu(
         functions = request.app.state.bootstrap_state.bundle.expression_functions
         part = folders.trial_views.menu(project_id, body, functions)
         if part is None:
-            raise _trial_view_unavailable()
+            raise Refused(TrialViewUnavailable())
         return part
 
     return _project_response(response, read)
@@ -368,7 +342,6 @@ def read_scene_geometry(
     project_id: ProjectName, body: StudioSceneGeometryRequest, request: Request, response: Response,
 ) -> StudioSceneGeometryResponse:
     from feedbax.contracts.studio_scene import ScenePlannedRequest, SceneRecordedRequest
-    from feedbax.jobs import JobConflict, JobNotFound
     from feedbax.planner.project_plan import RunKey
     from feedbax.studio.scene_geometry import planned_scene_pose, prepare_scene_geometry
     from feedbax.web.services.trial_authoring import read_run_trial_sample
@@ -377,7 +350,7 @@ def read_scene_geometry(
         folders = request.app.state.project_folders
         snapshot = folders.read(project_id)
         if snapshot.revision != body.revision:
-            raise ProjectRevisionConflict("project", snapshot.revision)
+            raise revision_changed("project", snapshot.revision)
         bundle = request.app.state.bootstrap_state.bundle
         planned = retained = None
         try:
@@ -398,10 +371,8 @@ def read_scene_geometry(
                 snapshot.project, body.document_id, body.draw, bundle,
                 planned=planned, retained=retained,
             )
-        except JobNotFound as error:
-            raise HTTPException(404, detail="No retained Evaluate result for this Scene.", headers=_NO_STORE) from error
-        except (ValueError, JobConflict) as error:
-            raise ProjectFolderInvalid(diagnostic_detail(error)) from error
+        except ValueError as error:
+            raise Refused(ProjectInvalid(detail=diagnostic_detail(error))) from error
         return StudioSceneGeometryResponse(
             project_id=project_id, revision=body.revision, document_id=body.document_id, drawn=drawn,
         )
@@ -431,25 +402,33 @@ def patch_project(
     request: Request,
     response: Response,
     background: BackgroundTasks,
-) -> StudioProjectSnapshot:
+) -> StudioProjectMembers:
     folders = request.app.state.project_folders
-    snapshot = _project_response(response, lambda: folders.patch_snapshot(project_id, body))
-    background.add_task(_compile_saved_revision, folders, project_id, snapshot.revision)
-    return snapshot
+    saved = _project_response(response, lambda: folders.patch(project_id, body))
+    background.add_task(_compile_saved_revision, folders, project_id, saved.revision)
+    return saved
+
+
+@router.post("/{project_id}/members", response_model_exclude_unset=True)
+def read_project_members(
+    project_id: ProjectName, body: StudioProjectMembersRead, request: Request, response: Response,
+) -> StudioProjectMembers:
+    """The members of the files a change of the window's stream named, at the revision it named."""
+    return _project_response(response, lambda: request.app.state.project_folders.members(project_id, body))
 
 
 def _compile_saved_revision(folders, project_id: str, revision: str) -> None:
     """Start a revision's compile as soon as it is written, so the requests that follow the edit find it compiling."""
     try:
         folders.plan_progress(project_id, revision=revision)
-    except (ProjectFolderNotFound, ProjectFolderInvalid, ProjectRevisionConflict, OSError):
+    except (ProjectFolderInvalid, Refused, OSError):
         pass  # The window's own read of the plan reports the failure, or a later write replaced the revision.
 
 
 @router.post("/{project_id}/history/replay", response_model_exclude_unset=True)
 def replay_project(
     project_id: ProjectName, body: StudioProjectReplay, request: Request, response: Response,
-) -> StudioProjectSnapshot:
+) -> StudioProjectMembers:
     return _project_response(
         response, lambda: request.app.state.project_folders.replay(project_id, body)
     )
@@ -533,7 +512,7 @@ def read_evaluate_model(
             ).state,
         )
     except (KeyError, ValueError) as error:
-        raise HTTPException(422, detail=diagnostic_detail(error), headers=_NO_STORE) from error
+        raise Refused(ReplayRefused(detail=diagnostic_detail(error))) from error
 
 
 @router.put("/{project_id}/presentation", response_model_exclude_unset=True)
@@ -542,7 +521,7 @@ def put_project_presentation(
     body: StudioPresentationWrite,
     request: Request,
     response: Response,
-) -> StudioProjectSnapshot:
+) -> StudioProjectMembers:
     return _project_response(
         response, lambda: request.app.state.project_folders.write_presentation(project_id, body)
     )
@@ -573,10 +552,7 @@ def new_project(body: StudioProjectNew, request: Request, response: Response) ->
     return document
 
 
-@router.post(
-    "/{project_id}/loaded-models/import", status_code=201,
-    responses={422: {"model": StudioLoadedModelImportResult}},
-)
+@router.post("/{project_id}/loaded-models/import", status_code=201)
 def import_model_archive(
     project_id: ProjectName, query: Annotated[StudioLoadedModelImportQuery, Query()],
     raw: Annotated[bytes, Body(media_type="application/octet-stream")],
@@ -586,7 +562,7 @@ def import_model_archive(
 
     result = _project_response(response, lambda: import_loaded_model(request.app.state.project_folders, project_id, query, raw))
     if result.root.status != "imported":
-        response.status_code = 422
+        response.status_code = 200
     return result
 
 
@@ -610,14 +586,20 @@ def delete_project(project_id: ProjectName, request: Request, response: Response
 
 
 @router.get("/{project_id}/open", response_model_exclude_unset=True)
-def open_project(project_id: ProjectName, request: Request, response: Response) -> StudioProjectDocument:
-    return _project_response(response, lambda: request.app.state.project_folders.open(project_id))
+def open_project(project_id: ProjectName, request: Request, response: Response) -> StudioProjectOpened:
+    cursor = studio_cursor(request.app.state.journal.cursor)
+
+    def opened() -> StudioProjectOpened:
+        document = request.app.state.project_folders.open(project_id)
+        return StudioProjectOpened(configuration=document.configuration, snapshot=document.snapshot, cursor=cursor)
+
+    return _project_response(response, opened)
 
 
 @router.post("/{project_id}/rename", response_model_exclude_unset=True)
 def rename_project(
     project_id: ProjectName, body: StudioProjectRename, request: Request, response: Response
-) -> StudioProjectDocument:
+) -> StudioProjectMembers:
     return _project_response(
         response, lambda: request.app.state.project_folders.rename(project_id, body)
     )
@@ -626,7 +608,7 @@ def rename_project(
 @router.post("/{project_id}/files", status_code=201, response_model_exclude_unset=True)
 def create_project_file(
     project_id: ProjectName, body: StudioProjectCreateFiles, request: Request, response: Response,
-) -> StudioProjectDocument:
+) -> StudioProjectMembers:
     return _project_response(
         response, lambda: request.app.state.project_folders.create_files(project_id, body)
     )
@@ -655,42 +637,3 @@ def command_project_member(
     return _project_response(
         response, lambda: request.app.state.project_folders.member_command(project_id, body)
     )
-
-
-class FolderChanges(NamedTuple):
-    revisions: list[StudioProjectRevision]
-    """The folders whose saved revision changed."""
-    unreadable: list[str]
-    """The folders that could be read and now cannot."""
-
-
-class ProjectRevisionWatch:
-    """Reconcile one connection's folder revisions against current file observations."""
-
-    def __init__(self, service: ProjectFolderService, folders: tuple[str, ...]) -> None:
-        self._service = service
-        self._folders = folders
-        self._fingerprints: dict[str, object] = {}
-        self._revisions: dict[str, StudioProjectRevision] = {}
-        self._unreadable: set[str] = set()
-
-    def changed(self) -> FolderChanges:
-        revisions, unreadable = [], []
-        for folder in self._folders:
-            try:
-                fingerprint = self._service.fingerprint(folder)
-                if fingerprint == self._fingerprints.get(folder):
-                    continue
-                revision = self._service.revision(folder)
-            except (ProjectFolderInvalid, OSError):
-                self._fingerprints.pop(folder, None)
-                if folder not in self._unreadable:
-                    self._unreadable.add(folder)
-                    unreadable.append(folder)
-                continue
-            self._unreadable.discard(folder)
-            self._fingerprints[folder] = fingerprint
-            if revision != self._revisions.get(folder):
-                self._revisions[folder] = revision
-                revisions.append(revision)
-        return FolderChanges(revisions, unreadable)

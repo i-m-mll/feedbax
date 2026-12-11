@@ -16,12 +16,14 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from feedbax.contracts.refusal import Refused
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.execution_target import SessionTargetProfile
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import ProjectConfiguration, dump_text_project
-from feedbax.host import HostClient, HostError
+from feedbax.host import HostClient
 from feedbax.host.session import initialize_session
+from feedbax.jobs import held_activity
 from feedbax.orchestration.session import KeepOpen, ProviderResource, SessionError, SessionRealization
 from feedbax.orchestration.session_jobs import ApprovedSessionRuns, freeze_saved_delegation
 from feedbax.orchestration.targets import TargetRegistry
@@ -35,7 +37,7 @@ from feedbax.web.services.remote_runs import ProjectRemoteRuns, StudioRemoteRuns
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, venue_attach
 from tests.support.store_transport import loopback_connection, loopback_store
 from tests.support.canonical_evaluate_admission import managed_evaluation_definition
-from tests.support.host import HELD_UNTIL_STOPPED, admit, run_job, wait_until
+from tests.support.host import HELD_UNTIL_STOPPED, admit, run_job, wait_until, stream_start
 from tests.support.inline_host import inline_host_at
 from tests.support.hang import HANG_SECONDS
 from tests.support.session_rehearsal import EVALUATE, PROJECT, TRAIN, _authorization, _driver, _jobs, _request, terminal_without_rpc
@@ -164,7 +166,7 @@ def test_remote_stop_accepts_before_contacting_the_venue(local_host, tmp_path, m
             ended = {
                 id_: (row["status"], row["reason"], row["outcome"]) for id_, row in rows.items() if row["ended_at_ms"]
             }
-            assert not ended, (ended, venue.events()["events"])
+            assert not ended, (ended, venue.events(stream_start(venue))["events"])
             submitted = {id_: row["submitted_at_ms"] for id_, row in rows.items()}
             accepting = True
             body = {"job_ids": ids, "mode": "force"}
@@ -184,7 +186,7 @@ def test_remote_stop_accepts_before_contacting_the_venue(local_host, tmp_path, m
             assert {id_: row["status"] for id_, row in rows.items()} == dict.fromkeys(ids, "stopped")
             venue_times = {
                 (event["job_id"], event["kind"]): int(event["time"] * 1000)
-                for event in venue.events()["events"] if event["job_id"] in ids
+                for event in venue.events(stream_start(venue))["events"] if event["job_id"] in ids
             }
             for id_, row in rows.items():
                 assert row["submitted_at_ms"] == submitted[id_] == venue_times[id_, "queued"]
@@ -285,7 +287,7 @@ def test_session_rehearses_saved_train_and_evaluate_after_controller_exit(host, 
         assert len(first["events"]) == 1
         reconnected = attach(_driver(controller_root, provider), request.id)
         second = reconnected.poll(limit=1)
-        assert second["events"][0]["cursor"] > first["cursor"]
+        assert second["events"][0]["cursor"] > first["cursor"]["position"]
         assert len(reconnected.host.jobs()) == 2
         with TestClient(create_app(projects_dir=folders.root, targets=registry)) as client:
             response = client.post(f"/api/projects/{project_id}/train-runs", json={
@@ -293,9 +295,9 @@ def test_session_rehearses_saved_train_and_evaluate_after_controller_exit(host, 
                 "token": "elsewhere", "target": profile.id,
             })
             assert response.status_code == 409, response.text
-        with pytest.raises(HostError) as busy:
+        with pytest.raises(Refused) as busy:
             driver.close(request.id)
-        assert busy.value.code == "session_busy"
+        assert busy.value.refusals[0].code == "session_busy"
 
         reconnected.poll()
         attempts = reconnected.host.jobs_snapshot(include_launch=True)["jobs"]
@@ -330,20 +332,18 @@ def test_session_rehearses_saved_train_and_evaluate_after_controller_exit(host, 
         assert not resumed.host.session_status()["pending"]
         local_jobs = _jobs(host)
         for attempt in attempts:
-            mirrored = local_jobs.mirror_session_attempt(
-                attempt, project=project_id, store=destination_store, project_root=local_plan.project_root,
-            ).activity
+            mirrored = held_activity(attempt, destination_store)
             assert mirrored.target == state.placement
             assert (mirrored.submitted_at_ms, mirrored.ended_at_ms) == (attempt["submitted_at_ms"], attempt["ended_at_ms"])
 
         adopted = _driver(tmp_path / "new-controller", provider)
         assert adopted.adopt(request, authorization, adoption_token=adoption).epoch == state.epoch + 1
-        with pytest.raises(HostError) as stale:
+        with pytest.raises(Refused) as stale:
             reconnected.host.stop((train_id,), "force")
-        assert stale.value.code == "session_fenced"
-        with pytest.raises(HostError) as stale:
+        assert stale.value.refusals[0].code == "session_fenced"
+        with pytest.raises(Refused) as stale:
             driver.close(request.id)
-        assert stale.value.code == "session_fenced"
+        assert stale.value.refusals[0].code == "session_fenced"
         assert set(provider.inventory()) == {state.venue, secret, other, foreign}
 
         make_client = provider.client

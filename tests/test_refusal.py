@@ -1,0 +1,82 @@
+"""Refusals: declared codes, and validation failures read as refusals at their places."""
+
+from typing import Literal
+
+import pytest
+from pydantic import BaseModel, Field, ValidationError
+
+from feedbax.contracts.refusal import (
+    Place, Refusal, TextTooLong, ValueBelowMinimum, ValueMissing, ValueNotOneOf, invalid_values,
+)
+
+
+def test_a_text_that_names_no_parameter_fails_at_declaration() -> None:
+    """Caught: a code whose text has a slot no parameter fills, which the page and ``feedbax`` could not print."""
+    with pytest.raises(TypeError, match="limit"):
+        class _Unfilled(Refusal, code="test_unfilled", text="Must be under {limit}."):
+            bound: int
+
+
+def test_a_parameter_of_plain_text_fails_at_declaration() -> None:
+    """Caught: a parameter that carries a sentence, which would reach the reader unconverted."""
+    with pytest.raises(TypeError, match="reason"):
+        class _Sentence(Refusal, code="test_sentence", text="Refused: {reason}"):
+            reason: str
+
+
+class _Settings(BaseModel):
+    rate: float = Field(ge=0)
+    mode: Literal["fast", "slow"]
+    label: str = Field(max_length=4)
+    seed: int
+
+
+def test_validation_failures_are_refusals_at_their_places() -> None:
+    """Caught: a failure read with the wrong code or bound, or placed outside the document that held the value."""
+    with pytest.raises(ValidationError) as caught:
+        _Settings.model_validate({"rate": -1, "mode": "medium", "label": "too long"})
+    at = Place(step="train", row="r0", file="steps/train.json", pointer="/settings")
+    refusals = invalid_values(caught.value, at)
+
+    assert refusals == (
+        ValueBelowMinimum(minimum=0, at=at.model_copy(update={"pointer": "/settings/rate"})),
+        ValueNotOneOf(choices=("fast", "slow"), at=at.model_copy(update={"pointer": "/settings/mode"})),
+        TextTooLong(maximum=4, at=at.model_copy(update={"pointer": "/settings/label"})),
+        ValueMissing(at=at.model_copy(update={"pointer": "/settings/seed"})),
+    )
+    assert all(refusal.line().startswith("train@r0 steps/train.json/settings/") for refusal in refusals)
+
+
+SERVER_TEXT_CODES = frozenset({
+    "admission_rejected", "ambiguous_run", "authored_graph_variation", "bad_external_content", "bad_pointer",
+    "bad_reference", "blocked_input", "cannot_resume", "cannot_run", "checkpoint_misfit", "command_failed",
+    "document_cycle", "expression_arity", "expression_cycle", "expression_duplicate_name", "expression_length_budget",
+    "expression_level_too_fine", "expression_list_count", "expression_missing_limit", "expression_out_of_scope",
+    "expression_parse", "expression_plugin_missing", "expression_structure", "expression_type_mismatch",
+    "expression_unbounded_length", "expression_unit_mismatch", "expression_unknown_function", "expression_unknown_name",
+    "invalid_arguments", "invalid_delta", "invalid_document", "invalid_payload",
+    "invalid_project_input", "invalid_sweep", "job_conflict", "missing_authority", "missing_document",
+    "missing_package", "missing_step", "model_edit_refused", "model_owner_unsupported", "models_differ",
+    "not_an_operation",
+    "package_unavailable", "packages_unloadable", "project_invalid", "read_by_heavy_step", "release_refused",
+    "retirement_refused", "rule_refused", "service_failed", "set_field_invalid", "side_run_is_a_row", "side_run_kind",
+    "side_run_live", "side_run_path", "step_changed", "step_cycle", "store_check_refused", "store_refused",
+    "studio_not_running", "studio_unreachable", "unbound_required", "undeclared_metric",
+    "unknown_address", "unknown_result", "unknown_row", "unknown_run", "unknown_schema", "unknown_selector",
+    "unknown_side_run", "unsupported_plan",
+    "folder_busy", "folder_refused", "help_edit_refused", "replay_refused", "session_refused",
+    "admission_changed", "checkpoint_unreadable", "collected_attempt_unreadable", "host_database_unconvertible",
+    "runtime_unavailable", "store_unreadable",
+})
+"""The codes whose text is still a sentence the server wrote. A code leaves this list when its sentence becomes
+parameters; no code joins it except one that passes on another record's sentence by the plan (the launcher's, a machine session's, a help edit's, a replay's, and the Host's Store reads)."""
+
+
+def test_no_new_code_states_its_problem_in_server_text() -> None:
+    import feedbax.contracts.jobs  # noqa: F401 -- declares the refusals its records carry
+    import feedbax.contracts.project_resolution  # noqa: F401
+    from feedbax.contracts.refusal import declared_refusals
+
+    server = {code for code, record in declared_refusals().items() if "server" in record.slots.values()}
+    assert server <= SERVER_TEXT_CODES, sorted(server - SERVER_TEXT_CODES)
+    assert SERVER_TEXT_CODES <= declared_refusals().keys(), sorted(SERVER_TEXT_CODES - declared_refusals().keys())

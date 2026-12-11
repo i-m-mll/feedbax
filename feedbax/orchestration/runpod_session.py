@@ -14,6 +14,7 @@ from uuid import UUID
 
 from pydantic import Field, field_validator, model_validator
 
+from feedbax.contracts.refusal import HostDisconnected, HostUnanswered, Refused
 from feedbax.contracts import strict_json
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.strict_json import strict_json_loads, strict_model_validate_json
@@ -21,7 +22,7 @@ from feedbax.contracts.worker_environment import worker_environment
 from feedbax.host import watchdog
 from feedbax.host.client import HostClient, StdioAttachment
 from feedbax.host.io import private_directory
-from feedbax.host.protocol import HostError, JsonObject, SessionAccess
+from feedbax.host.protocol import JsonObject, SessionAccess
 from feedbax.orchestration import repo_tree, runpod_bootstrap
 from feedbax.orchestration.project_lock import REMOTE_GROUP, ProjectLock, seal_project_lock
 from feedbax.orchestration.repo_snapshot import (
@@ -253,7 +254,7 @@ class RunPodSessionProvider:
             )
         except SessionOpeningFailed:
             raise
-        except (SessionError, OSError, RepoSnapshotError, ValueError) as error:
+        except (SessionError, Refused, OSError, RepoSnapshotError, ValueError) as error:
             raise SessionOpeningFailed(f"RunPod realization failed: {error}") from error
 
     def _realize(
@@ -356,8 +357,8 @@ class RunPodSessionProvider:
                 remaining()
                 host.policy(compute=compute_slots)
                 return realized
-            except HostError as error:
-                if error.code != "disconnected":
+            except Refused as refused:
+                if not isinstance(refused.refusals[0], (HostDisconnected, HostUnanswered)):
                     raise
                 time.sleep(min(.05, remaining(), max(0, ping_deadline - time.monotonic())))
 

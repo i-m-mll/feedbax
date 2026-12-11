@@ -229,9 +229,10 @@ def _run_everything(root: Path, steps: int) -> None:
             })
             if submitted.status_code != 202:
                 raise RuntimeError(submitted.text)
-            cursor = 0
+            cursor = None
             while any(job["outcome"] is None for job in host.jobs()):
-                cursor = host.events(cursor, limit=1000, wait=1.0)["head"]
+                page = host.events(cursor, limit=1000, wait=1.0)
+                cursor = page["head"] if "head" in page else page["cursor"]
             failed = [job["outcome"] for job in host.jobs() if job["state"] != "succeeded"]
             if failed:
                 raise RuntimeError(json.dumps(failed, default=str))

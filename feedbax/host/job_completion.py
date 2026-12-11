@@ -20,7 +20,6 @@ from feedbax.contracts.manifest import (
 )
 from feedbax.contracts.request_refs import ContentRef
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
-from feedbax.persistence.checkpoint_selection import selected_coordinates, verify_dependency_files
 from feedbax.persistence.completion import (
     CompletionFileError, completion_checkpoint, completion_file, read_completion_bindings, verify_completion_files,
 )
@@ -151,7 +150,8 @@ def verify_training_completion(
             raise CompletionFileError("Completion receipt id does not identify this attempt.")
         binding_path = training_binding_path(root, producer_job_id)
         binding_raw = _read_exact(root, binding_path, binding_sha256)
-        if StoredTrainBinding.model_validate_json(binding_raw) != StoredTrainBinding.from_launch(launch):
+        stored = StoredTrainBinding.model_validate_json(binding_raw)
+        if StoredTrainBinding.from_launch(stored.launch(ImmutableArtifactBlobProvider(root))) != StoredTrainBinding.from_launch(launch):
             raise CompletionFileError("Completion does not match the producer's admitted input.")
         receipt_path = canonical_manifest_path("TrainingRunManifest", expected_id, root=root)
         raw = _read_exact(root, receipt_path, receipt["manifest_sha256"])
@@ -170,14 +170,13 @@ def verify_training_completion(
         if (provenance.get("request_id"), provenance.get("binding_sha256")) != (launch.request_id, binding_sha256):
             raise CompletionFileError("Receipt does not bind the admitted Train request and launch.")
         start = launch.canonical_request.start
-        initial = launch.checkpoint_input.checkpoint.pointer if launch.checkpoint_input is not None else (
-            start.pointer if start is not None else None
-        )
+        initial = start.pointer if start is not None else None
         if launch.collected_resume == producer_job_id or (
             launch.collected_resume is None and (launch.canonical_request.checkpoint is None) != (initial is None)
         ):
             raise CompletionFileError("Completion does not bind its declared Train checkpoint.")
-        if initial is not None and launch.resume is None:
+        # A Resume, here or of an attempt collected from another Host, starts from its recovery, not its start.
+        if initial is not None and launch.resume is None and launch.collected_resume is None:
             observed = manifest.provenance.metadata.get("checkpoint_initialization")
             if observed != pointer_reference(initial).model_dump(mode="json"):
                 raise CompletionFileError("Completion initialized from a different checkpoint.")
@@ -282,46 +281,3 @@ def read_host_completion_binding() -> dict:
     """Authenticate the single subject edge supplied to this worker delivery."""
     (binding,) = read_completion_bindings()["bindings"]
     return binding
-
-
-def load_bound_checkpoint_selection(
-    binding: dict, *, root: Path, producer_request: str, coordinates: tuple[int, ...],
-    allow_gaps: bool = False,
-) -> tuple[tuple[PublishedTrainingCheckpoint, ResolvedTrainBinding], ...]:
-    """Open exactly the ordered checkpoint publications already bound by the Host."""
-    selection = binding["checkpoint_selection"]
-    if selection["requested"] != list(coordinates) or ("gaps" in selection and not allow_gaps):
-        raise CompletionFileError("Host selection differs from the authored checkpoint coordinates.")
-    verify_dependency_files(root, binding)
-    if closure := selection.get("closure"):
-        product = closure["product"]
-        if product["request_id"] != producer_request:
-            raise CompletionFileError("/inputs: checkpoint coverage closed on a different Train request")
-        if closure["kind"] == "completion":
-            verify_bound_training_completion(root, product, scope="model_only")
-    pinned = []
-    for update, member in zip(selected_coordinates(selection), selection["members"], strict=True):
-        if member["request_id"] != producer_request:
-            raise CompletionFileError("/inputs: selected member is from a different Train request")
-        checkpoint = completion_checkpoint(root, member["checkpoint"])
-        attempt = member["producer_job_id"]
-        if (
-            checkpoint.pointer.run_id != attempt
-            or checkpoint.completed_updates != update
-            or checkpoint.checkpoint_root != root / "checkpoints" / attempt
-            or checkpoint.pointer.completed_updates != update
-        ):
-            raise CompletionFileError("/inputs: selected checkpoint has a different attempt or batch")
-        launch = read_training_binding(root, attempt, member["binding_sha256"])
-        if (
-            launch.request_id != producer_request
-            or launch.manifest_root != root
-            or launch.canonical_request is None
-        ):
-            raise CompletionFileError("/inputs: selected checkpoint lacks its canonical Train binding")
-        verify_training_request_binding(launch)
-        manifest = read_method_checkpoint_manifest(checkpoint.checkpoint_root, checkpoint.pointer)
-        if manifest.clock.completed_updates != update or not _checkpoint_matches_request(manifest.identity, launch):
-            raise CompletionFileError("/inputs: selected checkpoint differs from the verified transaction")
-        pinned.append((checkpoint, launch))
-    return tuple(pinned)

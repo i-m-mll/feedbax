@@ -74,7 +74,7 @@ def test_loaded_evaluate_model_view_uses_current_authored_labels(tmp_path):
             client, project, b64decode(hold_campaign_archive()), name=HOLD_CAMPAIGN_LOADED, model=model_key,
         ), 201)
         loaded = _loaded(imported, name=HOLD_CAMPAIGN_LOADED)
-        before = folders.read_plan(project, revision=imported["snapshot"]["revision"]).plan
+        before = folders.read_plan(project, revision=imported["members"]["revision"]).plan
         (request_id,) = [row.request_id for row in before.runs if row.key.step == run["step"]]
         pin = tmp_path / project / "models" / f"{loaded.model_revision.sha256}.model.json"
         pinned = pin.read_bytes()
@@ -187,8 +187,12 @@ def test_same_name_load_reuses_pins_and_repairs_missing_assets_at_the_checked_re
         seed(folders, "original")
         imported = expect(load(client, "original", archive), 201)
         loaded = _loaded(imported)
-        revision = imported["snapshot"]["revision"]
-        assert load(client, "original", archive, revision=revision).json() == imported
+        revision = imported["members"]["revision"]
+
+        def stored():
+            return LoadedModelDocument.model_validate(folders.read("original").project.documents["portable"].payload)
+        again = expect(load(client, "original", archive, revision=revision), 201)
+        assert (again["document"], again["members"]["revision"], again["members"]["documents"]) == ("portable", revision, {})
         other = _loaded(expect(load(client, "original", archive, name="equal"), 201), "equal")
         assert other.lower() == loaded.lower()
         assert other.archive is None and other.archive_path("equal") != loaded.archive_path("portable")
@@ -199,8 +203,8 @@ def test_same_name_load_reuses_pins_and_repairs_missing_assets_at_the_checked_re
         projection = next((root / "models").glob("*.model.json"))
         projection.unlink()
         rmtree(root / "results")
-        restored = expect(load(client, "original", archive, revision=current), 201)
-        assert _loaded(restored) == loaded and projection.read_bytes() == encode_imported_model_document(complete_model_fields(model.with_keyed_root_ports(), components))
+        expect(load(client, "original", archive, revision=current), 201)
+        assert stored() == loaded and projection.read_bytes() == encode_imported_model_document(complete_model_fields(model.with_keyed_root_ports(), components))
 
         authored = deepcopy(folders.read("original").project)
         authored.documents["point-mass"].payload["step_seconds"] = "0.02 s"
@@ -208,17 +212,17 @@ def test_same_name_load_reuses_pins_and_repairs_missing_assets_at_the_checked_re
         latest = expect(client.get("/api/projects/original"))["revision"]
         store = ImmutableArtifactBlobProvider(root / "results")
         changed = _different_archive(tmp_path / "other", archive, first, components)
-        assert load(client, "original", changed, revision=latest).status_code == 409
+        assert load(client, "original", changed, revision=latest).status_code == 422
 
         asset = root / loaded.archive_path("portable")
         asset.write_bytes(b"different user bytes")
-        assert load(client, "original", archive, revision=latest).status_code == 409
+        assert load(client, "original", archive, revision=latest).status_code == 422
         assert asset.read_bytes() == b"different user bytes"
         asset.unlink()
         rmtree(store.root)
         repaired = expect(load(client, "original", archive, revision=latest), 201)
-        assert repaired["snapshot"]["revision"] == latest
-        assert _loaded(repaired) == loaded and asset.read_bytes() == archive
+        assert repaired["members"]["revision"] == latest
+        assert stored() == loaded and asset.read_bytes() == archive
         assert store.get_object(loaded.lower().model) == encode_imported_model_document(complete_model_fields(model.with_keyed_root_ports(), components))
         assert len(read_active_roots(store, (_root_id(loaded),))) == 1
 
@@ -290,3 +294,46 @@ def test_loaded_model_locator_and_request_identity_survive_a_respelling(tmp_path
         failed = folders.read_plan("missing-projection", revision=None).plan
         assert not failed.runs and all("needs its project assets" in item.detail for item in failed.diagnostics)
         assert not (missing / "results").exists()
+
+
+def test_a_retention_report_reads_a_loaded_train_from_project_assets_and_publishes_nothing(tmp_path, native_archive):
+    """Caught: the report compiles the Train with a reader of the Store alone, so a Loaded Model whose bytes are only in
+    `models/` makes its Train's roots unavailable; or the report publishes those bytes into the Store."""
+    from hashlib import sha256
+
+    from feedbax.persistence.artifact_custody import content_object_relative_path
+    from feedbax.host import HostClient
+    from tests.support.commands import command
+
+    archive = native_archive[4]
+    host = HostClient(tmp_path / ".absent-host", interpreter=None)
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off", host=host)) as client:
+        folders = client.app.state.project_folders
+        seed(folders, "original")
+        source = _loaded(expect(load(client, "original", archive), 201)).lower()
+        store = ImmutableArtifactBlobProvider(tmp_path / "original" / "results")
+        absent = [source.model, source.weights.descriptor, *(member.object for member in store.get_tree(source.weights).files)]
+        for ref in absent:
+            (store.root / content_object_relative_path(ref.sha256)).unlink()
+
+        def files():
+            return {
+                path.relative_to(store.root).as_posix(): sha256(path.read_bytes()).hexdigest()
+                for path in store.root.rglob("*") if path.is_file()
+            }
+
+        before = files()
+        code, out, err = command(client.app.state, "store", "gc", "--dry-run", "original", cwd=tmp_path)
+        after = files()
+    # The compile's read of the absent model records it as damage, as any Plan of the revision does.
+    damage = f"integrity/{source.model.sha256[:2]}/{source.model.sha256}"
+    assert {name for name in after.keys() | before.keys() if after.get(name) != before.get(name)} == {damage, "journal"}
+    assert code == 2 and out, err
+    gaps = json.loads(out)["objects"]["gaps"]
+    digests = {ref.sha256 for ref in absent}
+    unexplained = [
+        gap for gap in gaps
+        if not gap.startswith("Host job roots unavailable") and "no complete Store-root traversal for evaluate" not in gap
+        and not any(digest in gap for digest in digests)
+    ]
+    assert not unexplained, gaps

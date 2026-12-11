@@ -193,7 +193,7 @@ class MuscledArm(AbstractMuscledPlant):
         self,
         muscle_model: AbstractMuscle,
         activator: AbstractDynamicalSystem,
-        skeleton: AbstractSkeleton = TwoLinkArm(),
+        skeleton: AbstractSkeleton | None = None,
         clip_states: bool = True,
         moment_arms: (
             Float[Array, "links=2 muscles"] | Sequence[Sequence[float]] | None
@@ -206,7 +206,7 @@ class MuscledArm(AbstractMuscledPlant):
         *,
         key: Optional[PRNGKeyArray] = None,
     ):
-        self.skeleton = skeleton
+        self.skeleton = skeleton if skeleton is not None else TwoLinkArm()
         self.activator = activator
         self.clip_states = clip_states
 

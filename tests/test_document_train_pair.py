@@ -17,7 +17,7 @@ from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project_sweep import model_field_path
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import load_text_project
-from feedbax.planner.project_plan import PlanRequests, ProjectPlanMemo, RunKey, compile_project
+from feedbax.planner.project_plan import PlanRequests, RunKey, compile_project
 from feedbax.planner.plan_requests import dump_plan_requests, load_plan_requests
 from feedbax.contracts.request_identity import decode_request, encode_request
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
@@ -26,10 +26,12 @@ from feedbax.contracts.jobs import JobStatus
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
 from feedbax.runtime._graph_key_schedule import model_initialization_key
 from feedbax.training.method_runtime import TrainingLoop, initialize_method, replica_value
+from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
 from feedbax.training.methods import TrainingMethodRegistry, register_training_method
 from feedbax.web.services import project_plan as window_service
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.rollout_evaluation import evaluate_trials
+from tests.support.incremental_compile import Incremental
 from tests.support.saved_project import save_project
 from tests.support.document_train_pair import two_optimizer_rates, document_project
 from tests.support.application_registry import application_registries, installed_component_registry
@@ -148,7 +150,7 @@ def test_plan_refuses_each_row_with_an_unwired_linear_input(authored, prepared_t
         "renamed": {"patches": {name: {"value": "Renamed readout"}}},
     }}
     two_optimizer_rates(raw)
-    plan = compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert plan.runs and all(run.admission_problem is not None for run in plan.runs)
     assert len(prepared_trials) == 2
     original = controller["interior"]["components"]["readout"]["label"]
@@ -170,7 +172,7 @@ def test_plan_reports_every_component_with_invalid_parameters(authored):
         interior["components"][name] = {
             "kind": "leaf", "label": name.title(), "type": "feedbax.equinox.Linear", "fields": {},
         }
-    plan = compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert sorted(
         issue.model_address.element.id for run in plan.runs for issue in run.problems
         if issue.model_address is not None and issue.model_address.element.kind == "component"
@@ -183,7 +185,7 @@ def test_plan_reports_every_unwired_required_input(authored):
     controller = model["interior"]["components"]["wrapper"]["interior"]["components"]["controller"]
     del controller["interior"]["wires"]["decode"]
     del controller["interior"]["wires"]["target"]
-    plan = compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert sorted(issue.path.rsplit("/", 1)[-1] for run in plan.runs for issue in run.problems) == ["cell", "readout"]
 
 
@@ -199,7 +201,7 @@ def test_trial_refusals_keep_the_model_address_for_each_step(authored, prepared_
     )
     raw["steps"]["other"] = other
 
-    plan = compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert plan.runs and all(run.admission_problem is not None for run in plan.runs)
     assert len(prepared_trials) == 1
     assert not plan.diagnostics
@@ -255,8 +257,8 @@ def test_document_learning_rate_sweep_projects_only_after_expansion(authored, pr
         "path": "settings.optimizer.learning_rate.value",
         "range": {"start": 1e-4, "stop": 1e-2, "count": 3, "scale": "log"},
     }}}
-    memo = ProjectPlanMemo()
-    plan = compile_project(Project.model_validate(raw), application_registries(), memo=memo)
+    incremental = Incremental()
+    plan = incremental(Project.model_validate(raw), application_registries())
     assert not plan.diagnostics, plan.diagnostics
     assert len(plan.requests) == len(plan.runs) == 3
     assert len(prepared_trials) == 1
@@ -282,7 +284,7 @@ def test_document_learning_rate_sweep_projects_only_after_expansion(authored, pr
     raw["steps"]["train"]["base"]["inline"]["training_config"]["learning_rate"] = 0.004
     first_compile()
     before = len(prepared_trials)
-    refused = compile_project(Project.model_validate(raw), application_registries(), memo=memo)
+    refused = incremental(Project.model_validate(raw), application_registries())
     assert not refused.runs
     assert len(prepared_trials) == before + 1
     assert len(refused.diagnostics) == 3
@@ -303,11 +305,11 @@ def test_shared_trial_resolution_tracks_document_aliases_and_row_edits(authored)
     step = raw["steps"]["train"]
     step["base"]["inline"]["trial_documents"]["task"] = {"document": "task-alias", "pointer": "/settings/nested"}
     low, high = (RunKey("default", "train", f"rate={name}") for name in ("low", "high"))
-    memo = ProjectPlanMemo()
+    incremental = Incremental()
 
     def compile_both():
         project = Project.model_validate(raw)
-        fast = compile_project(project, application_registries(), memo=memo)
+        fast = incremental(project, application_registries())
         tracked = compile_project(project, application_registries(), source_runs=(low, high))
         assert fast == replace(tracked, selected_definitions={})
         return fast, tracked
@@ -403,7 +405,7 @@ def test_trial_preparation_distinguishes_effective_scientific_inputs(authored, p
         "bad-binding": {"patches": {binding: {"value": "missing-signal"}}},
     }}
     two_optimizer_rates(raw)
-    plan = compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
+    plan = compile_project(Project.model_validate(raw), application_registries())
     original_mass = authored[1].interior.components["plant"].fields["mass"]
     assert len(prepared_trials) == 5
     assert {
@@ -543,8 +545,8 @@ def test_managed_admission_carries_authored_settings_and_runs_evaluate_on_cpu(in
     (train_job,) = jobs.admit_plan(folders, plan, run_keys=(train,), token=token("paired-train")).items
     assert train_job.disposition == "admitted", train_job
     (accepted,) = inline_host.jobs(job_id=train_job.job_id, include_launch=True)
-    prepared = accepted["launch"]["payload"]["spec"]
-    assert prepared["settings"]["optimizer"]["learning_rate"]["value"] == rate
+    prepared = BoundStudioTrainingJobInput.model_validate(accepted["launch"]["payload"]).spec
+    assert prepared.settings["optimizer"]["learning_rate"]["value"] == rate
     # A GPU venue passes its backend and x64 settings to ordinary Jobs admission.
     with monkeypatch.context() as venue:
         venue.setenv("JAX_PLATFORMS", "cuda")
@@ -659,7 +661,7 @@ def test_a_sweep_on_a_term_follows_the_term_when_the_terms_are_reordered(authore
         raw["steps"]["train"]["sweep"] = {"axes": {"speed_weight": {
             "path": "trial_documents.objective.terms.speed.weight.value", "values": [2, 3],
         }}}
-        plan = compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
+        plan = compile_project(Project.model_validate(raw), application_registries())
         assert not plan.diagnostics
         weights = {
             tuple(sorted((term.id, term.weight.value) for term in kwargs["objective"].terms))
@@ -674,7 +676,7 @@ def test_a_term_is_addressed_only_by_an_id_it_has(authored, segment):
     raw["steps"]["train"]["sweep"] = {"axes": {"enabled": {
         "path": f"trial_documents.objective.terms.{segment}.enabled", "values": [True, False],
     }}}
-    plan = compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
+    plan = compile_project(Project.model_validate(raw), application_registries())
     assert not plan.runs
     assert plan.diagnostics
     assert all(issue.step == "train" for issue in plan.diagnostics)

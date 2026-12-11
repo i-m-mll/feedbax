@@ -14,9 +14,10 @@ from urllib.parse import urlencode
 from fastapi.testclient import TestClient
 import pytest
 
+from feedbax.contracts.refusal import HostDidNotStart, HostDisconnected, Refused
 from feedbax import project_folder
 from feedbax.contracts.jobs import StudioPlanCheckFailed, StudioPlanStepChecked, StudioPlanStructure
-from feedbax.host import HostClient, HostError
+from feedbax.host import HostClient
 from feedbax.contracts.project import Project
 from feedbax.planner import collection
 from feedbax.planner.collection import collect_less_often
@@ -33,6 +34,7 @@ from tests.support.progressive_plan import answered, open_in_place, project_id, 
 from tests.support.studio_costs import absent_host  # noqa: F401 -- autouse pytest fixture
 from tests.support.progressive_plan import home  # noqa: F401 -- autouse pytest fixture
 from tests.support.saved_project import save_project
+from tests.support.plan_steps import subscribed_steps
 
 
 class _Gate:
@@ -106,7 +108,7 @@ def test_what_the_author_wrote_is_answered_while_the_plan_compiles(tmp_path, mon
             "address": {"kind": "step", "id": "train"},
             "patches": [{"op": "replace", "path": "/label", "value": "Renamed"}],
         }]})
-        assert edited["project"]["steps"]["train"]["label"] == "Renamed"
+        assert edited["steps"]["train"]["label"] == "Renamed"
         assert not gate.opened.is_set()
         gate.opened.set()
         answered(planned.result(HANG_SECONDS))
@@ -127,7 +129,7 @@ def test_closing_the_application_ends_its_compile_and_check_threads(tmp_path, mo
     with TestClient(open_in_place(tmp_path, folder)) as client:
         revision = answered(client.get(project_url(client)))["revision"]
         arrived = Event()
-        with client.app.state.project_folders.step_events.subscribed([project_id(client)], arrived.set) as events:
+        with subscribed_steps(client.app.state.project_folders.step_events, [project_id(client)], arrived.set) as events:
             answered(client.get(f"{project_url(client)}/train-runs", params={"revision": revision}))
             # A check thread starts once a step compiles; the application closes while it may still be checking.
             while not any(isinstance(event, StudioPlanStepChecked) for event in events()):
@@ -151,7 +153,7 @@ def test_a_check_waiting_on_the_host_does_not_hold_the_application_open(tmp_path
             return read(self, *args, **kwargs)
         waiting.set()
         assert closed.wait(HANG_SECONDS)
-        raise HostError("disconnected", "The Host client closed.")
+        raise Refused(HostDisconnected())
 
     def closing(self) -> None:
         closed.set()
@@ -161,7 +163,7 @@ def test_a_check_waiting_on_the_host_does_not_hold_the_application_open(tmp_path
     monkeypatch.setattr(HostClient, "close", closing)
     client = TestClient(open_in_place(tmp_path, folder)).__enter__()
     project = project_id(client)
-    with client.app.state.project_folders.step_events.subscribed([project]) as events:
+    with subscribed_steps(client.app.state.project_folders.step_events, [project]) as events:
         revision = answered(client.get(project_url(client)))["revision"]
         answered(client.get(f"{project_url(client)}/train-runs", params={"revision": revision}))
         assert waiting.wait(HANG_SECONDS)
@@ -177,14 +179,14 @@ def test_a_failed_check_names_its_steps_and_the_next_request_checks_them_again(t
     check = ProjectPlanService._check_steps
 
     def unavailable(*_args, **_kwargs):
-        raise HostError("unavailable", "The Host is not running.")
+        raise Refused(HostDidNotStart())
 
     monkeypatch.setattr(ProjectPlanService, "_check_steps", unavailable)
     with TestClient(open_in_place(tmp_path, folder)) as client:
         project, url = project_id(client), project_url(client)
         revision = answered(client.get(url))["revision"]
         arrived = Event()
-        with client.app.state.project_folders.step_events.subscribed([project], arrived.set) as events:
+        with subscribed_steps(client.app.state.project_folders.step_events, [project], arrived.set) as events:
             runs = answered(client.get(f"{url}/train-runs", params={"revision": revision}))
             failed: dict[tuple[str, str], str] = {}
             while len(failed) < SMALL:
@@ -193,10 +195,10 @@ def test_a_failed_check_names_its_steps_and_the_next_request_checks_them_again(t
                 for event in events():
                     assert not isinstance(event, StudioPlanStepChecked)
                     if isinstance(event, StudioPlanCheckFailed):
-                        failed |= {(step.variant, step.step_id): event.code for step in event.steps}
-        assert set(failed.values()) == {"unavailable"} and "step_checks" not in runs
+                        failed |= {(step.variant, step.step_id): event.refusals[0].code for step in event.steps}
+        assert set(failed.values()) == {"host_did_not_start"} and "step_checks" not in runs
         monkeypatch.setattr(ProjectPlanService, "_check_steps", check)
-        with client.app.state.project_folders.step_events.subscribed([project], arrived.set) as events:
+        with subscribed_steps(client.app.state.project_folders.step_events, [project], arrived.set) as events:
             again = answered(client.get(f"{url}/train-runs", params={"revision": revision}))
             checked = again
             while checked.get("failed"):
@@ -205,7 +207,7 @@ def test_a_failed_check_names_its_steps_and_the_next_request_checks_them_again(t
                 for event in events():
                     if isinstance(event, StudioPlanStepChecked | StudioPlanCheckFailed):
                         checked = with_step_event(checked, sent_event(event))
-    assert {(item["variant"], item["step_id"]): item["code"] for item in again["failed"]} == failed
+    assert {(item["variant"], item["step_id"]): item["refusals"][0]["code"] for item in again["failed"]} == failed
     assert "pending" not in again and "step_checks" not in again
     assert "pending" not in checked
     assert {(item["variant"], item["step_id"]) for item in checked["step_checks"]} == failed.keys()
@@ -279,7 +281,11 @@ def test_the_structure_is_answered_while_the_results_are_read_and_cannot_state_o
 
     schema = StudioPlanStructure.model_json_schema()
     definitions = schema["$defs"]
-    stated = {name for definition in definitions.values() for name in definition.get("properties", ())}
+    stated = {
+        name for definition in definitions.values()
+        if "const" not in definition.get("properties", {}).get("code", {})
+        for name in definition.get("properties", ())
+    }
     assert not stated & {
         "status", "status_counts", "reason", "on_run", "can_run", "result", "previous", "light", "attempts",
         "validity", "receipt", "settled", "rule_metrics",
@@ -333,30 +339,30 @@ def test_a_window_receives_a_compiles_plan_events_while_the_host_is_refused(tmp_
     saved_project(SMALL, folder)
 
     def unavailable(*_args, **_kwargs):
-        raise HostError("unavailable", "The Host is not running.")
+        raise Refused(HostDidNotStart())
 
     monkeypatch.setattr(ProjectPlanService, "_check_steps", unavailable)
     with TestClient(open_in_place(tmp_path, folder)) as client:
         project, url = project_id(client), project_url(client)
-        replies = []
 
-        async def until(frames):
-            kinds = [frame.event for frame in frames]
-            if not replies and "folders_ready" in kinds:
-                revision = answered(await asyncio.to_thread(client.get, url))["revision"]
-                replies.append(answered(await asyncio.to_thread(
-                    client.get, f"{url}/train-runs", params={"revision": revision},
-                )))
+        def until(frames):
             failed = {
                 (step["variant"], step["step_id"])
                 for frame in frames if frame.event == "plan_check_failed" for step in frame.data["steps"]
             }
             return len(failed) == SMALL
 
-        frames = asyncio.run(frames_until(client.app, urlencode({"folder": project}), until))
+        # The window opens its stream at its project read's cursor; no read of the jobs, which starts the Host, is made.
+        opened = answered(client.get(f"{url}/open"))
+        cursor = opened["cursor"]
+        answered(client.get(f"{url}/train-runs", params={"revision": opened["snapshot"]["revision"]}))
+        after = f"{cursor['instance']}:{cursor['position']}"
+        frames = asyncio.run(frames_until(client.app, urlencode({"after": after, "folder": project}), until))
     compiled = {
         (frame.data["step"]["variant"], frame.data["step"]["step_id"]) for frame in frames if frame.event == "plan_step"
     }
     assert len(compiled) == SMALL
-    assert {frame.data["code"] for frame in frames if frame.event == "plan_check_failed"} == {"unavailable"}
+    assert {
+        refusal["code"] for frame in frames if frame.event == "plan_check_failed" for refusal in frame.data["refusals"]
+    } == {"host_did_not_start"}
     assert not [thread for thread in threading.enumerate() if thread.name == "studio-job-activity"]

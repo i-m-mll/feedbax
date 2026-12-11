@@ -12,7 +12,7 @@ from pydantic import TypeAdapter
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import (
-    AttemptProvenance, CodeTrace, ReceiptEvidence, SourceSnapshot, StoredCodeTrace, StoredReceiptEvidence,
+    AttemptProvenance, CodeTrace, ReceiptEvidence, SourcePath, SourceSnapshot, StoredCodeTrace, StoredReceiptEvidence,
 )
 from feedbax.contracts.computation_validity import ComputationTrace
 from feedbax.contracts.store_closure import StoreClosureRef, read_store_closure_ref
@@ -73,6 +73,37 @@ def _result_record(store: ImmutableArtifactBlobProvider, receipt: Success) -> St
 def read_result_evidence(store: ImmutableArtifactBlobProvider, receipt: Success) -> ReceiptEvidence | None:
     record = _result_record(store, receipt)
     return None if record is None else _materialize_evidence(store, record)
+
+
+type RecordedFile = tuple[SourcePath, str | None, bool]
+"""A file a trace recorded: its path, the sha256 recorded for it (None when none was), and whether its read was
+recorded as indeterminate. A file can be recorded with a digest and as indeterminate."""
+
+
+def recorded_files(store: ImmutableArtifactBlobProvider, receipt: Success) -> frozenset[RecordedFile]:
+    """Each file outside the ``feedbax`` scope that the receipt's evidence, and the evidence it continues, recorded."""
+    record = _result_record(store, receipt)
+    if record is None:
+        return frozenset()
+    assert receipt.evidence is not None
+
+    def read(ref: ContentObjectRef) -> StoredReceiptEvidence:
+        return record if ref == receipt.evidence else _stored_evidence(store, ref)
+
+    found: set[RecordedFile] = set()
+    for item in walk_evidence((receipt.evidence,), read, lambda item: item.trace.prefixes):
+        found |= trace_files(item.trace)
+    return frozenset(item for item in found if item[0].scope != "feedbax")
+
+
+def trace_files(trace: CodeTrace | StoredCodeTrace) -> frozenset[RecordedFile]:
+    """Each file one trace recorded, in any scope."""
+    indeterminate = set(trace.indeterminate_files)
+    paths = {file.path for file in trace.files}
+    return frozenset({
+        *((file.path, file.sha256, file.path in indeterminate) for file in trace.files),
+        *((path, None, True) for path in indeterminate - paths),
+    })
 
 
 def read_result_provenance(store: ImmutableArtifactBlobProvider, receipt: Success) -> AttemptProvenance | None:

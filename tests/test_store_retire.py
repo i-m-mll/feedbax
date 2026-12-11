@@ -13,7 +13,6 @@ import pytest
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.effective_success import INDEX_REF, decode_success_index
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project_sweep import Sweep, model_field_path
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
@@ -21,6 +20,8 @@ from feedbax.host.plan_history import plan_run_key
 from feedbax.jobs import JobService
 from feedbax.persistence import retirement
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.committed import CommittedResults, run_ref_name, run_value
+from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.receipt_summaries import scan_references
 from feedbax.persistence.retirement import (
     PlanChanged, RetirementRefused, apply_retirement, finish_retirement, plan_retirement, select_attempts,
@@ -96,9 +97,9 @@ def stores(module_inline_host, tmp_path_factory) -> Stores:
     attempts = {"train": _run(jobs, host, folders, "p", "train", "train")[0]}
     attempts["evaluate"] = _run(jobs, host, folders, "p", "baseline", "evaluate")[0]
     light = _run(jobs, host, folders, "p", "analyze", "analyze")
-    index = decode_success_index(ImmutableArtifactBlobProvider(results).read_ref(INDEX_REF))
+    view = SuccessView(ImmutableArtifactBlobProvider(results))
     for job in light:
-        request = next(key for key, ref in index.authored.items() if ref == index.attempts[job])
+        request = view.read_attempt(job).receipt.request.id
         kind = request.partition(":")[0]
         attempts[f"{kind}-{sum(name.startswith(kind) for name in attempts)}"] = job
     until = time.time()
@@ -141,7 +142,7 @@ def _store(stores: Stores, stage: Path, tmp_path: Path) -> ImmutableArtifactBlob
 
 def _tree(root: Path) -> dict:
     """The Store's files and their bytes, apart from what a retirement adds and what changes with every write: the
-    retirement records, the retention index's generation and the manifest index's bytes, compared by its rows. An
+    journal, the retirement records, the retention index's generation and the manifest index's bytes, compared by its rows. An
     index with nothing in it counts as no index."""
     store = ImmutableArtifactBlobProvider(root)
     records = set()
@@ -150,7 +151,7 @@ def _tree(root: Path) -> dict:
     files = {}
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root).as_posix()
-        if path.is_dir() or relative.startswith("refs/retired/") or path.name in records:
+        if path.is_dir() or relative == "journal" or relative.startswith("refs/retired/") or path.name in records:
             continue
         if relative == "retention/index.json":
             index = json.loads(path.read_bytes())
@@ -168,7 +169,6 @@ def _tree(root: Path) -> dict:
     empty = {
         "retention/index.json": lambda index: not (index["roots"] or index["holds"] or index["leases"]),
         "index/feedbax.sqlite": lambda tables: not any(tables.values()),
-        f"refs/{INDEX_REF}": lambda raw: decode_success_index(json.loads(raw)) == decode_success_index(None),
     }
     for relative, is_empty in empty.items():
         if relative in files and is_empty(files[relative]):
@@ -231,8 +231,12 @@ def test_retiring_a_hosts_jobs_leaves_the_store_as_it_was(stores, module_inline_
     _check(store)
 
 
-def _index(store: ImmutableArtifactBlobProvider):
-    return decode_success_index(store.read_ref(INDEX_REF))
+def _index(store: ImmutableArtifactBlobProvider) -> CommittedResults:
+    return CommittedResults(store)
+
+
+def _request(store: ImmutableArtifactBlobProvider, attempt: str) -> str:
+    return SuccessView(store).read_attempt(attempt).receipt.request.id
 
 
 def _p_attempts(stores: Stores) -> list[str]:
@@ -241,13 +245,13 @@ def _p_attempts(stores: Stores) -> list[str]:
 
 def test_retiring_a_rerun_makes_the_result_it_superseded_current_again(stores, tmp_path):
     store = _store(stores, stores.rerun, tmp_path)
-    request = next(key for key in _index(store).authored if key.startswith("evaluate:"))
-    previous = _index(store).attempts[stores.attempts["evaluate"]]
+    request = _request(store, stores.attempts["evaluate"])
+    previous = _index(store).attempt_ref(stores.attempts["evaluate"])
     record = _apply(store, [stores.rerun_attempt])
-    assert [entry.after for entry in record.plan.attempts[0].index if entry.field == "authored"] == [
-        previous.model_dump(mode="json"),
+    assert [entry.after for entry in record.plan.attempts[0].refs if entry.name == run_ref_name(request)] == [
+        run_value(previous),
     ]
-    assert _index(store).authored[request] == previous
+    assert _index(store).authored_ref(request) == previous
     _same(store.root, stores.full)
     _check(store)
 
@@ -258,7 +262,7 @@ def test_a_result_retired_beside_one_it_shares_objects_with_leaves_that_one_whol
     assert planned.plan.shared and planned.plan.objects
     apply_retirement(planned, planned.plan.id, reason="test", source="test")
     _check(store)
-    train = _index(store).attempts[stores.attempts["train"]]
+    train = _index(store).attempt_ref(stores.attempts["train"])
     packet = ImmutableArtifactBlobProvider(tmp_path / "packet")
     closure = StoreClosureRef(roots=(ReceiptRoot(receipt=train),), include_ancestry=True)
     sync_store(store, packet, closure, destination_ref="packets/export")
@@ -275,12 +279,12 @@ def test_retirement_refuses_what_a_remaining_root_still_uses(stores, tmp_path):
     store = _store(stores, stores.rerun, tmp_path)
     attempts = stores.attempts
     used = _refusals(_retire(store, [attempts["train"]]))
-    train = next(key for key in _index(store).authored if key.startswith("train:"))
+    train = _request(store, attempts["train"])
     assert train in used[f"success:{attempts['evaluate']}"]
     superseded = _refusals(_retire(store, [attempts["evaluate"]]))
     assert superseded[f"success:{stores.rerun_attempt}"] == "supersedes a retired result"
-    request = _index(store).attempts[attempts["render-0"]]
-    render = next(key for key, ref in _index(store).authored.items() if ref == request)
+    request = _index(store).attempt_ref(attempts["render-0"])
+    render = _request(store, attempts["render-0"])
     live = _refusals(_retire(store, [attempts["render-0"]], live_jobs=[("queued-job", render)]))
     assert "job:queued-job" in live
     hold = StoreClosureRef(roots=(ReceiptRoot(receipt=request),)).model_dump(mode="json")
@@ -301,24 +305,20 @@ def test_retirement_refuses_what_a_remaining_root_still_uses(stores, tmp_path):
 
 def _inline_form(store: ImmutableArtifactBlobProvider, attempt: str) -> None:
     """Rewrite ``attempt``'s receipt in the form written before 09bbf8f1f, with its evidence inline."""
-    index = _index(store)
-    old = index.attempts[attempt]
+    old = _index(store).attempt_ref(attempt)
     receipt = json.loads(store.get_object(old))
     evidence = receipt.pop("evidence", None)
     receipt["provenance"] = {"evidence": evidence}
     receipt["trace"] = {"files": []}
     new = store.store_object(json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode())
-    value = store.read_ref(INDEX_REF)
-    updated = json.loads(json.dumps(value).replace(old.sha256, new.sha256).replace(
-        f'"{new.sha256}", {old.size_bytes}]', f'"{new.sha256}", {new.size_bytes}]',
-    ))
-    assert store.compare_and_swap_ref(INDEX_REF, expected=value, replacement=updated)
-    for path in (store.root / "refs" / "runs").rglob("*"):
+    for path in (*(store.root / "refs" / "runs").rglob("*"), *(store.root / "refs" / "attempts").glob("*")):
         if path.is_file() and old.sha256 in path.read_text():
             name = path.relative_to(store.root / "refs").as_posix()
-            run = store.read_ref(name)
-            run["roots"][0]["receipt"] = new.model_dump(mode="json")
-            assert store.compare_and_swap_ref(name, expected=store.read_ref(name), replacement=run)
+            value = store.read_ref(name)
+            updated = json.loads(json.dumps(value).replace(old.sha256, new.sha256).replace(
+                f'"{new.sha256}", {old.size_bytes}]', f'"{new.sha256}", {new.size_bytes}]',
+            ))
+            assert store.compare_and_swap_ref(name, expected=value, replacement=updated)
 
 
 def test_receipts_the_current_format_rejects_protect_their_objects_and_are_retired_by_attempt(stores, tmp_path):
@@ -328,13 +328,13 @@ def test_receipts_the_current_format_rejects_protect_their_objects_and_are_retir
     for attempt in light:
         _inline_form(store, attempt)
     assert any(finding.code == "check_incomplete" for finding in check_store(store).findings)
-    render = _index(store).attempts[stores.attempts["render-0"]]
+    render = _index(store).attempt_ref(stores.attempts["render-0"])
     planned = _retire(store, list(stores.base_attempts))
     assert not planned.refusals
     assert not set(scan_references(store, (render,))) & {ref.sha256 for ref in planned.plan.objects}
     record = _apply(store, light)
     assert all(item.scanned for item in record.plan.attempts)
-    assert not set(light) & set(_index(store).attempts)
+    assert not set(light) & set(_index(store).attempt_refs())
     _check(store)
 
 
@@ -344,7 +344,7 @@ def test_a_root_published_after_the_plan_stops_the_commit(stores, tmp_path):
     store = _store(stores, stores.full, tmp_path)
     render = stores.attempts["render-0"]
     planned = _retire(store, [render])
-    receipt = _index(store).attempts[render]
+    receipt = _index(store).attempt_ref(render)
     hold = StoreClosureRef(roots=(ReceiptRoot(receipt=receipt),)).model_dump(mode="json")
     assert store.compare_and_swap_ref("holds/late", expected=None, replacement=hold)
     before = _tree(store.root)
@@ -433,7 +433,7 @@ def test_a_dry_run_reads_each_receipt_once_and_writes_nothing(stores, tmp_path, 
         for directory in directories:
             directory.chmod(0o755)
     assert not planned.refusals and planned.plan.objects
-    receipts = {ref.sha256 for ref in _index(store).attempts.values()}
+    receipts = {ref.sha256 for ref in _index(store).attempt_refs().values()}
     assert {digest: reads[digest] for digest in receipts} == dict.fromkeys(receipts, 1)
 
 
@@ -464,12 +464,12 @@ def test_writers_cannot_name_an_object_a_retirement_removed(stores, tmp_path):
             targets=(ContentRetentionTarget(ref_kind="object", object=gone),),
         ))
     assert "late:root" not in {root.root_id for root in retirement._read_index(store).roots}
-    index = store.read_ref(INDEX_REF)
+    committed = _index(store).attempt_refs()
     request = store_request(store, encode_request(report_request("late"), {}))
     product = Product(name="late", content=ContentRef(sha256=gone.sha256, size=gone.size_bytes))
     with pytest.raises((ValueError, OSError)):
         SuccessView(store).publish(request, attempt="late", products={"report": (product,)})
-    assert store.read_ref(INDEX_REF) == index
+    assert _index(store).attempt_refs() == committed
     named = StoreClosureRef(roots=(gone,)).model_dump(mode="json")
     for name in ("jobs/late", "checkpoints/late/tx-late", "held/train:late", "packets/late"):
         with pytest.raises(ValueError, match="absent object"):
@@ -482,14 +482,10 @@ def _state(root: Path) -> dict:
     files = {
         path.relative_to(root).as_posix(): path.stat().st_size
         for path in root.rglob("*")
-        if path.is_file() and not path.relative_to(root).as_posix().startswith(("index/", "retention/"))
+        if path.is_file() and path.relative_to(root).as_posix() != "journal"
+        and not path.relative_to(root).as_posix().startswith(("index/", "retention/"))
     }
-    index = json.loads((root / "refs" / INDEX_REF).read_bytes())
-    parts = {
-        f"refs/{INDEX_REF}#{field}/{key}": value
-        for field in ("attempts", "authored", "effective", "supersession_times")
-        for key, value in index.get(field, {}).items()
-    }
+    parts = {}
     parts.update({
         f"retention/index.json#{root_id['root_id']}": True
         for root_id in json.loads((root / "retention" / "index.json").read_bytes())["roots"]
@@ -522,7 +518,7 @@ def test_the_json_listing_names_exactly_what_an_apply_removes(stores, inline_hos
 
     entries = [*listing["removes"], *(entry for item in listing["attempts"] for entry in item["removes"])]
     assert listing["keeps"] and any(entry.get("restores") for entry in entries)
-    assert {kind for kind in listing["totals"]} >= {"object", "file", "ref", "retention record", "index entry", "manifest row"}
+    assert {kind for kind in listing["totals"]} >= {"object", "file", "ref", "retention record", "manifest row"}
     removed_files = {path: size for path, size in before["files"].items() if path not in after["files"]}
     changed_files = {
         path for path in before["files"].keys() & after["files"].keys()
@@ -532,7 +528,7 @@ def test_the_json_listing_names_exactly_what_an_apply_removes(stores, inline_hos
     assert removed_files == {
         entry["path"]: entry["size"] for entry in entries if entry["size"] is not None and entry["path"] not in restored
     }
-    assert changed_files - {f"refs/{INDEX_REF}"} == restored
+    assert changed_files == restored
     assert set(after["files"]) - set(before["files"]) <= {
         path for path in after["files"] if path.startswith(("refs/retired/", "artifacts/"))
     }
@@ -565,7 +561,7 @@ def test_a_plan_admitted_with_more_rows_than_ran_is_removed_with_the_rows_that_r
 def test_a_plan_stays_while_an_unrun_request_has_a_job_or_a_result(stores, tmp_path):
     store = _store(stores, stores.plan, tmp_path)
     key, plan, listed = _plan_root(store)
-    ran = _index(store).attempts[stores.plan_attempts[0]]
+    ran = _index(store).attempt_ref(stores.plan_attempts[0])
     (unrun,) = listed - {json.loads(store.get_object(ran))["request"]["id"]}
     queued = _retire(store, [stores.plan_attempts[0]], live_jobs=[("queued-job", unrun)])
     assert not queued.refusals and key not in queued.plan.import_roots and plan not in queued.plan.objects

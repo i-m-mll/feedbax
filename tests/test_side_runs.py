@@ -18,9 +18,12 @@ from feedbax.persistence.retirement import apply_retirement, plan_retirement, se
 from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.set_authoring import set_edit
-from feedbax.web.services.side_runs import SideRunRefused, SideRuns, side_run_address
-from tests.support.host import ended, job_row, token
+from feedbax.contracts.refusal import Refused
+from feedbax.web.services.side_runs import SideRuns, side_run_address
+from tests.support.host import ended, token
 from tests.support.managed_train_fixture import managed_stored_train_payload
+from tests.support.inline_host import deliveries_held
+from tests.support.project_files import changing
 from tests.support.application_registry import application_registries
 
 _RATE = "settings.optimizer.learning_rate.value"
@@ -45,9 +48,9 @@ def setup(inline_host, tmp_path, monkeypatch):
     registries = application_registries()
     folders = ProjectFolderService(tmp_path / "projects", registries)
     snapshot = folders.new("sides").snapshot
-    snapshot = folders.create_files(snapshot.project_id, StudioProjectCreateFiles.model_validate({
+    folders.create_files(snapshot.project_id, StudioProjectCreateFiles.model_validate({
         "revision": snapshot.revision, "files": [{"kind": "step", "id": "train", "step": _train_step()}],
-    })).snapshot
+    }))
     jobs = JobService(inline_host, registries)
     return inline_host, folders, jobs, SideRuns(folders, jobs), snapshot.project_id
 
@@ -132,11 +135,32 @@ def test_a_side_run_changes_nothing_in_the_project_and_promotes_to_a_copy_with_i
 
     promoted = side_runs.promote(project, record.id[:10])
     assert not promoted.kept and _refs(folders, project) == []
-    plan = folders.read_plan(project, revision=promoted.revision).plan
+    plan = folders.read_plan(project, revision=promoted.members.revision).plan
     row = plan.row(RunKey(promoted.run.variant, promoted.run.step, promoted.run.row))
     assert row.request_id == record.request_id
     view = SuccessView(ImmutableArtifactBlobProvider(settled.store_path))
     assert view.authored(record.request_id) is not None
+
+
+def test_a_side_run_stopped_by_run_until_resumes_as_that_side_run(setup):
+    """Caught: a Resume of a side run's attempt looked for the attempt's request among the saved rows, which hold none
+    of a side run's, and was refused."""
+    host, folders, jobs, side_runs, project = setup
+    record, submission = side_runs.launch(project, _SLOW, _CHANGE, token=token("launch"), until=1)
+    (item,) = submission.items
+    assert item.disposition == "admitted", item.reason
+    stopped = ended(host, item.job_id)
+    assert stopped["state"] == "stopped" and stopped["checkpoint"]["completed_updates"] == 1, stopped["outcome"]
+
+    run = side_runs.resumed_run(project, _SLOW, item.job_id)
+    assert run.request == record.request_id
+    resumed = jobs.resume(run, item.job_id, token("resume"), guards=())
+    done = ended(host, resumed.job_id)
+    assert done["state"] == "succeeded", done["outcome"]
+    assert (done["continues"], done["request"]) == (item.job_id, record.request_id)
+    assert (done["data"]["side_run"], done["data"]["run_key"]) == (record.id, side_run_address("train", record.id))
+    (listed,) = side_runs.listing(project, "train")
+    assert (listed.status.value, listed.job_id) == ("succeeded", resumed.job_id)
 
 
 def test_a_launch_reuses_a_result_is_refused_as_a_row_and_dismiss_keeps_the_result(setup):
@@ -152,41 +176,42 @@ def test_a_launch_reuses_a_result_is_refused_as_a_row_and_dismiss_keeps_the_resu
     (listed,) = side_runs.listing(project)
     assert listed.status.value == "succeeded"
 
-    with pytest.raises(SideRunRefused) as row:
+    with pytest.raises(Refused) as row:
         side_runs.launch(project, _FAST, {"training_config.n_batches": SetValue(value=2)}, token=token("row"))
-    assert (row.value.code, row.value.path) == ("side_run_is_a_row", "/runs/train@rate=fast")
-    with pytest.raises(SideRunRefused) as swept:
+    assert (row.value.refusals[0].code, row.value.refusals[0].at.path) == ("side_run_is_a_row", "/runs/train@rate=fast")
+    with pytest.raises(Refused) as swept:
         side_runs.launch(project, _FAST, {_RATE: SetValue(value=0.002)}, token=token("swept"))
-    assert (swept.value.code, swept.value.path) == ("side_run_path", _RATE)
-    with pytest.raises(SideRunRefused) as path:
+    assert (swept.value.refusals[0].code, swept.value.refusals[0].at.path) == ("side_run_path", _RATE)
+    with pytest.raises(Refused) as path:
         side_runs.launch(project, _FAST, {"training_config.no_such_field": SetValue(value=1)}, token=token("path"))
-    assert path.value.code == "side_run_path"
-    with pytest.raises(SideRunRefused) as unknown:
+    assert path.value.refusals[0].code == "side_run_path"
+    with pytest.raises(Refused) as unknown:
         side_runs.launch(project, RunKey("default", "train", "rate=none"), _CHANGE, token=token("unknown"))
-    assert unknown.value.code == "unknown_run"
+    assert unknown.value.refusals[0].code == "unknown_run"
     assert _refs(folders, project) == [again.id]
 
 
 def test_a_changed_step_keeps_the_side_run_on_promote_and_refuses_its_rerun(setup):
     host, folders, jobs, side_runs, project = setup
-    record, submission = side_runs.launch(project, _SLOW, _CHANGE, token=token("launch"))
-    live = submission.items[0].job_id
-    with pytest.raises(SideRunRefused) as refused:
-        side_runs.dismiss(project, record.id)
-    assert refused.value.code == "side_run_live" or job_row(host, live)["outcome"] is not None
-    ended(host, live)
+    with deliveries_held():
+        record, submission = side_runs.launch(project, _SLOW, _CHANGE, token=token("launch"))
+        with pytest.raises(Refused) as refused:
+            side_runs.dismiss(project, record.id)
+    assert refused.value.refusals[0].code == "side_run_live"
+    ended(host, submission.items[0].job_id)
 
     settled = folders.read_plan(project, revision=None)
     step = settled.project_root / "steps" / "train.json"
     saved = json.loads(step.read_text())
     saved["base"]["inline"]["training_config"]["n_batches"] = 3
-    step.write_text(json.dumps(saved))
-    with pytest.raises(SideRunRefused) as changed:
+    with changing(step):
+        step.write_text(json.dumps(saved))
+    with pytest.raises(Refused) as changed:
         side_runs.rerun(project, record.id, token=token("rerun"))
-    assert changed.value.code == "step_changed"
+    assert changed.value.refusals[0].code == "step_changed"
     promoted = side_runs.promote(project, record.id)
     assert promoted.kept and _refs(folders, project) == [record.id]
-    row = folders.read_plan(project, revision=promoted.revision).plan.row(
+    row = folders.read_plan(project, revision=promoted.members.revision).plan.row(
         RunKey(promoted.run.variant, promoted.run.step, promoted.run.row),
     )
     assert row.request_id != record.request_id

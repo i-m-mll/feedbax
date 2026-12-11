@@ -115,7 +115,7 @@ test('shares live Jobs across windows and observes the four-slot queue', { tag: 
     await page.close();
     await expect.poll(streamed).toEqual(established);
 
-    const resumed = post(second, `/api/jobs/${first.job_id}/resume`);
+    const resumed = post(second, `/api/projects/${first.project_id}/jobs/${first.job_id}/resume`);
     await resume.click();
     const continuation = await resumed;
     expect(continuation.status(), await continuation.text()).toBe(202);

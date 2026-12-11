@@ -5,12 +5,13 @@ from functools import partial
 
 import pytest
 
-from feedbax.contracts.jobs import StudioProjectWindowMapProblem
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.matrix_core import apply_stored_patch_copy, prepare_stored_patch
 from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.project import Project
-from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolvedStep, ResolutionCode, compose_document, compose_step
+from feedbax.contracts.project_resolution import (
+    ProjectDiagnostic, ResolvedStep, ResolutionCode, compose_document, compose_step, diagnostic_refusal,
+)
 from feedbax.contracts.project_storage import stored_expression_site, stored_step_expression_site
 from feedbax.contracts.project_sweep import expand_sweep
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
@@ -159,9 +160,9 @@ def test_sweep_problem_names_the_keys_of_a_stored_objective(named, member, reaso
     problem = template.resolve(row, include_sources=True)
     assert isinstance(problem, ProjectDiagnostic) and problem.code is ResolutionCode.INVALID_SWEEP
     assert f"{member!r} {reason}; the ids are effort, stability" in problem.detail
-    shown = StudioProjectWindowMapProblem.from_diagnostic(problem, declaration="fixture")
-    assert shown.place.part == "objective"
-    assert shown.document_path == (f"/terms/{member}/enabled" if named else None)
+    shown = diagnostic_refusal(problem, declaration="fixture")
+    assert shown.at.part.part == "objective"
+    assert shown.at.document_pointer == (f"/terms/{member}/enabled" if named else None)
 
 
 def test_authored_evaluate_and_project_variant_paths_change_only_the_literal_number():

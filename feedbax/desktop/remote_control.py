@@ -26,15 +26,18 @@ from feedbax.contracts.jobs import (
     RunPodMachineOffers, RunPodNoAccount,
 )
 from feedbax.desktop.control import CONTROL_ROUTE, _LocalConnection
-from feedbax.host import HostError
-from feedbax.jobs import JobConflict, JobNotFound, JobService
-from feedbax.orchestration.session import ProviderUnreachable, SessionError
+from feedbax.contracts.refusal import AnyRefusal, Refused
+from feedbax.host.logs import LogPart
+from feedbax.host.protocol import JsonObject
+from feedbax.jobs import JobConflict, JobService, ResumedRun
+from feedbax.orchestration.session import SessionError
 from feedbax.orchestration.session_jobs import Delegation
 
+from feedbax.web.families import family_refused
 from feedbax.web.services.remote_runs import RemoteRunsOwner
 
 ROUTE = CONTROL_ROUTE + "/remote-runs"
-_Fault = Literal["conflict", "not_found", "session", "unreachable", "host"]
+_Fault = Literal["refused"]
 
 
 class _Quote(StrictModel):
@@ -57,6 +60,7 @@ class _Stop(StrictModel):
 
 
 class _Resume(StrictModel):
+    run: ResumedRun
     job_id: str
     token: str
     until: int | None = None
@@ -75,6 +79,13 @@ class _Spending(StrictModel):
     change: StudioSpendingChange
 
 
+class _Log(StrictModel):
+    job_id: str
+    start: int | None
+    limit: int
+    wait: float
+
+
 class _History(StrictModel):
     stream: StudioVenueStream
     after: int
@@ -82,19 +93,14 @@ class _History(StrictModel):
     projects: list[str]
 
 
-def _fault(error: Exception) -> tuple[_Fault, str] | None:
-    match error:
-        case JobNotFound():
-            return "not_found", str(error)
-        case JobConflict():
-            return "conflict", str(error)
-        case ProviderUnreachable():
-            return "unreachable", str(error)
-        case SessionError():
-            return "session", str(error)
-        case HostError():
-            return "host", f"{error.code}\n{error}"
-    return None
+_REFUSALS = TypeAdapter(list[AnyRefusal])
+
+
+def _fault(error: Exception) -> dict:
+    """The control socket's reply to a command that was refused: the refusals it stated."""
+    refused = error if isinstance(error, Refused) else family_refused(error)
+    assert refused is not None
+    return {"fault": "refused", "refusals": _REFUSALS.dump_python(list(refused.refusals), mode="json")}
 
 
 def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Callable[[], JobService]) -> None:
@@ -103,10 +109,8 @@ def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Ca
     def answer(command: Callable[[], Any]) -> Any:
         try:
             return command()
-        except (JobNotFound, JobConflict, SessionError, HostError) as error:
-            fault = _fault(error)
-            assert fault is not None
-            return JSONResponse({"fault": fault[0], "detail": fault[1]}, status_code=409)
+        except (Refused, JobConflict, SessionError) as error:
+            return JSONResponse(_fault(error), status_code=409)
 
     @app.get(ROUTE + "/state", include_in_schema=False)
     def state(after: int | None = None):
@@ -139,7 +143,9 @@ def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Ca
 
     @app.post(ROUTE + "/resume", include_in_schema=False)
     def resume(body: _Resume):
-        return answer(lambda: owner.resume(local(), body.job_id, body.token, until=body.until, guards=body.guards))
+        return answer(lambda: owner.resume(
+            local(), body.run, body.job_id, body.token, until=body.until, guards=body.guards,
+        ))
 
     @app.post(ROUTE + "/acknowledge", include_in_schema=False)
     def acknowledge(body: _Job):
@@ -183,6 +189,14 @@ def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Ca
     def add_runpod_machine(body: RunPodMachine):
         return answer(lambda: owner.add_runpod_machine(body))
 
+    @app.post(ROUTE + "/frame", include_in_schema=False)
+    def frame(body: _Job):
+        return answer(lambda: {"frame": owner.venue_frame(body.job_id)})
+
+    @app.post(ROUTE + "/log", include_in_schema=False)
+    def log(body: _Log):
+        return answer(lambda: {"log": owner.venue_log(body.job_id, start=body.start, limit=body.limit, wait=body.wait)})
+
     @app.post(ROUTE + "/history", include_in_schema=False)
     def history(body: _History):
         return answer(lambda: owner.venue_history(
@@ -190,12 +204,8 @@ def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Ca
         ))
 
 
-_RAISE: dict[_Fault, Callable[[str], Exception]] = {
-    "not_found": JobNotFound,
-    "conflict": JobConflict,
-    "unreachable": ProviderUnreachable,
-    "session": SessionError,
-    "host": lambda detail: HostError(*detail.split("\n", 1)),
+_RAISE: dict[_Fault, Callable[[dict], Exception]] = {
+    "refused": lambda reply: Refused(*_REFUSALS.validate_python(reply["refusals"])),
 }
 _STOPPED = TypeAdapter(list[StudioJobStopItem])
 _ACCOUNT = TypeAdapter(RunPodAccount | None)
@@ -234,7 +244,7 @@ class RemoteRunsClient:
             return None
         reply = json.loads(data)
         if response.status == 409 and isinstance(reply, dict) and reply.get("fault") in _RAISE:
-            raise _RAISE[reply["fault"]](reply["detail"])
+            raise _RAISE[reply["fault"]](reply)
         if response.status in (400, 422):
             print(f"Studio's machines could not read {action}: {reply}", file=sys.stderr, flush=True)
             raise SessionError("Studio's machines could not read this project's request.")
@@ -276,9 +286,12 @@ class RemoteRunsClient:
         return _STOPPED.validate_python(self._call("stop", _Stop(job_ids=list(job_ids), mode=mode)))
 
     def resume(
-        self, local: JobService, job_id: str, token: str, *, until: int | None, guards: tuple[Guard, ...],
+        self, local: JobService, run: ResumedRun, job_id: str, token: str, *, until: int | None,
+        guards: tuple[Guard, ...],
     ) -> StudioActivityJob | None:
-        raw = self._call("resume", _Resume(job_id=job_id, token=token, until=until, guards=guards), timeout=120)
+        raw = self._call(
+            "resume", _Resume(run=run, job_id=job_id, token=token, until=until, guards=guards), timeout=120,
+        )
         return StudioActivityJob.model_validate(raw) if raw is not None else None
 
     def acknowledge(self, local: JobService, job_id: str) -> StudioActivityJob | None:
@@ -325,6 +338,12 @@ class RemoteRunsClient:
         return StudioJobEventHistory.model_validate(self._call("history", _History(
             stream=stream, after=after, through=through, projects=list(projects),
         )))
+
+    def venue_frame(self, job_id: str) -> JsonObject | None:
+        return self._call("frame", _Job(job_id=job_id))["frame"]
+
+    def venue_log(self, job_id: str, *, start: int | None, limit: int, wait: float) -> LogPart | None:
+        return self._call("log", _Log(job_id=job_id, start=start, limit=limit, wait=wait), timeout=wait + 30)["log"]
 
     def advance_openings(self) -> None:
         """The owner advances its openings in the app's backend."""

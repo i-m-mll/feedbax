@@ -1,6 +1,6 @@
 import { expect, jobTimeout, test } from './fixtures/studio';
 import { type Page } from '@playwright/test';
-import { modelDocumentSchemaId, objectiveDocumentSchemaId, taskDocumentSchemaId, firstTrainTask, type StudioTrainAuthoring, type StudioActivityJob, type StudioJobSubmission, type StudioProjectDocument, type StudioProjectSnapshot, type StudioSavedTrainKey, type StudioSavedTrainRuns, type StoredTaskDocument } from '../../src/generated/studioContracts';
+import { modelDocumentSchemaId, objectiveDocumentSchemaId, taskDocumentSchemaId, firstTrainTask, type StudioTrainAuthoring, type StudioActivityJob, type StudioJobSubmission, type StudioProjectMembers, type StudioProjectSnapshot, type StudioSavedTrainKey, type StudioSavedTrainRuns, type StoredTaskDocument } from '../../src/generated/studioContracts';
 import { replayOf } from './fixtures/replay';
 import { drawnRunLabel, fixture, mapStep, runName, runProjectFixture, seedManagedProject, sweepLabel, mapCard, stepTrials } from './fixtures/canonicalTrain';
 import { runPythonProcess } from './fixtures/python';
@@ -12,6 +12,7 @@ import { outlineRow } from './fixtures/controls';
 import { thirdModel } from './fixtures/seeds/projectWindowKeyboard';
 import { documentKeys, mappedStep, payloadOf, stepDocuments, stepKeys, submittedFor, trainPlan } from './fixtures/stored';
 import { metricPlot } from './fixtures/metricPlot';
+import { activityJob } from './fixtures/members';
 import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 
 /** A Task payload without its links, as a new step seeds it. */
@@ -44,7 +45,7 @@ test('an empty saved project starts its first Train by pointer', async ({ page, 
   await train.click();
   const created = await creation;
   expect(created.ok(), await created.text()).toBe(true);
-  const { snapshot: saved } = await created.json() as StudioProjectDocument;
+  const saved = await readSaved(request, projectPath);
   expect(stepKeys(saved)).toEqual(['train']);
   expect(await stepDocuments(request, projectPath, saved.revision, 'train')).toMatchObject({
     model: 'model', task: 'simple-reaches', objective: 'objective', training_config: 'training',
@@ -89,7 +90,7 @@ test('an empty saved project starts its first Train by pointer', async ({ page, 
   expect(run).toMatchObject({ key: { step: 'train', row: 'default' }, status: 'cannot_run', attempts: [] });
   expect(plan.window_map?.rows.map(({ key }) => key)).toEqual([run.key]);
   expect(plan.window_map?.problems).toMatchObject([
-    { code: 'cannot_run', path: '/trial_documents/model/interior/components', place: { document: 'model' } },
+    { code: 'model_has_no_components', at: { path: '/trial_documents/model/interior/components', part: { document: 'model' } } },
   ]);
   const refused = await request.post(`${projectPath}/train-runs`, {
     data: { revision: saved.revision, run_keys: [run.key], token: crypto.randomUUID() },
@@ -114,7 +115,7 @@ test('an empty saved project starts its first Train by pointer', async ({ page, 
   const reopened = await readPlan(persisted.revision);
   expect(reopened.rows).toMatchObject([{ key: run.key, status: 'cannot_run', attempts: [] }]);
   expect(reopened.window_map?.problems).toMatchObject([
-    { code: 'cannot_run', path: '/trial_documents/model/interior/components', place: { document: 'model' } },
+    { code: 'model_has_no_components', at: { path: '/trial_documents/model/interior/components', part: { document: 'model' } } },
   ]);
 });
 
@@ -194,8 +195,8 @@ test('authors, checkpoint-resumes and evaluates a subset from one fresh managed 
   await expect(mapStep(page, 'train')).toBeVisible();
   await page.getByRole('button', { name: /^Activity( \d+)?$/ }).click();
   const activity = page.getByRole('region', { name: studioName('activity'), exact: true });
-  const resumed = post(page, `/api/jobs/${initial.job_id}/resume`);
-  await activity.getByRole('button', { name: studioName('resume'), exact: true }).click();
+  const resumed = post(page, `/api/projects/${saved.project_id}/jobs/${initial.job_id}/resume`);
+  await activityJob(activity, initial.job_id!).getByRole('button', { name: studioName('resume'), exact: true }).click();
   const response = await resumed;
   expect(response.status(), await response.text()).toBe(202);
   const continued: StudioActivityJob = await response.json();
@@ -225,7 +226,7 @@ test('authors, checkpoint-resumes and evaluates a subset from one fresh managed 
   await chooseStepKind(page, 'Evaluate', true);
   const createdEvaluate = await creating;
   expect(createdEvaluate.status(), await createdEvaluate.text()).toBe(201);
-  const { snapshot: evaluated }: StudioProjectDocument = await createdEvaluate.json();
+  const evaluated: StudioProjectMembers = await createdEvaluate.json();
   expect((await mappedStep(request, projectPath, evaluated.revision, 'evaluate')).inputs)
     .toEqual([expect.objectContaining({ id: 'subject', source_step_id: 'train' })]);
   const subject = windowInspector(page).getByRole('list', { name: studioName('subject'), exact: true });
@@ -461,7 +462,7 @@ test('the keyboard authors, runs and stops a strict checkpoint continuation and 
   await page.keyboard.press('Enter');
   const created = await create;
   expect(created.status(), await created.text()).toBe(201);
-  const { snapshot: authored } = await created.json() as StudioProjectDocument;
+  const authored = await created.json() as StudioProjectMembers;
   const child = 'train-2';
   const plan = await trainPlan(request, projectPath, authored.revision);
   const selected = plan.window_map!.rows.filter(({ key }) => key.step === 'train' && sourceKeys.some(({ row }) => row === key.row));

@@ -11,19 +11,19 @@ from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.compiler.model_assets import model_asset_refs
 from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.effective_success import TerminalTrainSubject
+from feedbax.contracts.effective_success import HeldTrainSubject, TerminalTrainSubject, read_success_object
 from feedbax.contracts.document_kinds import NAMES_NOTHING, document_kinds
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import TextProject
-from feedbax.planner.project_plan import compile_project
-from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic, compose_document
+from feedbax.planner.project_plan import ProjectPlan
+from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document
 from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.request_identity import decode_request
-from feedbax.contracts.request_refs import ProductRef
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
-from feedbax.host import HostClient, HostError
-from feedbax.persistence.completion import completion_checkpoint, completion_file
+from feedbax.contracts.refusal import Refused
+from feedbax.host import HostClient
+from feedbax.persistence.completion import completion_file
 from feedbax.host.protocol import LIVE_STATES
 from feedbax.host.records import JobsSnapshot
 from feedbax.jobs import _verified_training_receipt
@@ -44,11 +44,10 @@ from feedbax.persistence.reachability import (
 )
 from feedbax.persistence.canonical_evaluate import BoundEvaluationJobInput
 from feedbax.contracts.rollout_request import evaluation_objective_reference, initial_evaluation_references
-from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
+from feedbax.persistence.canonical_train import CanonicalTrainRequestBinding
 from feedbax.persistence.method_checkpoint import method_checkpoint_files
 from feedbax.persistence.retirement import retired_attempts
 from feedbax.persistence.checkpoint_errors import CheckpointCustodyError
-from feedbax.persistence.project_subject import imported_model_reader
 from feedbax.persistence.train_metrics import read_metric_prefix
 from feedbax.result_accounts import ResultView
 
@@ -66,7 +65,6 @@ class ProjectRetention:
     project: str
     revision: str
     store: str
-    host_cursor: int | None
     objects: Reachability
     checkpoint_files: Size
     checkpoints: tuple[CheckpointSize, ...]
@@ -100,12 +98,9 @@ def _document_roots(project: Project, regions: StoredRegionResolver, errors: lis
     return roots
 
 
-def _compiled_roots(text: TextProject, registries: ApplicationRegistryBundle, gaps: list[str]) -> list[RootObservation]:
-    """The model assets of every authored Train run, which a compile of the whole project finds."""
+def _compiled_roots(plan: ProjectPlan, registries: ApplicationRegistryBundle, gaps: list[str]) -> list[RootObservation]:
+    """The model assets of every authored Train run of ``plan``, a plan of every step of the project."""
     roots = []
-    plan = compile_project(
-        text.project, registries, readers=BaseReaders(imported_model=imported_model_reader(text.store_path)),
-    )
     for (_, step), planned in plan.steps.items():
         if planned.kind != "train":
             gaps.append(f"step {step}: no complete Store-root traversal for {planned.kind}")
@@ -178,26 +173,26 @@ def _job_roots(
     pointers = []
     terminal = None
     if payload.get("canonical_request") is not None and request.startswith("train:"):
-        binding = BoundStudioTrainingJobInput.model_validate(payload)
-        if (binding.manifest_root, binding.project_id, binding.request_id) != (
+        # A terminal job's launch may be of an earlier form; only the fields every form has are read.
+        if (Path(payload["manifest_root"]), payload["project_id"], payload["request_id"]) != (
             root,
             job["project"],
             request,
         ):
             raise ValueError("Train launch differs from the scoped job")
-        assert binding.canonical_request is not None
-        refs.extend((binding.canonical_request.request, *binding.canonical_request.documents))
-        if (imported := binding.canonical_request.imported_model) is not None:
-            refs.extend(success_content_objects(ImmutableArtifactBlobProvider(root), imported))
+        canonical = CanonicalTrainRequestBinding.model_validate(payload["canonical_request"])
+        refs.extend((canonical.request, *canonical.documents))
+        store = ImmutableArtifactBlobProvider(root)
+        if (imported := canonical.imported_model) is not None:
+            refs.extend(success_content_objects(store, imported))
         from feedbax.compiler.model_document import lower_model_document
 
-        documents = binding.spec.trial_documents
-        graph = lower_model_document(documents.model, components).graph
+        decoded = decode_request(store.get_object(canonical.request), store.get_object)
+        assert isinstance(decoded.spec, DocumentTrainingRequestSpec)
+        graph = lower_model_document(decoded.spec.trial_documents.model, components).graph
         refs.extend(ref for _, ref in model_asset_refs(graph))
-        if binding.resume is not None:
-            pointers.append(binding.resume)
-        if binding.checkpoint_input is not None:
-            pointers.append(binding.checkpoint_input.checkpoint)
+        if (resume := payload.get("resume")) is not None:
+            pointers.append(PublishedTrainingCheckpoint.model_validate(resume))
     elif payload.get("canonical_request") is not None and request.startswith("evaluate:"):
         binding = BoundEvaluationJobInput.model_validate(payload)
         if (binding.manifest_root, binding.project_id, binding.request_id) != (
@@ -208,6 +203,8 @@ def _job_roots(
             raise ValueError("Evaluate launch differs from the scoped job")
         refs.append(binding.canonical_request.request)
         terminal = binding.canonical_request.terminal
+        if binding.canonical_request.held is not None:
+            refs.extend(_held_objects(ImmutableArtifactBlobProvider(root), binding.canonical_request.held))
         store = ImmutableArtifactBlobProvider(root)
         decoded = decode_request(store.get_object(binding.canonical_request.request), store.get_object)
         if binding.canonical_request.initial_model is not None:
@@ -218,29 +215,33 @@ def _job_roots(
     else:
         gaps.append(f"{name}: no typed canonical launch binding")
 
+    ranked: list[ContentObjectRef] = []
     for edge in job["edges"]:
         if edge.get("authenticated_completion") and edge["satisfied"]:
             bound = edge["binding"]
             if "terminal" in bound:
                 terminal = TerminalTrainSubject.model_validate(bound["terminal"])
+                ranked.extend(
+                    TerminalTrainSubject.model_validate(claim["terminal"]).receipt
+                    for claim in bound.get("best_rank", {}).get("candidates", ())
+                )
                 continue
-            members = (
-                bound["checkpoint_selection"]["members"]
-                if "checkpoint_selection" in bound
-                else (bound["completion"],)
-            )
-            for member in members:
-                refs.extend(_receipt_objects(root, member))
-                pointers.append(completion_checkpoint(root, member["checkpoint"]))
+            if "held" in bound:
+                refs.extend(_held_objects(ImmutableArtifactBlobProvider(root), HeldTrainSubject.model_validate(bound["held"])))
 
     if terminal is not None:
-        checkpoint = ProductRef.model_validate(payload["canonical_request"]["checkpoint"])
         store = ImmutableArtifactBlobProvider(root)
-        producer, _ = read_terminal_train_subject(store, terminal, checkpoint.request_id)
+        producer, _ = read_terminal_train_subject(store, terminal)
         refs.extend((
             terminal.receipt, producer.request.object, *producer.request.documents,
             *success_content_objects(store, terminal.model),
         ))
+        for receipt in ranked:
+            candidate = read_success_object(receipt, store.get_object)
+            refs.extend((
+                receipt, candidate.request.object, *candidate.request.documents,
+                *success_content_objects(store, candidate.products["metrics"][0]),
+            ))
 
     outcome = job.get("outcome") or {}
     completion = outcome.get("completion")
@@ -296,8 +297,8 @@ class ProjectObservations:
 
     def live_reads(self) -> dict[str, tuple[str, str]]:
         """The requests whose outputs a live job (queued, assigned, running or stopping) reads, each with the label
-        (else the id) and state of one such job: by an edge to a job of the request, or by the request's receipt pinned
-        in its delivery's ``retained``."""
+        (else the id) and state of one such job: by an edge to a job of the request, as a candidate of its Best
+        selection, or by the request's receipt pinned in its delivery's ``retained``."""
         if self.snapshot is None:
             return {}
         jobs: dict[str, dict[str, Any]] = {job["id"]: job for job in cast(list[dict[str, Any]], self.snapshot["jobs"])}
@@ -306,12 +307,33 @@ class ProjectObservations:
             if job["state"] not in LIVE_STATES:
                 continue
             requests: set[str] = {
-                jobs[edge["job_id"]]["request"] for edge in job.get("edges", ()) if edge["job_id"] in jobs
+                jobs[edge["job_id"]]["request"] for edge in job.get("edges", ())
+                if edge["job_id"] in jobs and edge["job_id"] != job["id"]
             }
-            requests.update(job.get("launch", {}).get("payload", {}).get("retained", {}))
+            payload = job.get("launch", {}).get("payload", {})
+            requests.update(payload.get("retained", {}))
+            checkpoint = (payload.get("canonical_request") or {}).get("checkpoint") or {}
+            if checkpoint.get("kind") == "best_rank":
+                requests.update(candidate["reference"]["request_id"] for candidate in checkpoint["candidates"])
             for request in requests:
                 found.setdefault(request, (job["data"].get("label") or job["id"], job["state"]))
         return found
+
+
+def _held_objects(store: ImmutableArtifactBlobProvider, pin: HeldTrainSubject) -> list[ContentObjectRef]:
+    """What an Evaluate's held Train checkpoints keep: each publication with its Model, the Train request, and the
+    closure with its run manifest."""
+    from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
+
+    refs = [pin.producer.object, *pin.producer.documents]
+    for source in pin.checkpoints:
+        manifest, _ = read_retained_checkpoint(store, source, pin.producer)
+        refs.extend((source.transaction, source.train_binding, *success_content_objects(store, model_product(manifest).content)))
+    if (closure := pin.closure) is not None:
+        refs.extend((closure.checkpoint.transaction, closure.checkpoint.train_binding))
+        if closure.receipt is not None:
+            refs.append(closure.receipt)
+    return refs
 
 
 def _snapshot(
@@ -327,28 +349,31 @@ def _snapshot(
 
 
 def project_observations(
-    text: TextProject, host: HostClient, registries: ApplicationRegistryBundle, *, requests: Collection[str] | None,
-    retired: frozenset[str] = frozenset(),
+    text: TextProject, host: HostClient, registries: ApplicationRegistryBundle, *,
+    requests: Collection[str] | ProjectPlan, retired: frozenset[str] = frozenset(),
 ) -> ProjectObservations:
     """Read the roots the project and its Host name in its Store, skipping the jobs of ``retired`` attempts.
 
     With ``requests``, only what bears on them: the objects the project's documents name, and the Host's jobs of
-    those requests and the jobs that read them. With None, everything: every authored Train run's model assets, which
-    takes a compile of the project, and every job of the project."""
+    those requests and the jobs that read them. With the project's plan of every step, everything: every authored
+    Train run's model assets, and every job of the project."""
     store = ImmutableArtifactBlobProvider(text.store_path)
     project = text.root.name
     errors: list[str] = []
     gaps: list[str] = []
     roots = _document_roots(text.project, StoredRegionRegistries(registries), errors)
-    if requests is None:
-        roots.extend(_compiled_roots(text, registries, gaps))
+    reading = None
+    if isinstance(requests, ProjectPlan):
+        roots.extend(_compiled_roots(requests, registries, gaps))
+    else:
+        reading = requests
     summaries = {}
     checkpoint_files = {}
     snapshot = None
     host_error = None
     try:
-        snapshot = _snapshot(host, project, store.read_store_id(), requests)
-    except HostError as error:
+        snapshot = _snapshot(host, project, store.read_store_id(), reading)
+    except Refused as error:
         host_error = f"Host job roots unavailable: {error}"
     else:
         jobs = {
@@ -407,16 +432,17 @@ def project_observations(
 
 
 def inspect_project_retention(
-    text: TextProject, host: HostClient, registries: ApplicationRegistryBundle,
+    text: TextProject, host: HostClient, registries: ApplicationRegistryBundle, plan: ProjectPlan,
 ) -> ProjectRetention:
-    """Read scoped Host evidence, then measure the Store under its existing lock."""
+    """Read scoped Host evidence and the Train roots of ``plan``, the project's plan of every step, then measure the
+    Store under its existing lock."""
     now = datetime.now(UTC)
     days = superseded_days(
         text.configuration.settings.get("keep_superseded", DEFAULT_SUPERSEDED_DAYS)
     )
     store = ImmutableArtifactBlobProvider(text.store_path)
     project = text.root.name
-    observed = project_observations(text, host, registries, requests=None, retired=retired_attempts(store))
+    observed = project_observations(text, host, registries, requests=plan, retired=retired_attempts(store))
     objects = measure_store(
         store,
         now=now,
@@ -427,7 +453,7 @@ def inspect_project_retention(
     if objects.eligible is not None and objects.eligible.objects:
         try:
             stable = observed.snapshot == _snapshot(host, project, store.read_store_id())
-        except HostError:
+        except Refused:
             stable = False
         if not stable:
             objects = replace(
@@ -442,7 +468,6 @@ def inspect_project_retention(
         project,
         text.revision,
         str(store.root),
-        observed.snapshot["cursor"] if observed.snapshot is not None else None,
         objects,
         observed.checkpoint_files,
         observed.checkpoints,

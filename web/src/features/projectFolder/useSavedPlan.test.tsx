@@ -4,8 +4,9 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { refusalTexts } from '@/generated/studioContracts';
 import type {
-  StudioLastSeen, StudioPlanStructure, StudioProjectSnapshot, StudioProjectWindowMapRow, StudioSavedTrainRuns,
+  StudioLastSeen, StudioPlanCheckFailed, StudioPlanStructure, StudioProjectSnapshot, StudioProjectWindowMapRow, StudioSavedTrainRuns,
 } from '@/generated/studioContracts';
 import { lastSeenQuery, recordAfterMs } from './lastSeen';
 import { ProjectEditController, type ProjectEditTransport } from './projectEditController';
@@ -21,7 +22,7 @@ const hex = (number: number) => number.toString(16).padStart(64, '0');
 const snapshot: StudioProjectSnapshot = {
   variant_names: {},
   report_values: {},
-  project_id: 'reach', revision: hex(1), presentation_revision: hex(2), semantic_root: hex(3), presentation: null,
+  project_id: 'reach', revision: hex(1), presentation_revision: hex(2), presentation: null,
   declaration: { revision: hex(3), authored_revision: hex(3) }, file_revisions: [], project: {},
 };
 
@@ -33,24 +34,6 @@ beforeEach(() => {
 function wrapper({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
 }
-
-// Catches: a run's status shown in the window stays as first read because the plan is never read again.
-it('reads the saved plan again when the Service says it changed, and only then', async () => {
-  let status = 'queued';
-  fetchPlanStructure.mockReturnValue(new Promise(() => {}));
-  fetchSavedTrainRuns.mockImplementation(async () => ({ revision: hex(1), rows: [], status } as unknown as StudioSavedTrainRuns));
-  const editor = new ProjectEditController({ configuration: { project: 'reach', store: 'results' }, snapshot },
-    {} as ProjectEditTransport);
-  const { result } = renderHook(() => useSavedPlan(editor), { wrapper });
-  await waitFor(() => expect(result.current.current).toBe(true));
-  expect(fetchSavedTrainRuns).toHaveBeenCalledTimes(1);
-
-  status = 'running';
-  act(() => editor.planChanged());
-  await waitFor(() => expect((result.current.shown as unknown as { status: string }).status).toBe('running'));
-  expect(fetchSavedTrainRuns).toHaveBeenCalledTimes(2);
-  editor.dispose();
-});
 
 type Status = StudioProjectWindowMapRow['status'];
 const runKey = (row: string) => ({ variant: 'base', step: 'train', row });
@@ -338,7 +321,7 @@ function reading(revision: string, run: string, second: boolean): StudioPlanStru
     rows: [{ key: key('first'), name: run, label: null, coordinates: {} },
       ...second ? [{ key: { variant: 'base', step: 'second', row: 'r' }, name: 'second-r', label: null, coordinates: {} }] : []],
     problems: second ? [{
-      code: 'blocked_input', path: '', detail: '', variant: 'base', step: 'second', row: null, place: null, blocked_by: key('first'),
+      code: 'blocked_input', detail: '', at: { variant: 'base', step: 'second' }, blocked_by: key('first'),
     }] : [],
   }, ...!second && { pending: [{ variant: 'base', step_id: 'second' }] } };
 }
@@ -404,7 +387,7 @@ it('keeps drawing a step pending through two edits from the revision it was comp
 // reply that lists it was on its way.
 it('reads a reply again when the event connection opened while it was on its way and it lists pending steps', async () => {
   const { editor, plans, structure, steps } = await openTwoSteps();
-  act(() => editor.connected());
+  act(() => { void editor.readAgain().catch(() => {}); });
   const reads = fetchPlanStructure.mock.calls.length;
   fetchPlanStructure.mockResolvedValue(withStepCompiled(partial(hex(1)), {
     project_id: 'reach', step: { variant: 'base', step_id: 'second' }, structure: shareOf(hex(1), 'second', 'request-second'),
@@ -462,7 +445,10 @@ async function openChecked() {
   const reply = held<StudioSavedTrainRuns>();
   fetchPlanStructure.mockResolvedValue(bothSteps(hex(1)));
   fetchSavedTrainRuns.mockReturnValue(reply.promise);
-  const opened = { configuration: { project: 'reach', store: 'results' }, snapshot: { ...snapshot, project: twoSteps, variant_names: twoNames } };
+  const opened = {
+    configuration: { project: 'reach', store: 'results' }, snapshot: { ...snapshot, project: twoSteps, variant_names: twoNames },
+    cursor: { instance: 'service', position: 0 },
+  };
   const editor = new ProjectEditController(opened, { read: async () => opened } as unknown as ProjectEditTransport);
   const { result } = renderHook(() => useSavedPlan(editor), { wrapper });
   await waitFor(() => expect(result.current.current).toBe(true));
@@ -471,11 +457,11 @@ async function openChecked() {
     check: (step: string, check: number, status: Status) => act(() => editor.planStepChecked({
       project_id: 'reach', revision: hex(1), step: { variant: 'base', step_id: step }, check, runs: checkedOf(hex(1), step, status),
     })),
-    fail: (step: string, check: number, code: string) => act(() => editor.planCheckFailed({
-      project_id: 'reach', revision: hex(1), steps: [{ variant: 'base', step_id: step }], check, code,
+    fail: (step: string, check: number, failure: CheckFailure) => act(() => editor.planCheckFailed({
+      project_id: 'reach', revision: hex(1), steps: [{ variant: 'base', step_id: step }], check, ...failure,
     })),
     /** The steps with a Problem of a failed check. */
-    unchecked: () => result.current.shown?.window_map?.problems.filter(({ code }) => code === 'check_failed').map(({ step }) => step),
+    unchecked: () => result.current.shown?.window_map?.problems.filter(({ code }) => code === 'check_failed').map(({ at }) => at?.step),
     /** Each step's run as drawn: its checked status, or the status it was last seen with. */
     statuses: () => Object.fromEntries(drawnPlanView(result.current.drawn, null).steps
       .map(({ id, runs: [run] }) => [id, run.state ? { state: run.state } : { seen: run.seen?.status }])),
@@ -519,7 +505,7 @@ it('after the event connection reconnects, takes the new process\'s shares whate
   act(() => reply.resolve(checkedReply({ first: [9, 'failed'], second: [9, 'succeeded'] })));
   await waitFor(() => expect(plans.current.complete).toBe(true));
   fetchSavedTrainRuns.mockResolvedValue(checkedReply({ first: [1, 'failed'] }));
-  act(() => editor.connected());
+  act(() => { void editor.readAgain().catch(() => {}); });
   await waitFor(() => expect(plans.current.complete).toBe(false));
   check('second', 1, 'stale');
   await waitFor(() => expect(statuses()).toEqual({ first: { state: 'failed' }, second: { state: 'stale' } }));
@@ -531,7 +517,7 @@ it('keeps a step whose check failed drawn as last seen with a Problem, until a l
   const { plans, reply, check, fail, statuses, unchecked } = await openChecked();
   act(() => reply.resolve(checkedReply({ first: [1, 'failed'], second: [1, 'succeeded'] })));
   await waitFor(() => expect(plans.current.complete).toBe(true));
-  fail('second', 2, 'check_failed');
+  fail('second', 2, { defect: 'a1b2c3d4' });
   await waitFor(() => expect(statuses()).toEqual({ first: { state: 'failed' }, second: { seen: 'succeeded' } }));
   expect(unchecked()).toEqual(['second']);
   expect([plans.current.complete, plans.current.resultsError]).toEqual([false, null]);
@@ -548,23 +534,37 @@ it('records nothing for a step whose check failed, so its earlier entry stays as
   localStorage.setItem(recordKey, kept);
   const { reply, fail, statuses } = await openChecked();
   act(() => reply.resolve(checkedReply({ first: [1, 'stale'] })));
-  fail('second', 1, 'unavailable');
+  fail('second', 1, hostDisconnected);
   await waitFor(() => expect(statuses()).toEqual({ first: { state: 'stale' }, second: { seen: 'succeeded' } }));
   await act(() => vi.advanceTimersByTimeAsync(recordAfterMs));
   expect(localStorage.getItem(recordKey)).toBe(kept);
 });
+
+type CheckFailure = Pick<StudioPlanCheckFailed, 'refusals' | 'defect'>;
+const hostDisconnected: CheckFailure = { refusals: [{ code: 'host_disconnected' }] };
 
 // Catches: a Host error stated on each step it reached rather than once, or still stated once the Host answers.
 it('states a check the Host failed as a failed read of the results, until a later check succeeds', async () => {
   const { plans, reply, check, fail, statuses, unchecked } = await openChecked();
   act(() => reply.resolve(checkedReply({ first: [1, 'failed'], second: [1, 'succeeded'] })));
   await waitFor(() => expect(plans.current.complete).toBe(true));
-  fail('first', 2, 'unavailable');
-  fail('second', 2, 'unavailable');
+  fail('first', 2, hostDisconnected);
+  fail('second', 2, hostDisconnected);
   await waitFor(() => expect(plans.current.resultsError).not.toBeNull());
+  expect(plans.current.resultsError).toMatchObject({ message: refusalTexts.host_disconnected.template, refusals: [{ code: 'host_disconnected' }] });
   expect([statuses(), unchecked()]).toEqual([{ first: { seen: 'failed' }, second: { seen: 'succeeded' } }, []]);
   check('first', 3, 'failed');
   check('second', 3, 'succeeded');
   await waitFor(() => expect(plans.current.resultsError).toBeNull());
   expect(plans.current.complete).toBe(true);
+});
+
+// Catches: a refusal that names its step stated as a failure of the whole window's results, rather than on its step.
+it('shows a refusal that names a place on that place and not as a failed read of the results', async () => {
+  const { plans, reply, fail } = await openChecked();
+  act(() => reply.resolve(checkedReply({ first: [1, 'failed'], second: [1, 'succeeded'] })));
+  await waitFor(() => expect(plans.current.complete).toBe(true));
+  fail('second', 2, { refusals: [{ code: 'host_disconnected', at: { step: 'second', variant: 'base' } }] });
+  await waitFor(() => expect(plans.current.shown?.window_map?.problems.map(({ code, at }) => [code, at?.step])).toEqual([['host_disconnected', 'second']]));
+  expect(plans.current.resultsError).toBeNull();
 });

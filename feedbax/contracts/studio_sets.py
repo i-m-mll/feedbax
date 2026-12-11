@@ -9,7 +9,8 @@ from feedbax.contracts.expression_storage import AuthoredExpressionText, Authore
 from feedbax.contracts.expression_values import ValueType, WeightPart
 from feedbax.contracts.member_family import IndexName
 from feedbax.contracts.model_address import ModelAddress
-from feedbax.contracts.jobs import StudioProjectWindowMapProblem, StudioSavedTrainKey
+from feedbax.contracts.refusal import AnyRefusal
+from feedbax.contracts.jobs import StudioSavedTrainKey
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.studio_refinements import validate_cross_field_refinements
 from feedbax.contracts.request_refs import Sha256
@@ -17,7 +18,7 @@ from feedbax.contracts.studio_authoring import StudioRunSelection
 from feedbax.contracts.studio_project import CreateNamedDocument, StudioProjectFilePatch
 from feedbax.contracts.studio_scope import StudioSetEntryRef, StudioStoreChoice
 from feedbax.contracts.stored_members import StoredAddressedMembers, StoredMemberKey, StoredMembers
-from feedbax.contracts.studio_trials import StudioSetField
+from feedbax.contracts.studio_trials import StudioMemberRange, StudioSetField
 from feedbax.contracts.task_document import StoredVariable
 
 type SetUse = Literal["across_runs", "in_trials"]
@@ -311,7 +312,7 @@ class StudioSetEdit(StrictModel):
     created: list[CreateNamedDocument] = Field(default_factory=list)
     selected: StudioAxisValue | None = None
     entry: StudioSetEntryRef | None = None
-    problems: list[StudioProjectWindowMapProblem] = Field(default_factory=list)
+    problems: list[AnyRefusal] = Field(default_factory=list)
     store_choices: list[StudioStoreChoice] | None = None
 
 
@@ -379,6 +380,30 @@ class StudioSetMember(StrictModel):
     indices: dict[IndexName, str]
     """Each index's value, by name, as the member's name shows it."""
     variables: list[StudioSetMemberValue]
+
+
+class StudioSetPlacedMember(StudioSetMember):
+    ordinal: int
+    """The member's position in its entry's family."""
+
+
+class StudioMemberKey(StrictModel):
+    key: ProjectName
+
+
+class StudioSetMembersRequest(StrictModel):
+    """The members of the family entry ``entry`` of the Set ``set``: those in a range, or the one with a key."""
+
+    revision: Sha256
+    set: ProjectName
+    entry: ProjectName
+    members: StudioMemberRange | StudioMemberKey = Field(default_factory=StudioMemberRange)
+
+
+class StudioSetMembers(StrictModel):
+    count: int
+    """The members the whole family has."""
+    members: list[StudioSetPlacedMember]
 
 
 class StudioSetIndexValue(StrictModel):

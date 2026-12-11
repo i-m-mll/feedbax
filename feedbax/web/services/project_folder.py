@@ -14,6 +14,9 @@ from secrets import token_bytes
 from threading import Lock
 from typing import TYPE_CHECKING
 
+from feedbax.project_files import ProjectFiles
+from feedbax.feeds import Journal
+from feedbax.web.services.backend_journal import backend_journal
 from feedbax.web.services.plan_step_events import PlanStepEvents
 from feedbax.contracts.base import StrictModel, diagnostic_detail, sha256_bytes
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
@@ -22,22 +25,20 @@ from feedbax.contracts.project import Differences, ProjectValueEdit, Sha256, app
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.project_io import PROJECT_DECLARATION_SUFFIX, TextProject, TextProjectExternalInputs
 from feedbax.contracts.project_resolution import BaseReaders, RunKey
+from feedbax.contracts.refusal import ProjectFolderReplaced, ProjectMissing, Refused
 from feedbax.contracts.stored_model import StoredModelDocument, model_keyed_collection, model_member_order
 from feedbax.contracts.studio_project import StudioProjectDocument, StudioProjectSnapshot
 from feedbax.project_environment import PackageAvailability
 from feedbax.examples import ShippedExample
 from feedbax.project_folder import (
-    ProjectFileExists as ProjectFileExists,
-    ProjectFileRevisionUnavailable as ProjectFileRevisionUnavailable,
     ProjectFolder,
     ProjectFolderLocation,
     ProjectFolderInvalid as ProjectFolderInvalid,
-    ProjectFolderNotFound as ProjectFolderNotFound,
-    ProjectRevisionConflict as ProjectRevisionConflict,
     SettledProjectPlan as SettledProjectPlan,
     check_revision,
     model_edit_source,
     preview_authored_files as preview_authored_files,
+    revision_changed,
 )
 
 if TYPE_CHECKING:
@@ -69,13 +70,15 @@ class ProjectFolderService(ProjectFolder):
         packages: PackageAvailability | None = None,
         recorded_folders: Callable[[], Iterable[ProjectFolderLocation]] = tuple,
         compile_cache: Path | None = None,
+        journal: Journal | None = None,
     ) -> None:
         super().__init__(
             root, registries, load_examples=load_examples, packages=packages, compile_cache=compile_cache,
+            journal=journal if journal is not None else backend_journal(),
         )
         self._model_undo_key = token_bytes(32)
         self.trial_views = TrialViews()
-        self.step_events = PlanStepEvents()
+        self.step_events = PlanStepEvents(self.journal)
         """Each compiled step's share of its plan structure, for the event connections."""
         self._task_choice_problems: OrderedDict[tuple[object, ...], tuple[Problem, ...]] = OrderedDict()
         self._task_choice_lock = Lock()
@@ -84,7 +87,9 @@ class ProjectFolderService(ProjectFolder):
     def _folder(self, project_id: str) -> ProjectFolderLocation:
         try:
             return super()._folder(project_id)
-        except ProjectFolderNotFound:
+        except Refused as refused:
+            if not isinstance(refused.refusals[0], ProjectMissing):
+                raise
             location = next((found for found in self._recorded_folders() if found.project_id == project_id), None)
             if location is None:
                 raise
@@ -126,14 +131,14 @@ class ProjectFolderService(ProjectFolder):
         try:
             path = folder.parent.resolve(strict=True) / folder.name
         except FileNotFoundError as error:
-            raise ProjectFolderNotFound(str(folder)) from error
+            raise Refused(ProjectMissing(project=folder.name)) from error
         except (OSError, RuntimeError, ValueError) as error:
             raise ProjectFolderInvalid(str(error)) from error
         location = ProjectFolderLocation.selected(path)
         if location.path == self.root:
             raise ProjectFolderInvalid("Choose an individual Studio project folder.")
         if expected_inode is not None and location.inode != expected_inode:
-            raise ProjectFolderNotFound("The saved project folder was replaced")
+            raise Refused(ProjectFolderReplaced())
         if not os.access(location.path, os.R_OK | os.W_OK | os.X_OK):
             raise ProjectFolderInvalid("The selected project folder must be readable and writable.")
         return location
@@ -142,9 +147,23 @@ class ProjectFolderService(ProjectFolder):
         return self._folder(project_id)
 
     def open_native_selection(
-        self, location: ProjectFolderLocation, *, declaration: str | None = None,
+        self, location: ProjectFolderLocation, *, declaration: str | None = None, exact: bool = False,
     ) -> StudioProjectDocument:
-        return self._open_folder(location, declaration=declaration)
+        """Open the folder; ``exact`` reads its files as they are now, for a command, where a window's open follows
+        the file source."""
+        return self._open_folder(location, declaration=declaration, exact=exact)
+
+    def read_native(self, folder: Path, *, declaration: str | None = None) -> TextProject:
+        """The project in ``folder`` as its files are now, read through the folder's state: a file unchanged since
+        this process last read it is not read again."""
+        return self._read_authored_snapshot(
+            self.select_native_folder(folder), revision=None, declaration=declaration, exact=True,
+        )
+
+    def saved_plan(self, text: TextProject, *, publish_models: bool) -> SettledProjectPlan:
+        """The plan of every step of ``text``, a revision read from its folder, from the project's compile session.
+        Unless ``publish_models``, it publishes no Loaded Model to the Store."""
+        return self._compile(self.select_native_folder(text.root), text, publish_models=publish_models)
 
     def open_native_id(self, project_id: str) -> tuple[StudioProjectDocument, ProjectFolderLocation]:
         location = self.select_native_id(project_id)
@@ -156,7 +175,10 @@ class ProjectFolderService(ProjectFolder):
         read_pin = TextProjectExternalInputs(
             text, authority=location.path, authority_inode=location.inode,
         ).read
-        return BaseReaders(external=read_pin, figure_external=read_pin, stored_regions=self.regions)
+        return BaseReaders(
+            external=read_pin, figure_external=read_pin, stored_regions=self.regions,
+            files=ProjectFiles(text.root, text.store_path, authority=location.path),
+        )
 
     def review_model_connections(
         self, project_id: str, body: ModelConnectionReviewRequest,
@@ -232,7 +254,7 @@ class ProjectFolderService(ProjectFolder):
         self, project_id: str, body: ModelEditRequest,
     ) -> ModelEditResponse:
         from feedbax.contracts.model_edit import (
-            ModelEditApplied, ModelEditAsked, ModelEditProblem, ModelEditRefused, ModelEditResponse,
+            ModelEditApplied, ModelEditAsked, ModelEditResponse,
         )
 
         from feedbax.web.services.model_scope import model_edit_store
@@ -258,14 +280,12 @@ class ProjectFolderService(ProjectFolder):
         )
         if isinstance(result, ModelEditAsked):
             return ModelEditResponse(result=result)
-        if isinstance(result, ModelEditProblem):
-            return ModelEditResponse(result=ModelEditRefused(status="refused", problem=result))
         change = result.change
         token = self._model_inverse(
             change.before_snapshot, body.document, change.before, change.after, result.changed,
         ) if change is not None else None
         return ModelEditResponse(result=ModelEditApplied(
-            status="applied", snapshot=result.snapshot, changed=result.changed, clipboard=result.clipboard,
+            status="applied", members=result.members, changed=result.changed, clipboard=result.clipboard,
             undo_token=token, created=result.created, problems=result.problems,
             sweep_problems=result.sweep_problems,
         ))
@@ -291,12 +311,12 @@ class ProjectFolderService(ProjectFolder):
         check_revision("presentation", body.presentation_revision, snapshot.presentation_revision)
         current = model_edit_source(snapshot, edit.document, self.regions)
         if self._model_edit_digest(current) != edit.before:
-            raise ProjectRevisionConflict("project", snapshot.revision)
+            raise revision_changed("project", snapshot.revision)
         payload = apply_differences(current[0], edit.payload, keyed_collection=model_keyed_collection)
         layout = deepcopy(current[1])
         apply_delta(layout, edit.layout)
         token = self._model_inverse(snapshot, edit.document, current, (payload, layout), edit.changed)
-        snapshot = self._write_model_change(
+        members = self._write_model_change(
             snapshot, edit.document, payload, layout,
             had_entry=edit.had_entry, had_documents=edit.had_documents,
         )
@@ -308,7 +328,7 @@ class ProjectFolderService(ProjectFolder):
         )
         problems = tuple({(item.address.to_text(), item.reason): item for item in found}.values())
         return ModelEditResponse(result=ModelEditApplied(
-            status="applied", snapshot=snapshot, changed=edit.changed, undo_token=token, problems=problems,
+            status="applied", members=members, changed=edit.changed, undo_token=token, problems=problems,
         ))
 
     @staticmethod

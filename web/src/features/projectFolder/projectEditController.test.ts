@@ -1,6 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiRequestError } from '@/api/request';
-import type { AuthoredFileAddress, ProjectValueEdit, StudioProjectDocument, StudioProjectFilePatch, StudioProjectSnapshot, StudioSavedTrainRuns } from '@/generated/studioContracts';
+import type {
+  AuthoredFileAddress, ProjectValueEdit, StudioCursor, StudioProjectDocumentsChanged, StudioProjectFilePatch, StudioProjectMembers, StudioProjectOpened, StudioProjectSnapshot,
+  StudioSavedTrainRuns,
+} from '@/generated/studioContracts';
 import { addressKey, applyAuthoredEdits, declarationAddress, presentationAddress } from './authoredEdits';
 import { ProjectEditConflictError, ProjectEditController, type ProjectEditTransport, type StoredEdit } from './projectEditController';
 import { createCheckpointTrain } from './createCheckpointTrain';
@@ -9,6 +12,13 @@ import { projectWindowPlan, savedRunId } from './projectWindowPlan';
 import { documentPayload } from './documentPayload';
 import { modelDocumentSchemaId, objectiveDocumentSchemaId, taskDocumentSchemaId } from '@/generated/studioContracts';
 
+
+const conflict = (path: string, message: string) => new ApiRequestError('http', path, message, {
+  status: 409, refusals: [{ code: 'revision_changed', current: 'a'.repeat(64), resource: 'project' }],
+});
+const refusal = (path: string, message: string) => new ApiRequestError('http', path, message, {
+  status: 422, refusals: [{ code: 'value_above_maximum', maximum: 1 }],
+});
 const model: AuthoredFileAddress = { kind: 'document', id: 'model' };
 const task: AuthoredFileAddress = { kind: 'document', id: 'task' };
 const hex = (number: number) => number.toString(16).padStart(64, '0');
@@ -20,7 +30,6 @@ const initial: StudioProjectSnapshot = {
   project_id: 'reach',
   revision: hex(1),
   presentation_revision: hex(2),
-  semantic_root: hex(3),
   presentation: null,
   declaration: { revision: hex(3), authored_revision: hex(3) },
   file_revisions: [
@@ -30,7 +39,7 @@ const initial: StudioProjectSnapshot = {
   project: { documents: {
     model: { schema: 'graph', label: 'Model', payload: { value: 1 } },
     task: { schema: 'task', label: 'Task', payload: { value: 1 } },
-  } },
+  }, sweep: null },
 };
 
 const initialBytes: readonly (readonly [string, string])[] = [
@@ -38,6 +47,24 @@ const initialBytes: readonly (readonly [string, string])[] = [
   [hex(4), encoded({ schema: 'graph', label: 'Model', payload: { value: 1 } })],
   [hex(5), encoded({ schema: 'task', label: 'Task', payload: { value: 1 } })],
 ];
+
+/** The Service's members of `files` in `snapshot`, as a save or a members read replies. */
+function membersOf(snapshot: StudioProjectSnapshot, files: readonly AuthoredFileAddress[], position: number): StudioProjectMembers {
+  const named = new Set(files.map(addressKey));
+  const of = <T>(kind: string, members: Record<string, T> | undefined) => Object.fromEntries(
+    files.filter((file) => file.kind === kind).map(({ id }) => [id, members?.[id] ?? null]),
+  );
+  const documents = of('document', snapshot.project.documents);
+  return {
+    project_id: snapshot.project_id, revision: snapshot.revision, presentation_revision: snapshot.presentation_revision,
+    cursor: { instance: 'service', position }, files: [...files],
+    documents, steps: of('step', snapshot.project.steps), sweep: snapshot.project.sweep ?? null,
+    file_revisions: snapshot.file_revisions.filter(({ address }) => named.has(addressKey(address))),
+    declaration: snapshot.declaration!, settings: snapshot.settings ?? {},
+    recomposed: Object.keys(documents), composed: {}, report_values: {}, problems: {},
+    variant_names: snapshot.variant_names, presentation: snapshot.presentation, presentation_error: snapshot.presentation_error ?? null,
+  };
+}
 
 function fixture(settleMs = 400, start = initial) {
   let current = start;
@@ -63,7 +90,9 @@ function fixture(settleMs = 400, start = initial) {
     if (missing.length) return { code: 'file_revision_unavailable', addresses: missing };
     return { files: body.files.map((file) => ({ ...file, data: held.get(file.revision)! })) };
   });
-  const document = () => ({ configuration: { project: name, store: 'results' }, snapshot: current });
+  const document = (): StudioProjectOpened => ({
+    configuration: { project: name, store: 'results' }, snapshot: current, cursor: { instance: 'service', position: sequence },
+  });
   const external = (address: AuthoredFileAddress, edits: readonly ProjectValueEdit[], indent?: number) => {
     if (address.kind === 'declaration') {
       const { project } = applyAuthoredEdits({ ...current.project, settings: current.settings }, address, edits);
@@ -87,11 +116,11 @@ function fixture(settleMs = 400, start = initial) {
     return current;
   };
   const write = vi.fn<ProjectEditTransport['write']>(async (_id, body) => {
-    if (body.revision !== current.revision) throw new ApiRequestError('http', '/api/projects/reach', 'Changed', { status: 409 });
+    if (body.revision !== current.revision) throw conflict('/api/projects/reach', 'Changed');
     const files = 'files' in body ? body.files : [body];
     if (files.some(({ address }) => address.kind === 'presentation') &&
         body.presentation_revision !== current.presentation_revision) {
-      throw new ApiRequestError('http', '/api/projects/reach', 'Presentation changed', { status: 409 });
+      throw conflict('/api/projects/reach', 'Presentation changed');
     }
     for (const creation of 'files' in body ? body.created ?? [] : []) {
       const address = { kind: 'document' as const, id: creation.id };
@@ -103,10 +132,17 @@ function fixture(settleMs = 400, start = initial) {
       };
     }
     for (const { address, patches } of files) external(address, patches);
-    return current;
+    return membersOf(current, [
+      ...('files' in body ? body.created ?? [] : []).map(({ id }) => ({ kind: 'document' as const, id })),
+      ...files.map(({ address }) => address),
+    ], sequence);
+  });
+  const readMembers = vi.fn<ProjectEditTransport['readMembers']>(async (_id, body) => {
+    if (body.revision !== current.revision) throw new ApiRequestError('http', '/api/projects/reach/members', 'Changed', { status: 409 });
+    return membersOf(current, body.files, sequence);
   });
   const replay = vi.fn<ProjectEditTransport['replay']>(async (_id, body) => {
-    if (body.revision !== current.revision) throw new ApiRequestError('http', '/history/replay', 'Changed', { status: 409 });
+    if (body.revision !== current.revision) throw conflict('/history/replay', 'Changed');
     const documents = { ...current.project.documents };
     const revisions = new Map(current.file_revisions.map((file) => [addressKey(file.address), file]));
     for (const { address, before, after } of body.files) {
@@ -126,7 +162,10 @@ function fixture(settleMs = 400, start = initial) {
       if (body.presentation.before !== current.presentation_revision) throw new Error('Wrong presentation preimage');
       current = { ...current, presentation: body.presentation.after, presentation_revision: hex(sequence++) };
     }
-    return current;
+    return membersOf(current, [
+      ...body.files.map(({ address }) => address as AuthoredFileAddress),
+      ...(body.presentation ? [{ kind: 'presentation', id: 'presentation' } as const] : []),
+    ], sequence);
   });
   const externalRename = (next: string) => {
     name = next;
@@ -135,11 +174,12 @@ function fixture(settleMs = 400, start = initial) {
   };
   const read = vi.fn<ProjectEditTransport['read']>(async () => document());
   const rename = vi.fn<ProjectEditTransport['rename']>(async (_id, body) => {
-    if (body.revision !== current.revision) throw new ApiRequestError('http', '/api/projects/reach/rename', 'Changed', { status: 409 });
-    return externalRename(body.name);
+    if (body.revision !== current.revision) throw conflict('/api/projects/reach/rename', 'Changed');
+    externalRename(body.name);
+    return { ...membersOf(current, [{ kind: 'declaration', id: 'declaration' }], sequence), name: body.name };
   });
   const create = vi.fn<ProjectEditTransport['create']>(async (_id, body) => {
-    if (body.revision !== current.revision) throw new ApiRequestError('http', '/api/projects/reach/files', 'Changed', { status: 409 });
+    if (body.revision !== current.revision) throw conflict('/api/projects/reach/files', 'Changed');
     for (const file of body.files) {
       if (file.kind !== 'document') throw new Error('The fake transport creates documents only');
       const data = btoa(JSON.stringify(file.document));
@@ -149,10 +189,10 @@ function fixture(settleMs = 400, start = initial) {
         file_revisions: [...current.file_revisions, { address: { kind: 'document', id: file.id }, revision: fileDigest(data) }],
       };
     }
-    return document();
+    return membersOf(current, body.files.map(({ id }) => ({ kind: 'document', id }) as const), sequence);
   });
   const memberCommand = vi.fn<NonNullable<ProjectEditTransport['memberCommand']>>(async (_id, body) => {
-    if (body.revision !== current.revision) throw new ApiRequestError('http', '/members/command', 'Changed', { status: 409 });
+    if (body.revision !== current.revision) throw conflict('/members/command', 'Changed');
     const { member: from, kind } = body.command;
     if (kind === 'detach') throw new Error('The fake transport does not detach');
     const to = (kind === 'duplicate' ? body.command.name : undefined) ?? `${from}-2`;
@@ -170,7 +210,10 @@ function fixture(settleMs = 400, start = initial) {
         { ...source, address: { kind: 'document', id: to } },
       ],
     };
-    return { member: to, snapshot: current };
+    return {
+      member: to,
+      members: membersOf(current, [{ kind: 'document', id: to }, { kind: 'presentation', id: 'presentation' }], sequence),
+    };
   });
   /** The Service's name for a new member, which a creating gesture writes as given. */
   const nameMember = vi.fn<NonNullable<ProjectEditTransport['nameMember']>>(async (_id, { member }) => {
@@ -181,10 +224,12 @@ function fixture(settleMs = 400, start = initial) {
     throw new Error('The fake transport has no Model commands');
   });
   const editor = new ProjectEditController(
-    document(), { read, readFiles, write, replay, rename, create, memberCommand, nameMember, editModel }, settleMs,
+    document(), { read, readMembers, readFiles, write, replay, rename, create, memberCommand, nameMember, editModel }, settleMs,
   );
   return {
-    editor, write, replay, read, readFiles, editModel, rename, create, memberCommand, external, externalRename, forget,
+    editor, write, replay, read, readMembers, readFiles,
+    /** The Service's reply naming `files` of `snapshot`, at its cursor now. */
+    members: (snapshot: StudioProjectSnapshot, files: readonly AuthoredFileAddress[]) => membersOf(snapshot, files, sequence), editModel, rename, create, memberCommand, external, externalRename, forget,
     /** Stores `data` in the Service's store and gives its revision. */
     bytes: fileDigest,
     current: () => current, restore: (snapshot: StudioProjectSnapshot) => { current = snapshot; },
@@ -362,7 +407,7 @@ it('acknowledges a created file the Service stores without the defaults the requ
       file_revisions: [...initial.file_revisions, { address, revision: bytes(btoa(JSON.stringify(stored))) }],
     };
     restore(snapshot);
-    return { configuration: { project: 'reach', store: 'results' }, snapshot };
+    return membersOf(snapshot, [address], 0);
   });
   await editor.createFiles('New Task', [{ ...address, document: authored }], initial.revision);
   expect(editor.getSnapshot().saved.project.documents?.[address.id]).toEqual(stored);
@@ -418,7 +463,7 @@ it('does not widen a selected Train row to an unselected variant', async () => {
 it('advances a delayed metadata observation without discarding an edit typed during Open', async () => {
   const { editor, read, write, externalRename } = fixture();
   const renamed = externalRename('outside-name');
-  let finish!: (document: StudioProjectDocument) => void;
+  let finish!: (document: StudioProjectOpened) => void;
   read.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
   const flushed = editor.flush();
   await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
@@ -433,11 +478,44 @@ it('advances a delayed metadata observation without discarding an edit typed dur
   editor.dispose();
 });
 
+it('takes the project a Rename replies with without reading it', async () => {
+  const { editor, read, rename, current } = fixture();
+  await editor.rename('my-name');
+  expect(rename).toHaveBeenCalledTimes(1);
+  read.mockClear();
+  expect(editor.getSnapshot().configuration.project).toBe('my-name');
+  expect(editor.getSnapshot().saved.revision).toBe(current().revision);
+  expect(read).not.toHaveBeenCalled();
+  editor.dispose();
+});
+
+// Catches: a presentation save that ran ahead of an outside change takes the project's newer revision with only the
+// presentation's members, or reads the whole project to catch up, and hides the change from the stream.
+it('takes only the presentation of a save reply, and the revision a later change names with its own members', async () => {
+  const { editor, external, read, readMembers, members } = fixture();
+  const held = editor.getSnapshot().saved;
+  const ahead = external(task, [value(4)]);
+  const presentation = { groups: [{ name: 'Study' }] };
+  const reply = {
+    ...members({ ...ahead, presentation, presentation_revision: 'f'.repeat(64) }, [{ kind: 'presentation', id: 'presentation' }]),
+    cursor: { instance: 'service', position: 500 },
+  };
+  await editor.presentationSaved(reply);
+  expect(read).not.toHaveBeenCalled();
+  expect(editor.getSnapshot().saved).toMatchObject({ revision: held.revision, presentation, project: held.project });
+
+  editor.documentsChanged(...changeOf(held, ahead, task, 400));
+  await vi.waitFor(() => expect(editor.getSnapshot().saved.revision).toBe(ahead.revision));
+  expect(readMembers.mock.calls.map(([, body]) => body.files)).toEqual([[task]]);
+  expect(read).not.toHaveBeenCalled();
+  editor.dispose();
+});
+
 it('reports a Rename conflict after reading the current name and never retries the command', async () => {
   const { editor, rename, externalRename } = fixture();
   rename.mockImplementationOnce(async () => {
     externalRename('other-name');
-    throw new ApiRequestError('http', '/api/projects/reach/rename', 'Changed', { status: 409 });
+    throw conflict('/api/projects/reach/rename', 'Changed');
   });
   await expect(editor.rename('my-name')).rejects.toMatchObject({ status: 409 });
   expect(editor.getSnapshot().configuration.project).toBe('other-name');
@@ -632,7 +710,7 @@ it('checks a structural edit guard against outside dependencies on undo and Keep
 
 it('returns a refused save to its gesture and keeps no project error', async () => {
   const { editor, write } = fixture();
-  write.mockRejectedValueOnce(new ApiRequestError('http', '/api/projects/reach', 'Value 2 is out of range.', { status: 422 }));
+  write.mockRejectedValueOnce(refusal('/api/projects/reach', 'Value 2 is out of range.'));
   editor.edit(model, 'Refused edit', [value(2)]);
   await expect(editor.flush()).rejects.toMatchObject({ status: 422 });
   const snapshot = editor.getSnapshot();
@@ -644,7 +722,7 @@ it('returns a refused save to its gesture and keeps no project error', async () 
 
 it('delivers a timer-drained refusal to the gesture that queued the edit', async () => {
   const { editor, write } = fixture(10);
-  const refused = new ApiRequestError('http', '/api/projects/reach', 'Value 2 is out of range.', { status: 422 });
+  const refused = refusal('/api/projects/reach', 'Value 2 is out of range.');
   write.mockRejectedValueOnce(refused);
   const settlement = await editor.edit(model, 'Refused edit', [value(2)]);
   expect(settlement).toEqual({ status: 'refused', error: refused });
@@ -653,11 +731,11 @@ it('delivers a timer-drained refusal to the gesture that queued the edit', async
 });
 
 it('retries a lost connection after a fresh read and flushes edits arriving during a write', async () => {
-  const { editor, current, write, external } = fixture();
+  const { editor, current, write, external, members } = fixture();
   write.mockRejectedValueOnce(new ApiRequestError('network', '/api/projects/reach', 'Offline'));
   editor.edit(model, 'Offline edit', [value(2)]);
   await expect(editor.flush()).rejects.toMatchObject({ kind: 'network' });
-  editor.connected();
+  void editor.readAgain();
   await vi.waitFor(() => expect(editor.getSnapshot().pending).toBe(0));
 
   let complete!: () => void;
@@ -665,7 +743,8 @@ it('retries a lost connection after a fresh read and flushes edits arriving duri
   write.mockImplementationOnce(async (_id, body) => {
     await waiting;
     if ('files' in body) throw new Error('Expected one file');
-    return external(body.address, body.patches);
+    const saved = external(body.address, body.patches);
+    return members(saved, [body.address]);
   });
   editor.edit(model, 'Waiting edit', [value(3)]);
   const flushing = editor.flush();
@@ -675,6 +754,52 @@ it('retries a lost connection after a fresh read and flushes edits arriving duri
   expect(await flushing).toBe(current().revision);
   expect(write.mock.calls.map((call) => (call[1] as StudioProjectFilePatch).address.id)).toEqual(['model', 'model', 'model', 'task']);
   expect(editor.getSnapshot().pending).toBe(0);
+  editor.dispose();
+});
+
+/** The stream's change of `address` from `before` to `after`, and the frame the stream gives it. */
+const changeOf = (
+  before: StudioProjectSnapshot, after: StudioProjectSnapshot, address: AuthoredFileAddress, position: number,
+): [StudioProjectDocumentsChanged, StudioCursor] => [{
+  project_id: after.project_id, before: before.revision, revision: after.revision,
+  presentation_revision: after.presentation_revision, files: [address],
+}, { instance: 'service', position }];
+
+// Catches: a change on the stream read as the whole project, or its members merged into a revision they do not follow.
+it('merges the members of the files a change names, and reads the whole project when the change does not follow', async () => {
+  const { editor, external, read, readMembers, current } = fixture();
+  const first = external(task, [value(4)]);
+  editor.documentsChanged(...changeOf(initial, first, task, 200));
+  await vi.waitFor(() => expect(editor.getSnapshot().saved.revision).toBe(first.revision));
+  expect(readMembers.mock.calls.map(([, body]) => body.files)).toEqual([[task]]);
+  expect(read).not.toHaveBeenCalled();
+  expect(editor.getSnapshot().saved).toMatchObject({ project: first.project, file_revisions: first.file_revisions });
+  expect(editor.getSnapshot().undoName).toBe('Outside Change');
+
+  const skipped = external(model, [value(5)]);
+  const latest = external(task, [value(6)]);
+  editor.documentsChanged(...changeOf(skipped, latest, task, 202));
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  expect(readMembers).toHaveBeenCalledOnce();
+  expect(editor.getSnapshot().saved).toEqual(current());
+  editor.dispose();
+});
+
+// Catches: the stream's echo of the window's own save read again, or taken as an outside change.
+it('reads nothing for a change at or before the cursor of its own save', async () => {
+  const { editor, external, read, readMembers } = fixture();
+  const before = editor.getSnapshot().saved;
+  editor.edit(model, 'Model value', [value(2)]);
+  await editor.flush();
+  const saved = editor.getSnapshot().saved;
+  const reads = read.mock.calls.length;
+  editor.documentsChanged(...changeOf(before, { ...saved, revision: 'f'.repeat(64) }, model, 0));
+  editor.documentsChanged(...changeOf(before, saved, model, 10_000));
+  const outside = external(task, [value(7)]);
+  editor.documentsChanged(...changeOf(saved, outside, task, 10_001));
+  await vi.waitFor(() => expect(editor.getSnapshot().saved.revision).toBe(outside.revision));
+  expect(read).toHaveBeenCalledTimes(reads);
+  expect(readMembers.mock.calls.map(([, body]) => body.files)).toEqual([[task]]);
   editor.dispose();
 });
 
@@ -702,7 +827,7 @@ it('keeps an observed postimage after a lost save response without adding a seco
   ]);
   await expect(editor.flush()).rejects.toMatchObject({ kind: 'network' });
   expect((write.mock.calls[0][1] as StudioProjectFilePatch).patches[0]).toMatchObject({ value: { field: 1 } });
-  editor.connected();
+  void editor.readAgain();
   await vi.waitFor(() => expect(editor.getSnapshot().outside?.revision).toBe(current().revision));
   await editor.keep('edits');
   expect(editor.getSnapshot()).toMatchObject({ draft: current().project, outside: null, pending: 0, undoName: null });
@@ -803,7 +928,7 @@ it('undoes and redoes a Model edit without a token to the exact bytes of every f
   editModel.mockImplementationOnce(async () => {
     external(model, [value(2)], 2);
     const snapshot = external(task, [value(3)], 2);
-    return { result: { status: 'applied', snapshot, changed: [], undo_token: null } };
+    return { result: { status: 'applied', members: membersOf(snapshot, [model, task], 0), changed: [], undo_token: null } };
   });
   await editor.editModel('Connect', 'model', { kind: 'remove', elements: [] } as never, before);
   const after = current().file_revisions;

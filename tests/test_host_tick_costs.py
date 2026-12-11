@@ -9,6 +9,7 @@ import pytest
 from feedbax.host.protocol import Edge, Job, Launch
 from feedbax.host.records import AdmissionItem
 from feedbax.host.store import Store
+from tests.support.host import vm_steps
 
 LAUNCH = Launch((sys.executable, "-c", ""))
 
@@ -51,20 +52,11 @@ def _host(path, *, terminal: int, waiting: int) -> Store:
 
 
 def _cost(store: Store, operation) -> int:
-    steps = 0
-
-    def count() -> int:
-        nonlocal steps
-        steps += 1
-        return 0
-
-    store.db.set_progress_handler(count, 1)
-    try:
+    def transaction():
         with store.db:
             operation()
-    finally:
-        store.db.set_progress_handler(None, 0)
-    return steps
+
+    return vm_steps(store.db, transaction)[0]
 
 
 @pytest.mark.parametrize("grown", ["terminal", "waiting"])
@@ -118,3 +110,55 @@ def test_jobs_start_and_block_as_their_edges_change(tmp_path):
         with store.db:
             store.finished(store.get("on-key"), {"outcome": "succeeded"})
         assert ready() == {"after-success"}
+
+
+def _waiting_on_completion(path, *, terminal: int, waiting: int) -> Store:
+    """`_host`, with each waiting job an Evaluate that would reuse a result once its edge on its producer's
+    completion binds."""
+    store = _host(path, terminal=terminal, waiting=waiting)
+    with store.db:
+        store.db.execute("UPDATE jobs SET request='evaluate:'||id WHERE id LIKE 'waiting-%'")
+        store.db.execute("UPDATE edges SET authenticated_completion=1 WHERE parent='producer'")
+        store.db.execute(
+            """INSERT INTO deferred_reuses(job, attempt, receipt, policy, threshold_seconds, roots)
+               SELECT id, 'producer', '{}', 'automatic', 0, '{}' FROM jobs WHERE id LIKE 'waiting-%'"""
+        )
+    return store
+
+
+@pytest.mark.parametrize("grown", ["terminal", "waiting"])
+def test_an_idle_tick_reads_no_waiting_edge_and_an_event_reads_only_its_producers(tmp_path, monkeypatch, grown):
+    """A tick reads a waiting edge again only after an event of a job of its producer's request: one where nothing
+    happened costs the same however many edges wait and jobs have ended, and one after an unrelated event reads none."""
+    read: list[tuple[str, str]] = []
+    monkeypatch.setattr(Store, "_resolve_checkpoint_edge", lambda self, job, parent, payload: read.append((job["id"], parent)))
+    small = _waiting_on_completion(tmp_path / "small.sqlite3", terminal=50, waiting=50)
+    large = _waiting_on_completion(tmp_path / "large.sqlite3", **{"terminal": 50, "waiting": 50} | {grown: 2000})
+
+    def tick(store: Store) -> None:
+        store.resolve_completions()
+        store.deferred.settle()
+
+    with closing(small.db), closing(large.db):
+        for store in (small, large):
+            tick(store)
+        assert len(read) == 50 + (2000 if grown == "waiting" else 50)
+        read.clear()
+        idle = [_cost(store, lambda store=store: tick(store)) for store in (small, large)]
+        assert idle[1] <= 1.5 * idle[0] and read == []
+
+        for store in (small, large):
+            with store.db:
+                store.ingest(store.get("free-0"), "publication", {"key": "unrelated"})
+        unrelated = [_cost(store, lambda store=store: tick(store)) for store in (small, large)]
+        assert unrelated[1] <= 1.5 * unrelated[0] and read == []
+
+        with large.db:
+            large.db.execute("UPDATE jobs SET state='interrupted' WHERE id='producer'")
+            large.db.execute(
+                "INSERT INTO jobs(id, project, request, launch, slot, data, state) VALUES "
+                "('resumed','p','request-producer','{\"warm_entrypoint\": null, \"payload\": {}}','compute','{}','running')"
+            )
+            large.ingest(large.get("resumed"), "publication", {"key": "checkpoint"})
+        tick(large)
+        assert sorted(read) == sorted((f"waiting-{n}", "producer") for n in range(2000 if grown == "waiting" else 50))

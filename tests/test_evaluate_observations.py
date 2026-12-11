@@ -19,12 +19,13 @@ from feedbax.contracts.task_document import StoredTaskDocument
 from feedbax.host.evaluate_worker import _prepare_initial_rollout, rollout_dataset
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.evaluation_trial_records import read_trial_layout
-from feedbax.planner.project_plan import ProjectPlanMemo, compile_project
+from feedbax.planner.project_plan import compile_project
 from tests.support.environment_project import rollout_project
 from tests.support.model_input_defaults import _wire
 from tests.support.evaluate_observations import _model, _task
 from tests.support.saved_project import save_project
 from tests.support.rollout_evaluation import evaluate
+from tests.support.incremental_compile import Incremental
 
 
 _STATE = semantic_key("model", "state", ("plant",), "vector")
@@ -128,8 +129,8 @@ def test_planned_observations_refuse_a_figure_bound_to_hidden_state():
             },
         },
     }
-    memo = ProjectPlanMemo()
-    plan = compile_project(Project.model_validate(raw), registry, memo=memo)
+    incremental = Incremental()
+    plan = incremental(Project.model_validate(raw), registry)
     rollout = next(run for run in plan.runs if run.kind == "evaluate")
     variables = rollout.dataset_port.variables
     assert _STATE not in variables
@@ -146,14 +147,14 @@ def test_planned_observations_refuse_a_figure_bound_to_hidden_state():
     assert {key.name for key in plan.elements} == {"speed"}
 
     raw["documents"]["point-mass"]["payload"]["ports"]["outputs"]["velocity"]["label"] = "Hand velocity"
-    renamed = compile_project(Project.model_validate(raw), registry, memo=memo)
+    renamed = incremental(Project.model_validate(raw), registry)
     current = next(run for run in renamed.runs if run.kind == "evaluate")
     assert current.request_id == rollout.request_id
     assert renamed.requests[current.request_id] == plan.requests[rollout.request_id]
     assert current.dataset_port.variables[_output("velocity")].label == "Hand velocity"
 
     del raw["steps"]["rollout"]["base"]["inline"]["params"]["retention"]
-    with_state = compile_project(Project.model_validate(raw), registry, memo=memo)
+    with_state = incremental(Project.model_validate(raw), registry)
     raw_port = next(run.dataset_port for run in with_state.runs if run.kind == "evaluate")
     field = raw_port.variables[_STATE]
     assert field.dtype == "float"
@@ -214,7 +215,7 @@ def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path, 
         assert unposed["cause"]["kind"] == "message" and "missing" in unposed["cause"]["message"]
 
         for request in ({"kind": "rest"}, pick):
-            assert client.post(route, json=source | {"draw": request | {"pose": {}}}).status_code == 422
+            assert set(client.post(route, json=source | {"draw": request | {"pose": {}}}).json()) == {"defect"}
         element, *_ = reply["drawn"]["elements"]
         for kind in ("rest", "planned"):
             for invalid in (

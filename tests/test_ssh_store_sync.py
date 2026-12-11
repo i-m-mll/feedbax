@@ -8,11 +8,12 @@ from uuid import uuid4
 import pytest
 
 from feedbax.contracts.artifact_custody import ArtifactBlobIntegrityError
-from feedbax.contracts.effective_success import INDEX_REF, success_content_ref
+from feedbax.contracts.effective_success import success_content_ref
 from feedbax.contracts.execution_target import LOCAL_TARGET, SessionTarget, TargetRealization
 from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.store_closure import StoreClosureRef
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, content_object_relative_path
+from feedbax.persistence.committed import CommittedResults
 from feedbax.persistence.effective_success import SuccessView, store_request
 from feedbax.persistence.ssh_store import SSHStoreConnection, TransferStalled
 from feedbax.persistence.store_sync import collect_success, sync_store
@@ -83,7 +84,7 @@ def test_ssh_collection_verifies_the_bytes_before_admitting_success(tmp_path):
 
     with pytest.raises(ArtifactBlobIntegrityError, match="SHA-256 mismatch"):
         collect_success(connection.endpoint, local, newer.ref, attempt="second", request_id=request.id)
-    assert local.read_ref(INDEX_REF) is None
+    assert not CommittedResults(local).attempt_refs()
     assert not local.object_path(ref).exists()
     assert not staged.exists()
     assert not connection.rsync_calls()
@@ -100,7 +101,7 @@ def test_ssh_collection_verifies_the_bytes_before_admitting_success(tmp_path):
     with pytest.raises(ValueError, match="terminal observation differs"):
         collect_success(connection.endpoint, local, newer.ref, attempt="second", request_id=request.id,
                         expected_target=target, verify=reject_observation)
-    assert local.read_ref(INDEX_REF) is None
+    assert not CommittedResults(local).attempt_refs()
 
     assert collect_success(
         connection.endpoint, local, newer.ref, attempt="second", request_id=request.id, expected_target=target,

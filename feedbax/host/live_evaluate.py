@@ -5,8 +5,9 @@ import json
 from pathlib import Path
 import sqlite3
 
-from feedbax.contracts.live_evaluate import LIVE_EVALUATE_POINT, LiveEvaluationObservation, LiveEvaluationPoint, ScoredEvaluationPoint
-from feedbax.persistence.checkpoint_selection import requested_checkpoint_selection, verify_selected_publication
+from feedbax.contracts.live_evaluate import LiveEvaluationObservation, LiveEvaluationPoint, ScoredEvaluationPoint
+from feedbax.persistence.checkpoint_selection import CheckpointSelection, verify_selected_publication
+from feedbax.persistence.outputs import launch_checkpoint
 from feedbax.persistence.completion import CompletionFileError
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.jobs import JobReceipt, StudioEvaluationCheckpoint, StudioEvaluationObjectiveSeries
@@ -18,15 +19,6 @@ from feedbax.persistence.canonical_train import ResolvedTrainBinding, train_atte
 
 PLACEMENT_EVENT = "evaluation_placement"
 DELEGATION_EVENT = "evaluation_delegated"
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS live_evaluations (
-    evaluation TEXT NOT NULL REFERENCES jobs(id),
-    producer TEXT NOT NULL REFERENCES jobs(id),
-    delivery INTEGER NOT NULL,
-    PRIMARY KEY (evaluation, producer, delivery),
-    UNIQUE (producer, delivery)
-);
-"""
 
 
 def assigned_evaluation(db: sqlite3.Connection, producer: sqlite3.Row, delivery: int) -> sqlite3.Row | None:
@@ -92,24 +84,21 @@ def authenticate_point(
 ) -> tuple[LiveEvaluationPoint, int]:
     point = LiveEvaluationPoint.model_validate(data)
     update = point.checkpoint.completed_updates
-    selection = requested_checkpoint_selection(owner["request"], json.loads(owner["launch"]))
+    reader = launch_checkpoint(owner["request"], json.loads(owner["launch"])["payload"])
+    selection = CheckpointSelection.of(reader[1]) if reader is not None else None
     if selection is None or update not in selection.coordinates or point.checkpoint.run_id != producer["id"]:
         raise CompletionFileError("Live Evaluate point differs from its assignment.")
     publication = db.execute(
-        """SELECT cursor, data FROM events WHERE job=? AND kind='publication'
-           AND json_extract(data,'$.key')=? ORDER BY cursor LIMIT 1""",
+        """SELECT p.cursor, p.data, j.binding_sha256 FROM publications p JOIN jobs j ON j.id=p.job
+           WHERE p.job=? AND p.key=?""",
         (producer["id"], f"checkpoint:{update}"),
     ).fetchone()
-    accepted_binding = db.execute(
-        "SELECT data FROM events WHERE job=? AND kind='binding' ORDER BY cursor DESC LIMIT 1",
-        (producer["id"],),
-    ).fetchone()
-    if publication is None or accepted_binding is None:
+    if publication is None or publication["binding_sha256"] is None:
         raise CompletionFileError("Live Evaluate point has no admitted checkpoint publication.")
     root = Path(json.loads(owner["launch"])["payload"]["manifest_root"])
     product = verify_selected_publication(
         json.loads(publication["data"]), attempt=producer["id"],
-        request=producer["request"], root=root, binding_sha256=json.loads(accepted_binding["data"])["binding_sha256"],
+        request=producer["request"], root=root, binding_sha256=publication["binding_sha256"],
     )
     if product["checkpoint"] != point.checkpoint.model_dump(mode="json"):
         raise CompletionFileError("Live Evaluate point differs from its exact checkpoint.")
@@ -127,15 +116,14 @@ def authenticate_point(
 
 
 def selected_points(db: sqlite3.Connection, evaluation: str, members: Sequence[dict]) -> list[dict]:
-    accepted = {
-        item["publication_cursor"]: item
-        for row in db.execute(
-            "SELECT data FROM events WHERE job=? AND kind=? ORDER BY cursor",
-            (evaluation, LIVE_EVALUATE_POINT),
-        )
-        if (item := json.loads(row[0]))
-    }
-    return [accepted[member["publication_cursor"]] for member in members if member["publication_cursor"] in accepted]
+    """The points the live Evaluate `evaluation` accepted for the checkpoint publications `members`, in their order."""
+    cursors = [member["publication_cursor"] for member in members]
+    accepted = dict(db.execute(
+        f"""SELECT publication_cursor, data FROM evaluation_points
+            WHERE evaluation=? AND publication_cursor IN ({",".join("?" for _ in cursors)})""",
+        (evaluation, *cursors),
+    ).fetchall())
+    return [json.loads(accepted[cursor]) | {"publication_cursor": cursor} for cursor in cursors if cursor in accepted]
 
 
 def live_objective_series(

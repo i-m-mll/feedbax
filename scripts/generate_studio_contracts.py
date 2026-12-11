@@ -30,26 +30,25 @@ from feedbax.contracts.analysis_document import AnalysisDocument
 from feedbax.contracts.array_values import ConstantArrayValueSpec, SparseCooArrayValueSpec
 from feedbax.contracts.artifact_custody import PortableContentObjectRef
 from feedbax.contracts.document_kinds import document_kinds
+from feedbax.contracts.step_kinds import STEP_KINDS
 from feedbax.contracts.graph import ComponentSpec, GraphMetadata, StudioValueSpec
 from feedbax.contracts.jobs import (
-    GPU_COMPUTE_SLOTS, StudioEventReset, StudioEventWatermark, StudioPlanCheckFailed, StudioPlanStepChecked,
-    StudioRunRefusal, StudioTrainMetricInterval,
+    GPU_COMPUTE_SLOTS, StudioEventWatermark, StudioMachinesChanged, StudioPlanCheckFailed, StudioPlanStepChecked,
+    StudioTrainMetricInterval,
 )
 from feedbax.contracts.expression_registry import FunctionInfo
 from feedbax.contracts.expression_values import FieldTextResult
 from feedbax.contracts.objective_document import StoredObjectiveDocument
 from feedbax.contracts.project import LoadedModelDocument
 from feedbax.contracts.project_storage import stored_project_value
+from feedbax.contracts.refusal import Refusal, RefusalKind, SlotKind, declared_refusals
 from feedbax.contracts.report_document import ReportDocument
-from feedbax.contracts.result_keeping import StudioResultKeepingRefusal
 from feedbax.contracts.set_document import SetDocument
-from feedbax.contracts.side_run import StudioSideRunRefusal
 from feedbax.contracts.stored_model import StoredGraphInterior, StoredModelDocument, StoredModelPorts
-from feedbax.contracts.studio_api import TrainingTrajectoryPayload
 from feedbax.contracts.studio_field import StudioFieldView
 from feedbax.contracts.studio_figure import FigureProduct
 from feedbax.contracts.studio_project import (
-    StudioAuthoredFileRevisionsUnavailable, StudioProjectPlanChanged, StudioProjectRevision,
+    StudioProjectDocumentsChanged, StudioProjectReadAgain, StudioProjectRevision,
 )
 from feedbax.contracts.studio_refinements import CROSS_FIELD_REFINEMENTS
 from feedbax.contracts.studio_trials import (
@@ -74,16 +73,15 @@ NONE_TYPE = type(None)
 HAND_WRITTEN = frozenset({"JsonValue"})
 
 # What the page reads that no route of the served app declares: records sent on the event stream or as a refusal's
-# body, authored documents the page reads from files, the rules process's records, and the specs the refinement
-# helpers below name.
+# body, every declared refusal, authored documents the page reads from files, the rules process's records, and the
+# specs the refinement helpers below name.
 ROOT_MODELS: tuple[type[BaseModel], ...] = (
-    StudioEventReset, StudioEventWatermark, StudioPlanCheckFailed, StudioPlanStepChecked, StudioProjectPlanChanged,
-    StudioProjectRevision, StudioTrainMetricInterval, TrainingTrajectoryPayload, StudioFieldView, TrialRecord,
-    StudioRunRefusal, StudioSideRunRefusal, StudioResultKeepingRefusal, StudioAuthoredFileRevisionsUnavailable,
+    StudioEventWatermark, StudioMachinesChanged, StudioPlanCheckFailed, StudioPlanStepChecked,
+    StudioProjectDocumentsChanged, StudioProjectReadAgain, StudioProjectRevision, StudioTrainMetricInterval, StudioFieldView, TrialRecord,
     AnalysisDocument, SetDocument, SetInterventionKey, ReportDocument, LoadedModelDocument, FigureProduct,
     TableContent, TableProduct, FieldTextResult, FunctionInfo,
     StudioTrialStructureRequest, StudioTrialStructureDraw, StudioValidationMembersRequest, StudioValidationMembers,
-    SparseCooArrayValueSpec, ConstantArrayValueSpec, StudioValueSpec,
+    SparseCooArrayValueSpec, ConstantArrayValueSpec, StudioValueSpec, Refusal, *declared_refusals().values(),
 )
 
 
@@ -162,6 +160,36 @@ def _document_schema_ids() -> str:
     )
 
 
+def _step_kinds() -> str:
+    """The step-kind record, one entry per kind, with what a kind's runs make read from the outputs table."""
+    kinds = {
+        kind: {
+            "inputs": {name: role.model_dump(mode="json") for name, role in record.inputs.items()},
+            "trial_documents": record.trial_documents,
+            "sets_in_trials": record.sets_in_trials,
+            "produces_model": record.produces_model,
+            "checkpoints": record.checkpoints,
+            "side_runs": record.side_runs,
+            "sets_across_runs": record.sets_across_runs,
+            "views": list(record.views),
+        }
+        for kind, record in STEP_KINDS.items()
+    }
+    return (
+        "export interface StepKindRecord {\n"
+        "  readonly inputs: { readonly [role: string]: InputRole };\n"
+        "  readonly trial_documents: boolean;\n"
+        "  readonly sets_in_trials: boolean;\n"
+        "  readonly produces_model: boolean;\n"
+        "  readonly checkpoints: boolean;\n"
+        "  readonly side_runs: boolean;\n"
+        "  readonly sets_across_runs: boolean;\n"
+        "  readonly views: readonly ProjectWindowView[];\n"
+        "}\n\n"
+        f"export const stepKinds: Readonly<Record<StepKind, StepKindRecord>> = {json.dumps(kinds, indent=2)};\n"
+    )
+
+
 def _json_defaults(model: type[BaseModel]) -> dict[str, Any]:
     """The JSON form of each optional field's default, as Python fills it in before validation runs."""
     defaults = {}
@@ -176,6 +204,32 @@ def _json_defaults(model: type[BaseModel]) -> dict[str, Any]:
             if isinstance(default, (list, tuple)) else default.value if isinstance(default, Enum) else default
         )
     return json.loads(json.dumps(defaults, default=str))
+
+
+def _refusal_texts() -> str:
+    """Each declared code's kind, text and parameter kinds, as the page formats them."""
+    refusals = declared_refusals()
+    texts = {
+        code: {"kind": record.kind, "template": record.template, "slots": dict(record.slots)}
+        for code, record in refusals.items()
+    }
+    def literals(alias: TypeAliasType) -> str:
+        return " | ".join(json.dumps(value) for value in get_args(alias.__value__))
+
+    return (
+        f"export type RefusalKind = {literals(RefusalKind)};\n"
+        f"export type RefusalSlot = {literals(SlotKind)};\n"
+        "export interface RefusalText {\n"
+        "  readonly kind: RefusalKind;\n"
+        "  readonly template: string;\n"
+        "  readonly slots: { readonly [parameter: string]: RefusalSlot };\n"
+        "}\n\n"
+        f"export const refusalTexts = {json.dumps(texts, indent=2, ensure_ascii=False)} as const satisfies "
+        "Record<Refusal['code'], RefusalText>;\n\n"
+        "/** The contract that checks each code's record. */\n"
+        f"export const refusalContracts = {json.dumps({code: record.__name__ for code, record in refusals.items()}, indent=2)} "
+        "as const satisfies Record<Refusal['code'], ContractName>;\n"
+    )
 
 
 def served_app() -> FastAPI:
@@ -301,6 +355,8 @@ def generate() -> str:
         f"export const blankStoredTask = {json.dumps(stored_project_value(BLANK_STORED_TASK), indent=2)} as const satisfies StoredTaskDocument;\n"
         f"export const blankStoredObjective = {json.dumps(stored_project_value(blank_stored_objective), indent=2)} as const satisfies StoredObjectiveDocument;\n\n"
         f"{_document_schema_ids()}\n"
+        f"{_refusal_texts()}\n"
+        f"{_step_kinds()}\n"
         f"export const gpuComputeSlots = {GPU_COMPUTE_SLOTS};\n\n"
         f"export const projectWindowViews = {json.dumps(get_args(ProjectWindowView.__value__))} as const;\n\n"
         f"export const firstTrainTask: Document = {json.dumps(first_train_task(StoredRegionRegistries(load_application().bundle)).model_dump(mode='json', by_alias=True), indent=2)};\n\n"

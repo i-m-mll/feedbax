@@ -23,6 +23,7 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.expression_values import SignalSpace
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes, validate_canonical_json_v2
+from feedbax.contracts.refusal import Key, Name as RefusalName, Refusal, absent
 from feedbax.contracts.request_refs import ContentRef, ReferenceValue, Sha256
 
 
@@ -174,6 +175,13 @@ class DatasetDescriptor(StrictModel):
             raise ValueError("dataset descriptor requires a schema_version")
         return cls.model_validate(value)
 
+
+
+class OutputNotKept(Refusal, code="output_not_kept", text="{outputs} is not kept. Keep it, or run its step again."):
+    producer: Key
+    outputs: tuple[RefusalName, ...]
+    descriptor: DatasetDescriptor | None = absent()
+    """The output's shape, which remains when a values read finds the output not kept."""
 
 
 class DatasetProductRef(ReferenceValue):

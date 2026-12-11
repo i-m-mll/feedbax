@@ -22,6 +22,7 @@ from tests.support.host import admit, job_row, run_job, token, wait_until
 from tests.support.inline_host import deliveries_held, inline_host_at, serving_at
 from tests.support.saved_project import save_project
 from tests.support.held_outputs import LAST, PRODUCER, READER, Session, _definition, _session
+from tests.support.refusals import placed
 
 pytest_plugins = ["tests.support.held_outputs"]
 
@@ -43,6 +44,57 @@ def test_a_failed_reader_holds_the_output_until_it_is_dismissed(inline_host, tmp
         assert not session.in_store(product)
         shown, _ = session.shown(PRODUCER)
         assert shown["status"] == "succeeded" and shown["result"]["not_kept"] is True
+
+
+def test_a_release_reads_again_only_the_rows_that_hold_or_read_the_output(
+    inline_host, tmp_path, monkeypatch, reader_fails,
+):
+    """Caught: the Host releases a held output without naming it, so the producer's row keeps showing its output held
+    until its status is read again for another reason; or the release reads again rows that neither hold nor read the
+    output."""
+    from feedbax.jobs import PlanJobReader
+    from tests.support.checked_runs import requested_train_runs
+
+    reads: list[frozenset[str]] = []
+    original = PlanJobReader.read_plan_attempts
+
+    def counted(self, *, requests, **kwargs):
+        reads.append(frozenset(requests))
+        return original(self, requests=requests, **kwargs)
+
+    def drained() -> bool:
+        structures = session.client.app.state.project_plan._structures.values()
+        return not any(kept.check is not None and kept.check.draining for kept in structures)
+
+    def shown() -> dict:
+        saved = session.client.get(f"/api/projects/{session.project}").json()
+        window = requested_train_runs(session.client, saved["project_id"], saved["revision"])["window_map"]
+        (request,) = (
+            request for element in window["analysis_elements"] if element["name"] == PRODUCER
+            for request in element["requests"]
+        )
+        return request
+
+    monkeypatch.setattr(PlanJobReader, "read_plan_attempts", counted)
+    with _session(tmp_path, inline_host, monkeypatch) as session:
+        project = session.client.get(f"/api/projects/{session.project}").json()["project_id"]
+        assert session.client.get("/api/jobs", params={"project": project}).status_code == 200
+        jobs = session.submit("first")
+        producer, reader = session.element(jobs, PRODUCER), session.element(jobs, READER)
+        product = session.produced(producer)
+        assert session.held(product) and "not_kept" not in shown()["result"]
+        baseline = next(request for request in jobs if request.startswith("evaluate:"))
+        wait_until(drained)
+        reads.clear()
+
+        response = session.client.post(f"/api/jobs/{reader['id']}/seen")
+        assert response.status_code == 200, response.text
+        wait_until(lambda: reads and drained())
+        assert not session.held(product)
+        read = frozenset().union(*reads)
+        assert producer["request"] in read and baseline not in read, reads
+        settled = len(reads)
+        assert shown()["result"]["not_kept"] is True and len(reads) == settled, reads
 
 
 def test_a_released_output_is_not_run_once_its_node_is_kept(inline_host, tmp_path, monkeypatch):
@@ -73,7 +125,7 @@ def test_a_not_kept_output_that_changes_with_equal_code_is_a_problem_until_a_run
     monkeypatch.setattr(light_worker, "run_operation", run_operation)
 
     def problems(session: Session) -> list[tuple[str, str | None]]:
-        return [(problem["code"], problem["step"]) for problem in session.shown(PRODUCER)[1]]
+        return [(problem["code"], placed(problem, "step")) for problem in session.shown(PRODUCER)[1]]
 
     with _session(tmp_path, inline_host, monkeypatch) as session:
         assert {job["state"] for job in session.submit("first").values()} == {"succeeded"}

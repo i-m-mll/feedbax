@@ -1,8 +1,8 @@
 import { expect, jobTimeout, test } from './fixtures/studio';
 import { type Page } from '@playwright/test';
 import type {
-  ModelFieldResponse, StudioActivityJob, StudioJobEventHistory, StudioJobSnapshot, StudioJobSubmission,
-  StudioProjectDocument, StudioProjectSnapshot, StudioSavedTrainKey, StudioTrainMetricReduction,
+  ModelFieldResponse, StudioActivityJob, StudioRunEvents, StudioJobSnapshot, StudioJobSubmission,
+  StudioProjectMembers, StudioProjectSnapshot, StudioSavedTrainKey, StudioTrainMetricReduction,
 } from '../../src/generated/studioContracts';
 import { StudioTrainMetricIntervalSchema } from '../../src/generated/studioContracts';
 import { appendManagedFiles, authorLearningRateSweep, chooseSweepValue, enter, fixture, mapStep, openResultsSlot, runName, shownRunLabel, runProjectFixture, seedManagedProject, mapCard, stepTrials } from './fixtures/canonicalTrain';
@@ -91,7 +91,7 @@ test('M1 starts an ordinary run, watches loss, and resumes the checkpoint from A
     const parent = snapshotOfJobs.jobs.find((job) => job.job_id === jobId);
     expect(parent).toMatchObject({ status: 'stopped', can_resume: true });
 
-    const resuming = responseFor(page, `/api/jobs/${jobId}/resume`);
+    const resuming = responseFor(page, `/api/projects/${id}/jobs/${jobId}/resume`);
     await resume.click();
     const resumed = await resuming;
     expect(resumed.status(), await resumed.text()).toBe(202);
@@ -101,15 +101,11 @@ test('M1 starts an ordinary run, watches loss, and resumes the checkpoint from A
     });
     expect(continuation.job_id).not.toBe(jobId);
 
-    const replayed = page.waitForResponse((response) => {
-      const url = new URL(response.url());
-      return url.pathname === '/api/events/history' && url.searchParams.get('project') === id;
-    });
     await page.reload();
     await select(page, 'train');
-    const replay = await replayed;
-    expect(replay.ok(), await replay.text()).toBe(true);
-    const history = await replay.json() as StudioJobEventHistory;
+    const read = await page.request.get(`/api/jobs/${encodeURIComponent(jobId)}/events`);
+    expect(read.ok(), await read.text()).toBe(true);
+    const history = await read.json() as StudioRunEvents;
     expect(history.events.some((event) => event.job_id === jobId && event.kind === 'progress')).toBe(true);
     await expect(runs(page).getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible({ timeout: jobTimeout });
   },
@@ -168,14 +164,12 @@ test('M1 runs only the selected row of a sweep authored in Studio', { tag: '@job
   await expect(runs(page).getByText(studioRunStatus('not_run'), { exact: true })).toHaveCount(2);
   const response = await request.get('/api/jobs', { params: { project: snapshot.project_id } });
   expect(response.ok()).toBe(true);
-  const { jobs, cursor } = await response.json() as StudioJobSnapshot;
+  const { jobs } = await response.json() as StudioJobSnapshot;
   expect(jobs).toHaveLength(1);
   expect(jobs[0]).toMatchObject({ run_key: submitted.run_key, job_id: submitted.job_id });
-  const historyResponse = await request.get('/api/events/history', {
-    params: { project: snapshot.project_id, through: cursor },
-  });
+  const historyResponse = await request.get(`/api/jobs/${encodeURIComponent(jobs[0].job_id)}/events`);
   expect(historyResponse.ok()).toBe(true);
-  const { events } = await historyResponse.json() as StudioJobEventHistory;
+  const { events } = await historyResponse.json() as StudioRunEvents;
   const intervals = events
     .filter((event) => event.kind === 'progress' && event.job_id === jobs[0].job_id)
     .flatMap((event) => event.data.metric_interval ? [StudioTrainMetricIntervalSchema.parse(event.data.metric_interval)] : []);
@@ -394,7 +388,7 @@ test('M2 authors and widens a saved Evaluate subset without resubmitting complet
   await chooseStepKind(page, 'Evaluate');
   const response = await created;
   expect(response.status(), await response.text()).toBe(201);
-  const authored = (await response.json() as StudioProjectDocument).snapshot.revision;
+  const authored = (await response.json() as StudioProjectMembers).revision;
   expect((await mappedStep(request, projectPath, authored, 'evaluate')).inputs.find(({ id }) => id === 'subject')).toMatchObject({
     source_step_id: 'train',
     subset: { terms: { clauses: [{ 'learning-rate': rates.slice(0, 2).sort((left, right) => left.id.localeCompare(right.id)) }] } },
@@ -485,8 +479,8 @@ test('M2 authors and widens a saved Evaluate subset without resubmitting complet
   await chooseStepKind(page, 'Evaluate');
   const secondCreated = await second;
   expect(secondCreated.status(), await secondCreated.text()).toBe(201);
-  const { snapshot: withSecond } = await secondCreated.json() as StudioProjectDocument;
-  expect((await mappedStep(request, projectPath, withSecond.revision, 'evaluate-2')).inputs.find(({ id }) => id === 'subject'))
+  const { revision: withSecond } = await secondCreated.json() as StudioProjectMembers;
+  expect((await mappedStep(request, projectPath, withSecond, 'evaluate-2')).inputs.find(({ id }) => id === 'subject'))
     .toMatchObject({ subset: { terms: { clauses: [{ 'learning-rate': [rates[0], rates[2]].sort((left, right) => left.id.localeCompare(right.id)) }] } } });
   await expect(ruleRow).toContainText('Rows2/3');
   await expect(trialSet.getByRole('combobox')).toHaveText(studioName('everyCondition'));

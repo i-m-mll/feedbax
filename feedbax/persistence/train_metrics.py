@@ -245,6 +245,18 @@ def read_final_train_metrics(
     return lambda name: finite_final_metric(metrics.get(name), replicas, name)
 
 
+class MetricUnavailable(ValueError):
+    """A Train result has no finite value of the measure asked for."""
+
+
+def final_metric_score(store: ImmutableArtifactBlobProvider, success: Success, request: RequestId, metric: str) -> float:
+    """A Train result's final value of ``metric``, read from its receipt."""
+    try:
+        return read_final_train_metrics(store, success, request)(metric)
+    except ValueError as error:
+        raise MetricUnavailable(f"Train {request}: {error}") from error
+
+
 def passes_final_metric_condition(
     store: ImmutableArtifactBlobProvider, success: Success, reference: ConditionalProduct,
 ) -> bool:

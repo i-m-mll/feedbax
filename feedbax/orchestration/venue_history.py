@@ -1,12 +1,16 @@
 """Read the controller's authenticated Host journal without attaching to the venue."""
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+import sqlite3
 from pathlib import Path
+from threading import Condition
+import time
 from uuid import UUID
 
 from feedbax.contracts.strict_json import strict_json_loads
+from feedbax.host import logs as host_logs
 from feedbax.host.protocol import Event, JsonObject
 from feedbax.host.records import JobsSnapshot
 from feedbax.orchestration.session import SessionDriver, SessionError
@@ -23,12 +27,17 @@ class HeldAttempt:
     session: UUID
     store: Path
     attempt: JsonObject
-    environment: str | None
-    """The project's uv environment, or None for Studio's own runtime."""
 
     @property
     def project(self) -> str:
         return str(self.attempt["project"])
+
+
+_VERSION = 1
+"""The controller database's `user_version` once its mirrored `log` events are kept logs."""
+
+_recorded = Condition()
+"""Notified when a poll in this process records an observation, for log reads waiting on a venue job's log."""
 
 
 def _placeholders(values: Sequence[object]) -> str:
@@ -52,8 +61,16 @@ class VenueHistory:
                     session TEXT NOT NULL, attempt TEXT NOT NULL, store TEXT NOT NULL, sha256 TEXT NOT NULL,
                     observed TEXT NOT NULL, PRIMARY KEY(session, attempt)
                 );
+                CREATE TABLE IF NOT EXISTS session_frames(
+                    job TEXT PRIMARY KEY, session TEXT NOT NULL, frame TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS session_logs(
+                    job TEXT PRIMARY KEY, session TEXT NOT NULL, text TEXT NOT NULL,
+                    start INTEGER NOT NULL, end INTEGER NOT NULL
+                );
                 """
             )
+            _keep_mirrored_logs(db)
 
     def observation(self, session: UUID | str) -> tuple[str, int, JobsSnapshot] | None:
         with self.driver.connection() as db:
@@ -114,16 +131,13 @@ class VenueHistory:
         """Every ended attempt whose content a destination Store holds, in the order custody was taken."""
         with self.driver.connection() as db:
             rows = db.execute(
-                f"""SELECT c.session, c.store, c.observed, (
-                       SELECT json_extract(d.request, '$.environment') FROM session_delegations d
-                       WHERE d.session=c.session AND json_extract(d.request, '$.project')=json_extract(c.observed, '$.project')
-                       LIMIT 1)
+                f"""SELECT c.session, c.store, c.observed
                    FROM session_custody c WHERE json_extract(c.observed, '$.state') NOT IN ({_placeholders(_LIVE)})
                    ORDER BY c.rowid""", _LIVE,
             ).fetchall()
         return tuple(
-            HeldAttempt(UUID(session), Path(store), strict_json_loads(observed), environment)
-            for session, store, observed, environment in rows
+            HeldAttempt(UUID(session), Path(store), strict_json_loads(observed))
+            for session, store, observed in rows
         )
 
     def cursors(self) -> dict[UUID, tuple[str, int]]:
@@ -143,21 +157,35 @@ class VenueHistory:
             raise SessionError("The machine has more than one destination Store for the same project.")
         return {project: Path(store) for project, store in stores.items()}
 
-    def log_tails(self, session: UUID | str) -> dict[str, list[str]]:
+    def frame(self, job: str) -> JsonObject | None:
+        """The latest frame of a venue job as last observed, as the venue Host's `job_frame` gave it."""
         with self.driver.connection() as db:
-            logs = db.execute(
-                """SELECT json_extract(event, '$.job_id'), substr(json_extract(event, '$.data.line'), 1, 1024)
-                   FROM session_events WHERE session=? AND json_extract(event, '$.kind')='log'
-                   ORDER BY cursor DESC LIMIT 200""", (str(session),),
-            ).fetchall()
-        tails: dict[str, list[str]] = {}
-        for job, line in logs:
-            tail = tails.setdefault(job, [])
-            if isinstance(line, str) and len(tail) < 12:
-                tail.append(line)
-        for tail in tails.values():
-            tail.reverse()
-        return tails
+            row = db.execute("SELECT frame FROM session_frames WHERE job=?", (job,)).fetchone()
+        return strict_json_loads(row[0]) if row is not None else None
+
+    def log(
+        self, job: str, start: int | None = None, limit: int = host_logs.LIMIT, wait: float = 0,
+    ) -> host_logs.LogPart | None:
+        """`limit` bytes of a venue job's log as kept here (`host_logs.kept`), waiting up to `wait` seconds for a poll
+        in this process to keep bytes past `start`. None for a job no machine's log is kept for."""
+        deadline = time.monotonic() + wait
+        with _recorded:
+            while True:
+                with self.driver.connection() as db:
+                    row = db.execute("SELECT text, start FROM session_logs WHERE job=?", (job,)).fetchone()
+                if row is None:
+                    return None
+                part = host_logs.kept(row[0], row[1], start, limit)
+                remaining = deadline - time.monotonic()
+                if start is None or part["end"] > start or remaining <= 0:
+                    return part
+                _recorded.wait(remaining)
+
+    def log_ends(self, session: UUID | str) -> dict[str, int]:
+        """The end offset of each kept log of ``session``: where the next read of the venue's log starts."""
+        with self.driver.connection() as db:
+            rows = db.execute("SELECT job, end FROM session_logs WHERE session=?", (str(session),)).fetchall()
+        return dict(rows)
 
     def events(
         self, session: UUID, stream: str, *, after: int, through: int, projects: Sequence[str],
@@ -190,8 +218,12 @@ class VenueHistory:
     def record(
         self, session: str, observed: tuple[str, int, JobsSnapshot] | None, stream: str,
         cursor: int, snapshot: JobsSnapshot, events: Sequence[Event],
+        *, frames: Mapping[str, JsonObject], logs: Mapping[str, host_logs.LogPart],
     ) -> None:
-        if snapshot["cursor"] < cursor or (observed is not None and snapshot["cursor"] < observed[2]["cursor"]):
+        """Record a poll of the venue: its events, its snapshot, and the frames and log parts read with them, each
+        part joined to the kept log it continues and the result cut to its last `logs.LIMIT` bytes."""
+        position = snapshot["cursor"]["position"]
+        if position < cursor or (observed is not None and position < observed[2]["cursor"]["position"]):
             raise SessionError("The venue Host event stream no longer matches the saved cursor.")
         with self.driver.connection() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -210,3 +242,51 @@ class VenueHistory:
                    ON CONFLICT(session) DO UPDATE SET cursor=excluded.cursor, snapshot=excluded.snapshot""",
                 (session, stream, cursor, json.dumps(snapshot)),
             )
+            db.executemany(
+                """INSERT INTO session_frames VALUES (?, ?, ?)
+                   ON CONFLICT(job) DO UPDATE SET frame=excluded.frame""",
+                ((job, session, json.dumps(frame)) for job, frame in frames.items()),
+            )
+            for job, part in logs.items():
+                kept = db.execute("SELECT text, start, end FROM session_logs WHERE job=?", (job,)).fetchone()
+                text, start = (
+                    (kept[0] + part["text"], kept[1]) if kept is not None and part["start"] == kept[2]
+                    else (part["text"], part["start"])
+                )
+                last = host_logs.kept(text, start)
+                db.execute(
+                    """INSERT INTO session_logs VALUES (?, ?, ?, ?, ?)
+                       ON CONFLICT(job) DO UPDATE SET text=excluded.text, start=excluded.start, end=excluded.end""",
+                    (job, session, last["text"], last["start"], last["end"]),
+                )
+        with _recorded:
+            _recorded.notify_all()
+
+
+
+def _keep_mirrored_logs(db: sqlite3.Connection) -> None:
+    """Once per controller database: each job's mirrored `log` events become its kept log, whole, unless it has one;
+    then the `log` events go. Other mirrored events stay."""
+    if db.execute("PRAGMA user_version").fetchone()[0] == _VERSION:
+        return
+    db.execute("BEGIN IMMEDIATE")
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version == _VERSION:
+        db.commit()
+        return
+    if version != 0:
+        raise SessionError(f"This controller database is of a later Studio (version {version}).")
+    lines: dict[str, tuple[str, list[str]]] = {}
+    for session, job, line in db.execute(
+        """SELECT session, json_extract(event, '$.job_id'), json_extract(event, '$.data.line') FROM session_events
+           WHERE json_extract(event, '$.kind')='log' ORDER BY session, cursor"""
+    ):
+        lines.setdefault(job, (session, []))[1].append(line if isinstance(line, str) else "")
+    for job, (session, text) in lines.items():
+        whole = "".join(f"{line}\n" for line in text)
+        db.execute(
+            "INSERT OR IGNORE INTO session_logs VALUES (?, ?, ?, 0, ?)", (job, session, whole, len(whole.encode())),
+        )
+    db.execute("DELETE FROM session_events WHERE json_extract(event, '$.kind')='log'")
+    db.execute(f"PRAGMA user_version={_VERSION}")
+    db.commit()

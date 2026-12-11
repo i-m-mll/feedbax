@@ -41,4 +41,6 @@ def store_edit(client: TestClient, url: str, revision: str, files: Sequence[dict
     body = {"revision": revision, "files": list(files)} | ({"created": list(created)} if created else {})
     response = client.patch(url, json=body)
     assert response.status_code == 200, response.text
-    return response.json()
+    snapshot = client.get(url).json()
+    assert snapshot["revision"] == response.json()["revision"]
+    return snapshot

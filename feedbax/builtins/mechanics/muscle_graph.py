@@ -17,6 +17,10 @@ from feedbax.mechanics.geometry import (
     TwoLinkArmMuscleGeometry,
     WrappingGeometry,
 )
+from feedbax.mechanics.muscle_config import (
+    default_6muscle_2link_moment_arms,
+    default_6muscle_2link_reference_lengths,
+)
 from feedbax.runtime.graph import Component
 from feedbax.runtime.prototypes import zeros_prototype
 from feedbax.contracts.portable import Ports, ComponentOptions
@@ -102,6 +106,17 @@ def muscle_path_parameters(geometry: TwoLinkArmMuscleGeometry) -> list[dict[str,
     return paths
 
 
+def default_six_muscle_path_parameters() -> list[dict[str, Any]]:
+    """``muscle_path_parameters(TwoLinkArmMuscleGeometry.default_six_muscle())``, read from the canonical constants
+    without building the geometry, which would start the JAX runtime."""
+    return [
+        {"kind": "constant", "params": {"moment_arms": arms.tolist(), "reference_length": float(length)}}
+        for arms, length in zip(
+            default_6muscle_2link_moment_arms(), default_6muscle_2link_reference_lengths(), strict=True,
+        )
+    ]
+
+
 class JointMuscleGeometry(Component):
     """Produce musculotendon kinematics and moment arms from joint kinematics."""
 
@@ -121,7 +136,7 @@ class JointMuscleGeometry(Component):
         self,
         paths: Annotated[
             Any, Field(json_schema_extra={"feedbax": {"type": "array"}})
-        ] = muscle_path_parameters(TwoLinkArmMuscleGeometry.default_six_muscle()),
+        ] = default_six_muscle_path_parameters(),
     ):
         if not paths:
             raise ValueError("Joint muscle geometry requires at least one path")

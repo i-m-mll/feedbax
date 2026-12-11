@@ -16,12 +16,13 @@ import sys
 
 import pytest
 
+from feedbax.contracts.refusal import Refused
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.effective_success import INDEX_REF, Product
+from feedbax.contracts.effective_success import Product
 from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.request_refs import ContentRef
 from feedbax.contracts.request_specs import AnalysisRequestSpec
-from feedbax.host.protocol import HostError, Job, Launch
+from feedbax.host.protocol import HostCursor, Job, Launch
 from feedbax.host.records import AdmissionItem, TerminalReuse
 from feedbax.host.store import Store
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -78,7 +79,7 @@ class _Saved:
         job = Job(job_id, PROJECT, request, Launch((sys.executable, "-c", "")))
         self.host.admit(f"queue-{job_id}", [AdmissionItem(job_id, job).to_payload()], {})
 
-    def admit(self, cursor: int, runs: dict[str, dict] | None = None, **terminal) -> dict:
+    def admit(self, cursor: HostCursor, runs: dict[str, dict] | None = None, **terminal) -> dict:
         runs = self.runs if runs is None else runs
         items = [
             AdmissionItem(
@@ -91,8 +92,8 @@ class _Saved:
         self.admissions += 1
         return self.host.admit(f"reuse-{self.admissions}", items, record, allow_completion=True)
 
-    def cursor(self) -> int:
-        return self.host.db.execute("SELECT coalesce(max(cursor), 0) FROM events").fetchone()[0]
+    def cursor(self) -> HostCursor:
+        return {"instance": self.host.instance, "position": self.host.head()}
 
     def receipt(self, key: str) -> str:
         return ContentObjectRef.model_validate(self.runs[key]["reused_receipt"]).sha256
@@ -100,16 +101,16 @@ class _Saved:
 
 @contextmanager
 def _reads(blobs: ImmutableArtifactBlobProvider, monkeypatch, host: Store | None = None) -> Iterator[Counter[str]]:
-    """Count the success index's reads, each object opened by its digest, and the Host's SQL statements while the
-    block runs."""
+    """Count the reads of result refs, each object opened by its digest, and the Host's SQL statements while the block
+    runs."""
     reads: Counter[str] = Counter()
     if host is not None:
         host.db.set_trace_callback(lambda _: reads.update(("statements",)))
     read_ref, get_object = ImmutableArtifactBlobProvider.read_ref, ImmutableArtifactBlobProvider.get_object
 
     def counted_ref(self, name, *args, **kwargs):
-        if name == INDEX_REF:
-            reads["index"] += 1
+        if name.startswith(("runs/", "attempts/")):
+            reads["refs"] += 1
         return read_ref(self, name, *args, **kwargs)
 
     def counted_object(self, ref, *args, **kwargs):
@@ -134,9 +135,10 @@ _SIZES = {
 }
 
 
-def test_admitting_unchanged_reused_results_reads_the_index_once_and_no_receipt(tmp_path, monkeypatch):
+def test_admitting_unchanged_reused_results_reads_their_refs_and_no_receipt(tmp_path, monkeypatch):
     """Caught: the Host's admit of 303 reused results taking 60 s, reading the Store's index and every receipt and
-    its objects again for each result the backend had just checked."""
+    its objects again for each result the backend had just checked. Each reused result's run ref and attempt ref are
+    read once."""
     counts = {}
     for name, sizes in _SIZES.items():
         saved = _Saved(tmp_path / name, **sizes)
@@ -144,34 +146,36 @@ def test_admitting_unchanged_reused_results_reads_the_index_once_and_no_receipt(
         with _reads(saved.blobs, monkeypatch, saved.host) as reads:
             admitted = saved.admit(cursor)
         assert [item["disposition"] for item in admitted["items"]] == ["reused"] * sizes["size"]
-        assert reads.keys() == {"index", "statements"} and reads["index"] == 1, (name, reads)
+        assert reads.keys() == {"refs", "statements"} and reads["refs"] == 2 * sizes["size"], (name, reads)
         counts[name] = reads
     assert counts["project"] == counts["history"] == counts["base"]
 
 
-@pytest.mark.parametrize("touched", ["request", "anchor"])
-def test_an_event_on_one_results_request_or_anchor_rechecks_that_result_alone(touched, tmp_path, monkeypatch):
+@pytest.mark.parametrize("touched", ["request", "producer"])
+def test_an_event_on_one_results_request_or_producer_rechecks_that_result_alone(touched, tmp_path, monkeypatch):
     saved = _Saved(tmp_path, SMALL)
     cursor = saved.cursor()
     terminal = {}
     if touched == "request":
         saved.queue("again", saved.runs["run-1"]["request_id"])
     else:
-        saved.queue("anchor", "train:lineage")
+        saved.queue("producer", "train:lineage")
         # A Store receipt that is not an Evaluate's binds no terminal Train, so its recheck refuses it.
-        terminal["run-1"] = TerminalReuse(ContentObjectRef.model_validate(saved.runs["run-1"]["reused_receipt"]), "anchor")
+        terminal["run-1"] = TerminalReuse(
+            ContentObjectRef.model_validate(saved.runs["run-1"]["reused_receipt"]), "train:lineage",
+        )
     with _reads(saved.blobs, monkeypatch) as reads:
         if touched == "request":
             admitted = saved.admit(cursor)
             assert {item["disposition"] for item in admitted["items"]} == {"reused"}
         else:
-            with pytest.raises(HostError) as refused:
+            with pytest.raises(Refused) as refused:
                 saved.admit(cursor, **terminal)
-            assert refused.value.code == "admission_changed"
-    assert reads.keys() - {"index"} == {saved.receipt("run-1")}
+            assert refused.value.refusals[0].code == "admission_changed"
+    assert reads.keys() - {"refs"} == {saved.receipt("run-1")}
     with _reads(saved.blobs, monkeypatch) as reads:
         saved.admit(saved.cursor(), **terminal)
-    assert reads == {"index": 1}
+    assert reads.keys() == {"refs"}
 
 
 def test_a_reused_result_whose_receipt_was_replaced_is_refused(tmp_path):
@@ -179,9 +183,9 @@ def test_a_reused_result_whose_receipt_was_replaced_is_refused(tmp_path):
     cursor = saved.cursor()
     replaced = {key: dict(run) for key, run in saved.runs.items()}
     replaced["run-2"]["reused_receipt"] = saved.runs["run-3"]["reused_receipt"]
-    with pytest.raises(HostError) as refused:
+    with pytest.raises(Refused) as refused:
         saved.admit(cursor, replaced)
-    assert refused.value.code == "admission_changed"
+    assert refused.value.refusals[0].code == "admission_changed"
     succeeded = saved.runs["run-1"]
     saved.queue("other", "analyze:other")
     with saved.host.db:
@@ -190,28 +194,28 @@ def test_a_reused_result_whose_receipt_was_replaced_is_refused(tmp_path):
     saved.queue("same", succeeded["request_id"])
     with saved.host.db:
         saved.host.finished(saved.host.get("same"), {"outcome": "succeeded"})
-    with pytest.raises(HostError) as refused:
+    with pytest.raises(Refused) as refused:
         saved.admit(cursor)
-    assert refused.value.code == "admission_changed"
+    assert refused.value.refusals[0].code == "admission_changed"
 
 
 def test_an_imported_packet_changes_no_result_that_a_reuse_could_have_read(tmp_path):
-    """A packet import appends no Host event, so the admit's recheck relies on it changing no success index entry and
-    no existing run ref: it only gives a request with no result a run ref, and names the attempts it carries."""
+    """A packet import appends no Host event, so the admit's recheck relies on it changing no existing attempt ref or
+    run ref: it only gives a request with no result a run ref, and names the attempts it carries."""
     source, packet = (ImmutableArtifactBlobProvider(tmp_path / name) for name in ("source", "packet"))
     request, theirs = _publish(source, 0, "theirs")
     sync_store(source, packet, StoreClosureRef(roots=(ReceiptRoot(receipt=theirs),)), destination_ref="packets/export")
 
     holding = ImmutableArtifactBlobProvider(tmp_path / "holding")
     _publish(holding, 0, "ours")
-    index, run = holding.read_ref(INDEX_REF), holding.read_ref(run_ref_name(request))
+    attempts, run = SuccessView(holding).attempt_refs(), holding.read_ref(run_ref_name(request))
     with pytest.raises(PublicationConflict):
         import_packet(packet, holding, packet_ref="packets/export", name="theirs")
-    assert (holding.read_ref(INDEX_REF), holding.read_ref(run_ref_name(request))) == (index, run)
+    assert (SuccessView(holding).attempt_refs(), holding.read_ref(run_ref_name(request))) == (attempts, run)
 
     lacking = ImmutableArtifactBlobProvider(tmp_path / "lacking")
     _publish(lacking, 1, "ours")
-    index = lacking.read_ref(INDEX_REF)
+    attempts = SuccessView(lacking).attempt_refs()
     import_packet(packet, lacking, packet_ref="packets/export", name="theirs")
-    assert lacking.read_ref(INDEX_REF) == index | {"attempts": index["attempts"] | {"theirs": theirs.model_dump(mode="json")}}
+    assert SuccessView(lacking).attempt_refs() == attempts | {"theirs": theirs}
     assert lacking.read_ref(run_ref_name(request)) is not None

@@ -44,7 +44,7 @@ fn should_notify(project: &str, window: Option<&Window>, frontmost: Option<i32>)
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 struct NotificationCursor {
-    cursor: Option<u64>,
+    cursor: Option<Value>,
     pending: Option<String>,
 }
 
@@ -218,7 +218,7 @@ impl Menu {
             }
             {
                 let mut handled = handled.lock().unwrap();
-                if let Some(next) = *handled {
+                if let Some(next) = handled.clone() {
                     match save_cursor(
                         &cursor_path,
                         &cursor,
@@ -245,9 +245,9 @@ impl Menu {
                             )));
                         }
                         if let Some(next) = snapshot.cursor.filter(|next| {
-                            let committed = cursor.lock().unwrap().cursor;
+                            let committed = cursor.lock().unwrap().cursor.clone();
                             snapshot.after == committed
-                                && committed != Some(*next)
+                                && committed.as_ref() != Some(next)
                                 && !pending.load(Ordering::Acquire)
                                 && handled.lock().unwrap().is_none()
                         }) {
@@ -283,7 +283,7 @@ impl Menu {
                                 let handled = handled.clone();
                                 notify(terminal, recovering, move |delivered| {
                                     if delivered {
-                                        *handled.lock().unwrap() = Some(next);
+                                        *handled.lock().unwrap() = Some(next.clone());
                                     }
                                     pending.store(false, Ordering::Release);
                                 });
@@ -404,8 +404,8 @@ fn monitor(
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        let after = cursor.lock().unwrap().cursor;
-        match control.snapshot(after) {
+        let after = cursor.lock().unwrap().cursor.clone();
+        match control.snapshot(after.as_ref()) {
             Ok(snapshot) => {
                 last_error = None;
                 let _ = updates.send(Update::Snapshot(snapshot));

@@ -12,17 +12,18 @@ from feedbax.contracts.jobs import ReplayTrial
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import DatasetProductRef
-from feedbax.contracts.effective_success import INDEX_REF
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.host.evaluate_success import publish_evaluate_success
-from feedbax.jobs import JobConflict, JobService, RunsUnconfirmed
+from feedbax.contracts.refusal import Refused
+from feedbax.jobs import JobConflict, JobService
 from feedbax.persistence.array_container import ArrayContainerError, ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
+from feedbax import result_accounts
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from feedbax.runtime.raw_state import StateLayoutError, bind_raw_state
 from feedbax.persistence.canonical_evaluate import RAW_STATES_SCHEMA, STATES_SCHEMA, evaluation_manifest_id, state_key
@@ -36,7 +37,8 @@ from tests.support.trial_replay import trial_rows
 from tests.support.store_walk import walked
 from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until
 from tests.support.store_damage import writable_store_object
-from tests.support.host import no_guards
+from tests.support.object_memo import forget_read_objects
+from tests.support.host import no_guards, resume
 from tests.support.canonical_evaluate_admission import managed_evaluation_definition
 from tests.support.saved_project import save_project
 from tests.support.rollout_evaluation import evaluate_trials
@@ -147,11 +149,11 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     assert selector.disposition == "rejected"
     assert selector.reason.startswith("cannot_run /inputs/subject/checkpoint")
     view = read_settled_project_plan(plan, jobs)
-    with pytest.raises(RunsUnconfirmed) as unconfirmed:
+    with pytest.raises(Refused) as unconfirmed:
         admit_run_selection(view, (baseline,), folders, jobs, token=token("unconfirmed-train"), named=(baseline,))
-    assert unconfirmed.value.refusal.model_dump() == {
-        "code": "runs_unconfirmed", "run_keys": [{"variant": "default", "step": "train", "row": "default"}],
-    }
+    assert [refusal.model_dump() for refusal in unconfirmed.value.refusals] == [{
+        "code": "runs_unconfirmed", "at": {"path": "/runs"}, "runs": ({"variant": "default", "step": "train", "row": "default"},),
+    }]
     assert not host.jobs(project=plan.project_id)
 
     host.policy(compute=1)
@@ -189,7 +191,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     (stopped,) = jobs.stop((queued.job_id,), "checkpoint")
     assert stopped.job.status == "stopped" and not stopped.job.can_resume
     with pytest.raises(JobConflict, match="resubmit the saved Evaluate row"):
-        jobs.resume(queued.job_id, token("evaluate-resume"), guards=no_guards)
+        resume(jobs, plan, queued.job_id, token("evaluate-resume"), guards=no_guards)
     release.touch()
 
     trained = wait_until(lambda: job_row(host, source.job_id, "succeeded"))
@@ -396,9 +398,10 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
         job_row(host, observation_attempt.job_id, "succeeded") or job_row(host, observation_attempt.job_id, "failed")
     ))
     assert observation_job["state"] == "succeeded", observation_job.get("outcome")
-    (edge,) = observation_job["edges"]
-    assert edge["job_id"] == source.job_id
-    assert edge["binding"]["terminal"]["receipt"] == trained["outcome"]["store_success"]
+    assert not observation_job["edges"]
+    (admitted,) = host.jobs(job_id=observation_attempt.job_id, include_launch=True)
+    terminal = admitted["launch"]["payload"]["canonical_request"]["terminal"]
+    assert terminal["receipt"] == trained["outcome"]["store_success"]
     observation_result = jobs.read_evaluation_result(store=root, job_id=observation_attempt.job_id)
     assert observation_result.size_bytes > 0
     with observation_result.open_states() as dataset:
@@ -422,7 +425,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     wrong_ref = store.bind_manifest(wrong_manifest.kind, wrong_manifest.id, wrong_manifest.model_dump_json().encode())
     source_evidence = read_result_evidence(store, raw_success.receipt)
     evidence = stage_evidence(store, source_evidence.model_copy(update={"attempt": attempt}))
-    before = store.read_ref(INDEX_REF)
+    before = SuccessView(store).attempt_refs()
     with pytest.raises(ValueError, match="states differ from accepted checkpoint coverage or trials"):
         publish_evaluate_success(
             attempt=attempt, request_id=raw_attempt["request"], project=plan.project_id,
@@ -430,7 +433,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
             receipt={"manifest_id": wrong_manifest.id, "manifest_sha256": wrong_ref.object.sha256},
             execution_evidence=evidence,
         )
-    assert store.read_ref(INDEX_REF) == before
+    assert SuccessView(store).attempt_refs() == before
     assert SuccessView(store).attempt_ref(attempt) is None
 
     restart(host)
@@ -477,6 +480,8 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     try:
         with writable_store_object(manifest_path):
             manifest_path.write_bytes(raw + b"\n")
+        result_accounts._store_accounts.cache_clear()
+        forget_read_objects(monkeypatch)
         with pytest.raises(JobConflict, match="cannot be authenticated|Cannot authenticate"):
             jobs.read_evaluation_result(store=root, job_id=submitted_items[0].job_id)
     finally:

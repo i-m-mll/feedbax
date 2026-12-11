@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 import pytest
 from fastapi import FastAPI
 
+from feedbax.contracts.refusal import Refused
 from feedbax.contracts.jobs import RemoteQuoteRequest, StudioMachineQuoteRow, StudioSavedTrainKey
 from feedbax.desktop.remote_control import RemoteRunsClient, register_remote_runs_control
 from feedbax.jobs import JobConflict
@@ -29,6 +30,7 @@ def test_a_quote_carries_a_non_ascii_label_to_the_owner():
             project="project", target="machine", environment=None,
             rows=[StudioMachineQuoteRow(key=StudioSavedTrainKey(variant="default", step="train", row="default"), label=LABEL, axes={})],
         )
-        with pytest.raises(JobConflict) as refused:
+        with pytest.raises(Refused) as refused:
             RemoteRunsClient(address).quote_machine(request)
-    assert str(refused.value) == LABEL
+    (conflict,) = refused.value.refusals
+    assert (conflict.code, conflict.detail) == ("job_conflict", LABEL)

@@ -33,7 +33,7 @@ from feedbax.contracts.model_document import ModelComponent, ModelDocument
 from feedbax.contracts.stored_model import StoredModelDocument, authored_model_payload, stored_model_component
 from feedbax.contracts.model_edit import ModelEditCommand, ModelEditResult, ModelEditState
 from feedbax.contracts.project import Project
-from feedbax.planner.project_plan import ProjectPlanMemo, RunKey, compile_project
+from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.project_sweep import model_field_path, model_field_target
 from feedbax.contracts.request_identity import decode_request
@@ -59,6 +59,8 @@ from tests.support.saved_project import save_project
 from tests.support.model_documents import read_changed_model
 from tests.support.host import job_row, token, wait_until
 from tests.support.model_document_plan import add_attachment, attachment_address, attachment_owner, _end, model_controller, model_project, planar_arm, _port, scale_attachment, use_initial_evaluation, _wire
+from tests.support.refusals import placed
+from tests.support.incremental_compile import Incremental
 
 
 def _prepare_request(request, registry) -> PreparedTrialExecution:
@@ -261,7 +263,7 @@ def test_intervention_window_field_edits_and_sweeps_in_the_authored_unit(tmp_pat
             "document": "point-mass", "command": value["command"],
         })
         assert applied.status_code == 200, applied.text
-        snapshot = applied.json()["result"]["snapshot"]
+        snapshot = applied.json()["result"]["members"]
         body["revision"] = snapshot["revision"]
         fields = client.post(url + "/model/fields", json=body).json()["fields"]
         shown = next(field for field in fields if field["address"] == offset["address"])
@@ -499,7 +501,7 @@ def test_model_field_tau_keeps_units_and_allows_subsequent_leaf_edits(tmp_path, 
         field, snapshot = prepare("Tau", "linspace(20 ms, 40 ms, 3)", files=True)
         assert field["text"] == "0.03 s"
         assert field["conversion"] == {"value": 3, "unit": "st"}
-        axis = snapshot["project"]["steps"]["train"]["sweep"]["axes"]["tau"]
+        axis = snapshot["steps"]["train"]["sweep"]["axes"]["tau"]
         assert model_field_target(axis["path"]).address.element.path == ("fields", "tau")
         assert axis["range"] == {"start": 0.02, "stop": 0.04, "count": 3}
         folders = ProjectFolderService(tmp_path, application_registries())
@@ -509,7 +511,7 @@ def test_model_field_tau_keeps_units_and_allows_subsequent_leaf_edits(tmp_path, 
         assert [definitions[key].payload["trial_documents"]["model"]["interior"]["components"]["rnn"]["fields"]["tau"]
                 for key in keys] == ["0.02 s", "0.03 s", "0.04 s"]
         _, snapshot = prepare("Hidden size", "sample(choice(8, 12), 4)", keys[0].row, files=True)
-        sampled = snapshot["project"]["steps"]["train"]["sweep"]["axes"]["hidden-size"]
+        sampled = snapshot["steps"]["train"]["sweep"]["axes"]["hidden-size"]
         assert len(sampled["draws"]) == 4
         assert all(type(value) is int and value in (8, 12) for value in sampled["draws"].values())
         assert sampled["sampler"]["distribution"]["family"] == "choice"
@@ -517,7 +519,7 @@ def test_model_field_tau_keeps_units_and_allows_subsequent_leaf_edits(tmp_path, 
 
     app = create_app(projects_dir=tmp_path, automatic_run="off")
     with TestClient(app) as reopened:
-        monkeypatch.setattr(app.state.job_service.host, "jobs_snapshot", lambda **_: {"cursor": 0, "jobs": []})
+        monkeypatch.setattr(app.state.job_service.host, "jobs_snapshot", lambda **_: {"cursor": {"instance": "one", "position": 0}, "jobs": []})
         revision = reopened.get(url).json()["revision"]
         window = whole_train_runs(reopened, "duration", revision)["window_map"]
         row = next(
@@ -999,7 +1001,7 @@ def test_a_class_without_a_swept_parameter_keeps_the_authored_axis(tmp_path):
         (field,) = [field for field in reopened["classes"] if field["id"] == schedule]
         assert "constant_schedule" in {value["value"] for value in field["sweep"]["members"]}
         window = whole_train_runs(client, "peak", revision)["window_map"]
-        assert any("peak_value" in problem["path"] for problem in window["problems"])
+        assert any("peak_value" in placed(problem, "path") for problem in window["problems"])
 
 
 def test_a_sweep_turned_into_its_value_keeps_the_edits_made_for_that_value(tmp_path):
@@ -1168,15 +1170,15 @@ def test_a_memoized_plan_relowers_an_initial_evaluate_whose_documents_changed():
     """Catch an initial-Model Evaluate reused from the memo after the Task or Model it reads was edited."""
     raw = model_project()
     use_initial_evaluation(raw)
-    memo = ProjectPlanMemo()
-    compile_project(Project.model_validate(raw), application_registries(), memo=memo)
+    incremental = Incremental()
+    incremental(Project.model_validate(raw), application_registries())
     for change in (
         lambda: raw["documents"]["task"]["payload"]["variables"]["start"].update(value="[U(-0.2, 0.5), U(-0.3, 0.45)]"),
         lambda: raw["documents"]["reach-model"]["payload"].update(step_seconds="0.02 s"),
     ):
         change()
         project = Project.model_validate(raw)
-        assert compile_project(project, application_registries(), memo=memo) == compile_project(project, application_registries())
+        assert incremental(project, application_registries()) == compile_project(project, application_registries())
 
 
 def test_plan_reports_all_authored_graph_problems_for_train_and_initial_evaluate():
@@ -1367,7 +1369,7 @@ def test_window_map_labels_the_model_fields_in_an_exception(tmp_path, monkeypatc
     url = "/api/projects/exceptions"
     app = create_app(projects_dir=tmp_path, automatic_run="off")
     with TestClient(app) as client:
-        monkeypatch.setattr(app.state.job_service.host, "jobs_snapshot", lambda **_: {"cursor": 0, "jobs": []})
+        monkeypatch.setattr(app.state.job_service.host, "jobs_snapshot", lambda **_: {"cursor": {"instance": "one", "position": 0}, "jobs": []})
         revision = client.get(url).json()["revision"]
         (train,) = whole_train_runs(client, "exceptions", revision)["window_map"]["steps"]
         (exception,) = train["exceptions"]
@@ -1390,13 +1392,13 @@ def test_stored_model_plan_uses_the_supplied_component_registry():
     model["interior"]["wires"]["task-wire"]["target"] = _end("custom", "input")
     model["interior"]["wires"]["custom-wire"] = _wire(_end("custom", "output"), _end("wrapper", "target"))
     project = Project.model_validate(raw)
-    memo = ProjectPlanMemo()
-    first = compile_project(project, application_registries(), memo=memo)
+    incremental = Incremental()
+    first = incremental(project, application_registries())
     assert "test.CustomRelay" in {diagnostic.missing_key for diagnostic in first.diagnostics}
     registry = installed_component_registry()
     register_owners(registry, "test", CustomRelay)
     registry.seal()
-    registered = compile_project(project, application_registries(components=registry), memo=memo)
+    registered = incremental(project, application_registries(components=registry))
     (train,) = registered.runs
     assert train.kind == "train"
     problem, blocked = sorted(registered.diagnostics, key=lambda item: item.code == "blocked_input")
@@ -1411,7 +1413,7 @@ def test_stored_model_plan_uses_the_supplied_component_registry():
         "element": {"kind": "component", "id": "custom"},
     })
     assert problem.model_address == train.admission_problem.model_address == address
-    assert compile_project(project, application_registries(), memo=memo) == first
+    assert incremental(project, application_registries()) == first
 
 
 def test_generated_delay_and_input_relay_keep_the_authored_source_addresses():
@@ -1438,7 +1440,7 @@ def test_nested_evaluate_variation_uses_scoped_wire_ids(monkeypatch):
 
     raw = document_project(authored_documents(), evaluation=True)
     _swept_attachments(raw, "baseline", "decode", {"scale": scale_attachment(0.5)})
-    memo = ProjectPlanMemo()
+    incremental = Incremental()
     train_key = RunKey("default", "train", "default")
     encode = Mock(wraps=request_identity.encode_request)
     monkeypatch.setattr(request_identity, "encode_request", encode)
@@ -1446,10 +1448,10 @@ def test_nested_evaluate_variation_uses_scoped_wire_ids(monkeypatch):
     def compile_incrementally():
         project = Project.model_validate(raw)
         encode.reset_mock()
-        incremental = compile_project(project, application_registries(), memo=memo, source_runs=(train_key,))
+        plan = incremental(project, application_registries(), source_runs=(train_key,))
         calls = sum(call.kwargs.get("document_memo") is not None for call in encode.call_args_list)
-        assert incremental == compile_project(project, application_registries(), source_runs=(train_key,))
-        return incremental, calls
+        assert plan == compile_project(project, application_registries(), source_runs=(train_key,))
+        return plan, calls
 
     plan, calls = compile_incrementally()
     assert calls == 2
@@ -1506,11 +1508,11 @@ def test_train_model_attachment_rebinds_a_pointer_with_the_same_authored_value()
     }])
     alias = {"document": changed, "pointer": mass}
     optimizer["value"] = alias
-    memo = ProjectPlanMemo()
+    incremental = Incremental()
 
     def train_request(expected_rate):
         project = Project.model_validate(raw)
-        plan = compile_project(project, application_registries(), memo=memo)
+        plan = incremental(project, application_registries())
         assert not plan.diagnostics
         assert plan == compile_project(project, application_registries())
         (run,) = plan.runs
@@ -1551,8 +1553,7 @@ def test_an_evaluate_attachment_for_selected_runs_changes_only_their_request(tmp
             "document": "reach-model", "step": "baseline",
             "command": {"operation": {"op": "set_attachment", "difference": difference}},
         } | selection)
-        assert reply.status_code == 200, reply.text
-        return reply.json()["result"]
+        return reply.json()["result"] if reply.status_code == 200 else reply.json()
 
     def requests():
         return {run.key: run.request_id for run in folders.read_plan("nested", revision=None).plan.runs}
@@ -1562,7 +1563,7 @@ def test_an_evaluate_attachment_for_selected_runs_changes_only_their_request(tmp
         address = attachment_address(owner, "condition")
         missing = edit(client, {"op": "add", "after": None, "address": address | {
             "composites": ["wrapper", "controller", "missing"]}, "attachment": attachment})
-        assert missing["status"] == "refused"
+        assert missing["refusals"][0]["code"] == "model_edit_refused", missing
         added = edit(client, {"op": "add", "after": None, "address": address, "attachment": attachment})
         assert added["status"] == "applied", added
         result = requests()
@@ -1687,7 +1688,7 @@ def test_a_sweep_that_writes_model_attachments_is_refused(path):
     raw["steps"]["baseline"]["sweep"] = {"axes": {"edit": {"values": {"on": {"patches": {
         path: {"op": "add", "value": [add_attachment(owner, "condition", None)]},
     }}}}}}
-    plan = compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
+    plan = compile_project(Project.model_validate(raw), application_registries())
     problem, = plan.diagnostics
     assert problem.step == "baseline" and "model_attachments" in problem.detail
     assert [run.kind for run in plan.runs] == ["train"]
@@ -1887,30 +1888,30 @@ def test_saved_managed_mechanics_refuses_at_model_address(inline_host, tmp_path,
     view = service.read(project, revision=None)
     response = service.response(view, include_window_map=True)
 
-    train = next(problem for problem in response.window_map.problems if problem.step == "train")
-    assert train.place == StudioModelPlace(part="model", document="reach-model", member=ModelAddress.model_validate({
+    train = next(problem for problem in response.window_map.problems if problem.at.step == "train")
+    assert train.at.part == StudioModelPlace(part="model", document="reach-model", member=ModelAddress.model_validate({
         "composites": ["arm"] if domain == "spatial_multibody" else [],
         "element": {"kind": "graph"} if domain == "spatial_multibody" else {"kind": "component", "id": "arm"},
     }))
     if domain == "spatial_multibody":
-        assert train.path == "/trial_documents/model/interior/components/arm"
-        assert "requires an authored spatial asset" in train.detail
-        evaluate = next(problem for problem in response.window_map.problems if problem.step == "baseline")
-        assert (evaluate.path, evaluate.code) == ("inputs.subject", "blocked_input")
+        assert train.at.path == "/trial_documents/model/interior/components/arm"
+        assert "requires an authored spatial asset" in train.text()
+        evaluate = next(problem for problem in response.window_map.problems if problem.at.step == "baseline")
+        assert (evaluate.at.path, evaluate.code) == ("inputs.subject", "blocked_input")
     else:
-        assert train.path == "/trial_documents/model/interior/components/arm"
-        assert "no typed model checkpoint owner for solver 'euler'" in train.detail
+        assert train.at.path == "/trial_documents/model/interior/components/arm"
+        assert "no typed model checkpoint owner for solver 'euler'" in train.text()
         evaluate = next(
             problem for problem in response.window_map.problems
-            if problem.step == "baseline" and problem.code != "blocked_input"
+            if problem.at.step == "baseline" and problem.code != "blocked_input"
         )
-        assert evaluate.place.member == train.place.member
-        assert "no qualified Evaluate realization" in evaluate.detail
+        assert evaluate.at.part.member == train.at.part.member
+        assert "no qualified Evaluate realization" in evaluate.text()
         (blocked,) = [
             problem for problem in response.window_map.problems
-            if problem.step == "baseline" and problem.code == "blocked_input"
+            if problem.at.step == "baseline" and problem.code == "blocked_input"
         ]
-        assert (blocked.row, blocked.blocked_by.step) == (evaluate.row, "train")
+        assert (blocked.at.row, blocked.blocked_by.step) == (evaluate.at.row, "train")
 
     snapshot = view.settled
     train_key = RunKey("default", "train", "default")

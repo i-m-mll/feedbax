@@ -2,7 +2,7 @@ import type { StudioNameId, StudioResultState, StudioRunStatusId } from "@/compo
 import type { RegionPending } from "@/components/activity/StudioRegion";
 import type { SeenRun } from "@/components/ui/StatusMark";
 import type {
-  ReceiptValidity, RunAction, StepKind, StudioActivityJob, StudioDefinitionChange, StudioPlanFollowedInput, StudioProjectWindowMapProblem, StudioSavedTrainChange, StudioSetUse, VersionNotice,
+  ReceiptValidity, RunAction, StepKind, StudioActivityJob, StudioDefinitionChange, StudioPlanFollowedInput, Refusal, StudioSavedTrainChange, StudioSetUse, VersionNotice,
 } from "@/generated/studioContracts";
 
 export interface RunAddress {
@@ -54,7 +54,7 @@ export interface PlanRunView {
   readonly seen?: SeenRun;
   readonly results: readonly PlanResultView[];
   /** The problems that keep the run from running; each names its place. */
-  readonly problems?: readonly StudioProjectWindowMapProblem[];
+  readonly problems?: readonly Refusal[];
   /** The definition change that left the run's retained result out of date. */
   readonly change?: StudioDefinitionChange | StudioSavedTrainChange;
   /** The run of another step this run reads, which cannot run, and so keeps this one from running. */

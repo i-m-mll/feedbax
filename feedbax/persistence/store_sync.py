@@ -3,7 +3,6 @@
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime
 import errno
 from functools import partial
 import os
@@ -22,7 +21,7 @@ from feedbax.contracts.artifact_custody import (
     StoreTransferProgress,
 )
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.effective_success import INDEX_REF, Success, SuccessIndex, decode_success_index
+from feedbax.contracts.effective_success import Success
 from feedbax.contracts.execution_target import AttemptTarget
 from feedbax.contracts.request_refs import RequestId
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef, read_store_closure_ref
@@ -30,6 +29,7 @@ from feedbax.persistence.artifact_custody import (
     ImmutableArtifactBlobProvider,
     content_object_relative_path,
 )
+from feedbax.persistence.committed import ATTEMPT_REFS, Attempts, CommittedResults
 from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.ssh_store import RemoteStore, SSHStoreConnection as SSHStoreConnection
@@ -78,14 +78,13 @@ type _Selection = _ClosureSource | _SuccessSource | _TrainSource
 class _Inventory(StrictModel):
     closure: StoreClosureRef
     objects: tuple[ContentObjectRef, ...]
-    supersession_times: dict[str, datetime] = Field(default_factory=dict)
     custody: dict[str, tuple[ContentObjectRef, ...]] = Field(default_factory=dict, exclude_if=lambda value: not value)
     """For a closure, the custody receipts of each attempt it carries, newest first: the destination commits the newest
-    as the attempt's entry unless it has one."""
+    as the attempt's ref unless it has one. When an attempt was accepted is a fact of each Store, so none is carried."""
 
-    def custody_index(self) -> SuccessIndex:
-        """The carried attempts' newest receipts, as an index a destination walk reads custody from."""
-        return SuccessIndex(attempts={attempt: chain[0] for attempt, chain in self.custody.items()})
+    def carried(self) -> Attempts:
+        """The carried attempts' newest receipts, which a destination walk reads custody from."""
+        return Attempts({attempt: chain[0] for attempt, chain in self.custody.items()})
 
 
 class _RefUpdate(StrictModel):
@@ -159,7 +158,7 @@ def _selected_train(
 def _inventory(store: ImmutableArtifactBlobProvider, selection: _Selection) -> _Inventory:
     if isinstance(selection, _ClosureSource):
         chosen = selection.selection
-        custody = decode_success_index(store.read_ref(INDEX_REF))
+        custody = CommittedResults(store)
         if isinstance(chosen, str):
             closure = _named_closure(store, chosen)
             index = None
@@ -168,16 +167,9 @@ def _inventory(store: ImmutableArtifactBlobProvider, selection: _Selection) -> _
             index = custody if any(isinstance(root, ReceiptRoot) for root in closure.roots) else None
         carried: dict[str, tuple[ContentObjectRef, ...]] = {}
         objects = ReceiptClosure(store, index, custody=custody).walk(closure, carried=carried)
-        return _Inventory(
-            closure=closure, objects=objects, custody=carried,
-            supersession_times={
-                ref.sha256: when for chain in carried.values() for ref in chain
-                if (when := custody.supersession_times.get(ref.sha256)) is not None
-            },
-        )
+        return _Inventory(closure=closure, objects=objects, custody=carried)
 
-    index = decode_success_index(store.read_ref(INDEX_REF))
-    receipts = ReceiptClosure(store, index)
+    receipts = ReceiptClosure(store, CommittedResults(store))
     if isinstance(selection, _SuccessSource):
         committed = receipts.receipt_at(selection.receipt)
         if (committed.attempt, committed.request.id) != (selection.attempt, selection.request_id):
@@ -202,19 +194,11 @@ def _inventory(store: ImmutableArtifactBlobProvider, selection: _Selection) -> _
             )
 
     by_digest = {ref.sha256: ref for ref in objects}
-    times = {}
     for receipt in origins:
-        graph = receipts.for_admission(receipt)
-        for ref in graph.objects:
+        for ref in receipts.for_admission(receipt).objects:
             if by_digest.setdefault(ref.sha256, ref) != ref:
                 raise ValueError(f"Conflicting object evidence: {ref.sha256}")
-        for ref, result in graph.receipts:
-            if result.supersedes is not None:
-                times[ref.sha256] = index.supersession_times[ref.sha256]
-    return _Inventory(
-        closure=closure, objects=tuple(by_digest[digest] for digest in sorted(by_digest)),
-        supersession_times=times,
-    )
+    return _Inventory(closure=closure, objects=tuple(by_digest[digest] for digest in sorted(by_digest)))
 
 
 def _verify_source(store: ImmutableArtifactBlobProvider, objects: tuple[ContentObjectRef, ...]) -> None:
@@ -353,7 +337,7 @@ def _remove_incoming(staged: Path) -> None:
 def _ref_before(
     store: ImmutableArtifactBlobProvider, closure: StoreClosureRef, update: _RefUpdate,
 ) -> dict[str, JsonValue] | None:
-    if update.name == INDEX_REF or update.name.startswith("runs/"):
+    if update.name.startswith(("runs/", f"{ATTEMPT_REFS}/")):
         raise ValueError("Store sync cannot publish successful results without admission")
     current = store.read_ref(update.name)
     previous = update.expected.model_dump(mode="json") if update.expected is not None else None
@@ -373,7 +357,7 @@ def _publish(
 
 
 def _verify_closure(store: ImmutableArtifactBlobProvider, inventory: _Inventory) -> None:
-    if ReceiptClosure(store, custody=inventory.custody_index()).walk(inventory.closure) != inventory.objects:
+    if ReceiptClosure(store, custody=inventory.carried()).walk(inventory.closure) != inventory.objects:
         raise ValueError("Transferred inventory differs from its exact Store closure")
 
 
@@ -398,7 +382,7 @@ def sync_store(
         ) as (inventory, current, transferred):
             if isinstance(source, RemoteStore):
                 _verify_closure(destination, inventory)
-            SuccessView(destination).adopt_custody(inventory.custody, inventory.supersession_times)
+            SuccessView(destination).adopt_custody(inventory.custody)
             _publish(destination, inventory, update, current)
     return StoreSyncResult(inventory.closure, transferred, len(inventory.objects) - transferred)
 
@@ -459,8 +443,8 @@ def import_packet(
             raise ValueError("A receipt packet must name an exact receipt")
         receipt = ReceiptClosure(packet).receipt_at(root.receipt)
         SuccessView(destination).admit_collected(
-            root.receipt, attempt=receipt.attempt, request_id=receipt.request.id,
-            supersession_times=inventory.supersession_times, promote=True, selection=inventory.closure,
+            root.receipt, attempt=receipt.attempt, request_id=receipt.request.id, promote=True,
+            selection=inventory.closure,
             custody=inventory.custody,
         )
         _publish(destination, inventory, update, current)
@@ -517,9 +501,7 @@ def _collect_success(
         if verify is not None:
             verify(ReceiptClosure(destination).receipt_at(receipt))
         return SuccessView(destination).admit_collected(
-            receipt, attempt=attempt, request_id=request_id,
-            supersession_times=inventory.supersession_times, promote=promote,
-            expected_target=expected_target,
+            receipt, attempt=attempt, request_id=request_id, promote=promote, expected_target=expected_target,
         )
 
 
@@ -556,8 +538,7 @@ def _admit_train_entry(
         for origin in _origins(entry):
             receipt = receipts.receipt_at(origin)
             SuccessView(store).admit_collected(
-                origin, attempt=receipt.attempt, request_id=receipt.request.id,
-                supersession_times=inventory.supersession_times, promote=False,
+                origin, attempt=receipt.attempt, request_id=receipt.request.id, promote=False,
             )
     advance_train_job(store, entry)
     return entry
@@ -582,14 +563,13 @@ def _serve(operation: str, root: Path, raw: bytes) -> bytes:
         current = _ref_before(store, request.inventory.closure, request.ref)
         if (admitted := request.admit) is None:
             _verify_closure(store, request.inventory)
-            SuccessView(store).adopt_custody(request.inventory.custody, request.inventory.supersession_times)
+            SuccessView(store).adopt_custody(request.inventory.custody)
         elif isinstance(admitted, _TrainSource):
             _admit_train_entry(store, request.inventory, admitted)
             return b""
         else:
             SuccessView(store).admit_collected(
-                admitted.receipt, attempt=admitted.attempt, request_id=admitted.request_id,
-                supersession_times=request.inventory.supersession_times, promote=True,
+                admitted.receipt, attempt=admitted.attempt, request_id=admitted.request_id, promote=True,
             )
         _publish(store, request.inventory, request.ref, current)
         return b""

@@ -31,14 +31,14 @@ HANG_SECONDS = 60
 WRITES = frozenset({
     "session_epoch", "adopt_session", "recover_session_close", "claim_session_close", "acknowledge_collection",
     "retire_runtime", "admit", "admit_with_completion", "warm", "policy", "memory", "stop", "mark_satisfied",
-    "record_put", "hold_output", "keep_success", "mirror_collected_train", "mirror_collected_evaluate",
+    "record_put", "hold_output", "keep_success",
 })
 LIGHT_ENTRYPOINT = "feedbax.host.light_worker:main"
 TRAINING_ENTRYPOINT = "feedbax.host.training_worker:main"
 EVALUATE_ENTRYPOINT = "feedbax.host.evaluate_worker:main"
 MANAGED_ENTRYPOINTS = frozenset({LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, EVALUATE_ENTRYPOINT})
 
-VERSION = 1
+VERSION = 2
 # The exit status of a Host process that found another Host holding its root.
 ROOT_HELD_EXIT = 75
 MAX_RPC_BYTES = 32 * 1024 * 1024
@@ -52,10 +52,16 @@ def can_resume_attempt(state: str, checkpoint: object, delivery: int) -> bool:
     )
 
 
-class HostError(RuntimeError):
-    def __init__(self, code: str, message: str):
-        super().__init__(message)
-        self.code = code
+class MalformedCall(Exception):
+    """A call the Host's protocol does not allow. It is its caller's defect, which the Host answers with a ref."""
+
+
+class HostDefect(Exception):
+    """The Host failed on a call: its answer is the ref under which the Host logged the cause."""
+
+    def __init__(self, ref: str):
+        super().__init__(f"The Host failed; host.log has defect {ref}.")
+        self.ref = ref
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,8 +123,24 @@ class Job:
     data: JsonObject = field(default_factory=dict)
 
 
+class HostCursor(TypedDict):
+    """A place in one Host database's event stream: ``instance`` is the database's stream id, ``position`` an event
+    cursor in it (`feedbax.feeds.Cursor` on the wire)."""
+
+    instance: str
+    position: int
+
+
+class ReadAgainPage(TypedDict):
+    """The Host cannot say what changed since the asked cursor: it is of another database, or ahead of the head."""
+
+    read_again: Literal[True]
+    cursor: HostCursor
+
+
 class Event(TypedDict):
     cursor: int
+    """The event's position in its database's stream."""
     job_id: str
     project: str
     request: str
@@ -127,8 +149,12 @@ class Event(TypedDict):
     time: float
 
 
-class EventPage(TypedDict):
-    cursor: int
+class JobEventPage(TypedDict):
     events: list[Event]
-    head: int
-    oldest_cursor: int
+    more: bool
+
+
+class EventPage(TypedDict):
+    cursor: HostCursor
+    events: list[Event]
+    head: HostCursor

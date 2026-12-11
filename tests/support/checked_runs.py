@@ -62,9 +62,10 @@ def whole_plan_structure(client: Any, project: str, revision: str | None) -> dic
 
 def sent_event(event: Any) -> dict:
     """The data of ``event`` as the event connection sends it."""
+    from feedbax.feeds import Cursor
     from feedbax.web.api.jobs import plan_step_event
 
-    (data,) = (line for line in plan_step_event(event).splitlines() if line.startswith("data: "))
+    (data,) = (line for line in plan_step_event(event, Cursor("sent", 1)).splitlines() if line.startswith("data: "))
     return json.loads(data.removeprefix("data: "))
 
 
@@ -75,9 +76,10 @@ def requested_train_runs(client: Any, project: str, revision: str, timeout: floa
     from threading import Event
 
     from feedbax.contracts.jobs import StudioPlanCheckFailed, StudioPlanStepChecked
+    from tests.support.plan_steps import subscribed_steps
 
     arrived = Event()
-    with client.app.state.project_folders.step_events.subscribed([project], arrived.set) as events:
+    with subscribed_steps(client.app.state.project_folders.step_events, [project], arrived.set) as events:
         response = client.get(f"/api/projects/{quote(project)}/train-runs", params={"revision": revision})
         assert response.status_code == 200, response.text
         runs = response.json()
@@ -97,7 +99,8 @@ def _within(item: dict, name: str, step: tuple[str, str]) -> bool:
     if name == "edges":
         return (item["to_key"]["variant"], item["to_key"]["step"]) == step
     if name == "problems":
-        return (item.get("variant"), item.get("step")) == step
+        at = item.get("at", {})
+        return (at.get("variant"), at.get("step")) == step
     return (item["key"]["variant"], item["key"]["step"]) == step
 
 
@@ -129,7 +132,7 @@ def _settled(runs: dict) -> dict:
 
 def with_step_event(runs: dict, event: dict) -> dict:
     """``runs`` with a `plan_step_checked` or `plan_check_failed` event merged in."""
-    return with_check_failed(runs, event) if "code" in event else with_step_checked(runs, event)
+    return with_check_failed(runs, event) if "steps" in event else with_step_checked(runs, event)
 
 
 def with_check_failed(runs: dict, event: dict) -> dict:
@@ -144,7 +147,8 @@ def with_check_failed(runs: dict, event: dict) -> dict:
         if _held(runs, step) >= event["check"]:
             continue
         runs = _without(runs, step)
-        runs["failed"] = [*runs.get("failed", []), {**address, "check": event["check"], "code": event["code"]}]
+        cause = {name: event[name] for name in ("refusals", "defect") if name in event}
+        runs["failed"] = [*runs.get("failed", []), {**address, "check": event["check"], **cause}]
     return _settled(runs)
 
 
@@ -195,14 +199,15 @@ def checked_train_runs(
     """The revision's `train-runs` reply with each step's `plan_step_checked` or `plan_check_failed` event merged in,
     once every step holds the outcome of the check the request started (`unchecked`).
 
-    ``open`` opens a path under `/api` with a GET and its response. Listens on the event connection before asking,
-    so that no step's event can be missed.
+    ``open`` opens a path under `/api` with a GET and its response. Opens the event connection at the cursor of a
+    project read made before asking, so that no step's event can be missed.
     """
-    with open(f"/events?{urlencode({'folder': project})}") as events:
+    with open(f"/projects/{quote(project)}/open") as response:
+        cursor = json.load(response)["cursor"]
+    with open(f"/projects/{quote(project)}/train-runs?{urlencode({'revision': revision})}") as response:
+        runs = json.load(response)
+    with open(f"/events?{urlencode({'folder': project, 'after': f'{cursor['instance']}:{cursor['position']}'})}") as events:
         lines = iter(events.readline, b"")
-        _until(lines, lambda kind, _: kind == "folders_ready")
-        with open(f"/projects/{quote(project)}/train-runs?{urlencode({'revision': revision})}") as response:
-            runs = json.load(response)
         while unchecked(runs):
             _, event = _until(lines, lambda kind, data: kind in {"plan_step_checked", "plan_check_failed"} and (
                 data["project_id"] == project

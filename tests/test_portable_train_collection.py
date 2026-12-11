@@ -18,7 +18,8 @@ from feedbax.contracts.checkpoint_projection import CheckpointOccurrenceRef
 from feedbax.contracts.execution_target import SessionTargetProfile
 from feedbax.contracts.method_checkpoint import MethodCheckpointManifest, method_checkpoint_extra_path
 from feedbax.contracts.store_closure import read_store_closure_ref
-from feedbax.jobs import JobConflict, JobNotFound, JobService, take_custody
+from feedbax.contracts.refusal import JobMissing, Refused
+from feedbax.jobs import JobService, take_custody
 from feedbax.orchestration.session import KeepOpen, SessionAuthorization, SessionDriver, SessionError
 from feedbax.orchestration.session_jobs import SessionJobs
 from feedbax.orchestration.targets import TargetRegistry
@@ -28,10 +29,13 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evidence import read_result_evidence
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.ssh_store import SSHStoreConnection
-from feedbax.persistence.train_job import held_train_job_ref, read_held_lineage, read_train_job
+from feedbax.persistence.train_job import held_train_attempt, held_train_job_ref, read_train_job, train_lineage
 from feedbax.persistence.train_metrics import metric_segments, read_metric_prefix, train_metrics_ref
 from feedbax.web.services.project_folder import ProjectFolderService
-from feedbax.web.services.remote_runs import ProjectRemoteRuns, StudioRemoteRuns, StudioVenue, StudioVenueQuote
+from feedbax.orchestration.venue_history import MACHINE_LOST
+from feedbax.web.services.remote_runs import (
+    ProjectRemoteRuns, StudioRemoteRuns, StudioVenue, StudioVenueQuote, remote_facts, remote_project_attempts,
+)
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.host import restart, wait_until
 from tests.support.publication_gate import publication_gate
@@ -39,7 +43,7 @@ from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, evidenc
 from tests.support.store_damage import writable_store_object
 from tests.support.store_transport import loopback_store
 from tests.support.canonical_train_admission import saved_chain
-from tests.support.host import no_guards
+from tests.support.host import no_guards, resume
 
 ISSUER_KEY = b"fixture issuing key for portable Train collection"
 
@@ -105,7 +109,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(private_h
         return request, state, session, source, submission.items
 
     def observe():
-        remote.observe(folders, local_jobs)
+        remote.observe(local_jobs)
 
     def venue_row(session, job):
         (row,) = session.host.jobs(job_id=job, include_launch=True)
@@ -132,13 +136,19 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(private_h
         _, _, session, source, (control_item,) = machine((child,))
         assert control_item.disposition == "admitted"
         wait_until(lambda: venue_row(session, control_item.job_id)["outcome"])
-        wait_until(lambda: observe() or {row["state"] for row in private_host.jobs(project=project)} == {"succeeded"} and len(private_host.jobs(project=project)) == 2)
-        control_row = private_host.jobs(job_id=control_item.job_id)[0]
-        control = SuccessView(destination).read_owned_success(ContentObjectRef.model_validate(control_row["outcome"]["store_success"])).receipt
+        control_entry = ContentObjectRef.model_validate(venue_row(session, control_item.job_id)["train_entry"])
+        control_ref = wait_until(lambda: observe() or (
+            held_train_job_ref(destination, control_item.job_id) == control_entry
+            and SuccessView(destination).attempt_ref(control_item.job_id)
+        ))
+        assert [row["id"] for row in private_host.jobs(project=project)] == [producer_item.job_id], "a collected success has no row here"
+        control = SuccessView(destination).read_owned_success(control_ref).receipt
         control_metrics = recorded_metrics(destination, control)
-        final = read_train_job(destination, control_item.job_id, expected=ContentObjectRef.model_validate(venue_row(session, control_item.job_id)["train_entry"]))
+        final = read_train_job(destination, control_item.job_id, expected=control_entry)
         assert [c.pointer.completed_updates for c in final.checkpoints] == [0, 16, 32, 48, 64]
-        assert read_held_lineage(destination, final.request.id)[0] == final
+        # The run's scene is its last frame on the machine, kept here when it was observed.
+        assert (remote.venue_frame(str(control_item.job_id)) or {}).get("completed_updates") == 64
+        assert train_lineage(destination, final.request.id, held_train_attempt(destination, final.request.id))[0] == final
 
         # Observation keeps one attachment to an open machine, and attaches again after a pass that failed.
         observe()
@@ -163,14 +173,16 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(private_h
         assert session.host.session_status()["pending"] == {failed_id: failed["train_entry"][0]}
         failed_ref = ContentObjectRef.model_validate(failed["train_entry"])
 
-        def collect(attempt, **project_root):
-            take_custody(source, attempt, project=project, store=reviewed.store_path)
-            return local_jobs.mirror_session_attempt(
-                attempt, project=project, store=reviewed.store_path,
-                project_root=project_root.get("project_root", reviewed.project_root),
-            )
+        def collect(attempt):
+            return take_custody(source, attempt, project=project, store=reviewed.store_path)
 
-        wrong = failed | {"train_entry": control_row["outcome"]["store_success"]}
+        def ended(job):
+            """The collected attempt as its machine last reported it, and the Activity row Studio shows for it."""
+            (attempt,) = [held.attempt for held in owner.state().held if held.attempt["id"] == job] or (None,)
+            shown = {row.job_id: row for row in remote_project_attempts(remote_facts(owner.state()), reviewed)}.get(job)
+            return attempt and (attempt, shown)
+
+        wrong = failed | {"train_entry": control_ref.model_dump(mode="json")}
         with pytest.raises((OSError, ValueError), match="observed Store reference"):
             collect(wrong)
         assert held_train_job_ref(destination, failed_id) is None
@@ -204,13 +216,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(private_h
             source.verify_object(damaged)
         assert held_train_job_ref(destination, failed_id) is None and not private_host.jobs(job_id=failed_id)
 
-        with monkeypatch.context() as disconnected:
-            def lose_controller(*args, **kwargs):
-                raise ConnectionError("controller disconnected before acknowledgement")
-
-            disconnected.setattr(private_host, "mirror_collected_train", lose_controller)
-            with pytest.raises(ConnectionError, match="before acknowledgement"):
-                collect(failed)
+        assert collect(failed) == failed_ref
         assert held_train_job_ref(destination, failed_id) == failed_ref and not private_host.jobs(job_id=failed_id)
         assert session.host.session_status()["pending"], "the machine still holds an unacknowledged entry"
 
@@ -225,12 +231,10 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(private_h
             counted.setattr(SSHStoreConnection, "copy_objects", count)
             wait_until(lambda: observe() or not session.host.session_status()["pending"])
         assert not copies, "a held entry is not transferred again"
-        mirrored = wait_until(lambda: observe() or private_host.jobs(job_id=failed_id))
-        assert [row["state"] for row in mirrored] == ["failed"] and mirrored[0]["checkpoint"]["completed_updates"] == 16
-        other_root = tmp_path / "other-project"
-        other_root.mkdir()
-        with pytest.raises(JobConflict):
-            collect(failed, project_root=other_root)
+        attempt, shown = wait_until(lambda: observe() or ended(failed_id))
+        assert attempt["state"] == "failed" and attempt["checkpoint"]["completed_updates"] == 16
+        assert shown.status == "failed" and shown.can_resume, "a collected failure is shown, resumable, from its record"
+        assert not private_host.jobs(job_id=failed_id), "a collected attempt has no row on this Host"
 
         # The successor is held after each publication; what reaches this Mac while it runs is collected.
         for update in (16, 32, 48, 64):
@@ -295,22 +299,24 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(private_h
             observe()
         assert [listed.reachable for listed in owner.state().machines if listed.session.id == request.id] == [False]
         assert not private_host.jobs(job_id=cut)
-        with pytest.raises(JobNotFound):
-            remote.resume(local_jobs, cut, "early-resume", guards=no_guards)
+        with pytest.raises(Refused) as missing:
+            resume(local_jobs, reviewed, cut, "early-resume", guards=no_guards, remote=remote)
+        assert isinstance(missing.value.refusals[0], JobMissing)
 
         # The provider removes the machine without Stop or Close: the run is interrupted here at its held entry.
         provider.remove(state.venue)
         released(64)
-        (lost,) = wait_until(lambda: observe() or private_host.jobs(job_id=cut))
+        lost, shown = wait_until(lambda: observe() or ended(cut))
         assert lost["state"] == "interrupted" and lost["outcome"]["error"]["code"] == "machine_lost"
-        assert lost["checkpoint"]["completed_updates"] == 48
-        cursor = private_host.jobs_snapshot()["cursor"]
-        observe()
-        assert private_host.jobs(job_id=cut) == [lost] and private_host.jobs_snapshot()["cursor"] == cursor
+        assert read_train_job(destination, cut).recovery.pointer.completed_updates == 48, "it resumes from its held entry"
+        # Its reason is the custody record's: the machine was lost. How far it got is its held entry's.
+        assert shown.reason == MACHINE_LOST["message"] and shown.can_resume
+        assert shown.progress is not None and shown.progress.completed == 48
+        assert not private_host.jobs(job_id=cut)
 
         restart(private_host)
-        resumed = remote.resume(local_jobs, cut, "local-resume", guards=no_guards)
-        assert resumed.continues == cut
+        resumed = resume(local_jobs, reviewed, cut, "local-resume", guards=no_guards, remote=remote)
+        assert resumed.continues == cut, "the continuation names the collected attempt, which has no row here"
         (row,) = wait_until(lambda: (rows := private_host.jobs(job_id=resumed.job_id)) and rows[0]["outcome"] and rows)
         assert row["state"] == "succeeded", row["outcome"]
         result = SuccessView(destination).read_owned_success(ContentObjectRef.model_validate(row["outcome"]["store_success"])).receipt

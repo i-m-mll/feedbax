@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from feedbax.contracts.refusal import Refused
 from feedbax.builtins.figure_templates import SpeedByTrial, SpeedByTrialSettings
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.code_validity import SourcePath
@@ -29,7 +30,7 @@ from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.studio_figure import FigureProduct
 from feedbax.jobs import JobService, plan_attempt_key
 from feedbax.examples import load_shipped_projects
-from feedbax.host import AdmissionItem, HostError
+from feedbax.host import AdmissionItem
 from feedbax.host.light_worker import replay_light
 from feedbax.host.light_jobs import dataset_member
 from feedbax.host.store import Store
@@ -53,6 +54,7 @@ from tests.support.project_report_plan import report_project
 from web.e2e.studio.fixtures.report_task_names import report_task_names_project
 from tests.support.saved_light_run import TRIALS, saved_light_definition
 from tests.support.application_registry import application_registries, new_application_registry_bundle
+from tests.support.refusals import placed
 
 
 def test_saved_figure_and_regenerated_report_take_current_task_names(inline_host, tmp_path, monkeypatch):
@@ -408,8 +410,9 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(inline_host, tmp_pa
         row if (row := job_row(inline_host, item.job_id))["outcome"] is not None else None
     ))
     assert evaluated["state"] == "succeeded", evaluated["outcome"]
-    (member,) = evaluated["edges"][0]["binding"]["checkpoint_selection"]["members"]
-    assert member["checkpoint"] == stopped["outcome"]["checkpoint"]["pointer"]
+    launch = inline_host.jobs(job_id=item.job_id, include_launch=True)[0]["launch"]["payload"]
+    (member,) = launch["canonical_request"]["held"]["checkpoints"]
+    assert member["pointer"] == stopped["outcome"]["checkpoint"]["pointer"]
 
     training["n_batches"] = 7
     redefined = service.read(project, revision=save().revision)
@@ -437,7 +440,7 @@ def test_an_invalid_upstream_refuses_only_its_own_branch(inline_host, tmp_path, 
 
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         window = whole_train_runs(client, "reaching", snapshot.revision)["window_map"]
-        problems = {problem["step"]: problem["detail"] for problem in window["problems"]}
+        problems = {placed(problem, "step"): problem["detail"] for problem in window["problems"]}
         assert "undefined_weight" in problems["broken-train"]
         assert {row["key"]["step"]: row["on_run"] for row in window["rows"] if row["key"]["step"].startswith("broken")} == {
             "broken-train": "cannot", "broken-evaluate": "cannot",
@@ -654,7 +657,7 @@ def test_a_late_host_refusal_prunes_only_descendants(inline_host, tmp_path, monk
                 if job is by_name[name(cut)]:
                     launch = seeded["launch"]
                     if cut == "train":
-                        launch["payload"]["checkpoint_catalog"] = [1]
+                        launch["payload"]["demanded"] = [1]
                     else:
                         launch["env"]["TEST_LATE_BINDING"] = edge
                 seeds.append(asdict(AdmissionItem(seeded["id"])) | {"job": seeded})
@@ -666,7 +669,7 @@ def test_a_late_host_refusal_prunes_only_descendants(inline_host, tmp_path, monk
 
             for item in raw:
                 # The production snapshot predates this Store's events. The only new matching rows are live.
-                item["checked_through"] = 0
+                item["checked_through"] = {"instance": store.instance, "position": 0}
             result = store.admit(token, raw, record, allow_completion=True)
             expected_refused = {name(step) for step in (cut, *downstream)}
             results = {item["run_key"]: item for item in result["items"]}
@@ -781,8 +784,9 @@ def test_saved_operation_products_can_be_read_without_a_figure(inline_host, tmp_
         with open_stored_dataset(store, dataset_member(receipt.products["velocity"][0])) as retained:
             expected = np.asarray(retained.data("parallel_velocity")).ravel()[total - 2:total + 2]
         np.testing.assert_array_equal(sample["values"], expected)
-        expect(client.get(f"{url}/values", params={"field": "absent"}), 404)
-        expect(client.get(f"{url}/values", params={"field": "mean", "limit": 257}), 422)
+        absent = expect(client.get(f"{url}/values", params={"field": "absent"}), 422)
+        assert [refusal["code"] for refusal in absent["refusals"]] == ["dataset_field_missing"]
+        assert set(expect(client.get(f"{url}/values", params={"field": "mean", "limit": 257}), 500)) == {"defect"}
 
         analysis["operations"]["summarize"]["params"]["bounds_scale"] = 2.0
         save_project(folders.root / "datasets", Project.model_validate(definition))
@@ -871,11 +875,9 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         cold = window(rev)
         assert {row["on_run"] for row in cold["rows"]} == {"submit"}
         body = {"revision": rev, "token": token("run-report"), "run_keys": [key("report")]}
-        refused = expect(client.post(runs, json=body), 409)
-        assert refused.json()["detail"] == {"code": "runs_unconfirmed", "run_keys": [key("train")]}
-        problem = cli_json("analyze", code=2)
-        assert problem["code"] == "runs_unconfirmed"
-        assert "train" in problem["detail"] and "--start-long" in problem["detail"]
+        refused = expect(client.post(runs, json=body), 422)
+        assert refused.json() == {"refusals": [{"code": "runs_unconfirmed", "at": {"path": "/runs"}, "runs": [key("train")]}]}
+        assert cli_json("analyze", code=2) == refused.json()["refusals"][0]
         assert not inline_host.jobs(project=project_id)
         assert not (projects / project / "results").exists()
 
@@ -940,7 +942,8 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         scripts = policy.split("script-src ")[1].split(";")[0].split()
         assert {f"'{inline_integrity}'", f"'{external_integrity}'"} <= set(scripts)
         assert "connect-src 'self';" in policy
-        expect(client.get(report_url.replace("report.html", "not-published.json")), 404)
+        unpublished = expect(client.get(report_url.replace("report.html", "not-published.json")), 422).json()
+        assert [refusal["code"] for refusal in unpublished["refusals"]] == ["job_missing"]
 
         reused = expect(client.post(runs, json={**body, "token": token("report-current")}), 202).json()["items"]
         assert [item["disposition"] for item in reused] == ["reused"] * 6
@@ -1084,12 +1087,12 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         assert bound.evaluation_subject.terminal_receipt == view.authored_ref(request_ids[0])
 
     assert ImmutableArtifactBlobProvider(root).store_id.encode() != store_id
-    with pytest.raises(HostError) as error:
+    with pytest.raises(Refused) as error:
         inline_host.checkpoint_for_export(
             job_id=by_kind["train"]["id"], project=project_id, manifest_root=str(root),
             update=by_kind["train"]["progress"]["completed"],
         )
-    assert error.value.code == "checkpoint_unavailable"
+    assert error.value.refusals[0].code == "checkpoint_unreadable"
 
 
 def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(inline_host, tmp_path, monkeypatch):
@@ -1199,7 +1202,8 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(inline_h
                 "op": "rename", "member": "signal", "id": "target_pos", "name": "Aim",
             }]},
         }))
-        snapshot = expect(client.patch(path, json={"revision": revision, "files": rename["files"]}))
+        expect(client.patch(path, json={"revision": revision, "files": rename["files"]}))
+        snapshot = expect(client.get(path))
         revision = snapshot["revision"]
         renamed = plan(revision)
         assert renamed["rows"][0]["status"] == "succeeded"
@@ -1245,7 +1249,9 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(inline_h
             assert step_trials(changed, step)["results"] == {evaluate["job_id"]: 0}
             assert row["previous"]["checkpoint_source"]["job_id"] == train["job_id"]
             assert replay(changed, evaluate["job_id"], step) == replayed
-        replay(changed, evaluate["job_id"], "analyze", code=404)
+        assert [refusal["code"] for refusal in replay(changed, evaluate["job_id"], "analyze", code=422)["refusals"]] == [
+            "job_missing",
+        ]
 
         (analysis,) = [row for row in window["rows"] if row["key"]["step"] == "analyze"]
         assert analysis["status"] == "stale"

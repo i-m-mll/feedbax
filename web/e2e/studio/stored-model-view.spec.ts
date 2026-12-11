@@ -6,7 +6,7 @@ import { chooseStepKind } from './fixtures/studioKeyboard';
 import { modelEdit, outlineRow, pick, placeFromLibrary } from './fixtures/controls';
 import { baseOf, documentKeys, mappedStep, payloadOf, storedDocument } from './fixtures/stored';
 import { studioName } from '../../src/components/activity/studioVocabulary';
-import { tab, windowInspector } from './fixtures/page';
+import { readSaved, tab, windowInspector } from './fixtures/page';
 
 /** The first attachment on the wire `wire` of `model`. */
 const firstAttachment = (model: ModelDocument, wire: string) => Object.values(model.interior.wires?.[wire]?.attachments ?? {})[0];
@@ -24,7 +24,7 @@ async function addIntervention(page: Page, projectPath: string, selection: { row
   expect({ rows: body.rows, ...(body.axes ? { axes: body.axes } : {}) }).toEqual(selection);
   expect(edited.ok(), await edited.text()).toBe(true);
   const { result } = await edited.json() as ModelEditResponse;
-  expect(result.status, result.status === 'refused' ? result.problem.detail : '').toBe('applied');
+  expect(result.status).toBe('applied');
 }
 
 test('authors and reopens an addressed Model through the project history', { tag: '@slow' }, async ({ page, request }) => {
@@ -38,11 +38,11 @@ test('authors and reopens an addressed Model through the project history', { tag
     const [response] = await Promise.all([mutation(kind), action()]);
     expect(response.ok(), await response.text()).toBe(true);
     const { result } = await response.json() as ModelEditResponse;
-    expect(result.status, result.status === 'refused' ? result.problem.detail : '').toBe('applied');
+    expect(result.status).toBe('applied');
     if (result.status !== 'applied') throw new Error(JSON.stringify(result));
     return result;
   }
-  const stored = (project: StudioProjectDocument['snapshot']) => payloadOf(project, 'model', modelDocumentSchemaId);
+  const stored = (project: Parameters<typeof payloadOf>[0]) => payloadOf(project, 'model', modelDocumentSchemaId);
   const card = (id: string) => model.locator(`.react-flow__node[data-id="${id}"]`);
   await page.goto(url);
   await page.getByRole('button', { name: studioName('newStep'), exact: true }).click();
@@ -76,7 +76,7 @@ test('authors and reopens an addressed Model through the project history', { tag
     await page.mouse.move(x + 45, y + 35, { steps: 8 });
     await page.mouse.up();
   });
-  expect(moved.snapshot.semantic_root).toBe(added.snapshot.semantic_root);
+  expect(moved.members.files.map(({ kind }) => kind)).toEqual(['presentation']);
   await expect.poll(() => cell.evaluate((node) => node.style.transform)).not.toBe(initialPosition);
   const handle = (direction: 'input' | 'output', name: string) => cell.locator(`[data-handleid="${direction}:${name}"]`);
   const reviewed = page.waitForResponse((response) => new URL(response.url()).pathname === `${projectPath}/model/connections`);
@@ -90,7 +90,7 @@ test('authors and reopens an addressed Model through the project history', { tag
   });
   const wire = wired.changed[0].element;
   if (wire.kind !== 'wire') throw new Error('Connect did not return a wire address');
-  expect(Object.values(stored(wired.snapshot).interior.wires?.[wire.id].attachments ?? {})).toMatchObject([
+  expect(Object.values(stored(wired.members).interior.wires?.[wire.id].attachments ?? {})).toMatchObject([
     { kind: 'delay' },
   ]);
   const delay = model.getByRole('button', { name: 'Attachment Delay', exact: true });
@@ -114,7 +114,7 @@ test('authors and reopens an addressed Model through the project history', { tag
     await expect(otherHidden.locator('..')).toHaveAttribute('data-verdict', 'allowed');
     await otherHidden.click();
   });
-  expect(firstAttachment(stored(linked.snapshot), wire.id)).toMatchObject({
+  expect(firstAttachment(stored(linked.members), wire.id)).toMatchObject({
     initial_source: { kind: 'wire', source: { owner: 'component', component: component.id, port: 'hidden' } },
   });
   await model.focus();
@@ -122,7 +122,7 @@ test('authors and reopens an addressed Model through the project history', { tag
   await expect(inspector.getByRole('button', { name: 'Initial kind: Value', exact: true })).toBeVisible();
   await model.focus();
   const redone = await apply(() => page.keyboard.press('Meta+Shift+Z'), 'undo');
-  expect(firstAttachment(stored(redone.snapshot), wire.id)).toMatchObject({
+  expect(firstAttachment(stored(redone.members), wire.id)).toMatchObject({
     initial_source: { kind: 'wire', source: { owner: 'component', component: component.id, port: 'hidden' } },
   });
 
@@ -142,16 +142,16 @@ test('authors and reopens an addressed Model through the project history', { tag
   await filter.press('Escape');
   await cell.locator('header').click({ button: 'right' });
   const flipped = await apply(() => page.getByRole('menuitem', { name: studioName('flip'), exact: true }).press('Enter'));
-  expect(flipped.snapshot.semantic_root).toBe(redone.snapshot.semantic_root);
+  expect(flipped.members.files.map(({ kind }) => kind)).toEqual(['presentation']);
   await expect(handle('output', 'hidden').locator('..')).toHaveAttribute('data-side', 'left');
   await expect(wirePath).not.toHaveAttribute('d', unflippedPath);
   await expect(model.getByRole('button', { name: studioName('collapseAll'), exact: true })).toBeEnabled();
   const collapsed = await apply(() => model.getByRole('button', { name: studioName('collapseAll'), exact: true }).click());
-  expect(collapsed.snapshot.semantic_root).toBe(flipped.snapshot.semantic_root);
+  expect(collapsed.members.files.map(({ kind }) => kind)).toEqual(['presentation']);
   await expect(handle('output', 'hidden').locator('..')).toHaveAttribute('data-collapsed', 'true');
   await model.focus();
   const expanded = await apply(() => page.keyboard.press('Meta+Z'), 'undo');
-  expect(expanded.snapshot.semantic_root).toBe(collapsed.snapshot.semantic_root);
+  expect(expanded.members.files.map(({ kind }) => kind)).toEqual(['presentation']);
   await expect(handle('output', 'hidden').locator('..')).toHaveAttribute('data-collapsed', 'false');
   const group = await apply(async () => {
     await cell.locator('header').click();
@@ -217,7 +217,7 @@ test('an Evaluate attachment for the step is stored in a document based on the s
   await expect(inspector.getByRole('textbox', { name: 'Factor', exact: true })).toHaveValue('1');
   const [changed] = await Promise.all([edited(), enter(inspector.getByRole('textbox', { name: 'Factor', exact: true }), '0.5')]);
   expect(changed.ok(), await changed.text()).toBe(true);
-  const saved = (await changed.json() as { result: { snapshot: StudioProjectDocument['snapshot'] } }).result.snapshot;
+  const saved = await readSaved(request, projectPath);
   expect(documentKeys(saved).filter((key) => key !== variant).sort()).toEqual(documentKeys(snapshot).sort());
   for (const key of documentKeys(snapshot)) expect(storedDocument(saved, key)).toEqual(storedDocument(snapshot, key));
   expect(baseOf(saved, variant)).toEqual(expect.any(String));
@@ -261,7 +261,7 @@ test('persists an attachment in the selected project variant', { tag: '@slow' },
   expect(added.ok(), await added.text()).toBe(true);
   expect(added.request().postDataJSON()).toMatchObject({ step: 'baseline', variant: 'treated' });
   const { result } = await added.json() as ModelEditResponse;
-  expect(result.status, result.status === 'refused' ? result.problem.detail : '').toBe('applied');
+  expect(result.status).toBe('applied');
   await expect(model.getByRole('button', { name: 'Attachment Scale', exact: true })).toBeVisible();
   await page.reload();
   await pick(page.getByRole('combobox', { name: studioName('variant'), exact: true }), 'Treated');

@@ -5,13 +5,13 @@ from dataclasses import dataclass
 
 from pydantic import ValidationError
 
-from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.effective_success import (
     BoundMember,
     Product,
     Products,
+    Committed,
     Success,
-    SuccessIndex,
     releasable as is_releasable,
     custody_pair,
     kept_form,
@@ -54,6 +54,24 @@ def result_objects(
     return tuple(objects)
 
 
+@dataclass(frozen=True)
+class SelectionRoots:
+    """The roots of a Store closure selection by kind."""
+
+    receipts: tuple[ReceiptRoot, ...]
+    objects: tuple[ContentObjectRef, ...]
+    trees: tuple[ContentTreeRef, ...]
+
+
+def selection_roots(selection: StoreClosureRef) -> SelectionRoots:
+    roots = selection.roots
+    return SelectionRoots(
+        tuple(root for root in roots if isinstance(root, ReceiptRoot)),
+        tuple(root for root in roots if isinstance(root, ContentObjectRef)),
+        tuple(root for root in roots if isinstance(root, ContentTreeRef)),
+    )
+
+
 type _Pending = tuple[ReceiptRoot, tuple[DecodedRequest, BoundMember] | None]
 type _Ancestry = tuple[tuple[ContentObjectRef, ...], tuple[ContentObjectRef, ...], tuple[_Pending, ...]]
 """What a receipt's inputs need that the receipt owns (exclusion proofs, content inputs), what they need that a
@@ -67,14 +85,15 @@ class ReceiptParts:
     own: tuple[ContentObjectRef, ...]
     """The receipt, its request and documents, its evidence and continuation, and what its inputs need that only it
     holds."""
-    products: tuple[ContentObjectRef, ...]
-    """Its products' objects, in the receipt's own form."""
+    products: tuple[tuple[str, ContentObjectRef], ...]
+    """Its products' objects, in the receipt's own form, each with its product's name."""
     inputs: tuple[ContentObjectRef, ...]
     """What its inputs need that a producer's custody holds."""
     producers: tuple[ContentObjectRef, ...]
     """The producer receipts its inputs bound."""
-    releasable: tuple[ContentObjectRef, ...]
-    """The objects of its products that a release can drop: kept datasets, in the receipt's own form."""
+    releasable: tuple[tuple[str, ContentObjectRef], ...]
+    """The objects of its products that a release can drop, each with its product's name: kept datasets, in the
+    receipt's own form."""
 
 
 class ReceiptClosure:
@@ -84,20 +103,20 @@ class ReceiptClosure:
     so ``visitors`` see those objects and array anchors in the first walk that reaches it."""
 
     def __init__(
-        self, store: ImmutableArtifactBlobProvider, index: SuccessIndex | None = None, *,
-        visitors: ClosureVisitors | None = None, custody: SuccessIndex | None = None,
+        self, store: ImmutableArtifactBlobProvider, index: Committed | None = None, *,
+        visitors: ClosureVisitors | None = None, custody: Committed | None = None,
     ) -> None:
         self.store = store
         self.index = index
+        """What a receipt must be committed by to be read; with none, any receipt is read."""
         self.custody = index if custody is None else custody
-        """The index whose newest receipt of each attempt states where its output is; ``index`` when given."""
+        """What states each attempt's newest receipt, which says where its output is; ``index`` when given."""
         self.visitors = visitors
         self._receipts: dict[str, tuple[ContentObjectRef, Success]] = {}
         self._requests: dict[str, DecodedRequest] = {}
         self._owned: dict[str, tuple[ContentObjectRef, ...]] = {}
         self._ancestries: dict[str, _Ancestry] = {}
         self._documents: dict[str, bytes] = {}
-        self._newest: frozenset[str] | None = None
         self._chains: dict[str, tuple[ContentObjectRef, ...]] = {}
 
     def read(self, ref: ContentObjectRef) -> bytes:
@@ -111,7 +130,7 @@ class ReceiptClosure:
         """Read ``documents``, by digest, as Store objects: receipts of a generation planned and not yet written."""
         self._documents.update(documents)
 
-    def committed(self, index: SuccessIndex) -> "ReceiptClosure":
+    def committed(self, index: Committed) -> "ReceiptClosure":
         """A closure in the same snapshot that reads only receipts ``index`` commits, sharing what this one has
         derived from receipts."""
         closure = ReceiptClosure(self.store, index, visitors=self.visitors)
@@ -137,11 +156,11 @@ class ReceiptClosure:
         return cached[1]
 
     def receipt_for_attempt(self, attempt: str) -> tuple[ContentObjectRef, Success]:
-        if self.index is None or (ref := self.index.attempts.get(attempt)) is None:
+        if self.index is None or (ref := self.index.attempt_ref(attempt)) is None:
             raise ValueError(f"No committed receipt for attempt {attempt!r}")
         receipt = self.receipt_at(ref)
         if receipt.attempt != attempt:
-            raise ValueError(f"Receipt differs from the indexed attempt {attempt!r}")
+            raise ValueError(f"Receipt differs from the committed attempt {attempt!r}")
         return ref, receipt
 
     def earlier_receipts(self, ref: ContentObjectRef) -> tuple[ContentObjectRef, ...]:
@@ -149,17 +168,15 @@ class ReceiptClosure:
         superseded by the one before it as the same result in another product form (`custody_pair`)."""
         index = self.custody
         receipt = self.receipt_at(ref)
-        if index is None or index.attempts.get(receipt.attempt) != ref:
+        if index is None or index.attempt_ref(receipt.attempt) != ref:
             return ()
-        if self._newest is None:
-            self._newest = frozenset(item.sha256 for item in index.attempts.values())
         found: list[ContentObjectRef] = []
-        while (previous := receipt.supersedes) is not None and previous.sha256 not in self._newest:
+        while (previous := receipt.supersedes) is not None:
             try:
                 earlier = read_success_object(previous, self.read)
             except (ValidationError, StrictJsonError, OSError):
                 break  # A receipt in a format no custody receipt supersedes.
-            if not custody_pair(receipt, previous, earlier):
+            if index.attempt_ref(earlier.attempt) == previous or not custody_pair(receipt, previous, earlier):
                 break
             self._receipts.setdefault(previous.sha256, (previous, earlier))
             found.append(previous)
@@ -169,7 +186,7 @@ class ReceiptClosure:
     def custody_receipts(self, ref: ContentObjectRef, receipt: Success) -> tuple[ContentObjectRef, ...]:
         """The custody receipts of the attempt of the receipt at ``ref``, newest first, when ``ref`` is one of them."""
         custody = self.custody
-        if custody is None or (newest := custody.attempts.get(receipt.attempt)) is None:
+        if custody is None or (newest := custody.attempt_ref(receipt.attempt)) is None:
             return ()
         chain = self._chains.get(newest.sha256)
         if chain is None:
@@ -179,7 +196,7 @@ class ReceiptClosure:
     def held_products(self, receipt: Success) -> Products:
         """``receipt``'s products in the form its attempt's newest receipt states: what the Store holds of them."""
         custody = self.custody
-        if custody is None or (newest := custody.attempts.get(receipt.attempt)) is None:
+        if custody is None or (newest := custody.attempt_ref(receipt.attempt)) is None:
             return receipt.products
         products = self.receipt_at(newest).products
         return products if kept_form(products) == kept_form(receipt.products) else receipt.products
@@ -224,14 +241,13 @@ class ReceiptClosure:
             if objects.setdefault(ref.sha256, ref) != ref:
                 raise ValueError(f"Conflicting object evidence: {ref.sha256}")
 
-        for root in closure.roots:
-            if isinstance(root, ReceiptRoot):
-                pending.append((root, None))
-            elif isinstance(root, ContentObjectRef):
-                add(root)
-            else:
-                for ref in tree_objects(self.store, root, visitors=visitors):
-                    add(ref)
+        named = selection_roots(closure)
+        pending.extend((root, None) for root in named.receipts)
+        for ref in named.objects:
+            add(ref)
+        for tree in named.trees:
+            for ref in tree_objects(self.store, tree, visitors=visitors):
+                add(ref)
 
         while pending:
             root, consumer = pending.pop()
@@ -367,20 +383,19 @@ class ReceiptClosure:
         return ancestry
 
     def parts(self, ref: ContentObjectRef) -> ReceiptParts:
-        """What the receipt at ``ref`` names, read without the index: each part as `ReceiptParts` describes it."""
+        """What the receipt at ``ref`` names, read whether or not it is committed: each part as `ReceiptParts` describes it."""
         receipt = read_success_object(ref, self.read)
         own = [ref, *self._own(ref, receipt)]
         owned, held, inputs = self._ancestry(ref, receipt)
         own.extend(owned)
         if receipt.continuation is not None:
             own.extend(continuation_objects(receipt.continuation))
-        products = [
-            item for group in receipt.products.values() for product in group
-            for item in success_content_objects(self.store, product)
-        ]
+        products, releasable = [], []
+        for group in receipt.products.values():
+            for product in group:
+                named = [(product.name, item) for item in success_content_objects(self.store, product)]
+                products.extend(named)
+                if is_releasable(product):
+                    releasable.extend(named)
         producers = {root.receipt.sha256: root.receipt for root, _ in inputs}
-        releasable = [
-            item for group in receipt.products.values() for product in group if is_releasable(product)
-            for item in success_content_objects(self.store, product)
-        ]
         return ReceiptParts(tuple(own), tuple(products), held, tuple(producers.values()), tuple(releasable))

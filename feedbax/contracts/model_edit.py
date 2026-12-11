@@ -13,7 +13,8 @@ from feedbax.contracts.model_document import (
     CompositeComponent, LeafComponent, ModelName, ModelPhysicalConnection,
     ModelDocument, ModelWire, PhysicalPort, PhysicalPortType, SignalInput, SignalOutput, SignalType,
 )
-from feedbax.contracts.jobs import StudioProjectWindowMapProblem, StudioSavedTrainKey
+from feedbax.contracts.refusal import AnyRefusal
+from feedbax.contracts.jobs import StudioSavedTrainKey
 from feedbax.contracts.project import Sha256
 from feedbax.contracts.project_inputs import AxisValueId, ProjectName, RowKey
 from feedbax.contracts.stored_model import (
@@ -22,7 +23,7 @@ from feedbax.contracts.stored_model import (
 from feedbax.contracts.studio_refinements import validate_cross_field_refinements
 from feedbax.contracts.studio_scope import StudioSetEntryRef, StudioStoreChoice
 from feedbax.contracts.request_refs import Name
-from feedbax.contracts.studio_project import StudioProjectSnapshot
+from feedbax.contracts.studio_project import StudioProjectMembers
 from feedbax.contracts.studio_project import StudioProjectFilePatch
 
 
@@ -524,7 +525,7 @@ class EvaluateModelState(StrictModel):
     changed_from: ProjectName | None = None
     """The nearest document the read Model document shares with the subject's, when they differ: what the
     evaluation changes is the read document's differences from it."""
-    problems: list[StudioProjectWindowMapProblem] = Field(default_factory=list)
+    problems: list[AnyRefusal] = Field(default_factory=list)
     ungroup: tuple[ModelUngroupEligibility, ...] = ()
 
 
@@ -533,18 +534,13 @@ class ModelEditApplied(StrictModel):
     documents the edit made."""
 
     status: Literal["applied"]
-    snapshot: StudioProjectSnapshot
+    members: StudioProjectMembers
     changed: tuple[ModelAddress, ...]
     clipboard: ModelClipboard | None = None
     undo_token: ModelUndoToken | None = None
     created: tuple[ProjectName, ...] = ()
     problems: tuple[ModelGraphProblem, ...] = ()
-    sweep_problems: tuple[StudioProjectWindowMapProblem, ...] = ()
-
-
-class ModelEditRefused(StrictModel):
-    status: Literal["refused"]
-    problem: ModelEditProblem
+    sweep_problems: tuple[AnyRefusal, ...] = ()
 
 
 class ModelEditAsked(StrictModel):
@@ -553,4 +549,4 @@ class ModelEditAsked(StrictModel):
 
 
 class ModelEditResponse(StrictModel):
-    result: Annotated[ModelEditApplied | ModelEditRefused | ModelEditAsked, Field(discriminator="status")]
+    result: Annotated[ModelEditApplied | ModelEditAsked, Field(discriminator="status")]

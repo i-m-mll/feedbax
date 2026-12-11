@@ -1,29 +1,30 @@
 import type {
-  StudioJobEvent, StudioPlanCheckFailed, StudioPlanStepChecked, StudioPlanStepCompiled, StudioProjectPlanChanged, StudioProjectRevision,
+  StudioCursor, StudioJobEvent, StudioPlanCheckFailed, StudioPlanStepChecked, StudioPlanStepCompiled, StudioProjectDocumentsChanged,
+  StudioProjectReadAgain,
 } from '@/generated/studioContracts';
 
 export type StudioJobConnection = 'connecting' | 'connected' | 'disconnected';
 
 export type StudioJobCommand =
   | { type: 'subscribe'; projectId: string | null }
-  | { type: 'subscribe-folder'; folderId: StudioProjectRevision['project_id'] }
+  | { type: 'subscribe-folder'; folderId: string }
   | { type: 'release' }
   | { type: 'retry' }
+  | { type: 'read'; cursor: StudioCursor }
   | { type: 'seen'; jobId: string };
 
 export type StudioJobMessage =
   | { type: 'attached' }
-  | { type: 'reset' }
+  | { type: 'read-again' }
   | { type: 'machines-changed' }
   | { type: 'state'; state: StudioJobConnection }
-  | { type: 'event'; event: StudioJobEvent }
+  | { type: 'event'; event: StudioJobEvent; frame: StudioCursor | null }
   | { type: 'seen'; jobId: string }
-  | { type: 'folder-connected' }
-  | { type: 'project-plan-changed'; change: StudioProjectPlanChanged }
-  | { type: 'plan-step'; compiled: StudioPlanStepCompiled }
-  | { type: 'plan-step-checked'; checked: StudioPlanStepChecked }
-  | { type: 'plan-check-failed'; failed: StudioPlanCheckFailed }
-  | { type: 'folder-revision'; revision: StudioProjectRevision };
+  | { type: 'plan-step'; compiled: StudioPlanStepCompiled; frame: StudioCursor | null }
+  | { type: 'plan-step-checked'; checked: StudioPlanStepChecked; frame: StudioCursor | null }
+  | { type: 'plan-check-failed'; failed: StudioPlanCheckFailed; frame: StudioCursor | null }
+  | { type: 'documents'; change: StudioProjectDocumentsChanged; frame: StudioCursor | null }
+  | { type: 'project-read-again'; change: StudioProjectReadAgain };
 
 /** A subscriber's end of the window's job stream, shaped like a MessagePort. */
 export interface StudioJobPort {

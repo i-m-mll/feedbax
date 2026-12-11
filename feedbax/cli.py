@@ -97,9 +97,9 @@ def _route(args: list[str]) -> int:
     from feedbax.bin.project_commands import CommandOutput, wants_json
 
     if wants_json(args):
-        CommandOutput(name, json=True).error(
-            "unknown_command", f"unknown command {name!r}", path=name, address=name,
-        )
+        from feedbax.contracts.refusal import UnknownCommand
+
+        CommandOutput(name, json=True).refused(UnknownCommand(command=name))
         return EXIT_USAGE
     print(f"feedbax: unknown command {name!r}", file=sys.stderr)
     print(usage(), file=sys.stderr)

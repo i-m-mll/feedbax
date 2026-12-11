@@ -12,8 +12,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from feedbax.contracts.refusal import Refused
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.host import AdmissionItem, HostClient, HostError, Job, Launch
+from feedbax.host import AdmissionItem, HostClient, Job, Launch
 from feedbax.host.client import StdioAttachment
 from feedbax.host.daemon import Host
 from feedbax.host.protocol import VERSION, SessionAccess
@@ -53,9 +54,9 @@ def scoped(root: Path, access: SessionAccess | None = None) -> HostClient:
 
 
 def expect_code(code: str, call, /, *args, **kwargs):
-    with pytest.raises(HostError) as raised:
+    with pytest.raises(Refused) as raised:
         call(*args, **kwargs)
-    assert raised.value.code == code
+    assert raised.value.refusals[0].code == code
 
 
 def stop_daemon(client: HostClient, pid: int) -> None:
@@ -78,7 +79,7 @@ def test_real_attachments_share_one_host_and_start_its_successor(tmp_path):
     expect_code("session_uninitialized", first.ping)
     assert not root.exists()
     initialize(root)
-    expect_code("disconnected", first.jobs_snapshot, start_host=False)
+    expect_code("host_disconnected", first.jobs_snapshot, start_host=False)
     started = first.ping()
     pid = started["pid"]
     try:
@@ -116,8 +117,8 @@ def test_adoption_fences_the_old_controller_and_its_close_survives_a_restart(tmp
             def adopt(token):
                 try:
                     return unscoped.adopt_session(SESSION, OPERATOR, 0, ADOPTION, token), token
-                except HostError as error:
-                    assert error.code == "session_fenced"
+                except Refused as error:
+                    assert error.refusals[0].code == "session_fenced"
                     return None
 
             with ThreadPoolExecutor(max_workers=2) as pool:
@@ -176,13 +177,13 @@ def test_close_requires_exact_acknowledgements_and_retains_evidence(tmp_path, mo
             # Supply the approved publication at the Store/Host boundary. The
             # managed worker's artifact verification is tested by its own suite.
             written(finish, row, {"outcome": "succeeded", "store_success": ref})
-            with pytest.raises(HostError, match="unacknowledged") as busy:
+            with pytest.raises(Refused) as busy:
                 await call("claim_session_close")
-            assert busy.value.code == "session_busy"
+            assert busy.value.refusals[0].code == "session_busy"
             assert (await call("session_status"))["pending"] == {job.id: digest}
-            with pytest.raises(HostError) as mismatch:
+            with pytest.raises(Refused) as mismatch:
                 await call("acknowledge_collection", job_id=job.id, sha256="b" * 64)
-            assert mismatch.value.code == "collection_conflict"
+            assert mismatch.value.refusals[0].code == "collection_conflict"
             await call("acknowledge_collection", job_id=job.id, sha256=digest)
             await call("acknowledge_collection", job_id=job.id, sha256=digest)
             assert (await call("session_status"))["collections"] == {job.id: digest}
@@ -195,9 +196,9 @@ def test_close_requires_exact_acknowledgements_and_retains_evidence(tmp_path, mo
             written(host._tick)
             assert written(host.store.get, queued.id)["state"] == "queued"
             assert host.workers == {}
-            with pytest.raises(HostError) as expired:
+            with pytest.raises(Refused) as expired:
                 await call("stop", job_ids=[queued.id], mode="force")
-            assert expired.value.code == "session_expired"
+            assert expired.value.refusals[0].code == "session_expired"
         finally:
             host.file_changes.close()
             host.readers.shutdown()

@@ -1,6 +1,9 @@
 """`feedbax run` plans, admits and computes a project with the Feedbax of the project's environment."""
 
+import builtins
 from hashlib import sha256
+import io
+import json
 import os
 from pathlib import Path
 import py_compile
@@ -16,32 +19,53 @@ from feedbax.contracts.jobs import StudioJobSubmission
 from feedbax.desktop.release import AppPaths
 from feedbax.host import HostClient
 from feedbax.host.light_jobs import dataset_member
+from feedbax.host.python import BYTECODE_DIRECTORY, python_argv
 from feedbax.host.plan_history import plan_run_key
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evidence import read_result_evidence
-from feedbax.project_environment import EnvironmentFailure, EnvironmentFault, project_environment
+from feedbax.project_environment import EnvironmentFailure, EnvironmentFault, UvProject, project_environment
 from tests.support.device_number import boot
-from tests.support.environment_project import OPERATION, PACKAGE_SOURCE, rollout_project
+from tests.support.environment_project import OPERATION, PACKAGE_SOURCE, environment_project, rollout_project
 from tests.support.saved_project import save_project
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
 from tests.support.run_project_runtime import REPO, STUDIO, _fake_uv, install_package, _interpreter, uv_project
 
 
-def test_an_environment_holding_another_feedbax_is_refused(tmp_path, monkeypatch):
-    """Caught: a backend prepared in an environment whose Feedbax differs from the Service's, which would plan with
-    one Feedbax and compute with another."""
+def test_an_environment_whose_feedbax_changes_is_refused_and_an_unchanged_one_is_not_read_again(tmp_path, monkeypatch):
+    """Caught: every ticket reading each file of the environment's Feedbax though none changed, or a kept identity that
+    misses an edit to an editable Feedbax, so that a backend would plan with one Feedbax and compute with another."""
     folder = uv_project(tmp_path / "repository")
     other = tmp_path / "other"
     shutil.copytree(REPO / "feedbax", other / "feedbax", ignore=shutil.ignore_patterns("__pycache__"))
-    (other / "feedbax" / "jobs.py").write_text((other / "feedbax" / "jobs.py").read_text() + "\n# another Feedbax\n")
     uv = _fake_uv(tmp_path / "bin", _interpreter(folder.parent / ".venv", other)) / "uv"
 
-    environment = project_environment(folder, uv=str(uv), feedbax=STUDIO)
+    def ticket():
+        return project_environment(folder, uv=str(uv), feedbax=STUDIO, store=tmp_path / "bytecode", preparing=lambda: None)
+
+    assert isinstance(ticket(), UvProject)
+    opened = []
+    real_open = io.open
+
+    def counting(file, *args, **kwargs):
+        if isinstance(file, (str, bytes, os.PathLike)) and Path(os.fsdecode(file)).is_relative_to(other):
+            opened.append(file)
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(io, "open", counting)
+    monkeypatch.setattr(builtins, "open", counting)
+    assert isinstance(ticket(), UvProject)
+    assert opened == []
+
+    jobs = other / "feedbax" / "jobs.py"
+    jobs.write_text(jobs.read_text() + "\n# another Feedbax\n")
+    opened.clear()
+    environment = ticket()
     assert isinstance(environment, EnvironmentFailure)
     assert (environment.fault, environment.feedbax) == (EnvironmentFault.FEEDBAX_DIFFERS, REPO)
+    assert opened == [jobs]
 
 
 def test_a_change_to_a_locked_path_projects_requirements_checks_the_lock_again(tmp_path):
@@ -57,7 +81,7 @@ def test_a_change_to_a_locked_path_projects_requirements_checks_the_lock_again(t
     uv = _fake_uv(tmp_path / "bin", _interpreter(folder.parent / ".venv"), calls=calls) / "uv"
 
     def checks() -> int:
-        assert not isinstance(project_environment(folder, uv=str(uv), feedbax=STUDIO, preparing=lambda: None), EnvironmentFailure)
+        assert not isinstance(project_environment(folder, uv=str(uv), feedbax=STUDIO, store=tmp_path / "bytecode", preparing=lambda: None), EnvironmentFailure)
         return calls.read_text().split().count("lock")
 
     assert checks() == 1
@@ -66,19 +90,93 @@ def test_a_change_to_a_locked_path_projects_requirements_checks_the_lock_again(t
     assert checks() == 2
 
 
-def test_a_synced_environment_stays_synced_when_device_numbers_change(tmp_path, monkeypatch):
+def test_a_synced_environment_stays_synced_when_device_numbers_change(tmp_path, tmp_path_factory, monkeypatch):
     """Caught: the sync record keeping the interpreter's device number, which macOS assigns at boot, so every project's
     first open after a reboot ran `uv sync` again."""
     folder = uv_project(tmp_path / "repository")
     calls = tmp_path / "calls"
     uv = _fake_uv(tmp_path / "bin", _interpreter(folder.parent / ".venv"), calls=calls) / "uv"
     booted = boot(monkeypatch, tmp_path)
-    assert not isinstance(project_environment(folder, uv=str(uv), feedbax=STUDIO, preparing=lambda: None), EnvironmentFailure)
+    # The store is outside the booted folder: `shutil.rmtree` reads entries' device numbers through `os.scandir`, which
+    # the stand-in does not renumber.
+    store = tmp_path_factory.mktemp("bytecode")
+    assert not isinstance(project_environment(folder, uv=str(uv), feedbax=STUDIO, store=store, preparing=lambda: None), EnvironmentFailure)
     synced = calls.read_text()
 
     booted.reboot()
-    assert not isinstance(project_environment(folder, uv=str(uv), feedbax=STUDIO, preparing=lambda: None), EnvironmentFailure)
+    assert not isinstance(project_environment(folder, uv=str(uv), feedbax=STUDIO, store=store, preparing=lambda: None), EnvironmentFailure)
     assert calls.read_text() == synced
+
+
+_IMPORTED = """
+import importlib.util as u, json, os, fastapi.routing as module
+cached = u.cache_from_source(module.__file__)
+with open(module.__file__, "rb") as source, open(cached, "rb") as bytecode:
+    checked = u.MAGIC_NUMBER + (0b11).to_bytes(4, "little") + u.source_hash(source.read())
+    header = bytecode.read(16)
+print(json.dumps({
+    "cached": os.path.realpath(cached), "current": header == checked,
+    "compiled_for": module.APIRouter.__init__.__code__.co_filename,
+}))
+"""
+
+
+@pytest.mark.real_process(
+    "two copies of a project sync real uv environments against one bytecode store, and the second copy's Python "
+    "imports an installed package through it"
+)
+def test_a_second_copy_of_an_environment_compiles_nothing_the_first_compiled(tmp_path, monkeypatch):
+    """Caught: each copy of a project's environment compiling and keeping its installed packages' bytecode again, a
+    shared file that names the first copy's source, or a deleted store that leaves an environment without bytecode."""
+    store = tmp_path / "bytecode"
+    first = environment_project(tmp_path / "first")
+    shutil.copytree(tmp_path / "first", tmp_path / "second", ignore=shutil.ignore_patterns(".venv"))
+    second = tmp_path / "second" / first.name
+    calls = tmp_path / "calls"
+    uv = tmp_path / "bin" / "uv"
+    uv.parent.mkdir()
+    uv.write_text(f'#!/bin/sh\necho "$*" >> {calls}\nexec {shutil.which("uv")} "$@"\n')
+    uv.chmod(0o755)
+    monkeypatch.setenv("UV_OFFLINE", "1")
+
+    def synced(folder: Path) -> UvProject:
+        environment = project_environment(folder, uv=str(uv), feedbax=STUDIO, store=store, preparing=lambda: None)
+        assert isinstance(environment, UvProject), environment
+        return environment
+
+    def stored() -> dict[str, int]:
+        return {str(path.relative_to(store)): path.stat().st_size for path in store.rglob("*") if path.is_file()}
+
+    def compiles() -> int:
+        return sum("--compile-bytecode" in line for line in calls.read_text().splitlines())
+
+    def imported(environment: UvProject) -> dict:
+        run = subprocess.run(
+            python_argv(str(environment.interpreter), "-I", "-c", _IMPORTED),
+            capture_output=True, text=True, timeout=HANG_SECONDS,
+        )
+        assert run.returncode == 0, run.stderr
+        return json.loads(run.stdout)
+
+    synced(first)
+    assert len(list((store / "installed").iterdir())) == 1
+    kept = stored()
+    environment = synced(second)
+    assert (stored(), compiles()) == (kept, 1)
+    bytecode = environment.root / ".venv" / BYTECODE_DIRECTORY
+    assert [name for _, _, names in os.walk(bytecode) for name in names] == []
+
+    def imports_through_the_store() -> None:
+        found = imported(environment)
+        assert Path(found["cached"]).is_relative_to(store.resolve()), found
+        assert found["current"], found
+        assert Path(found["compiled_for"]).is_relative_to(environment.root), found
+
+    imports_through_the_store()
+    shutil.rmtree(store)
+    environment = synced(second)
+    assert compiles() == 2
+    imports_through_the_store()
 
 
 @pytest.mark.real_process(

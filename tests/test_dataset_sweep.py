@@ -279,8 +279,8 @@ def test_worker_names_a_field_omitted_because_its_size_differs(tmp_path):
     bindings.write_text(json.dumps({"bindings": [], "origins": origins}))
     log.touch()
     host_delivery = Delivery(
-        "test-attempt", payload, log, tmp_path / "stop", tmp_path, tmp_path / "stdout", tmp_path / "stderr",
-        completion_bindings=Pinned(bindings, sha256(bindings.read_bytes()).hexdigest()),
+        "test-attempt", payload, log, tmp_path / "stop", tmp_path, tmp_path / "log",
+        tmp_path / "frame.json", completion_bindings=Pinned(bindings, sha256(bindings.read_bytes()).hexdigest()),
     )
 
     with delivering(host_delivery):

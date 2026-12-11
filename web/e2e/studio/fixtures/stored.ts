@@ -1,7 +1,7 @@
 import { expect, type APIRequestContext, type APIResponse } from '@playwright/test';
 import type {
-  AnalysisDocument, Document, DocumentDifference, ReportDocument, SetDocument, Step, StoredFigureDocument,
-  StoredModelDocument, StoredObjectiveDocument, StoredTaskDocument, StudioProjectSnapshot, StudioProjectWindowMap,
+  AnalysisDocument, Document, DocumentDifference, Project, ReportDocument, SetDocument, Step, StoredFigureDocument,
+  StoredModelDocument, StoredObjectiveDocument, StoredTaskDocument, StudioProjectMembers, StudioProjectSnapshot, StudioProjectWindowMap,
   StudioRunDetails, StudioJobSubmission, StudioProjectWindowMapStep, StudioSavedTrainRuns, StudioTrainAuthoring,
 } from '../../../src/generated/studioContracts';
 import { withRunDetails, type EvaluationRow } from '../../../src/features/projectFolder/shownPlan';
@@ -17,7 +17,10 @@ import {
 // which documents and steps exist, a member's label, or that a based document holds no differences. What a document
 // looks like on disk (omitted defaults, key forms, text forms) is the Python document harness's to check, not a spec's.
 
-type Snapshot = Pick<StudioProjectSnapshot, 'project'>;
+/** A whole project, or the members a write changed (a reply names only the documents and steps its write changed). */
+type Snapshot = Pick<StudioProjectSnapshot, 'project'> | Pick<StudioProjectMembers, 'documents' | 'steps' | 'sweep'>;
+type Stored = { documents?: Record<string, Document | null>; steps?: Record<string, Step | null>; sweep?: Project['sweep'] };
+const stored = (snapshot: Snapshot): Stored => 'project' in snapshot ? snapshot.project : snapshot;
 type Payloads = {
   [modelDocumentSchemaId]: StoredModelDocument;
   [taskDocumentSchemaId]: StoredTaskDocument;
@@ -29,19 +32,24 @@ type Payloads = {
 };
 
 /** The keys of the project's documents, in stored order. */
-export const documentKeys = ({ project }: Snapshot) => Object.keys(project.documents ?? {});
+export const documentKeys = (snapshot: Snapshot) => Object.keys(stored(snapshot).documents ?? {});
 
 /** The keys of the project's steps, in stored order. */
-export const stepKeys = ({ project }: Snapshot) => Object.keys(project.steps ?? {});
+export const stepKeys = (snapshot: Snapshot) => Object.keys(stored(snapshot).steps ?? {});
 
 /** Document `key`, or undefined when the project has none. */
-export const storedDocument = ({ project }: Snapshot, key: string): Document | undefined => project.documents?.[key];
+export const storedDocument = (snapshot: Snapshot, key: string): Document | undefined => stored(snapshot).documents?.[key] ?? undefined;
 
 /** Step `key`, or undefined when the project has none. */
-export const storedStep = ({ project }: Snapshot, key: string): Step | undefined => project.steps?.[key];
+export const storedStep = (snapshot: Snapshot, key: string): Step | undefined => stored(snapshot).steps?.[key] ?? undefined;
 
 /** The project's documents and steps as stored, for a claim that an edit left them as they were. */
-export const storedMembers = ({ project }: Snapshot) => ({ documents: project.documents ?? {}, steps: project.steps ?? {} });
+export const storedMembers = (snapshot: Snapshot) => ({ documents: present(stored(snapshot).documents), steps: present(stored(snapshot).steps) });
+
+/** The members of `group` that exist (a write's reply names a deleted member as null). */
+function present<T>(group: Record<string, T | null> | undefined) {
+  return Object.fromEntries(Object.entries(group ?? {}).filter((entry): entry is [string, T] => entry[1] !== null));
+}
 
 /**
  * The label of each `members` member of the project's Task documents, by key, from the payload a root document stores
@@ -69,8 +77,8 @@ export function taskVariableMarkers(snapshot: Pick<StudioProjectSnapshot, 'proje
 }
 
 /** The key of the document labelled `label`. */
-export function documentLabelled({ project }: Snapshot, label: string) {
-  const found = Object.entries(project.documents ?? {}).find(([, document]) => document.label === label);
+export function documentLabelled(snapshot: Snapshot, label: string) {
+  const found = Object.entries(stored(snapshot).documents ?? {}).find(([, document]) => document?.label === label);
   if (!found) throw new Error(`The project has no document labelled ${label}`);
   return found[0];
 }
@@ -99,8 +107,8 @@ export function differencesOf(snapshot: Snapshot, key: string): readonly Documen
 }
 
 /** The stored project with step `key` replaced by `step`, to compare what an edit of one step leaves of the rest. */
-export const replacingStep = ({ project }: Snapshot, key: string, step: Step | undefined) =>
-  ({ ...project, steps: { ...project.steps, ...(step && { [key]: step }) } });
+export const replacingStep = (snapshot: Snapshot, key: string, step: Step | undefined) =>
+  ({ ...stored(snapshot), steps: { ...stored(snapshot).steps, ...(step && { [key]: step }) } });
 
 /**
  * The response of `read` at `revision`. The Service answers only the current revision, so an edit that lands between
@@ -110,9 +118,10 @@ async function atCurrentRevision(revision: string, read: (revision: string) => P
   for (;;) {
     const response = await read(revision);
     if (response.status() === 409) {
-      const { detail } = await response.json() as { detail: { current?: string } };
-      if (detail.current && detail.current !== revision) {
-        revision = detail.current;
+      const { refusals } = await response.json() as { refusals: { current?: string }[] };
+      const current = refusals.find((refusal) => refusal.current !== undefined)?.current;
+      if (current && current !== revision) {
+        revision = current;
         continue;
       }
     }
@@ -159,7 +168,8 @@ export async function trainPlan(request: APIRequestContext, projectPath: string,
       return await withDetails(request, projectPath, await checkedTrainRuns(origin, projectPath, at));
     } catch (error) {
       const current = error instanceof TrainRunsRefused && error.status === 409
-        ? (JSON.parse(error.body) as { detail: { current?: string } }).detail.current : undefined;
+        ? (JSON.parse(error.body) as { refusals: { current?: string }[] }).refusals.find((refusal) => refusal.current !== undefined)?.current
+        : undefined;
       if (!current || current === at) throw error;
       at = current;
     }
@@ -252,14 +262,15 @@ export function memberNames(snapshot: Pick<StudioProjectSnapshot, 'project' | 'c
  * The value at JSON pointer `pointer` of the step or document `address` names, as an edit addresses it; undefined
  * when nothing is stored there.
  */
-export function storedValue({ project }: Snapshot, address: { readonly kind: 'step' | 'document'; readonly id: string }, pointer: string): unknown {
-  const member: unknown = address.kind === 'step' ? project.steps?.[address.id] : project.documents?.[address.id];
+export function storedValue(snapshot: Snapshot, address: { readonly kind: 'step' | 'document'; readonly id: string }, pointer: string): unknown {
+  const { steps, documents } = stored(snapshot);
+  const member: unknown = address.kind === 'step' ? steps?.[address.id] : documents?.[address.id];
   return pointer.split('/').slice(1).map((part) => part.replace(/~1/g, '/').replace(/~0/g, '~'))
     .reduce<unknown>((value, part) => value !== null && typeof value === 'object' ? (value as Record<string, unknown>)[part] : undefined, member);
 }
 
 /** The project's own sweep (its variant rows) as stored, for a claim that an edit left it as it was. */
-export const storedSweep = ({ project }: Snapshot) => project.sweep;
+export const storedSweep = (snapshot: Snapshot) => stored(snapshot).sweep;
 
 /** The payload of root `document`, typed by its schema; fails for a based document or another schema. */
 export function documentPayload<S extends keyof Payloads>(document: Document | undefined, schema: S): Payloads[S] {

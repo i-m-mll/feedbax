@@ -25,7 +25,9 @@ from feedbax.contracts.loaded_model import (
 )
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.project import Document, LoadedModelDocument, ProjectModelArchive
-from feedbax.contracts.project_resolution import LoadedModelRead, ProjectDiagnostic, ResolvedImportedModel, compose_document
+from feedbax.contracts.project_resolution import (
+    LoadedModelRead, ProjectDiagnostic, ResolvedImportedModel, compose_document, projection_path,
+)
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.project_subject import resolve_imported_model
@@ -62,10 +64,6 @@ def composed_loaded_model_projection(
         return encode_imported_model_document(complete_model_fields(model, components))
     except ValueError:
         return None  # The pin may still be readable from the Store or its projection file.
-
-
-def _projection_path(source: ImportedModelSource) -> str:
-    return f"models/{source.model.sha256}.model.json"
 
 
 @contextmanager
@@ -125,7 +123,7 @@ def write_model_assets(
     *, check: Callable[[], None],
 ) -> None:
     """Write both exact project files without replacing existing names."""
-    assets = {_ARCHIVE.validate_python(archive): raw, _projection_path(source): projection}
+    assets = {_ARCHIVE.validate_python(archive): raw, projection_path(source): projection}
     with _models_directory(root, create=True, inode=inode) as (directory, chain):
         missing = []
         for path, data in assets.items():
@@ -227,7 +225,7 @@ def read_pinned_project_model(
     store = ImmutableArtifactBlobProvider(store_path)
     if (raw := _read_available(store, lambda: store.get_object(source.model))) is not None:
         return decode_imported_model_document(raw)
-    projection = _projection_path(source)
+    projection = projection_path(source)
     try:
         with _models_directory(root) as (directory, chain):
             raw = _read_asset(directory, projection)
@@ -256,7 +254,7 @@ def portable_model_reader(
         if (result := _read_available(store, lambda: resolve_imported_model(store, source))) is not None:
             return result
         archive = request.archive
-        projection = _projection_path(source)
+        projection = request.projection
         try:
             with _models_directory(root) as (directory, chain):
                 raw = _read_asset(directory, archive)

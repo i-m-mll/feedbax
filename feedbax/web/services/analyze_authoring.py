@@ -11,7 +11,7 @@ from feedbax.compiler.model_ports import ModelRegistryPorts
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA, AnalysisDocument, DatasetSource, FigureElement, OperationDataset, StepInput, TableElement
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.figure_document import FigureDocument, FigureTemplateRef, StoredFigureDocument, StoredSpanLayer, VariableBinding, validate_figure_bindings
-from feedbax.contracts.jobs import StudioProjectWindowMapProblem
+from feedbax.contracts.project_resolution import diagnostic_refusal
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.contracts.member_stack import MEMBER
 from feedbax.contracts.model_document import ModelDocument
@@ -54,7 +54,8 @@ from feedbax.contracts.studio_analyze import (
 from feedbax.contracts.studio_place import path_parts
 from feedbax.contracts.table_document import table_default_format, table_field_dtype, table_header
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch
-from feedbax.jobs import JobConflict, JobNotFound
+from feedbax.contracts.refusal import Refused
+from feedbax.jobs import JobConflict
 from feedbax.planner.project_plan import EVALUATION_MODEL, PlannedAnalyzeRun, ProjectPlan, RunKey
 from feedbax.plot.templates import FigureTemplateRegistry
 from feedbax.project_members import figure_role_names, generated_name
@@ -749,7 +750,7 @@ def analyze_authoring(
             _state_models(project, plan, row, service.folders.registries.components, regions),
             ModelRegistryPorts(service.folders.registries.components),
         ) if analysis is not None and row is not None else {}
-    except (JobConflict, JobNotFound, KeyError, ValueError) as error:
+    except (JobConflict, Refused, KeyError, ValueError) as error:
         raise ProjectFolderInvalid(diagnostic_detail(error)) from error
     planned_states = row.dataset_inputs.get("states") if row is not None and states_available else None
     member = planned_states.coordinates.get(MEMBER) if planned_states is not None else None
@@ -803,7 +804,7 @@ def analyze_authoring(
         files=stored.files,
         created=list(stored.created),
         problems=[
-            StudioProjectWindowMapProblem.from_diagnostic(
+            diagnostic_refusal(
                 problem, declaration=project_declaration_name(settled.configuration.project),
             ) for problem in problems
         ],

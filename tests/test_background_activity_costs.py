@@ -13,10 +13,13 @@ import time
 import pytest
 
 from tests.support.application_registry import new_application_registry_bundle
-from feedbax.host import HostClient, HostError
+from feedbax.contracts.refusal import Refused
+from feedbax.feeds import Cursor
+from feedbax.host import HostClient
 from feedbax.host.store import Store
 from feedbax.jobs import JobService, JobStatus
 from tests.support.hang import HANG_SECONDS
+from tests.support.host import vm_steps
 
 GROWTH = 400
 """Rows added along one dimension at a time: a cost that follows them grows by at least this many steps."""
@@ -34,21 +37,18 @@ class _CountedHost:
         reader = Store.reader(self.database)
         try:
             with reader.reading():
-                reader.db.set_progress_handler(self._step, 1)
-                return read(reader)
+                steps, value = vm_steps(reader.db, lambda: read(reader))
         finally:
             reader.db.close()
-
-    def _step(self) -> int:
-        self.steps += 1
-        return 0
+        self.steps += steps
+        return value
 
     def jobs_snapshot(self, *, start_host: bool, background: bool = False, job_ids=(), **filters) -> dict:
         assert not start_host
         arguments = dict(project=None, request=None, job_id=None, include_launch=False) | filters
         return self._read(lambda store: store.jobs_snapshot(job_ids=list(job_ids), **arguments))
 
-    def events(self, *, after: int, start_host: bool, background: bool = False) -> dict:
+    def events(self, after: dict, *, start_host: bool, background: bool = False) -> dict:
         assert not start_host
         return self._read(lambda store: store.events(after=after, projects=[], limit=256))
 
@@ -76,10 +76,10 @@ def _add(database: Path, state: str, *, count: int, studio: bool = True, events:
     return ids
 
 
-def _cursor(database: Path) -> int:
+def _cursor(database: Path) -> Cursor:
     store = Store(database)
     try:
-        return store.db.execute("SELECT coalesce(max(cursor), 0) FROM events").fetchone()[0]
+        return Cursor(store.instance, store.head())
     finally:
         store.db.close()
 
@@ -101,7 +101,7 @@ def _counted(root: Path, *, live: int, finished: int, history: int) -> tuple[int
     assert sorted(active) == sorted(running)
     assert terminal == (failed, "probe", "Train", JobStatus.FAILED)
     assert cursor == _cursor(database)
-    return host.steps, (cursor - after, terminal[3])
+    return host.steps, (cursor.position - after.position, terminal[3])
 
 
 def test_the_activity_read_follows_live_jobs_and_new_events_not_the_hosts_history(tmp_path):
@@ -143,7 +143,7 @@ def test_an_idle_host_exits_while_the_activity_read_polls_it(tmp_path, monkeypat
                 try:
                     jobs.background_activity(None)
                     polls += 1
-                except HostError:
+                except Refused:
                     if not serving.done():
                         time.sleep(0.01)  # real clock: a refused poll must recur within the idle limit
                 time.sleep(idle / 10)  # real clock: polls must recur several times within the idle limit

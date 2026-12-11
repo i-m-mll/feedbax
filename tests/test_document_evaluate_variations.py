@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
+from feedbax.contracts.refusal import Refused
 from feedbax.contracts.expression_values import LiteralValue, NameValue, ValueBase, ValueType
 from feedbax.contracts.graph import GraphSpec
 from feedbax.contracts.model_address import ModelAddress
@@ -104,7 +105,9 @@ def test_saved_model_differences_evaluate_the_document_train_model(inline_host, 
             "command": {"operation": {"op": "set_attachment", "difference": difference}},
         })).result
 
-    assert edit(add_attachment(owner, "invalid", "missing")).status == "refused"
+    with pytest.raises(Refused) as refused:
+        edit(add_attachment(owner, "invalid", "missing"))
+    assert refused.value.refusals[0].code == "model_edit_refused"
     for difference in (
         add_attachment(owner, "add", "remove", 0.4),
         {

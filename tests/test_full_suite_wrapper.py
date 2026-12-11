@@ -332,6 +332,7 @@ REPORT_WORKERS = """def pytest_cmdline_main(config):
     print("COST", config.hook.pytest_admit_cost(config=config))
     return 0
 """
+TARGETED = "[{'min': 1}]"
 REAL_PROCESS = "[{'mem_per_worker': '4.5GiB', 'min': 1}]"
 
 
@@ -340,9 +341,9 @@ REAL_PROCESS = "[{'mem_per_worker': '4.5GiB', 'min': 1}]"
     [
         (lambda files: [], 6, "[]"),
         (lambda files: ["tests"], 6, "[]"),
-        (lambda files: [files[0]], 0, "[]"),
-        (lambda files: [f"{files[0]}::test_x", files[1]], 0, "[]"),
-        (lambda files: files[:3], 6, "[]"),
+        (lambda files: [files[0]], 0, TARGETED),
+        (lambda files: [f"{files[0]}::test_x", files[1]], 0, TARGETED),
+        (lambda files: files[:3], 6, TARGETED),
         (lambda files: ["--collect-only"], 0, "[]"),
         (lambda files: ["--collect-only", "tests"], 0, "[]"),
         (lambda files: ["-m", "real_process"], 4, REAL_PROCESS),

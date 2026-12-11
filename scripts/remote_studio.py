@@ -111,14 +111,14 @@ class Interrupted(BaseException):
 def open_window(control: Path, folder: Path) -> Window:
     """Open ``folder`` in Studio as its native client opens a window."""
     from feedbax.desktop.connection import SessionRefused, open_window as open_client
-    from feedbax.desktop.control import TicketRefused
+    from feedbax.contracts.refusal import Refused
 
     try:
         return open_client(
             control, {"project_folder": str(folder.resolve())}, client=Path(sys.argv[0]).name, timeout=120,
         )
-    except TicketRefused as error:
-        raise StudioFailed(f"Studio refused to open {folder}: {error.fault}") from error
+    except Refused as error:
+        raise StudioFailed(f"Studio refused to open {folder}: {error.refusals[0].text()}") from error
     except SessionRefused as error:
         raise StudioFailed(f"Studio refused the window session for {folder}: {error}") from error
     except OSError as error:
@@ -204,9 +204,9 @@ class Studio:
             response = self.windows[project].client.post(f"/api/projects/{project}/train-runs", json=dict(body), timeout=120)
         except httpx.HTTPError as error:
             raise StudioFailed(f"POST train-runs: {error!r}") from error
-        if response.status_code == 409 and isinstance(detail := response.json().get("detail"), dict) \
-                and detail.get("code") == "runs_unconfirmed":
-            raise RunsUnconfirmed(detail["run_keys"])
+        refusals = response.json().get("refusals", []) if response.status_code == 422 else []
+        if unconfirmed := next((refusal for refusal in refusals if refusal["code"] == "runs_unconfirmed"), None):
+            raise RunsUnconfirmed(unconfirmed["runs"])
         if response.status_code != 202:
             raise StudioFailed(f"POST train-runs: HTTP {response.status_code} {response.text}")
         return response.json()
@@ -222,8 +222,12 @@ class Studio:
         """Stop ``job_ids`` at once, as Studio's Stop without waiting for a checkpoint."""
         self._call(project, "POST", "/api/jobs/stop", 202, json={"job_ids": list(job_ids), "mode": "force"})
 
-    def resume_here(self, project: str, job_id: str, token: str) -> str:
-        return self._call(project, "POST", f"/api/jobs/{job_id}/resume", 202, json={"token": token})["job_id"]
+    def resume_here(self, project: str, step: str, job_id: str, token: str) -> str:
+        """Resume ``job_id``, an attempt of the one Train row of ``step``, on This Mac; the new attempt."""
+        run = self.row(project, step)["key"]
+        return self._call(
+            project, "POST", f"/api/projects/{project}/jobs/{job_id}/resume", 202, json={"run": run, "token": token},
+        )["job_id"]
 
     def jobs(self, project: str) -> list[dict]:
         return self._call(project, "GET", "/api/jobs", params={"project": project})["jobs"]

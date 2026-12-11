@@ -3,15 +3,7 @@ import { stepName } from '@/components/pipeline/mapGroups';
 import type { ShownPlan } from './shownPlan';
 import type { PlanStepView } from '@/features/pipeline/planView';
 import type { ProjectWindowView, ViewOffer } from '@/features/projectWindow/projectWindowState';
-import type { StoredModelDocument, StudioProjectWindowMapProblem } from '@/generated/studioContracts';
-
-export const viewsByKind = {
-  train: ['runs', 'model', 'task', 'objective', 'set', 'training', 'scene', 'results'],
-  synthesize: ['runs', 'model', 'task', 'objective', 'set', 'results'],
-  evaluate: ['runs', 'model', 'task', 'objective', 'set', 'scene', 'results'],
-  analyze: ['runs', 'analysis', 'figures', 'results'],
-  report: ['runs', 'document'],
-} as const satisfies Record<PlanStepView['kind'], readonly ProjectWindowView[]>;
+import { stepKinds, type StoredModelDocument, type Refusal } from '@/generated/studioContracts';
 
 /** What the selection gives a step's views to show. */
 export interface ViewSubject {
@@ -30,7 +22,7 @@ export interface ViewSubject {
   /** Whether the Model has a mechanism the Scene draws; unknown while its geometry is read. */
   readonly scenePlaces: boolean | undefined;
   /** Why the focused run cannot run. */
-  readonly runProblems: readonly StudioProjectWindowMapProblem[];
+  readonly runProblems: readonly Refusal[];
   /** Whether the Results have something to show: a focused run's results or its operations' products, or the plan's
    * read failed. */
   readonly results: boolean;
@@ -79,7 +71,7 @@ export function viewAbsence(view: ProjectWindowView, subject: ViewSubject): stri
 export function viewOffer(subject: ViewSubject): ViewOffer {
   const available: ProjectWindowView[] = [];
   const absent: Partial<Record<ProjectWindowView, string>> = {};
-  for (const view of viewsByKind[subject.step.kind]) {
+  for (const view of stepKinds[subject.step.kind].views) {
     const reason = viewAbsence(view, subject);
     if (reason === undefined) available.push(view);
     else absent[view] = reason;

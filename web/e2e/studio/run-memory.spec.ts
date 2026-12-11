@@ -67,7 +67,7 @@ test('a run waiting for memory reads Starting, waiting for memory', { tag: '@job
   // A Train claims once it has compiled, after it is running.
   let claimed = 0;
   await expect.poll(async () => claimed = Number(await hostCommand(studio.home, `
-print(max((event["data"]["need"] for event in host.events(0, limit=1024)["events"]
+print(max((event["data"]["need"] for event in host.events({"instance": host.ping()["stream_id"], "position": 0}, limit=1024)["events"]
            if event["kind"] == "memory_claim" and event["job_id"] == sys.argv[2]), default=0))`, first)),
   { timeout: jobTimeout }).toBeGreaterThan(0);
   // The second run's claim is about the first's, so it does not fit beside it.

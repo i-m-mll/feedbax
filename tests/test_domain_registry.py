@@ -6,7 +6,6 @@ from feedbax.component_registry import DomainRegistry
 from feedbax.contracts.domain import (
     ACAUSAL_DOMAIN_ID,
     CAUSAL_DOMAIN_ID,
-    PENZAI_DOMAIN_ID,
     DomainMeta,
     EditorCapability,
     DomainTheme,
@@ -49,7 +48,6 @@ def test_component_definitions_carry_domain_metadata() -> None:
 
     assert registry.get("feedbax.Subgraph").interior_domain == CAUSAL_DOMAIN_ID  # type: ignore[union-attr]
     assert registry.get("feedbax.AcausalSystem").interior_domain == ACAUSAL_DOMAIN_ID  # type: ignore[union-attr]
-    assert registry.get("feedbax.PenzaiAdapter").interior_domain == PENZAI_DOMAIN_ID  # type: ignore[union-attr]
 
 
 def test_acausal_missing_interior_error_names_domain() -> None:

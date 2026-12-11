@@ -125,12 +125,13 @@ def test_a_running_trains_reports_reach_the_window_before_it_ends(tmp_path, monk
                 opened = client.get(url).json()
                 project, revision = opened["project_id"], opened["revision"]
                 assert client.get(f"{url}/train-runs", params={"revision": revision}).status_code == 200
+                read = client.get("/api/jobs", params={"project": project}).json()["cursor"]
                 submitted = client.post(f"{url}/train-runs", json={
                     "revision": revision, "token": "running-train",
                     "run_keys": [{"variant": "default", "step": "train", "row": "default"}],
                 })
                 assert submitted.status_code == 202, submitted.text
-                query = urlencode([("machine", "true"), ("after", "0"), ("project", project), ("folder", project)])
+                query = urlencode([("machine", "true"), ("after", f"{read['instance']}:{read['position']}"), ("project", project), ("folder", project)])
                 asyncio.run(frames_until(client.app, query, until))
                 (job,) = host.jobs()
                 assert job["outcome"] is None and _ALL - shown.observed == set()

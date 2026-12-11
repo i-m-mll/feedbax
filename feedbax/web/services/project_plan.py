@@ -4,17 +4,20 @@ from __future__ import annotations
 
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
-from functools import cache, cached_property
+from functools import cache, cached_property, partial
 from itertools import chain, count
 import logging
+import weakref
 from math import isfinite, prod
 import json
 from mimetypes import guess_type
+from pathlib import Path
 from threading import Event, Lock, Thread, current_thread
 from types import MappingProxyType
-from typing import Any, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
+from uuid import UUID
 from urllib.parse import quote
 
 import numpy as np
@@ -22,11 +25,12 @@ from pydantic import JsonValue
 from pydantic_core import to_json
 
 from feedbax.contracts.base import StrictModel, diagnostic_detail
+from feedbax.feeds import Journal, ReadAgain, weakly
 from feedbax.analysis.report_document import PLOTLY_SCRIPT_NAME, REPORT_HTML_NAME, report_content_security_policy
 from feedbax.execution.trial_resolution import evaluation_conditions
 from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.artifact_custody import ContentTreeRef
-from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor
+from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor, OutputNotKept
 from feedbax.contracts.effective_success import (
     NotKeptProduct, ReceiptProduct, Success, read_effective_request, success_content_ref,
 )
@@ -44,6 +48,8 @@ from feedbax.contracts.operation import DatasetPort
 from feedbax.contracts.intent_diff import first_request_change
 from feedbax.contracts.jobs import (
     JobProgress,
+    StudioJobEvent,
+    StudioVenueStream,
     StudioEvaluationCheckpointAttempt,
     StudioActivityJob,
     StudioBoundBestSubject,
@@ -70,6 +76,7 @@ from feedbax.contracts.jobs import (
     StudioPlanStepCheck,
     StudioPlanStepChecked,
     StudioPlanStepCompiled,
+    StudioCheckFailure,
     StudioPlanStepFailure,
     StudioPlanStructure,
     StudioStoppedCheckpoint,
@@ -86,7 +93,6 @@ from feedbax.contracts.jobs import (
     StudioFigureRole, StudioProjectWindowMapFigure, StudioProjectWindowMapVariant,
     StudioProjectWindowMapInput,
     StudioDefinitionChange,
-    StudioProjectWindowMapProblem,
     StudioProjectWindowMapRow,
     StudioProjectWindowMapStep,
     StudioStepEditor,
@@ -129,16 +135,17 @@ from feedbax.contracts.studio_subset import (
 )
 from feedbax.contracts.project_io import project_declaration_name
 from feedbax.planner.project_plan import (
-    BlockedRow, DefinitionMember, ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedInput, PlannedRow, PlannedRun, PlannedSubset,
-    ProjectPlan, RunKey, authored_sources,
+    DefinitionMember, ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedInput, PlannedRow, PlannedRun, PlannedSubset,
+    ProjectPlan, RunKey, row_inputs,
     RunProblem,
     authored_request_change, common_train_metrics, planned_input_groups,
 )
-from feedbax.planner.compile_session import CompiledSteps, StepAt
+from feedbax.planner.compile_session import Advanced, CompiledSteps, StepAt
 from feedbax.planner.figure_names import dataset_view_names
 from feedbax.planner.plan_requests import run_key
 from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts, trial_labels
-from feedbax.contracts.project_resolution import ProjectDiagnostic
+from feedbax.contracts.project_resolution import ProjectDiagnostic, diagnostic_refusal
+from feedbax.contracts.refusal import defect_ref, CannotRunRequest, DatasetFieldMissing, JobMissing, NotReproducible, PlanHasNoRun, PlanHasNoStep, Place, Refusal, Refused, UndeclaredMetric
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.result_address import parse_labels
 from feedbax.contracts.project_sweep import (
@@ -163,9 +170,8 @@ from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.dataset import Dataset
 from feedbax.persistence.dataset import open_stored_dataset, read_descriptor_object
-from feedbax.host import HostError
 from feedbax.host.job_completion import read_stored_training_binding
-from feedbax.host.held_outputs import HELD_DIRECTORY
+from feedbax.host.held_outputs import HELD_DIRECTORY, RELEASED
 from feedbax.host.light_jobs import dataset_member
 from feedbax.contracts.train_guard import Guard
 from feedbax import phases
@@ -175,8 +181,10 @@ from feedbax.jobs import (
     counted,
     AutomaticRuns,
     StepGuards,
+    ResumedRun,
+    resumed_run,
     JobConflict,
-    JobNotFound,
+    job_missing,
     StoreReads,
     host_absent,
     JobService,
@@ -188,13 +196,14 @@ from feedbax.jobs import (
     active_plan_attempt,
     plan_attempt_key,
     saved_request_status,
+    stream_events,
 )
 from feedbax.orchestration.session_jobs import ApprovedRowStatus
 from feedbax.project_folder import KEPT_COMPILE_SESSIONS, PlanProgress, SavedProjectPlans
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.store_damage import inspect_without_recording
-from feedbax.result_accounts import EvaluationDetail, ResultView
+from feedbax.result_accounts import EvaluationDetail, ResultView, store_followed
 from feedbax.persistence.canonical_evaluate import (
     EvaluationResult, decode_evaluation_request, decode_rollout_request, read_evaluation_objective,
 )
@@ -204,8 +213,15 @@ from feedbax.project_model_selection import trial_document_slots
 from feedbax.tasks.registry import PythonTaskRegistry
 from feedbax.web.services.axis_values import gather_axes
 from feedbax.web.services.set_authoring import trial_set_choices
+from feedbax.web.services.job_activity import HostEvent, JobActivity
+from feedbax.web.services.kept_statuses import KeptStatuses
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService, SettledProjectPlan
 from feedbax.project_members import figure_role_names
+
+if TYPE_CHECKING:
+    from feedbax.web.services.remote_runs import ProjectRemoteRuns
+
+_log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, eq=False)
@@ -249,15 +265,6 @@ class PlanStatusRow:
         yield from self.requests
 
 
-class ResultNotKept(Exception):
-    """A values read found an output the Store did not keep and the Host no longer holds; ``descriptor`` is its
-    shape."""
-
-    def __init__(self, descriptor: DatasetDescriptor) -> None:
-        super().__init__("The Store did not keep this output.")
-        self.descriptor = descriptor
-
-
 @dataclass(frozen=True)
 class LightHistory:
     status: JobStatus
@@ -265,7 +272,7 @@ class LightHistory:
     result: StudioSavedLightResult | None
     previous: StudioSavedLightResult | None
     changed: StudioDefinitionChange | None = None
-    problem: StudioProjectWindowMapProblem | None = None
+    problem: Refusal | None = None
     """A Problem on the node's result that does not keep it from running: ``not_reproducible``."""
 
 
@@ -283,7 +290,7 @@ class ProjectPlanRead:
     attempts_by_run: Mapping[RunKey, tuple[PlanJobAttempt, ...]]
     history: Mapping[RunKey, TrainRowHistory]
     evaluations: EvaluationRows
-    evaluation_problems: tuple[StudioProjectWindowMapProblem, ...]
+    evaluation_problems: tuple[Refusal, ...]
     light: Mapping[RunKey | ElementKey, LightHistory]
     openings: Mapping[RunKey, ApprovedRowStatus] = field(default_factory=dict)
     steps: frozenset[StepAt] | None = None
@@ -296,25 +303,24 @@ class ProjectPlanRead:
     def upstream_edges_of(self, steps: Collection[StepAt] | None) -> dict[RunKey, dict[RunKey, bool]]:
         """Group prerequisites by consumer and mark the bindings already held by the current producer: of the
         consumers of ``steps``, or of every step."""
+        return {
+            row.key: upstream for row in self.settled.plan.rows_of(steps) if (upstream := self.upstream_of(row.key))
+        }
+
+    def upstream_of(self, key: RunKey) -> dict[RunKey, bool]:
+        """The rows row ``key`` reads, each marked when the current producer already holds every binding of it."""
         plan = self.settled.plan
-        edges = {}
-        for row in plan.rows_of(steps):
-            upstream = {}
-            for binding in _run_inputs(row):
-                for source in binding.sources:
-                    upstream[source] = upstream.get(source, True) and _settled_checkpoint(
-                        binding, plan.row(source), self.jobs,
-                    )
-            if upstream:
-                edges[row.key] = upstream
-        return edges
+        upstream: dict[RunKey, bool] = {}
+        for binding in plan.inputs_of(key):
+            for source in binding.sources:
+                upstream[source] = upstream.get(source, True) and _settled_checkpoint(binding, plan.row(source), self.jobs)
+        return upstream
 
     def status_rows(self, steps: Collection[StepAt] | None = None) -> Iterator[PlanStatusRow]:
         """Project saved attempt states and the compiler's refused rows and elements: of ``steps``, or of every step
         this read read."""
         plan = self.settled.plan
         steps = self.steps if steps is None else steps
-        problems = plan.row_diagnostics
 
         for row in plan.rows_of(steps):
             label = row.label or row.key.row
@@ -327,7 +333,7 @@ class ProjectPlanRead:
 
             row_problems = []
             element_problems: dict[str, list[ProjectDiagnostic]] = defaultdict(list)
-            for problem in problems.get(row.key, ()):
+            for problem in plan.row_problems(row.key):
                 if problem.element is None:
                     row_problems.append(problem)
                 else:
@@ -350,7 +356,7 @@ class ProjectPlanRead:
                         states.append(replace(
                             _analysis_status(key, label, element_problems[name], requests), requests=tuple(requests),
                         ))
-                yield _analysis_status(row.key, label, list(problems.get(row.key, ())), states)
+                yield _analysis_status(row.key, label, list(plan.row_problems(row.key)), states)
                 yield from states
             elif isinstance(row, PlannedRun):
                 yield _planned_status(row.key, label, [*row_problems, *row.problems])
@@ -400,7 +406,7 @@ class ProjectPlanRead:
 
     @classmethod
     def without_history(cls, settled: SettledProjectPlan) -> ProjectPlanRead:
-        jobs = PlanJobAttempts(0, {}, host_answered=False)
+        jobs = PlanJobAttempts({}, host_answered=False)
         return cls(
             settled, jobs, {}, _train_history(settled, jobs, ResultView(settled.store_path)), EvaluationRows({}), (), {},
         )
@@ -576,16 +582,15 @@ class ProjectPlanRead:
             ],
             problems=[
                 *planned.problems,
-                *(problem for problem in self.evaluation_problems if includes(problem.variant, problem.step)),
+                *(problem for problem in self.evaluation_problems if includes(problem.at.variant, problem.at.step)),
                 *(
                     problem for history in self.light.values()
-                    if (problem := history.problem) is not None and includes(problem.variant, problem.step)
+                    if (problem := history.problem) is not None and includes(problem.at.variant, problem.at.step)
                 ),
-                *(StudioProjectWindowMapProblem(
-                    code="undeclared_metric", path="method", detail=attempts[-1].metric_problem,
-                    variant=row.key.variant, step=row.key.step, row=row.key.row,
-                    place=definition_place(("method",), row.document_ids.get),
-                ) for row in plan.rows_of(steps) if includes(row.key.variant, row.key.step)
+                *(UndeclaredMetric(detail=attempts[-1].metric_problem, at=Place(
+                    variant=row.key.variant, step=row.key.step, row=row.key.row, path="method",
+                    part=definition_place(("method",), row.document_ids.get),
+                )) for row in plan.rows_of(steps) if includes(row.key.variant, row.key.step)
                     if (attempts := self.attempts_by_run.get(row.key)) and attempts[-1].metric_problem is not None),
             ],
             evaluations=[
@@ -676,10 +681,7 @@ def plan_step_structure(
     window_map = plan_map(settled, steps={at}, diagnostics=diagnostics, evaluation_tasks=evaluation_tasks)
     return StudioPlanStructure(
         revision=settled.revision,
-        rows=[
-            _planned_train(run) for run in settled.plan.runs
-            if run.kind == "train" and (run.key.variant, run.key.step) == at
-        ],
+        rows=[_planned_train(run) for run in settled.plan.runs_of({at}) if run.kind == "train"],
         window_map=window_map.model_copy(update={"variants": [], "regroup_refused": []}),
     )
 
@@ -709,12 +711,28 @@ def joined_structure(
     )
 
 
+def _rows_of(
+    plan: ProjectPlan, steps: Collection[StepAt], *, requests: Collection[RequestId] | None, also: Iterable[RequestId],
+) -> tuple[set[RequestId], set[str]]:
+    """The requests and addresses of the rows of ``steps``, or of those rows that hold one of ``requests``, with the
+    requests ``also``."""
+    found, addresses = set(also), set()
+    rows = chain(
+        ((run.key, run.request_id) for run in plan.runs_of(steps)),
+        ((key, node.request_id) for key, node in plan.light_requests_of(steps).items()),
+    )
+    for key, request in rows:
+        if requests is None or request in requests:
+            found.add(request)
+            addresses.add(plan_attempt_key(key))
+    return found, addresses
+
+
 def _addresses(steps: Iterable[StepAt]) -> list[StudioPlanStepAddress]:
     return [StudioPlanStepAddress(variant=variant, step_id=step) for variant, step in steps]
 
 
 _checks = count(1)
-_log = logging.getLogger(__name__)
 
 
 @dataclass(eq=False)
@@ -742,6 +760,8 @@ class _Check:
     """What the checks have read so far."""
     first: ResultView | None = None
     automatic: AutomaticRuns = AutomaticRuns()
+    admitting: set[StepAt] = field(default_factory=set)
+    """Steps queued by a recheck that admits the automatic runs of the steps it reads."""
 
 
 @dataclass(frozen=True)
@@ -752,6 +772,78 @@ class _Batch:
     whole: int
     admits: bool
     checked: ProjectPlanRead | None
+    scope: frozenset[StepAt] = frozenset()
+    """The steps of the batch whose automatic runs it admits by itself, outside a whole check."""
+
+
+_RUN_JOB_EVENTS = frozenset({"phase", "progress"})
+"""The job events after which the steps that hold their request are checked again."""
+_READ_JOB_EVENTS = frozenset({"publication", RELEASED})
+"""The job events after which the steps that hold their request, and the steps that read those, are checked again:
+a result published, and a held output released."""
+_LIFECYCLE_JOB_EVENTS = frozenset({
+    "activity", "queued", "assigned", "accepted", "stopping", "blocked", "terminal", "reused",
+})
+"""The job events after which the steps that hold their request and the steps that read those are checked again, and
+the automatic runs of those steps admitted."""
+
+
+@dataclass(frozen=True)
+class MachineFactsChanged:
+    """A journal value of ``ProjectRemoteRuns``: the requests of one project and Store whose facts changed, those
+    whose lifecycle part changed apart from those whose progress alone did."""
+
+    project: str
+    store: Path
+    lifecycle: frozenset[RequestId]
+    progress: frozenset[RequestId]
+
+
+VENUES = "venues"
+"""The journal name of a move of a venue's event cursor."""
+
+
+class JobEventRechecks:
+    """What a page of job events and machine facts changed, by project and recheck scope: each request, with the
+    addresses its events' jobs were made at."""
+
+    def __init__(self) -> None:
+        self.runs: dict[tuple[str, bool, bool], dict[RequestId, set[str]]] = {}
+
+    def add(self, event: StudioJobEvent) -> None:
+        if event.kind in _RUN_JOB_EVENTS:
+            scope = False, False
+        elif event.kind in _READ_JOB_EVENTS:
+            scope = True, False
+        elif event.kind in _LIFECYCLE_JOB_EVENTS:
+            scope = True, True
+        else:
+            return
+        addresses = self.runs.setdefault((event.project_id, *scope), {}).setdefault(event.request_id, set())
+        if event.activity is not None:
+            addresses.add(event.activity.run_key)
+
+    def add_facts(self, project: str, lifecycle: Iterable[RequestId], progress: Iterable[RequestId]) -> None:
+        """Requests whose machine facts changed: a change of state has a lifecycle event's scope, of progress alone a
+        progress event's."""
+        for requests, wide in ((lifecycle, True), (progress, False)):
+            for request in requests:
+                self.runs.setdefault((project, wide, wide), {}).setdefault(request, set())
+
+    def run(self, plans: ProjectPlanService) -> None:
+        for (project, readers, admits), requests in self.runs.items():
+            plans.recheck(project, requests.keys(), readers=readers, admits=admits, addresses=requests)
+
+
+def _address_step(address: str) -> StepAt | None:
+    """The step of a job's address, a run key (`plan_run_key`); None for another form."""
+    try:
+        key = json.loads(address)
+    except ValueError:
+        return None
+    if isinstance(key, list) and len(key) == 3 and all(isinstance(part, str) for part in key):
+        return key[0], key[1]
+    return None
 
 
 @dataclass
@@ -768,42 +860,9 @@ class _SessionStructure:
     """Each step's share of the checked plan, with the number of the check it came from."""
     check: _Check | None = None
     """The session's checks, once its statuses have been asked for."""
-    failed: dict[StepAt, tuple[int, str]] = field(default_factory=dict)
-    """Each step whose check failed, with the number of that check and its code."""
+    failed: dict[StepAt, tuple[int, StudioCheckFailure]] = field(default_factory=dict)
+    """Each step whose check failed, with the number of that check and why."""
     lock: Lock = field(default_factory=Lock)
-
-
-def _holding_steps(plan: ProjectPlan, requests: Collection[RequestId]) -> set[StepAt]:
-    """The steps whose runs or light requests are one of ``requests``."""
-    def steps_by_request() -> Mapping[RequestId, frozenset[StepAt]]:
-        found: dict[RequestId, set[StepAt]] = defaultdict(set)
-        for key, node in chain(((run.key, run) for run in plan.runs), plan.light_requests.items()):
-            run = key.run if isinstance(key, ElementKey) else key
-            found[node.request_id].add((run.variant, run.step))
-        return MappingProxyType({request: frozenset(steps) for request, steps in found.items()})
-
-    held = plan.once(("steps by request",), steps_by_request)
-    return {at for request in requests for at in held.get(request, ())}
-
-
-def _reading_steps(plan: ProjectPlan, steps: Collection[StepAt]) -> set[StepAt]:
-    """``steps`` and the steps that read them, transitively."""
-    def readers_by_step() -> Mapping[StepAt, tuple[StepAt, ...]]:
-        found: dict[StepAt, list[StepAt]] = defaultdict(list)
-        for at in plan.steps:
-            for source in authored_sources(plan.variant_projects, *at):
-                found[source].append(at)
-        return MappingProxyType({source: tuple(readers) for source, readers in found.items()})
-
-    readers = plan.once(("readers by step",), readers_by_step)
-    found = set(steps)
-    pending = list(steps)
-    while pending:
-        for reader in readers.get(pending.pop(), ()):
-            if reader not in found:
-                found.add(reader)
-                pending.append(reader)
-    return found
 
 
 def _held_check(kept: _SessionStructure, at: StepAt) -> int:
@@ -817,7 +876,7 @@ _RUNS_HEADER_ONLY = frozenset({"variants", "regroup_refused"})
 
 def joined_runs(
     revision: str, header: StudioPlanMap, shares: Iterable[tuple[StepAt, int, StudioSavedTrainRuns]],
-    failed: Iterable[tuple[StepAt, int, str]], pending: Iterable[StepAt], started_check: int, order: Iterable[StepAt],
+    failed: Iterable[tuple[StepAt, int, StudioCheckFailure]], pending: Iterable[StepAt], started_check: int, order: Iterable[StepAt],
 ) -> StudioSavedTrainRuns:
     """The variants of ``header`` with each step's checked share added in pipeline ``order``, ``failed`` the steps
     whose latest check failed, ``pending`` the steps that have neither, and ``started_check`` the check the request
@@ -831,7 +890,7 @@ def joined_runs(
         rows=[row for _, _, share in shares for row in share.rows],
         window_map=StudioProjectWindowMap(**{
             name: getattr(header, name) if name in _RUNS_HEADER_ONLY else [
-                item for map in maps for item in getattr(map, name)
+                *(header.problems if name == "problems" else ()), *(item for map in maps for item in getattr(map, name)),
             ]
             for name in StudioProjectWindowMap.model_fields
         }),
@@ -840,8 +899,8 @@ def joined_runs(
             StudioPlanStepCheck(variant=variant, step_id=step, check=check) for (variant, step), check, _ in shares
         ],
         failed=[
-            StudioPlanStepFailure(variant=variant, step_id=step, check=check, code=code)
-            for (variant, step), check, code in failed
+            StudioPlanStepFailure(variant=variant, step_id=step, check=check, refusals=failure.refusals, defect=failure.defect)
+            for (variant, step), check, failure in failed
         ],
         started_check=started_check,
         order=_addresses(order),
@@ -1074,7 +1133,7 @@ def plan_map(
         )
 
     problems = [
-        *(StudioProjectWindowMapProblem.from_diagnostic(
+        *(diagnostic_refusal(
             problem, declaration=project_declaration_name(settled.configuration.project),
         ) for problem in (plan.diagnostics if diagnostics is None else diagnostics) if includes(problem.variant)),
         *row_problems(plan, variants, steps),
@@ -1140,7 +1199,7 @@ def plan_map(
                 to_key=StudioSavedTrainKey.model_validate(consumer.key, from_attributes=True),
             )
             for consumer in rows
-            for producer in dict.fromkeys(source for binding in _run_inputs(consumer) for source in binding.sources)
+            for producer in dict.fromkeys(source for binding in row_inputs(consumer) for source in binding.sources)
         ],
         problems=problems,
         requests=[
@@ -1213,7 +1272,7 @@ def _task_conditions(
 
 def row_problems(
     plan: ProjectPlan, variants: tuple[str, ...] | None = None, steps: Collection[tuple[str, str]] | None = None,
-) -> Iterator[StudioProjectWindowMapProblem]:
+) -> Iterator[Refusal]:
     """Each Problem that keeps a row of ``plan`` from running, once, at its own path."""
     for row in plan.rows_of(steps):
         if variants is not None and row.key.variant not in variants:
@@ -1234,14 +1293,13 @@ def row_problems(
                 variation=lambda _name, target=problem.variation_target: target,
             )
             source = problem.sweep_source
-            yield StudioProjectWindowMapProblem(
-                code="cannot_run", detail=problem.detail,
-                path=".".join(path_parts(source.path)[:5]) if source is not None else problem.path,
+            yield problem.refusal.model_copy(update={"at": Place(
                 variant=row.key.variant, step=row.key.step, row=row.key.row,
-                place=place, document_path=document_path(parts, place),
-                address=f"steps/{source.step if source is not None else row.key.step}.json",
-                authored_path=source.path if source is not None else None,
-            )
+                path=".".join(path_parts(source.path)[:5]) if source is not None else problem.path,
+                part=place, document_pointer=document_path(parts, place),
+                file=f"steps/{source.step if source is not None else row.key.step}.json",
+                pointer=source.path if source is not None else None,
+            )})
 
 
 def _by_element(elements: Iterable[PlannedElement]) -> dict[tuple[RunKey, str], list[PlannedElement]]:
@@ -1354,14 +1412,6 @@ class RunSelectionRow:
     prerequisites: tuple[RunKey, ...] = ()
 
 
-def _run_inputs(row: PlannedRow) -> Iterable[PlannedInput]:
-    if isinstance(row, PlannedRun):
-        return chain.from_iterable(row.input_groups.values())
-    if isinstance(row, (PlannedAnalyzeRun, BlockedRow)):
-        return chain.from_iterable(row.inputs.values())
-    return ()
-
-
 def _held_checkpoint_updates(jobs: PlanJobAttempts, request: RequestId) -> tuple[int, ...]:
     return jobs.finished_checkpoints.get(request, jobs.retained_checkpoints.get(request, ()))
 
@@ -1391,11 +1441,11 @@ def run_selection(read: ProjectPlanRead, targets: Collection[RunKey]) -> tuple[R
     """Select a saved plan's dependencies in the same order as the submitted targets."""
     plan = read.settled.plan
     statuses = {row.key: row for row in read.status_rows() if isinstance(row.key, RunKey)}
-    problems: dict[RunKey, str] = {}
-    for problem in (*plan.diagnostics, *read.evaluation_problems):
-        if problem.variant is not None and problem.step is not None and problem.row is not None:
-            problems.setdefault(RunKey(problem.variant, problem.step, problem.row), problem.detail)
-    edges = read.upstream_edges_of(read.steps)
+    evaluation_problems: dict[RunKey, str] = {}
+    for problem in read.evaluation_problems:
+        at = problem.at
+        if at.variant is not None and at.step is not None and at.row is not None:
+            evaluation_problems.setdefault(RunKey(at.variant, at.step, at.row), problem.text())
     seen = set()
     rows = []
     selected = set(targets)
@@ -1409,13 +1459,16 @@ def run_selection(read: ProjectPlanRead, targets: Collection[RunKey]) -> tuple[R
             rows.append(RunSelectionRow(key, "cannot", key in selected, None, key.step,
                                         "No saved run matches the selection."))
             return
-        prerequisites = tuple(producer for producer, settled in edges.get(key, {}).items() if not settled)
+        prerequisites = tuple(producer for producer, settled in read.upstream_of(key).items() if not settled)
         for producer in prerequisites:
             visit(producer)
         status = statuses[key]
         reason = status.reason
         if status.on_run == "cannot":
-            reason = problems.get(key) or (row.problems[0].detail if row.problems else reason)
+            problems = plan.row_problems(key)
+            reason = (
+                problems[0].detail if problems else evaluation_problems.get(key)
+            ) or (row.problems[0].detail if row.problems else reason)
         rows.append(RunSelectionRow(
             key, status.on_run, key in selected, read.live_target(key, status), status.label, reason, prerequisites,
         ))
@@ -1452,6 +1505,12 @@ def saved_step_guards(folders: ProjectFolderService) -> StepGuards:
     return guards
 
 
+def saved_resumed_run(folders: SavedProjectPlans, project: str, key: RunKey) -> ResumedRun:
+    """Saved Train row ``key`` as a Resume of its attempt continues it, compiling only its step and the steps it
+    reads."""
+    return resumed_run(folders.read_plan(project, revision=None, steps=((key.variant, key.step),)), key)
+
+
 def admit_run_selection(
     read: ProjectPlanRead, targets: Sequence[RunKey], folders: SavedProjectPlans, jobs: JobService, *,
     token: str, named: Collection[RunKey], confirmed: Collection[RunKey] = (), again: Collection[RunKey | ElementKey] = (),
@@ -1481,7 +1540,9 @@ def admit_run_selection(
     refused = run_refusals(selected, LOCAL_TARGET_ID, labels)
     keys = tuple(row.key for row in selected)
     confirmed = set(confirmed).intersection(keys)
-    trains = {row.key for row in reviewed.plan.runs if row.kind == "train"}
+    trains = {
+        key for key in keys if isinstance(row := reviewed.plan.row(key), PlannedRun) and row.kind == "train"
+    }
     to_confirm = tuple(
         row.key for row in selected
         if row.action == "submit" and not row.live_target
@@ -1590,23 +1651,177 @@ def _check_base_rule(rule: str, runs: tuple[tuple[str, Mapping[str, SweepCoordin
 class ProjectPlanService:
     def __init__(
         self, folders: ProjectFolderService, jobs: JobService,
-        remote_attempts: Callable[[SettledProjectPlan], Sequence[StudioActivityJob]] | None = None,
-        remote_openings: Callable[[SettledProjectPlan], Mapping[RunKey, ApprovedRowStatus]] | None = None,
+        remote: ProjectRemoteRuns | None = None, activity: JobActivity | None = None,
     ) -> None:
+        """With ``activity``, the checks keep each request's status until a name drops it, and follow the host's
+        events in the backend's journal to drop and check again what they name; without, every check reads anew. With
+        ``remote``, they read the machines' facts too, and follow its journal and its venues' events likewise."""
         self.folders = folders
         self.jobs = jobs
-        self._remote_attempts = remote_attempts
-        self._remote_openings = remote_openings
+        self._remote = remote
+        self._activity = activity
         self._structures: OrderedDict[int, _SessionStructure] = OrderedDict()
         self._structures_lock = Lock()
         self._closing = Event()
         self._checks: set[Thread] = set()
         self._checks_lock = Lock()
-        self._rechecked: dict[tuple[RequestId, bool], int] = {}
-        """By request, and whether its readers were checked too, the cursor of the latest Host event rechecked."""
         self._shown: dict[str, _SessionStructure] = {}
         """By project, the session whose statuses were asked for last: the saved revision's, as a window shows it."""
-        folders.on_steps_compiled(self._steps_compiled)
+        self._statuses: dict[tuple[str, Path], KeptStatuses] = {}
+        """By project and Store, the statuses its checks keep."""
+        folders.on_steps_compiled(self._steps_compiled, self._states_advanced)
+        self._followed = ExitStack()
+        self._followed.enter_context(jobs.kept_validity.subscribed(weakly(self._files_changed)))
+        # Without a follower thread, nothing but its holders keeps the service: collected, it follows nothing.
+        weakref.finalize(self, self._followed.close)
+        self._stores_followed: set[Path] = set()
+        if activity is not None or remote is not None:
+            self._follow(activity.journal if activity is not None else None, remote)
+
+    def _follow(self, host: Journal | None, remote: ProjectRemoteRuns | None) -> None:
+        """Check again, on one thread, the steps whose requests the host's events in the backend's journal, the
+        machines' changed facts and the venues' events name."""
+        woken = Event()
+        host_cursor = host.cursor if host is not None else None
+        machines_cursor = remote.journal.cursor if remote is not None else None
+        venues: dict[tuple[UUID, str], int] = {}
+        """Each venue's position, from its cursor when the follower starts."""
+
+        def follow() -> None:
+            nonlocal host_cursor, machines_cursor
+            while True:
+                woken.wait()
+                woken.clear()
+                if self._closing.is_set():
+                    return
+                rechecks = JobEventRechecks()
+                if host is not None:
+                    answer = host.appends(host_cursor, 0)
+                    host_cursor = answer.cursor
+                    if isinstance(answer, ReadAgain):
+                        self._read_again(None)
+                    else:
+                        for append in answer.appends:
+                            for value in append.values.values():
+                                if isinstance(value, HostEvent):
+                                    for event in stream_events((value.entry,), projects=(), machine=False):
+                                        rechecks.add(event)
+                if remote is not None:
+                    answer = remote.journal.appends(machines_cursor, 0)
+                    machines_cursor = answer.cursor
+                    if isinstance(answer, ReadAgain):
+                        self._read_again(None)
+                    else:
+                        for append in answer.appends:
+                            for value in append.values.values():
+                                if isinstance(value, MachineFactsChanged) and self._shows(value.project, value.store):
+                                    rechecks.add_facts(value.project, value.lifecycle, value.progress)
+                        if any(VENUES in append.names for append in answer.appends):
+                            self._venue_events(remote, venues, rechecks)
+                rechecks.run(self)
+
+        def stop() -> None:
+            woken.set()
+            thread.join()
+
+        if remote is not None:
+            venues.update(((source.session_id, source.stream_id), source.cursor) for source in remote.venue_cursors())
+        thread = Thread(target=follow, name="plan-events", daemon=True)
+        for journal in (host, remote.journal if remote is not None else None):
+            if journal is not None:
+                self._followed.enter_context(journal.subscribed(woken.set))
+        thread.start()
+        self._followed.callback(stop)
+
+    def _shows(self, project: str, store: Path) -> bool:
+        with self._structures_lock:
+            kept = self._shown.get(project)
+        return kept is not None and kept.settled is not None and kept.settled.store_path == store
+
+    def _venue_events(
+        self, remote: ProjectRemoteRuns, venues: dict[tuple[UUID, str], int], rechecks: JobEventRechecks,
+    ) -> None:
+        """Add to ``rechecks`` the events of the shown projects that each venue appended after ``venues``, its
+        position, which moves to the venue's cursor."""
+        with self._structures_lock:
+            shown = tuple(self._shown)
+        for source in remote.venue_cursors():
+            key = (source.session_id, source.stream_id)
+            position = venues.get(key, 0)
+            if position == source.cursor:
+                continue
+            if not shown:
+                venues[key] = source.cursor
+                continue
+            try:
+                history = remote.venue_history(
+                    StudioVenueStream(session_id=source.session_id, stream_id=source.stream_id),
+                    after=position, through=source.cursor, projects=shown,
+                )
+            except Exception:
+                # Its position stays, so the venue's next move reads these events again.
+                _log.exception("Could not read a machine's events")
+                continue
+            venues[key] = history.cursor
+            for event in history.events:
+                rechecks.add(event)
+
+    def _kept_statuses(self, settled: SettledProjectPlan) -> KeptStatuses | None:
+        """The statuses a check of ``settled`` keeps, once every host event is heard of; None before then."""
+        if self._activity is None or not self._activity.following():
+            return None
+        with self._structures_lock:
+            return self._statuses.setdefault((settled.project_id, settled.store_path), KeptStatuses())
+
+    def _read_again(self, store: Path | None) -> None:
+        """Drop the kept statuses of ``store``, or of every Store, and check again every shown step of its projects."""
+        with self._structures_lock:
+            for (_, root), statuses in self._statuses.items():
+                if store is None or root == store:
+                    statuses.drop_all()
+            shown = [
+                kept for kept in self._shown.values()
+                if kept.settled is not None and (store is None or kept.settled.store_path == store)
+            ]
+        for kept in shown:
+            with kept.lock:
+                if (check := kept.check) is None or not kept.steps:
+                    continue
+                start = self._queue(check, kept.steps)
+            if start:
+                self._start_drain(kept, check)
+
+    def _follow_store(self, store: Path) -> None:
+        """Follow the Store of a shown revision, from the first such revision on."""
+        with self._structures_lock:
+            if store not in self._stores_followed and not self._closing.is_set():
+                self._stores_followed.add(store)
+                self._followed.enter_context(store_followed(store, partial(weakly(self._store_changed), store)))
+
+    def _store_changed(self, store: Path, requests: frozenset[RequestId] | None) -> None:
+        """Check again the shown steps whose statuses read what changed in ``store``, and the steps that read those;
+        every shown step of its projects when the Store cannot say what changed."""
+        with self._structures_lock:
+            shown = [
+                (project, kept) for project, kept in self._shown.items()
+                if kept.settled is not None and kept.settled.store_path == store
+            ]
+        if requests is None:
+            self._read_again(store)
+            return
+        for project, kept in shown:
+            self.recheck(project, requests, readers=True)
+
+    def _files_changed(self, dropped: Mapping[Path, frozenset[RequestId]]) -> None:
+        """Check again the shown steps whose results' kept statuses a changed file dropped, and the steps that read
+        those."""
+        with self._structures_lock:
+            shown = [
+                (project, kept.settled.project_root) for project, kept in self._shown.items() if kept.settled is not None
+            ]
+        for project, root in shown:
+            if requests := dropped.get(root):
+                self.recheck(project, requests, readers=True)
 
     def stop(self) -> None:
         """Start no check or batch from now on. A batch that fails from now on, as one whose Host client has closed
@@ -1615,12 +1830,17 @@ class ProjectPlanService:
 
     def close(self) -> None:
         """Stop every check between batches, and wait for its thread to end. Close the Host client between `stop` and
-        this, so that a batch waiting on the Host ends."""
-        self._closing.set()
+        this, so that a batch waiting on the Host ends. The plans it kept are let go, with the files they watched."""
+        with self._structures_lock:
+            self._closing.set()
+        self._followed.close()
         with self._checks_lock:
             threads = tuple(self._checks)
         for thread in threads:
             thread.join()
+        with self._structures_lock:
+            self._structures.clear()
+            self._shown.clear()
 
     def _start_drain(self, kept: _SessionStructure, check: _Check) -> None:
         def drain() -> None:
@@ -1647,6 +1867,31 @@ class ProjectPlanService:
                     self._structures.popitem(last=False)
             return kept
 
+    def _states_advanced(self, settled: SettledProjectPlan, advanced: Advanced) -> None:
+        """Give the advanced compile state the shares and statuses of the steps it carried: its base's, and a share
+        made now for a carried step whose base has none kept."""
+        with self._structures_lock:
+            base = self._structures.get(advanced.base)
+        steps: dict[StepAt, StudioPlanStructure] = {}
+        checked: dict[StepAt, tuple[int, StudioSavedTrainRuns]] = {}
+        failed: dict[StepAt, tuple[int, StudioCheckFailure]] = {}
+        if base is not None:
+            with base.lock:
+                steps = {at: share for at, share in base.steps.items() if at in advanced.carried}
+                checked = {at: share for at, share in base.checked.items() if at in advanced.carried}
+                failed = {at: failure for at, failure in base.failed.items() if at in advanced.carried}
+        for at in advanced.carried - steps.keys():
+            steps[at] = plan_step_structure(
+                settled, at, settled.plan.parts[at].diagnostics, evaluation_tasks=self.jobs.registries.python_tasks,
+            )
+        kept = self._session_structure(advanced.session)
+        with kept.lock:
+            kept.settled = settled
+            kept.steps.update(steps)
+            kept.checked.update(checked)
+            kept.failed.update(failed)
+            kept.published.extend(at for at in settled.plan.parts if at in advanced.carried)
+
     def _steps_compiled(self, settled: SettledProjectPlan, compiled: CompiledSteps) -> None:
         """Keep each compiled step's share of the plan structure, send it to the event connections, and give the
         step to the revision's check."""
@@ -1661,6 +1906,7 @@ class ProjectPlanService:
                 project_id=settled.project_id, step=StudioPlanStepAddress(variant=at[0], step_id=at[1]),
                 structure=part,
             ))
+        self._follow_store(settled.store_path)
         with kept.lock:
             kept.settled = settled
             kept.published.extend(compiled.steps)
@@ -1693,6 +1939,7 @@ class ProjectPlanService:
             check.anew, check.admits, check.whole = True, True, check.whole + 1
             check.first, check.automatic = None, AutomaticRuns()
             start = self._queue(check, kept.published)
+            number = check.number
             shares, failed, pending = [], [], []
             for at in progress.order:
                 share, failure = kept.checked.get(at), kept.failed.get(at)
@@ -1707,36 +1954,48 @@ class ProjectPlanService:
         if start:
             self._start_drain(kept, check)
         return joined_runs(
-            progress.prepared.revision, header.window_map, shares, failed, pending, check.number, progress.order,
+            progress.prepared.revision, header.window_map, shares, failed, pending, number, progress.order,
         )
 
-    def recheck(self, project_id: str, requests: Mapping[RequestId, int | None], *, readers: bool) -> None:
-        """Check again, in the revision of ``project_id`` whose statuses were asked for last, the compiled steps that
-        hold one of ``requests`` and, with ``readers``, the steps that read those, transitively.
+    def recheck(
+        self, project_id: str, requests: Collection[RequestId], *, readers: bool, admits: bool = False,
+        addresses: Mapping[RequestId, Collection[str]] | None = None,
+    ) -> None:
+        """Drop the kept statuses of ``requests`` and check again, in the revision of ``project_id`` whose statuses
+        were asked for last, the compiled steps that hold one of them; with ``readers``, also the steps that read
+        those, transitively, whose statuses are dropped too. With ``admits``, the check admits the automatic runs of
+        the steps it checks again.
 
-        Each request names the cursor of the latest Host event that changed it, or None for an event of another
-        source. A request whose event at that cursor was already given here for the same ``readers`` is passed over,
-        so the connections that all see one event check its steps once.
-        """
+        ``addresses`` gives a request's jobs' addresses: for a request the revision holds no row of, as an earlier
+        revision's job at a row's address, what was read at those addresses is dropped and their steps checked again."""
         with self._structures_lock:
-            fresh = set()
-            for request, cursor in requests.items():
-                if cursor is None or self._rechecked.get((request, readers), 0) < cursor:
-                    fresh.add(request)
-                    if cursor is not None:
-                        self._rechecked[request, readers] = cursor
             kept = self._shown.get(project_id)
-        if not fresh or kept is None:
+        if kept is None:
             return
         with kept.lock:
             settled, check = kept.settled, kept.check
-            if check is None or settled is None:
+            if settled is None:
                 return
-            steps = _holding_steps(settled.plan, fresh)
+            plan = settled.plan
+            steps = plan.holding_steps(requests)
             if readers:
-                steps = _reading_steps(settled.plan, steps)
+                steps = plan.reading_steps(steps)
+            unheld = {
+                address: at for request, places in (addresses or {}).items() if not plan.holding_steps((request,))
+                for address in places if (at := _address_step(address)) is not None and at in plan.parts
+            }
+            with self._structures_lock:
+                statuses = self._statuses.get((project_id, settled.store_path))
+            if statuses is not None:
+                found, dropped = _rows_of(plan, steps, requests=None if readers else requests, also=requests)
+                statuses.drop(found, dropped | unheld.keys())
+            steps |= set(unheld.values())
             steps = [at for at in steps if at in kept.steps]
-            if not steps or set(steps) <= set(check.queue):
+            if check is None or not steps:
+                return
+            if admits:
+                check.admitting.update(steps)
+            if set(steps) <= set(check.queue):
                 return
             start = self._queue(check, steps)
         if start:
@@ -1752,12 +2011,21 @@ class ProjectPlanService:
         return start
 
     def _header(self, kept: _SessionStructure, progress: PlanProgress) -> StudioPlanStructure:
+        """The revision's header, with the Problems that belong to no step as they stand now: a package Problem
+        named by a step is known once that step has compiled."""
         if kept.header is None:
             kept.header = StudioPlanStructure(
                 revision=progress.prepared.revision, rows=[],
-                window_map=plan_map(progress.prepared, steps=(), evaluation_tasks=self.jobs.registries.python_tasks),
+                window_map=plan_map(
+                    progress.prepared, steps=(), diagnostics=(), evaluation_tasks=self.jobs.registries.python_tasks,
+                ),
             )
-        return kept.header
+        latest = kept.settled if kept.settled is not None else progress.prepared
+        problems = [
+            diagnostic_refusal(problem, declaration=project_declaration_name(latest.configuration.project))
+            for problem in latest.plan.project_diagnostics
+        ]
+        return kept.header.model_copy(update={"window_map": kept.header.window_map.model_copy(update={"problems": problems})})
 
     def _drain(self, kept: _SessionStructure, check: _Check) -> None:
         """Read the steps ``check`` has queued, a batch at a time, until none is left; each batch under the number of
@@ -1773,26 +2041,30 @@ class ProjectPlanService:
                     check.draining = False
                     return
                 number, whole, admits = check.number, check.whole, check.admits
+                scope = frozenset(check.admitting.intersection(batch))
+                check.admitting -= scope
                 checked = None if check.anew else check.read
                 check.anew = False
                 settled = kept.settled
                 planned = {at: kept.steps[at].window_map for at in batch}
             assert settled is not None
             try:
-                self._check_steps(kept, check, settled, planned, _Batch(number, whole, admits, checked))
+                self._check_steps(kept, check, settled, planned, _Batch(number, whole, admits, checked, scope))
             except Exception as error:
                 if self._closing.is_set():
                     check.draining = False
                     return
-                _log.exception("The statuses of %s could not be checked", check.project_id)
-                code = error.code if isinstance(error, HostError) else "check_failed"
+                failure = (
+                    StudioCheckFailure(refusals=list(error.refusals)) if isinstance(error, Refused)
+                    else StudioCheckFailure(defect=defect_ref(error, f"a check of the statuses of {check.project_id}"))
+                )
                 with kept.lock:
                     failed = [at for at in batch if _held_check(kept, at) < number]
                     for at in failed:
-                        kept.failed[at] = number, code
+                        kept.failed[at] = number, failure
                 if failed:
                     self.folders.step_events.publish(StudioPlanCheckFailed(
-                        project_id=check.project_id, revision=settled.revision, check=number, code=code,
+                        project_id=check.project_id, revision=settled.revision, check=number, refusals=failure.refusals, defect=failure.defect,
                         steps=[StudioPlanStepAddress(variant=variant, step_id=step) for variant, step in failed],
                     ))
 
@@ -1801,17 +2073,18 @@ class ProjectPlanService:
         batch_of: _Batch,
     ) -> None:
         batch = frozenset(planned)
-        remote = self._remote_attempts(settled) if self._remote_attempts is not None else ()
-        openings = self._remote_openings(settled) if self._remote_openings is not None else None
+        remote = self._remote.project_attempts(settled) if self._remote is not None else ()
+        openings = self._remote.opening_rows(settled) if self._remote is not None else None
 
         number = batch_of.number
         reads = self.jobs.open_store(settled.store_path, settled.project_root, settled.plan)
         view = read_settled_project_plan(
             settled, self.jobs, remote_attempts=remote,
             openings=openings, reads=reads, steps=batch, checked=batch_of.checked,
+            statuses=self._kept_statuses(settled),
         )
         automatic = AutomaticRuns()
-        if reads.validity is not None and batch_of.admits:
+        if reads.validity is not None and (batch_of.admits or batch_of.scope):
             requests = {
                 node.request_id
                 for node in chain(settled.plan.runs_of(batch), settled.plan.light_requests_of(batch).values())
@@ -1819,7 +2092,9 @@ class ProjectPlanService:
             own = replace(view.jobs, by_request=MappingProxyType({
                 request: attempts for request, attempts in view.jobs.by_request.items() if request in requests
             }))
-            automatic = self.jobs.choose_automatic_runs(settled, own, reads, steps=batch)
+            automatic = self.jobs.choose_automatic_runs(
+                settled, own, reads, steps=batch if batch_of.admits else batch_of.scope,
+            )
         evaluation_tasks = self.jobs.registries.python_tasks
         shares = {
             at: view.response(include_window_map=True, evaluation_tasks=evaluation_tasks, steps={at}, planned=map)
@@ -1831,6 +2106,7 @@ class ProjectPlanService:
             for at, share in shares.items():
                 kept.checked[at] = number, share
             whole = False
+            scoped = AutomaticRuns()
             if batch_of.whole == check.whole and check.admits:
                 if check.first is None:
                     check.first = reads.view
@@ -1840,11 +2116,17 @@ class ProjectPlanService:
                 )
                 if whole:
                     check.admits = False
+            elif batch_of.scope:
+                scoped = replace(automatic, keys=tuple(
+                    key for key in automatic.keys if (key.variant, key.step) in batch_of.scope
+                ))
         for (variant, step), share in shares.items():
             self.folders.step_events.publish(StudioPlanStepChecked(
                 project_id=check.project_id, revision=settled.revision,
                 step=StudioPlanStepAddress(variant=variant, step_id=step), check=number, runs=share,
             ))
+        if scoped.keys:
+            self.jobs.admit_automatic(self.folders, settled, scoped)
         if whole:
             self.jobs.admit_automatic(self.folders, settled, check.automatic)
             assert check.first is not None
@@ -1852,11 +2134,12 @@ class ProjectPlanService:
 
     def read(
         self, project_id: str, *, revision: str | None, steps: Collection[StepAt] | None = None,
-        source_runs: Iterable[RunKey] = (), maintain_validity: bool = False,
+        source_runs: Iterable[RunKey] = (), maintain_validity: bool = False, exact: bool = False,
         status: Callable[[str], None] = lambda text: None,
     ) -> ProjectPlanRead:
         """Read one saved revision and its request-scoped attempt evidence: of ``steps`` and the steps they read, or
-        of every step. Waits for the compile of those steps only. ``status`` hears when the results check starts."""
+        of every step. Waits for the compile of those steps only. ``status`` hears when the results check starts. An
+        ``exact`` read stats the files of the results it shows, for a command; a window's follows the file feed."""
         settled = self.folders.read_plan(project_id, revision=revision, source_runs=source_runs, steps=steps)
         phases.mark(
             "compile",
@@ -1866,13 +2149,14 @@ class ProjectPlanService:
         checked = None if steps is None else admission_steps(settled.plan, steps)
         runs = sum(
             isinstance(row, PlannedAnalyzeRun | PlannedRun)
-            and (checked is None or (row.key.variant, row.key.step) in checked)
-            for row in settled.plan.rows
+            for row in (settled.plan.rows if checked is None else (
+                row for at in checked if at in settled.plan.parts for row in settled.plan.parts[at].rows
+            ))
         )
         status(f"Checking {counted(runs, 'run')}")
-        remote = self._remote_attempts(settled) if self._remote_attempts is not None else ()
-        openings = self._remote_openings(settled) if self._remote_openings is not None else None
-        reads = self.jobs.open_store(settled.store_path, settled.project_root, settled.plan)
+        remote = self._remote.project_attempts(settled) if self._remote is not None else ()
+        openings = self._remote.opening_rows(settled) if self._remote is not None else None
+        reads = self.jobs.open_store(settled.store_path, settled.project_root, settled.plan, exact=exact)
         view = read_settled_project_plan(
             settled, self.jobs, remote_attempts=remote, openings=openings, reads=reads, steps=checked,
         )
@@ -1890,7 +2174,7 @@ class ProjectPlanService:
             at = self.jobs.host.stopped_checkpoint(
                 job_id, project=self.folders.project_id(project_id), manifest_root=str(text.store_path),
             )
-        except HostError as error:
+        except Refused as error:
             if not host_absent(error):
                 raise
             at = None
@@ -1921,7 +2205,7 @@ class ProjectPlanService:
         with kept.lock:
             part = kept.steps.get(at)
         if part is None:
-            raise LookupError(f"The plan of revision {revision} has no step {step} in variant {variant}.")
+            raise Refused(PlanHasNoStep(at=Place(variant=variant, step=step)))
         return StudioPlanStepCompiled(
             project_id=self.folders.project_id(project_id), step=StudioPlanStepAddress(variant=variant, step_id=step),
             structure=part,
@@ -1934,7 +2218,7 @@ class ProjectPlanService:
         plan = self.folders.read_plan(project_id, revision=revision, steps={(variant, step)}).plan
         planned = next((item for item in plan.rows if item.key == key), None)
         if planned is None:
-            raise LookupError(f"The plan of revision {revision} has no run {row} of {step} in variant {variant}.")
+            raise Refused(PlanHasNoRun(at=Place(variant=variant, step=step, row=row)))
         project = plan.variant_projects.get(variant)
         authored = project.steps.get(step) if project is not None else None
         patched = {role for role, _ in patched_bindings(authored.sweep if authored is not None else None)}
@@ -1971,7 +2255,7 @@ class ProjectPlanService:
         with kept.lock:
             part = kept.steps.get(at)
         if part is None:
-            raise LookupError(f"The plan of revision {revision} has no step {step} in variant {variant}.")
+            raise Refused(PlanHasNoStep(at=Place(variant=variant, step=step)))
         return view.response(
             include_window_map=True, evaluation_tasks=self.jobs.registries.python_tasks, steps={at},
             planned=part.window_map,
@@ -2050,26 +2334,26 @@ class ProjectPlanService:
         view = ResultView(settled.store_path)
         ref = view.attempt_ref(job_id)
         if ref is None:
-            raise JobNotFound(job_id)
+            raise job_missing(job_id)
         try:
             receipt = view.read_receipt(ref)
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise JobConflict("The saved result receipt could not be authenticated.") from error
         if role not in _light_products(receipt):
-            raise JobNotFound(job_id)
+            raise job_missing(job_id)
         request = receipt.request.id
         nodes = [node for node in settled.plan.light_requests.values() if node.request_id == request]
         if nodes and view.authored_ref(request) == ref:
             try:
                 account = view.standing(request, ref)
             except (ValueError, KeyError) as error:
-                raise JobNotFound(job_id) from error
+                raise job_missing(job_id) from error
             if isinstance(account, str):
-                raise JobNotFound(job_id)
+                raise job_missing(job_id)
         else:
             nodes = self._nodes_showing(settled, receipt, view)
             if not nodes:
-                raise JobNotFound(job_id)
+                raise job_missing(job_id)
         return _SavedLightReceipt(
             settled, view.store, receipt, tuple(node for node in nodes if isinstance(node, PlannedElement)),
         )
@@ -2085,7 +2369,7 @@ class ProjectPlanService:
                 project=settled.project_id, job_id=job_id, start_host=False,
                 attempt_addresses=(str(settled.store_path), list(nodes)),
             )
-        except HostError as error:
+        except Refused as error:
             if not host_absent(error):
                 raise
             return []
@@ -2120,7 +2404,7 @@ class ProjectPlanService:
                 files = {entry.relative_path: entry.object for entry in store.get_tree(content).files}
                 selected = files.get(member)
                 if selected is None:
-                    raise JobNotFound(job_id)
+                    raise job_missing(job_id)
                 media_type = guess_type(member)[0] or "application/octet-stream"
                 policy = None
                 if member == REPORT_HTML_NAME:
@@ -2130,7 +2414,7 @@ class ProjectPlanService:
                     policy = report_content_security_policy(script.sha256 if script is not None else None)
                 return SavedLightProduct(store.get_object(selected), media_type, policy)
             if (role, member) not in {(TABLE_ROLE, "table.json"), (PLOTLY_FIGURE_ROLE, "figure.json")}:
-                raise JobNotFound(job_id)
+                raise job_missing(job_id)
             request = read_effective_request(receipt, store.get_object)
             if not isinstance(request.spec, RenderRequestSpec):
                 raise ValueError("Expected a saved view request.")
@@ -2160,7 +2444,7 @@ class ProjectPlanService:
     ) -> tuple[_SavedLightReceipt, ReceiptProduct]:
         saved = self._saved_light_receipt(project, revision, job_id, role)
         if not saved.receipt.request.id.startswith(("analyze:", "synthesize:")):
-            raise JobNotFound(job_id)
+            raise job_missing(job_id)
         try:
             product, = saved.receipt.products[role]
         except (TypeError, ValueError, KeyError) as error:
@@ -2172,7 +2456,7 @@ class ProjectPlanService:
         self, project: str, revision: str, job_id: str, role: str,
     ) -> Iterator[tuple[Dataset, DatasetDescriptor]]:
         """The product's values, from the Store, or from the Host's custody when the Store did not keep it; an output
-        the Host no longer holds for this Store is `ResultNotKept`."""
+        the Host no longer holds for this Store is refused as `output_not_kept`."""
         saved, product = self._operation_product(project, revision, job_id, role)
         store = saved.store
         if isinstance(product, NotKeptProduct):
@@ -2183,7 +2467,10 @@ class ProjectPlanService:
                 project=settled.project_id, store=settled.store_path, requests={request},
             ).held
             if request not in held:
-                raise ResultNotKept(self.operation_dataset(project, revision, job_id, role))
+                raise Refused(OutputNotKept(
+                    producer=request, outputs=(f"{role}/{product.name}",),
+                    descriptor=self.operation_dataset(project, revision, job_id, role),
+                ))
             store = ImmutableArtifactBlobProvider(self.jobs.host.root / HELD_DIRECTORY)
         try:
             with open_stored_dataset(store, dataset_member(product)) as dataset:
@@ -2191,7 +2478,10 @@ class ProjectPlanService:
         except FileNotFoundError as error:
             if not isinstance(product, NotKeptProduct):
                 raise JobConflict("The saved operation product could not be authenticated.") from error
-            raise ResultNotKept(self.operation_dataset(project, revision, job_id, role)) from error
+            raise Refused(OutputNotKept(
+                producer=saved.receipt.request.id, outputs=(f"{role}/{product.name}",),
+                descriptor=self.operation_dataset(project, revision, job_id, role),
+            )) from error
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise JobConflict("The saved operation product could not be authenticated.") from error
 
@@ -2213,7 +2503,7 @@ class ProjectPlanService:
     ) -> StudioOperationDatasetPage:
         with self._operation_dataset(project, revision, job_id, role) as (dataset, descriptor):
             if field not in descriptor.variables and field not in descriptor.coords:
-                raise JobNotFound(field)
+                raise Refused(DatasetFieldMissing(field=field))
             shape = descriptor.shape(field)
             total = prod(shape)
             stop = min(total, offset + limit)
@@ -2380,7 +2670,7 @@ class ProjectPlanService:
         key = RunKey(body.key.variant, body.key.step, body.key.row)
         run = settled.plan.row(key)
         if not isinstance(run, PlannedRun) or run.kind != "evaluate":
-            raise JobNotFound(body.job_id)
+            raise job_missing(body.job_id)
         return settled, self.jobs.read_saved_evaluation_result(plan=settled, run=run, job_id=body.job_id)
 
     def evaluation_replay(
@@ -2408,18 +2698,20 @@ class ProjectPlanService:
         key = RunKey(body.key.variant, body.key.step, body.key.row)
         run = next((run for run in plan.runs if run.key == key and run.kind == "evaluate"), None)
         if run is None:
-            raise JobNotFound(body.job_id)
+            raise job_missing(body.job_id)
         try:
             result = self.jobs.read_evaluation_objective_attempt(
                 project=settled.project_id, store=settled.store_path, job_id=body.job_id, request_id=run.request_id,
             )
-        except JobNotFound:
+        except Refused as refused:
+            if not isinstance(refused.refusals[0], JobMissing):
+                raise
             return self._retained_evaluation_objective(project_id, body)
         try:
             raw = plan.requests[run.request_id]
             _, params, subject = decode_rollout_request(run.request_id, raw)
             if not isinstance(subject, ProductRef) or not isinstance(subject.select, UpdateSeriesMember):
-                raise JobNotFound(body.job_id)
+                raise job_missing(body.job_id)
             store = ImmutableArtifactBlobProvider(settled.store_path)
             objective = read_evaluation_objective(decode_evaluation_request(raw), store)
             if objective is None:
@@ -2450,12 +2742,12 @@ class ProjectPlanService:
             receipts = SuccessView(store)
             ref = receipts.attempt_ref(body.job_id)
             if ref is None:
-                raise JobNotFound(body.job_id)
+                raise job_missing(body.job_id)
             saved = receipts.read_receipt(ref)
             raw = store.get_object(saved.request.object)
             _, _, subject = decode_rollout_request(saved.request.id, raw)
             if not isinstance(subject, ProductRef) or not isinstance(subject.select, UpdateSeriesMember):
-                raise JobNotFound(body.job_id)
+                raise job_missing(body.job_id)
             (bound,) = saved.inputs["subject"]
             producer = bound.evaluation_subject
             if producer is None or producer.producer.id != subject.request_id:
@@ -2562,11 +2854,13 @@ def read_settled_project_plan(
     remote_attempts: Sequence[StudioActivityJob] = (),
     openings: Mapping[RunKey, ApprovedRowStatus] | None = None, reads: StoreReads | None = None,
     steps: Collection[StepAt] | None = None, checked: ProjectPlanRead | None = None,
+    statuses: KeptStatuses | None = None,
 ) -> ProjectPlanRead:
     """Join one saved Plan to the verified Host evidence used by Studio.
 
     With ``steps``, reads only the requests of those steps, and adds them to ``checked``, a read of the steps they
-    read, which ``settled`` also holds; without, reads every step.
+    read, which ``settled`` also holds; without, reads every step. With ``statuses``, a request kept there is not read,
+    and what is read is kept there.
     """
     assert checked is None or steps is not None
     reads = reads or reader.open_store(settled.store_path, settled.project_root, settled.plan)
@@ -2574,11 +2868,22 @@ def read_settled_project_plan(
     light = settled.plan.light_requests_of(steps)
     runs = settled.plan.runs_of(steps)
     requests = {run.request_id for run in runs} | {node.request_id for node in light.values()}
+    addresses: dict[RequestId, set[str]] = {}
+    for key, request in chain(((run.key, run.request_id) for run in runs), ((key, node.request_id) for key, node in light.items())):
+        addresses.setdefault(request, set()).add(plan_attempt_key(key))
+    began = statuses.begin() if statuses is not None else 0
+    kept = statuses.kept(requests, addresses, view.reuse_statuses) if statuses is not None else None
+    asked = kept.missing if kept is not None else frozenset(requests)
+    asked_addresses = {address for request in asked for address in addresses[request]}
     jobs = reader.read_plan_attempts(
-        project=settled.project_id, store=settled.store_path, requests=requests,
-        addresses={plan_attempt_key(run.key) for run in runs} | {plan_attempt_key(key) for key in light},
+        project=settled.project_id, store=settled.store_path, requests=asked, addresses=asked_addresses,
         project_root=settled.project_root, reads=reads,
-    )
+    ) if asked or kept is None else None
+    if statuses is not None and jobs is not None:
+        statuses.keep(began, jobs, asked, asked_addresses)
+    if kept is not None:
+        jobs = kept.attempts if jobs is None else kept.attempts.joined(jobs)
+    assert jobs is not None
     if remote_attempts:
         by_request = dict(jobs.by_request)
         for observed in remote_attempts:
@@ -2587,12 +2892,13 @@ def read_settled_project_plan(
             local = by_request.get(observed.request_id, ())
             if any(attempt.job_id == observed.job_id for attempt in local):
                 continue
-            by_request[observed.request_id] = (*local, PlanJobAttempt(
+            at = next((index for index, attempt in enumerate(local) if attempt.continues == observed.job_id), len(local))
+            by_request[observed.request_id] = (*local[:at], PlanJobAttempt(
                 observed.job_id, observed.status, observed.phase, observed.progress, observed.reason, None,
                 running_since_ms=observed.running_since_ms, continues=observed.continues, collection_progress=observed.collection_progress,
                 target=observed.target,
                 guard=observed.outcome.error.guard if observed.outcome is not None and observed.outcome.error is not None else None,
-            ))
+            ), *local[at:])
         jobs = replace(jobs, by_request=MappingProxyType(by_request))
     if checked is not None:
         jobs = checked.jobs.joined(jobs)
@@ -2620,7 +2926,7 @@ def read_settled_project_plan(
             history[key] = replace(history[key], status=opening.status, reason=opening.reason)
     evaluations = dict(checked.evaluations.standings) if checked is not None else {}
     evaluation_problems = [
-        problem for problem in checked.evaluation_problems if (problem.variant, problem.step) not in steps
+        problem for problem in checked.evaluation_problems if (problem.at.variant, problem.at.step) not in steps
     ] if checked is not None and steps is not None else []
     for run in runs:
         if run.kind == "evaluate":
@@ -2794,7 +3100,7 @@ def _superseded(view: ResultView, current: PlanJobAttempt | None) -> PlanJobAtte
 
 def _not_reproducible(
     node: PlannedRun | PlannedElement, current: PlanJobAttempt | None, superseded: PlanJobAttempt | None,
-) -> StudioProjectWindowMapProblem | None:
+) -> Refusal | None:
     """The Problem on an Analyze node whose current result supersedes one that ran the same code in the same environment
     on the same target and recorded another output, where either output is not kept."""
     if current is None or superseded is None or not isinstance(node, PlannedElement):
@@ -2818,16 +3124,13 @@ def _not_reproducible(
     if differing is None:
         return None
     run = node.key.run
-    return StudioProjectWindowMapProblem(
-        code="not_reproducible", path=f"payload.operations.{node.key.name}",
-        detail=f"Running {node.label or node.key.name} again with the same code and environment made a different "
-        f"{differing}.",
-        variant=run.variant, step=run.step, row=run.row,
-        place=definition_place(
+    return NotReproducible(operation=node.label or node.key.name, output=differing, at=Place(
+        variant=run.variant, step=run.step, row=run.row, path=f"payload.operations.{node.key.name}",
+        part=definition_place(
             ("payload", "operations", node.key.name), lambda _slot: None,
             element=node.key.name, element_name=node.label,
         ),
-    )
+    ))
 
 
 def _operation_values(
@@ -2931,7 +3234,7 @@ class _Refused(Exception):
 def _evaluation_standing(
     settled: SettledProjectPlan, run: PlannedRun, jobs: PlanJobAttempts,
     history: Mapping[RunKey, TrainRowHistory], view: ResultView,
-) -> tuple[EvaluationStanding, StudioProjectWindowMapProblem | None]:
+) -> tuple[EvaluationStanding, Refusal | None]:
     """The run's row, and the Problem its saved inputs give it. The Model it reads is the plan's: the compile states
     why its request cannot run as the row's Problem, and admission decodes the request it admits."""
     row = _planned_evaluation(run)
@@ -2976,8 +3279,13 @@ def _evaluation_standing(
         if not can_run and not sources:
             raise CannotRun("/inputs/subject", EVALUATION_SUBJECT_REQUIRED)
         if can_run and isinstance(subject, ProductRef) and isinstance(subject.select, BatchSetMember):
-            requested = set(subject.select.batches)
-            if not requested.issubset(jobs.checkpoint_catalogs.get(subject.request_id, ())):
+            from feedbax.persistence.outputs import Bound, Read, Updates, resolve
+
+            outside = tuple(sorted(set(subject.select.batches) - set(jobs.checkpoint_catalogs.get(subject.request_id, ()))))
+            if outside and not all(
+                isinstance(result, Bound)
+                for result in resolve(Read(subject.request_id, "checkpoint", Updates(outside)), view)
+            ):
                 raise CannotRun("/inputs/subject/checkpoint", "admitted Train catalogue omits requested batches")
         if (
             isinstance(subject, ProductRef) and isinstance(subject.select, BatchMember) and planned is not None
@@ -2994,21 +3302,18 @@ def _evaluation_standing(
         can_run = False
     except CannotRun as error:
         can_run = False
-        problem = StudioProjectWindowMapProblem(
-            code="cannot_run", path=error.path, detail=error.reason,
-            variant=key.variant, step=key.step, row=key.row,
-            place=definition_place(
+        problem = CannotRunRequest(detail=error.reason, at=Place(
+            variant=key.variant, step=key.step, row=key.row, path=error.path,
+            part=definition_place(
                 path_parts(error.path), run.document_ids.get,
                 variation=settled.plan.once(
                     ("evaluation_variation", run.key), lambda: variation_targets(_evaluation_params(settled, run)),
                 ),
             ),
-        )
+        ))
     attempts = jobs.by_request.get(run.request_id, ())
     success, previous = _evaluation_successes(run, jobs)
-    retained = bool(attempts and attempts[-1].collected_evaluate) or (
-        success is not None and success.collected_evaluate
-    )
+    retained = bool(attempts and not attempts[-1].host_job) or (success is not None and not success.host_job)
     status, reason = saved_request_status(
         attempts, success=success, refused=(problem is not None or run.admission_problem is not None) and not retained, changed=previous is not None,
     )

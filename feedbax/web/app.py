@@ -11,6 +11,7 @@ from functools import partial
 from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from feedbax._secure_fs import directory_operation, end_directory_operation
@@ -33,13 +34,15 @@ from feedbax.web.api import (
     folders,
     help,
     jobs,
-    penzai,
     projects,
 )
 from feedbax.home import CACHE_VARIABLE, studio_data_root
 from feedbax.web import start_phases
+from feedbax.web.boundary import RefusalBoundary, request_failed_contract
+from feedbax.web.families import family_refused
 from feedbax.web.launcher import StudioLauncher
 from feedbax.web.services.desktop_jobs import StudioJobLifecycle
+from feedbax.web.services.backend_journal import backend_journal
 from feedbax.web.services.job_activity import JobActivity
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
@@ -108,6 +111,7 @@ def create_app(
         start_phases.mark("imports")
         app.state.bootstrap_state = await compose_application()
         start_phases.mark("registry")
+        app.state.journal = backend_journal()
         app.state.project_folders = ProjectFolderService(
             project_root, app.state.bootstrap_state.bundle,
             load_examples=load_shipped_examples,
@@ -117,19 +121,18 @@ def create_app(
             ),
             recorded_folders=recorded_folders,
             compile_cache=Path(cache) / "compiled" if (cache := os.environ.get(CACHE_VARIABLE)) else None,
+            journal=app.state.journal,
         )
         app.state.job_service = JobService(
             host if host is not None else HostClient(interpreter=Path(sys.executable), owner=os.getpid()), app.state.bootstrap_state.bundle,
             targets=targets,
             automatic_run=automatic_run, quick_duration=quick_duration,
         )
-        app.state.job_activity = JobActivity(app.state.job_service)
+        app.state.job_activity = JobActivity(app.state.job_service, app.state.journal)
         remote = ProjectRemoteRuns(remote_runs) if remote_runs is not None else None
         app.state.remote_runs = remote
         app.state.project_plan = ProjectPlanService(
-            app.state.project_folders, app.state.job_service,
-            remote.project_attempts if remote is not None else None,
-            remote.opening_rows if remote is not None else None,
+            app.state.project_folders, app.state.job_service, remote, app.state.job_activity,
         )
         app.state.side_runs = SideRuns(app.state.project_folders, app.state.job_service)
         app.state.result_keeping = ResultKeeping(app.state.project_folders, app.state.project_plan, app.state.job_service)
@@ -141,8 +144,11 @@ def create_app(
                 remote.refresh_seconds,
             )),
             asyncio.create_task(_maintain_remote_runs(
-                partial(remote.observe, app.state.project_folders, app.state.job_service),
+                partial(remote.observe, app.state.job_service),
                 "Could not refresh the machine activity.", remote.refresh_seconds,
+            )),
+            asyncio.create_task(_maintain_remote_runs(
+                remote.refresh, "Could not read the machines' state.", remote.refresh_seconds,
             )),
         )
         start_phases.mark("lifespan")
@@ -168,13 +174,14 @@ def create_app(
         version="0.1.0",
         description="API for Feedbax model construction and training",
         lifespan=_lifespan,
+        exception_handlers={RequestValidationError: request_failed_contract},
     )
     app.add_middleware(_Answering)
+    app.add_middleware(RefusalBoundary, refuse=family_refused)
     app.state.launcher = launcher
     app.state.rules = rules
 
     app.include_router(components.router, prefix="/api/components", tags=["components"])
-    app.include_router(penzai.router, prefix="/api/penzai", tags=["penzai"])
     @app.get("/api/health")
     async def health():
         return {"status": "ready"}

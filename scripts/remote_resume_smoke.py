@@ -41,7 +41,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 from uuid import UUID
 
 import numpy as np
@@ -91,6 +91,28 @@ def held_updates(store: Path, attempt: str) -> tuple[int, ...]:
         raise StudioFailed(f"The Store's entry for {attempt} is not one object.")
     entry = TrainJobEntry.model_validate_json(provider.get_object(root))
     return tuple(checkpoint.pointer.completed_updates for checkpoint in entry.checkpoints)
+
+
+def resumed_from(store: Path, attempt: str) -> int:
+    """The update of the checkpoint ``attempt``, a succeeded Resume, started from, as its receipt records it: its
+    predecessor's held entry when the Resume read it."""
+    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+    from feedbax.persistence.effective_success import SuccessView
+    from feedbax.persistence.train_job import read_named_train_job
+
+    provider = ImmutableArtifactBlobProvider(store)
+    view = SuccessView(provider)
+    ref = view.attempt_ref(attempt)
+    if ref is None:
+        raise StudioFailed(f"The Store holds no result of {attempt}.")
+    recovery = view.read_owned_success(ref).receipt.recovery
+    if recovery is None:
+        raise StudioFailed(f"{attempt} records no checkpoint it resumed from.")
+    (update,) = (
+        checkpoint.pointer.completed_updates for checkpoint in read_named_train_job(provider, recovery.run_id).checkpoints
+        if checkpoint.pointer.transaction_id == recovery.transaction_id
+    )
+    return update
 
 
 def read_checkpoints(store: Path, attempt: str) -> dict[int, Checkpoint]:
@@ -324,14 +346,29 @@ class CutResult:
     k: int | None = None
     first_sync: Check | None = None
     before: dict[int, Checkpoint] | None = None
+    second_start: int | None = None
+    """The update machine 2's Resume starts from: the first attempt's held entry when it was asked for, which a sync
+    landing after the cut can carry past ``k``."""
     k2: int | None = None
     second_sync: Check | None = None
     second_held: tuple[int, ...] | None = None
     continuation: dict[int, Checkpoint] | None = None
+    third_start: int | None = None
+    """The update This Mac's Resume started from, as its receipt records it."""
     third_held: tuple[int, ...] | None = None
     here: dict[int, Checkpoint] | None = None
     lost: list[Lost] = field(default_factory=list)
     """Each cut's, in order."""
+
+
+class Gate(Protocol):
+    """Holds a machine's Train after it publishes a chosen checkpoint, so that a cut follows the order of states rather
+    than how fast the Train runs. A rehearsal on loopback machines has one; a RunPod machine does not."""
+
+    def hold(self, session: UUID, update: int) -> None:
+        """Hold the Train on ``session``'s machine after it publishes ``update``; called before the machine opens."""
+
+    def release(self, session: UUID) -> None: ...
 
 
 @dataclass
@@ -353,6 +390,8 @@ class Smoke:
     """Run with the control project's id once both windows are open, before any quote."""
     held: Callable[[Path, str], tuple[int, ...]] = held_updates
     checkpoints: Callable[[Path, str], dict[int, Checkpoint]] = read_checkpoints
+    resumed: Callable[[Path, str], int] = resumed_from
+    gate: Gate | None = None
     sessions: dict[UUID, str] = field(default_factory=dict)
     """Each machine this smoke quoted for approval, with the project it was quoted for."""
     tearing_down: bool = False
@@ -439,8 +478,9 @@ class Smoke:
                 return job["job_id"]
         return None
 
-    def _acquire(self, name: str, project: str, *, continues: str | None = None) -> tuple[UUID, str]:
-        """Quote and approve ``name`` until it opens and its Train appears; the session and the attempt."""
+    def _acquire(self, name: str, project: str, *, continues: str | None = None, cut: int | None = None) -> tuple[UUID, str]:
+        """Quote and approve ``name`` until it opens and its Train appears; the session and the attempt. With a gate,
+        the Train is held after it publishes ``cut``."""
         tries: list[str] = []
         for attempt in range(self.timing.tries):
             if attempt:
@@ -455,6 +495,8 @@ class Smoke:
                 self.log(f"{name}: {error}")
                 continue
             known = {job["job_id"] for job in self.studio.jobs(project)}
+            if self.gate is not None and cut is not None:
+                self.gate.hold(UUID(quote["id"]), cut)
             session = self._approve(name, project, quote, settle=attempt > 0)
             try:
                 train = self._on_machine(session, project, f"the Train on {name}", lambda: self._new_train(project, known, continues))
@@ -483,7 +525,8 @@ class Smoke:
     ) -> tuple[int, Check]:
         """End ``session`` once This Mac holds a checkpoint of ``attempt``, which starts at update ``origin``, at
         ``after`` or later, right after a poll that saw the Train's progress advance: the machine was running then,
-        and every publication before that poll was observed. Return the update the interrupted attempt is held at,
+        and every publication before that poll was observed. With a gate, the Train is held at ``after``, so it is enough
+        that This Mac holds that checkpoint and has observed its publication. Return the update the interrupted attempt is held at,
         and the check that every checkpoint published ``sync_bound_seconds`` before the deletion is held."""
         sync = SyncLog()
         rate = Rate()
@@ -501,11 +544,17 @@ class Smoke:
             held = self.held(store, attempt)
             advanced = sync.observe(time.time(), progressed, held)
             reached = [update for update in held if update >= after]
+            if self.gate is not None:
+                advanced = after in held and after in outside(
+                    "The session events", lambda: self.machines.publications(session, attempt),
+                )
             return (max(reached), max(progressed, *held)) if reached and advanced else None
 
         held, progressed = self._on_machine(session, project, f"a held checkpoint at {after} or later", ready)
         deleted = time.time()
         self.machines.end(session)
+        if self.gate is not None:
+            self.gate.release(session)
         self.log(f"{name}: ended the machine at the provider, holding {held} of {progressed} updates; the Train ran {rate.line()}.")
 
         def interrupted() -> dict | None:
@@ -545,21 +594,22 @@ class Smoke:
 
     def _cut_arm(self, project: str, store: Path) -> None:
         result = self.cut
-        session, first = self._acquire("machine 1", project)
+        session, first = self._acquire("machine 1", project, cut=2 * self.interval)
         result.k, result.first_sync = self._cut("cut 1", project, store, first, session, origin=0, after=2 * self.interval)
         self.studio.close(project, session)
         result.before = self.checkpoints(store, first)
-        k = result.k
-        session, second = self._acquire("machine 2", project, continues=first)
+        k = result.second_start = max(self.held(store, first))
+        session, second = self._acquire("machine 2", project, continues=first, cut=k + 2 * self.interval)
         result.k2, result.second_sync = self._cut("cut 2", project, store, second, session, origin=k, after=k + 2 * self.interval)
         self.studio.close(project, session)
         result.second_held = self.held(store, second)
         result.continuation = self.checkpoints(store, second)
-        third = self.studio.resume_here(project, second, "remote-resume-smoke-here")
+        third = self.studio.resume_here(project, self.step, second, "remote-resume-smoke-here")
         rate = Rate()
         until = now_ms() + int(self.timing.this_mac_seconds * 1000)
         self._wait("the resume on This Mac", lambda: self._collected(project, third, rate), until_ms=lambda: until)
         self.log(f"This Mac: the Train ran {rate.line()}.")
+        result.third_start = self.resumed(store, third)
         result.third_held = self.held(store, third)
         result.here = self.checkpoints(store, third)
 
@@ -616,25 +666,25 @@ class Smoke:
             cut.first_sync or Check.unavailable("cut 1: checkpoints held at the cut", no_cut),
             cut.second_sync or Check.unavailable("cut 2: checkpoints held at the cut", no_cut),
         ]
-        if cut.second_held is None or cut.continuation is None or cut.k is None:
+        if cut.second_held is None or cut.continuation is None or cut.second_start is None:
             checks.append(Check.unavailable("new machine: resume", no_cut))
         else:
-            new = [first_publication(cut.second_held, at=cut.k, interval=self.interval)]
+            new = [first_publication(cut.second_held, at=cut.second_start, interval=self.interval)]
             if reference is None:
                 new.append(Check.unavailable("new machine: agreement with control", no_control))
             else:
-                new += resume_checks("new machine", reference, cut.continuation, at=cut.k, interval=self.interval,
+                new += resume_checks("new machine", reference, cut.continuation, at=cut.second_start, interval=self.interval,
                                      bound=self.bounds.same_gpu, judged=agrees)
             agrees = agrees and all(check.verdict == "pass" for check in new)
             checks += new
-        if cut.third_held is None or cut.here is None or cut.k2 is None:
+        if cut.third_held is None or cut.here is None or cut.third_start is None:
             checks.append(Check.unavailable("This Mac: resume", no_cut))
             return baseline, tuple(checks)
-        checks.append(first_publication(cut.third_held, at=cut.k2, interval=self.interval))
+        checks.append(first_publication(cut.third_held, at=cut.third_start, interval=self.interval))
         if reference is None:
             checks.append(Check.unavailable("This Mac: agreement with control", no_control))
             return baseline, tuple(checks)
-        here, end, k2, bound = cut.here, max(reference), cut.k2, self.bounds.first_loss
+        here, end, k2, bound = cut.here, max(reference), cut.third_start, self.bounds.first_loss
         final = here.get(end)
         restored = cut.continuation.get(k2) if cut.continuation is not None else None
         gated = restored is not None and k2 in reference and parameter_difference(

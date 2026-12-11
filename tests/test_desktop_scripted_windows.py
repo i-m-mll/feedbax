@@ -118,7 +118,8 @@ def test_a_scripted_ticket_that_does_not_open_leaves_no_window(tmp_path, opening
     with _control(transport) as control:
         if opening == "refused":
             response = control.post("/_desktop/ticket", json=body)
-            assert json.loads(response.text.splitlines()[-1]) == {"state": "refused", "fault": "project_invalid"}
+            refused = json.loads(response.text.splitlines()[-1])
+            assert (refused["state"], refused["fault"]) == ("refused", "project_invalid")
         else:
             with pytest.raises(RuntimeError, match="defect"):
                 control.post("/_desktop/ticket", json=body)

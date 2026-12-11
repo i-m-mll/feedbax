@@ -118,7 +118,7 @@ def test_a_set_reset_restores_a_removed_component_in_base_order(tmp_path):
     project = load_text_project(tmp_path / "ghost").project
     entry = read_set(project.documents.get, "arms").entries["drop"]
     assert {path: patch.model_dump(mode="json", exclude_unset=True) for path, patch in entry.differences.items()} == kept
-    after = folders.read_plan("ghost", revision=result["snapshot"]["revision"], source_runs=(selected,)).plan
+    after = folders.read_plan("ghost", revision=result["members"]["revision"], source_runs=(selected,)).plan
     base = project.documents["reach-model"].payload["interior"]
     restored = after.selected_definitions[selected].payload["trial_documents"]["model"]["interior"]
     assert list(restored["components"]) == list(base["components"])

@@ -7,12 +7,14 @@ from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
 from enum import StrEnum
 from functools import cached_property, partial
-from typing import TYPE_CHECKING, Any, cast
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from pydantic import JsonValue, ValidationError
 from pydantic_core import to_json, to_jsonable_python
 
 from feedbax._recent import Recent
+from feedbax.contracts.code_validity import SourcePath
 from feedbax.contracts.base import diagnostic_detail, sha256_bytes, validation_failures
 from feedbax.contracts.expression_values import TextSpan
 from feedbax.contracts.identity import content_key, read_payload
@@ -52,9 +54,10 @@ from feedbax.contracts.project import (
     member_name,
 )
 from feedbax.contracts.project_inputs import (
-    InitialModelReference, InputBinding, LoadedModelReference, ObjectiveDocumentReference, SelectedAxisValueProblem,
-    TaskDocumentReference, document_member_keys, document_subject,
+    InitialModelReference, InputBinding, LoadedModelReference, ObjectiveDocumentReference, SelectedAxisValue,
+    SelectedAxisValueProblem, TaskDocumentReference, document_member_keys, document_subject,
 )
+from feedbax.contracts.refusal import Name, Place, Refusal, declared_refusals
 from feedbax.contracts.project_sources import (
     ExpressionSources,
     expression_source_leaves,
@@ -171,6 +174,50 @@ class ProjectDiagnostic:
     """The unavailable package of a ``MISSING_PACKAGE`` or ``PACKAGE_UNAVAILABLE`` Problem."""
 
 
+class SelectionValueMissing(Refusal, code="selection_value_missing", text="{axis} no longer has {label}."):
+    """A selection names a value its axis no longer has; ``remaining`` are the values it has."""
+
+    axis: Name
+    label: Name
+    """The missing value's name when it was selected."""
+    clause: int
+    missing: SelectedAxisValue
+    remaining: tuple[SelectedAxisValue, ...]
+
+
+def diagnostic_refusal(diagnostic: ProjectDiagnostic, *, declaration: str) -> Refusal:
+    """The refusal a ``diagnostic`` states: its code, its sentence as ``detail``, and its place."""
+    from feedbax.contracts.model_origin import ModelProductKey
+    from feedbax.contracts.studio_place import definition_place, path_parts
+
+    source = f"steps/{diagnostic.step}.json" if diagnostic.step else declaration
+    # A document that is gone holds no place; its Problem is placed at the slot that names it.
+    held = None if diagnostic.document == diagnostic.missing_subject else diagnostic.document
+    at = Place(
+        variant=diagnostic.variant, step=diagnostic.step, row=diagnostic.row, path=diagnostic.path or None,
+        part=definition_place(
+            path_parts(diagnostic.path), lambda _slot: held,
+            element=diagnostic.element, element_name=diagnostic.element_name, member=diagnostic.model_address,
+            variation=lambda _name: diagnostic.variation_target, held_path=diagnostic.document_path,
+        ) if diagnostic.step else None,
+        document_pointer=diagnostic.document_path, file=diagnostic.authored_file or source,
+        pointer=diagnostic.authored_path, span=diagnostic.span,
+    )
+    if (selection := diagnostic.selection_value) is not None:
+        return SelectionValueMissing(
+            axis=selection.axis, label=selection.missing.label, clause=selection.clause_index,
+            missing=selection.missing, remaining=tuple(selection.remaining), at=at,
+        )
+    parameters: dict[str, object] = {"detail": diagnostic.detail}
+    if diagnostic.missing_subject is not None:
+        parameters["missing_subject"] = diagnostic.missing_subject
+    if diagnostic.package is not None:
+        parameters["package"] = diagnostic.package
+    if diagnostic.blocked_by is not None:
+        parameters["blocked_by"] = ModelProductKey.model_validate(diagnostic.blocked_by, from_attributes=True)
+    return declared_refusals()[diagnostic.code].model_validate(parameters | {"at": at})
+
+
 @dataclass(frozen=True)
 class ResolvedStep:
     name: str
@@ -254,6 +301,11 @@ class TerminalTrainSource:
     train: DocumentTrainingRequestSpec
 
 
+def projection_path(source: ImportedModelSource) -> str:
+    """Where under a project's folder the Model ``source`` pins is kept beside its archive."""
+    return f"models/{source.model.sha256}.model.json"
+
+
 @dataclass(frozen=True)
 class LoadedModelRead:
     """The immutable source and the project's location for recovering its portable assets."""
@@ -261,6 +313,16 @@ class LoadedModelRead:
     document: str
     archive: str
     source: ImportedModelSource
+
+    @property
+    def projection(self) -> str:
+        """The project's asset that holds the Model the source pins."""
+        return projection_path(self.source)
+
+    @property
+    def assets(self) -> tuple[str, str]:
+        """The files under the project's folder the source is recovered from when the Store lacks its bytes."""
+        return self.archive, self.projection
 
     def __hash__(self) -> int:
         source = self.source
@@ -275,6 +337,42 @@ class ResolvedImportedModel:
 
 
 _NOT_AN_INPUT = {"input": False}
+
+FILE_READERS = frozenset({"external", "figure_external"})
+"""The readers whose names are files under the project's folder; every other input reader reads the Store."""
+PINNED_READERS = frozenset({"imported_model"})
+"""The Store readers whose key fixes what a read returns, so that only a failure can read differently later; a
+failure recovers from the key's ``assets``, files under the project's folder."""
+
+type FileRead = SourcePath | Path
+"""Where a file a compile read is: by scope and path under a known root, else by its absolute path."""
+
+
+class FileFailure(StrEnum):
+    """Why a file could not be read."""
+
+    ABSENT = "absent"
+    UNREADABLE = "unreadable"
+    OUTSIDE = "outside"
+    """Outside the directory the project's file readers may read, or inside its Store."""
+
+
+type FileObservation = str | FileFailure
+"""A file's content digest, or why it could not be read."""
+
+
+class PlanFiles(Protocol):
+    """Where the files the readers of `FILE_READERS` and the assets of `PINNED_READERS` name are, and what each
+    holds now, under the authority the file readers apply."""
+
+    def locate(self, name: str) -> FileRead:
+        """The file a reader reads for ``name``, a path under the project's folder; asked before the reader reads it,
+        so that a change made after is one the caller learns of."""
+        ...
+
+    def observe(self, file: FileRead) -> FileObservation:
+        """``file``'s content digest now, or why it cannot be read."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -292,6 +390,8 @@ class BaseReaders:
     terminal_train: Callable[[str], TerminalTrainSource | None] | None = None
     imported_model: Callable[[LoadedModelRead], ResolvedImportedModel] | None = None
     stored_regions: StoredRegionResolver | None = field(default=None, metadata=_NOT_AN_INPUT)
+    files: PlanFiles | None = field(default=None, metadata=_NOT_AN_INPUT)
+    """Where the file readers' names are, which a compile that keeps its work records each file read by."""
 
     def inputs(self) -> dict[str, Callable[[Any], Any]]:
         """The readers of what a compile reads from outside the project, by field: every reader but those marked

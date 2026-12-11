@@ -19,7 +19,7 @@ from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, Stor
 from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID, StoredTaskDocument
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_storage import stored_project_value
-from feedbax.planner.project_plan import ProjectPlanMemo, RunKey, compile_project
+from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.contracts.studio_trials import StudioDocumentChoice, StudioTrialAuthoring
 from feedbax.contracts.request_identity import decode_request
 from feedbax.examples import load_shipped_projects
@@ -36,6 +36,7 @@ from tests.support.python_task import reaching_python_task  # noqa: F401
 from tests.support.plugins.reaching_task import REACHING_TASK, ReachingParameters, reaching_document
 from tests.support.studio_trial_authoring import python_project
 from tests.support.application_registry import application_registries
+from tests.support.incremental_compile import Incremental
 
 pytestmark = pytest.mark.usefixtures("reaching_python_task")
 
@@ -595,13 +596,13 @@ def test_memoized_plan_uses_supplied_python_tasks():
     registry.seal()
     raw["documents"]["task"]["payload"]["type"] = "test.reaching"
     project = Project.model_validate(raw)
-    memo = ProjectPlanMemo()
+    incremental = Incremental()
     expected = compile_project(project, application_registries(python_tasks=registry))
-    actual = compile_project(project, application_registries(python_tasks=registry), memo=memo)
+    actual = incremental(project, application_registries(python_tasks=registry))
     assert not actual.diagnostics
     assert len(actual.runs) == 1
     assert actual == expected
-    (unresolved,) = compile_project(project, application_registries(), memo=memo).runs
+    (unresolved,) = incremental(project, application_registries()).runs
     assert unresolved.admission_problem is not None
     assert unresolved.admission_problem.path == "/trial_documents/python_task/type"
 
@@ -1144,7 +1145,7 @@ def test_whole_step_weight_sweep_writes_without_asking_about_its_new_rows(tmp_pa
         assert answer["files"] and not answer.get("store_choices"), answer
         saved = client.patch(route, json={"revision": revision, "files": answer["files"]})
         assert saved.status_code == 200, saved.text
-        axes = saved.json()["project"]["steps"]["train"]["sweep"]["axes"]
+        axes = saved.json()["steps"]["train"]["sweep"]["axes"]
         assert list(axes) == ["effort-weight"]
         assert "label" not in axes["effort-weight"]
         plan = folders.read_plan("weight", revision=saved.json()["revision"]).plan
@@ -1723,9 +1724,9 @@ def test_expression_menu_reuses_the_exact_projected_pairing(tmp_path, monkeypatc
         assert menu(field="/unknown").status_code == 422
         expired = menu(run=run | {"step": "other"})
         assert expired.status_code == 409
-        assert expired.json()["detail"]["code"] == "trial_view_unavailable"
+        assert expired.json() == {"refusals": [{"code": "trial_view_unavailable"}]}
         stale = menu(revision="0" * 64)
-        assert stale.status_code == 409 and stale.json()["detail"]["current"] == revision
+        assert stale.status_code == 409 and stale.json()["refusals"][0]["current"] == revision
 
 
 def _stored_editor_project():

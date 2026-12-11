@@ -64,7 +64,7 @@ test("a port's + asks for a term on that port, and a refusal lands on the port",
     const body = route.request().postDataJSON() as StudioTrialAuthoringRequest;
     if (body.change?.kind !== 'relate') return route.fallback();
     relates.push(body);
-    return route.fulfill({ status: 422, json: { detail: 'The Objective reads no signal here.' } });
+    return route.fulfill({ status: 422, json: { refusals: [{ code: 'invalid_delta', detail: 'The Objective reads no signal here.' }] } });
   });
 
   await page.goto(`/?project=${snapshot.project_id}`);

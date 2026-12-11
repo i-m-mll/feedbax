@@ -29,5 +29,5 @@ def report_project() -> Project:
     return project
 
 
-def _compile(project, operations, memo=None):
-    return compile_project(project, application_registries(operations=operations), source_runs=(_REPORT,), memo=memo)
+def _compile(project, operations, compile=compile_project):
+    return compile(project, application_registries(operations=operations), source_runs=(_REPORT,))

@@ -48,7 +48,7 @@ test('a Shift-drag box selects the cards it covers', async ({ page, request }) =
 
 type Applied = Extract<ModelEditResponse['result'], { status: 'applied' }>;
 const components = (result: ModelEditResponse['result']) =>
-  Object.keys(payloadOf((result as Applied).snapshot, 'point-mass', modelDocumentSchemaId).interior.components ?? {}).sort();
+  Object.keys(payloadOf((result as Applied).members, 'point-mass', modelDocumentSchemaId).interior.components ?? {}).sort();
 
 test('Delete removes the wired cards Duplicate just made', async ({ page, request }) => {
   const { model, errors, edit, saved } = await openModel(page, request);
@@ -61,7 +61,7 @@ test('Delete removes the wired cards Duplicate just made', async ({ page, reques
   const removed = edit();
   await page.keyboard.press('Backspace');
   const remove = (await (await removed).json() as ModelEditResponse).result;
-  expect(remove.status, remove.status === 'refused' ? remove.problem.detail : '').toBe('applied');
+  expect(remove.status).toBe('applied');
   expect(components(duplicate)).toHaveLength(2 * saved.length);
   expect(components(remove)).toEqual(saved);
   expect(errors).toEqual([]);
@@ -177,7 +177,7 @@ test('a delay is a square where its wire turns dashed, and drags to another wire
   const moved = edit();
   await page.mouse.up();
   const { result } = await (await moved).json() as ModelEditResponse;
-  expect(result.status, result.status === 'refused' ? result.problem.detail : '').toBe('applied');
+  expect(result.status).toBe('applied');
   await expect.poll(() => onSquare('decode'), { message: 'The decode wire turns dashed at the square' }).toBe(true);
   expect(await dashStart(model, 'feedback')).toBeUndefined();
   expect(errors).toEqual([]);
@@ -195,7 +195,7 @@ test('Add Hold puts a Hold on the selected wire', async ({ page, request }) => {
   const response = await added;
   expect(response.request().postDataJSON().command.operation.difference.attachment).toMatchObject({ kind: 'hold' });
   const { result } = await response.json() as ModelEditResponse;
-  expect(result.status, result.status === 'refused' ? result.problem.detail : '').toBe('applied');
+  expect(result.status).toBe('applied');
   await expect(model.getByRole('button', { name: 'Attachment Hold', exact: true })).toBeVisible();
   expect(errors).toEqual([]);
 });

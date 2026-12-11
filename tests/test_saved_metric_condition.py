@@ -12,7 +12,7 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
-from tests.support.host import job_row, token, wait_until
+from tests.support.host import job_row, token, wait_until, stream_start
 from tests.support.saved_project import save_project
 from tests.support.saved_update_series import definition
 from tests.support.application_registry import new_application_registry_bundle
@@ -118,7 +118,7 @@ def test_final_metric_condition_excludes_one_replicated_candidate(inline_host, t
         else:
             assert result["state"] == "not_chosen", result["outcome"]
             assert rows[run.key].status is JobStatus.NOT_CHOSEN
-            assert not any(event["kind"] == "assigned" for event in inline_host.events(projects=[saved.project_id], limit=1000)["events"]
+            assert not any(event["kind"] == "assigned" for event in inline_host.events(stream_start(inline_host), projects=[saved.project_id], limit=1000)["events"]
                            if event["job_id"] == result["id"])
         assert metric_condition_holds(
             run.inputs["subject"].member.reference.conditions, lambda _: 0.1,

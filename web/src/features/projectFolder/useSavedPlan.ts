@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchPlanStep, fetchPlanStructure, fetchSavedTrainRuns } from '@/api/jobs';
-import { useFollowingQuery } from '@/hooks/useFollowingQuery';
+import { ApiRequestError, refusalMessage } from '@/api/request';
 import type {
-  Project, StudioPlanCheckFailed, StudioPlanStepAddress, StudioPlanStepChecked, StudioPlanStepCompiled, StudioPlanStructure, StudioSavedTrainRuns,
+  Project, Refusal, StudioPlanCheckFailed, StudioPlanStepAddress, StudioPlanStepChecked, StudioPlanStepCompiled, StudioPlanStructure, StudioSavedTrainRuns,
 } from '@/generated/studioContracts';
 import type { ProjectEditController } from './projectEditController';
 import { useLastSeen } from './lastSeen';
@@ -14,7 +14,6 @@ import {
 import type { DrawnPlan, PendingStep, PlanSource } from './projectWindowPlan';
 import { useRunDetails } from './runDetails';
 import { planWithKeptResults, planWithLastSeen, planWithUnchecked, type ShownPlan } from './shownPlan';
-import { studioName, studioReason } from '@/components/activity/studioVocabulary';
 import type { StepCheck } from './runReadiness';
 
 const planKey = (project: string, revision: string) => ['saved-train-runs', project, revision] as const;
@@ -28,22 +27,36 @@ const nonePending: ReadonlyMap<string, PendingStep> = new Map();
 type PlanCheck = StudioPlanStepChecked | StudioPlanCheckFailed;
 
 const withCheck = (runs: StudioSavedTrainRuns, event: PlanCheck) =>
-  'code' in event ? withCheckFailed(runs, event) : withStepChecked(runs, event);
+  'steps' in event ? withCheckFailed(runs, event) : withStepChecked(runs, event);
 
 /** Whether every step of `runs` is checked: none is pending, and no step's latest check failed. */
 const checkedWhole = (runs: StudioSavedTrainRuns) => !runs.pending?.length && !runs.failed?.length;
 
-/** The code of a check that failed for another reason than the Host's. */
-const checkFailed = 'check_failed';
+/** The Problem of a step whose check failed for a defect of Studio's backend, which the log holds under its ref. */
+const checkFailed = 'check_failed' as const;
 
-/** `plan` with a Problem on each step of `runs` whose check failed for another reason than the Host's. */
+const placed = ({ at }: Refusal) => !!at && Object.keys(at).length > 0;
+
+/** The refusals the checks of `runs` met, each once; those that name a place, and those that do not. */
+function checkRefusals(runs: StudioSavedTrainRuns | undefined) {
+  const found = new Map<string, Refusal>();
+  for (const refusal of runs?.failed?.flatMap(({ refusals }) => refusals ?? []) ?? []) found.set(JSON.stringify(refusal), refusal);
+  const refusals = [...found.values()];
+  return { placed: refusals.filter(placed), unplaced: refusals.filter((refusal) => !placed(refusal)) };
+}
+
+/**
+ * `plan` with the Problems of the checks of `runs` that failed: a refusal that names a place, on that place, and a
+ * defect's `check_failed` on each step it failed.
+ */
 function withCheckProblems(plan: ShownPlan, runs: StudioSavedTrainRuns): ShownPlan {
-  const failed = runs.failed?.filter(({ code }) => code === checkFailed) ?? [];
-  if (!failed.length || !plan.window_map) return plan;
-  return { ...plan, window_map: { ...plan.window_map, problems: [...plan.window_map.problems, ...failed.map(({ variant, step_id }) => ({
-    code: checkFailed, detail: studioReason('unavailable', studioName('status')),
-    place: null, path: '', step: step_id, variant, row: null,
-  }))] } };
+  const defects = runs.failed?.filter(({ defect }) => defect != null) ?? [];
+  const problems = [
+    ...checkRefusals(runs).placed,
+    ...defects.map(({ variant, step_id }) => ({ code: checkFailed, at: { step: step_id, variant } })),
+  ];
+  if (!problems.length || !plan.window_map) return plan;
+  return { ...plan, window_map: { ...plan.window_map, problems: [...plan.window_map.problems, ...problems] } };
 }
 
 /** Whether `plan` holds `id`, a step's `stepAddressId`, compiled. */
@@ -68,8 +81,9 @@ function namesAll(names: VariantNames, { window_map: { variants, steps } }: Stud
  * the others `pending`. Each step's checked share arrives as a `plan_step_checked` event, and a failed check as a
  * `plan_check_failed` event naming its steps, each numbered by its check; the reply keeps, per step, what has the
  * highest number seen, whether from a reply or an event. Until a step is checked its runs are drawn as below, from the
- * structure. A step whose check failed keeps the statuses the window drew, as last seen; a Host error is stated as a
- * failed read of the results, and any other failure as a Problem on the step. A new event connection may reach another backend process, whose numbers start again: the reply is read
+ * structure. A step whose check failed keeps the statuses the window drew, as last seen; a refusal that names a place is a
+ * Problem on that place, one that names none is stated once as a failed read of the results, and a defect is a Problem on
+ * the step. A new event connection may reach another backend process, whose numbers start again: the reply is read
  * again and the events held so far are dropped.
  *
  * What is shown reads `shown`, with `project`, the project it was compiled from, and `names`, the labels that
@@ -130,7 +144,7 @@ export interface SavedPlan {
 }
 
 export function useSavedPlan(editor: ProjectEditController): SavedPlan {
-  const { saved, planVersion } = useSyncExternalStore(editor.subscribe, editor.getSnapshot);
+  const { saved } = useSyncExternalStore(editor.subscribe, editor.getSnapshot);
   const queries = useQueryClient();
   /**
    * Each kept revision's latest check of each step that arrived as an event, a share or a failure, by `stepAddressId`.
@@ -141,12 +155,12 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
     const reply = await fetchSavedTrainRuns(project, revision, signal);
     return [...checks.current.get(revision)?.values() ?? []].reduce(withCheck, reply);
   }, []);
-  const query = useFollowingQuery({
+  const query = useQuery({
     queryKey: planKey(saved.project_id, saved.revision),
     queryFn: ({ signal }) => readChecked(saved.project_id, saved.revision, signal),
     placeholderData: keepPreviousData,
     gcTime: 0,
-  }, String(planVersion));
+  });
   const { project_id: projectId, revision, project, variant_names: names } = saved;
   /** How many times the event connection has opened. */
   const connections = useRef(0);
@@ -230,9 +244,12 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
     return checked ? withCheckProblems(withCheckedSteps(kept, checked), checked) : kept;
   }, [complete, full, checked, planned]);
   const { detailed: now, show: showDetails } = useRunDetails(projectId, results);
-  /** A Host error that a step's check met: about the Host, so stated once, as a failed read of the results is. */
-  const hostCode = checked?.failed?.find(({ code }) => code !== checkFailed)?.code;
-  const hostFailure = useMemo(() => hostCode === undefined ? null : new Error(hostCode), [hostCode]);
+  /** The refusals that a step's check met without naming a place: about the Host, so stated once, as a failed read of the results is. */
+  const unplacedKey = useMemo(() => JSON.stringify(checkRefusals(checked).unplaced), [checked]);
+  const hostFailure = useMemo(() => {
+    const refusals = JSON.parse(unplacedKey) as Refusal[];
+    return refusals.length ? new ApiRequestError('http', '/api/events', refusalMessage(refusals), { refusals }) : null;
+  }, [unplacedKey]);
   const latest = useRef<{ shown: ShownPlan; project: Project; names: VariantNames }>(undefined);
   if (now) latest.current = { shown: now, project, names };
   const error = now || structure.isPending ? null : query.error;

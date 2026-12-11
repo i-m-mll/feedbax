@@ -101,7 +101,7 @@ def test_an_order_edit_writes_and_replays_the_typed_member_order(study):
     after = response.json()
     written = path.read_bytes()
     assert list(json.loads(written)["payload"]["terms"]) == ["last", "first", "second"]
-    assert list(after["project"]["documents"]["loss"]["payload"]["terms"]) == ["last", "first", "second"]
+    assert list(after["documents"]["loss"]["payload"]["terms"]) == ["last", "first", "second"]
     assert before["revision"] != after["revision"]
 
     for current, desired, data in [(after, before, original), (before, after, written)]:
@@ -117,16 +117,23 @@ def test_order_can_name_model_ports_and_address_keyed_task_links(study):
     _, client = study
     model = _patch(client, _snapshot(client), "document", "model", _order("/payload/ports/inputs", "last"))
     assert model.status_code == 200, model.text
-    assert list(model.json()["project"]["documents"]["model"]["payload"]["ports"]["inputs"]) == ["last", "first"]
+    assert list(model.json()["documents"]["model"]["payload"]["ports"]["inputs"]) == ["last", "first"]
 
     task = _patch(client, model.json(), "document", "task", _order("/payload/links", MODEL_LINKS[1]))
     assert task.status_code == 200, task.text
-    assert list(task.json()["project"]["documents"]["task"]["payload"]["links"]) == MODEL_LINKS[::-1]
+    assert list(task.json()["documents"]["task"]["payload"]["links"]) == MODEL_LINKS[::-1]
+
+
+@pytest.mark.parametrize("order", [("last", "last"), (" ",)])
+def test_an_order_that_fails_its_contract_is_a_defect_and_writes_nothing(study, order):
+    _, client = study
+    before = _snapshot(client)
+    response = _patch(client, before, "document", "loss", _order("/payload/terms", *order))
+    assert set(response.json()) == {"defect"}, response.text
+    assert _snapshot(client)["revision"] == before["revision"]
 
 
 @pytest.mark.parametrize(("kind", "name", "edits"), [
-    ("document", "loss", [_order("/payload/terms", "last", "last")]),
-    ("document", "loss", [_order("/payload/terms", " ")]),
     ("document", "loss", [_order("/payload/terms/first", "measure")]),
     ("document", "loss", [_order("/payloads/terms", "last")]),
     ("document", "model", [_order("/payload/ports/outputs", "missing")]),
@@ -155,5 +162,5 @@ def test_ordinary_authored_array_insertion_is_still_available(study):
         "op": "add", "path": "/payload/settings/schedule/weights/0", "value": 0,
     })
     assert response.status_code == 200, response.text
-    schedule = response.json()["project"]["documents"]["training"]["payload"]["settings"]["schedule"]
+    schedule = response.json()["documents"]["training"]["payload"]["settings"]["schedule"]
     assert schedule["weights"] == [0, 1, 2]

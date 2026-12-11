@@ -11,7 +11,7 @@ import { longReplicateNames, planarAndFlat, refusedException, sceneModels } from
 import { scanStudio } from './fixtures/studioAccessibility';
 import { tabTo } from './fixtures/studioKeyboard';
 import { trainPlan } from './fixtures/stored';
-import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
+import { studioName, studioProblemDetail, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 import { readSaved, runsPanel, runsTable, tab, windowInspector } from './fixtures/page';
 
 const rejectedDeclarations = [
@@ -46,8 +46,8 @@ for (const malformed of rejectedDeclarations) {
 
     const refused = await open(brokenId);
     expect(refused.status()).toBe(422);
-    const { detail } = await refused.json() as { detail: string };
-    expect(detail).toContain(declaration);
+    const [{ detail, at }] = (await refused.json() as { refusals: [{ detail: string; at: { file: string } }] }).refusals;
+    expect(at.file).toContain(declaration);
     expect(detail).toContain(malformed.field);
     if (malformed.hidden) {
       expect(detail).not.toContain(malformed.hidden);
@@ -55,7 +55,7 @@ for (const malformed of rejectedDeclarations) {
     }
     const alert = page.getByRole('alert');
     await expect(alert).toBeVisible();
-    await expect(alert).toHaveText(detail);
+    await expect(alert).toContainText(detail);
 
     expect((await open(projectId)).status()).toBe(200);
     await expect(heading).toBeVisible();
@@ -70,7 +70,7 @@ test('a failed Task read retries in its slot without disturbing Runs', async ({ 
   const waiting = new Promise<void>((resolve) => { resume = resolve; });
   await page.route(routePath, async (route) => {
     await waiting;
-    await route.fulfill({ status: 500, json: { detail: 'private Task implementation detail' } });
+    await route.fulfill({ status: 500, json: { defect: '0badc0de' } });
   }, { times: 1 });
   try {
     await page.goto('/?project=' + snapshot.project_id);
@@ -454,7 +454,7 @@ test('mounted Scene owns its drawer and inspector and Problems matches the saved
   // backend (about 5-8 s cold, 0.5 s warm), so this read waits on that real cost.
   const { window_map } = await trainPlan(request, projectPath, snapshot.revision);
   const problems = window_map!.problems;
-  const brokenProblems = problems.filter(({ step }) => step === 'broken');
+  const brokenProblems = problems.filter(({ at }) => at?.step === 'broken');
   expect(brokenProblems.length, JSON.stringify(window_map!.steps)).toBeGreaterThan(0);
   expect(window_map!.steps.find(({ step_id }) => step_id === 'broken')?.status_counts).toEqual({ cannot_run: 1 });
   expect(window_map!.rows.filter(({ key }) => key.step === 'rowless')).toHaveLength(0);
@@ -550,9 +550,9 @@ test('mounted Scene owns its drawer and inspector and Problems matches the saved
 
   // Catches a Model drawn at rest for a trial that cannot pose it, with nothing on its row saying why.
   const mechanics = drawer.getByRole('tree', { name: studioName('outline') }).getByRole('treeitem', { name: /^Mechanics/ });
-  const [problem] = problems.filter(({ step }) => step === 'train');
+  const [problem] = problems.filter(({ at }) => at?.step === 'train');
   await scene.focus();
-  await expect(mechanics.getByRole('img', { name: problem.detail, exact: true })).toBeVisible();
+  await expect(mechanics.getByRole('img', { name: studioProblemDetail(problem), exact: true })).toBeVisible();
   await expect(page.getByRole('complementary', { name: studioName('windowInspector') })).toContainText('upper.proximal');
   await mapStep(page, 'single').click();
   await expect(scene.locator('header')).toContainText('Single');

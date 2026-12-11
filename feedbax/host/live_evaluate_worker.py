@@ -13,6 +13,7 @@ from feedbax.contracts.artifact_custody import ContentRetentionTarget, ContentRo
 from feedbax.contracts.live_evaluate import (
     LIVE_EVALUATE_POINT, FailedEvaluationPoint, LiveEvaluationPoint, ScoredEvaluationPoint, live_point_root_id,
 )
+from feedbax.contracts.request_refs import ProductRef
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -55,7 +56,7 @@ def live_evaluation_callback(
     _, params, subject = decode_rollout_request(request.request_id, raw_request)
     if (
         request.project_id != launch.project_id or request.manifest_root != launch.manifest_root
-        or subject != request.canonical_request.checkpoint or subject.request_id != launch.request_id
+        or not isinstance(subject, ProductRef) or subject.request_id != launch.request_id
         or params.variation or assignment["producer_job_id"] != delivery.job_id
     ):
         raise ValueError("Live Evaluate assignment differs from its admitted Train.")

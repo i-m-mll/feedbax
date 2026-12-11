@@ -3,9 +3,10 @@ import type { ResultStatus, SeenRun } from '@/components/ui/StatusMark';
 import type {
   ValueType,
   CodeDifference, EnvironmentDifference, RegistryBinding, StudioActivityJob, StudioEvaluateValueSource, VersionNotice,
-  StudioDefinitionChange, StudioPlanReviewSource, StudioProjectWindowMapProblem, StudioEvaluationResultDetail,
-  StudioSavedTrainChange, ValidityReason, RunPodAccountProblem, GuardViolation,
+  StudioDefinitionChange, StudioPlanReviewSource, StudioEvaluationResultDetail,
+  StudioSavedTrainChange, ValidityReason, RunPodAccountProblem, GuardViolation, Place, Refusal, RefusalSlot, RefusalText,
 } from '@/generated/studioContracts';
+import { refusalTexts } from '@/generated/studioContracts';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 import type { ValueKind } from '@/components/values/fieldModel';
 import vocabulary from './vocabulary.json';
@@ -156,15 +157,49 @@ export function studioFormatParts<T>(id: keyof typeof vocabulary.format, values:
   });
 }
 
+/** `template` with each `{slot}` replaced by what `value` gives for its name. */
+function fillTemplate(template: string, value: (slot: string) => string) {
+  return template.replace(/\{([A-Za-z]+)\}/g, (_, slot: string) => value(slot));
+}
+
 export function studioFormat(
   id: keyof typeof vocabulary.format,
   values: Readonly<Record<string, string | number>> = {},
 ) {
-  return vocabulary.format[id].replace(/\{([A-Za-z]+)\}/g, (_, key: string) => {
+  return fillTemplate(vocabulary.format[id], (key) => {
     const value = values[key];
     if (value === undefined) throw new Error(`Missing Studio format value ${key} for ${id}`);
     return String(value);
   });
+}
+
+/** How a caller draws what a refusal names that Studio shows by a label: a place or a run, or a key. */
+export type RefusalLabel = (named: Place | string) => string;
+
+function refusalValue(slot: RefusalSlot, value: unknown, label: RefusalLabel): string {
+  if (Array.isArray(value)) return value.map((item) => refusalValue(slot, item, label)).join(', ');
+  switch (slot) {
+    case 'authored': return `“${String(value)}”`;
+    case 'place': case 'run': return label(value as Place);
+    case 'key': return label(String(value));
+    case 'literal': return humanizeLabel(String(value));
+    case 'number': case 'name': case 'server': return String(value);
+    case 'record': throw new Error('A refusal text names no record');
+  }
+}
+
+/** A refusal's text from its declaration, each place, run and key drawn by `label`. */
+export function formatRefusal(text: RefusalText, refusal: Readonly<Record<string, unknown>>, label: RefusalLabel) {
+  return fillTemplate(text.template, (slot) => {
+    const kind = text.slots[slot];
+    if (kind === undefined || !(slot in refusal)) throw new Error(`Missing refusal value ${slot}`);
+    return refusalValue(kind, refusal[slot], label);
+  });
+}
+
+/** What a refusal says, in Studio's words, each place, run and key it names drawn by `label`. */
+export function refusalText(refusal: Refusal, label: RefusalLabel) {
+  return formatRefusal(refusalTexts[refusal.code], refusal, label);
 }
 
 export function studioCountOf(count: number, total: number) {
@@ -282,7 +317,7 @@ export function studioReason(id: StudioReasonId, value: string) {
 }
 
 /** The place in a step's definition that a reason or problem names. */
-export type StudioPlace = NonNullable<StudioProjectWindowMapProblem['place']>;
+export type StudioPlace = NonNullable<Place['part']>;
 
 /** The name of a place, as its link draws it. */
 export function studioPlaceName(place: StudioPlace | null) {
@@ -321,20 +356,32 @@ export function studioPlaceIsDocument(place: StudioPlace | null): boolean {
  * The name of what a problem is about: its place when that names a field, else the deepest field of its document it
  * points into, labelled as Studio labels a field. A pointer's index or encoded entry key is not a field.
  */
-export function studioProblemName({ place, document_path }: StudioProjectWindowMapProblem) {
-  const field = studioPlaceIsDocument(place)
-    ? document_path?.split('/').slice(1).filter((part) => /^[A-Za-z_]\w*$/.test(part)).at(-1) : undefined;
-  return field ? humanizeLabel(field) : studioPlaceName(place);
+export function studioProblemName({ at: { part = null, document_pointer } = {} }: Refusal) {
+  const field = studioPlaceIsDocument(part)
+    ? document_pointer?.split('/').slice(1).filter((name) => /^[A-Za-z_]\w*$/.test(name)).at(-1) : undefined;
+  return field ? humanizeLabel(field) : studioPlaceName(part);
+}
+
+/** A place a row's Problem names, by Studio's name for its part; a row's Problem names no key. */
+function problemLabel(named: Place | string) {
+  if (typeof named === 'string') throw new Error('A Problem names a key only through its caller');
+  return studioPlaceName(named.part ?? null);
 }
 
 /** What a problem says, in Studio's words where the plan states it by code. */
-export function studioProblemDetail({ code, detail, missing_subject }: StudioProjectWindowMapProblem) {
-  if (code === 'models_differ') return studioReason('modelsDiffer', studioName('subject'));
-  return code === 'unknown_row' && missing_subject ? studioReason('noBaseRow', missing_subject) : detail;
+export function studioProblemDetail(problem: Refusal) {
+  if (problem.code === 'models_differ') return studioReason('modelsDiffer', studioName('subject'));
+  if (problem.code === 'unknown_row' && problem.missing_subject) return studioReason('noBaseRow', problem.missing_subject);
+  return refusalText(problem, problemLabel);
+}
+
+/** The unavailable package a problem is about, when it is one. */
+export function problemPackage(problem: Refusal): string | undefined {
+  return 'package' in problem ? problem.package : undefined;
 }
 
 /** A problem as one line of text: the name of what it is about, then what it says. */
-export function studioProblemReason(problem: StudioProjectWindowMapProblem) {
+export function studioProblemReason(problem: Refusal) {
   return studioMentionReason(studioProblemName(problem), studioProblemDetail(problem));
 }
 
@@ -357,7 +404,7 @@ export function studioGuardReason({ values, update, holds }: GuardViolation) {
 /** A run's reason as one line of text, for its status tooltip. */
 export function studioRunReason({ openingReason, problems = [], change, reason }: {
   readonly openingReason?: string;
-  readonly problems?: readonly StudioProjectWindowMapProblem[];
+  readonly problems?: readonly Refusal[];
   readonly change?: StudioDefinitionChange | StudioSavedTrainChange;
   readonly reason?: string;
 }) {
