@@ -27,12 +27,13 @@ from feedbax.contracts.execution_target import SessionTarget, attempt_target
 from feedbax.contracts.live_evaluate import LIVE_EVALUATE_POINT
 from feedbax.contracts.outputs import light_kinds
 from feedbax.contracts.request_refs import (
-    BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, UpdateSeriesMember, is_synthesized_model_product,
+    BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, is_synthesized_model_product,
 )
 from feedbax.contracts.validation_placement import ValidationPlacement
 from feedbax.host import ladder, live_evaluate
 from feedbax.persistence.best_selection import Ranked, Waiting, rank_best
-from feedbax.persistence.checkpoint_selection import CheckpointSelection, requested_checkpoint_selection, selector_sha256, verify_selected_publication
+from feedbax.persistence.checkpoint_selection import CheckpointSelection, selector_sha256, verify_selected_publication
+from feedbax.persistence.outputs import launch_checkpoint
 from feedbax.persistence.completion import (
     CompletionFileError, completion_checkpoint,
     verify_completion_files,
@@ -1250,7 +1251,8 @@ class Store:
                         ):
                             raise MalformedCall("Invalid authenticated completion edge.")
                     try:
-                        selected = requested_checkpoint_selection(job["request"], job["launch"])
+                        reader = launch_checkpoint(job["request"], payload)
+                        selected = CheckpointSelection.of(reader[1], reader[0]) if reader is not None else None
                     except (OSError, ValueError, KeyError, TypeError) as exc:
                         raise Refused(StoreUnreadable(detail=str(exc))) from exc
                     checkpoint = canonical_request.get("checkpoint") if canonical_request is not None else None
@@ -2315,7 +2317,7 @@ class Store:
         else:
             launch = job["launch"]
             anchor = edge["job_id"]
-            selection = requested_checkpoint_selection(job["request"], launch)
+            selection = CheckpointSelection.of(launch_checkpoint(job["request"], launch["payload"])[1])
             tip = live_evaluate.pinned_tip(self.db, job["id"])
             if tip is None:
                 # Before delegation only the admitted root can receive the live owner.
@@ -3031,16 +3033,13 @@ class Store:
                     raise ValueError("The Analyze's waiting input names no Train checkpoint")
                 role, member, reference = exact
                 path = f"/inputs/{role}"
-                read = Read(reference.request_id, "checkpoint", Updates(
-                    reference.select.updates if isinstance(reference.select, UpdateSeriesMember)
-                    else (reference.select.batch,)
-                ))
+                read = checkpoint_read(reference)
             facts = CurrentCheckpoints(self, view, job["project"]).host_facts(read.producer)
             results = resolve(read, view, facts)
             pin = (
                 checkpoint_pin(read, results, view, gaps=series_gaps(reference), host=facts) if evaluate or train
                 else checkpoint_members(
-                    read, results, member.key, view, facts, series=isinstance(reference.select, UpdateSeriesMember),
+                    read, results, member.key, view, facts, series=series_gaps(reference),
                 )
             )
         except (OSError, KeyError, TypeError, ValueError) as error:
@@ -3051,7 +3050,7 @@ class Store:
         if isinstance(pin, Pending):
             return
         if isinstance(pin, UpdateNotSaved | ProducerHasNoResult) and can_still_publish(
-            read, results, view, facts, gaps=isinstance(reference.select, UpdateSeriesMember),
+            read, results, view, facts, gaps=series_gaps(reference),
         ):
             return
         if isinstance(pin, Refusal):
@@ -3175,7 +3174,7 @@ class Store:
                     self._resolve_checkpoint_edge(job, anchor, launch["payload"])
                     continue
                 try:
-                    selection = requested_checkpoint_selection(job["request"], launch)
+                    selection = CheckpointSelection.of(launch_checkpoint(job["request"], launch["payload"])[1])
                 except (CompletionFileError, OSError, KeyError, TypeError, ValueError) as error:
                     self.finished(job, {
                         "outcome": "blocked",
@@ -3204,7 +3203,7 @@ class Store:
                     self.finished(job, {"outcome": outcome, "error": error})
                 elif binding is not None:
                     try:
-                        binding = self._live_held(job, launch["payload"], selection, binding["checkpoint_selection"])
+                        binding = self._live_held(job, launch["payload"], binding["checkpoint_selection"])
                     except (CompletionFileError, OSError, KeyError, TypeError, ValueError) as error:
                         self.finished(job, {"outcome": "blocked", "error": {
                             "code": "dependency_corrupt", "message": str(error),
@@ -3217,18 +3216,18 @@ class Store:
                     )
                     self.append(job, "dependency_bound", binding)
 
-    def _live_held(self, job: sqlite3.Row, payload: dict, selection: CheckpointSelection, walked: dict) -> dict:
+    def _live_held(self, job: sqlite3.Row, payload: dict, walked: dict) -> dict:
         """A live Evaluate's binding once the attempt it followed has ended: its Train's publications as ``{held}``,
         with their closure, read through the resolver and required to be the publications the walk of that attempt's
         lineage selected, and the points the Evaluate scored beside them."""
         from feedbax.host.current_checkpoints import CurrentCheckpoints
-        from feedbax.persistence.outputs import Read, Updates, checkpoint_pin, resolve
+        from feedbax.persistence.outputs import checkpoint_pin, checkpoint_read, resolve, series_gaps
 
-        producer = payload["canonical_request"]["checkpoint"]["request_id"]
+        reference = launch_checkpoint(job["request"], payload)[1]
+        read = checkpoint_read(reference)
         view = self._success_view(payload["manifest_root"])
-        read = Read(producer, "checkpoint", Updates(selection.coordinates))
-        facts = CurrentCheckpoints(self, view, job["project"]).host_facts(producer)
-        pin = checkpoint_pin(read, resolve(read, view, facts), view, gaps=selection.allows_gaps, host=facts)
+        facts = CurrentCheckpoints(self, view, job["project"]).host_facts(read.producer)
+        pin = checkpoint_pin(read, resolve(read, view, facts), view, gaps=series_gaps(reference), host=facts)
         if not isinstance(pin, HeldTrainSubject) or [
             source.pointer.model_dump(mode="json") for source in pin.checkpoints
         ] != [member["checkpoint"] for member in walked["members"]]:

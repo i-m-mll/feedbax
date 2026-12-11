@@ -6,7 +6,8 @@ from pathlib import Path
 import sqlite3
 
 from feedbax.contracts.live_evaluate import LiveEvaluationObservation, LiveEvaluationPoint, ScoredEvaluationPoint
-from feedbax.persistence.checkpoint_selection import requested_checkpoint_selection, verify_selected_publication
+from feedbax.persistence.checkpoint_selection import CheckpointSelection, verify_selected_publication
+from feedbax.persistence.outputs import launch_checkpoint
 from feedbax.persistence.completion import CompletionFileError
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.jobs import JobReceipt, StudioEvaluationCheckpoint, StudioEvaluationObjectiveSeries
@@ -83,7 +84,8 @@ def authenticate_point(
 ) -> tuple[LiveEvaluationPoint, int]:
     point = LiveEvaluationPoint.model_validate(data)
     update = point.checkpoint.completed_updates
-    selection = requested_checkpoint_selection(owner["request"], json.loads(owner["launch"]))
+    reader = launch_checkpoint(owner["request"], json.loads(owner["launch"])["payload"])
+    selection = CheckpointSelection.of(reader[1]) if reader is not None else None
     if selection is None or update not in selection.coordinates or point.checkpoint.run_id != producer["id"]:
         raise CompletionFileError("Live Evaluate point differs from its assignment.")
     publication = db.execute(

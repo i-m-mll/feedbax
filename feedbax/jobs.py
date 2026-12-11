@@ -98,7 +98,7 @@ from feedbax.persistence.evidence import EvidenceSegment
 from feedbax.contracts.refusal import ProducerHasNoResult, Refusal, UpdateNotSaved
 from feedbax.persistence.outputs import (
     HostFacts, Last, Pending, Read, Updates, can_still_publish, checkpoint_members, checkpoint_pin, checkpoint_read,
-    resolve, series_gaps,
+    launch_checkpoint, resolve, series_gaps,
 )
 from feedbax.persistence.store_damage import inspect_without_recording
 from feedbax.result_accounts import EvaluationDetail, ResultView, project_best_subject
@@ -3436,9 +3436,11 @@ def _job_status(job: dict[str, Any], *, receipt_intact: bool) -> tuple[JobStatus
             selector = ((launch.get("payload") or {}).get("canonical_request") or {}).get("checkpoint")
             if selector and selector.get("kind") == "best_rank":
                 return JobStatus.QUEUED, "Waiting for all Best candidate Train results."
-            selection = (selector or {}).get("select")
-            if isinstance(selection, dict) and selection.get("kind") == "update_series":
-                updates = ", ".join(map(str, selection["updates"]))
+            reader = launch_checkpoint(job["request"], launch.get("payload") or {})
+            if reader is not None and series_gaps(reader[1]):
+                read = checkpoint_read(reader[1])
+                assert read is not None and isinstance(read.items, Updates)
+                updates = ", ".join(map(str, read.items.updates))
                 return JobStatus.QUEUED, f"Waiting for Train checkpoint selection (requested updates {updates})."
             return JobStatus.QUEUED, "Waiting for the Train checkpoint."
         return JobStatus.QUEUED, "Waiting for an evaluation slot." if evaluate else "Waiting for a training slot."

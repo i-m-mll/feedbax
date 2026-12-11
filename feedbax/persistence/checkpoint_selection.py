@@ -8,61 +8,33 @@ from hashlib import sha256
 import json
 from pathlib import Path, PurePosixPath
 
-from feedbax.checkpoint_coordinates import cadence_coordinates, finite_coordinates
-from feedbax.contracts.effective_success import (
-    RequestObject, exact_model_checkpoint_input,
-)
-from feedbax.contracts.request_refs import RequestId, UpdateSeriesMember
+from feedbax.contracts.request_refs import BatchSetMember, ProductRef, RequestId
 from feedbax.persistence.completion import CompletionFileError, completion_checkpoint, verify_completion_files
-from feedbax.persistence.stored_request import read_stored_request
+from feedbax.persistence.outputs import Updates, checkpoint_read, series_gaps
 
 
 @dataclass(frozen=True)
 class CheckpointSelection:
+    """What the walk of one attempt's lineage selects: the updates a reader reads, whether a Train must have
+    catalogued them, and whether an update not saved is a gap."""
+
     coordinates: tuple[int, ...]
     requires_catalog: bool
     allows_gaps: bool = False
     role: str = "subject"
     producer_request: RequestId | None = None
 
-
-def requested_checkpoint_selection(request: str, launch: dict) -> CheckpointSelection | None:
-    """Read the coordinate demand from the canonical input binding."""
-    payload = launch["payload"]
-    if request.startswith("analyze:") and "request" in payload:
-        from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-
-        reference = RequestObject.model_validate(payload["request"])
-        if reference.id != request:
-            raise ValueError("Analyze checkpoint request differs from its admitted request")
-        store = ImmutableArtifactBlobProvider(Path(payload["manifest_root"]))
-        exact = exact_model_checkpoint_input(read_stored_request(store, reference))
-        if exact is not None:
-            role, _, model = exact
-            series = isinstance(model.select, UpdateSeriesMember)
-            updates = model.select.updates if isinstance(model.select, UpdateSeriesMember) else (model.select.batch,)
-            return CheckpointSelection(
-                finite_coordinates(updates), False, allows_gaps=series,
-                role=role, producer_request=model.request_id,
-            )
-        return None
-    if request.startswith("evaluate:"):
-        binding = payload.get("canonical_request") or {}
-        selector = (binding.get("checkpoint") or {}).get("select")
-        if not isinstance(selector, dict):
+    @staticmethod
+    def of(reference: object, role: str = "subject") -> CheckpointSelection | None:
+        """The selection of a reader's reference to a Train's updates, from its read; None for any other reference."""
+        read = checkpoint_read(reference)
+        if read is None or not isinstance(read.items, Updates):
             return None
-        if selector.get("kind") == "batch":
-            return CheckpointSelection(finite_coordinates((selector["batch"],)), requires_catalog=False)
-        if selector.get("kind") == "update_series":
-            return CheckpointSelection(finite_coordinates(selector["updates"]), False, allows_gaps=True)
-        if selector.get("kind") == "batch_set":
-            coordinates = finite_coordinates(selector["batches"])
-            if (cadence := selector.get("cadence")) is not None and coordinates != cadence_coordinates(
-                cadence["every_k"], cadence["through"],
-            ):
-                raise ValueError("checkpoint batches differ from the bounded cadence")
-            return CheckpointSelection(coordinates, requires_catalog=True)
-    return None
+        assert isinstance(reference, ProductRef)
+        return CheckpointSelection(
+            read.items.updates, isinstance(reference.select, BatchSetMember), series_gaps(reference),
+            role=role, producer_request=read.producer,
+        )
 
 
 def selector_sha256(anchor: str, coordinates: Sequence[int]) -> str:
