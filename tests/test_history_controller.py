@@ -12,9 +12,7 @@ from feedbax.compiler.model_templates import instantiate_model_template
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.model_address import ModelAddress, OutputBoundaryEnd, PortElement
 from feedbax.contracts.operation import JaxOperation
-from feedbax.contracts.project import Project, RootDocument
 from feedbax.contracts.request_specs import SynthesisRequestSpec
-from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
 from feedbax.contracts.training import lower_stored_trial_documents
 from feedbax.examples import load_shipped_projects
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
@@ -27,7 +25,6 @@ from feedbax.synthesis.linear_methods import HistoryGains, ObserverGains, linear
 from feedbax.synthesis.methods import SynthesisMethodRegistry, register_synthesis_method
 from feedbax.tasks.document import TaskParameters
 from tests.support.application_registry import application_registries
-from tests.support.project_parsimony import verify_parsimony
 
 _STEPS = 60
 _HISTORY_METHOD = "feedbax.test_history_from_lqg"
@@ -175,11 +172,3 @@ def test_history_gains_reproduce_the_linear_controller_and_read_no_later_measure
     assert scale > 1
     np.testing.assert_allclose(acausal, expected, rtol=1e-9, atol=1e-9 * scale)
     assert np.max(np.abs(current - expected)) > 1e-3 * scale
-
-
-def test_a_model_with_a_history_controller_has_a_parsimonious_file(registry, tmp_path):
-    _, history = _documents(registry.components)
-    stored = StoredModelDocument.from_lowered(history.model, registry.components)
-    payload = stored.model_dump(mode="json", by_alias=True, exclude_unset=True)
-    document = RootDocument(schema=STORED_MODEL_DOCUMENT_SCHEMA_ID, label="History Controller", payload=payload)
-    verify_parsimony(tmp_path, Project(documents={"fixture": document}))

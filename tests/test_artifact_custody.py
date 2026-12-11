@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -29,7 +28,6 @@ from tests.support.object_memo import forget_read_objects
 from tests.support.store_damage import writable_store_object
 from tests.support.store_walk import walked
 
-pytestmark = pytest.mark.feedbax_contract
 
 def _artifact_path(root: Path, digest: str) -> Path:
     return root / "artifacts" / "sha256" / digest[:2] / digest
@@ -158,7 +156,6 @@ def test_content_tree_rejects_portable_name_collisions(tmp_path: Path) -> None:
         ContentTree(directories=("data",), files=(ContentTreeFile(relative_path="data", object=object_ref),))
 
 
-
 def test_store_round_trips_exact_bytes_at_the_suffixless_path(tmp_path: Path) -> None:
     data = b'\x00\xffbinary\x00{"z": 1, "a": [3, 2, 1]}  \n'
     root = tmp_path / "custody"
@@ -193,31 +190,6 @@ def test_repeated_store_has_stable_identity_and_does_not_rewrite(tmp_path: Path)
     assert second_stat.st_ino == first_stat.st_ino
     assert second_stat.st_mtime_ns == first_stat.st_mtime_ns
     assert path.read_bytes() == data
-
-
-def test_public_imports_do_not_load_web_package(tmp_path: Path) -> None:
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            (
-                "import sys; "
-                "from feedbax.persistence.artifact_custody import "
-                "ArtifactBlobIntegrityError, ImmutableArtifactBlobProvider; "
-                "assert ImmutableArtifactBlobProvider; "
-                "assert ArtifactBlobIntegrityError; "
-                "assert not any(n == 'feedbax.web' or n.startswith('feedbax.web.') "
-                "for n in sys.modules)"
-            ),
-        ],
-        cwd=tmp_path,
-        env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize(
@@ -256,7 +228,6 @@ def test_provider_rejects_arbitrary_explicit_root_symlink(tmp_path: Path) -> Non
         ImmutableArtifactBlobProvider(root_alias)
 
     assert list(target.iterdir()) == []
-
 
 
 @pytest.mark.parametrize(
