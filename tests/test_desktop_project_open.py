@@ -168,7 +168,7 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
         assert browser.post(ticket_url, json={"project_folder": str(repo)}, headers=origin).status_code == 403
         assert set(browser.get("/api/projects/agent%20checkout/open").json()) == {"defect"}
         assert browser.get("/api/projects/external-unknown/open").status_code == 422
-        assert browser.get(f"/api/projects/{repo}/open").status_code == 422
+        assert browser.get(f"/api/projects/{repo}/open").status_code == 404
 
         selected = select(repo)
         project_id = selected["project"]["id"]

@@ -2214,10 +2214,13 @@ class ProjectFolder:
         )
 
     def read_authored_snapshot(
-        self, project_id: str, *, revision: str | None, declaration: str | None = None,
+        self, project_id: str, *, revision: str | None, declaration: str | None = None, exact: bool = False,
     ) -> TextProject:
-        """Freeze the exact authored files under the project folder's read lock."""
-        return self._read_authored_snapshot(self._folder(project_id), revision=revision, declaration=declaration)
+        """Freeze the authored files under the project folder's read lock: as the file source last told of them, or,
+        ``exact``, as they are now, for a decision that starts work."""
+        return self._read_authored_snapshot(
+            self._folder(project_id), revision=revision, declaration=declaration, exact=exact,
+        )
 
     def _read_authored_snapshot(
         self, location: ProjectFolderLocation, *, revision: str | None, declaration: str | None, exact: bool = False,

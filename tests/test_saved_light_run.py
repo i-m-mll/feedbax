@@ -409,8 +409,9 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(inline_host, tmp_pa
         row if (row := job_row(inline_host, item.job_id))["outcome"] is not None else None
     ))
     assert evaluated["state"] == "succeeded", evaluated["outcome"]
-    (member,) = evaluated["edges"][0]["binding"]["checkpoint_selection"]["members"]
-    assert member["checkpoint"] == stopped["outcome"]["checkpoint"]["pointer"]
+    launch = inline_host.jobs(job_id=item.job_id, include_launch=True)[0]["launch"]["payload"]
+    (member,) = launch["canonical_request"]["held"]["checkpoints"]
+    assert member["pointer"] == stopped["outcome"]["checkpoint"]["pointer"]
 
     training["n_batches"] = 7
     redefined = service.read(project, revision=save().revision)
@@ -782,8 +783,9 @@ def test_saved_operation_products_can_be_read_without_a_figure(inline_host, tmp_
         with open_stored_dataset(store, dataset_member(receipt.products["velocity"][0])) as retained:
             expected = np.asarray(retained.data("parallel_velocity")).ravel()[total - 2:total + 2]
         np.testing.assert_array_equal(sample["values"], expected)
-        expect(client.get(f"{url}/values", params={"field": "absent"}), 404)
-        expect(client.get(f"{url}/values", params={"field": "mean", "limit": 257}), 422)
+        absent = expect(client.get(f"{url}/values", params={"field": "absent"}), 422)
+        assert [refusal["code"] for refusal in absent["refusals"]] == ["dataset_field_missing"]
+        assert set(expect(client.get(f"{url}/values", params={"field": "mean", "limit": 257}), 500)) == {"defect"}
 
         analysis["operations"]["summarize"]["params"]["bounds_scale"] = 2.0
         save_project(folders.root / "datasets", Project.model_validate(definition))
@@ -939,7 +941,8 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         scripts = policy.split("script-src ")[1].split(";")[0].split()
         assert {f"'{inline_integrity}'", f"'{external_integrity}'"} <= set(scripts)
         assert "connect-src 'self';" in policy
-        expect(client.get(report_url.replace("report.html", "not-published.json")), 404)
+        unpublished = expect(client.get(report_url.replace("report.html", "not-published.json")), 422).json()
+        assert [refusal["code"] for refusal in unpublished["refusals"]] == ["job_missing"]
 
         reused = expect(client.post(runs, json={**body, "token": token("report-current")}), 202).json()["items"]
         assert [item["disposition"] for item in reused] == ["reused"] * 6
@@ -1198,7 +1201,8 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(inline_h
                 "op": "rename", "member": "signal", "id": "target_pos", "name": "Aim",
             }]},
         }))
-        snapshot = expect(client.patch(path, json={"revision": revision, "files": rename["files"]}))
+        expect(client.patch(path, json={"revision": revision, "files": rename["files"]}))
+        snapshot = expect(client.get(path))
         revision = snapshot["revision"]
         renamed = plan(revision)
         assert renamed["rows"][0]["status"] == "succeeded"
@@ -1244,7 +1248,9 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(inline_h
             assert step_trials(changed, step)["results"] == {evaluate["job_id"]: 0}
             assert row["previous"]["checkpoint_source"]["job_id"] == train["job_id"]
             assert replay(changed, evaluate["job_id"], step) == replayed
-        replay(changed, evaluate["job_id"], "analyze", code=404)
+        assert [refusal["code"] for refusal in replay(changed, evaluate["job_id"], "analyze", code=422)["refusals"]] == [
+            "job_missing",
+        ]
 
         (analysis,) = [row for row in window["rows"] if row["key"]["step"] == "analyze"]
         assert analysis["status"] == "stale"

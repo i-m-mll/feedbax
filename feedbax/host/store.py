@@ -1366,6 +1366,7 @@ class Store:
                         elif any(edge.get("authenticated_completion") for edge in job["edges"]):
                             raise HostError("invalid_request", "Managed operations require an authored exact checkpoint edge.")
                     checkpoint_parents = None
+                    condition = None
                     best = isinstance(checkpoint, dict) and checkpoint.get("kind") == "best_rank"
                     start = canonical_request.get("start") if canonical_request is not None and not evaluate else None
                     terminal = canonical_request.get("terminal") if evaluate else None
@@ -1431,12 +1432,13 @@ class Store:
                             continue
                     elif terminal is not None:
                         from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+                        from feedbax.persistence.canonical_evaluate import EvaluationRequestBinding
                         from feedbax.persistence.evaluation_subject import read_terminal_train_subject
 
                         try:
-                            subject = ProductRef.model_validate(checkpoint)
+                            subject = EvaluationRequestBinding.model_validate(canonical_request).checkpoint
                             if (
-                                not allow_completion or job["continues"] is not None or job["edges"]
+                                not isinstance(subject, ProductRef) or not allow_completion or job["continues"] is not None or job["edges"]
                                 or subject.role != "checkpoint" or not isinstance(subject.select, LastMember)
                                 or job["launch"]["warm_entrypoint"] != EVALUATE_ENTRYPOINT
                             ):
@@ -1445,6 +1447,8 @@ class Store:
                             read_terminal_train_subject(
                                 ImmutableArtifactBlobProvider(Path(payload["manifest_root"])), pin, subject.request_id,
                             )
+                            if isinstance(subject, ConditionalProduct):
+                                condition = subject, pin
                         except (OSError, TypeError, ValueError, KeyError) as error:
                             results.append({
                                 "run_key": run_key, "job_id": None, "disposition": "rejected",
@@ -1638,6 +1642,8 @@ class Store:
                             job["data"].update(placement=placement["location"], placement_detail=placement)
                         job_id, disposition = job["id"], "admitted"
                         row = self.insert_queued(job)
+                        if condition is not None:
+                            self._passes_condition(row, payload, *condition)
                         if deferred_reuse is not None:
                             self.deferred.reserve(row, job, deferred_reuse, deferred_roots)
                         inserted.append(job)
