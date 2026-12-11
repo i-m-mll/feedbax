@@ -93,7 +93,8 @@ CREATE TABLE jobs (
     store_id TEXT,
     preexisting_collision INTEGER NOT NULL DEFAULT 0,
     train_entry TEXT,
-    train_entry_error TEXT
+    train_entry_error TEXT,
+    binding_sha256 TEXT
 );
 CREATE INDEX jobs_by_state ON jobs(state, slot, seq);
 CREATE INDEX jobs_by_continues ON jobs(continues, seq);
@@ -124,6 +125,8 @@ END;
 CREATE TABLE publications (
     job TEXT NOT NULL REFERENCES jobs(id),
     key TEXT NOT NULL,
+    cursor INTEGER NOT NULL,
+    data TEXT NOT NULL,
     PRIMARY KEY (job, key)
 );
 CREATE TABLE events (
@@ -179,6 +182,20 @@ CREATE TABLE live_evaluations (
     delivery INTEGER NOT NULL,
     PRIMARY KEY (evaluation, producer, delivery),
     UNIQUE (producer, delivery)
+);
+CREATE TABLE evaluation_points (
+    evaluation TEXT NOT NULL REFERENCES jobs(id),
+    publication_cursor INTEGER NOT NULL,
+    data TEXT NOT NULL,
+    PRIMARY KEY (evaluation, publication_cursor)
+);
+CREATE TABLE completion_rejections (
+    job TEXT NOT NULL REFERENCES jobs(id),
+    anchor TEXT NOT NULL,
+    candidate TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    error TEXT NOT NULL,
+    PRIMARY KEY (job, anchor, candidate, stage)
 );
 CREATE TABLE deferred_reuses (
     job TEXT PRIMARY KEY REFERENCES jobs(id),
@@ -484,11 +501,12 @@ class Store:
     def get(self, job_id: str) -> sqlite3.Row | None:
         return self.db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
 
-    def append(self, row: sqlite3.Row, kind: str, data: dict) -> None:
-        self.db.execute(
+    def append(self, row: sqlite3.Row, kind: str, data: dict) -> int:
+        """Append an event of `kind` about the job of `row`, and return its cursor."""
+        return self.db.execute(
             "INSERT INTO events(job, project, kind, data, time) VALUES (?,?,?,?,?)",
             (row["id"], row["project"], kind, dump(data), time.time()),
-        )
+        ).lastrowid
 
     def finished(self, row: sqlite3.Row, outcome: dict) -> None:
         """End the job of `row` with `outcome`, unless it has ended, and block the queued jobs it can no longer
@@ -563,28 +581,42 @@ class Store:
                    SELECT id, delivery, ?, ?, ?, ? FROM jobs WHERE id=?""",
                 (data["claim"], data["need"], data["least"], data.get("device_limit"), job_id),
             )
+        elif kind == "binding":
+            digest = require_text(data.get("binding_sha256"), "binding digest")
+            if not self.db.execute(
+                "UPDATE jobs SET binding_sha256=? WHERE id=? AND binding_sha256 IS NULL", (digest, job_id),
+            ).rowcount and self.db.execute("SELECT binding_sha256 FROM jobs WHERE id=?", (job_id,)).fetchone()[0] != digest:
+                raise ValueError("The job reported a second, different binding.")
         elif kind == "publication":
             if self.get(job_id)["state"] in TERMINAL_STATES:
                 return
             key = require_text(data.get("key"), "publication key")
-            self.db.execute("INSERT OR IGNORE INTO publications VALUES (?,?)", (job_id, key))
+            published = self.db.execute("SELECT data FROM publications WHERE job=? AND key=?", (job_id, key)).fetchone()
+            if published is not None:
+                if json.loads(published[0]) != data:
+                    raise ValueError(f"The job published {key} a second time with different data.")
+                return
+            custody = data.get("checkpoint_custody")
+            product = data.get("checkpoint_product")
+            if custody is not None and (product is None or custody.get("pointer") != product["checkpoint"]):
+                raise ValueError("Checkpoint custody differs from its published checkpoint")
+            self.db.execute(
+                "INSERT INTO publications VALUES (?,?,?,?)", (job_id, key, self.append(row, kind, data), dump(data)),
+            )
             self.db.execute(
                 "UPDATE edges SET satisfied=1 WHERE parent=? AND publication=?", (job_id, key)
             )
             checkpoint = data.get("checkpoint")
-            if product := data.get("checkpoint_product"):
+            if product:
                 root = Path(json.loads(row["launch"])["payload"]["manifest_root"])
                 checkpoint = completion_checkpoint(root, product["checkpoint"]).model_dump(mode="json")
             if checkpoint is not None:
                 self.db.execute(
                     "UPDATE jobs SET checkpoint=? WHERE id=?", (dump(checkpoint), job_id)
                 )
-            if (custody := data.get("checkpoint_custody")) is not None:
-                if product is None or custody.get("pointer") != product["checkpoint"]:
-                    raise ValueError("Checkpoint custody differs from its published checkpoint")
-                self.append(row, kind, data)
+            if custody is not None:
                 self._advance_train_entry(row)
-                return
+            return
         elif kind == LIVE_EVALUATE_POINT:
             self._ingest_evaluation_point(row, data)
             return
@@ -692,8 +724,8 @@ class Store:
             )
             added = tuple(
                 TrainJobCheckpoint.model_validate_json(raw) for (raw,) in self.db.execute(
-                    """SELECT json_extract(data, '$.checkpoint_custody') FROM events
-                       WHERE job=? AND kind='publication' AND json_type(data, '$.checkpoint_custody') IS NOT NULL
+                    """SELECT json_extract(data, '$.checkpoint_custody') FROM publications
+                       WHERE job=? AND json_type(data, '$.checkpoint_custody') IS NOT NULL
                        ORDER BY cursor LIMIT -1 OFFSET ?""",
                     (row["id"], len(base.checkpoints) if base is not None else 0),
                 )
@@ -741,8 +773,8 @@ class Store:
                 origins=self._train_origins(row, payload),
             )
         (raw,) = self.db.execute(
-            """SELECT json_extract(data, '$.checkpoint_product') FROM events
-               WHERE job=? AND kind='publication' AND json_type(data, '$.checkpoint_custody') IS NOT NULL
+            """SELECT json_extract(data, '$.checkpoint_product') FROM publications
+               WHERE job=? AND json_type(data, '$.checkpoint_custody') IS NOT NULL
                ORDER BY cursor LIMIT 1""",
             (row["id"],),
         ).fetchone()
@@ -2657,10 +2689,7 @@ class Store:
 
     def _check_completion_identity(self, attempt: sqlite3.Row, outcome: dict) -> Path:
         completion = outcome.get("completion")
-        binding_event = self.db.execute(
-            """SELECT data FROM events WHERE job=? AND kind='binding' ORDER BY cursor DESC LIMIT 1""",
-            (attempt["id"],),
-        ).fetchone()
+        (binding_sha256,) = self.db.execute("SELECT binding_sha256 FROM jobs WHERE id=?", (attempt["id"],)).fetchone()
         launch = json.loads(attempt["launch"])["payload"]
         root = Path(launch["manifest_root"])
         self._require_completion_store(attempt, root)
@@ -2671,9 +2700,8 @@ class Store:
                 checkpoint = published["pointer"]
         if (
             not isinstance(completion, dict)
-            or binding_event is None
-            or not isinstance(completion.get("binding_sha256"), str)
-            or completion.get("binding_sha256") != json.loads(binding_event[0]).get("binding_sha256")
+            or binding_sha256 is None
+            or completion.get("binding_sha256") != binding_sha256
             or completion.get("producer_job_id") != attempt["id"]
             or completion.get("request_id") != attempt["request"]
             or completion.get("receipt") != outcome.get("receipt")
@@ -2705,13 +2733,8 @@ class Store:
             resume = json.loads(attempt["launch"])["payload"].get("resume")
             lower = resume["completed_updates"] if resume is not None else -1
             rows = self.db.execute(
-                f"""SELECT cursor, data FROM events WHERE job=? AND kind='publication'
-                    AND json_extract(data, '$.key') IN ({placeholders})
-                    AND cursor < COALESCE(
-                        (SELECT MIN(cursor) FROM events WHERE job=? AND kind='terminal'),
-                        9223372036854775807
-                    ) ORDER BY cursor""",
-                (attempt["id"], *keys, attempt["id"]),
+                f"SELECT cursor, data FROM publications WHERE job=? AND key IN ({placeholders}) ORDER BY cursor",
+                (attempt["id"], *keys),
             )
             for row in rows:
                 publication = json.loads(row["data"])
@@ -2721,15 +2744,8 @@ class Store:
                     coordinate > upper or (coordinate == upper and pointer != boundary["pointer"])
                 )):
                     continue
-                previous = found.get(coordinate)
-                if previous is not None:
-                    previous_attempt, previous_publication, _ = previous
-                    if (
-                        previous_attempt["id"] != attempt["id"]
-                        or previous_publication.get("checkpoint_product") != publication.get("checkpoint_product")
-                    ):
-                        raise CompletionFileError(f"Ambiguous checkpoint publication at batch {coordinate}.")
-                    continue
+                if coordinate in found:
+                    raise CompletionFileError(f"Ambiguous checkpoint publication at batch {coordinate}.")
                 found[coordinate] = (attempt, publication, row["cursor"])
         missing = [coordinate for coordinate in coordinates if coordinate not in found]
         if missing and not selection.allows_gaps:
@@ -2740,18 +2756,12 @@ class Store:
             if coordinate not in found:
                 continue
             attempt, publication, cursor = found[coordinate]
-            binding = self.db.execute(
-                "SELECT data FROM events WHERE job=? AND kind='binding' ORDER BY cursor LIMIT 1",
-                (attempt["id"],),
-            ).fetchone()
-            if binding is None:
-                raise CompletionFileError("Checkpoint publication has no admitted binding event.")
+            (digest,) = self.db.execute("SELECT binding_sha256 FROM jobs WHERE id=?", (attempt["id"],)).fetchone()
+            if digest is None:
+                raise CompletionFileError("Checkpoint publication has no admitted binding.")
             launch = json.loads(attempt["launch"])["payload"]
             if "checkpoint_product_error" in publication:
                 raise CompletionFileError(publication["checkpoint_product_error"])
-            digest = json.loads(binding[0]).get("binding_sha256")
-            if not isinstance(digest, str):
-                raise CompletionFileError("Checkpoint publication lacks a valid binding digest.")
             if attempt["id"] not in verified_attempts:
                 self._require_completion_store(attempt, launch["manifest_root"])
                 verified_attempts.add(attempt["id"])
@@ -3009,25 +3019,10 @@ class Store:
     def _record_completion_rejections(
         self, job: sqlite3.Row, anchor: str, rejections: list[_CompletionRejection]
     ) -> None:
-        for rejection in rejections:
-            existing = self.db.execute(
-                """SELECT 1 FROM events WHERE job=? AND kind='dependency_rejected'
-                   AND json_extract(data, '$.dependency_job_id')=?
-                   AND json_extract(data, '$.candidate_job_id')=?
-                   AND json_extract(data, '$.stage')=? LIMIT 1""",
-                (job["id"], anchor, rejection.candidate_job_id, rejection.stage),
-            ).fetchone()
-            if existing is None:
-                self.append(
-                    job,
-                    "dependency_rejected",
-                    {
-                        "dependency_job_id": anchor,
-                        "candidate_job_id": rejection.candidate_job_id,
-                        "stage": rejection.stage,
-                        "error": {"code": "dependency_corrupt", "message": rejection.message},
-                    },
-                )
+        self.db.executemany(
+            "INSERT OR IGNORE INTO completion_rejections VALUES (?,?,?,?,?)",
+            ((job["id"], anchor, rejection.candidate_job_id, rejection.stage, rejection.message) for rejection in rejections),
+        )
 
     def _ingest_evaluation_point(self, producer: sqlite3.Row, data: dict) -> None:
         owner = live_evaluate.assigned_evaluation(self.db, producer, producer["delivery"])
@@ -3038,11 +3033,9 @@ class Store:
             return
         try:
             point, cursor = live_evaluate.authenticate_point(self.db, producer, owner, data)
-            data = point.model_dump(mode="json") | {"publication_cursor": cursor}
+            data = point.model_dump(mode="json")
             existing = self.db.execute(
-                """SELECT data FROM events WHERE job=? AND kind=?
-                   AND json_extract(data,'$.publication_cursor')=? LIMIT 1""",
-                (owner["id"], LIVE_EVALUATE_POINT, cursor),
+                "SELECT data FROM evaluation_points WHERE evaluation=? AND publication_cursor=?", (owner["id"], cursor),
             ).fetchone()
             if existing is not None:
                 if json.loads(existing[0]) != data:
@@ -3051,7 +3044,8 @@ class Store:
         except (OSError, KeyError, TypeError, ValueError) as error:
             self.evaluation_error(producer, str(error))
             return
-        self.append(owner, LIVE_EVALUATE_POINT, data)
+        self.db.execute("INSERT INTO evaluation_points VALUES (?,?,?)", (owner["id"], cursor, dump(data)))
+        self.append(owner, LIVE_EVALUATE_POINT, data | {"publication_cursor": cursor})
 
     def evaluation_error(self, producer: sqlite3.Row, message: str) -> None:
         owner = live_evaluate.assigned_evaluation(self.db, producer, producer["delivery"])
