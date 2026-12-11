@@ -2190,6 +2190,13 @@ export type NoAttemptToResume = {
   "run": ModelProductKey;
 };
 
+export type NoSuchOutput = {
+  "code": "no_such_output";
+  "at"?: Place;
+  "producer": string;
+  "output": string;
+};
+
 export type NodePath = Array<string | number>;
 
 export type NodeUIState = {
@@ -2323,6 +2330,20 @@ export type OrdinalColorScale = {
 export type OutputBoundaryEnd = {
   "owner": "outputs";
   "port": string;
+};
+
+export type OutputNotKept = {
+  "code": "output_not_kept";
+  "at"?: Place;
+  "producer": string;
+  "outputs": Array<string>;
+};
+
+export type OutputUnreadable = {
+  "code": "output_unreadable";
+  "at"?: Place;
+  "producer": string;
+  "output": string;
 };
 
 export type OutputsElement = {
@@ -2544,6 +2565,18 @@ export type Problem = {
 
 export type ProblemCode = "parse" | "unknown_name" | "duplicate_name" | "unknown_function" | "plugin_missing" | "arity" | "type_mismatch" | "unit_mismatch" | "level_too_fine" | "out_of_scope" | "cycle" | "unbounded_length" | "length_budget" | "missing_limit" | "list_count" | "structure";
 
+export type ProducerChanged = {
+  "code": "producer_changed";
+  "at"?: Place;
+  "producer": string;
+};
+
+export type ProducerHasNoResult = {
+  "code": "producer_has_no_result";
+  "at"?: Place;
+  "producer": string;
+};
+
 export type Project = {
   "documents"?: Record<string, Document>;
   "steps"?: Record<string, Step>;
@@ -2642,7 +2675,7 @@ export type Reduction = "mean" | "sum" | "last" | "max";
 
 export type Reference = StepReference | RunReference | OmittedReference | DocumentInputReference | FollowedReference;
 
-export type Refusal = ValueMissing | ValueWrongType | ValueNotAbove | ValueBelowMinimum | ValueNotBelow | ValueAboveMaximum | ValueNotOneOf | TextTooLong | TextTooShort | TooManyItems | TooFewItems | ValueNotExpected | ValueNotValid | MissingStep | StepCycle | MissingDocument | DocumentCycle | BadPointer | BadReference | MissingAuthority | BadExternalContent | InvalidPayload | AuthoredGraphVariation | InvalidDelta | InvalidSweep | UnknownRow | UnboundRequired | UnknownSchema | InvalidDocument | UnsupportedPlan | ModelsDiffer | BlockedInput | MissingPackage | PackageUnavailable | ExpressionParse | ExpressionUnknownName | ExpressionDuplicateName | ExpressionUnknownFunction | ExpressionPluginMissing | ExpressionArity | ExpressionTypeMismatch | ExpressionUnitMismatch | ExpressionLevelTooFine | ExpressionOutOfScope | ExpressionCycle | ExpressionUnboundedLength | ExpressionLengthBudget | ExpressionMissingLimit | ExpressionListCount | ExpressionStructure | CannotRunRequest | CheckpointMisfit | SetFieldInvalid | ModelOwnerUnsupported | UndeclaredMetric | CheckpointReplicatesDiffer | CheckpointMethodNeeded | CheckpointStateMismatch | ModelHasNoComponents | ObjectiveHasNoEnabledTerms | SetNeedsTask | InputNotKept | NotReproducible | ResultsUnread | StatusUnavailable | ProjectInvalid | InvalidProjectInput | JobConflicted | RuleRefused | HostUnavailable | HostRefused | ProjectFileUnavailable | RevisionChanged | RunsUnconfirmed | UnknownRun | AmbiguousRun | SideRunKind | SideRunPath | SideRunIsARow | StepChanged | SideRunLive | UnknownSideRun | UnknownResult | NotAnOperation | ReadByHeavyStep | ReleaseRefused | UnknownCommand | InvalidArguments | AdmissionRejected | NoteWithoutSet | AgainWithoutRuns | UnknownAddress | AddressNamesNothing | KeepOfRow | NoAnalyzeOperation | NotATrainRun | NoAttemptToResume | CannotResume | RetirementRefused | RetirementOfKept | UnknownSelector | PackagesUnloadable | StoreCheckRefused | StoreRefused | StudioNotRunning | ServiceFailed | ProjectTicketRefused | StudioUnreachable | TicketWaiting | ProtocolDiffers | CommandFailed | SelectionValueMissing;
+export type Refusal = ValueMissing | ValueWrongType | ValueNotAbove | ValueBelowMinimum | ValueNotBelow | ValueAboveMaximum | ValueNotOneOf | TextTooLong | TextTooShort | TooManyItems | TooFewItems | ValueNotExpected | ValueNotValid | MissingStep | StepCycle | MissingDocument | DocumentCycle | BadPointer | BadReference | MissingAuthority | BadExternalContent | InvalidPayload | AuthoredGraphVariation | InvalidDelta | InvalidSweep | UnknownRow | UnboundRequired | UnknownSchema | InvalidDocument | UnsupportedPlan | ModelsDiffer | BlockedInput | MissingPackage | PackageUnavailable | ExpressionParse | ExpressionUnknownName | ExpressionDuplicateName | ExpressionUnknownFunction | ExpressionPluginMissing | ExpressionArity | ExpressionTypeMismatch | ExpressionUnitMismatch | ExpressionLevelTooFine | ExpressionOutOfScope | ExpressionCycle | ExpressionUnboundedLength | ExpressionLengthBudget | ExpressionMissingLimit | ExpressionListCount | ExpressionStructure | CannotRunRequest | CheckpointMisfit | SetFieldInvalid | ModelOwnerUnsupported | UndeclaredMetric | CheckpointReplicatesDiffer | CheckpointMethodNeeded | CheckpointStateMismatch | ModelHasNoComponents | ObjectiveHasNoEnabledTerms | SetNeedsTask | InputNotKept | NotReproducible | ResultsUnread | StatusUnavailable | ProjectInvalid | InvalidProjectInput | JobConflicted | RuleRefused | HostUnavailable | HostRefused | ProjectFileUnavailable | RevisionChanged | RunsUnconfirmed | UnknownRun | AmbiguousRun | SideRunKind | SideRunPath | SideRunIsARow | StepChanged | SideRunLive | UnknownSideRun | UnknownResult | NotAnOperation | ReadByHeavyStep | ReleaseRefused | UnknownCommand | InvalidArguments | AdmissionRejected | NoteWithoutSet | AgainWithoutRuns | UnknownAddress | AddressNamesNothing | KeepOfRow | NoAnalyzeOperation | NotATrainRun | NoAttemptToResume | CannotResume | RetirementRefused | RetirementOfKept | UnknownSelector | PackagesUnloadable | StoreCheckRefused | StoreRefused | StudioNotRunning | ServiceFailed | ProjectTicketRefused | StudioUnreachable | TicketWaiting | ProtocolDiffers | CommandFailed | ProducerHasNoResult | OutputNotKept | UpdateNotSaved | NoSuchOutput | ProducerChanged | OutputUnreadable | SelectionValueMissing;
 
 export type RegisteredComponent = {
   "kind": "definition";
@@ -7493,6 +7526,14 @@ export type UpdateCheckpoint = {
   "at": number;
 };
 
+export type UpdateNotSaved = {
+  "code": "update_not_saved";
+  "at"?: Place;
+  "producer": string;
+  "updates": Array<number>;
+  "nearest": number;
+};
+
 export type UpdateRule = Array<UpdateCheckpoint | UpdateCadence>;
 
 export type UserPortSpec = {
@@ -8645,6 +8686,53 @@ export const refusalTexts = {
       "detail": "server"
     }
   },
+  "producer_has_no_result": {
+    "kind": "refused",
+    "template": "The step this reads has no result yet.",
+    "slots": {
+      "producer": "key"
+    }
+  },
+  "output_not_kept": {
+    "kind": "refused",
+    "template": "{outputs} is not kept. Keep it, or run its step again.",
+    "slots": {
+      "producer": "key",
+      "outputs": "name"
+    }
+  },
+  "update_not_saved": {
+    "kind": "refused",
+    "template": "Update {updates} was not saved; the nearest saved update is {nearest}.",
+    "slots": {
+      "producer": "key",
+      "updates": "number",
+      "nearest": "number"
+    }
+  },
+  "no_such_output": {
+    "kind": "refused",
+    "template": "The step this reads makes no {output}.",
+    "slots": {
+      "producer": "key",
+      "output": "name"
+    }
+  },
+  "producer_changed": {
+    "kind": "conflict",
+    "template": "The step this reads has a new result since it was reviewed.",
+    "slots": {
+      "producer": "key"
+    }
+  },
+  "output_unreadable": {
+    "kind": "refused",
+    "template": "The saved {output} cannot be read.",
+    "slots": {
+      "producer": "key",
+      "output": "name"
+    }
+  },
   "selection_value_missing": {
     "kind": "refused",
     "template": "{axis} no longer has {label}.",
@@ -8771,6 +8859,12 @@ export const refusalContracts = {
   "ticket_waiting": "TicketWaiting",
   "protocol_differs": "ProtocolDiffers",
   "command_failed": "CommandFailed",
+  "producer_has_no_result": "ProducerHasNoResult",
+  "output_not_kept": "OutputNotKept",
+  "update_not_saved": "UpdateNotSaved",
+  "no_such_output": "NoSuchOutput",
+  "producer_changed": "ProducerChanged",
+  "output_unreadable": "OutputUnreadable",
   "selection_value_missing": "SelectionValueMissing"
 } as const satisfies Record<Refusal['code'], ContractName>;
 
@@ -12029,6 +12123,15 @@ export const NoAttemptToResumeSchema: z.ZodType<NoAttemptToResume> = z.lazy(() =
   }).strict()
 );
 
+export const NoSuchOutputSchema: z.ZodType<NoSuchOutput> = z.lazy(() =>
+  z.object({
+    "code": z.literal("no_such_output"),
+    "at": PlaceSchema.optional(),
+    "producer": z.string(),
+    "output": z.string(),
+  }).strict()
+);
+
 export const NodePathSchema: z.ZodType<NodePath> = z.lazy(() =>
   z.array(z.union([z.string(), z.number().int().safe()]))
 );
@@ -12205,6 +12308,24 @@ export const OutputBoundaryEndSchema: z.ZodType<OutputBoundaryEnd> = z.lazy(() =
   z.object({
     "owner": z.literal("outputs"),
     "port": z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")),
+  }).strict()
+);
+
+export const OutputNotKeptSchema: z.ZodType<OutputNotKept> = z.lazy(() =>
+  z.object({
+    "code": z.literal("output_not_kept"),
+    "at": PlaceSchema.optional(),
+    "producer": z.string(),
+    "outputs": z.array(z.string()),
+  }).strict()
+);
+
+export const OutputUnreadableSchema: z.ZodType<OutputUnreadable> = z.lazy(() =>
+  z.object({
+    "code": z.literal("output_unreadable"),
+    "at": PlaceSchema.optional(),
+    "producer": z.string(),
+    "output": z.string(),
   }).strict()
 );
 
@@ -12501,6 +12622,22 @@ export const ProblemCodeSchema: z.ZodType<ProblemCode> = z.lazy(() =>
   z.union([z.literal("parse"), z.literal("unknown_name"), z.literal("duplicate_name"), z.literal("unknown_function"), z.literal("plugin_missing"), z.literal("arity"), z.literal("type_mismatch"), z.literal("unit_mismatch"), z.literal("level_too_fine"), z.literal("out_of_scope"), z.literal("cycle"), z.literal("unbounded_length"), z.literal("length_budget"), z.literal("missing_limit"), z.literal("list_count"), z.literal("structure")])
 );
 
+export const ProducerChangedSchema: z.ZodType<ProducerChanged> = z.lazy(() =>
+  z.object({
+    "code": z.literal("producer_changed"),
+    "at": PlaceSchema.optional(),
+    "producer": z.string(),
+  }).strict()
+);
+
+export const ProducerHasNoResultSchema: z.ZodType<ProducerHasNoResult> = z.lazy(() =>
+  z.object({
+    "code": z.literal("producer_has_no_result"),
+    "at": PlaceSchema.optional(),
+    "producer": z.string(),
+  }).strict()
+);
+
 export const ProjectSchema: z.ZodType<Project> = z.lazy(() =>
   z.object({
     "documents": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), DocumentSchema).optional(),
@@ -12642,7 +12779,7 @@ export const ReferenceSchema: z.ZodType<Reference> = z.lazy(() =>
 );
 
 export const RefusalSchema: z.ZodType<Refusal> = z.lazy(() =>
-  z.union([ValueMissingSchema, ValueWrongTypeSchema, ValueNotAboveSchema, ValueBelowMinimumSchema, ValueNotBelowSchema, ValueAboveMaximumSchema, ValueNotOneOfSchema, TextTooLongSchema, TextTooShortSchema, TooManyItemsSchema, TooFewItemsSchema, ValueNotExpectedSchema, ValueNotValidSchema, MissingStepSchema, StepCycleSchema, MissingDocumentSchema, DocumentCycleSchema, BadPointerSchema, BadReferenceSchema, MissingAuthoritySchema, BadExternalContentSchema, InvalidPayloadSchema, AuthoredGraphVariationSchema, InvalidDeltaSchema, InvalidSweepSchema, UnknownRowSchema, UnboundRequiredSchema, UnknownSchemaSchema, InvalidDocumentSchema, UnsupportedPlanSchema, ModelsDifferSchema, BlockedInputSchema, MissingPackageSchema, PackageUnavailableSchema, ExpressionParseSchema, ExpressionUnknownNameSchema, ExpressionDuplicateNameSchema, ExpressionUnknownFunctionSchema, ExpressionPluginMissingSchema, ExpressionAritySchema, ExpressionTypeMismatchSchema, ExpressionUnitMismatchSchema, ExpressionLevelTooFineSchema, ExpressionOutOfScopeSchema, ExpressionCycleSchema, ExpressionUnboundedLengthSchema, ExpressionLengthBudgetSchema, ExpressionMissingLimitSchema, ExpressionListCountSchema, ExpressionStructureSchema, CannotRunRequestSchema, CheckpointMisfitSchema, SetFieldInvalidSchema, ModelOwnerUnsupportedSchema, UndeclaredMetricSchema, CheckpointReplicatesDifferSchema, CheckpointMethodNeededSchema, CheckpointStateMismatchSchema, ModelHasNoComponentsSchema, ObjectiveHasNoEnabledTermsSchema, SetNeedsTaskSchema, InputNotKeptSchema, NotReproducibleSchema, ResultsUnreadSchema, StatusUnavailableSchema, ProjectInvalidSchema, InvalidProjectInputSchema, JobConflictedSchema, RuleRefusedSchema, HostUnavailableSchema, HostRefusedSchema, ProjectFileUnavailableSchema, RevisionChangedSchema, RunsUnconfirmedSchema, UnknownRunSchema, AmbiguousRunSchema, SideRunKindSchema, SideRunPathSchema, SideRunIsARowSchema, StepChangedSchema, SideRunLiveSchema, UnknownSideRunSchema, UnknownResultSchema, NotAnOperationSchema, ReadByHeavyStepSchema, ReleaseRefusedSchema, UnknownCommandSchema, InvalidArgumentsSchema, AdmissionRejectedSchema, NoteWithoutSetSchema, AgainWithoutRunsSchema, UnknownAddressSchema, AddressNamesNothingSchema, KeepOfRowSchema, NoAnalyzeOperationSchema, NotATrainRunSchema, NoAttemptToResumeSchema, CannotResumeSchema, RetirementRefusedSchema, RetirementOfKeptSchema, UnknownSelectorSchema, PackagesUnloadableSchema, StoreCheckRefusedSchema, StoreRefusedSchema, StudioNotRunningSchema, ServiceFailedSchema, ProjectTicketRefusedSchema, StudioUnreachableSchema, TicketWaitingSchema, ProtocolDiffersSchema, CommandFailedSchema, SelectionValueMissingSchema])
+  z.union([ValueMissingSchema, ValueWrongTypeSchema, ValueNotAboveSchema, ValueBelowMinimumSchema, ValueNotBelowSchema, ValueAboveMaximumSchema, ValueNotOneOfSchema, TextTooLongSchema, TextTooShortSchema, TooManyItemsSchema, TooFewItemsSchema, ValueNotExpectedSchema, ValueNotValidSchema, MissingStepSchema, StepCycleSchema, MissingDocumentSchema, DocumentCycleSchema, BadPointerSchema, BadReferenceSchema, MissingAuthoritySchema, BadExternalContentSchema, InvalidPayloadSchema, AuthoredGraphVariationSchema, InvalidDeltaSchema, InvalidSweepSchema, UnknownRowSchema, UnboundRequiredSchema, UnknownSchemaSchema, InvalidDocumentSchema, UnsupportedPlanSchema, ModelsDifferSchema, BlockedInputSchema, MissingPackageSchema, PackageUnavailableSchema, ExpressionParseSchema, ExpressionUnknownNameSchema, ExpressionDuplicateNameSchema, ExpressionUnknownFunctionSchema, ExpressionPluginMissingSchema, ExpressionAritySchema, ExpressionTypeMismatchSchema, ExpressionUnitMismatchSchema, ExpressionLevelTooFineSchema, ExpressionOutOfScopeSchema, ExpressionCycleSchema, ExpressionUnboundedLengthSchema, ExpressionLengthBudgetSchema, ExpressionMissingLimitSchema, ExpressionListCountSchema, ExpressionStructureSchema, CannotRunRequestSchema, CheckpointMisfitSchema, SetFieldInvalidSchema, ModelOwnerUnsupportedSchema, UndeclaredMetricSchema, CheckpointReplicatesDifferSchema, CheckpointMethodNeededSchema, CheckpointStateMismatchSchema, ModelHasNoComponentsSchema, ObjectiveHasNoEnabledTermsSchema, SetNeedsTaskSchema, InputNotKeptSchema, NotReproducibleSchema, ResultsUnreadSchema, StatusUnavailableSchema, ProjectInvalidSchema, InvalidProjectInputSchema, JobConflictedSchema, RuleRefusedSchema, HostUnavailableSchema, HostRefusedSchema, ProjectFileUnavailableSchema, RevisionChangedSchema, RunsUnconfirmedSchema, UnknownRunSchema, AmbiguousRunSchema, SideRunKindSchema, SideRunPathSchema, SideRunIsARowSchema, StepChangedSchema, SideRunLiveSchema, UnknownSideRunSchema, UnknownResultSchema, NotAnOperationSchema, ReadByHeavyStepSchema, ReleaseRefusedSchema, UnknownCommandSchema, InvalidArgumentsSchema, AdmissionRejectedSchema, NoteWithoutSetSchema, AgainWithoutRunsSchema, UnknownAddressSchema, AddressNamesNothingSchema, KeepOfRowSchema, NoAnalyzeOperationSchema, NotATrainRunSchema, NoAttemptToResumeSchema, CannotResumeSchema, RetirementRefusedSchema, RetirementOfKeptSchema, UnknownSelectorSchema, PackagesUnloadableSchema, StoreCheckRefusedSchema, StoreRefusedSchema, StudioNotRunningSchema, ServiceFailedSchema, ProjectTicketRefusedSchema, StudioUnreachableSchema, TicketWaitingSchema, ProtocolDiffersSchema, CommandFailedSchema, ProducerHasNoResultSchema, OutputNotKeptSchema, UpdateNotSavedSchema, NoSuchOutputSchema, ProducerChangedSchema, OutputUnreadableSchema, SelectionValueMissingSchema])
 );
 
 export const RegisteredComponentSchema: z.ZodType<RegisteredComponent> = z.lazy(() =>
@@ -19012,6 +19149,16 @@ export const UpdateCheckpointSchema: z.ZodType<UpdateCheckpoint> = z.lazy(() =>
   }).strict()
 );
 
+export const UpdateNotSavedSchema: z.ZodType<UpdateNotSaved> = z.lazy(() =>
+  z.object({
+    "code": z.literal("update_not_saved"),
+    "at": PlaceSchema.optional(),
+    "producer": z.string(),
+    "updates": z.array(z.number().int().safe()),
+    "nearest": z.number().int().safe(),
+  }).strict()
+);
+
 export const UpdateRuleSchema: z.ZodType<UpdateRule> = z.lazy(() =>
   z.array(z.union([UpdateCheckpointSchema, UpdateCadenceSchema])).min(1)
 );
@@ -19705,6 +19852,7 @@ export interface ContractTypeMap {
   NoAccountTarget: NoAccountTarget;
   NoAnalyzeOperation: NoAnalyzeOperation;
   NoAttemptToResume: NoAttemptToResume;
+  NoSuchOutput: NoSuchOutput;
   NodePath: NodePath;
   NodeUIState: NodeUIState;
   NonfiniteValue: NonfiniteValue;
@@ -19727,6 +19875,8 @@ export interface ContractTypeMap {
   OrderProjectValue: OrderProjectValue;
   OrdinalColorScale: OrdinalColorScale;
   OutputBoundaryEnd: OutputBoundaryEnd;
+  OutputNotKept: OutputNotKept;
+  OutputUnreadable: OutputUnreadable;
   OutputsElement: OutputsElement;
   OverridePatch: OverridePatch;
   PackageUnavailable: PackageUnavailable;
@@ -19763,6 +19913,8 @@ export interface ContractTypeMap {
   ProbeAttachment: ProbeAttachment;
   Problem: Problem;
   ProblemCode: ProblemCode;
+  ProducerChanged: ProducerChanged;
+  ProducerHasNoResult: ProducerHasNoResult;
   Project: Project;
   ProjectConfiguration: ProjectConfiguration;
   ProjectFileUnavailable: ProjectFileUnavailable;
@@ -20516,6 +20668,7 @@ export interface ContractTypeMap {
   Until: Until;
   UpdateCadence: UpdateCadence;
   UpdateCheckpoint: UpdateCheckpoint;
+  UpdateNotSaved: UpdateNotSaved;
   UpdateRule: UpdateRule;
   UserPortSpec: UserPortSpec;
   ValidCheckpointRule: ValidCheckpointRule;
@@ -20918,6 +21071,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   NoAccountTarget: NoAccountTargetSchema,
   NoAnalyzeOperation: NoAnalyzeOperationSchema,
   NoAttemptToResume: NoAttemptToResumeSchema,
+  NoSuchOutput: NoSuchOutputSchema,
   NodePath: NodePathSchema,
   NodeUIState: NodeUIStateSchema,
   NonfiniteValue: NonfiniteValueSchema,
@@ -20940,6 +21094,8 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   OrderProjectValue: OrderProjectValueSchema,
   OrdinalColorScale: OrdinalColorScaleSchema,
   OutputBoundaryEnd: OutputBoundaryEndSchema,
+  OutputNotKept: OutputNotKeptSchema,
+  OutputUnreadable: OutputUnreadableSchema,
   OutputsElement: OutputsElementSchema,
   OverridePatch: OverridePatchSchema,
   PackageUnavailable: PackageUnavailableSchema,
@@ -20976,6 +21132,8 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   ProbeAttachment: ProbeAttachmentSchema,
   Problem: ProblemSchema,
   ProblemCode: ProblemCodeSchema,
+  ProducerChanged: ProducerChangedSchema,
+  ProducerHasNoResult: ProducerHasNoResultSchema,
   Project: ProjectSchema,
   ProjectConfiguration: ProjectConfigurationSchema,
   ProjectFileUnavailable: ProjectFileUnavailableSchema,
@@ -21729,6 +21887,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   Until: UntilSchema,
   UpdateCadence: UpdateCadenceSchema,
   UpdateCheckpoint: UpdateCheckpointSchema,
+  UpdateNotSaved: UpdateNotSavedSchema,
   UpdateRule: UpdateRuleSchema,
   UserPortSpec: UserPortSpecSchema,
   ValidCheckpointRule: ValidCheckpointRuleSchema,

@@ -887,3 +887,38 @@ class CommandFailed(Refusal, code="command_failed", text="{detail}", kind="unava
     """The project's backend gave no exit code for the command."""
 
     detail: ServerText
+
+
+class ProducerHasNoResult(Refusal, code="producer_has_no_result", text="The step this reads has no result yet."):
+    producer: Key
+    """Nothing in the Store, no job, and the producer is not in the submission. ``producer`` is its request, drawn
+    through the place."""
+
+
+class OutputNotKept(Refusal, code="output_not_kept", text="{outputs} is not kept. Keep it, or run its step again."):
+    producer: Key
+    outputs: tuple[Name, ...]
+
+
+class UpdateNotSaved(
+    Refusal, code="update_not_saved", text="Update {updates} was not saved; the nearest saved update is {nearest}.",
+):
+    producer: Key
+    updates: tuple[int, ...]
+    nearest: int
+
+
+class NoSuchOutput(Refusal, code="no_such_output", text="The step this reads makes no {output}."):
+    producer: Key
+    output: Name
+
+
+class ProducerChanged(
+    Refusal, code="producer_changed", text="The step this reads has a new result since it was reviewed.", kind="conflict",
+):
+    producer: Key
+
+
+class OutputUnreadable(Refusal, code="output_unreadable", text="The saved {output} cannot be read."):
+    producer: Key
+    output: Name

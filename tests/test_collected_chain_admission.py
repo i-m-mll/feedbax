@@ -4,38 +4,19 @@
 import pytest
 
 from tests.support.application_registry import application_registries, new_application_registry_bundle
-from feedbax.contracts.project import Project
 from feedbax.jobs import JobService, take_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.finite_train import install_inline_finite_gate
 from tests.support.host import job_row, no_guards, token, wait_until
 from tests.support.inline_host import inline_host_at
-from tests.support.document_train_pair import authored_documents, document_project
-from tests.support.saved_project import save_project
+from tests.support.collected_chain import chain_project, save_chain, settled_row
 
 
 @pytest.fixture(autouse=True)
 def _cpu(monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-
-
-def _save(folders, raw, store):
-    save_project(folders.root / "chain", Project.model_validate(raw), store=str(store))
-    return folders.read_plan("chain", revision=None)
-
-
-def _raw(checkpoint):
-    raw = document_project(authored_documents(), evaluation=True)
-    raw["steps"]["train"]["base"]["inline"]["training_config"].update(n_batches=4, checkpoints=[{"every": 2}])
-    raw["steps"]["baseline"]["inputs"]["subject"]["checkpoint"] = checkpoint
-    return raw
-
-
-def _row(client, job, state):
-    wait_until(lambda: job_row(client, job, state))
-    return client.jobs(job_id=job, include_launch=True)[0]
 
 
 def _first(client, jobs, folders, plan, tmp_path, monkeypatch, *, stop):
@@ -47,10 +28,10 @@ def _first(client, jobs, folders, plan, tmp_path, monkeypatch, *, stop):
     (train,) = jobs.admit_plan(folders, plan, run_keys=(keys["train"],), token=token("train")).items
     assert train.disposition == "admitted", train.reason
     if not stop:
-        return _row(client, train.job_id, "succeeded")
+        return settled_row(client, train.job_id, "succeeded")
     wait_until(lambda: (tmp_path / "before-stop").exists())
     jobs.stop([train.job_id], "checkpoint")
-    return _row(client, train.job_id, "stopped")
+    return settled_row(client, train.job_id, "stopped")
 
 
 def _collect(jobs, source, attempt, plan):
@@ -65,19 +46,19 @@ def _collected(inline_host, tmp_path, monkeypatch, checkpoint, *, resumed):
     """
     registries = new_application_registry_bundle()
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
-    venue = _save(folders, _raw(checkpoint), tmp_path / "venue-results")
+    venue = save_chain(folders, chain_project(checkpoint), tmp_path / "venue-results")
     with inline_host_at(tmp_path / "venue-host") as client:
         attempts = [_first(client, JobService(client, registries), folders, venue, tmp_path, monkeypatch, stop=resumed)]
     sources = [venue.store_path]
     if resumed:
-        second = _save(folders, _raw(checkpoint), tmp_path / "second-results")
+        second = save_chain(folders, chain_project(checkpoint), tmp_path / "second-results")
         with inline_host_at(tmp_path / "second-host") as client:
             jobs = JobService(client, registries)
             _collect(jobs, venue.store_path, attempts[0], second)
             continuation = jobs.resume(attempts[0]["id"], token("resume"), guards=no_guards).job_id
-            attempts.append(_row(client, continuation, "succeeded"))
+            attempts.append(settled_row(client, continuation, "succeeded"))
         sources.append(second.store_path)
-    local = _save(folders, _raw(checkpoint), tmp_path / "local-results")
+    local = save_chain(folders, chain_project(checkpoint), tmp_path / "local-results")
     jobs = JobService(inline_host, registries)
     for source, attempt in zip(sources, attempts, strict=True):
         _collect(jobs, source, attempt, local)
@@ -123,10 +104,10 @@ def test_a_collected_chain_is_read_at_exact_updates_from_the_store(inline_host, 
 # Catches a Host-run resumed chain that loses its authenticated edge on the root.
 def test_a_host_run_resumed_chain_keeps_its_edge_on_the_root(inline_host, tmp_path, monkeypatch):
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
-    plan = _save(folders, _raw("last"), tmp_path / "results")
+    plan = save_chain(folders, chain_project("last"), tmp_path / "results")
     jobs = JobService(inline_host, new_application_registry_bundle())
     root = _first(inline_host, jobs, folders, plan, tmp_path, monkeypatch, stop=True)
-    _row(inline_host, jobs.resume(root["id"], token("resume"), guards=no_guards).job_id, "succeeded")
+    settled_row(inline_host, jobs.resume(root["id"], token("resume"), guards=no_guards).job_id, "succeeded")
     row = _evaluate(jobs, folders, plan)
     assert [(edge["job_id"], edge["authenticated_completion"]) for edge in row["edges"]] == [(root["id"], True)]
     wait_until(lambda: job_row(inline_host, row["id"], "succeeded"))
@@ -136,10 +117,10 @@ def test_a_host_run_resumed_chain_keeps_its_edge_on_the_root(inline_host, tmp_pa
 # receipt and starts its Evaluate again (2839b77).
 def test_a_new_backend_reuses_the_evaluate_of_a_resumed_chain(inline_host, tmp_path, monkeypatch):
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
-    plan = _save(folders, _raw("last"), tmp_path / "results")
+    plan = save_chain(folders, chain_project("last"), tmp_path / "results")
     jobs = JobService(inline_host, new_application_registry_bundle())
     root = _first(inline_host, jobs, folders, plan, tmp_path, monkeypatch, stop=True)
-    _row(inline_host, jobs.resume(root["id"], token("resume"), guards=no_guards).job_id, "succeeded")
+    settled_row(inline_host, jobs.resume(root["id"], token("resume"), guards=no_guards).job_id, "succeeded")
     wait_until(lambda: job_row(inline_host, _evaluate(jobs, folders, plan)["id"], "succeeded"))
     keys = tuple(run.key for run in plan.plan.runs)
     items = JobService(inline_host, new_application_registry_bundle()).admit_plan(
@@ -157,7 +138,7 @@ def test_a_defect_in_admission_names_the_run_and_not_the_exception(inline_host, 
         raise TypeError("'Defect' object is not subscriptable")
 
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
-    plan = _save(folders, _raw("last"), tmp_path / "results")
+    plan = save_chain(folders, chain_project("last"), tmp_path / "results")
     train = next(run for run in plan.plan.runs if run.kind == "train")
     monkeypatch.setattr(Store, "_validate_job", defect)
     with pytest.raises(HostError) as raised:

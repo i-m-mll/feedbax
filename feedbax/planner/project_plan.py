@@ -99,6 +99,7 @@ from feedbax.contracts.project_inputs import (
     select_step_rows,
 )
 from feedbax.contracts import refusal as refusal_codes
+from feedbax.contracts.outputs import store_only_readers
 from feedbax.contracts.refusal import Place, Refusal, declared_refusals
 from feedbax.contracts.project_resolution import (
     FILE_READERS,
@@ -680,7 +681,7 @@ class PlannedRun(PlannedRow):
         return self.problems[0] if self.problems else None
 
 
-HEAVY_READERS = frozenset({"train", "evaluate"})
+HEAVY_READERS = store_only_readers()
 """The row kinds whose workers read their inputs from the Store only, so not from an output the Store does not keep."""
 
 
