@@ -23,6 +23,7 @@ from feedbax.jobs import JobConflict, JobService
 from feedbax.persistence.array_container import ArrayContainerError, ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
+from feedbax import result_accounts
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from feedbax.runtime.raw_state import StateLayoutError, bind_raw_state
 from feedbax.persistence.canonical_evaluate import RAW_STATES_SCHEMA, STATES_SCHEMA, evaluation_manifest_id, state_key
@@ -36,6 +37,7 @@ from tests.support.trial_replay import trial_rows
 from tests.support.store_walk import walked
 from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until
 from tests.support.store_damage import writable_store_object
+from tests.support.object_memo import forget_read_objects
 from tests.support.host import no_guards, resume
 from tests.support.canonical_evaluate_admission import managed_evaluation_definition
 from tests.support.saved_project import save_project
@@ -478,6 +480,8 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     try:
         with writable_store_object(manifest_path):
             manifest_path.write_bytes(raw + b"\n")
+        result_accounts._store_accounts.cache_clear()
+        forget_read_objects(monkeypatch)
         with pytest.raises(JobConflict, match="cannot be authenticated|Cannot authenticate"):
             jobs.read_evaluation_result(store=root, job_id=submitted_items[0].job_id)
     finally:
