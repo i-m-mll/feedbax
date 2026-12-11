@@ -386,34 +386,44 @@ def test_a_release_on_a_store_that_imported_a_kept_result_advances_its_entry(tmp
     assert check_store(destination).findings == ()
 
 
-@pytest.mark.parametrize("state", ("queued", "assigned", "running", "stopping"))
-def test_release_is_refused_while_a_live_job_reads_the_output(tmp_path, state):
-    """Caught: a reader that has not started yet, or is ending, not counted as live, so that the release removes the
-    output it will read."""
-    from feedbax.persistence.reachability import Size
-    from feedbax.project_retention import ProjectObservations
+@pytest.mark.parametrize("state", ("queued", "stopping", "failed"))
+def test_release_is_refused_while_a_job_that_may_still_run_reads_the_output(tmp_path, state):
+    """Caught: a reader that has not started yet, is ending, or ended without success and may run again not counted
+    as reading, so that the release removes the output it will read; or a finished reader still counted."""
+    from feedbax.host.bindings import bindings
+    from feedbax.host.store import Store
 
     store = ImmutableArtifactBlobProvider(tmp_path / "store")
     producer = _kept_producer(store, "linearisation", "producer-01")
     pinned = _kept_producer(store, "pinned", "pinned-01", gain=3.0)
     idle = _kept_producer(store, "idle", "idle-01", gain=4.0)
     requests = [result.receipt.request.id for result in (producer, pinned, idle)]
+    own = idle.receipt.request.model_dump(mode="json")
+    host = Store(tmp_path / "host.sqlite")
 
-    def job(job_id, request, state, *, edges=(), retained=None):
-        return {
-            "id": job_id, "request": request, "state": state, "data": {"label": f"Gain · {job_id}"},
-            "edges": [{"job_id": edge} for edge in edges], "launch": {"payload": {"retained": retained or {}}},
-        }
+    def job(job_id, request, state, *, retained=None, outcome=None):
+        launch = {"payload": {"request": own, "retained": retained or {}}}
+        return (job_id, "p", request, json.dumps(launch), "light", json.dumps({"label": f"Gain · {job_id}"}), state,
+                store.read_store_id(), None if outcome is None else json.dumps(outcome))
 
-    snapshot = {"jobs": [
-        job("producer-01", requests[0], "succeeded"), job("idle-01", requests[2], "succeeded"),
-        job("reading", "analyze:gain", state, edges=("producer-01",)),
-        job("pinning", "analyze:pinned-gain", "queued", retained={requests[1]: {}}),
-        job("done", "analyze:old-gain", "succeeded", edges=("idle-01",)),
-    ]}
-    observed = ProjectObservations((), (), (), snapshot, Size(0, 0), ())  # type: ignore[arg-type]
+    with host.db:
+        host.db.executemany(
+            "INSERT INTO jobs(id, project, request, launch, slot, data, state, store_id, outcome) VALUES (?,?,?,?,?,?,?,?,?)",
+            [
+                job("producer-01", requests[0], "succeeded", outcome={"store_success": producer.ref.model_dump(mode="json")}),
+                job("idle-01", requests[2], "succeeded"),
+                job("reading", "analyze:" + "1" * 64, state),
+                job("pinning", "analyze:" + "2" * 64, "queued", retained={requests[1]: pinned.ref.model_dump(mode="json")}),
+                job("done", "analyze:" + "3" * 64, "succeeded"),
+            ],
+        )
+        host.db.executemany(
+            "INSERT INTO edges(job, parent, publication, satisfied) VALUES (?, ?, '', 1)",
+            [("reading", "producer-01"), ("done", "idle-01")],
+        )
     planned = plan_release(
-        store, Selection(selectors=("test",), attempts=(), releases=dict.fromkeys(requests)), live_reads=observed.live_reads(),
+        store, Selection(selectors=("test",), attempts=(), releases=dict.fromkeys(requests)),
+        bindings=bindings(host.db, store.read_store_id()),
     )
     assert {refusal.subject: refusal.detail for refusal in planned.refusals} == {
         requests[0]: f"Gain · reading is {state} and reads this output from the Store",

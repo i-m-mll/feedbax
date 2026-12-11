@@ -552,21 +552,21 @@ def publish_light_success(
         if any(isinstance(product, NotKeptProduct) for product in ordered) == delivery.keep:
             raise ValueError("The products' custody differs from the delivery's keep setting.")
         checkpoints, closure = bound_checkpoints(delivery, checkpoint_bindings)
-        with bind_managed_inputs(
+        _, bindings, excluded = bind_managed_inputs(
             view, delivery.request, origins=exact_origins, checkpoints=checkpoints, closure=closure,
-        ) as (_, bindings, excluded):
-            if view.attempt_ref(job_id) is None:
-                staged = staged_outputs(store, job_id)
-                if any(staged_product(product) not in staged for product in ordered):
-                    raise ValueError("Managed product differs from the exact staged attempt output")
-                for product in ordered:
-                    _verify_staged_product(
-                        store, request, bindings, product, definition,
-                        scratch=ImmutableArtifactBlobProvider(scratch) if scratch is not None else None, held=held,
-                    )
-            success = view.publish_bound(
-                delivery.request, attempt=job_id, products=result, bindings=bindings,
-                provider=provider_trace, target=target,
-                execution_evidence=execution_evidence, excluded=excluded,
-            )
+        )
+        if view.attempt_ref(job_id) is None:
+            staged = staged_outputs(store, job_id)
+            if any(staged_product(product) not in staged for product in ordered):
+                raise ValueError("Managed product differs from the exact staged attempt output")
+            for product in ordered:
+                _verify_staged_product(
+                    store, request, bindings, product, definition,
+                    scratch=ImmutableArtifactBlobProvider(scratch) if scratch is not None else None, held=held,
+                )
+        success = view.publish_bound(
+            delivery.request, attempt=job_id, products=result, bindings=bindings,
+            provider=provider_trace, target=target,
+            execution_evidence=execution_evidence, excluded=excluded,
+        )
     return success.ref.model_dump(mode="json")

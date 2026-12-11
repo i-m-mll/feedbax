@@ -2,6 +2,7 @@
 same however many events the job has."""
 
 from contextlib import closing
+import json
 
 import pytest
 
@@ -81,3 +82,59 @@ def test_a_job_read_costs_the_same_however_many_events_it_and_the_other_jobs_hav
         for host in hosts.values():
             host.db.close()
     assert all(count <= 1.5 * counts["1 event"] for count in counts.values()), counts
+
+
+def _request(n: int) -> dict:
+    return {"id": f"analyze:{n:064x}", "object": [f"{n:064x}", 10], "documents": []}
+
+
+def with_bindings(path, *, may_run: int, terminal: int, others: int) -> Store:
+    """A Host whose Store `s` has `may_run` queued jobs that each pin a receipt and wait on `producer`'s job, beside
+    `terminal` succeeded jobs of the same Store and `others` queued jobs of another Store, and one held output that no
+    job reads."""
+    host = Store(path)
+
+    def job(n: int, store: str, state: str) -> tuple:
+        launch = {"payload": {"request": _request(n), "retained": {"analyze:pinned": [f"{n + 1:064x}", 5]}}}
+        return (f"job-{n}", "p", _request(n)["id"], json.dumps(launch), "light", "{}", state, store)
+
+    with host.db:
+        host.db.execute(
+            "INSERT INTO jobs(id, project, request, launch, slot, data, state, store_id, outcome)"
+            " VALUES ('producer', 'p', 'analyze:producer', '{}', 'light', '{}', 'succeeded', 's', ?)",
+            (json.dumps({"store_success": [f"{0:064x}", 7]}),),
+        )
+        host.db.executemany(
+            "INSERT INTO jobs(id, project, request, launch, slot, data, state, store_id) VALUES (?,?,?,?,?,?,?,?)",
+            [job(n, "s", "queued") for n in range(1, may_run + 1)]
+            + [job(n, "s", "succeeded") for n in range(10**6, 10**6 + terminal)]
+            + [job(n, "other", "queued") for n in range(2 * 10**6, 2 * 10**6 + others)],
+        )
+        host.db.executemany(
+            "INSERT INTO edges(job, parent, publication, satisfied) VALUES (?, 'producer', '', 1)",
+            [(f"job-{n}",) for n in range(1, may_run + 1)],
+        )
+        host.db.execute("INSERT INTO held_outputs VALUES ('s', 'analyze:unread', 'producer', ?, 3)", (f"{9:064x}",))
+    return host
+
+
+def test_bindings_and_the_held_release_follow_the_jobs_that_may_run_not_the_rest_or_the_history(tmp_path):
+    """Caught: what a retirement asks the Host for, or the release of a held output no job reads, reading a Store's
+    finished jobs or another Store's jobs, so that it slows with the Host's history. The finished jobs varied are
+    succeeded ones: a job that ended without success is read until a later job of its request succeeds."""
+    from feedbax.host.bindings import bindings
+
+    def counted(**size) -> tuple[int, int]:
+        host = with_bindings(tmp_path / "-".join(f"{key}{value}" for key, value in size.items()), **size)
+        with closing(host.db):
+            steps, found = vm_steps(host.db, lambda: bindings(host.db, "s"))
+            assert {binding.job for binding in found} == {f"job-{n}" for n in range(1, size["may_run"] + 1)}
+            held, released = vm_steps(host.db, host.held.release)
+            assert released == [("s", "analyze:unread")]
+        return steps, held
+
+    base = counted(may_run=3, terminal=0, others=0)
+    assert counted(may_run=3, terminal=100, others=0) == base
+    assert counted(may_run=3, terminal=10_000, others=0) == base
+    assert counted(may_run=3, terminal=0, others=1_000) == base
+    assert counted(may_run=30, terminal=0, others=0)[0] > base[0]

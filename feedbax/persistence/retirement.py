@@ -11,7 +11,7 @@ again under the Store lock and commits it only if it is the plan that was review
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import cached_property
@@ -31,8 +31,11 @@ from feedbax.contracts.artifact_custody import (
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.jobs import StudioSubmissionActor
-from feedbax.contracts.request_refs import Sha256
-from feedbax.contracts.effective_success import Success, read_attempt_ref
+from feedbax.contracts.request_refs import ContentRef, Sha256
+from feedbax.contracts.effective_success import RequestObject, Success, read_attempt_ref
+from feedbax.contracts.job_bindings import JobBinding
+from feedbax.contracts.request_identity import decode_request
+from feedbax.host.protocol import LIVE_STATES
 from feedbax.contracts.manifest import canonical_manifest_path, training_run_manifest_id
 from feedbax.contracts.side_run import SIDE_RUN_REFS, SideRunRecord
 from feedbax.contracts.store_closure import (
@@ -57,6 +60,7 @@ from feedbax.persistence.reachability import (
     retention_roots,
 )
 from feedbax.persistence.receipt_closure import ReceiptClosure
+from feedbax.persistence.receipt_content import success_content_objects
 from feedbax.persistence.receipt_summaries import ReceiptSummaries, ReceiptSummary
 from feedbax.persistence.store_damage import clear_damage, inspect_without_recording, read_damage
 from feedbax.persistence.store_snapshot import RETIRED_REFS, RETIRING_REF
@@ -342,6 +346,7 @@ class _Holds:
         self.roots = roots
         self.after = after
         self._receipts: dict[str, frozenset[str]] = {}
+        self._requests: dict[str, frozenset[str]] = {}
 
     def receipt(self, ref: ContentObjectRef) -> frozenset[str]:
         """What a root naming the receipt at ``ref`` holds: the receipt and what its custody holds, its attempt's
@@ -372,6 +377,36 @@ class _Holds:
         if summary.error is not None:
             raise ValueError(summary.error)
         return frozenset(summary.objects.union(*(self.receipt(receipt) for receipt in summary.receipts)))
+
+    def binding(self, binding: JobBinding) -> frozenset[str]:
+        """What a job that may still run holds: the objects its launch names, each request object with the
+        documents and content inputs it reads, and what each receipt it binds holds."""
+        held = {ref.sha256 for ref in binding.objects}
+        for request in binding.requests:
+            held |= self.request(request)
+        for receipt in binding.receipts:
+            held |= self.receipt(receipt)
+        return frozenset(held)
+
+    def request(self, request: RequestObject) -> frozenset[str]:
+        """A request object, its documents, the documents its decoding reads, and the objects of its content
+        inputs."""
+        if (found := self._requests.get(request.object.sha256)) is not None:
+            return found
+        store = self.roots.store
+        held = {request.object.sha256, *(ref.sha256 for ref in request.documents)}
+
+        def document(digest: str) -> bytes:
+            held.add(digest)
+            return store.get_object(digest)
+
+        decoded = decode_request(store.get_object(request.object), document)
+        for members in decoded.inputs.values():
+            for member in members:
+                if isinstance(member.reference, ContentRef):
+                    held.update(ref.sha256 for ref in success_content_objects(store, member.reference))
+        found = self._requests[request.object.sha256] = frozenset(held)
+        return found
 
     def side_run(self, value: dict) -> frozenset[str]:
         """A side run keeps its record and the current result of its request."""
@@ -414,12 +449,14 @@ class _Held:
 def _held(
     roots: _Roots, candidates: set[str], *, retired: frozenset[str], retired_receipts: Mapping[str, str],
     labels: Mapping[str, str], remaining: frozenset[str], owned_refs: set[str], named_refs: Iterable[str], skipped_retention: set[str],
-    owned_manifest_rows: set[str], observations: tuple[RootObservation, ...], after: Mapping[str, frozenset[str]],
+    owned_manifest_rows: set[str], observations: tuple[RootObservation, ...], bindings: Sequence[JobBinding],
+    after: Mapping[str, frozenset[str]],
 ) -> _Held:
     """Which of ``candidates`` a root that stays holds, each found by a lookup by digest: a committed result in
     ``remaining`` (newest receipts) naming it, a receipt of a remaining attempt or a producer receipt a remaining
-    result binds, a ref outside the named families or in ``named_refs``, a retention record, a manifest row, or an
-    observation. A root that reaches one of ``retired_receipts`` (each with its attempt) is refused."""
+    result binds, a ref outside the named families or in ``named_refs``, a retention record, a manifest row, an
+    observation, or a job that may still run other than a retired attempt's. A root that reaches one of
+    ``retired_receipts`` (each with its attempt) is refused."""
     summaries = roots.summaries
     held: set[str] = set()
     refusals: list[Refusal] = []
@@ -480,6 +517,18 @@ def _held(
         held |= reached & candidates
         if used := reached & retired_receipts.keys():
             refusals.append(Refusal(root.name, _reaches(roots, root.name, used, retired_receipts, labels)))
+    for binding in bindings:
+        if binding.job in retired:
+            continue
+        name = f"job:{binding.job}"
+        try:
+            reached = holds.binding(binding)
+        except (ValueError, OSError) as error:
+            refusals.append(Refusal(name, f"cannot be walked: {error}"))
+            continue
+        held |= reached & candidates
+        if used := reached & retired_receipts.keys():
+            refusals.append(Refusal(name, _reaches(roots, f"{binding.name} ({binding.state})", used, retired_receipts, labels)))
     phases.mark("held by other roots", held=len(held))
     return _Held(held, refusals)
 
@@ -808,21 +857,21 @@ def plan_retirement(
     *,
     observations: tuple[RootObservation, ...] = (),
     observation_errors: tuple[str, ...] = (),
-    live_jobs: Iterable[tuple[str, str]] = (),
+    bindings: Sequence[JobBinding] = (),
     labels: Mapping[str, str] | None = None,
     summaries: ReceiptSummaries | None = None,
 ) -> Planned:
     """Plan the retirement of ``selection`` without the Store lock.
 
-    ``observations`` are the roots the project and the Host name for the selected requests; ``live_jobs`` holds (job
-    id, request) of each job the Host has queued or running of those requests; ``labels`` names the step and node of
-    each attempt the Host knows. ``summaries`` keeps receipt summaries for later plans."""
-    live = tuple(live_jobs)
+    ``observations`` are the roots the project and the Host name for the selected requests; ``bindings`` are the
+    Host's jobs of the Store that may still run, which are roots; ``labels`` names the step and node of each attempt
+    the Host knows. ``summaries`` keeps receipt summaries for later plans."""
+    bound = tuple(bindings)
     summaries = summaries if summaries is not None else ReceiptSummaries(None)
 
     def plan() -> Planned:
         with inspect_without_recording():
-            return _plan(_Roots(store, summaries), selection, observations, observation_errors, live, labels or {}, plan)
+            return _plan(_Roots(store, summaries), selection, observations, observation_errors, bound, labels or {}, plan)
 
     return plan()
 
@@ -895,7 +944,7 @@ def _readers(
 
 def _plan(
     roots: _Roots, selection: Selection, observations: tuple[RootObservation, ...],
-    observation_errors: tuple[str, ...], live_jobs: tuple[tuple[str, str], ...], labels: Mapping[str, str],
+    observation_errors: tuple[str, ...], bindings: tuple[JobBinding, ...], labels: Mapping[str, str],
     again: Callable[[], Planned],
 ) -> Planned:
     store = roots.store
@@ -912,9 +961,9 @@ def _plan(
     owned = [_owned(context, attempt) for attempt in selection.attempts]
     phases.mark("retire owned", attempts=len(owned))
     requests = {item.request or selection.requests.get(item.attempt) for item in owned} - {None}
-    for job, request in live_jobs:
-        if job in retired or request in requests:
-            refusals.append(Refusal(f"job:{job}", f"the Host has a live job of {request}"))
+    for binding in bindings:
+        if binding.state in LIVE_STATES and (binding.job in retired or binding.request in requests):
+            refusals.append(Refusal(f"job:{binding.job}", f"the Host has a live job of {binding.request}"))
     for job in selection.live:
         refusals.append(Refusal(f"job:{job}", "the selecting Host still has this job queued or running"))
 
@@ -962,7 +1011,7 @@ def _plan(
     for root in observations:
         if root.name.removeprefix("job:") in retired:
             walk(root.name, lambda root=root: roots.targets(root.targets))
-    for key in _owned_plans(roots, imports, retired, requests, {request for _, request in live_jobs}):
+    for key in _owned_plans(roots, imports, retired, requests, {binding.request for binding in bindings}):
         removed |= roots.targets(imports[key].targets)
     phases.mark("retire candidates", objects=len(removed))
 
@@ -973,7 +1022,7 @@ def _plan(
         owned_refs=owned_refs, named_refs=[f"held/{request}" for request in sorted(requests)],
         skipped_retention=owned_retention | imports.keys(),
         owned_manifest_rows={row for item in owned for row in item.manifest_rows},
-        observations=observations, after={},
+        observations=observations, bindings=bindings, after={},
     )
     refusals.extend(held.refusals)
     kept = held.objects
@@ -1020,7 +1069,7 @@ def _owned_plans(
     live: set[str],
 ) -> Iterator[str]:
     """The `studio-train-plan` import roots whose plan lists at least one request of a retired attempt, and no
-    request that a remaining attempt or a queued or live job has. A plan admitted with more rows than were run lists
+    request that a remaining attempt or a job that may still run has. A plan admitted with more rows than were run lists
     requests that never ran; they keep it only while work admitted under it remains."""
     listed: dict[str, set[str]] = {}
     for key, record in imports.items():
@@ -1053,22 +1102,23 @@ def plan_release(
     *,
     observations: tuple[RootObservation, ...] = (),
     observation_errors: tuple[str, ...] = (),
-    live_reads: Mapping[str, tuple[str, str]] | None = None,
+    bindings: Sequence[JobBinding] = (),
     summaries: ReceiptSummaries | None = None,
 ) -> Planned:
     """Plan the release of the kept output of ``selection.releases``, without the Store lock.
 
     A release covers each committed attempt of a selected request whose newest receipt keeps its output, found by
     following ``supersedes`` from the request's current result: each such receipt is superseded by the same result
-    not kept. The plan removes the output's objects that no root holds once they are. ``live_reads`` names, by
-    request, a live job that reads that request's output from the Store, with its state; its release is refused. ``summaries`` keeps
-    receipt summaries for later plans."""
+    not kept. The plan removes the output's objects that no root holds once they are. ``bindings`` are the Host's
+    jobs of the Store that may still run: the release of an output one of them reads is refused, and what they bind
+    is kept. ``summaries`` keeps receipt summaries for later plans."""
+    bound = tuple(bindings)
     summaries = summaries if summaries is not None else ReceiptSummaries(None)
 
     def plan() -> Planned:
         with inspect_without_recording():
             return _plan_release(
-                _Roots(store, summaries), selection, observations, observation_errors, live_reads or {}, plan,
+                _Roots(store, summaries), selection, observations, observation_errors, bound, plan,
             )
 
     return plan()
@@ -1076,7 +1126,7 @@ def plan_release(
 
 def _plan_release(
     roots: _Roots, selection: Selection, observations: tuple[RootObservation, ...],
-    observation_errors: tuple[str, ...], live_reads: Mapping[str, tuple[str, str]], again: Callable[[], Planned],
+    observation_errors: tuple[str, ...], bindings: tuple[JobBinding, ...], again: Callable[[], Planned],
 ) -> Planned:
     store = roots.store
     refusals = [Refusal("project", error) for error in observation_errors]
@@ -1086,11 +1136,14 @@ def _plan_release(
     phases.mark("release index", attempts=len(index.attempt_refs()))
     _summarise_committed(roots, refusals)
     phases.mark("release summaries")
+    readers: dict[str, JobBinding] = {}
+    for binding in bindings:
+        for request in binding.reads:
+            readers.setdefault(request, binding)
     releases: list[Release] = []
     for request, label in (selection.releases or {}).items():
-        if (reader := live_reads.get(request)) is not None:
-            job, state = reader
-            refusals.append(Refusal(request, f"{job} is {state} and reads this output from the Store"))
+        if (reader := readers.get(request)) is not None:
+            refusals.append(Refusal(request, f"{reader.name} is {reader.state} and reads this output from the Store"))
             continue
         try:
             releases.extend(_releases(roots, request, label))
@@ -1106,7 +1159,8 @@ def _plan_release(
         owned_refs={entry.name for release in releases for entry in release.refs}, named_refs=(),
         skipped_retention=set(),
         owned_manifest_rows={row for release in releases for row in _manifest_ids(release.attempt)},
-        observations=observations, after={release.attempt: frozenset(ref.sha256 for ref in release.descriptors) for release in releases},
+        observations=observations, bindings=bindings,
+        after={release.attempt: frozenset(ref.sha256 for ref in release.descriptors) for release in releases},
     )
     refusals.extend(held.refusals)
     objects, shared = [], []
@@ -1192,7 +1246,6 @@ def _release(
     """The release of the newest receipt ``ref`` of an attempt of ``request``; None when it keeps no dataset output."""
     from feedbax.contracts.effective_success import not_kept_form, releasable
     from feedbax.persistence.array_container import open_array_container
-    from feedbax.persistence.receipt_content import success_content_objects
 
     store = roots.store
     outputs = [product for members in receipt.products.values() for product in members if releasable(product)]
@@ -1505,7 +1558,7 @@ def unfinished_retirement(store: ImmutableArtifactBlobProvider) -> RetirementRec
 
 def finish_retirement(
     store: ImmutableArtifactBlobProvider, *, observations: tuple[RootObservation, ...] = (),
-    summaries: ReceiptSummaries | None = None,
+    bindings: Sequence[JobBinding] = (), summaries: ReceiptSummaries | None = None,
 ) -> RetirementRecord | None:
     """Finish a retirement whose commit was interrupted, from its record. Every step makes something absent, so
     repeating one is safe; an object that a root now holds is kept."""
@@ -1523,7 +1576,8 @@ def finish_retirement(
             retired=frozenset(item.attempt for item in record.plan.attempts), retired_receipts={}, labels={},
             remaining=frozenset(ref.sha256 for ref in roots.results.attempt_refs().values()), owned_refs=set(),
             named_refs=sorted({f"held/{item.request}" for item in record.plan.attempts if item.request}),
-            skipped_retention=set(), owned_manifest_rows=set(), observations=observations, after={},
+            skipped_retention=set(), owned_manifest_rows=set(), observations=observations, bindings=bindings,
+            after={},
         )
         refusals.extend(held.refusals)
         if refusals:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import os
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -132,11 +133,15 @@ def test_store_round_trips_exact_bytes_at_the_suffixless_path(tmp_path: Path) ->
 
 
 def test_repeated_store_has_stable_identity_and_does_not_rewrite(tmp_path: Path) -> None:
+    """Caught: storing an object already present rewrites it, or leaves it as old as its first write, so that a
+    collection's grace period does not protect an object an admission has just stored again."""
     data = b"stored exactly once"
     root = tmp_path / "custody"
     provider = ImmutableArtifactBlobProvider(root)
     first = provider.store_object(data)
     path = _artifact_path(root, first.sha256)
+    two_days_ago = time.time_ns() - 2 * 86_400 * 10**9
+    os.utime(path, ns=(two_days_ago, two_days_ago))
     first_stat = path.stat()
 
     second = provider.store_object(data)
@@ -144,7 +149,7 @@ def test_repeated_store_has_stable_identity_and_does_not_rewrite(tmp_path: Path)
 
     assert second == first
     assert second_stat.st_ino == first_stat.st_ino
-    assert second_stat.st_mtime_ns == first_stat.st_mtime_ns
+    assert second_stat.st_mtime_ns > two_days_ago + 86_400 * 10**9
     assert path.read_bytes() == data
 
 

@@ -116,7 +116,7 @@ def test_studio_opens_spatial_project_with_imported_asset(tmp_path, monkeypatch)
 
     with TestClient(app) as client:
         studio_content = ImmutableArtifactBlobProvider((studio_data_root() / "content").absolute())
-        studio_content.store_rooted_object(fixture.get_object(asset.lower()), namespace="studio:mujoco")
+        studio_content.store_object(fixture.get_object(asset.lower()))
         created = client.post("/api/projects", json={"name": "compliant-model"}).json()["snapshot"]
         project_id = created["project_id"]
         path = f"/api/projects/{project_id}"

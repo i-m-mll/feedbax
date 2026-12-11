@@ -11,7 +11,8 @@ import time
 
 import pytest
 
-from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.contracts.artifact_custody import ContentObjectRef, ContentRetentionTarget, ContentRootRecord
+from feedbax.contracts.job_bindings import JobBinding
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project_sweep import Sweep, model_field_path
@@ -120,10 +121,15 @@ def stores(module_inline_host, tmp_path_factory) -> Stores:
     plan = folders.read_plan("wide", revision=None)
     first, second = (row.key for row in plan.plan.rows if row.key.step == "train")
     # A Store written while admissions recorded every Train row's request in a plan root.
-    ImmutableArtifactBlobProvider(plan_results).store_rooted_object(canonical_json_v2_bytes({
+    plan_store = ImmutableArtifactBlobProvider(plan_results)
+    plan_ref = plan_store.store_object(canonical_json_v2_bytes({
         "revision": plan.revision, "semantic_root": plan.semantic_root,
         "requests": {plan_run_key(run.key.variant, run.key.step, run.key.row): run.request_id for run in plan.plan.runs},
-    }), namespace="studio-train-plan")
+    }))
+    plan_store.register_root(ContentRootRecord(
+        root_id=f"studio-train-plan:{plan_ref.sha256}", root_kind="import",
+        targets=(ContentRetentionTarget(ref_kind="object", object=plan_ref),),
+    ))
     ran = []
     for key, stage in ((first, "plan"), (second, "plan-both")):
         (item,) = jobs.admit_plan(folders, plan, run_keys=(key,), token=token(stage)).items
@@ -275,6 +281,31 @@ def _refusals(planned) -> dict[str, str]:
     return {refusal.subject: refusal.detail for refusal in planned.refusals}
 
 
+def test_a_queued_readers_producer_is_retired_only_once_the_reader_has_succeeded(stores, tmp_path):
+    """Caught: a job that waits to read a result not holding it, so that a retirement removes the result before the
+    job starts; or a reader that has succeeded still holding it."""
+    from feedbax.host.bindings import bindings
+    from feedbax.host.store import Store
+
+    store = _store(stores, stores.rerun, tmp_path)
+    producer = SuccessView(store).read_attempt(stores.attempts["render-0"])
+    host = Store(tmp_path / "host.sqlite")
+    launch = {"payload": {
+        "request": producer.receipt.request.model_dump(mode="json"),
+        "retained": {producer.receipt.request.id: producer.ref.model_dump(mode="json")},
+    }}
+    with host.db:
+        host.db.execute(
+            "INSERT INTO jobs(id, project, request, launch, slot, data, state, store_id) VALUES (?,?,?,?,?,?,?,?)",
+            ("reader", "p", "analyze:" + "4" * 64, json.dumps(launch), "light", "{}", "queued", store.read_store_id()),
+        )
+    queued = _refusals(_retire(store, [stores.attempts["render-0"]], bindings=bindings(host.db, store.read_store_id())))
+    assert "job:reader" in queued, queued
+    with host.db:
+        host.db.execute("UPDATE jobs SET state='succeeded' WHERE id='reader'")
+    assert not _retire(store, [stores.attempts["render-0"]], bindings=bindings(host.db, store.read_store_id())).refusals
+
+
 def test_retirement_refuses_what_a_remaining_root_still_uses(stores, tmp_path):
     store = _store(stores, stores.rerun, tmp_path)
     attempts = stores.attempts
@@ -285,7 +316,7 @@ def test_retirement_refuses_what_a_remaining_root_still_uses(stores, tmp_path):
     assert superseded[f"success:{stores.rerun_attempt}"] == "supersedes a retired result"
     request = _index(store).attempt_ref(attempts["render-0"])
     render = _request(store, attempts["render-0"])
-    live = _refusals(_retire(store, [attempts["render-0"]], live_jobs=[("queued-job", render)]))
+    live = _refusals(_retire(store, [attempts["render-0"]], bindings=[JobBinding(job="queued-job", request=render, state="queued")]))
     assert "job:queued-job" in live
     hold = StoreClosureRef(roots=(ReceiptRoot(receipt=request),)).model_dump(mode="json")
     assert store.compare_and_swap_ref("holds/figure", expected=None, replacement=hold)
@@ -563,7 +594,7 @@ def test_a_plan_stays_while_an_unrun_request_has_a_job_or_a_result(stores, tmp_p
     key, plan, listed = _plan_root(store)
     ran = _index(store).attempt_ref(stores.plan_attempts[0])
     (unrun,) = listed - {json.loads(store.get_object(ran))["request"]["id"]}
-    queued = _retire(store, [stores.plan_attempts[0]], live_jobs=[("queued-job", unrun)])
+    queued = _retire(store, [stores.plan_attempts[0]], bindings=[JobBinding(job="queued-job", request=unrun, state="queued")])
     assert not queued.refusals and key not in queued.plan.import_roots and plan not in queued.plan.objects
     both = ImmutableArtifactBlobProvider(_copy(stores.plan_both, tmp_path / "both"))
     remaining = _retire(both, [stores.plan_attempts[0]])

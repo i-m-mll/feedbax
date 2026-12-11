@@ -728,8 +728,14 @@ def _step_10(db: sqlite3.Connection) -> None:
     _log.info("Host database: recorded the predecessor of %d Train attempts.", updated)
 
 
+def _step_11(db: sqlite3.Connection) -> None:
+    """Index jobs by Store and state, from which the jobs of a Store that may still run are read
+    (`feedbax.host.bindings`)."""
+    db.execute("CREATE INDEX jobs_by_store_state ON jobs(store_id, state)")
+
+
 STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (
-    _step_1, _step_2, _step_3, _step_4, _step_5, _step_6, _step_7, _step_8, _step_9, _step_10,
+    _step_1, _step_2, _step_3, _step_4, _step_5, _step_6, _step_7, _step_8, _step_9, _step_10, _step_11,
 )
 """Step `n` carries a database from version `n - 1` to version `n`."""
 

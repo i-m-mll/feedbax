@@ -3230,7 +3230,6 @@ def _admitted(tmp_path: Path, steps: int, monkeypatch, host, *, again: bool) -> 
     from feedbax.bin.project_commands import run_project_command
     from feedbax.host import HostClient
     from feedbax.jobs import _Candidate
-    from feedbax.persistence import content_retention
 
     root = tmp_path / str(steps)
     calls: Counter[str] = Counter()
@@ -3262,7 +3261,6 @@ def _admitted(tmp_path: Path, steps: int, monkeypatch, host, *, again: bool) -> 
             patch.setattr(ImmutableArtifactBlobProvider, "store_object", writing(
                 "object", ImmutableArtifactBlobProvider.store_object,
             ))
-            patch.setattr(content_retention, "register_roots", writing("roots", content_retention.register_roots))
             out = io.StringIO()
             code = run_project_command(
                 client.app.state, ["run", ".", *(("evaluate-0", "--again") if again else selectors), "--json"],
@@ -3327,13 +3325,12 @@ def _first_build(tmp_path: Path, host, *, arms: int, others: int, earlier: int) 
     """The first `feedbax run --start-long` of a budget project's Train step of ``arms`` rows and of ``arms`` Evaluate
     steps, all sharing their documents, with ``others`` Analyze steps it does not select, on a Store that holds
     ``earlier`` imports of earlier admissions: how often building the rows that start decoded each document input
-    and request and stored each Store object, and the Store retention transactions it made."""
+    and request and stored each Store object."""
     from hashlib import sha256
 
     import feedbax.jobs as jobs
     from feedbax.contracts import model_input, request_identity
     from feedbax.jobs import JobService
-    from feedbax.persistence import artifact_custody, content_retention
     from feedbax.web.services.project_folder import ProjectFolderService
     from tests.support.commands import command_on
     from tests.support.populated_project import evaluate_step
@@ -3355,9 +3352,9 @@ def _first_build(tmp_path: Path, host, *, arms: int, others: int, earlier: int) 
     save_project(ProjectFolderService(root, application_registries()).root / "budgets", Project.model_validate(raw))
     store = ImmutableArtifactBlobProvider(root / "budgets" / "results")
     for index in range(earlier):
-        store.store_rooted_object(f"earlier {index}".encode(), namespace="studio-train-request")
+        store.store_object(f"earlier {index}".encode())
 
-    counts: dict[str, Counter] = {name: Counter() for name in ("inputs", "requests", "objects", "retention")}
+    counts: dict[str, Counter] = {name: Counter() for name in ("inputs", "requests", "objects")}
     building = False
 
     def counting(name, original, key):
@@ -3399,14 +3396,6 @@ def _first_build(tmp_path: Path, host, *, arms: int, others: int, earlier: int) 
         patch.setattr(ImmutableArtifactBlobProvider, "store_object", counting(
             "objects", ImmutableArtifactBlobProvider.store_object, lambda self, data, **_: sha256(data).hexdigest(),
         ))
-        for name in ("_read_index", "_write_index"):
-            patch.setattr(content_retention, name, counting(
-                "retention", getattr(content_retention, name), lambda *_, name=name: name,
-            ))
-        patch.setattr(ImmutableArtifactBlobProvider, "_exclusive_lock", counting(
-            "retention", ImmutableArtifactBlobProvider._exclusive_lock,
-            lambda self, **_: "nested" if str(self.root) in getattr(artifact_custody._store_lock_state, "held", {}) else "lock",
-        ))
         with pytest.raises(Admitted):
             command_on(
                 host, root, "run", root / "budgets", "campaign", *(f"evaluate-{index}" for index in range(arms)),
@@ -3415,10 +3404,10 @@ def _first_build(tmp_path: Path, host, *, arms: int, others: int, earlier: int) 
     return counts
 
 
-def test_rows_that_start_share_their_documents_and_one_store_transaction(tmp_path, monkeypatch, budget_bundle, inline_host):
+def test_rows_that_start_share_their_documents_and_store_each_object_once(tmp_path, monkeypatch, budget_bundle, inline_host):
     """Caught: building the rows that start decodes or validates a document, decodes a request or stores an object
-    once per row that shares it, encodes a compile's request again to check it, or registers the Store's roots in a
-    transaction per object; or one of these grows with the rest of the project or with earlier admissions."""
+    once per row that shares it, or encodes a compile's request again to check it; or one of these grows with the
+    rest of the project or with earlier admissions."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     first = _first_build(tmp_path, inline_host, arms=2, others=0, earlier=0)
     for counts in (
@@ -3430,8 +3419,6 @@ def test_rows_that_start_share_their_documents_and_one_store_transaction(tmp_pat
         once = {name: max(counts[name].values()) for name in ("inputs", "requests", "objects")}
         assert once == {"inputs": 1, "requests": 1, "objects": 1}, counts
         assert "encoded" not in counts["requests"]
-        retention = counts["retention"]
-        assert (retention["lock"], retention["_read_index"], retention["_write_index"]) == (1, 1, 1), retention
     assert len(asked["objects"]) > len(first["objects"])
     assert project == history == first
 

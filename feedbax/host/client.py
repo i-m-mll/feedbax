@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from feedbax.contracts.execution_target import HostRuntime
 from feedbax.contracts.refusal import (
@@ -46,6 +46,9 @@ from feedbax.host.python import python_argv
 from feedbax.host.records import Admission, AdmissionItem, JobsSnapshot, TouchedRequests
 from feedbax.host.source import HostSource
 from feedbax.home import HOST_ROOT_VARIABLE, home_directory
+
+if TYPE_CHECKING:
+    from feedbax.contracts.job_bindings import JobBinding
 
 
 def default_root() -> Path:
@@ -578,6 +581,15 @@ class HostClient:
         that named the address, whether it started or reused a run there."""
         rows = cast(list[list[str]], self._call("address_requests", addresses=[list(address) for address in addresses]))
         return {(project, root, address): request for project, root, address, request in rows}
+
+    def bindings(self, store_id: str) -> "list[JobBinding]":
+        """What each job of the Store ``store_id`` that may still run names in it (`feedbax.host.bindings`)."""
+        from feedbax.contracts.job_bindings import JobBinding
+
+        return [
+            JobBinding.model_validate(item)
+            for item in cast(list[JsonObject], self._call("bindings", store_id=store_id))
+        ]
 
     def record_put(self, key: str, value: JsonObject) -> None:
         self._call("record_put", key=key, value=value)

@@ -5,11 +5,9 @@ object into ``<host root>/held/`` (a provider with the Store's object layout) an
 that ends the job; the delivery's scratch is deleted once the job is terminal. The record is keyed by the producer's
 request in its Store, and the file is named by its digest, so the file is removed when no record names it.
 
-A held output is released when nothing needs it (`HeldOutputs.release`). A job reads a held output if it has an edge to
-a job of the producer's request, or pins the producer's receipt in its delivery's ``retained``. The output is needed
-while such a job is live, or ended without success, has no later success of its request, and was not dismissed; or
-while a viewer holds it. A viewer hold lasts `HOLD_SECONDS` from its last renewal, and does not expire while a job of
-its request is live.
+A held output is released when nothing needs it (`HeldOutputs.release`). It is needed while a job that may still run
+reads it (`feedbax.host.bindings`), or while a viewer holds it. A viewer hold lasts `HOLD_SECONDS` from its last
+renewal, and does not expire while a job of its request is live.
 """
 
 from __future__ import annotations
@@ -21,6 +19,7 @@ import sqlite3
 import time
 
 from feedbax._atomic import sync_directory
+from feedbax.host.bindings import may_run, reads
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, content_object_relative_path
 
 HELD_DIRECTORY = "held"
@@ -32,36 +31,21 @@ HOLD_SECONDS = 600.0
 RELEASED = "released"
 """The kind of the event the Host appends on the producing job when it deletes a held output; its data is empty."""
 
-DISMISSED_PREFIX = "activity/seen/"
-"""The Host record that Dismiss writes for a settled job."""
-
-_UNSUCCESSFUL = "('failed','stopped','interrupted','blocked')"
 _LIVE = "('queued','assigned','running','stopping')"
 
-# A job reads the held output of `held` when it has an edge to a job of the producer's request, or pins the producer's
-# receipt in its delivery.
-_READS_HELD = """reader.store_id = held.store_id
-    AND (
-        EXISTS (
-            SELECT 1 FROM edges JOIN jobs producer ON producer.id = edges.parent
-            WHERE edges.job = reader.id AND producer.request = held.request
-        )
-        OR json_type(reader.launch, '$.payload.retained."' || held.request || '"') IS NOT NULL
-    )"""
-
-# A reader that ended without success needs it while its request has no later success and it was not dismissed.
-_FAILED = f"""reader.state IN {_UNSUCCESSFUL}
-    AND NOT EXISTS (
-        SELECT 1 FROM jobs later
-        WHERE later.store_id = reader.store_id AND later.request = reader.request AND later.seq > reader.seq
-        AND later.state IN ('succeeded', 'reused')
-    )
-    AND NOT EXISTS (SELECT 1 FROM records WHERE key = '{DISMISSED_PREFIX}' || reader.id)"""
-
-_READ_LIVE = f"EXISTS (SELECT 1 FROM jobs reader WHERE {_READS_HELD} AND reader.state IN {_LIVE})"
-_READ_FAILED = f"EXISTS (SELECT 1 FROM jobs reader WHERE {_READS_HELD} AND {_FAILED})"
+# A job that may still run and reads the held output of `held` needs it.
+_READ = f"""EXISTS (
+    SELECT 1 FROM jobs reader
+    WHERE reader.store_id = held.store_id AND {may_run('reader')} AND {reads('reader', 'held.request')}
+)"""
+# Of those, a reader that ended without success, which Dismiss would let go.
+_READ_FAILED = f"""EXISTS (
+    SELECT 1 FROM jobs reader
+    WHERE reader.store_id = held.store_id AND {may_run('reader')} AND reader.state NOT IN {_LIVE}
+    AND {reads('reader', 'held.request')}
+)"""
 _VIEWED = "EXISTS (SELECT 1 FROM viewer_holds hold WHERE hold.store_id = held.store_id AND hold.request = held.request)"
-_NEEDED = f"({_READ_LIVE} OR {_READ_FAILED} OR {_VIEWED})"
+_NEEDED = f"({_READ} OR {_VIEWED})"
 
 
 def held_state(db: sqlite3.Connection, store_id: str) -> dict:
