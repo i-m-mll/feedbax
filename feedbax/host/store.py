@@ -2262,14 +2262,15 @@ class Store:
         }
 
     def touched_requests(
-        self, *, project: str, after: HostCursor, live_store_id: str | None = None, held_store: str | None = None,
+        self, *, project: str, after: HostCursor, live_store_id: str | None = None,
     ) -> dict:
         """The requests an event after ``after`` can have changed the evidence of, and the cursor this read is at;
         or ``read_again`` for a cursor this stream cannot answer from.
 
         These are the requests of this project's or Store's jobs with such an event, and the requests whose jobs
-        have an edge to one of those requests' jobs, whose producer rows and checkpoints the event can change.
-        ``held_store`` adds what the Host holds for that Store id, which changes without an event."""
+        have an edge to one of those requests' jobs, whose producer rows and checkpoints the event can change. What
+        the Host holds for a request changes only with an event of it: the terminal event of the job that installs
+        its output, and the `RELEASED` event of the release that deletes it."""
         position = self.position(after)
         if position is None:
             return self.read_again()
@@ -2280,10 +2281,7 @@ class Store:
                WHERE parent.request IN (SELECT value FROM json_each(?))""",
             (dump(sorted(changed)),),
         )} if changed else set()
-        touched = {"cursor": self.cursor(), "requests": sorted(changed | readers)}
-        if held_store is not None:
-            touched["held"] = held_state(self.db, held_store)
-        return touched
+        return {"cursor": self.cursor(), "requests": sorted(changed | readers)}
 
     def _attempt_addresses(self, project: str, root: str, addresses: list[str]) -> dict[str, list[str]]:
         """Read which authored rows were given each exact attempt, including attached aliases and reused results."""

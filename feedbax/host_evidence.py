@@ -5,9 +5,11 @@ touched; it reads those again and nothing else (list, then watch from the cursor
 read did not ask for is forgotten, to be read in full when it is asked for again. When the Host cannot say what
 changed since the cursor, because its database is not the one read or the cursor is ahead of it, the evidence is
 dropped and read again. An address is read again after this
-backend admits at it, since an admission can give an address a job that no event names. What the Host holds for the
-Store changes without an event, so every read takes it from the Host call it makes, and none keeps it. How a finished
-Evaluate's or Analyze's checkpoint input compares with the Store's checkpoints also changes without an event, when a
+backend admits at it, since an admission can give an address a job that no event names. What the Host holds for a
+request changes only with an event of that request (the terminal event that installs its output, the release that
+deletes it), so it is kept as the latest Host read gave it; the Host-wide byte totals of that read are not kept
+current, and an admission reads them itself. How a finished
+Evaluate's or Analyze's checkpoint input compares with the Store's checkpoints changes without an event, when a
 checkpoint is damaged in place; the Store's journal names each damage record written or cleared, so a read after
 which the journal names one, or cannot say what changed, asks the Host to compare the asked results again and
 forgets the others.
@@ -51,6 +53,8 @@ class _Evidence:
     addresses: dict[str, tuple[str, ...]] = field(default_factory=dict)
     """The jobs recorded at each address read."""
     address_requests: dict[str, frozenset[RequestId]] = field(default_factory=dict)
+    held: HeldState | None = None
+    """What the Host held for the Store at the latest read; its entry for a request stands until an event of it."""
     lock: Lock = field(default_factory=Lock)
 
     def forget(self, requests: Iterable[RequestId]) -> None:
@@ -72,6 +76,8 @@ class _Evidence:
 
     def apply(self, snapshot: JobsSnapshot, read: Collection[RequestId], addresses: Collection[str]) -> None:
         """Take in a Host read of the requests ``read`` with their checkpoint evidence, and of ``addresses``."""
+        if "held" in snapshot:
+            self.held = snapshot["held"]
         rows = cast(list[dict[str, Any]], snapshot["jobs"])
         full = set(snapshot.get("requests", read))
         jobs: dict[RequestId, list[str]] = {request: [] for request in full}
@@ -129,11 +135,8 @@ class _Evidence:
             else:
                 self.differences[job] = difference
 
-    def snapshot(
-        self, requests: Collection[RequestId], addresses: Collection[str], held: HeldState | None,
-    ) -> JobsSnapshot:
-        """What is kept of ``requests`` and the requests at ``addresses``, with ``held`` as read now, in the form of the
-        Host's snapshot."""
+    def snapshot(self, requests: Collection[RequestId], addresses: Collection[str]) -> JobsSnapshot:
+        """What is kept of ``requests`` and the requests at ``addresses``, in the form of the Host's snapshot."""
         wanted = set(requests).union(*(self.address_requests[address] for address in addresses))
         ids = [job for request in sorted(wanted) for job in self.own.get(request, ())]
         parents = {edge["job_id"] for job in ids for edge in self.rows[job]["edges"]} - set(ids)
@@ -151,8 +154,11 @@ class _Evidence:
             retained_checkpoints={request: self.retained[request] for request in trains if request in self.retained},
             attempt_addresses=named,
         )
-        if held is not None:
-            snapshot["held"] = held
+        if self.held is not None:
+            snapshot["held"] = HeldState(
+                requests={request: size for request, size in self.held["requests"].items() if request in wanted},
+                bytes=self.held["bytes"], failed_bytes=self.held["failed_bytes"],
+            )
         return snapshot
 
 
@@ -175,9 +181,7 @@ class KeptHostEvidence:
             evidence = self._kept.get(key)
         if evidence is not None:
             with evidence.lock:
-                touched = host.touched_requests(
-                    project=project, after=evidence.cursor, live_store_id=store_id, held_store=store_id,
-                )
+                touched = host.touched_requests(project=project, after=evidence.cursor, live_store_id=store_id)
                 if "read_again" not in touched:
                     return self._advance(host, evidence, touched, project, root, store_id, requests, addresses)
             with self._lock:
@@ -190,7 +194,7 @@ class KeptHostEvidence:
         with self._lock:
             self._kept.setdefault(key, evidence)
         with evidence.lock:
-            return evidence.snapshot(requests, addresses, snapshot.get("held"))
+            return evidence.snapshot(requests, addresses)
 
     def _advance(
         self, host: HostClient, evidence: _Evidence, touched: TouchedRequests, project: str, root: str,
@@ -211,7 +215,7 @@ class KeptHostEvidence:
             evidence.compare(host, project, root, store_id, asked - read)
         evidence.store = journal.cursor
         evidence.cursor = touched["cursor"]
-        return evidence.snapshot(requests, addresses, touched.get("held"))
+        return evidence.snapshot(requests, addresses)
 
     def admitted(
         self, project: str, root: str, launched: Mapping[str, Collection[str]], reused: Mapping[str, str],
