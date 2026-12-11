@@ -562,7 +562,7 @@ class PlanJobReader:
             collected_train = is_collected_train(job)
             collected_evaluate = evaluate and job["data"].get("collected_evaluate") is True
             succeeded = job["state"] == "succeeded"
-            checkpoint_source = None if collected_train else _train_checkpoint_source(job, by_id)
+            checkpoint_source = _train_checkpoint_source(job)
             standing = damage = receipt = validity = notice = provenance = None
             metric_names: tuple[str, ...] = ()
             if succeeded and reads_result:
@@ -2352,7 +2352,7 @@ class JobService(PlanJobReader):
                 request=row["request"],
                 launch=launch,
                 continues=job_id,
-                data={key: value for key, value in row["data"].items() if key != "collected_train"},
+                data={key: value for key, value in row["data"].items() if key not in {"collected_train", "checkpoint_source"}},
             )
             result = self._admit(
                 token,
@@ -3268,13 +3268,6 @@ def _require_train_continuation(success: Success) -> None:
         raise JobConflict("Collected Train success lacks its typed continuation.")
 
 
-def _pinned_dependencies(job: dict[str, Any]):
-    return (
-        edge["binding"] for edge in job["edges"]
-        if edge.get("authenticated_completion") and edge["satisfied"] and edge.get("binding") is not None
-    )
-
-
 def _evaluation_checkpoint_attempt(job: dict[str, Any]) -> StudioEvaluationCheckpointAttempt | None:
     detail = job["data"].get("placement_detail")
     if detail is None:
@@ -3428,26 +3421,10 @@ def _read_training_metric_names(path: Path, receipt: JobReceipt, job_id: str) ->
     ))
 
 
-def _train_checkpoint_source(
-    job: dict[str, Any], by_id: Mapping[str, dict[str, Any]],
-) -> StudioTrainCheckpointSource | None:
-    """Project the producer completion pinned to this attempt, including copied Resume edges."""
-    for binding in _pinned_dependencies(job):
-        if "completion" not in binding:
-            continue
-        completion = binding["completion"]
-        producer = by_id.get(completion["producer_job_id"])
-        if (
-            producer is not None
-            and producer["state"] == "succeeded"
-            and producer["request"] == completion["request_id"]
-            and producer["outcome"]["completion"] == completion
-        ):
-            return StudioTrainCheckpointSource(
-                job_id=producer["id"], request_id=producer["request"],
-                completed_updates=completion["checkpoint"]["completed_updates"],
-            )
-    return None
+def _train_checkpoint_source(job: dict[str, Any]) -> StudioTrainCheckpointSource | None:
+    """The predecessor a Train attempt started from, as the Host recorded it where it bound the start."""
+    source = job["data"].get("checkpoint_source")
+    return StudioTrainCheckpointSource.model_validate(source) if source is not None else None
 
 
 def _guard_violation(job: dict[str, Any]) -> GuardViolation | None:

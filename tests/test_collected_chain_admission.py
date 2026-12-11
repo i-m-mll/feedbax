@@ -130,6 +130,33 @@ def test_a_new_backend_reuses_the_evaluate_of_a_resumed_chain(inline_host, tmp_p
     assert {(item.disposition, item.reason) for item in items} == {("reused", None)}, items
 
 
+# Catches a Train started from a collected predecessor whose attempt shows no source, so Studio draws no lineage.
+def test_a_train_started_from_a_collected_train_reports_its_source(inline_host, tmp_path, monkeypatch):
+    from feedbax.web.services.project_plan import ProjectPlanService
+
+    jobs, folders, _, (collected,) = _collected(inline_host, tmp_path, monkeypatch, "last", resumed=False)
+    raw = chain_project("last")
+    raw["steps"]["successor"] = {
+        "kind": "train", "label": "Successor", "base": {"step": "train"},
+        "inputs": {"checkpoint": {"step": "train", "checkpoint": "last"}},
+        "deltas": [{"layer_id": "initialize", "patches": [
+            {"path": "checkpoint_initialization", "op": "add", "value": "initialize_from"},
+        ]}],
+    }
+    plan = save_chain(folders, raw, tmp_path / "local-results")
+    successor = next(run for run in plan.plan.runs if run.key.step == "successor")
+    (item,) = jobs.admit_plan(folders, plan, run_keys=(successor.key,), token=token("successor")).items
+    assert item.disposition == "admitted", item.reason
+    wait_until(lambda: job_row(inline_host, item.job_id, "succeeded"))
+    read = ProjectPlanService(folders, jobs).read(plan.project_id, revision=plan.revision)
+    (attempt,) = read.attempts_by_run[successor.key]
+    assert attempt.checkpoint_source is not None
+    assert (attempt.checkpoint_source.job_id, attempt.checkpoint_source.request_id) == (
+        collected["id"], collected["request"],
+    )
+    assert attempt.checkpoint_source.completed_updates == 4
+
+
 # Catches a defect in the Host's admission that reaches a client as raw exception text, naming no run (7e9cb83).
 def test_a_defect_in_admission_names_the_run_and_not_the_exception(inline_host, tmp_path, monkeypatch):
     from feedbax.host import HostError
