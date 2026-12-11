@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 from feedbax._private_json import read_private_json, write_private_json
-from feedbax.contracts.base import feedbax_version
+from feedbax import __version__
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.host.python import BYTECODE_DIRECTORY, python_argv
 from feedbax.host.source import HostSource, host_source
@@ -199,7 +199,7 @@ def _matching_environment(
         return EnvironmentFailure(
             EnvironmentFault.FEEDBAX_DIFFERS, root,
             f"The project's environment uses Feedbax {version} at {package}. "
-            f"Studio uses Feedbax {feedbax_version()} at {feedbax.source['package']}.",
+            f"Studio uses Feedbax {__version__} at {feedbax.source['package']}.",
             feedbax.project,
         )
     return UvProject(root, interpreter, package, source)

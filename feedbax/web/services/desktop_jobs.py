@@ -5,13 +5,13 @@ from __future__ import annotations
 import asyncio
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
+
+from feedbax.host.protocol import ShutdownMode
 
 if TYPE_CHECKING:
     from feedbax.jobs import JobService
     from feedbax.web.services.remote_runs import RemoteRunsOwner
-
-StopDisposition = Literal["defer", "checkpoint", "force", "interrupt"]
 
 
 class StudioJobLifecycle:
@@ -32,7 +32,7 @@ class StudioJobLifecycle:
         return {"accepting": not self._closing}
 
     async def stop(
-        self, disposition: StopDisposition, timeout_seconds: float = 30
+        self, disposition: ShutdownMode, timeout_seconds: float = 30
     ) -> dict:
         if disposition == "interrupt":
             self._closing = True
@@ -40,7 +40,7 @@ class StudioJobLifecycle:
         async with self._lock:
             return await self._stop_runtime(disposition, timeout_seconds)
 
-    async def _stop_runtime(self, disposition: StopDisposition, timeout_seconds: float) -> dict:
+    async def _stop_runtime(self, disposition: ShutdownMode, timeout_seconds: float) -> dict:
         deadline = time.monotonic() + timeout_seconds
         if disposition == "defer" and self._remote is not None:
             if sessions := await asyncio.to_thread(self._remote.live_sessions):

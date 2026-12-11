@@ -6,14 +6,12 @@ from __future__ import annotations
 import argparse
 from uuid import uuid4
 
-from .project_commands import CommandBackend, CommandOutput
+from .project_commands import CommandBackend, CommandOutput, project_failures
 
 
 def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
-    from feedbax.contracts.project_io import ProjectReadError
-    from feedbax.host import HostError
-    from feedbax.jobs import JobConflict, RunsUnconfirmed
-    from feedbax.project_folder import ProjectFolderInvalid, ProjectRevisionConflict
+    from feedbax.jobs import RunsUnconfirmed
+    from feedbax.project_folder import ProjectRevisionConflict
     from feedbax.web.services.result_keeping import ResultKeepingRefused
 
     try:
@@ -31,7 +29,7 @@ def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend
     except ProjectRevisionConflict as error:
         output.error("project_changed", f"{error} Run the command again.", path=args.project_dir, address=args.project_dir)
         return 2
-    except (HostError, JobConflict, OSError, ProjectFolderInvalid, ProjectReadError) as error:
+    except project_failures() as error:
         output.failure(error, path=args.project_dir)
         return 2
 
