@@ -7,6 +7,8 @@ files outside Feedbax its evidence recorded. A ref's summary is kept under the S
 holds; `ReceiptSummaries.sync` reads only the refs the journal names after that cursor. The record is kept in Studio's
 cache folder, in a file named by its schema; it is never in a project or a Store, and deleting it changes only time.
 One file serves every Store: a receipt lookup returns receipts, which the caller narrows to those its Store commits.
+The same file keeps, for a backend, the digest of each data file it hashed, by the file's path and stamp, so that a
+restarted backend hashes no unchanged file (`feedbax.validity.occurrence.DigestTable`).
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from feedbax.contracts.code_validity import SourcePath
 from feedbax.contracts.effective_success import read_success_object
 from feedbax.contracts.strict_json import StrictJsonError
 from feedbax.feeds import Changed, Cursor
+from feedbax.file_feed import FileStamp
 from feedbax.home import CACHE_VARIABLE
 from feedbax.persistence.artifact_custody import (
     ImmutableArtifactBlobProvider, _read_store_document, content_object_relative_path,
@@ -72,6 +75,10 @@ CREATE TABLE IF NOT EXISTS ref_objects (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS ref_objects_by_object ON ref_objects(store, object);
 CREATE INDEX IF NOT EXISTS ref_objects_receipts ON ref_objects(store, name) WHERE receipt = 1;
+CREATE TABLE IF NOT EXISTS digests (
+    path TEXT PRIMARY KEY, ino INTEGER NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL,
+    ctime_ns INTEGER NOT NULL, sha256 TEXT NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS trees (
     tree TEXT NOT NULL, object TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (tree, object)
 ) WITHOUT ROWID;
@@ -194,6 +201,17 @@ class ReceiptSummaries:
         """The summaries in the cache folder this process's Studio home names; in memory when it names none."""
         folder = os.environ.get(CACHE_VARIABLE)
         return cls(Path(folder) / "receipts" if folder else None)
+
+    def digest(self, path: str, stamp: FileStamp) -> str | None:
+        """The digest kept for the file at ``path`` when its stamp was ``stamp``."""
+        rows = self._query(
+            "SELECT sha256 FROM digests WHERE path=? AND ino=? AND size=? AND mtime_ns=? AND ctime_ns=?", path, *stamp,
+        )
+        return rows[0][0] if rows else None
+
+    def keep_digest(self, path: str, stamp: FileStamp, sha256: str) -> None:
+        with self._lock:
+            self._db.execute("INSERT OR REPLACE INTO digests VALUES (?, ?, ?, ?, ?, ?)", (path, *stamp, sha256))
 
     def close(self) -> None:
         self._db.close()
