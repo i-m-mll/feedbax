@@ -5463,6 +5463,10 @@ export type StudioMachineQuoteRow = {
   "axes": Record<string, JsonValue>;
 };
 
+export type StudioMachinesChanged = {
+  "version": number;
+};
+
 export type StudioMemberChoices = {
   "kind": "coordinate_values";
   "values": StudioListedValues | StudioRunValues;
@@ -5882,10 +5886,6 @@ export type StudioProjectPatchBatch = {
   "presentation_revision"?: Sha256 | null;
   "files": Array<StudioProjectFilePatch>;
   "created"?: Array<CreateNamedDocument>;
-};
-
-export type StudioProjectPlanChanged = {
-  "project_id": string;
 };
 
 export type StudioProjectReadAgain = {
@@ -17654,6 +17654,12 @@ export const StudioMachineQuoteRowSchema: z.ZodType<StudioMachineQuoteRow> = z.l
   }).strict()
 );
 
+export const StudioMachinesChangedSchema: z.ZodType<StudioMachinesChanged> = z.lazy(() =>
+  z.object({
+    "version": z.number().int().safe().min(0),
+  }).strict()
+);
+
 export const StudioMemberChoicesSchema: z.ZodType<StudioMemberChoices> = z.lazy(() =>
   z.object({
     "kind": z.literal("coordinate_values"),
@@ -18188,12 +18194,6 @@ export const StudioProjectPatchBatchSchema: z.ZodType<StudioProjectPatchBatch> =
     "presentation_revision": z.union([Sha256Schema, z.null()]).optional(),
     "files": z.array(StudioProjectFilePatchSchema),
     "created": z.array(CreateNamedDocumentSchema).optional(),
-  }).strict()
-);
-
-export const StudioProjectPlanChangedSchema: z.ZodType<StudioProjectPlanChanged> = z.lazy(() =>
-  z.object({
-    "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 );
 
@@ -22103,6 +22103,7 @@ export interface ContractTypeMap {
   StudioMachineApprovalReceipt: StudioMachineApprovalReceipt;
   StudioMachineQuote: StudioMachineQuote;
   StudioMachineQuoteRow: StudioMachineQuoteRow;
+  StudioMachinesChanged: StudioMachinesChanged;
   StudioMemberChoices: StudioMemberChoices;
   StudioMemberCommand: StudioMemberCommand;
   StudioMemberCommandResult: StudioMemberCommandResult;
@@ -22161,7 +22162,6 @@ export interface ContractTypeMap {
   StudioProjectOpened: StudioProjectOpened;
   StudioProjectPatch: StudioProjectPatch;
   StudioProjectPatchBatch: StudioProjectPatchBatch;
-  StudioProjectPlanChanged: StudioProjectPlanChanged;
   StudioProjectReadAgain: StudioProjectReadAgain;
   StudioProjectRename: StudioProjectRename;
   StudioProjectReplay: StudioProjectReplay;
@@ -23400,6 +23400,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioMachineApprovalReceipt: StudioMachineApprovalReceiptSchema,
   StudioMachineQuote: StudioMachineQuoteSchema,
   StudioMachineQuoteRow: StudioMachineQuoteRowSchema,
+  StudioMachinesChanged: StudioMachinesChangedSchema,
   StudioMemberChoices: StudioMemberChoicesSchema,
   StudioMemberCommand: StudioMemberCommandSchema,
   StudioMemberCommandResult: StudioMemberCommandResultSchema,
@@ -23458,7 +23459,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioProjectOpened: StudioProjectOpenedSchema,
   StudioProjectPatch: StudioProjectPatchSchema,
   StudioProjectPatchBatch: StudioProjectPatchBatchSchema,
-  StudioProjectPlanChanged: StudioProjectPlanChangedSchema,
   StudioProjectReadAgain: StudioProjectReadAgainSchema,
   StudioProjectRename: StudioProjectRenameSchema,
   StudioProjectReplay: StudioProjectReplaySchema,

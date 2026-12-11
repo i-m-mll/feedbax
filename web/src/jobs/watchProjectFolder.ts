@@ -1,5 +1,5 @@
 import type {
-  StudioCursor, StudioPlanCheckFailed, StudioPlanStepChecked, StudioPlanStepCompiled, StudioProjectDocumentsChanged, StudioProjectPlanChanged,
+  StudioCursor, StudioPlanCheckFailed, StudioPlanStepChecked, StudioPlanStepCompiled, StudioProjectDocumentsChanged,
 } from '@/generated/studioContracts';
 import { isAfter } from '@/feeds/cursor';
 import type { StudioJobCommand, StudioJobPort } from './studioJobConnection';
@@ -17,7 +17,6 @@ export function watchProjectFolder(
     readAgain: () => Promise<StudioCursor>;
     documents: (change: StudioProjectDocumentsChanged, frame: StudioCursor | null) => void;
     projectReadAgain: () => void;
-    planChanged?: (event: StudioProjectPlanChanged) => void;
     planStep?: (event: StudioPlanStepCompiled) => void;
     planStepChecked?: (event: StudioPlanStepChecked) => void;
     planCheckFailed?: (event: StudioPlanCheckFailed) => void;
@@ -40,7 +39,6 @@ export function watchProjectFolder(
       if (port !== opened) return;
       if (data.type === 'documents' && data.change.project_id === id) handlers.documents(data.change, data.frame);
       if (data.type === 'project-read-again' && data.change.project_id === id) handlers.projectReadAgain();
-      if (data.type === 'project-plan-changed' && data.change.project_id === id) handlers.planChanged?.(data.change);
       if (data.type === 'plan-step' && data.compiled.project_id === id && fresh(data.frame)) handlers.planStep?.(data.compiled);
       if (data.type === 'plan-step-checked' && data.checked.project_id === id && fresh(data.frame)) {
         handlers.planStepChecked?.(data.checked);

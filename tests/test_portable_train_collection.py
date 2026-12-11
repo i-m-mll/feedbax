@@ -34,7 +34,7 @@ from feedbax.persistence.train_metrics import metric_segments, read_metric_prefi
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.orchestration.venue_history import MACHINE_LOST
 from feedbax.web.services.remote_runs import (
-    ProjectRemoteRuns, StudioRemoteRuns, StudioVenue, StudioVenueQuote, remote_project_attempts,
+    ProjectRemoteRuns, StudioRemoteRuns, StudioVenue, StudioVenueQuote, remote_facts, remote_project_attempts,
 )
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.host import restart, wait_until
@@ -179,7 +179,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(private_h
         def ended(job):
             """The collected attempt as its machine last reported it, and the Activity row Studio shows for it."""
             (attempt,) = [held.attempt for held in owner.state().held if held.attempt["id"] == job] or (None,)
-            shown = {row.job_id: row for row in remote_project_attempts(owner.state(), reviewed)}.get(job)
+            shown = {row.job_id: row for row in remote_project_attempts(remote_facts(owner.state()), reviewed)}.get(job)
             return attempt and (attempt, shown)
 
         wrong = failed | {"train_entry": control_ref.model_dump(mode="json")}

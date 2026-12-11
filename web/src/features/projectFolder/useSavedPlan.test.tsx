@@ -35,24 +35,6 @@ function wrapper({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
 }
 
-// Catches: a run's status shown in the window stays as first read because the plan is never read again.
-it('reads the saved plan again when the Service says it changed, and only then', async () => {
-  let status = 'queued';
-  fetchPlanStructure.mockReturnValue(new Promise(() => {}));
-  fetchSavedTrainRuns.mockImplementation(async () => ({ revision: hex(1), rows: [], status } as unknown as StudioSavedTrainRuns));
-  const editor = new ProjectEditController({ configuration: { project: 'reach', store: 'results' }, snapshot },
-    {} as ProjectEditTransport);
-  const { result } = renderHook(() => useSavedPlan(editor), { wrapper });
-  await waitFor(() => expect(result.current.current).toBe(true));
-  expect(fetchSavedTrainRuns).toHaveBeenCalledTimes(1);
-
-  status = 'running';
-  act(() => editor.planChanged());
-  await waitFor(() => expect((result.current.shown as unknown as { status: string }).status).toBe('running'));
-  expect(fetchSavedTrainRuns).toHaveBeenCalledTimes(2);
-  editor.dispose();
-});
-
 type Status = StudioProjectWindowMapRow['status'];
 const runKey = (row: string) => ({ variant: 'base', step: 'train', row });
 const names = { base: { documents: {}, steps: { train: 'Train' } } };

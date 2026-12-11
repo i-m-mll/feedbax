@@ -132,10 +132,7 @@ def create_app(
         remote = ProjectRemoteRuns(remote_runs) if remote_runs is not None else None
         app.state.remote_runs = remote
         app.state.project_plan = ProjectPlanService(
-            app.state.project_folders, app.state.job_service,
-            remote.project_attempts if remote is not None else None,
-            remote.opening_rows if remote is not None else None,
-            app.state.job_activity,
+            app.state.project_folders, app.state.job_service, remote, app.state.job_activity,
         )
         app.state.side_runs = SideRuns(app.state.project_folders, app.state.job_service)
         app.state.result_keeping = ResultKeeping(app.state.project_folders, app.state.project_plan, app.state.job_service)
@@ -149,6 +146,9 @@ def create_app(
             asyncio.create_task(_maintain_remote_runs(
                 partial(remote.observe, app.state.job_service),
                 "Could not refresh the machine activity.", remote.refresh_seconds,
+            )),
+            asyncio.create_task(_maintain_remote_runs(
+                remote.refresh, "Could not read the machines' state.", remote.refresh_seconds,
             )),
         )
         start_phases.mark("lifespan")

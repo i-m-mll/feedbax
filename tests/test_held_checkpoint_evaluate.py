@@ -423,7 +423,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(privat
     gate = tmp_path / "gate"
     machines = _Machines(tmp_path, gate)
     provider, owner, remote = machines.provider, machines.owner, machines.remote
-    service = ProjectPlanService(folders, local_jobs, remote.project_attempts, remote.opening_rows)
+    service = ProjectPlanService(folders, local_jobs, remote)
 
     def observe():
         remote.observe(local_jobs)
@@ -536,7 +536,7 @@ def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machin
         plan = folders.read_plan("continued", revision=None)
         by_step = {run.key.step: run for run in plan.plan.runs}
         store = ImmutableArtifactBlobProvider(plan.store_path)
-        service = ProjectPlanService(folders, local_jobs, machines.remote.project_attempts, machines.remote.opening_rows)
+        service = ProjectPlanService(folders, local_jobs, machines.remote)
 
         def observe():
             machines.remote.observe(local_jobs)
