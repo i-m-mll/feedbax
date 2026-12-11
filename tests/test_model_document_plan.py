@@ -517,7 +517,7 @@ def test_model_field_tau_keeps_units_and_allows_subsequent_leaf_edits(tmp_path, 
 
     app = create_app(projects_dir=tmp_path, automatic_run="off")
     with TestClient(app) as reopened:
-        monkeypatch.setattr(app.state.job_service.host, "jobs_snapshot", lambda **_: {"cursor": 0, "jobs": []})
+        monkeypatch.setattr(app.state.job_service.host, "jobs_snapshot", lambda **_: {"cursor": {"instance": "one", "position": 0}, "jobs": []})
         revision = reopened.get(url).json()["revision"]
         window = whole_train_runs(reopened, "duration", revision)["window_map"]
         row = next(
@@ -1367,7 +1367,7 @@ def test_window_map_labels_the_model_fields_in_an_exception(tmp_path, monkeypatc
     url = "/api/projects/exceptions"
     app = create_app(projects_dir=tmp_path, automatic_run="off")
     with TestClient(app) as client:
-        monkeypatch.setattr(app.state.job_service.host, "jobs_snapshot", lambda **_: {"cursor": 0, "jobs": []})
+        monkeypatch.setattr(app.state.job_service.host, "jobs_snapshot", lambda **_: {"cursor": {"instance": "one", "position": 0}, "jobs": []})
         revision = client.get(url).json()["revision"]
         (train,) = whole_train_runs(client, "exceptions", revision)["window_map"]["steps"]
         (exception,) = train["exceptions"]

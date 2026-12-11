@@ -51,7 +51,7 @@ def test_bad_rule_commits_and_reopens_for_repair(tmp_path, monkeypatch, site):
 
     app = create_app(projects_dir=tmp_path, automatic_run="off")
     with TestClient(app) as client:
-        monkeypatch.setattr(app.state.job_service.host, "jobs_snapshot", lambda **_: {"cursor": 0, "jobs": []})
+        monkeypatch.setattr(app.state.job_service.host, "jobs_snapshot", lambda **_: {"cursor": {"instance": "one", "position": 0}, "jobs": []})
 
         def prepare(revision, rule, row_id=row):
             result = client.post(f"{route}/authoring/checkpoint-rule", json={
