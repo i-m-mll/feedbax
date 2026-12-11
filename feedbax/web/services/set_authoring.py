@@ -27,6 +27,7 @@ from feedbax.contracts.set_document import (
 from feedbax.contracts.studio_project import (
     AuthoredFileAddress, CreateNamedDocument, RemoveProjectValue, StudioProjectFilePatch,
 )
+from feedbax.contracts.step_kinds import STEP_KINDS
 from feedbax.contracts.studio_scope import StudioSetEntryRef
 from feedbax.contracts.studio_sets import (
     AddSetEntry, ApplySet, DuplicateRun, InlineSet, NewSet, RemoveAxisValue, RemoveSetEntry, RenameSetVariable,
@@ -646,7 +647,7 @@ def _apply_set(project: Project, command: ApplySet, components, trial: _TrialUse
     document = project.documents.get(command.set)
     if (
         document is None or document.schema_id != SET_DOCUMENT_SCHEMA_ID
-        or project.steps[command.step].kind not in ("train", "evaluate", "synthesize")
+        or not STEP_KINDS[project.steps[command.step].kind].sets_across_runs
     ):
         name, step = member_name(project.documents, command.set), member_name(project.steps, command.step)
         raise ProjectFolderInvalid(f"{step} cannot use the Set {name}.")
@@ -659,7 +660,7 @@ def _use_set(project: Project, step: str, name: str, use: str, components, trial
         axes = (raw.get("sweep") or {}).get("axes", {})
         axis = generated_name(name, axes.__contains__)
         return StoredEdit([_with_axes(address, raw, axes | {axis: {"set": name}})])
-    if project.steps[step].kind not in {"train", "evaluate"}:
+    if not STEP_KINDS[project.steps[step].kind].sets_in_trials:
         raise ProjectFolderInvalid("Only a Train or Evaluate step uses a Set in its trials.")
     _refuse_between_runs(project, step, name, components)
     fields = trial.uses
@@ -720,7 +721,7 @@ def _move_set(project: Project, command: SetToField | SetToSweep, components) ->
     axes = dict((raw.get("sweep") or {}).get("axes", {}))
     if isinstance(command, SetToField):
         axis = _authored_axis(project, command.step, command.axis)
-        if step.kind not in {"train", "evaluate"} or not isinstance(axis, SetAxis):
+        if not STEP_KINDS[step.kind].sets_in_trials or not isinstance(axis, SetAxis):
             raise ProjectFolderInvalid("Only a Train or Evaluate step uses a Set in its trials.")
         if command.axis in field_sets:
             raise ProjectFolderInvalid("This step already uses the Set in its trials.")
@@ -761,7 +762,7 @@ def _move_set(project: Project, command: SetToField | SetToSweep, components) ->
 def _used_set_field(project: Project, step: str, axis: str, trial: _TrialUses) -> TrialSetField:
     """The use ``axis`` of a Set in the selected runs' trials."""
     field = trial.uses.get(axis)
-    if project.steps[step].kind not in {"train", "evaluate"} or field is None:
+    if not STEP_KINDS[project.steps[step].kind].sets_in_trials or field is None:
         raise ProjectFolderInvalid(f"{member_name(project.steps, step)} does not use this Set in its trials.")
     return field
 

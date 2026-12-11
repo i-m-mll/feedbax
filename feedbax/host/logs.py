@@ -3,8 +3,7 @@ append, read by byte offset over the job's deliveries in delivery order."""
 
 import os
 from pathlib import Path
-
-from feedbax.host.protocol import JsonObject
+from typing import TypedDict
 
 DELIVERIES = "deliveries"
 """The folder, beside the Host database, of each job's deliveries."""
@@ -14,6 +13,14 @@ FILE = "log"
 
 LIMIT = 65536
 """The most bytes one read returns, unless it asks for fewer."""
+
+
+class LogPart(TypedDict):
+    """Part of a job's log: its `text` and the byte offsets in the log where it starts and ends."""
+
+    text: str
+    start: int
+    end: int
 
 
 def append(file: Path, line: str) -> None:
@@ -58,7 +65,7 @@ def _continuation(byte: int) -> bool:
     return byte & 0xC0 == 0x80
 
 
-def read(directory: Path, start: int | None = None, limit: int = LIMIT) -> JsonObject:
+def read(directory: Path, start: int | None = None, limit: int = LIMIT) -> LogPart:
     """`limit` bytes of the log of the job whose deliveries are under `directory`, as `{text, start, end}`.
 
     With no `start`, the last `limit` bytes from the first line start among them (or all of them, when no line starts

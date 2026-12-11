@@ -11,7 +11,7 @@ import { selectSweepValue, selectedRuns, type PipelineSelectionState } from '@/f
 import type { DocumentPickerModel } from '@/features/projectWindow/DocumentPicker';
 import { bindStudioCommand, type StudioCommand } from '@/features/projectWindow/studioCommands';
 import {
-  setDocumentSchemaId, type Project, type SetDocument, type SetVariableOrigin, type StudioSetEditRequest, type StudioSetEdit,
+  setDocumentSchemaId, stepKinds, type Project, type SetDocument, type SetVariableOrigin, type StudioSetEditRequest, type StudioSetEdit,
 } from '@/generated/studioContracts';
 import { authoredPointer } from './authoredEdits';
 import { documentPayload } from './documentPayload';
@@ -126,7 +126,7 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
       }, (reason) => ({ kind: 'runs', reasons: Object.fromEntries(runs.map(({ id }) => [id, reason])) }));
     }, {
       subject: stepName(step), instance: JSON.stringify([step.id, chosen?.map(({ id }) => id) ?? null]),
-      enabled: applies && runs.length > 0 && (step.kind === 'train' || step.kind === 'evaluate'),
+      enabled: applies && runs.length > 0 && stepKinds[step.kind].sets_in_trials,
     });
   }
 
@@ -156,7 +156,7 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
     return [
       ...empty ? [command('addEntry', { kind: 'add_set_entry', step, axis })] : [],
       command('inlineSet', { kind: 'inline_set', step, axis }, applies && model && !refused, refused),
-      ...(kind === 'train' || kind === 'evaluate') ? [command('toField', { kind: 'set_to_field', step, axis })] : [],
+      ...kind && stepKinds[kind].sets_in_trials ? [command('toField', { kind: 'set_to_field', step, axis })] : [],
     ];
   }
 
@@ -320,14 +320,14 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
   /** Use Set on a step that can use a Set across runs; `open` shows its menu of the Sets the step can use. */
   function useSet(step: string, open: () => void, subject?: string) {
     const kind = project.steps?.[step]?.kind;
-    if (kind !== 'train' && kind !== 'evaluate' && kind !== 'synthesize') return undefined;
+    if (!kind || !stepKinds[kind].sets_across_runs) return undefined;
     return bindStudioCommand('useSet', open, { enabled: applies, subject, instance: step });
   }
 
   /** Use in Trials on a Train or Evaluate step's selected runs; `open` shows its menu of the Sets the step can use. */
   function useSetInTrials(step: string, open: () => void, subject?: string) {
     const kind = project.steps?.[step]?.kind;
-    if (kind !== 'train' && kind !== 'evaluate') return undefined;
+    if (!kind || !stepKinds[kind].sets_in_trials) return undefined;
     return bindStudioCommand('useSetInTrials', open, { enabled: applies, subject, instance: step });
   }
 

@@ -1502,7 +1502,7 @@ export type InputRole = {
   "required": boolean;
   "gathers": boolean;
   "producers": Array<InputProducer>;
-  "documents": Array<"model" | "task" | "objective" | "loaded_model">;
+  "documents": Array<RoleDocument>;
   "checkpoint_sets": boolean;
 };
 
@@ -3214,6 +3214,8 @@ export type RevisionChanged = {
   "resource": "project" | "presentation";
 };
 
+export type RoleDocument = "model" | "task" | "objective" | "loaded_model";
+
 export type RootDocument = {
   "schema": string;
   "label": string;
@@ -4570,7 +4572,6 @@ export type StudioAuthoredFilesRead = {
 };
 
 export type StudioAuthoringCatalog = {
-  "step_inputs": Record<string, Record<string, InputRole>>;
   "analyze_inputs": Record<string, InputRole>;
   "tasks": StudioTaskCatalog;
   "registries": StudioAuthoringRegistries;
@@ -9188,6 +9189,164 @@ export const refusalContracts = {
   "file_revision_unavailable": "FileRevisionUnavailable"
 } as const satisfies Record<Refusal['code'], ContractName>;
 
+export interface StepKindRecord {
+  readonly inputs: { readonly [role: string]: InputRole };
+  readonly trial_documents: boolean;
+  readonly sets_in_trials: boolean;
+  readonly produces_model: boolean;
+  readonly checkpoints: boolean;
+  readonly side_runs: boolean;
+  readonly sets_across_runs: boolean;
+  readonly views: readonly ProjectWindowView[];
+}
+
+export const stepKinds: Readonly<Record<StepKind, StepKindRecord>> = {
+  "train": {
+    "inputs": {
+      "checkpoint": {
+        "required": false,
+        "gathers": false,
+        "producers": [
+          {
+            "kind": "train",
+            "product": "checkpoint",
+            "operation_outputs": false
+          },
+          {
+            "kind": "synthesize",
+            "product": "model",
+            "operation_outputs": false
+          }
+        ],
+        "documents": [
+          "loaded_model"
+        ],
+        "checkpoint_sets": false
+      }
+    },
+    "trial_documents": true,
+    "sets_in_trials": true,
+    "produces_model": true,
+    "checkpoints": true,
+    "side_runs": true,
+    "sets_across_runs": true,
+    "views": [
+      "runs",
+      "model",
+      "task",
+      "objective",
+      "set",
+      "training",
+      "scene",
+      "results"
+    ]
+  },
+  "synthesize": {
+    "inputs": {},
+    "trial_documents": true,
+    "sets_in_trials": false,
+    "produces_model": true,
+    "checkpoints": false,
+    "side_runs": false,
+    "sets_across_runs": true,
+    "views": [
+      "runs",
+      "model",
+      "task",
+      "objective",
+      "set",
+      "results"
+    ]
+  },
+  "evaluate": {
+    "inputs": {
+      "subject": {
+        "required": true,
+        "gathers": true,
+        "producers": [
+          {
+            "kind": "train",
+            "product": "checkpoint",
+            "operation_outputs": false
+          },
+          {
+            "kind": "synthesize",
+            "product": "model",
+            "operation_outputs": false
+          }
+        ],
+        "documents": [
+          "model",
+          "loaded_model"
+        ],
+        "checkpoint_sets": true
+      },
+      "objective": {
+        "required": false,
+        "gathers": false,
+        "producers": [],
+        "documents": [
+          "objective"
+        ],
+        "checkpoint_sets": false
+      }
+    },
+    "trial_documents": true,
+    "sets_in_trials": true,
+    "produces_model": false,
+    "checkpoints": false,
+    "side_runs": true,
+    "sets_across_runs": true,
+    "views": [
+      "runs",
+      "model",
+      "task",
+      "objective",
+      "set",
+      "scene",
+      "results"
+    ]
+  },
+  "analyze": {
+    "inputs": {
+      "objective": {
+        "required": false,
+        "gathers": false,
+        "producers": [],
+        "documents": [
+          "objective"
+        ],
+        "checkpoint_sets": false
+      }
+    },
+    "trial_documents": false,
+    "sets_in_trials": false,
+    "produces_model": false,
+    "checkpoints": false,
+    "side_runs": false,
+    "sets_across_runs": false,
+    "views": [
+      "runs",
+      "analysis",
+      "figures",
+      "results"
+    ]
+  },
+  "report": {
+    "inputs": {},
+    "trial_documents": false,
+    "sets_in_trials": false,
+    "produces_model": false,
+    "checkpoints": false,
+    "side_runs": false,
+    "sets_across_runs": false,
+    "views": [
+      "runs",
+      "document"
+    ]
+  }
+};
+
 export const gpuComputeSlots = 1;
 
 export const projectWindowViews = ["runs", "model", "task", "objective", "set", "training", "scene", "results", "analysis", "figures", "document"] as const;
@@ -11530,7 +11689,7 @@ export const InputRoleSchema: z.ZodType<InputRole> = z.lazy(() =>
     "required": z.boolean(),
     "gathers": z.boolean(),
     "producers": z.array(InputProducerSchema),
-    "documents": z.array(z.union([z.literal("model"), z.literal("task"), z.literal("objective"), z.literal("loaded_model")])),
+    "documents": z.array(RoleDocumentSchema),
     "checkpoint_sets": z.boolean(),
   }).strict()
 );
@@ -13807,6 +13966,10 @@ export const RevisionChangedSchema: z.ZodType<RevisionChanged> = z.lazy(() =>
   }).strict()
 );
 
+export const RoleDocumentSchema: z.ZodType<RoleDocument> = z.lazy(() =>
+  z.union([z.literal("model"), z.literal("task"), z.literal("objective"), z.literal("loaded_model")])
+);
+
 export const RootDocumentSchema: z.ZodType<RootDocument> = z.lazy(() =>
   z.object({
     "schema": z.string().min(1),
@@ -15684,7 +15847,6 @@ export const StudioAuthoredFilesReadSchema: z.ZodType<StudioAuthoredFilesRead> =
 
 export const StudioAuthoringCatalogSchema: z.ZodType<StudioAuthoringCatalog> = z.lazy(() =>
   z.object({
-    "step_inputs": z.record(z.string(), z.record(z.string(), InputRoleSchema)),
     "analyze_inputs": z.record(z.string(), InputRoleSchema),
     "tasks": StudioTaskCatalogSchema,
     "registries": StudioAuthoringRegistriesSchema,
@@ -20517,6 +20679,7 @@ export interface ContractTypeMap {
   RetirementOfKept: RetirementOfKept;
   RetirementRefused: RetirementRefused;
   RevisionChanged: RevisionChanged;
+  RoleDocument: RoleDocument;
   RootDocument: RootDocument;
   RootFinderSpec: RootFinderSpec;
   RouteWire: RouteWire;
@@ -21759,6 +21922,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   RetirementOfKept: RetirementOfKeptSchema,
   RetirementRefused: RetirementRefusedSchema,
   RevisionChanged: RevisionChangedSchema,
+  RoleDocument: RoleDocumentSchema,
   RootDocument: RootDocumentSchema,
   RootFinderSpec: RootFinderSpecSchema,
   RouteWire: RouteWireSchema,

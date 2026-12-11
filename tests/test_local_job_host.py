@@ -71,9 +71,12 @@ print("live", flush=True)
     wait_until(lambda: executions.exists() and job_row(local_host, main.id, "running"))
     before = local_host.jobs_snapshot()
     assert before["jobs"][0]["state"] == "running"
+    events = local_host.root / "deliveries" / main.id / str(before["jobs"][0]["delivery"]) / "events.jsonl"
+    assert events.exists()
     restart(local_host)
     release.touch()
     finished = wait_until(lambda: job_row(local_host, main.id, "succeeded"))
+    wait_until(lambda: not events.exists())
     assert finished["worker_pid"] == before["jobs"][0]["worker_pid"]
     assert finished["delivery"] == 1
     assert executions.read_text().splitlines() == ["started"]
@@ -118,6 +121,10 @@ with open(os.environ["FEEDBAX_HOST_EVENT_LOG"], "a") as stream:
     release.touch()
     wait_until(lambda: job_row(local_host, dependent.id, "succeeded"))
     wait_until(lambda: job_row(local_host, blocked.id, "blocked"))
+    wait_until(lambda: job_row(local_host, parent.id, "succeeded"))
+    notices = {event["kind"]: event["data"] for event in local_host.job_events(parent.id)["events"]}
+    assert notices["publication"] == {"key": "checkpoint:7"}
+    assert notices["terminal"] == {"outcome": "succeeded"}
 
 
 def test_a_key_published_again_fails_the_job_only_when_its_data_differs(local_host):
@@ -986,10 +993,6 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
     public = {job: client.get(f"/api/jobs/{job}/events") for job in (continued, visible_consumer.id, consumer.id)}
     assert public[consumer.id].status_code == 422, public[consumer.id].text
     assert public[visible_consumer.id].json()["events"]
-    (published,) = [
-        event["data"] for event in public[continued].json()["events"] if event["kind"] == "terminal"
-    ]
-    assert published["receipt"] == completion["receipt"]
     listed = client.get("/api/jobs", params={"project": project})
     assert listed.status_code == 200, listed.text
     (shown,) = [job for job in listed.json()["jobs"] if job["job_id"] == continued]

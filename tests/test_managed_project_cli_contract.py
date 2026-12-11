@@ -378,7 +378,6 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
         response = client.get("/api/projects/authoring/catalog")
         assert response.status_code == 200
         studio_catalog = StudioAuthoringCatalog.model_validate(response.json())
-        assert studio_catalog.step_inputs == results["describe"].step_inputs
         assert studio_catalog.analyze_inputs == results["describe"].analyze_inputs
 
     selected, problems = call(["describe", "step:report", "--json"], 0, AuthoringCatalog)

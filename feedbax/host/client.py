@@ -416,7 +416,7 @@ class HostClient:
             if any(edge.authenticated_completion for edge in job.edges):
                 return True
             request = job.launch.payload.get("canonical_request")
-            return job.launch.payload.get("held") is not None or (
+            return bool(job.launch.payload.get("checkpoints")) or (
                 isinstance(request, dict) and (request.get("terminal") is not None or request.get("held") is not None)
             )
 
@@ -552,6 +552,13 @@ class HostClient:
             manifest_root=manifest_root, request=request,
         ))
 
+    def output_facts(self, *, project: str, manifest_root: str, requests: Sequence[str]) -> JsonObject:
+        """What the Host says of each of ``requests`` (`feedbax.persistence.outputs.HostFacts`, as JSON): its live job
+        and the updates it will save, and its newest attempt."""
+        return cast(JsonObject, self._call(
+            "output_facts", project=project, manifest_root=manifest_root, requests=list(requests),
+        ))
+
     def stopped_checkpoint(self, job_id: str, *, project: str, manifest_root: str) -> int | None:
         return cast(int | None, self._call(
             "stopped_checkpoint", start_host=False, job_id=job_id, project=project, manifest_root=manifest_root,
@@ -562,10 +569,10 @@ class HostClient:
         it), `completed_updates` and `trajectory`. None when none has one."""
         return cast(JsonObject | None, self._call("job_frame", job_id=job_id))
 
-    def job_log(self, job_id: str, *, start: int | None = None, limit: int = logs.LIMIT, wait: float = 0) -> JsonObject:
+    def job_log(self, job_id: str, *, start: int | None = None, limit: int = logs.LIMIT, wait: float = 0) -> logs.LogPart:
         """At most `limit` bytes of a job's log over its deliveries, as `{text, start, end}` byte offsets: with no
         `start` its last lines, else from `start`, waiting up to `wait` seconds for it to grow past `start`."""
-        return cast(JsonObject, self._call(
+        return cast(logs.LogPart, self._call(
             "job_log", job_id=job_id, start=start, limit=limit, wait=wait, timeout=wait + HANG_SECONDS,
         ))
 

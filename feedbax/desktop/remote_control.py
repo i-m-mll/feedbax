@@ -28,6 +28,7 @@ from feedbax.contracts.jobs import (
 from feedbax.desktop.control import CONTROL_ROUTE, _LocalConnection
 from feedbax.host import HostError
 from feedbax.contracts.refusal import AnyRefusal, Refused
+from feedbax.host.protocol import JsonObject
 from feedbax.jobs import JobConflict, JobService
 from feedbax.orchestration.session import SessionError
 from feedbax.orchestration.session_jobs import Delegation
@@ -185,6 +186,10 @@ def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Ca
     def add_runpod_machine(body: RunPodMachine):
         return answer(lambda: owner.add_runpod_machine(body))
 
+    @app.post(ROUTE + "/frame", include_in_schema=False)
+    def frame(body: _Job):
+        return answer(lambda: {"frame": owner.venue_frame(body.job_id)})
+
     @app.post(ROUTE + "/history", include_in_schema=False)
     def history(body: _History):
         return answer(lambda: owner.venue_history(
@@ -326,6 +331,9 @@ class RemoteRunsClient:
         return StudioJobEventHistory.model_validate(self._call("history", _History(
             stream=stream, after=after, through=through, projects=list(projects),
         )))
+
+    def venue_frame(self, job_id: str) -> JsonObject | None:
+        return self._call("frame", _Job(job_id=job_id))["frame"]
 
     def advance_openings(self) -> None:
         """The owner advances its openings in the app's backend."""

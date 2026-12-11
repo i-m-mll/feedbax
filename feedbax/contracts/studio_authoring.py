@@ -11,34 +11,15 @@ from feedbax.contracts.component import ComponentDefinition
 from feedbax.contracts.expression_registry import FunctionInfo
 from feedbax.contracts.operation import DatasetPort, OperationDefinition
 from feedbax.contracts.expression_values import ValueType
-from feedbax.contracts.project import RootDocument, Sha256, StepKind
+from feedbax.contracts.project import RootDocument, Sha256
 from feedbax.contracts.task_document import StoredTaskDocument
 from feedbax.contracts.project_inputs import InputBinding, LoadedModelReference, NonemptyText, ProjectName, StepReference
 from feedbax.contracts.request_refs import Name
 from feedbax.contracts.refusal import AnyRefusal
+from feedbax.contracts.step_kinds import InputRole
 from feedbax.contracts.jobs import StudioSavedTrainKey, StudioStepEditor
 from feedbax.contracts.studio_project import CreateNamedDocument, StudioProjectFilePatch
 from feedbax.contracts.studio_scope import StudioStoreChoice
-
-
-class InputProducer(StrictModel):
-    """The step whose rows an input's selections read, and the product they read of each row."""
-
-    kind: StepKind
-    product: str
-    operation_outputs: bool
-    """Whether a selection may instead name an Analyze operation's dataset product, read from the card that holds it."""
-
-
-class InputRole(StrictModel):
-    """A step input as the planner resolves it: whether it is required, whether it takes a list of selections, the
-    producer its selections read, the documents it may read instead, and whether its checkpoint may be a finite set."""
-
-    required: bool
-    gathers: bool
-    producers: list[InputProducer]
-    documents: list[Literal["model", "task", "objective", "loaded_model"]]
-    checkpoint_sets: bool
 
 
 class StudioAuthoringDeclaration(StrictModel):
@@ -89,8 +70,6 @@ class StudioTaskCatalog(StrictModel):
 
 
 class _AuthoringCatalog[Registries](StrictModel):
-    step_inputs: dict[str, dict[str, InputRole]]
-    """Each step kind's inputs by name."""
     analyze_inputs: dict[str, InputRole]
     """The input an Analyze document's declaration of each kind gives its step."""
     tasks: StudioTaskCatalog
@@ -120,6 +99,8 @@ class AuthoringCatalog(_AuthoringCatalog[dict[str, AuthoringRegistry[
     step_grammar: dict[str, JsonValue]
     step_payloads: dict[str, dict[str, JsonValue]]
     document_families: dict[str, StudioAuthoredDocumentFamily]
+    step_inputs: dict[str, dict[str, InputRole]]
+    """Each step kind's inputs by name."""
 
 
 class StudioAuthoringOption(StrictModel):

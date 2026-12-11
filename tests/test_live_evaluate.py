@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from dataclasses import asdict, replace
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,7 @@ from feedbax.contracts.jobs import StudioSavedEvaluationRead
 from feedbax.contracts.live_evaluate import LiveEvaluationObservation, ScoredEvaluationPoint
 from feedbax.contracts.project import Project
 from feedbax.contracts.refusal import JobMissing, Refused
-from feedbax.jobs import JobConflict, JobService
+from feedbax.jobs import JobConflict, JobService, stream_events
 from feedbax.persistence.array_container import ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
@@ -27,7 +28,7 @@ from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.managed_train_fixture import managed_train_payload
 from tests.support.saved_project import save_project
-from tests.support.host import job_row, restart, token, wait_until, stream_start
+from tests.support.host import evaluation_points, job_row, restart, token, wait_until, stream_start
 from tests.support.saved_update_series import definition
 from tests.support.host import no_guards
 
@@ -96,11 +97,7 @@ _Events.append = append
     attempts = {json.loads(item.run_key)[1]: item.job_id for item in admission.items}
     producer, evaluation, ordinary = (attempts[step] for step in ("train", "baseline", "other"))
 
-    def points(job_id):
-        return [
-            event["data"] for event in host.events(stream_start(host), projects=(plan.project_id,))["events"]
-            if event["job_id"] == job_id and event["kind"] == "evaluation_point"
-        ]
+    points = partial(evaluation_points, host)
 
     wait_until(lambda: (tmp_path / "before-point").exists())
     prefix = wait_until(lambda: found if len(found := points(evaluation)) == 2 else None)
@@ -191,17 +188,16 @@ _Events.append = append
         event["cursor"] for event in host.events(stream_start(host), projects=(plan.project_id,))["events"]
         if event["job_id"] == evaluation and event["kind"] == "evaluation_point"
     )
-    activity = jobs.events(
-        after=Cursor(host.ping()["stream_id"], last_point_cursor - 1), projects=(plan.project_id,), wait=0, machine=True,
-    )
+    page = jobs.activity_page(after=Cursor(host.ping()["stream_id"], last_point_cursor - 1), projects=(plan.project_id,), wait=0)
+    activity = stream_events(page.entries, projects=(plan.project_id,), machine=True)
     assert any(
         event.cursor == last_point_cursor and event.job_id == evaluation
         and event.kind == "activity" and event.activity is not None and not event.data
-        for event in activity.events
+        for event in activity
     )
     assert job_row(host, evaluation)["data"]["placement"] == "live"
     assert job_row(host, ordinary)["data"]["placement_detail"]["reason"] == "driver_occupied"
-    assert {item.job_id: item.placement for item in jobs.jobs(project=plan.project_id).jobs}[evaluation] == "live"
+    assert {row.job_id: row.placement for row in jobs.activity_snapshot(project=plan.project_id).rows}[evaluation] == "live"
     running = job_row(host, producer)
     assert running["request"] == rows["train"].request_id
     os.killpg(running["worker_pid"], signal.SIGKILL)

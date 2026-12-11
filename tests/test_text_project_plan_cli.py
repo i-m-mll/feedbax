@@ -22,6 +22,7 @@ from tests.support.project_analyze_plan import _operations
 from tests.support.text_project_plan_cli import _edit, _files, write_walkthrough
 from tests.support.saved_project import save_project
 from tests.support.application_registry import application_registries
+from tests.support.project_files import changing
 
 
 def test_cli_review_keeps_managed_source_addresses(tmp_path, capsys):
@@ -357,7 +358,8 @@ def test_cli_and_managed_plan_share_a_project_relative_figure_pin(tmp_path, caps
     assert not settled.plan.diagnostics
     assert PlanRequests.from_plan(settled.plan) == replace(review, source_index=None)
 
-    shared.write_bytes(b"{")
+    with changing(shared):
+        shared.write_bytes(b"{")
     assert main(["plan", str(root), "--check", str(baseline)]) == 2
     captured = capsys.readouterr()
     assert "analyze/align unchanged analyze:" in captured.out

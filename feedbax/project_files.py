@@ -62,6 +62,10 @@ class FileDigests:
         with self._lock:
             return self._everything > position or any(self._changed.get(name, 0) > position for name in names)
 
+    def watch(self, name: str) -> None:
+        """Have the file feed watch the file at absolute path ``name`` from now on."""
+        self._files.read((name,))
+
     def observe(self, name: str) -> FileObservation:
         """The SHA-256 of the file at absolute path ``name``, or why it cannot be read."""
         with self._lock:
@@ -118,8 +122,12 @@ class ProjectFiles:
         return self._digests.position
 
     def locate(self, name: str) -> FileRead:
+        """The file ``name`` names, which the file feed watches from now on: a reader reads it after this returns."""
         named = Path(os.path.abspath(self.root / name))
-        return self._catalog.locate(named) or named
+        file = self._catalog.locate(named) or named
+        if (feed_name := self.name(file)) is not None:
+            self._digests.watch(feed_name)
+        return file
 
     def name(self, file: FileRead) -> str | None:
         """The file feed's name for ``file``; None for a scope this project has no root for."""

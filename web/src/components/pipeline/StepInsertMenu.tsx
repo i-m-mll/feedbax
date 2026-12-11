@@ -3,9 +3,9 @@ import { catalogEntries, useAuthoringCatalog } from '@/api/studioAuthoring';
 import { studioStep } from '@/components/activity/studioVocabulary';
 import { Menu, MenuContent, MenuItem, MenuSubmenu, type MenuContentProps } from '@/components/ui/Menu';
 import { gestureContext } from '@/features/projectWindow/heldGestures';
-import type { StepKind } from '@/generated/studioContracts';
+import { stepKinds, type StepKind } from '@/generated/studioContracts';
 
-export const stepKinds = ['train', 'synthesize', 'evaluate', 'analyze', 'report'] as const satisfies readonly StepKind[];
+const kinds = Object.keys(stepKinds) as StepKind[];
 /**
  * The kinds that can be created at one place, each with its action. A Synthesize step is made with the method chosen
  * among the registered synthesis methods.
@@ -72,7 +72,7 @@ export function useStepInsertMenu(): { open(insertion: StepInsertion): void; men
       }}>
       {request && <MenuContent anchor={request.anchor} align={request.align}
         finalFocus={request.returnFocus instanceof HTMLElement ? { current: request.returnFocus } : true}>
-        {stepKinds.map((kind) => {
+        {kinds.map((kind) => {
           const { Icon, tint, name } = studioStep(kind);
           const glyph = <Icon aria-hidden="true" style={{ color: tint }} />;
           if (kind === 'synthesize') {
