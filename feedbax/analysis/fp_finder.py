@@ -121,7 +121,7 @@ class FixedPointFinder(Module):
         self,
         func: Callable[[Float[Array, "state"]], Float[Array, "state"]],  # noqa: F821
         candidates: Float[Array, "n_candidates state"],
-        loss_tol: Float[Array, "1"] = jnp.array(1e-6),
+        loss_tol: Float[Array, "1"] | None = None,
         n_batches: int = 10_000,
         n_batches_per_iter: int = 200,
         outlier_tol: Optional[float] = None,
@@ -132,7 +132,9 @@ class FixedPointFinder(Module):
         key: PRNGKeyArray,  # TODO
         free_coordinates: Array | None = None,
     ) -> FPFilteredResults:
-        """Finds fixed points and filters by loss, and (optionally) duplicates and outliers."""
+        """Finds fixed points and filters by loss (by default 1e-6), and (optionally) duplicates and outliers."""
+        if loss_tol is None:
+            loss_tol = jnp.array(1e-6)
         n_updates, fps, losses = self._solve(
             func, candidates, loss_tol, n_batches, n_batches_per_iter, key=key, free_coordinates=free_coordinates,
         )

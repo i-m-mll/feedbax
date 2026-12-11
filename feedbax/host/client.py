@@ -36,7 +36,7 @@ from feedbax.host.protocol import (
 )
 from feedbax.host.python import python_argv
 from feedbax.host.records import Admission, AdmissionItem, JobsSnapshot, TouchedRequests
-from feedbax.host.source import host_source
+from feedbax.host.source import HostSource
 from feedbax.home import HOST_ROOT_VARIABLE, home_directory
 
 
@@ -182,9 +182,8 @@ def _running(pid: int) -> bool:
     return True
 
 
-def require_matching_host(host: "HostClient") -> None:
-    """Refuse the Host at `host`'s root, starting it if `host` may, unless it loaded this process's Feedbax source."""
-    expected = host_source()
+def require_matching_host(host: "HostClient", expected: HostSource) -> None:
+    """Refuse the Host at `host`'s root, starting it if `host` may, unless it loaded the Feedbax source `expected`."""
     running = host.ping()
     source = running.get("source")
     if not isinstance(source, dict) or source.get("sha256") != expected["sha256"]:

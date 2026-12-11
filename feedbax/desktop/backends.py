@@ -234,7 +234,7 @@ class Backends:
             with ThreadPoolExecutor(max_workers=1, thread_name_prefix="studio-host") as checks:
                 matching = checks.submit(timed.call, "the Host check", require_matching_host, HostClient(
                     self._paths.host, interpreter=self._runtime.host_interpreter(environment.interpreter),
-                ))
+                ), self._feedbax.source)
                 try:
                     with timed("the backend's start"):
                         backend = self._supervisor.serve(root, lambda: self._start(root, environment, starting))

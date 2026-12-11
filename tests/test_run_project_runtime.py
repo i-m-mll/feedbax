@@ -1,6 +1,8 @@
 """`feedbax run` plans, admits and computes a project with the Feedbax of the project's environment."""
 
+import builtins
 from hashlib import sha256
+import io
 import os
 from pathlib import Path
 import py_compile
@@ -21,7 +23,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evidence import read_result_evidence
-from feedbax.project_environment import EnvironmentFailure, EnvironmentFault, project_environment
+from feedbax.project_environment import EnvironmentFailure, EnvironmentFault, UvProject, project_environment
 from tests.support.device_number import boot
 from tests.support.environment_project import OPERATION, PACKAGE_SOURCE, rollout_project
 from tests.support.saved_project import save_project
@@ -30,18 +32,38 @@ from tests.support.host import wait_until
 from tests.support.run_project_runtime import REPO, STUDIO, _fake_uv, install_package, _interpreter, uv_project
 
 
-def test_an_environment_holding_another_feedbax_is_refused(tmp_path, monkeypatch):
-    """Caught: a backend prepared in an environment whose Feedbax differs from the Service's, which would plan with
-    one Feedbax and compute with another."""
+def test_an_environment_whose_feedbax_changes_is_refused_and_an_unchanged_one_is_not_read_again(tmp_path, monkeypatch):
+    """Caught: every ticket reading each file of the environment's Feedbax though none changed, or a kept identity that
+    misses an edit to an editable Feedbax, so that a backend would plan with one Feedbax and compute with another."""
     folder = uv_project(tmp_path / "repository")
     other = tmp_path / "other"
     shutil.copytree(REPO / "feedbax", other / "feedbax", ignore=shutil.ignore_patterns("__pycache__"))
-    (other / "feedbax" / "jobs.py").write_text((other / "feedbax" / "jobs.py").read_text() + "\n# another Feedbax\n")
     uv = _fake_uv(tmp_path / "bin", _interpreter(folder.parent / ".venv", other)) / "uv"
 
-    environment = project_environment(folder, uv=str(uv), feedbax=STUDIO)
+    def ticket():
+        return project_environment(folder, uv=str(uv), feedbax=STUDIO, preparing=lambda: None)
+
+    assert isinstance(ticket(), UvProject)
+    opened = []
+    real_open = io.open
+
+    def counting(file, *args, **kwargs):
+        if isinstance(file, (str, bytes, os.PathLike)) and Path(os.fsdecode(file)).is_relative_to(other):
+            opened.append(file)
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(io, "open", counting)
+    monkeypatch.setattr(builtins, "open", counting)
+    assert isinstance(ticket(), UvProject)
+    assert opened == []
+
+    jobs = other / "feedbax" / "jobs.py"
+    jobs.write_text(jobs.read_text() + "\n# another Feedbax\n")
+    opened.clear()
+    environment = ticket()
     assert isinstance(environment, EnvironmentFailure)
     assert (environment.fault, environment.feedbax) == (EnvironmentFault.FEEDBAX_DIFFERS, REPO)
+    assert opened == [jobs]
 
 
 def test_a_change_to_a_locked_path_projects_requirements_checks_the_lock_again(tmp_path):

@@ -9,7 +9,7 @@ from copy import copy
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from functools import lru_cache
-from hashlib import file_digest, sha256
+from hashlib import sha256
 from importlib import metadata
 from importlib.machinery import ModuleSpec, PathFinder
 from importlib.util import find_spec, resolve_name
@@ -24,7 +24,7 @@ from packaging.utils import canonicalize_name
 
 from feedbax._real_path import real_path, within
 from feedbax.contracts.code_validity import SourceDifference, SourcePath
-from feedbax.validity.occurrence import FileStamp, file_stamp
+from feedbax.validity.occurrence import FileStamp, file_stamp, stamped_sha256
 
 
 @dataclass(frozen=True)
@@ -35,19 +35,18 @@ class SourceFile:
 
 
 _files: dict[Path, tuple[FileStamp, SourceFile]] = {}
-_digests: dict[Path, tuple[FileStamp, str]] = {}
 
 
 class SourceCatalog:
     """A filesystem view over named roots.
 
-    Every catalog of the process shares one cache of file bytes and digests, keyed by file name and kept only while
-    the file's stamp is unchanged, so a catalog for another project reads no file that another has read.
+    Every catalog of the process shares one cache of file bytes, and the process one of digests, keyed by file name and
+    kept only while the file's stamp is unchanged, so a catalog for another project reads no file that another has
+    read.
     """
 
     def __init__(self, roots: Mapping[str, Path]):
         self._files = _files
-        self._digests = _digests
         self.set_roots(roots)
 
     def set_roots(self, roots: Mapping[str, Path]) -> None:
@@ -81,22 +80,15 @@ class SourceCatalog:
 
     def file_digest(self, source: SourcePath) -> str | None:
         """Read through the name, so a link retargeted since it was resolved is read where it now points."""
-        if self.resolve(source) is None:
+        if self.resolve(source) is None or (path := self._named(source)) is None:
             return None
-        path = self._named(source)
         try:
             metadata = path.stat()
         except FileNotFoundError:
             return None
         if not stat.S_ISREG(metadata.st_mode):
             return None
-        stamp = file_stamp(metadata)
-        if (cached := self._digests.get(path)) is not None and cached[0] == stamp:
-            return cached[1]
-        with path.open("rb") as stream:
-            digest = file_digest(stream, "sha256").hexdigest()
-        self._digests[path] = stamp, digest
-        return digest
+        return stamped_sha256(path, metadata)
 
     def read(self, source: SourcePath) -> SourceFile | None:
         named = self._named(source)
@@ -139,7 +131,6 @@ class RequestSources(SourceCatalog):
     def __init__(self, catalog: SourceCatalog):
         self.roots = catalog.roots
         self._files = catalog._files
-        self._digests = catalog._digests
         self._seen: dict[tuple[str, str], SourceFile | None] = {}
 
     def read(self, source: SourcePath) -> SourceFile | None:

@@ -426,7 +426,7 @@ def serve(home: Path, args: argparse.Namespace, scope: ExitStack, backend_app: s
     print(f"Studio data home: {home}", flush=True)
     # Saved-project reads observe the host without starting it, so the launcher starts it.
     try:
-        require_matching_host(HostClient(paths.host, interpreter=Path(sys.executable)))
+        require_matching_host(HostClient(paths.host, interpreter=Path(sys.executable)), host_source())
     except HostError as error:
         raise SystemExit(str(error)) from error
 
