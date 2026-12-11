@@ -95,9 +95,10 @@ class Place(StrictModel):
         if self.path is not None:
             pieces.append(self.path)
         if self.part is not None:
-            members = self.part.model_dump(mode="json", exclude={"part"}, exclude_none=True)
+            members = (getattr(self.part, name) for name in type(self.part).model_fields if name != "part")
+            named = (member.to_text() if hasattr(member, "to_text") else str(member) for member in members if member is not None)
             pointer = f":{self.document_pointer}" if self.document_pointer else ""
-            pieces.append("/".join((self.part.part, *(str(value) for value in members.values()))) + pointer)
+            pieces.append("/".join((self.part.part, *named)) + pointer)
         if self.file is not None or self.pointer is not None:
             pieces.append(f"{self.file or ''}{self.pointer or ''}")
         if self.span is not None:
@@ -886,3 +887,38 @@ class CommandFailed(Refusal, code="command_failed", text="{detail}", kind="unava
     """The project's backend gave no exit code for the command."""
 
     detail: ServerText
+
+
+class ProducerHasNoResult(Refusal, code="producer_has_no_result", text="The step this reads has no result yet."):
+    producer: Key
+    """Nothing in the Store, no job, and the producer is not in the submission. ``producer`` is its request, drawn
+    through the place."""
+
+
+class OutputNotKept(Refusal, code="output_not_kept", text="{outputs} is not kept. Keep it, or run its step again."):
+    producer: Key
+    outputs: tuple[Name, ...]
+
+
+class UpdateNotSaved(
+    Refusal, code="update_not_saved", text="Update {updates} was not saved; the nearest saved update is {nearest}.",
+):
+    producer: Key
+    updates: tuple[int, ...]
+    nearest: int
+
+
+class NoSuchOutput(Refusal, code="no_such_output", text="The step this reads makes no {output}."):
+    producer: Key
+    output: Name
+
+
+class ProducerChanged(
+    Refusal, code="producer_changed", text="The step this reads has a new result since it was reviewed.", kind="conflict",
+):
+    producer: Key
+
+
+class OutputUnreadable(Refusal, code="output_unreadable", text="The saved {output} cannot be read."):
+    producer: Key
+    output: Name

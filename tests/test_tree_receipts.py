@@ -81,10 +81,6 @@ def test_selected_model_tree_publishes_binds_and_imports(tmp_path, monkeypatch, 
         descriptor=encoding.model_dump(mode="json"),
     )
     optimizer_ref = source.store_object(b"optimizer payload")
-    optimizer = Product(
-        name="optimizer",
-        content=ContentRef(sha256=optimizer_ref.sha256, size=optimizer_ref.size_bytes),
-    )
     extra_tree, _ = source.publish_rooted_tree(
         {**members, "optimizer": optimizer_ref},
         root_id="fixture:extra",
@@ -106,7 +102,7 @@ def test_selected_model_tree_publishes_binds_and_imports(tmp_path, monkeypatch, 
     assert source.read_ref(INDEX_REF) is None
 
     published = SuccessView(source).publish(
-        request, attempt="train-proof", products={"checkpoint": (model, optimizer)}
+        request, attempt="train-proof", products={"checkpoint": (model,)}
     )
     selection = ProductRef(
         request_id=request.id, role="checkpoint", select=NamedMember(member="model")
@@ -193,7 +189,7 @@ def test_selected_model_tree_publishes_binds_and_imports(tmp_path, monkeypatch, 
     assert packet.read_ref(run_ref) is None
 
     next_result = SuccessView(source).publish(
-        request, attempt="new-train", products={"checkpoint": (model, optimizer)}
+        request, attempt="new-train", products={"checkpoint": (model,)}
     )
     successor_packet = tmp_path / "next-packet"
     assert main([

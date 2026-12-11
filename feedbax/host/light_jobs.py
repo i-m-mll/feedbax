@@ -49,6 +49,7 @@ from feedbax.contracts.request_specs import (
     ReportRequestSpec,
     SynthesisRequestSpec,
 )
+from feedbax.contracts.outputs import reads_as_dataset
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.synthesis import SynthesisMethodExecution
 from feedbax.contracts.studio_figure import FigureNames
@@ -152,12 +153,7 @@ def _typed_operation_input(port, members) -> bool:
 
 def _dataset_product(reference) -> bool:
     """Saved Evaluate states, a Train's metrics, or an operation's dataset."""
-    return isinstance(reference, ProductRef) and (
-        reference.request_id.startswith("analyze:")
-        or reference.request_id.startswith("evaluate:") and reference.role == "states"
-        or reference.request_id.startswith("train:") and reference.role == "metrics"
-        or reference.request_id.startswith("synthesize:") and reference.role != "model"
-    )
+    return isinstance(reference, ProductRef) and reads_as_dataset(reference.request_id, reference.role)
 
 
 def validate_light_request(

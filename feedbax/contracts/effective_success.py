@@ -20,6 +20,7 @@ from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE, SemanticModelEncoding
 from feedbax.contracts.model_input import INITIAL_MODEL_MEDIA_TYPE, OBJECTIVE_INPUT_MEDIA_TYPE, TASK_INPUT_MEDIA_TYPE
 from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE
+from feedbax.contracts.outputs import OUTPUTS, declared_output, kind_of
 from feedbax.contracts.rollout import ResolvedRolloutBinding, ResolvedRolloutMember
 from feedbax.contracts.request_identity import DecodedRequest, decode_request, effective_binding_id
 from feedbax.contracts.request_refs import (
@@ -384,34 +385,29 @@ class Success(ReferenceValue):
                 valid = projected == ["subject"] and len(subject) == 1
             if (
                 self.evaluation_manifest is None or not valid or not valid_documents
-                or not self.request.id.startswith("evaluate:") or set(self.products) != {"states"}
-                or len(self.products["states"]) != 1
+                or not self.request.id.startswith("evaluate:")
             ):
-                raise ValueError("Evaluate success requires its accepted manifest, one subject and states product")
+                raise ValueError("Evaluate success requires its accepted manifest and one subject")
+        kind = OUTPUTS[kind_of(self.request.id)]
+        for role, members in self.products.items():
+            if declared_output(self.request.id, role) is None:
+                raise ValueError(f"A {kind_of(self.request.id)} run makes no output {role!r}")
+            if len({member.name for member in members}) != len(members):
+                raise ValueError(f"Repeated product member in {role!r}")
+            if (output := kind.output(role)) is not None and (any(
+                member.recorded.media_type != output.media_type or output.item not in (None, member.name)
+                for member in members
+            ) or len(members) != 1 and output.items == "one"):
+                raise ValueError(f"Output {role!r} differs from its declaration")
         if self.continuation is not None and (
             not self.request.id.startswith("train:")
             or len(self.products.get("checkpoint", ())) != 1
             or not isinstance(checkpoint := self.products["checkpoint"][0], Product)
-            or checkpoint.name != "model"
-            or checkpoint.content.media_type != MODEL_TREE_MEDIA_TYPE
             or not checkpoint.content.tree
         ):
             raise ValueError("Continuation evidence requires one Train checkpoint occurrence")
         if self.recovery is not None and not self.request.id.startswith("train:"):
             raise ValueError("Only Train successes can record checkpoint recovery")
-        for role, members in self.products.items():
-            if len({member.name for member in members}) != len(members):
-                raise ValueError(f"Repeated product member in {role!r}")
-            if role == "checkpoint" and self.request.id.startswith("train:"):
-                for member in members:
-                    if (
-                        member.name == "model"
-                        and member.recorded.tree
-                        and member.recorded.media_type != MODEL_TREE_MEDIA_TYPE
-                    ):
-                        raise ValueError(
-                            "Train checkpoint/model tree requires the semantic model media type"
-                        )
         return self
 
 

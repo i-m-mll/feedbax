@@ -3,29 +3,37 @@
 `tests/fixtures/host_ladder` was made once, on the code before the ladder, by running on a local Host a Train with
 checkpoints whose first delivery was lost before it was accepted and requeued, which was then interrupted and
 resumed; a live Evaluate of its checkpoints and an ordinary one; and a job that printed and failed. It holds the
-database as an SQL dump, the Host's `deliveries/`, the project with the files of its Store that these reads open,
-and the answers the code before the ladder gave to the reads below. `@ROOT@` stands for the directory they were made
-in, and `@CHECKOUT@` for the checkout the workers ran from. Each step of the ladder adds its reads here.
+database as an SQL dump, the Host's `deliveries/`, and the project with the files of its Store that these reads
+open. `@ROOT@` stands for the directory they were made in, and `@CHECKOUT@` for the checkout the workers ran from.
+Nothing regenerates or edits them.
+
+A step of the ladder adds an assertion only for something a job shows after conversion that would differ if the
+step were wrong and that no assertion here catches. Its expected value is a literal read from the dump or a
+property; never a recorded reply, and never the step's own statement run on the unconverted database.
 """
 
 from contextlib import closing
-import json
 from pathlib import Path
 import shutil
 import sqlite3
 
 import pytest
 
-from feedbax.host import HostError, frames, ladder, live_evaluate, logs
+from feedbax.host import HostError, frames, ladder, logs
 from feedbax.host.store import Store, jobs_written_to_store
-from feedbax.persistence.checkpoint_selection import CheckpointSelection
 
 FIXTURE = Path(__file__).parent / "fixtures" / "host_ladder"
 HOST = Path("local-home", "state", "host")
+PROJECT = "external-2dc5de466b347c9205dcd326a8da934bd30aaa80df2ff8afbe0c14cbc76aea44"
+PRODUCER = "5a72f4fe31584b099a0e6d7edb0b9ee3"
+LIVE_EVALUATE = "518dfb06dc824929a593ba470317c165"
+ORDINARY_EVALUATE = "30289faa9cbe4ba4915abc4ba6829b08"
+RESUMED = "9c8c565595f94fcfbc11306212a657bf"
+FAILING = "failing"
 
 
-def _restored(root: Path) -> tuple[Path, dict]:
-    """The fixture's database at `root`, at the version the code before the ladder left it, and its answers."""
+def _restored(root: Path) -> Path:
+    """The fixture's database at `root`, at the version the code before the ladder left it."""
     def text(path: Path) -> str:
         return path.read_text().replace("@ROOT@", str(root))
 
@@ -39,7 +47,7 @@ def _restored(root: Path) -> tuple[Path, dict]:
     with closing(sqlite3.connect(database)) as db:
         db.executescript(text(FIXTURE / "host.sql"))
         assert db.execute("PRAGMA user_version").fetchone()[0] == 0
-    return database, json.loads(text(FIXTURE / "answers.json"))
+    return database
 
 
 def _schema(db: sqlite3.Connection) -> dict:
@@ -58,46 +66,35 @@ def _schema(db: sqlite3.Connection) -> dict:
     }
 
 
-def _last_frames(database: Path) -> dict[str, dict]:
-    """Each job's last frame as the code before the ladder stored it: the data of its last `frame` event."""
-    with closing(sqlite3.connect(database)) as db:
-        return {job: json.loads(data) for job, data in db.execute(
-            "SELECT job, data FROM events WHERE cursor IN (SELECT max(cursor) FROM events WHERE kind='frame' GROUP BY job)"
-        )}
-
-
-def test_a_database_written_before_the_ladder_reads_as_it_did_and_has_the_schema_of_a_new_one(tmp_path):
-    database, answers = _restored(tmp_path)
-    last_frames = _last_frames(database)
+def test_a_database_written_before_the_ladder_converts_to_the_schema_of_a_new_one_and_keeps_its_jobs(tmp_path):
+    database = _restored(tmp_path)
     host = Store(database)
     with closing(host.db):
-        assert host.db.execute("PRAGMA user_version").fetchone()[0] == ladder.VERSION
-        assert host.jobs(project=None, request=None, job_id=None, include_launch=True) == answers["jobs"]
-        for update, expected in answers["checkpoint_for_export"].items():
-            assert host.checkpoint_for_export(
-                job_id=answers["resumed"], project=answers["project"], manifest_root=answers["manifest_root"],
-                update=int(update),
-            ) == expected
-        members = host._completion_candidate(
-            answers["producer"], CheckpointSelection((2, 4, 6, 8), requires_catalog=False), tip=answers["resumed"],
-            observe=True,
-        ).binding["checkpoint_selection"]["members"]
-        assert members == answers["checkpoint_members"]
-        assert {job: host.completion_bindings(job) for job in answers["completion_bindings"]} == answers["completion_bindings"]
-        (live,) = answers["completion_bindings"][answers["evaluation"]]
-        assert live_evaluate.selected_points(
-            host.db, answers["evaluation"], live["checkpoint_selection"]["members"],
-        ) == live["live_evaluation_points"]
+        assert {
+            job["id"]: (job["state"], job["submitted_at_ms"], job["ended_at_ms"])
+            for job in host.jobs(project=None, request=None, job_id=None, include_launch=False)
+        } == {
+            PRODUCER: ("interrupted", 1796962660347, 1796962666788),
+            LIVE_EVALUATE: ("succeeded", 1796962660350, 1796962675848),
+            ORDINARY_EVALUATE: ("succeeded", 1796962660351, 1796962676694),
+            RESUMED: ("succeeded", 1796962666887, 1796962671694),
+            FAILING: ("failed", 1796962676698, 1796962676782),
+        }
+        for update, root in ((6, PRODUCER), (8, RESUMED)):
+            exported = host.checkpoint_for_export(
+                job_id=RESUMED, project=PROJECT, manifest_root=str(tmp_path / "projects/ladder/results"), update=update,
+            )
+            assert exported["completed_updates"] == update
+            assert exported["checkpoint_root"] == str(tmp_path / "projects/ladder/results/checkpoints" / root)
         directory = database.parent / frames.DIRECTORY
-        producer, resumed = answers["producer"], answers["resumed"]
-        assert set(last_frames) == {producer, resumed}
-        for job in (producer, resumed):
-            assert frames.latest(host.db, directory, job) == {"job_id": job, **last_frames[job]}
-        assert frames.latest(host.db, directory, answers["ordinary"]) is None
+        for job, updates in ((PRODUCER, 4), (RESUMED, 8)):
+            frame = frames.latest(host.db, directory, job)
+            assert (frame["job_id"], frame["completed_updates"], "trajectory" in frame) == (job, updates, True)
+        assert frames.latest(host.db, directory, ORDINARY_EVALUATE) is None
+        frames.path(directory, RESUMED).unlink()
+        assert frames.latest(host.db, directory, RESUMED)["job_id"] == PRODUCER
         assert not host.db.execute("SELECT 1 FROM events WHERE kind='frame' AND data LIKE '%trajectory%'").fetchall()
-        frames.path(directory, resumed).unlink()
-        assert frames.latest(host.db, directory, resumed) == {"job_id": producer, **last_frames[producer]}
-        assert logs.read(database.parent / logs.DELIVERIES / "failing")["text"].splitlines() == ["out line", "err line"]
+        assert logs.read(database.parent / logs.DELIVERIES / FAILING)["text"].splitlines() == ["out line", "err line"]
         converted = _schema(host.db)
     new = Store(tmp_path / "new.sqlite")
     with closing(new.db):
@@ -118,7 +115,7 @@ def test_a_database_at_a_version_this_code_does_not_know_is_refused(tmp_path):
 
 
 def test_the_store_command_refuses_a_database_the_host_has_not_converted(tmp_path):
-    database, _ = _restored(tmp_path)
+    database = _restored(tmp_path)
     with pytest.raises(HostError) as refused:
         jobs_written_to_store(database, "store", since=None, until=None)
     assert refused.value.code == "host_database_unconverted"

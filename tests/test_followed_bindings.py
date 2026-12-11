@@ -7,6 +7,8 @@ from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.project import Project
 from feedbax.contracts.request_identity import decode_request
 from feedbax.desktop.release import AppPaths
+from feedbax.host import HostClient
+from feedbax.jobs import JobService
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.application_registry import application_regions
 from tests.support.inline_host import inline_host_at
@@ -424,7 +426,7 @@ def test_a_run_reports_the_runs_and_values_it_followed(budget_bundle, tmp_path):
     folders = ProjectFolderService(tmp_path, budget_bundle)
     save_project(folders.root / "budgets", Project.model_validate(raw))
     review = folders.read_plan("budgets", revision=None)
-    service = ProjectPlanService(folders, None)
+    service = ProjectPlanService(folders, JobService(HostClient(interpreter=None), budget_bundle))
     for arm, run in _by_arm(review.plan).items():
         followed = service.run_followed(
             "budgets", revision=review.revision, variant=run.key.variant, step="replay", row=run.key.row,
@@ -459,7 +461,7 @@ def test_an_input_bound_for_selected_runs_binds_only_those_runs(budget_bundle, t
     assert {arm: _budget_step(plan, _request(plan, run)[1]) for arm, run in _by_arm(plan).items()} == {
         "a-low": "calibration-low", "a-high": "calibration-low",
     }
-    service = ProjectPlanService(folders, None)
+    service = ProjectPlanService(folders, JobService(HostClient(interpreter=None), budget_bundle))
     low = _by_arm(plan)["a-low"].key
     followed = service.run_followed("budgets", revision=snapshot.revision, variant=low.variant, step="replay", row=low.row)
     assert [member.run.step for member in followed.roles["budget"]] == ["calibration-low"]

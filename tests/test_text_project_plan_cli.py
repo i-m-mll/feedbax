@@ -361,8 +361,8 @@ def test_cli_and_managed_plan_share_a_project_relative_figure_pin(tmp_path, caps
     assert main(["plan", str(root), "--check", str(baseline)]) == 2
     captured = capsys.readouterr()
     assert "analyze/align unchanged analyze:" in captured.out
-    assert "documents/velocity-figure.json:payload.sha256" in captured.err
-    assert f"[bad_external_content]: expected {digest}, got {sha256_bytes(b'{')}" in captured.err
+    assert "analysis/profile/profile//figure/sha256:payload.sha256 steps/analyze.json" in captured.err
+    assert f": expected {digest}, got {sha256_bytes(b'{')}" in captured.err
     refused = folders.read_plan("reaching", revision=settled.revision)
     problem = next(problem for problem in refused.plan.diagnostics if problem.element == "profile")
     assert (problem.document, problem.document_path) == ("velocity-figure", "payload.sha256")
@@ -465,10 +465,15 @@ def test_plan_writes_each_problem_that_keeps_a_row_from_running(tmp_path, capsys
     assert main(["plan", str(root)]) == 0
     captured = capsys.readouterr()
     assert len(captured.out.splitlines()) == 2
-    lines = [line for line in captured.err.splitlines() if "[cannot_run]" in line]
-    runs = [line.split(" run=")[1].split(" ")[0] for line in lines]
-    assert runs.count("train@rate=high") == 1 and runs.count("train@rate=low") >= 1
-    (terms,) = [line for line in lines if "run=train@rate=high " in line]
-    assert terms.startswith("steps/train.json [documents/objective.json:/terms] /trial_documents/objective/terms ")
-    assert terms.endswith("Objective has no enabled terms.")
-    assert all(" /trial_documents/model/" in line for line in lines if "run=train@rate=low " in line)
+    lines = captured.err.splitlines()
+    runs = [line.split(" [")[0] for line in lines]
+    assert runs.count("train@rate=high") == 1 and runs.count("train@rate=low") >= 1, lines
+    (terms,) = [line for line in lines if line.startswith("train@rate=high ")]
+    assert terms == (
+        "train@rate=high [default] /trial_documents/objective/terms objective/objective:/terms steps/train.json: "
+        "Objective has no enabled terms."
+    )
+    assert all(
+        " /trial_documents/model/" in line and ' model/reach-model/{"composites":[],' in line
+        for line in lines if line.startswith("train@rate=low ")
+    ), lines

@@ -2114,6 +2114,23 @@ class Store:
             "events": events, "cursor": {"instance": self.instance, "position": reached}, "head": self.cursor(),
         }
 
+    def job_events(self, job: str, after: int, limit: int) -> dict:
+        """One job's events after position ``after``, at most ``limit`` and about 8 MiB of them; ``more`` says whether
+        later ones remain. A position is an event's identity, not a cursor of the stream."""
+        rows = self.db.execute(
+            """SELECT e.cursor, e.job AS job_id, e.project, j.request, e.kind, e.data, e.time
+               FROM events e JOIN jobs j ON j.id=e.job WHERE e.job=? AND e.cursor>? ORDER BY e.cursor LIMIT ?""",
+            (job, after, limit + 1),
+        )
+        events, remaining, more = [], 8 * 1024 * 1024, False
+        for row in rows:
+            remaining -= len(row["data"].encode())
+            if len(events) == limit or (remaining < 0 and events):
+                more = True
+                break
+            events.append({**row, "data": json.loads(row["data"])})
+        return {"events": events, "more": more}
+
     @inspect_without_recording()
     def checkpoint_producer(self, *, project: str, manifest_root: str, request: str) -> str | None:
         from feedbax.host.current_checkpoints import CurrentCheckpoints
@@ -2137,23 +2154,20 @@ class Store:
             trains = {request for request in requests if request.startswith("train:")}
             trains.update(job["request"] for job in rows if job["request"].startswith("train:"))
             for request in trains:
-                if (anchor := selection.native_anchor(request)) is not None:
-                    producers[request] = list(
-                        json.loads(self.get(anchor)["launch"])["payload"].get("checkpoint_catalog", ())
-                    )
-                    if (saved := self._saved_checkpoints(anchor)) is not None:
-                        succeeded, coordinates = saved
-                        (held if succeeded else retained)[request] = list(coordinates)
-                elif lineage := selection.held(request):
-                    producers[request] = list(
-                        StoredTrainBinding.model_validate_json(view.store.get_object(lineage[0].binding)).checkpoint_catalog
-                    )
-                    coordinates = sorted({
-                        checkpoint.pointer.completed_updates for entry in lineage for checkpoint in entry.checkpoints
-                    })
-                    authored = view.authored_ref(request)
-                    finished = authored is not None and view.read_receipt(authored).attempt == lineage[0].attempt
-                    (held if finished else retained)[request] = coordinates
+                published = selection.publications(request)
+                job = selection.host_facts(request).jobs.get(request)
+                if job is None and not published.attempts:
+                    continue
+                producers[request] = list(
+                    job.produces if job is not None else StoredTrainBinding.model_validate_json(
+                        view.store.get_object(published.attempts[0].binding),
+                    ).checkpoint_catalog
+                )
+                authored = view.authored_ref(request)
+                finished = job is None and authored is not None and view.read_receipt(authored).attempt == (
+                    published.attempts[0].attempt
+                )
+                (held if finished else retained)[request] = sorted(published.updates)
         differences = {}
         for job in rows:
             if (
@@ -2173,45 +2187,6 @@ class Store:
             if (difference := selection.compare(receipt, launch)) is not None:
                 differences[job["id"]] = difference.model_dump(mode="json")
         return differences, producers, held, retained
-
-    def _saved_checkpoints(self, anchor: str) -> tuple[bool, tuple[int, ...]] | None:
-        """Report a Train lineage's published coordinates and whether its selected tip succeeded."""
-        lineage = {
-            row["id"]: row for row in self.db.execute(
-                """WITH RECURSIVE lineage(id) AS (
-                       VALUES (?) UNION ALL
-                       SELECT child.id FROM jobs child JOIN lineage ON child.continues=lineage.id
-                   )
-                   SELECT jobs.* FROM lineage CROSS JOIN jobs USING (id) ORDER BY jobs.seq""",
-                (anchor,),
-            )
-        }
-        tips = tuple(reversed(lineage.values()))
-        tip = next((row for row in tips if row["state"] in LIVE_STATES), None)
-        if tip is None:
-            tip = next((row for row in tips if row["state"] == "succeeded"), None)
-        if tip is None:
-            tip = next((row for row in tips if row["state"] in {"stopped", "failed", "interrupted"}), None)
-        if tip is None:
-            return None
-        succeeded = tip["state"] == "succeeded"
-        path = []
-        while tip is not None:
-            path.append(tip)
-            tip = lineage.get(tip["continues"]) if tip["continues"] is not None else None
-        held = set()
-        upper = None
-        for attempt in path:
-            resume = json.loads(attempt["launch"])["payload"].get("resume")
-            lower = resume["completed_updates"] if resume is not None else -1
-            for (key,) in self.db.execute(
-                "SELECT key FROM publications WHERE job=? AND key LIKE 'checkpoint:%'", (attempt["id"],),
-            ):
-                coordinate = int(key.split(":")[1])
-                if lower < coordinate and (upper is None or coordinate <= upper):
-                    held.add(coordinate)
-            upper = lower
-        return succeeded, tuple(sorted(held))
 
     def jobs_snapshot(
         self, *, checkpoint_progress_root: str | None = None,

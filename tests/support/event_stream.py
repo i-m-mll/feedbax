@@ -28,6 +28,12 @@ def frames_of(text: str) -> list[Frame]:
     return frames
 
 
+def opened_at(app: Any) -> str:
+    """The ``after`` of a window that opens its stream now, as the cursor of a read it just made would give it."""
+    cursor = app.state.journal.cursor
+    return f"after={cursor.instance}:{cursor.position}"
+
+
 async def frames_until(
     app: Any,
     query: str,

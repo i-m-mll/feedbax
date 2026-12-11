@@ -72,9 +72,9 @@ test('a page loaded without the service shows its regions loading and the reason
   await expect(footer.getByRole('alert')).toHaveCount(0);
 });
 
-// Catches a window that says the service is unreachable while it is still replaying its event history.
-// A busy Service answers the history and opens the event stream late; both are held here.
-sharedTest('a window replaying its event history shows no unreachable alert', { tag: '@jobs' }, async ({ page, studio, request }) => {
+// Catches a window that says the service is unreachable while it is still reading its jobs.
+// A busy Service answers the read late, and the event stream opens only at that read's cursor; the read is held here.
+sharedTest('a window whose jobs read is slow shows no unreachable alert', { tag: '@jobs' }, async ({ page, studio, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'), studio.origin);
   const project = snapshot.project_id;
   const admission = await request.post(studio.origin + projectPath + '/train-runs', { data: {
@@ -89,13 +89,13 @@ sharedTest('a window replaying its event history shows no unreachable alert', { 
 
   let release!: () => void;
   const released = new Promise<void>((resolve) => { release = resolve; });
-  const held = ['/api/events/history', '/api/events'].map((path) => new Promise<void>((resolve) => {
-    void page.route((url) => url.pathname === path, async (route) => {
+  const held = [new Promise<void>((resolve) => {
+    void page.route((url) => url.pathname === '/api/jobs', async (route) => {
       resolve();
       await released;
       await route.continue();
     });
-  }));
+  })];
   await page.clock.install();
   await page.goto(studio.origin + '/?project=' + project);
   await page.clock.resume();

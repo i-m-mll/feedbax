@@ -25,6 +25,7 @@ from feedbax.host.protocol import (
     Edge,
     EventPage,
     HostCursor,
+    JobEventPage,
     ReadAgainPage,
     ShutdownMode,
     Job,
@@ -654,6 +655,10 @@ class HostClient:
                 timeout=wait + HANG_SECONDS,
             ),
         )
+
+    def job_events(self, job: str, *, after: int = 0, limit: int = 4096) -> JobEventPage:
+        """One job's events after position ``after``, in order; ``more`` says whether later ones remain."""
+        return cast(JobEventPage, self._call("job_events", job=job, after=after, limit=limit))
 
     def stop(self, job_ids: Sequence[str], mode: StopMode) -> list[JsonObject]:
         return cast(list[JsonObject], self._call("stop", job_ids=list(job_ids), mode=mode))

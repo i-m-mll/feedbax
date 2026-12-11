@@ -61,7 +61,7 @@ import {
 import { pinnableViews, stepModelSource, usePinnedSubject } from './pinnedSlot';
 import {
   AnalysisDocumentSchema, StepReferenceSchema, StudioProjectRenameSchema, type PresentationDocument, type PresentationPosition, type ProjectValueEdit,
-  type FigureLayoutMeta, type StudioActivityJob, type StudioJobSubmission, type StudioMachineQuote, type StudioProjectDocument, type Refusal as StudioProblem,
+  type FigureLayoutMeta, type StudioActivityJob, type StudioJobSubmission, type StudioMachineQuote, type StudioProjectOpened, type Refusal as StudioProblem,
   type LoadedModelReference, type StudioSavedTrainKey, type StepReference, type SubsetTerms,
   type StudioCheckpointRuleRequest, type JsonValue, type SweepExceptionTerms, type StudioPlanReviewSource, type StudioProjectWindowMapException, type ModelAddress, type PatchValue,
   type StudioClassField, type StudioProjectSnapshot, type StudioProjectFilePatch, type InputBinding, type Step,
@@ -239,7 +239,7 @@ async function checkpointNewStep(source: PipelineMapStepSource, scope: ProjectWi
 
 export default function StudioProjectWorkspace({
   document, onNewStep = checkpointNewStep,
-}: { document: StudioProjectDocument } & ProjectWindowCommands) {
+}: { document: StudioProjectOpened } & ProjectWindowCommands) {
   const [load, setLoad] = useState<{ session: EditorSession } | { error: string }>();
   const [retry, setRetry] = useState(0);
   useEffect(() => {

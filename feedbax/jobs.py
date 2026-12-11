@@ -48,11 +48,8 @@ from feedbax.contracts.jobs import (
     StudioEvaluationCheckpointGap,
     StudioJobEvent,
     StudioUnreadableJob,
-    StudioJobEventHistory,
-    StudioJobSnapshot,
     StudioJobStopItem,
     StudioJobSubmission,
-    StudioLocalSession,
     StudioRunRefusal,
     StudioSavedTrainKey,
     StudioSubmissionActor,
@@ -226,14 +223,6 @@ def stream_events(
             projected = _project_event(event, activity=activity, detail=detail)
             events.append(projected.model_copy(update={"unreadable": unreadable}) if unreadable else projected)
     return events
-
-
-def history_events(entries: Sequence[ActivityEntry], *, project: str) -> list[StudioJobEvent]:
-    """Project one project's retained history, which omits Activity rows and continuation markers."""
-    return [
-        _project_event(entry.event) for entry in entries
-        if entry.event["project"] == project and entry.event["kind"] != "continued"
-    ]
 
 
 class JobNotFound(LookupError):
@@ -2007,16 +1996,6 @@ class JobService(PlanJobReader):
             dict(record), project=project, continues=None, command=command, placement=placement,
         )
 
-    def jobs(self, *, project: str | None = None) -> StudioJobSnapshot:
-        snapshot = self.host.jobs_snapshot(project=project)
-        return StudioJobSnapshot(
-            jobs=list(self._activity_rows(snapshot["jobs"]).values()),
-            unreadable=[],
-            cursor=snapshot["cursor"]["position"],
-            oldest_cursor=0,
-            sessions=[StudioLocalSession()],
-        )
-
     def activity_snapshot(self, *, project: str | None = None) -> ActivitySnapshot:
         """Read every Studio row, keeping each invalid record as its own failure."""
         snapshot = self.host.jobs_snapshot(project=project)
@@ -2379,37 +2358,19 @@ class JobService(PlanJobReader):
             ),
         )
 
-    def events(
-        self,
-        *,
-        after: Cursor,
-        projects: tuple[str, ...],
-        wait: float,
-        machine: bool,
-    ) -> StudioJobEventHistory | ReadAgain:
-        page = self.activity_page(after=after, projects=() if machine else projects, wait=wait)
-        if isinstance(page, ReadAgain):
-            return page
-        return StudioJobEventHistory(
-            cursor=page.cursor.position,
-            oldest_cursor=0,
-            events=stream_events(page.entries, projects=projects, machine=machine),
-        )
-
-    def event_history(self, *, after: Cursor, project: str, through: int) -> StudioJobEventHistory:
-        """One project's events after ``after`` and up to position ``through``. Raises ``HostError`` when the Host
-        cannot answer from ``after``."""
-        page = self.host.events(wire_cursor(after), projects=(project,), wait=0)
-        if "read_again" in page:
-            raise HostError("history_replaced", "The Host's event history is not the one this cursor was read from.")
-        visible, _ = self._visible_events(
-            [event for event in page["events"] if event["cursor"] <= through]
-        )
-        return StudioJobEventHistory(
-            cursor=min(through, page["cursor"]["position"]),
-            oldest_cursor=0,
-            events=[_project_event(event) for event in visible],
-        )
+    def run_events(self, job_id: str) -> list[StudioJobEvent]:
+        """One Studio job's events in order, as its run shows them: without continuation markers."""
+        rows = self.host.jobs(job_id=job_id)
+        if not rows or not _is_studio_job(rows[0]):
+            raise JobNotFound(job_id)
+        events: list[StudioJobEvent] = []
+        after = 0
+        while True:
+            page = self.host.job_events(job_id, after=after)
+            events.extend(_project_event(event) for event in page["events"] if event["kind"] != "continued")
+            if not page["more"]:
+                return events
+            after = page["events"][-1]["cursor"]
 
     @staticmethod
     def venue_events(

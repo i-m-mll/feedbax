@@ -1,5 +1,4 @@
 import {
-  StudioEventResetSchema,
   StudioEventWatermarkSchema,
   StudioJobEventSchema,
   StudioPlanCheckFailedSchema,
@@ -7,6 +6,7 @@ import {
   StudioPlanStepCompiledSchema,
   StudioProjectPlanChangedSchema,
   StudioProjectRevisionSchema,
+  type StudioCursor,
   type StudioJobEvent,
   type StudioPlanCheckFailed,
   type StudioPlanStepChecked,
@@ -15,13 +15,17 @@ import {
   type StudioProjectRevision,
 } from '@/generated/studioContracts';
 import { reconnectDelay } from '@/api/backoff';
+import { earlier, frameCursor, streamAfter } from '@/feeds/cursor';
 import type { StudioJobConnection, StudioJobMessage, StudioJobPort } from './studioJobConnection';
 
 /**
- * The job event stream of every Studio window of one origin. The window holding the lock opens
+ * The backend's event stream of every Studio window of one origin. The window holding the lock opens
  * the one EventSource for the union of all windows' subscriptions and publishes what it receives
- * on the channel; the others listen. When the holder goes, the lock passes to another window,
- * which reopens the stream after the last cursor it saw.
+ * on the channel; the others listen. The stream opens at the cursor of a window's read, never before
+ * one, and at the earliest read a window reports since; each window ignores frames at or before its
+ * own read. When the holder goes, the lock passes to another window, which reopens the stream after
+ * the last cursor it saw. A `read_again` frame makes every window read again, and the stream opens
+ * at the first of those reads.
  */
 const lockName = 'feedbax-studio-jobs';
 const channelName = 'feedbax-studio-jobs';
@@ -38,14 +42,15 @@ type Broadcast =
   | { type: 'retry' }
   | { type: 'state'; state: StudioJobConnection; to?: string }
   | { type: 'folders-ready'; to?: string }
-  | { type: 'cursor'; cursor: number }
-  | { type: 'reset'; cursor: number }
-  | { type: 'event'; event: StudioJobEvent; cursor: number }
+  | { type: 'read'; cursor: StudioCursor }
+  | { type: 'cursor'; cursor: StudioCursor }
+  | { type: 'read-again' }
+  | { type: 'event'; event: StudioJobEvent; frame: StudioCursor | null }
   | { type: 'machines-changed' }
   | { type: 'project-plan-changed'; change: StudioProjectPlanChanged }
-  | { type: 'plan-step'; compiled: StudioPlanStepCompiled }
-  | { type: 'plan-step-checked'; checked: StudioPlanStepChecked }
-  | { type: 'plan-check-failed'; failed: StudioPlanCheckFailed }
+  | { type: 'plan-step'; compiled: StudioPlanStepCompiled; frame: StudioCursor | null }
+  | { type: 'plan-step-checked'; checked: StudioPlanStepChecked; frame: StudioCursor | null }
+  | { type: 'plan-check-failed'; failed: StudioPlanCheckFailed; frame: StudioCursor | null }
   | { type: 'folder-revision'; revision: StudioProjectRevision }
   | { type: 'seen'; jobId: string };
 
@@ -55,7 +60,8 @@ class JobStreamHub {
   private readonly ports = new Map<StudioJobPort, Topic>();
   private connection: StudioJobConnection = 'connecting';
   private foldersReady = false;
-  private cursor = 0;
+  /** Where the stream opens next: the last frame it sent, or an earlier read; none until a window reads. */
+  private cursor: StudioCursor | null = null;
   private shown = true;
   private releaseLock: (() => void) | null = null;
 
@@ -94,6 +100,9 @@ class JobStreamHub {
             break;
           case 'retry':
             hub.retry();
+            break;
+          case 'read':
+            hub.publish({ type: 'read', cursor: command.cursor });
             break;
           case 'seen':
             hub.publish({ type: 'seen', jobId: command.jobId });
@@ -197,16 +206,25 @@ class JobStreamHub {
         this.foldersReady = true;
         this.toFolders({ type: 'folder-connected' });
         break;
-      case 'cursor':
-        this.cursor = Math.max(this.cursor, message.cursor);
+      case 'read': {
+        const next = earlier(this.cursor, message.cursor);
+        const moved = next !== this.cursor;
+        this.cursor = next;
+        // A read before the stream's place may be of a window whose subscription it did not yet carry.
+        if (moved && this.holding) this.reconcile(this.source !== null);
         break;
-      case 'reset':
+      }
+      case 'cursor':
         this.cursor = message.cursor;
-        this.toJobs({ type: 'reset' });
+        break;
+      case 'read-again':
+        this.cursor = null;
+        this.toJobs({ type: 'read-again' });
+        this.toFolders({ type: 'read-again' });
         break;
       case 'event':
-        this.cursor = Math.max(this.cursor, message.cursor);
-        this.toJobs({ type: 'event', event: message.event });
+        if (message.frame) this.cursor = message.frame;
+        this.toJobs({ type: 'event', event: message.event, frame: message.frame });
         break;
       case 'machines-changed':
         this.toJobs({ type: 'machines-changed' });
@@ -291,6 +309,12 @@ class JobStreamHub {
   private reconcile(force = false) {
     if (!this.holding || this.gathering && !force) return false;
     this.gathering = false;
+    if (this.cursor === null) {
+      this.source?.close();
+      this.source = null;
+      this.opened = '';
+      return false;
+    }
     const projects = new Set<string>();
     const folders = new Set<string>();
     for (const topics of [this.topics(), ...this.remote.values()]) {
@@ -307,18 +331,22 @@ class JobStreamHub {
     this.source = null;
     this.foldersReady = false;
 
-    const query = new URLSearchParams({ machine: 'true', after: String(this.cursor) });
+    const query = new URLSearchParams({ machine: 'true', after: streamAfter(this.cursor) });
     for (const project of projects) query.append('project', project);
     for (const folder of folders) query.append('folder', folder);
     const stream = new EventSource(`/api/events?${query}`);
     this.source = stream;
-    const read = (receive: (value: unknown) => void) => (event: Event) => {
+    const read = (receive: (value: unknown, frame: StudioCursor | null) => void) => (event: Event) => {
       if (this.source !== stream || !(event instanceof MessageEvent)) return;
+      const frame = event.lastEventId ? frameCursor(event.lastEventId) : null;
       try {
-        receive(JSON.parse(event.data));
+        if (event.lastEventId && !frame) throw new Error('A frame id is not a cursor');
+        receive(JSON.parse(event.data), frame);
       } catch {
         this.lose(stream);
+        return;
       }
+      if (frame) this.publish({ type: 'cursor', cursor: frame });
     };
     stream.onopen = () => {
       if (this.source !== stream) return;
@@ -331,21 +359,17 @@ class JobStreamHub {
       if (stream.readyState === EventSource.CLOSED) this.lose(stream);
       else this.publish({ type: 'state', state: 'disconnected' });
     };
-    stream.onmessage = read((data) => {
-      const event = StudioJobEventSchema.parse(data);
-      if (event.cursor <= this.cursor) return;
-      this.publish({ type: 'event', event, cursor: event.cursor });
+    stream.onmessage = read((data, frame) => {
+      this.publish({ type: 'event', event: StudioJobEventSchema.parse(data), frame });
     });
     stream.addEventListener('venue_event', read((data) => {
       const event = StudioJobEventSchema.parse(data);
-      if (event.venue) this.publish({ type: 'event', event, cursor: this.cursor });
+      if (event.venue) this.publish({ type: 'event', event, frame: null });
     }));
-    const watermark = (data: unknown) => {
-      this.publish({ type: 'cursor', cursor: StudioEventWatermarkSchema.parse(data).cursor });
+    stream.addEventListener('heartbeat', read((data) => {
+      StudioEventWatermarkSchema.parse(data);
       this.setConnection('connected');
-    };
-    stream.addEventListener('heartbeat', read(watermark));
-    stream.addEventListener('replay_complete', read(watermark));
+    }));
     stream.addEventListener('folders_ready', () => {
       if (this.source === stream && !this.foldersReady) this.publish({ type: 'folders-ready' });
     });
@@ -355,21 +379,25 @@ class JobStreamHub {
     stream.addEventListener('project_plan_changed', read((data) => {
       this.publish({ type: 'project-plan-changed', change: StudioProjectPlanChangedSchema.parse(data) });
     }));
-    stream.addEventListener('plan_step', read((data) => {
-      this.publish({ type: 'plan-step', compiled: StudioPlanStepCompiledSchema.parse(data) });
+    stream.addEventListener('plan_step', read((data, frame) => {
+      this.publish({ type: 'plan-step', compiled: StudioPlanStepCompiledSchema.parse(data), frame });
     }));
-    stream.addEventListener('plan_step_checked', read((data) => {
-      this.publish({ type: 'plan-step-checked', checked: StudioPlanStepCheckedSchema.parse(data) });
+    stream.addEventListener('plan_step_checked', read((data, frame) => {
+      this.publish({ type: 'plan-step-checked', checked: StudioPlanStepCheckedSchema.parse(data), frame });
     }));
-    stream.addEventListener('plan_check_failed', read((data) => {
-      this.publish({ type: 'plan-check-failed', failed: StudioPlanCheckFailedSchema.parse(data) });
+    stream.addEventListener('plan_check_failed', read((data, frame) => {
+      this.publish({ type: 'plan-check-failed', failed: StudioPlanCheckFailedSchema.parse(data), frame });
     }));
     stream.addEventListener('machines_changed', () => {
       if (this.source === stream) this.publish({ type: 'machines-changed' });
     });
-    stream.addEventListener('reset', read((data) => {
-      this.publish({ type: 'reset', cursor: StudioEventResetSchema.parse(data).cursor });
-      this.reconcile(true);
+    stream.addEventListener('read_again', read((data) => {
+      StudioEventWatermarkSchema.parse(data);
+      stream.close();
+      this.source = null;
+      this.opened = '';
+      this.publish({ type: 'read-again' });
+      this.setConnection('connecting');
     }));
     return true;
   }

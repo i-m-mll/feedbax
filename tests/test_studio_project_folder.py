@@ -51,8 +51,9 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
 from tests.support import external_method_witness
 from tests.support.managed_train_fixture import managed_train_project
-from tests.support.event_stream import frames_until
+from tests.support.event_stream import frames_until, opened_at
 from tests.support.hang import HANG_SECONDS
+from tests.support.project_files import changed
 from tests.support.host import job_row, token
 from tests.support.saved_project import save_project
 from tests.support.studio_edits import prepared, store_edit
@@ -907,6 +908,7 @@ def test_in_place_plan_reuses_both_read_modes_and_checks_external_pins(tmp_path,
 
     payload["training_config"]["n_batches"] += 1
     external.write_bytes(json.dumps(payload).encode())
+    changed(external)
     for mode in modes:
         plan = read(mode)
         assert any(problem.code == ResolutionCode.BAD_EXTERNAL_CONTENT for problem in plan.diagnostics)
@@ -914,6 +916,7 @@ def test_in_place_plan_reuses_both_read_modes_and_checks_external_pins(tmp_path,
     assert compiles == 2
 
     external.write_bytes(pinned)
+    changed(external)
     for mode in modes:
         plan = read(mode)
         assert not plan.diagnostics
@@ -1283,7 +1286,8 @@ def test_rename_changes_only_the_declaration_and_checks_authored_revision(study,
         f"{_URL}/rename", json={"revision": current["revision"], "name": "renamed"}
     ).json() == renamed
     reopened = serve(root.parent)
-    assert reopened.get(f"{_URL}/open").json() == renamed
+    opened = reopened.get(f"{_URL}/open").json()
+    assert {key: opened[key] for key in ("configuration", "snapshot")} == renamed
     assert reopened.get("/api/projects/renamed/open").status_code == 404
 
 
@@ -1337,7 +1341,8 @@ def test_create_named_file_uses_project_cas_and_never_replaces_an_entry(tmp_path
     })
     assert duplicate_batch.status_code == 409
     assert not (root / "documents/new-task.json").exists()
-    assert serve(projects).get(f"/api/projects/{project_id}/open").json() == document
+    reopened = serve(projects).get(f"/api/projects/{project_id}/open").json()
+    assert {key: reopened[key] for key in ("configuration", "snapshot")} == document
 
 
 def test_rename_and_patch_from_one_revision_have_one_winner(study):
@@ -1362,7 +1367,7 @@ def test_rename_and_patch_from_one_revision_have_one_winner(study):
     assert sorted([renamed.status_code, patched.status_code]) == [200, 409]
     opened = client.get(f"{_URL}/open").json()
     if renamed.is_success:
-        assert opened == renamed.json()
+        assert {key: opened[key] for key in ("configuration", "snapshot")} == renamed.json()
         assert patched.json()["detail"]["current"] == opened["snapshot"]["revision"]
         assert opened["snapshot"]["semantic_root"] == original["semantic_root"]
     else:
@@ -1662,7 +1667,7 @@ def test_existing_event_stream_observes_an_external_edit(study, monkeypatch, thr
             edit()
         return len(revisions) == 2
 
-    frames = asyncio.run(frames_until(client.app, "folder=reach", until))
+    frames = asyncio.run(frames_until(client.app, f"{opened_at(client.app)}&folder=reach", until))
     observations = [frame.data for frame in frames if frame.event == "project_revision"]
     assert [notice["revision"] for notice in observations] == [
         before,
