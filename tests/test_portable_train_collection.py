@@ -139,7 +139,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(private_h
         final = read_train_job(destination, control_item.job_id, expected=ContentObjectRef.model_validate(venue_row(session, control_item.job_id)["train_entry"]))
         assert [c.pointer.completed_updates for c in final.checkpoints] == [0, 16, 32, 48, 64]
         # The run's scene is its last frame on the machine, kept here when it was observed.
-        assert (remote.venue_frame(control_item.job_id) or {}).get("completed_updates") == 64
+        assert (remote.venue_frame(str(control_item.job_id)) or {}).get("completed_updates") == 64
         assert read_held_lineage(destination, final.request.id)[0] == final
 
         # Observation keeps one attachment to an open machine, and attaches again after a pass that failed.

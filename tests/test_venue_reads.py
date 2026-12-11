@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 import sqlite3
 from pathlib import Path
+from typing import Any, cast
 
 from feedbax.host import logs
 from feedbax.orchestration.session_jobs import SessionJobs
@@ -73,9 +74,15 @@ def _session(tmp_path: Path) -> tuple[SessionJobs, _VenueHost]:
     host = _VenueHost(tmp_path / "deliveries")
     session = SessionJobs.__new__(SessionJobs)
     session.session_id = SESSION
-    session.host = host
-    session.history = VenueHistory(_Driver(tmp_path))
+    session.host = cast(Any, host)
+    session.history = VenueHistory(cast(Any, _Driver(tmp_path)))
     return session, host
+
+
+def _kept(session: SessionJobs, job: str) -> logs.LogPart:
+    part = session.history.log(job)
+    assert part is not None
+    return part
 
 
 def test_a_poll_keeps_the_frame_and_the_log_of_each_job_that_changed_with_one_read_each(tmp_path):
@@ -90,8 +97,8 @@ def test_a_poll_keeps_the_frame_and_the_log_of_each_job_that_changed_with_one_re
     assert sorted(host.reads) == [("frame", TRAIN), ("log", EVALUATE), ("log", TRAIN)]
     assert session.history.frame(TRAIN) == FRAME
     assert session.history.frame(EVALUATE) is None
-    assert session.history.log(TRAIN)["text"] == "epoch 1\n"
-    assert session.history.log(EVALUATE)["text"] == "évaluation\n"
+    assert _kept(session, TRAIN)["text"] == "epoch 1\n"
+    assert _kept(session, EVALUATE)["text"] == "évaluation\n"
     assert session.history.log(OLD) is None
 
     # The Train prints and the Evaluate ends: each log is read on from where it was kept, and no frame is read.
@@ -103,7 +110,7 @@ def test_a_poll_keeps_the_frame_and_the_log_of_each_job_that_changed_with_one_re
     session.poll()
     assert sorted(host.reads) == [("log", EVALUATE), ("log", TRAIN)]
     assert session.history.log(TRAIN) == {"text": "epoch 1\nepoch 2\n", "start": 0, "end": 16}
-    assert session.history.log(EVALUATE)["text"] == "évaluation\ndone\n"
+    assert _kept(session, EVALUATE)["text"] == "évaluation\ndone\n"
     assert session.history.log_tails(SESSION) == {TRAIN: ["epoch 1", "epoch 2"], EVALUATE: ["évaluation", "done"]}
 
     # An ended job with no notice is not read again.
@@ -121,7 +128,7 @@ def test_a_job_that_printed_more_than_one_read_since_the_last_poll_keeps_its_las
     lines = b"".join(b"line %06d\n" % n for n in range(20_000))
     host.print(TRAIN, lines)
     session.poll()
-    kept = session.history.log(TRAIN)
+    kept = _kept(session, TRAIN)
     size = len(b"first\n") + len(lines)
     assert kept["end"] == size
     assert kept["text"].endswith("line 019999\n") and kept["text"].startswith("line ")
