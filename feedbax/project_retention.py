@@ -4,13 +4,13 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
 
 from feedbax.application.bundle import ApplicationRegistryBundle
 from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.compiler.model_assets import model_asset_refs
 from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.contracts.job_bindings import JobBinding
 from feedbax.contracts.effective_success import HeldTrainSubject, TerminalTrainSubject, read_success_object
 from feedbax.contracts.document_kinds import NAMES_NOTHING, document_kinds
 from feedbax.contracts.project import Project
@@ -295,29 +295,16 @@ class ProjectObservations:
     def retirement_errors(self) -> tuple[str, ...]:
         return self.errors if self.host_error is None else (*self.errors, self.host_error)
 
-    def live_reads(self) -> dict[str, tuple[str, str]]:
-        """The requests whose outputs a live job (queued, assigned, running or stopping) reads, each with the label
-        (else the id) and state of one such job: by an edge to a job of the request, as a candidate of its Best
-        selection, or by the request's receipt pinned in its delivery's ``retained``."""
-        if self.snapshot is None:
-            return {}
-        jobs: dict[str, dict[str, Any]] = {job["id"]: job for job in cast(list[dict[str, Any]], self.snapshot["jobs"])}
-        found: dict[str, str] = {}
-        for job in jobs.values():
-            if job["state"] not in LIVE_STATES:
-                continue
-            requests: set[str] = {
-                jobs[edge["job_id"]]["request"] for edge in job.get("edges", ())
-                if edge["job_id"] in jobs and edge["job_id"] != job["id"]
-            }
-            payload = job.get("launch", {}).get("payload", {})
-            requests.update(payload.get("retained", {}))
-            checkpoint = (payload.get("canonical_request") or {}).get("checkpoint") or {}
-            if checkpoint.get("kind") == "best_rank":
-                requests.update(candidate["reference"]["request_id"] for candidate in checkpoint["candidates"])
-            for request in requests:
-                found.setdefault(request, (job["data"].get("label") or job["id"], job["state"]))
-        return found
+
+def job_bindings(host: HostClient, store: ImmutableArtifactBlobProvider) -> tuple[tuple[JobBinding, ...], tuple[str, ...]]:
+    """The Host's jobs of ``store`` that may still run, which a retirement and a release treat as roots; or why the
+    Host could not say, which refuses them."""
+    if (store_id := store.read_store_id()) is None:
+        return (), ()
+    try:
+        return tuple(host.bindings(store_id)), ()
+    except Refused as error:
+        return (), (f"Host job bindings unavailable: {error}",)
 
 
 def _held_objects(store: ImmutableArtifactBlobProvider, pin: HeldTrainSubject) -> list[ContentObjectRef]:

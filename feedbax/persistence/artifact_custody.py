@@ -542,6 +542,11 @@ def _stage_blob(
             _recheck_directory_chain(records)
             if installed:
                 os.fsync(parent_descriptor)
+            else:
+                # A write of an object already present makes it as young as a new one, as git freshens an object
+                # written again, so the grace period protects it until the root that wrote it names it.
+                os.utime(final_descriptor)
+                after = os.fstat(final_descriptor)
             if after.st_mode & 0o222:
                 _remove_write_permissions(final_descriptor, after)
                 os.fsync(final_descriptor)
@@ -1125,13 +1130,6 @@ class ImmutableArtifactBlobProvider:
 
         return verify
 
-    def store_rooted_object(self, data: bytes, *, namespace: str) -> ContentObjectRef:
-        """Store an imported object and retain its exact identity in one transaction."""
-        imports = RootedImports(self)
-        ref = imports.add(data, namespace=namespace)
-        imports.commit()
-        return ref
-
     def store_file(self, source_path: Path, *, sha256: str, size_bytes: int) -> ContentObjectRef:
         """Store a copy of the file at ``source_path``, verified against its stated identity while it is copied. A
         file already at the object's own path is verified and kept in place."""
@@ -1328,7 +1326,8 @@ class ImmutableArtifactBlobProvider:
     def _reuse_object(
         self, ref: ContentObjectRef, validate: Callable[[Path], None] | None,
     ) -> bool:
-        """Whether sound canonical bytes are already installed; a caller settles their damage record under the lock."""
+        """Whether sound canonical bytes are already installed, freshened as a write of them (`freshen`); a caller
+        settles their damage record under the lock."""
         target = self.object_path(ref)
         try:
             _verify_blob(target, sha256=ref.sha256, size_bytes=ref.size_bytes, freeze=True)
@@ -1338,7 +1337,13 @@ class ImmutableArtifactBlobProvider:
         if validate is not None:
             with self._borrow_object(ref) as path:
                 validate(path)
+        self.freshen(ref)
         return True
+
+    def freshen(self, ref: ContentObjectRef) -> None:
+        """Set the modification time of the object at ``ref``, which is present, to now: what a write that finds its
+        object present does, so that the grace period protects it until a root names it."""
+        os.utime(self.object_path(ref), follow_symlinks=False)
 
     def store_tree(self, tree: ContentTree) -> ContentTreeRef:
         """Store a canonical descriptor whose members already have exact content references."""
@@ -1633,8 +1638,8 @@ __all__ = [
 ]
 
 
-class RootedImports:
-    """Imported objects to store and retain, each once, all in one Store transaction at `commit`.
+class ObjectBatch:
+    """Objects to store, each once, all in one Store transaction at `commit`.
 
     `add` names an object's identity without writing it, so nothing reads an added object from the Store before
     `commit`.
@@ -1642,35 +1647,19 @@ class RootedImports:
 
     def __init__(self, store: ImmutableArtifactBlobProvider):
         self.store = store
-        self._pending: dict[str, tuple[ContentObjectRef, bytes]] = {}
-        self._committed: set[str] = set()
+        self._pending: dict[str, bytes] = {}
 
-    def add(self, data: bytes, namespace: str) -> ContentObjectRef:
-        """The identity of ``data``, retained under ``namespace`` once `commit` returns."""
+    def add(self, data: bytes) -> ContentObjectRef:
+        """The identity of ``data``, which is in the Store once `commit` returns."""
         ref = content_object_ref(data)
-        root_id = f"{namespace}:{ref.sha256}"
-        if root_id not in self._committed:
-            self._pending.setdefault(root_id, (ref, data))
+        self._pending.setdefault(ref.sha256, data)
         return ref
 
     def commit(self) -> None:
-        """Store each added object once and register every root, in one transaction."""
+        """Store each added object, in one transaction."""
         if not self._pending:
             return
-        from feedbax.persistence.content_retention import register_roots
-
         with self.store._exclusive_lock():
-            stored = set()
-            for ref, data in self._pending.values():
-                if ref.sha256 not in stored:
-                    stored.add(ref.sha256)
-                    self.store.store_object(data)
-            register_roots(self.store, (
-                ContentRootRecord(
-                    root_id=root_id, root_kind="import",
-                    targets=(ContentRetentionTarget(ref_kind="object", object=ref),),
-                )
-                for root_id, (ref, _) in self._pending.items()
-            ))
-        self._committed.update(self._pending)
+            for data in self._pending.values():
+                self.store.store_object(data)
         self._pending.clear()

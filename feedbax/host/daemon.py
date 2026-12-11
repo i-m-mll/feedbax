@@ -58,7 +58,7 @@ _WAITING_OPERATIONS = {"events", "job_log", "shutdown"}
 READERS = 4
 _READS = {
     "jobs_snapshot", "touched_requests", "jobs", "submissions", "address_requests", "record_get", "record_get_many",
-    "output_facts",
+    "output_facts", "bindings",
     "stopped_checkpoint", "checkpoint_for_export", "continuation", "job_events", "job_frame", "job_log",
 }
 # Session operations answered before the caller authenticates.

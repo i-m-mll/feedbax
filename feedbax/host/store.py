@@ -39,7 +39,8 @@ from feedbax.persistence.completion import (
     verify_completion_files,
 )
 from feedbax.host.deferred_reuse import DeferredAdmissions
-from feedbax.host.held_outputs import DISMISSED_PREFIX, HELD_DIRECTORY, HeldOutputs, held_state
+from feedbax.host.bindings import DISMISSED_PREFIX, bindings, may_run, reads
+from feedbax.host.held_outputs import HELD_DIRECTORY, HeldOutputs, held_state
 from feedbax.persistence.artifact_custody import content_object_relative_path
 from feedbax.host import memory
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostCursor, MalformedCall, can_resume_attempt
@@ -108,6 +109,7 @@ WHERE json_extract(launch, '$.payload.collected_resume') IS NOT NULL;
 CREATE INDEX jobs_by_request ON jobs(request, seq);
 CREATE INDEX jobs_by_run_key ON jobs(json_extract(data, '$.run_key'));
 CREATE INDEX jobs_by_store ON jobs(store_id, request, state, seq);
+CREATE INDEX jobs_by_store_state ON jobs(store_id, state);
 CREATE INDEX jobs_ready ON jobs(slot, seq) WHERE state='queued' AND unsatisfied_edges=0;
 CREATE UNIQUE INDEX one_live_job_by_store ON jobs(store_id, request)
 WHERE state IN {LIVE} AND store_id IS NOT NULL AND NOT preexisting_collision;
@@ -2136,8 +2138,8 @@ class Store:
         its live jobs, its last job and the job of its current receipt in that Store, with the attempts each of
         those continues; its other attempts are detail, read by job id. With ``launch_states``, a returned job carries its launch
         only in one of those states; what is derived from the launches is the same. With ``reading`` instead of
-        ``requests``, reads the jobs of those requests and the jobs that read them: by an edge to one of their jobs,
-        or, while live, by naming one of them in their launch's ``retained``.
+        ``requests``, reads the jobs of those requests and the jobs that may still run and read them
+        (`feedbax.host.bindings`).
         """
         addressed = None
         if attempt_addresses is not None:
@@ -2215,16 +2217,17 @@ class Store:
         return rows, wanted
 
     def _jobs_reading(self, requests: list[str]) -> list[str]:
-        asked = dump(sorted(requests))
+        """The jobs of ``requests``, and the jobs that may still run and read one of them."""
         return sorted(job for (job,) in self.db.execute(
             f"""SELECT id FROM jobs WHERE request IN (SELECT value FROM json_each(?1))
-               UNION SELECT edges.job FROM edges JOIN jobs ON jobs.id = edges.parent
-                   WHERE jobs.request IN (SELECT value FROM json_each(?1))
-               UNION SELECT id FROM jobs WHERE state IN {LIVE} AND EXISTS (
-                   SELECT 1 FROM json_each(jobs.launch, '$.payload.retained') AS kept
-                   WHERE kept.key IN (SELECT value FROM json_each(?1)))""",
-            (asked,),
+               UNION SELECT reader.id FROM jobs reader, json_each(?1) asked
+                   WHERE {may_run('reader')} AND {reads('reader', 'asked.value')}""",
+            (dump(sorted(requests)),),
         ))
+
+    def bindings(self, store_id: str) -> list[dict]:
+        """What each job of the Store ``store_id`` that may still run names in it (`feedbax.host.bindings`)."""
+        return [binding.model_dump(mode="json") for binding in bindings(self.db, store_id)]
 
     def _latest_attempts(self, requests: set[str]) -> set[str]:
         """The last job admitted for each of ``requests``, whose outcome is the request's status when it did not
@@ -3318,13 +3321,8 @@ class Store:
                ), waiting AS (
                    SELECT jobs.seq, jobs.slot, CASE
                        WHEN EXISTS (
-                           SELECT 1 FROM held_outputs held WHERE held.store_id=jobs.store_id AND (
-                               EXISTS (
-                                   SELECT 1 FROM edges JOIN jobs producer ON producer.id=edges.parent
-                                   WHERE edges.job=jobs.id AND producer.request=held.request
-                               )
-                               OR json_type(jobs.launch, '$.payload.retained."' || held.request || '"') IS NOT NULL
-                           )
+                           SELECT 1 FROM held_outputs held
+                           WHERE held.store_id=jobs.store_id AND {reads('jobs', 'held.request')}
                        ) THEN 0
                        WHEN json_extract(jobs.launch, '$.payload.keep') = 0 THEN 2
                        ELSE 1

@@ -343,9 +343,9 @@ def bind_canonical_train(
             source = read_document_input(imported_model, store)
         assert isinstance(source, ImportedModelSource)
         build.once(("imported", imported_model.sha256), lambda: read_imported_model(store, source, verify_bytes=True))
-    refs = tuple(build.imports.add(raw, "studio-train-document") for _, raw in sorted(closure.items()))
+    refs = tuple(build.imports.add(raw) for _, raw in sorted(closure.items()))
     return spec, CanonicalTrainRequestBinding(
-        request=build.imports.add(data, "studio-train-request"),
+        request=build.imports.add(data),
         documents=refs,
         checkpoint=checkpoint,
         imported_model=imported_model,

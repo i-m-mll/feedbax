@@ -2,11 +2,9 @@
 
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
-from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from uuid import uuid4
 
 from feedbax._secure_fs import (
     SecurePathRigor,
@@ -33,7 +31,6 @@ from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.contracts.store_closure import StoreClosureRef, read_store_closure_ref
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.content_materialization import (
-    acquire_content_projection_lease,
     compile_content_input_projection,
     materialize_content_input_projection,
 )
@@ -257,23 +254,14 @@ def verify_method_checkpoint_content(
 
 @contextmanager
 def materialize_checkpoint_content(
-    binding: ContentBinding, provider: ArtifactBlobProvider, *,
-    owner: str, include_extra: bool = True,
+    binding: ContentBinding, provider: ArtifactBlobProvider, *, include_extra: bool = True,
 ) -> Iterator[Path]:
     if binding.root_kind != _content_kind(include_extra):
         raise CheckpointCustodyError("Checkpoint binding has the wrong state projection")
     transport = binding.model_copy(update={"root_kind": "checkpoint-custody"})
     projection = compile_content_input_projection((transport,), provider)
-    lease_id = f"{owner}:{uuid4().hex}"
-    acquire_content_projection_lease(
-        projection, provider, lease_id=lease_id, owner=owner,
-        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
-    )
-    try:
-        with TemporaryDirectory(prefix="feedbax-checkpoint-content-") as temporary:
-            (view,) = materialize_content_input_projection(
-                projection, provider, destination_root=Path(temporary) / "trees",
-            )
-            yield view.destination
-    finally:
-        provider.release_lease(lease_id)
+    with TemporaryDirectory(prefix="feedbax-checkpoint-content-") as temporary:
+        (view,) = materialize_content_input_projection(
+            projection, provider, destination_root=Path(temporary) / "trees",
+        )
+        yield view.destination

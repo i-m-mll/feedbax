@@ -485,15 +485,15 @@ def main(_argv: list[str]) -> int:
         delivery.declaration.require_resolved(operation)
     try:
         checkpoints, closure = bound_checkpoints(delivery, exact.bindings)
-        with bind_managed_inputs(
+        _, bindings, _ = bind_managed_inputs(
             view, delivery.request, origins=exact.origins, checkpoints=checkpoints, closure=closure,
-        ) as (_, bindings, _):
-            progress.phase("running")
-            products = _compute_products(
-                store, request, bindings, attempt, role, operation, delivery.input_names,
-                held=ImmutableArtifactBlobProvider(current.held) if current.held is not None else None,
-                output=None if delivery.keep else ImmutableArtifactBlobProvider(current.scratch),
-            )
+        )
+        progress.phase("running")
+        products = _compute_products(
+            store, request, bindings, attempt, role, operation, delivery.input_names,
+            held=ImmutableArtifactBlobProvider(current.held) if current.held is not None else None,
+            output=None if delivery.keep else ImmutableArtifactBlobProvider(current.scratch),
+        )
     except OperationStopped:
         append(log, "result", {"outcome": "stopped"}, sync=True)
         return 0

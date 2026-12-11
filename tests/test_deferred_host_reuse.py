@@ -175,6 +175,7 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatc
                     "UPDATE jobs SET data=json_set(data, '$.collected_evaluate', json('true')) WHERE id=?", (old_plot.id,),
                 )
                 store.db.execute("DROP INDEX jobs_by_collected_resume")
+                store.db.execute("DROP INDEX jobs_by_store_state")
                 store.db.execute("PRAGMA user_version=8")
             store.db.close()
             store = Store(path)

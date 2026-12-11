@@ -1389,7 +1389,7 @@ class JobService(PlanJobReader):
             request_id=run.request_id,
             manifest_root=store.root,
             canonical_request=EvaluationRequestBinding(
-                request=build.imports.add(raw, "studio-evaluate-request"),
+                request=build.imports.add(raw),
                 checkpoint=subject if not isinstance(subject, ContentRef) and not is_synthesized_model_product(subject) else None,
                 model=subject if is_synthesized_model_product(subject) else None,
                 initial_model=subject if isinstance(subject, ContentRef) else None,

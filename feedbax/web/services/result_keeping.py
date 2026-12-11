@@ -348,7 +348,7 @@ class ResultKeeping:
             plan_release, retired_attempts, unfinished_retirement,
         )
         from feedbax.project_environment import source_digest
-        from feedbax.project_retention import project_observations
+        from feedbax.project_retention import job_bindings, project_observations
         from feedbax.validity.source import source_catalog
 
         (first, *_) = steps
@@ -364,19 +364,20 @@ class ResultKeeping:
             return kept, None
         store = ImmutableArtifactBlobProvider(text.store_path)
         summaries = ReceiptSummaries.studio()
+        bindings, binding_errors = job_bindings(self.jobs.host, store)
         if (unfinished := unfinished_retirement(store)) is not None:
             requests = {item.request for item in (*unfinished.plan.attempts, *unfinished.plan.releases) if item.request}
             finish_retirement(store, observations=project_observations(
                 text, self.jobs.host, self.folders.registries, requests=requests, retired=retired_attempts(store, summaries),
-            ).roots, summaries=summaries)
+            ).roots, bindings=bindings, summaries=summaries)
         observed = project_observations(text, self.jobs.host, self.folders.registries, requests=[item.request for item in kept.results])
         selection = Selection(
             selectors=(f"{command} {path}",), attempts=(),
             releases={item.request: item.label for item in kept.results},
         )
         planned = plan_release(
-            store, selection, observations=observed.roots, observation_errors=observed.errors,
-            live_reads=observed.live_reads(), summaries=summaries,
+            store, selection, observations=observed.roots, observation_errors=(*observed.errors, *binding_errors),
+            bindings=bindings, summaries=summaries,
         )
         recorded = RetirementCommand(command=command, subject=path, actor=actor, revision=text.revision)
         source = source_digest(source_catalog(None))

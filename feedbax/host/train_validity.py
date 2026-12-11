@@ -213,7 +213,7 @@ def checkpoint_evidence(store: ImmutableArtifactBlobProvider, tree: ContentTreeR
 
 def _reprepare(
     store: ImmutableArtifactBlobProvider, replay: TrainReplay, registries: ApplicationRegistryBundle,
-    views: ExitStack, *, owner: str, inputs: Bindings,
+    views: ExitStack, *, inputs: Bindings,
 ) -> _PreparedTrain:
     from feedbax.contracts.effective_success import read_success_request
     from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
@@ -256,7 +256,7 @@ def _reprepare(
     resumed = False
     if (saved := replay.checkpoint) is not None:
         verify_method_checkpoint_content(store, saved.pointer, saved.content)
-        source = views.enter_context(materialize_checkpoint_content(saved.content, store, owner=owner))
+        source = views.enter_context(materialize_checkpoint_content(saved.content, store))
         producer = PublishedTrainingCheckpoint(
             checkpoint_root=source, completed_updates=saved.pointer.completed_updates, pointer=saved.pointer,
         )
@@ -385,7 +385,7 @@ def recheck_train(replay: ResultReplay, registries: ApplicationRegistryBundle) -
                 if recipe.request != receipt.request or start.binding_inputs != recipe.contents:
                     raise ValueError("Train recheck recipe differs from its retained request and input closure")
                 with ExitStack() as views:
-                    prepared = _reprepare(store, recipe, registries, views, owner=owner, inputs=receipt.inputs)
+                    prepared = _reprepare(store, recipe, registries, views, inputs=receipt.inputs)
                     arguments = capture_train_start(prepared.loop, prepared.state, next(prepared.schedule.blocks()))
                     present = previous.model_copy(update={
                         "driver": TRAIN_DRIVER, "starts": (start.model_copy(update={"arguments": arguments}),),

@@ -42,7 +42,7 @@ def report_request(title: str) -> ReportRequestSpec:
 
 def document_product(store: ImmutableArtifactBlobProvider, name: str, data: bytes) -> Product:
     manifest = json.loads(data)
-    ref = store.store_rooted_object(data, namespace="proof-effective-manifest")
+    ref = store.store_object(data)
     return Product(
         name=name,
         content=ContentRef(sha256=ref.sha256, size=ref.size_bytes, media_type="application/json"),
@@ -61,9 +61,7 @@ def summarize(view: SuccessView, request: RequestObject) -> Product:
         )
         manifest = json.loads(data)
         rows.append({"key": member.key, "kind": manifest["kind"], "id": manifest["id"]})
-    ref = store.store_rooted_object(
-        canonical_json_v2_bytes(rows), namespace="proof-effective-summary"
-    )
+    ref = store.store_object(canonical_json_v2_bytes(rows))
     return Product(
         name="summary",
         content=ContentRef(sha256=ref.sha256, size=ref.size_bytes, media_type="application/json"),

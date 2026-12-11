@@ -164,8 +164,7 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
     from feedbax.persistence.retirement import (
         finish_retirement, plan_release, plan_retirement, retired_attempts, select_attempts, unfinished_retirement,
     )
-    from feedbax.project_retention import project_observations
-    from feedbax.host.protocol import LIVE_STATES
+    from feedbax.project_retention import job_bindings, project_observations
 
     if (args.since or args.until) and args.host_db is None:
         raise ValueError("--since and --until select jobs of --host-db")
@@ -181,12 +180,13 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
     host = backend.state.job_service.host
     registries = backend.state.bootstrap_state.bundle
     summaries = ReceiptSummaries.studio()
+    bindings, binding_errors = job_bindings(host, store)
     if args.apply is not None and (unfinished := unfinished_retirement(store)) is not None:
         requests = {item.request for item in (*unfinished.plan.attempts, *unfinished.plan.releases) if item.request}
         observed = project_observations(
             text, host, registries, requests=requests, retired=retired_attempts(store, summaries),
         )
-        finished = finish_retirement(store, observations=observed.roots, summaries=summaries)
+        finished = finish_retirement(store, observations=observed.roots, bindings=bindings, summaries=summaries)
         if finished is not None:
             output.write(f"Finished the interrupted retirement of {len(finished.plan.attempts)} attempts")
     if args.not_kept is not None:
@@ -198,8 +198,8 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
         phases.mark("observations", roots=len(observed.roots))
         return _decide(
             plan_release(
-                store, released, observations=observed.roots, observation_errors=observed.errors,
-                live_reads=observed.live_reads(), summaries=summaries,
+                store, released, observations=observed.roots, observation_errors=(*observed.errors, *binding_errors),
+                bindings=bindings, summaries=summaries,
             ),
             args, output,
         )
@@ -225,14 +225,12 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
         retired=retired_attempts(store, summaries) | set(selection.attempts),
     )
     phases.mark("observations", roots=len(observed.roots))
-    live = () if observed.snapshot is None else tuple(
-        (job["id"], job["request"]) for job in observed.snapshot["jobs"] if job["state"] in LIVE_STATES
-    )
     labels = {} if observed.snapshot is None else {
         job["id"]: label for job in observed.snapshot["jobs"] if (label := job["data"].get("label"))
     }
     planned = plan_retirement(
-        store, selection, observations=observed.roots, observation_errors=observed.retirement_errors, live_jobs=live,
+        store, selection, observations=observed.roots,
+        observation_errors=(*observed.retirement_errors, *binding_errors), bindings=bindings,
         labels=labels, summaries=summaries,
     )
     return _decide(planned, args, output)

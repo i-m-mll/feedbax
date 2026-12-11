@@ -634,7 +634,7 @@ def _run(
         if updates is None or updates >= target or pointer.run_id == job_id:
             raise CompletionFileError("Collected Resume requires a checkpoint before the authored target.")
         source = recovery_views.enter_context(materialize_checkpoint_content(
-            collected.recovery.content, store, owner=job_id,
+            collected.recovery.content, store,
         ))
         resume = PublishedTrainingCheckpoint(checkpoint_root=source, completed_updates=updates, pointer=pointer)
     else:
@@ -681,7 +681,7 @@ def _run(
             source_request = parent.request
             started = PublishedTrainingCheckpoint(
                 checkpoint_root=recovery_views.enter_context(
-                    materialize_checkpoint_content(start.content, store, owner=job_id),
+                    materialize_checkpoint_content(start.content, store),
                 ),
                 completed_updates=start.pointer.completed_updates, pointer=start.pointer,
             )

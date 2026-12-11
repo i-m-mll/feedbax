@@ -49,7 +49,7 @@ from feedbax.contracts.request_refs import (
 )
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef, read_store_closure_ref
 from feedbax.contracts.strict_json import StrictJsonError
-from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, RootedImports, content_object_ref
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, ObjectBatch, content_object_ref
 from feedbax.persistence.committed import (
     Attempts, CommittedResults, attempt_ref_name, attempt_value, run_receipt, run_ref_name,
 )
@@ -115,19 +115,17 @@ def terminal_train_subject(
 
 def request_object(
     request_id: RequestId, data: bytes, documents: Mapping[str, bytes],
-    add: Callable[[bytes, str], ContentObjectRef] = lambda data, _: content_object_ref(data),
+    add: Callable[[bytes], ContentObjectRef] = content_object_ref,
 ) -> RequestObject:
     """The Store objects of a request whose bytes are ``data`` and whose factored documents are ``documents``, each
-    given to ``add`` with its root's namespace."""
+    given to ``add``."""
     return RequestObject(
-        id=request_id,
-        object=add(data, "proof-effective-request"),
-        documents=tuple(add(raw, "proof-effective-document") for _, raw in sorted(documents.items())),
+        id=request_id, object=add(data), documents=tuple(add(raw) for _, raw in sorted(documents.items())),
     )
 
 
 def store_request(store: ImmutableArtifactBlobProvider, request: EncodedRequest) -> RequestObject:
-    imports = RootedImports(store)
+    imports = ObjectBatch(store)
     stored = request_object(request.id, request.data, request.documents, imports.add)
     imports.commit()
     return stored
@@ -685,10 +683,7 @@ class SuccessView:
                 for slot_ref in continuation_objects(continuation):
                     self.store.verify_object(slot_ref)
             raw = canonical_json_v2_bytes(receipt.model_dump(mode="json"))
-            ref = (
-                self.store.store_rooted_object(raw, namespace="proof-effective-receipt")
-                if bindings is None else self.store.store_object(raw)
-            )
+            ref = self.store.store_object(raw)
             self._check_run_predecessor(request.id, ref, previous)
             self._commit_attempts({attempt: ref})
             self._publish_run_ref(request.id, StoreClosureRef(roots=(ReceiptRoot(receipt=ref),)), previous=previous)
