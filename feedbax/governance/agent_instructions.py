@@ -35,15 +35,13 @@ Everything here fails closed and never guesses:
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from dataclasses import dataclass
 from enum import Enum
 from importlib import resources
 from pathlib import Path
 from typing import Sequence
-
-from feedbax import __version__
-from feedbax._atomic import write_bytes_atomic
 
 #: The schema identity every managed block declares.
 AGENT_INSTRUCTIONS_SCHEMA_ID = "feedbax.agent_instructions"
@@ -107,6 +105,15 @@ BLOCK_STATUS_EXIT_CODES: dict[BlockStatus, int] = {
 EXIT_INFRASTRUCTURE = 1
 
 
+def feedbax_version() -> str:
+    """Return the running Feedbax version, or a stable marker when unknown."""
+    try:
+        from feedbax import __version__
+
+        return str(__version__)
+    except Exception:  # pragma: no cover - only when metadata is absent
+        return "unknown"
+
 
 def template_body() -> str:
     """Return the canonical instruction body, read from the shipped template."""
@@ -129,7 +136,7 @@ def render_block(body: str | None = None, *, generated_by: str | None = None) ->
         (
             f"schema={AGENT_INSTRUCTIONS_SCHEMA_VERSION}",
             f"template={AGENT_INSTRUCTIONS_TEMPLATE_VERSION}",
-            f"generated-by=feedbax-{generated_by or __version__}",
+            f"generated-by=feedbax-{generated_by or feedbax_version()}",
             f"sha256={body_sha256(text)}",
         )
     )
@@ -265,7 +272,17 @@ def apply_block(text: str, *, source: str = "<text>") -> str:
 
 def write_atomic(path: Path, content: str | bytes) -> None:
     """Write text or exact bytes to *path* atomically, creating parent directories."""
-    write_bytes_atomic(path, content.encode() if isinstance(content, str) else content, mode=0o666)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.parent / f".{path.name}.feedbax-tmp"
+    try:
+        if isinstance(content, str):
+            temporary.write_text(content, encoding="utf-8")
+        else:
+            temporary.write_bytes(content)
+        os.replace(temporary, path)
+    finally:
+        if temporary.exists():  # pragma: no cover - only on a failed replace
+            temporary.unlink()
 
 
 # --- which files a repository's instructions actually live in ----------------
@@ -531,6 +548,7 @@ __all__ = [
     "body_sha256",
     "check",
     "classify",
+    "feedbax_version",
     "install",
     "parse_block",
     "plan_agent_files",

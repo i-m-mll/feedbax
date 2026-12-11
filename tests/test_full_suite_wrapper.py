@@ -12,7 +12,7 @@ import tomllib
 
 import pytest
 
-from tests.support.git_fixtures import git_repository, run_fixture_git
+from tests.support.git_fixtures import git_repository, isolate_git, run_fixture_git
 from tests.support.hang import HANG_SECONDS
 
 
@@ -169,6 +169,33 @@ def test_shared_cache_root_is_common_across_worktrees(tmp_path: Path) -> None:
     run_fixture_git(repo, "worktree", "add", "-b", "test-other-worktree", str(worktree))
 
     assert full_suite.shared_cache_root(repo) == full_suite.shared_cache_root(worktree)
+
+
+# Catches: the develop run skipping a tree whose green run had another lock, or certifying a checkout whose uncommitted
+# changes it would test.
+def test_a_green_memo_certifies_only_a_clean_tree_with_the_same_lock(tmp_path: Path, monkeypatch) -> None:
+    full_suite = load_full_suite_module()
+    isolate_git(monkeypatch, tmp_path / "home")
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    repo = make_full_suite_repo(tmp_path / "repo")
+    memos = tmp_path / "green"
+    certified = full_suite.build_fingerprint(repo)
+    assert certified.memo_allowed, certified.refusal_reasons
+    full_suite.write_green_memo(memos, certified, [])
+    (repo / "notes.md").write_text("notes\n", encoding="utf-8")
+    assert full_suite.has_green_memo(memos, full_suite.build_fingerprint(repo))
+
+    (repo / "uv.lock").write_text("two\n", encoding="utf-8")
+    assert not full_suite.build_fingerprint(repo).memo_allowed
+    run_fixture_git(repo, "commit", "-q", "-am", "Relock")
+    relocked = full_suite.build_fingerprint(repo)
+    assert relocked.memo_allowed and not full_suite.has_green_memo(memos, relocked)
+
+    (repo / "tests" / "test_new.py").write_text("def test_new():\n    pass\n", encoding="utf-8")
+    assert not full_suite.build_fingerprint(repo).memo_allowed
+    (repo / "tests" / "test_new.py").unlink()
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k subset")
+    assert not full_suite.build_fingerprint(repo).memo_allowed
 
 
 @pytest.mark.parametrize("returncode", [0, 7])

@@ -9,10 +9,10 @@ import sys
 
 import pytest
 
-from scripts.develop_run import Commit, Origin, develop_run, fingerprint, has_green_memo, write_green_memo
+from scripts.develop_run import Commit, Origin, develop_run
 from scripts import post_merge
 from scripts.post_merge import Job, Run, trigger
-from tests.support.git_fixtures import commit_files, git_repository, isolate_git, run_fixture_git
+from tests.support.git_fixtures import run_fixture_git
 from tests.support.host import wait_until
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -48,9 +48,17 @@ def test_host_answers():
 """
 
 
+def commit_files(repo: Path, files: dict[str, str], message: str) -> None:
+    for name, text in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text, encoding="utf-8")
+    run_fixture_git(repo, "add", "-A")
+    run_fixture_git(repo, "commit", "-q", "-m", message)
+
+
 def merge(repo: Path, branch: str, files: dict[str, str], title: str) -> str:
     run_fixture_git(repo, "checkout", "-q", "-b", branch, "develop")
-    commit_files(repo, files, message=title)
+    commit_files(repo, files, title)
     run_fixture_git(repo, "checkout", "-q", "develop")
     run_fixture_git(repo, "merge", "-q", "--no-ff", "-m", f"Merge {branch}: {title}", branch)
     return run_fixture_git(repo, "rev-parse", "HEAD").strip()
@@ -59,9 +67,10 @@ def merge(repo: Path, branch: str, files: dict[str, str], title: str) -> str:
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("FEEDBAX_FULL_SUITE_DISABLE_XDIST", "1")
-    isolate_git(monkeypatch, tmp_path / "home")
     repo = tmp_path / "repo"
-    git_repository(
+    repo.mkdir()
+    run_fixture_git(repo, "init", "-q", "-b", "develop")
+    commit_files(
         repo,
         {
             ".gitignore": ".pytest_cache/\n__pycache__/\n",
@@ -70,8 +79,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             "tests/test_core.py": "def test_core():\n    assert True\n",
             "tests/test_host.py": HOST_TEST,
         },
-        branch="develop",
-        message="Start",
+        "Start",
     )
     return repo
 
@@ -87,7 +95,7 @@ def test_the_merge_that_breaks_a_real_process_test_is_named_once(repo: Path, tmp
 
     def run() -> None:
         record = develop_run(
-            Run(Job("Develop run", tmp_path / "state", ()), repo, head), ledger=ledger,
+            Run(Job("Develop run", tmp_path / "state", ()), repo, head), ledger=ledger, memo_dir=tmp_path / "memo",
             prepare=lambda _: Path(sys.executable),
         )
         assert record.outcome == "red"
@@ -103,32 +111,6 @@ def test_the_merge_that_breaks_a_real_process_test_is_named_once(repo: Path, tmp
     assert len(ledger.filed) == 1 and len(ledger.messages) == 1
 
 
-# Catches: the develop run skipping a tree whose green run had another lock, or certifying a checkout whose uncommitted
-# changes it would test.
-def test_a_green_memo_certifies_only_a_clean_tree_with_the_same_lock(
-    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    commit_files(repo, {"uv.lock": "one\n"}, message="Lock")
-    memos = tmp_path / "green"
-    certified = fingerprint(repo)
-    assert certified is not None
-    write_green_memo(memos, certified)
-    (repo / "notes.md").write_text("notes\n", encoding="utf-8")
-    assert has_green_memo(memos, fingerprint(repo))
-
-    (repo / "uv.lock").write_text("two\n", encoding="utf-8")
-    assert fingerprint(repo) is None
-    run_fixture_git(repo, "commit", "-q", "-am", "Relock")
-    relocked = fingerprint(repo)
-    assert relocked is not None and not has_green_memo(memos, relocked)
-
-    (repo / "tests" / "test_new.py").write_text("def test_new():\n    pass\n", encoding="utf-8")
-    assert fingerprint(repo) is None
-    (repo / "tests" / "test_new.py").unlink()
-    monkeypatch.setenv("PYTEST_ADDOPTS", "-k subset")
-    assert fingerprint(repo) is None
-
-
 SERVE = """
 import subprocess
 import sys
@@ -137,7 +119,7 @@ sys.path.insert(0, {repository!r})
 from scripts import develop_run, post_merge
 from tests.support.host import wait_until
 
-state, events, gate = (Path(arg) for arg in sys.argv[1:4])
+state, memo, events, gate = (Path(arg) for arg in sys.argv[1:5])
 
 
 def note(line):
@@ -158,7 +140,7 @@ def prepare(checkout):
 
 
 job = post_merge.Job("Develop run", state, (sys.executable, *sys.argv), Ledger(), state / "hooks.jsonl")
-develop_run.serve(job, Path.cwd(), None, prepare=prepare)
+develop_run.serve(job, Path.cwd(), None, memo_dir=memo, prepare=prepare)
 """
 
 
@@ -171,7 +153,7 @@ def test_merges_to_develop_run_in_the_private_checkout_and_one_run_follows_those
     script, state, events, gate = tmp_path / "serve.py", tmp_path / "state", tmp_path / "events", tmp_path / "gate"
     script.write_text(SERVE.format(repository=str(REPOSITORY)))
     job = Job(
-        "Develop run", state, (sys.executable, str(script), str(state), str(events), str(gate)),
+        "Develop run", state, (sys.executable, str(script), str(state), str(tmp_path / "memo"), str(events), str(gate)),
         hooks=state / "hooks.jsonl",
     )
     root_before = run_fixture_git(repo, "status", "--porcelain")
