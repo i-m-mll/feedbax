@@ -55,13 +55,8 @@ from tests.support.saved_light_run import TRIALS, saved_light_definition
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 
 
-@pytest.fixture
-def host(inline_host):
-    return inline_host
-
-
-def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_saved_figure_and_regenerated_report_take_current_task_names(inline_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     project = "signal-rename"
@@ -93,7 +88,7 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
         def wait_for_jobs(job_ids):
             for job_id in job_ids:
                 job = wait_until(lambda: (
-                    job if (job := job_row(host, job_id)) and job["outcome"] is not None else None
+                    job if (job := job_row(inline_host, job_id)) and job["outcome"] is not None else None
                 ))
                 assert job["state"] == "succeeded", job["outcome"]
 
@@ -240,9 +235,9 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
         assert new_evaluation["request_id"] == unreadable["request_id"]
 
 
-def test_relabelling_one_member_renames_its_stacked_field_without_changing_results(host, tmp_path, monkeypatch):
+def test_relabelling_one_member_renames_its_stacked_field_without_changing_results(inline_host, tmp_path, monkeypatch):
     """A relabel must not make results out of date, and saving a result must not change the names in the pickers."""
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     definition = report_task_names_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
@@ -283,7 +278,7 @@ def test_relabelling_one_member_renames_its_stacked_field_without_changing_resul
     def succeeded(job_ids):
         for job_id in job_ids:
             job = wait_until(lambda: (
-                observed if (observed := job_row(host, job_id)) and observed["outcome"] is not None else None
+                observed if (observed := job_row(inline_host, job_id)) and observed["outcome"] is not None else None
             ))
             assert job["state"] == "succeeded", job["outcome"]
 
@@ -358,17 +353,17 @@ def test_relabelling_one_member_renames_its_stacked_field_without_changing_resul
         }
 
         assert command(client.app.state, "run", tmp_path / "stack", "plot", "--again")[0] == 0
-        started = {job["id"] for job in host.jobs(project=folders.open("stack").snapshot.project_id)} - {item["job_id"] for item in submitted.json()["items"]}
+        started = {job["id"] for job in inline_host.jobs(project=folders.open("stack").snapshot.project_id)} - {item["job_id"] for item in submitted.json()["items"]}
         succeeded(started)
         _, _, rerun = current()
         assert all(rerun[name]["result"]["job_id"] != before[name]["result"]["job_id"] for name in before)
         assert products(rerun) == stored
 
 
-def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(host, tmp_path, monkeypatch):
+def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(inline_host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    jobs = JobService(host, new_application_registry_bundle())
+    jobs = JobService(inline_host, new_application_registry_bundle())
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
     service = ProjectPlanService(folders, jobs)
     project = "stopped-train"
@@ -388,14 +383,14 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(host, tmp_path, mon
         return settled
 
     settled = save()
-    host.policy(compute=1)
+    inline_host.policy(compute=1)
     install_inline_finite_gate(monkeypatch, tmp_path, stop_at=3, resume_at=4)
     (producer,) = jobs.admit_plan(folders, settled, run_keys=(train,), token=token("producer")).items
     assert producer.disposition == "admitted"
     wait_until(lambda: (tmp_path / "before-stop").exists())
     jobs.stop([producer.job_id], "checkpoint")
     stopped = wait_until(lambda: (
-        row if (row := job_row(host, producer.job_id))["outcome"] is not None else None
+        row if (row := job_row(inline_host, producer.job_id))["outcome"] is not None else None
     ))
     assert stopped["state"] == "stopped"
     assert stopped["outcome"]["checkpoint"]["completed_updates"] == 3
@@ -410,7 +405,7 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(host, tmp_path, mon
     assert item.run_key == plan_attempt_key(evaluate)
     assert item.disposition == "admitted"
     evaluated = wait_until(lambda: (
-        row if (row := job_row(host, item.job_id))["outcome"] is not None else None
+        row if (row := job_row(inline_host, item.job_id))["outcome"] is not None else None
     ))
     assert evaluated["state"] == "succeeded", evaluated["outcome"]
     (member,) = evaluated["edges"][0]["binding"]["checkpoint_selection"]["members"]
@@ -423,8 +418,8 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(host, tmp_path, mon
     assert not new_edge.settled
 
 
-def test_an_invalid_upstream_refuses_only_its_own_branch(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_an_invalid_upstream_refuses_only_its_own_branch(inline_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     folders = ProjectFolderService(tmp_path, application_registries())
     definition = saved_light_definition()
     definition["steps"]["broken-train"] = broken = deepcopy(definition["steps"]["train"])
@@ -463,13 +458,13 @@ def test_an_invalid_upstream_refuses_only_its_own_branch(host, tmp_path, monkeyp
         for item in broken:
             assert item["disposition"] == "rejected" and item["job_id"] is None, item
             assert problems["broken-train"] in item["reason"]
-        assert not host.jobs(project=snapshot.project_id)
+        assert not inline_host.jobs(project=snapshot.project_id)
 
-        host.policy(compute=1)
+        inline_host.policy(compute=1)
         release = tmp_path / "release-gate"
         gate = inline_job("gate", held_until_released(release))
-        admit(host, token("hold-compute"), gate)
-        wait_until(lambda: job_row(host, gate.id, "running"))
+        admit(inline_host, token("hold-compute"), gate)
+        wait_until(lambda: job_row(inline_host, gate.id, "running"))
         admitted = [gate.id]
         try:
             mixed = run("broken-evaluate", "baseline")
@@ -479,15 +474,15 @@ def test_an_invalid_upstream_refuses_only_its_own_branch(host, tmp_path, monkeyp
                 plan_attempt_key(RunKey(**key(step))) for step in ("train", "baseline")
             ]
             assert [item["disposition"] for item in mixed[2:]] == ["admitted", "admitted"]
-            assert {job["id"] for job in host.jobs(project=snapshot.project_id)} == {item["job_id"] for item in mixed[2:]}
+            assert {job["id"] for job in inline_host.jobs(project=snapshot.project_id)} == {item["job_id"] for item in mixed[2:]}
         finally:
-            host.stop(admitted, "force")
+            inline_host.stop(admitted, "force")
             release.touch()
 
 
-def test_authored_train_from_another_folder_joins_the_shared_store_attempt(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    host.policy(compute=1)
+def test_authored_train_from_another_folder_joins_the_shared_store_attempt(inline_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    inline_host.policy(compute=1)
     folders = ProjectFolderService(tmp_path, application_registries())
     project = Project.model_validate(saved_light_definition())
     save_project(folders.root / "first", project)
@@ -501,8 +496,8 @@ def test_authored_train_from_another_folder_joins_the_shared_store_attempt(host,
 
     release = tmp_path / "release-gate"
     gate = inline_job("gate", held_until_released(release))
-    admit(host, token("shared-store-gate"), gate)
-    wait_until(lambda: job_row(host, gate.id, "running"))
+    admit(inline_host, token("shared-store-gate"), gate)
+    wait_until(lambda: job_row(inline_host, gate.id, "running"))
     jobs = [gate.id]
     try:
         with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
@@ -519,22 +514,22 @@ def test_authored_train_from_another_folder_joins_the_shared_store_attempt(host,
             admitted = run("first", first)
             assert admitted["disposition"] == "admitted"
             jobs.insert(0, admitted["job_id"])
-            assert job_row(host, admitted["job_id"], "queued")
+            assert job_row(inline_host, admitted["job_id"], "queued")
 
             attached = run("second", second)
             assert (attached["disposition"], attached["job_id"]) == ("attached", admitted["job_id"])
             assert [
                 row["id"]
-                for row in host.jobs(request=job_row(host, admitted["job_id"])["request"])
+                for row in inline_host.jobs(request=job_row(inline_host, admitted["job_id"])["request"])
                 if Path(row["data"]["manifest_root"]).resolve() == store.resolve()
             ] == [admitted["job_id"]]
     finally:
-        host.stop(jobs, "force")
+        inline_host.stop(jobs, "force")
         release.touch()
 
 
-def test_running_train_is_joined_and_a_failed_chain_can_be_retried(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_running_train_is_joined_and_a_failed_chain_can_be_retried(inline_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     folders = ProjectFolderService(tmp_path, application_registries())
@@ -568,7 +563,7 @@ def test_running_train_is_joined_and_a_failed_chain_can_be_retried(host, tmp_pat
             (train,) = run("train-alone", "train")
             assert train["disposition"] == "admitted"
             try:
-                wait_until(lambda: job_row(host, train["job_id"], "running"))
+                wait_until(lambda: job_row(inline_host, train["job_id"], "running"))
                 rows = plan()
                 assert rows["train"]["on_run"] == "live"
                 assert rows["baseline"]["on_run"] == "submit"
@@ -582,8 +577,8 @@ def test_running_train_is_joined_and_a_failed_chain_can_be_retried(host, tmp_pat
             finally:
                 release.touch()
 
-        wait_until(lambda: job_row(host, train["job_id"], "failed"))
-        wait_until(lambda: job_row(host, evaluate["job_id"], "blocked"))
+        wait_until(lambda: job_row(inline_host, train["job_id"], "failed"))
+        wait_until(lambda: job_row(inline_host, evaluate["job_id"], "blocked"))
         rows = plan()
         assert (rows["train"]["status"], rows["train"]["on_run"]) == ("failed", "submit")
         assert (rows["baseline"]["status"], rows["baseline"]["on_run"]) == ("blocked", "submit")
@@ -591,7 +586,7 @@ def test_running_train_is_joined_and_a_failed_chain_can_be_retried(host, tmp_pat
         assert [item["disposition"] for item in retry] == ["admitted", "admitted"]
         assert {item["job_id"] for item in retry}.isdisjoint({train["job_id"], evaluate["job_id"]})
         for item in retry:
-            job = wait_until(lambda: job_row(host, item["job_id"], "succeeded") or job_row(host, item["job_id"], "failed"))
+            job = wait_until(lambda: job_row(inline_host, item["job_id"], "succeeded") or job_row(inline_host, item["job_id"], "failed"))
             assert job["state"] == "succeeded", job["outcome"]
 
 
@@ -605,7 +600,7 @@ def test_running_train_is_joined_and_a_failed_chain_can_be_retried(host, tmp_pat
     ],
     ids=["train-evaluate", "train-continuation", "evaluate-operation", "operation-report"],
 )
-def test_a_late_host_refusal_prunes_only_descendants(host, tmp_path, monkeypatch, edge, target, cut, downstream):
+def test_a_late_host_refusal_prunes_only_descendants(inline_host, tmp_path, monkeypatch, edge, target, cut, downstream):
     definition = saved_light_definition()
     definition["steps"]["independent"] = independent = deepcopy(definition["steps"]["train"])
     independent["base"]["inline"]["seed"] = 7
@@ -622,7 +617,7 @@ def test_a_late_host_refusal_prunes_only_descendants(host, tmp_path, monkeypatch
     save_project(folders.root / "late-admission", Project.model_validate(definition))
     reviewed = folders.read_plan("late-admission", revision=None)
     assert not reviewed.plan.diagnostics, reviewed.plan.diagnostics
-    jobs = JobService(host, registry)
+    jobs = JobService(inline_host, registry)
     read = read_settled_project_plan(reviewed, jobs)
 
     def run(step):
@@ -690,15 +685,15 @@ def test_a_late_host_refusal_prunes_only_descendants(host, tmp_path, monkeypatch
             assert results[name("independent")]["disposition"] == "admitted"
             return result
 
-        monkeypatch.setattr(host, "admit", admit_after_live_binding)
+        monkeypatch.setattr(inline_host, "admit", admit_after_live_binding)
         ran = (run(target), run("independent"))
         submitted = admit_run_selection(read, ran, folders, jobs, token=token(edge), named=ran, confirmed=(run("train"),))
         (independent,) = [item for item in submitted.items if item.run_key == name("independent")]
         assert independent.disposition == "admitted"
 
 
-def test_saved_operation_products_can_be_read_without_a_figure(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_saved_operation_products_can_be_read_without_a_figure(inline_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     definition = report_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
@@ -755,7 +750,7 @@ def test_saved_operation_products_can_be_read_without_a_figure(host, tmp_path, m
         }), 202)
         for item in submission["items"]:
             job = wait_until(lambda: (
-                observed if (observed := job_row(host, item["job_id"])) and observed["outcome"] is not None else None
+                observed if (observed := job_row(inline_host, item["job_id"])) and observed["outcome"] is not None else None
             ))
             assert job["state"] == "succeeded", job["outcome"]
 
@@ -798,12 +793,12 @@ def test_saved_operation_products_can_be_read_without_a_figure(host, tmp_path, m
         assert expect(client.get(previous["products"]["summary"])) == descriptor
 
 
-def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_store(host, tmp_path, monkeypatch):
+def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_store(inline_host, tmp_path, monkeypatch):
     """One Train → Evaluate → Analyze → Report chain, from confirmation through reuse, edits and a moved Store."""
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    host.policy(compute=1, light=1)
+    inline_host.policy(compute=1, light=1)
     projects = tmp_path / "projects"
     project = "reaching"
     folder = str(projects / project)
@@ -825,7 +820,7 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
 
     def terminal(count):
         def settled():
-            jobs = host.jobs(project=project_id)
+            jobs = inline_host.jobs(project=project_id)
             return jobs if len(jobs) == count and all(job["outcome"] is not None for job in jobs) else None
 
         jobs = wait_until(settled)
@@ -881,7 +876,7 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         problem = cli_json("analyze", code=2)
         assert problem["code"] == "runs_unconfirmed"
         assert "train" in problem["detail"] and "--start-long" in problem["detail"]
-        assert not host.jobs(project=project_id)
+        assert not inline_host.jobs(project=project_id)
         assert not (projects / project / "results").exists()
 
         started = cli_json("report", "--start-long")
@@ -950,7 +945,7 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         reused = expect(client.post(runs, json={**body, "token": token("report-current")}), 202).json()["items"]
         assert [item["disposition"] for item in reused] == ["reused"] * 6
         assert_actions(settled, reused)
-        assert {job["id"] for job in host.jobs(project=project_id)} == set(by_id)
+        assert {job["id"] for job in inline_host.jobs(project=project_id)} == set(by_id)
         assert projection(rev) == (elements, report)
 
         definition["documents"]["velocity-analysis"]["payload"]["operations"]["summarize"]["params"]["bounds_scale"] = 2.0
@@ -1014,7 +1009,7 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         save_project(folders.root / project, Project.model_validate(definition))
         code, out, _ = command(client.app.state, "run", folder)
         assert code == 0 and out.count(" reused ") == 6
-        assert {job["id"] for job in host.jobs(project=project_id)} == set(rerun_jobs)
+        assert {job["id"] for job in inline_host.jobs(project=project_id)} == set(rerun_jobs)
 
         code, out, _ = command(client.app.state, "run", folder, "train", "--again")
         assert code == 0 and " admitted " in out
@@ -1043,7 +1038,7 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
             if any(value in data for value in disallowed):
                 leaks.append(file.relative_to(root))
     assert not leaks, leaks
-    for job in host.jobs(project=project_id):
+    for job in inline_host.jobs(project=project_id):
         if completion := (job.get("outcome") or {}).get("completion"):
             assert all(value not in json.dumps(completion).encode() for value in forbidden), job["id"]
 
@@ -1090,18 +1085,18 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
 
     assert ImmutableArtifactBlobProvider(root).store_id.encode() != store_id
     with pytest.raises(HostError) as error:
-        host.checkpoint_for_export(
+        inline_host.checkpoint_for_export(
             job_id=by_kind["train"]["id"], project=project_id, manifest_root=str(root),
             update=by_kind["train"]["progress"]["completed"],
         )
     assert error.value.code == "checkpoint_unavailable"
 
 
-def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(inline_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    host.policy(compute=1, light=1)
+    inline_host.policy(compute=1, light=1)
     projects = tmp_path / "projects"
     folders = ProjectFolderService(projects, application_registries())
     definition = saved_light_definition()
@@ -1160,8 +1155,8 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tm
         revision = expect(client.get(path))["revision"]
         release = tmp_path / "release"
         gate = inline_job("gate", held_until_released(release), project=project_id)
-        admit(host, token("gate"), gate)
-        wait_until(lambda: job_row(host, gate.id, "running"))
+        admit(inline_host, token("gate"), gate)
+        wait_until(lambda: job_row(inline_host, gate.id, "running"))
         try:
             items = expect(client.post(f"{path}/train-runs", json={
                 "revision": revision, "token": token("retained"),
@@ -1181,7 +1176,7 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tm
         jobs = {item["job_id"] for item in (train, evaluate, *light)}
 
         def finished():
-            observed = [job for job in host.jobs(project=project_id) if job["id"] in jobs]
+            observed = [job for job in inline_host.jobs(project=project_id) if job["id"] in jobs]
             return observed if len(observed) == len(jobs) and all(job["outcome"] is not None for job in observed) else None
 
         assert all(job["state"] == "succeeded" for job in wait_until(finished))
@@ -1221,7 +1216,7 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tm
         (binding,) = (row for row in projection["task_inputs"] if row["signal_id"] == "target_pos")
         assert binding["element"]["end"]["port"] == "target_pos"
         assert next(row["label"] for row in projection["task_signals"] if row["id"] == "target_pos") == "Aim"
-        jobs_before_undo = {job["id"] for job in host.jobs(project=project_id)}
+        jobs_before_undo = {job["id"] for job in inline_host.jobs(project=project_id)}
         expect(client.post(f"{path}/history/replay", json=replay_body(
             client, snapshot, original_snapshot, ("document", "point-mass"), url=path,
         )))
@@ -1229,7 +1224,7 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tm
         changed = undone["revision"]
         assert changed != revision
         after = plan(changed)
-        assert {job["id"] for job in host.jobs(project=project_id)} == jobs_before_undo
+        assert {job["id"] for job in inline_host.jobs(project=project_id)} == jobs_before_undo
         (old_train,) = after["rows"]
         assert old_train["status"] == "stale"
         assert old_train["request_id"] != old_train["previous"]["request_id"]
@@ -1287,7 +1282,7 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tm
         restored_revision = expect(client.get(path))["revision"]
         assert restored_revision == revision
         restored = plan(restored_revision)
-        assert {job["id"] for job in host.jobs(project=project_id)} == jobs_before_undo
+        assert {job["id"] for job in inline_host.jobs(project=project_id)} == jobs_before_undo
         (restored_train,) = restored["rows"]
         assert restored_train["status"] == "stale"
         assert restored_train["result"]["job_id"] == train["job_id"]
@@ -1297,11 +1292,11 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tm
 
 
 @pytest.mark.real_process("One Train and five distinct rollout requests exercise real Store-backed Analyze and Report jobs.")
-def test_kicks_with_different_set_signals_finish_one_analysis_and_report(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_kicks_with_different_set_signals_finish_one_analysis_and_report(inline_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    host.policy(compute=1, light=1)
+    inline_host.policy(compute=1, light=1)
     project = load_shipped_projects()["point-mass-set-campaign"].model_dump(mode="json", by_alias=True, exclude_unset=True)
     del project["steps"]["kick-analysis"]["inputs"]["states"]["where"]
     save_project(tmp_path / "campaign", Project.model_validate(project))
@@ -1325,7 +1320,7 @@ def test_kicks_with_different_set_signals_finish_one_analysis_and_report(host, t
         assert [item["disposition"] for item in response.json()["items"]] == ["admitted"] * 11, response.text
 
         def terminal():
-            rows = host.jobs(project=review.project_id)
+            rows = inline_host.jobs(project=review.project_id)
             return rows if len(rows) == 11 and all(row["outcome"] is not None for row in rows) else None
 
         jobs = wait_until(terminal)
@@ -1341,11 +1336,11 @@ def test_kicks_with_different_set_signals_finish_one_analysis_and_report(host, t
         ]
 
 
-def test_saved_paired_evaluate_rows_make_one_figure_and_report(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_saved_paired_evaluate_rows_make_one_figure_and_report(inline_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    host.policy(compute=1, light=1)
+    inline_host.policy(compute=1, light=1)
     projects = tmp_path / "projects"
     project = "paired"
     path = f"/api/projects/{project}"
@@ -1441,7 +1436,7 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(host, tmp_path, m
         assert [item["disposition"] for item in response.json()["items"]] == ["admitted"] * 10, response.text
 
         def terminal():
-            jobs = host.jobs(project=review.project_id)
+            jobs = inline_host.jobs(project=review.project_id)
             return jobs if len(jobs) == 10 and all(job["outcome"] is not None for job in jobs) else None
 
         jobs = wait_until(terminal)
@@ -1591,12 +1586,12 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(host, tmp_path, m
 @pytest.mark.real_process(
     "A real Train step and two saved Evaluate runs are authored as one Analyze input that names the step without a row."
 )
-def test_a_states_input_without_a_row_reads_every_saved_run_of_its_step(host, tmp_path, monkeypatch):
+def test_a_states_input_without_a_row_reads_every_saved_run_of_its_step(inline_host, tmp_path, monkeypatch):
     """A hand-written `states: {step: conditions}` is authored over both saved mass rows, not refused as empty."""
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    host.policy(compute=1, light=1)
+    inline_host.policy(compute=1, light=1)
     projects = tmp_path / "projects"
     definition = saved_light_definition(paired=True)
     definition["steps"]["analyze"]["inputs"]["states"] = {"step": "conditions"}
@@ -1617,7 +1612,7 @@ def test_a_states_input_without_a_row_reads_every_saved_run_of_its_step(host, tm
         })
         assert response.status_code == 202, response.text
         jobs = wait_until(lambda: (
-            jobs if len(jobs := host.jobs(project=review.project_id)) == 3 and all(job["outcome"] for job in jobs)
+            jobs if len(jobs := inline_host.jobs(project=review.project_id)) == 3 and all(job["outcome"] for job in jobs)
             else None
         ))
         assert all(job["state"] == "succeeded" for job in jobs), [job["outcome"] for job in jobs]

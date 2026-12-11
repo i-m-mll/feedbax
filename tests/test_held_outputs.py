@@ -22,7 +22,8 @@ from tests.support.host import admit, job_row, run_job, token, wait_until
 from tests.support.inline_host import deliveries_held, inline_host_at, serving_at
 from tests.support.saved_project import save_project
 from tests.support.held_outputs import LAST, PRODUCER, READER, Session, _definition, _session
-from tests.support.held_outputs import reader_fails  # noqa: F401 -- pytest fixture
+
+pytest_plugins = ["tests.support.held_outputs"]
 
 
 def test_a_failed_reader_holds_the_output_until_it_is_dismissed(inline_host, tmp_path, monkeypatch, reader_fails):

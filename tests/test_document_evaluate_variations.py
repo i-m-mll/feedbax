@@ -38,19 +38,15 @@ from tests.support.document_train_pair import document_project
 from tests.support.model_documents import read_changed_model
 from tests.support.host import job_row, token, wait_until
 from tests.support.model_document_plan import add_attachment, attachment_address, attachment_owner, _end, model_controller, scale_attachment, _wire
-from tests.support.document_train_pair import authored  # noqa: F401 -- pytest fixture
+
+pytest_plugins = ["tests.support.document_train_pair"]
 
 
-@pytest.fixture
-def host(inline_host):
-    return inline_host
-
-
-def test_saved_model_differences_evaluate_the_document_train_model(host, tmp_path, authored):  # noqa: F811
+def test_saved_model_differences_evaluate_the_document_train_model(inline_host, tmp_path, authored):  # noqa: F811
     """An addressed condition and an added curl field each evaluate the one Train's checkpoint; a learned or
     retired raw edit is refused before any job starts."""
     registry = new_application_registry_bundle()
-    jobs = JobService(host, registry)
+    jobs = JobService(inline_host, registry)
     folders = ProjectFolderService(tmp_path / "projects", registry)
     project = "addressed-condition"
     raw = document_project(authored, evaluation=True)
@@ -88,7 +84,7 @@ def test_saved_model_differences_evaluate_the_document_train_model(host, tmp_pat
     assert rows["learned"].status == rows["retired"].status == "cannot_run"
     refused = jobs.admit_plan(folders, snapshot, run_keys=(rows["learned"].key,), token=token("learned"))
     assert refused.items[0].disposition == "rejected"
-    assert not host.jobs(project=snapshot.project_id)
+    assert not inline_host.jobs(project=snapshot.project_id)
     authored_documents = folders.read(project).project.documents
     original = snapshot
     previous = {run.key: run.request_id for run in original.plan.runs}
@@ -135,7 +131,7 @@ def test_saved_model_differences_evaluate_the_document_train_model(host, tmp_pat
     completions = {}
     for run, job_id in jobs_by_run.items():
         terminal = wait_until(
-            lambda: (job_row(host, job_id, "succeeded") or job_row(host, job_id, "failed")),
+            lambda: (job_row(inline_host, job_id, "succeeded") or job_row(inline_host, job_id, "failed")),
         )
         assert terminal["state"] == "succeeded", terminal.get("outcome")
         completions[run] = terminal
@@ -282,10 +278,10 @@ def _thelen_project(documents):
     return raw, config | {"dt": source_model.step_seconds}, samples
 
 
-def test_saved_source_field_rebuilds_derived_owner(host, tmp_path, authored):  # noqa: F811
+def test_saved_source_field_rebuilds_derived_owner(inline_host, tmp_path, authored):  # noqa: F811
     registry = new_application_registry_bundle()
     folders = ProjectFolderService(tmp_path / "projects", registry)
-    jobs = JobService(host, registry)
+    jobs = JobService(inline_host, registry)
     raw, config, samples = _thelen_project(authored)
     save_project(folders.root / "thelen", Project.model_validate(raw))
     snapshot = folders.read_plan("thelen", revision=None)
@@ -299,7 +295,7 @@ def test_saved_source_field_rebuilds_derived_owner(host, tmp_path, authored):  #
     for step, admission in admissions.items():
         assert admission.disposition == "admitted", admission
         done = wait_until(
-            lambda: job_row(host, admission.job_id, "succeeded") or job_row(host, admission.job_id, "failed"),
+            lambda: job_row(inline_host, admission.job_id, "succeeded") or job_row(inline_host, admission.job_id, "failed"),
         )
         assert done["state"] == "succeeded", done["outcome"]
         completions[step] = done
@@ -363,7 +359,7 @@ def test_saved_source_field_rebuilds_derived_owner(host, tmp_path, authored):  #
                                        expected_activation, rtol=1e-6, atol=1e-7)
 
 
-def test_saved_evaluate_refuses_undeclared_subject_owner(host, tmp_path, authored):  # noqa: F811
+def test_saved_evaluate_refuses_undeclared_subject_owner(inline_host, tmp_path, authored):  # noqa: F811
     raw = document_project(authored, evaluation=True)
     valid = Project.model_validate(raw)
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
@@ -396,14 +392,14 @@ def test_saved_evaluate_refuses_undeclared_subject_owner(host, tmp_path, authore
     assert problem.path == "/inputs/subject/graph/subgraphs/wrapper/subgraphs/controller/nodes/passthrough"
     assert train.admission_problem is not None
     assert train.admission_problem.model_address == problem.model_address
-    jobs = JobService(host, new_application_registry_bundle())
+    jobs = JobService(inline_host, new_application_registry_bundle())
     key = RunKey("default", "baseline", "default")
     view = read_settled_project_plan(snapshot, jobs)
     row = next(row for row in view.status_rows() if row.key == key)
     assert row.status == "cannot_run" and row.reason is None
     refused = jobs.admit_plan(folders, snapshot, run_keys=(train.key, key), token=token("unsupported")).items
     assert len(refused) == 2 and all(item.disposition == "rejected" for item in refused)
-    assert not host.jobs(project=snapshot.project_id)
+    assert not inline_host.jobs(project=snapshot.project_id)
 
     save_project(folders.root / project, valid)
     restored = folders.read_plan(project, revision=None).plan

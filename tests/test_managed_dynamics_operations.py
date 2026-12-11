@@ -27,14 +27,9 @@ from tests.support.saved_project import save_project
 from tests.support.managed_dynamics_operations import dynamics_project
 
 
-@pytest.fixture
-def host(inline_host):
-    return inline_host
-
-
 @pytest.mark.parametrize(("axis", "checkpoint"), [("checkpoint", "last"), ("update", [{"every": 1}])])
-def test_pca_authoring_offers_only_the_bound_rollout_clock(host, tmp_path, monkeypatch, axis, checkpoint):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_pca_authoring_offers_only_the_bound_rollout_clock(inline_host, tmp_path, monkeypatch, axis, checkpoint):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     project = dynamics_project()
     project["steps"]["rollout"]["inputs"]["subject"]["checkpoint"] = checkpoint
     layer = project["documents"]["dynamics-analysis"]["payload"]["views"]["pc-plane"]["figure"]["layers"]["pc-plane"]
@@ -53,11 +48,11 @@ def test_pca_authoring_offers_only_the_bound_rollout_clock(host, tmp_path, monke
     assert {"update", "checkpoint"} & pca["coordinates"].keys() == {axis}
 
 
-def test_analyze_saved_activity_and_fixed_points_of_trained_example(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_analyze_saved_activity_and_fixed_points_of_trained_example(inline_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    host.policy(compute=1, light=1)
+    inline_host.policy(compute=1, light=1)
     project = dynamics_project()
     save_project(ProjectFolderService(tmp_path, application_registries()).root / "dynamics", Project.model_validate(project))
     url = "/api/projects/dynamics"
@@ -82,7 +77,7 @@ def test_analyze_saved_activity_and_fixed_points_of_trained_example(host, tmp_pa
                 run_key = item["run_key"].partition("/elements/")[0]
                 assert item["disposition"] == ("admitted" if run_key in selected else "reused"), item
                 job = wait_until(lambda: (
-                    observed if (observed := job_row(host, item["job_id"])) and observed["outcome"] is not None else None
+                    observed if (observed := job_row(inline_host, item["job_id"])) and observed["outcome"] is not None else None
                 ))
                 assert job["state"] == "succeeded", job["outcome"]
 
@@ -158,11 +153,11 @@ def _delay_pca_project():
     return project
 
 
-def test_pca_accepts_a_delayed_state_and_offers_only_vector_states(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_pca_accepts_a_delayed_state_and_offers_only_vector_states(inline_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    host.policy(compute=1, light=1)
+    inline_host.policy(compute=1, light=1)
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
     name = "delayed-pca"
     save_project(folders.root / name, Project.model_validate(_delay_pca_project()))
@@ -196,7 +191,7 @@ def test_pca_accepts_a_delayed_state_and_offers_only_vector_states(host, tmp_pat
         }), 202)["items"]
         for item in items:
             job = wait_until(lambda: (
-                row if (row := job_row(host, item["job_id"])) and row["outcome"] is not None else None
+                row if (row := job_row(inline_host, item["job_id"])) and row["outcome"] is not None else None
             ))
             assert job["state"] == "succeeded", job["outcome"]
         window = whole_train_runs(client, name, revision)["window_map"]
@@ -205,7 +200,7 @@ def test_pca_accepts_a_delayed_state_and_offers_only_vector_states(host, tmp_pat
         product = request["result"]["products"]["pca"]
         receipt = next(item for item in items if "/elements/" not in item["run_key"])
         store = ImmutableArtifactBlobProvider(folders.root / name / "results")
-        rollout = job_row(host, receipt["job_id"])["outcome"]["store_success"]
+        rollout = job_row(inline_host, receipt["job_id"])["outcome"]["store_success"]
         published = SuccessView(store).read_success(ContentObjectRef.model_validate(rollout)).receipt
         with open_stored_dataset(store, dataset_member(published.products["states"][0])) as states:
             samples = np.asarray(states.data(_DELAY_STATE))

@@ -15,11 +15,6 @@ from tests.support.document_train_pair import authored_documents, document_proje
 from tests.support.saved_project import save_project
 
 
-@pytest.fixture
-def host(inline_host):
-    return inline_host
-
-
 @pytest.fixture(autouse=True)
 def _cpu(monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
@@ -63,7 +58,7 @@ def _collect(jobs, source, attempt, plan):
     jobs.mirror_session_attempt(attempt, project=plan.project_id, store=plan.store_path, project_root=plan.project_root)
 
 
-def _collected(host, tmp_path, monkeypatch, checkpoint, *, resumed):
+def _collected(inline_host, tmp_path, monkeypatch, checkpoint, *, resumed):
     """This Host's plan of a project whose Train attempts all ran on other machines and were collected here.
 
     Resumed, the first attempt stops at update 3 and a second machine, holding it collected, runs its Resume.
@@ -83,7 +78,7 @@ def _collected(host, tmp_path, monkeypatch, checkpoint, *, resumed):
             attempts.append(_row(client, continuation, "succeeded"))
         sources.append(second.store_path)
     local = _save(folders, _raw(checkpoint), tmp_path / "local-results")
-    jobs = JobService(host, registries)
+    jobs = JobService(inline_host, registries)
     for source, attempt in zip(sources, attempts, strict=True):
         _collect(jobs, source, attempt, local)
     return jobs, folders, local, attempts
@@ -102,19 +97,19 @@ def _evaluate(jobs, folders, plan):
 
 
 # Catches an Evaluate that waits forever on a collected chain's stopped root (b4aff90).
-def test_a_resumed_collected_chain_is_read_at_its_last_update_from_the_store(host, tmp_path, monkeypatch):
-    jobs, folders, plan, attempts = _collected(host, tmp_path, monkeypatch, "last", resumed=True)
+def test_a_resumed_collected_chain_is_read_at_its_last_update_from_the_store(inline_host, tmp_path, monkeypatch):
+    jobs, folders, plan, attempts = _collected(inline_host, tmp_path, monkeypatch, "last", resumed=True)
     row = _evaluate(jobs, folders, plan)
     assert row["edges"] == []
     terminal = row["launch"]["payload"]["canonical_request"]["terminal"]
     assert terminal["receipt"] == list(attempts[-1]["outcome"]["store_success"])
-    wait_until(lambda: job_row(host, row["id"], "succeeded"))
+    wait_until(lambda: job_row(inline_host, row["id"], "succeeded"))
 
 
 # Catches an Evaluate of exact updates of a collected chain that is refused or waits (7e9cb83, b4aff90).
 @pytest.mark.parametrize("resumed", [False, True], ids=["once", "resumed"])
-def test_a_collected_chain_is_read_at_exact_updates_from_the_store(host, tmp_path, monkeypatch, resumed):
-    jobs, folders, plan, attempts = _collected(host, tmp_path, monkeypatch, [{"at": 2}, {"at": 4}], resumed=resumed)
+def test_a_collected_chain_is_read_at_exact_updates_from_the_store(inline_host, tmp_path, monkeypatch, resumed):
+    jobs, folders, plan, attempts = _collected(inline_host, tmp_path, monkeypatch, [{"at": 2}, {"at": 4}], resumed=resumed)
     train = next(run for run in plan.plan.runs if run.kind == "train")
     assert jobs._checkpoint_producer(plan.project_id, plan.store_path, train.request_id) is None
     row = _evaluate(jobs, folders, plan)
@@ -122,39 +117,39 @@ def test_a_collected_chain_is_read_at_exact_updates_from_the_store(host, tmp_pat
     held = row["launch"]["payload"]["canonical_request"]["held"]
     assert [checkpoint["pointer"]["completed_updates"] for checkpoint in held["checkpoints"]] == [2, 4]
     assert {checkpoint["pointer"]["run_id"] for checkpoint in held["checkpoints"]} <= {attempt["id"] for attempt in attempts}
-    wait_until(lambda: job_row(host, row["id"], "succeeded"))
+    wait_until(lambda: job_row(inline_host, row["id"], "succeeded"))
 
 
 # Catches a Host-run resumed chain that loses its authenticated edge on the root.
-def test_a_host_run_resumed_chain_keeps_its_edge_on_the_root(host, tmp_path, monkeypatch):
+def test_a_host_run_resumed_chain_keeps_its_edge_on_the_root(inline_host, tmp_path, monkeypatch):
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
     plan = _save(folders, _raw("last"), tmp_path / "results")
-    jobs = JobService(host, new_application_registry_bundle())
-    root = _first(host, jobs, folders, plan, tmp_path, monkeypatch, stop=True)
-    _row(host, jobs.resume(root["id"], token("resume"), guards=no_guards).job_id, "succeeded")
+    jobs = JobService(inline_host, new_application_registry_bundle())
+    root = _first(inline_host, jobs, folders, plan, tmp_path, monkeypatch, stop=True)
+    _row(inline_host, jobs.resume(root["id"], token("resume"), guards=no_guards).job_id, "succeeded")
     row = _evaluate(jobs, folders, plan)
     assert [(edge["job_id"], edge["authenticated_completion"]) for edge in row["edges"]] == [(root["id"], True)]
-    wait_until(lambda: job_row(host, row["id"], "succeeded"))
+    wait_until(lambda: job_row(inline_host, row["id"], "succeeded"))
 
 
 # Catches a standing Host read that leaves out a resumed chain's root, so a new backend cannot read the chain's terminal
 # receipt and starts its Evaluate again (2839b77).
-def test_a_new_backend_reuses_the_evaluate_of_a_resumed_chain(host, tmp_path, monkeypatch):
+def test_a_new_backend_reuses_the_evaluate_of_a_resumed_chain(inline_host, tmp_path, monkeypatch):
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
     plan = _save(folders, _raw("last"), tmp_path / "results")
-    jobs = JobService(host, new_application_registry_bundle())
-    root = _first(host, jobs, folders, plan, tmp_path, monkeypatch, stop=True)
-    _row(host, jobs.resume(root["id"], token("resume"), guards=no_guards).job_id, "succeeded")
-    wait_until(lambda: job_row(host, _evaluate(jobs, folders, plan)["id"], "succeeded"))
+    jobs = JobService(inline_host, new_application_registry_bundle())
+    root = _first(inline_host, jobs, folders, plan, tmp_path, monkeypatch, stop=True)
+    _row(inline_host, jobs.resume(root["id"], token("resume"), guards=no_guards).job_id, "succeeded")
+    wait_until(lambda: job_row(inline_host, _evaluate(jobs, folders, plan)["id"], "succeeded"))
     keys = tuple(run.key for run in plan.plan.runs)
-    items = JobService(host, new_application_registry_bundle()).admit_plan(
+    items = JobService(inline_host, new_application_registry_bundle()).admit_plan(
         folders, plan, run_keys=keys, token=token("new backend"),
     ).items
     assert {(item.disposition, item.reason) for item in items} == {("reused", None)}, items
 
 
 # Catches a defect in the Host's admission that reaches a client as raw exception text, naming no run (7e9cb83).
-def test_a_defect_in_admission_names_the_run_and_not_the_exception(host, tmp_path, monkeypatch):
+def test_a_defect_in_admission_names_the_run_and_not_the_exception(inline_host, tmp_path, monkeypatch):
     from feedbax.host import HostError
     from feedbax.host.store import Store
 
@@ -166,7 +161,7 @@ def test_a_defect_in_admission_names_the_run_and_not_the_exception(host, tmp_pat
     train = next(run for run in plan.plan.runs if run.kind == "train")
     monkeypatch.setattr(Store, "_validate_job", defect)
     with pytest.raises(HostError) as raised:
-        JobService(host, new_application_registry_bundle()).admit_plan(
+        JobService(inline_host, new_application_registry_bundle()).admit_plan(
             folders, plan, run_keys=(train.key,), token=token("defect"),
         )
     assert raised.value.code == "admission_failed"

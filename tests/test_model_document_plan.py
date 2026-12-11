@@ -61,11 +61,6 @@ from tests.support.host import job_row, token, wait_until
 from tests.support.model_document_plan import add_attachment, attachment_address, attachment_owner, _end, model_controller, model_project, planar_arm, _port, scale_attachment, use_initial_evaluation, _wire
 
 
-@pytest.fixture
-def host(inline_host):
-    return inline_host
-
-
 def _prepare_request(request, registry) -> PreparedTrialExecution:
     documents = request.trial_documents
     paired = compile_trial_execution(
@@ -1865,7 +1860,7 @@ def test_root_period_resolves_leaky_cell_tau_and_model_interface(tau, alpha):
 
 
 @pytest.mark.parametrize("domain", ["planar_multibody", "spatial_multibody"])
-def test_saved_managed_mechanics_refuses_at_model_address(host, tmp_path, domain):
+def test_saved_managed_mechanics_refuses_at_model_address(inline_host, tmp_path, domain):
     from tests.support.document_train_pair import authored_documents, document_project
 
     if domain == "planar_multibody":
@@ -1887,7 +1882,7 @@ def test_saved_managed_mechanics_refuses_at_model_address(host, tmp_path, domain
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "mechanics"
     save_project(folders.root / project, Project.model_validate(raw))
-    jobs = JobService(host, new_application_registry_bundle())
+    jobs = JobService(inline_host, new_application_registry_bundle())
     service = ProjectPlanService(folders, jobs)
     view = service.read(project, revision=None)
     response = service.response(view, include_window_map=True)
@@ -1928,7 +1923,7 @@ def test_saved_managed_mechanics_refuses_at_model_address(host, tmp_path, domain
         folders, snapshot, run_keys=(train_key, evaluate_key), token=token("unsupported-mechanics"),
     ).items
     assert len(refused) == 2 and all(item.disposition == "rejected" for item in refused)
-    assert not host.jobs(project=snapshot.project_id)
+    assert not inline_host.jobs(project=snapshot.project_id)
 
 
 def test_shipped_reaching_matches_the_original_plant_feedback():
@@ -2137,11 +2132,11 @@ def test_serial_mechanics_hold_samples_this_step_and_delay_adds_five_steps():
 
 
 @pytest.mark.parametrize("grouped", [False, True])
-def test_three_level_model_train_evaluate_and_rename_current(host, tmp_path, capsys, record_property, grouped):
+def test_three_level_model_train_evaluate_and_rename_current(inline_host, tmp_path, capsys, grouped):
     from tests.support.document_train_pair import authored_documents, document_project
 
     registry = new_application_registry_bundle()
-    jobs = JobService(host, registry)
+    jobs = JobService(inline_host, registry)
     folders = ProjectFolderService(tmp_path / "projects", registry)
     raw = document_project(authored_documents(), evaluation=True)
     group = _group_reaching_pipeline(raw, registry.components) if grouped else None
@@ -2198,7 +2193,7 @@ def test_three_level_model_train_evaluate_and_rename_current(host, tmp_path, cap
 
     def finished(job):
         return wait_until(lambda: (
-            job_row(host, job.job_id, "succeeded") or job_row(host, job.job_id, "failed")
+            job_row(inline_host, job.job_id, "succeeded") or job_row(inline_host, job.job_id, "failed")
         ))
 
     trained = finished(train_job)
@@ -2300,9 +2295,6 @@ def test_three_level_model_train_evaluate_and_rename_current(host, tmp_path, cap
     after_ids = {run.key: run.request_id for run in changed.plan.runs}
     assert before_ids.keys() == after_ids.keys() == {train, evaluate}
     assert before_ids == after_ids
-    record_property("request_ids_before_root_rename", ",".join(before_ids.values()))
-    record_property("request_ids_after_root_rename", ",".join(after_ids.values()))
-    record_property("authenticated_receipts", ",".join(receipt.ref.sha256 for receipt in original_receipts))
 
 
 def _refuse_realization(monkeypatch):

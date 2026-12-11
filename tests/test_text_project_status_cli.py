@@ -4,7 +4,6 @@ import json
 from contextlib import ExitStack
 
 from fastapi.testclient import TestClient
-import pytest
 
 from feedbax.cli import main
 from feedbax.contracts.jobs import JobStatus, StudioJobSubmission
@@ -27,13 +26,9 @@ from tests.support.host import run_rows
 from tests.support.store_damage import writable_store_object
 from tests.support.portable_loaded_model import check_plan, expect, load, _loaded, seed
 from tests.support.text_project_plan_cli import _edit, _files as _all_files, write_walkthrough
-from tests.support.model_archive import native_archive  # noqa: F401 -- pytest fixture
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 
-
-@pytest.fixture
-def host(inline_host):
-    return inline_host
+pytest_plugins = ["tests.support.model_archive"]
 
 
 def _problems(err: str) -> list[str]:
@@ -56,9 +51,9 @@ def _status_table(output):
     return result
 
 
-def _retain_train(host, folders, reviewed, registries, key):
-    run_rows(JobService(host, registries), folders, reviewed, (key,), name="saved-train")
-    snapshot = host.jobs_snapshot(
+def _retain_train(inline_host, folders, reviewed, registries, key):
+    run_rows(JobService(inline_host, registries), folders, reviewed, (key,), name="saved-train")
+    snapshot = inline_host.jobs_snapshot(
         project=reviewed.project_id, start_host=False, include_launch=True,
     )
     return snapshot
@@ -111,7 +106,7 @@ def test_cli_reads_and_plans_a_portable_loaded_model(tmp_path, monkeypatch, caps
     assert _files(root) == before
 
 
-def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path, monkeypatch, request):
+def test_cli_and_studio_verify_saved_status_and_authored_history(inline_host, tmp_path, monkeypatch, request):
     root = (tmp_path / "saved").resolve()
     project, _ = write_walkthrough(root)
     managed = managed_train_project()
@@ -128,7 +123,7 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path,
     folders = ProjectFolderService(root.parent, registries)
     reviewed = folders.read_plan(root.name, revision=None)
     key = RunKey("default", "train", "default")
-    snapshot = _retain_train(host, folders, reviewed, registries, key)
+    snapshot = _retain_train(inline_host, folders, reviewed, registries, key)
     store = ImmutableArtifactBlobProvider(reviewed.store_path)
     receipt = store.object_path(SuccessView(store).attempt_ref(snapshot["jobs"][0]["id"]))
     absent_host = tmp_path / "absent-host"

@@ -2,7 +2,6 @@
 
 import jax
 import numpy as np
-import pytest
 
 from feedbax.analysis.operations import computed
 from feedbax.analysis.linear_dataset import linearization_dataset
@@ -23,11 +22,6 @@ from tests.support.linearize import _port
 from tests.support.saved_project import save_project
 from tests.support.stability_operations import _model, _pair, _task, _validation_task
 from tests.support.application_registry import application_registries
-
-
-@pytest.fixture
-def host(inline_host):
-    return inline_host
 
 
 _FOLLOWER = semantic_key("model", "state", ("follower",), "vector")
@@ -115,7 +109,7 @@ def test_linearization_and_induced_gain_keep_each_validation_member():
     np.testing.assert_allclose(gains.data("gamma"), [1, 1, 1], atol=1e-9, rtol=0)
 
 
-def test_loaded_replicas_keep_finite_candidates_with_different_acceptance(host, tmp_path, monkeypatch):
+def test_loaded_replicas_keep_finite_candidates_with_different_acceptance(inline_host, tmp_path, monkeypatch):
     import equinox as eqx
     import jax.numpy as jnp
     from fastapi.testclient import TestClient
@@ -130,9 +124,9 @@ def test_loaded_replicas_keep_finite_candidates_with_different_acceptance(host, 
     from tests.support.host import job_row, token, wait_until
     from tests.support.native_model_archive import publish_model_archive
 
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    host.policy(compute=1, light=1)
+    inline_host.policy(compute=1, light=1)
 
     model, task = _model(), _task()
     model["interior"]["components"]["drive"] = {
@@ -223,7 +217,7 @@ def test_loaded_replicas_keep_finite_candidates_with_different_acceptance(host, 
         assert len(submission["items"]) == 5
         for item in submission["items"]:
             result = wait_until(lambda: (
-                row if (row := job_row(host, item["job_id"])) and row["outcome"] is not None else None
+                row if (row := job_row(inline_host, item["job_id"])) and row["outcome"] is not None else None
             ))
             assert result["state"] == "succeeded", result["outcome"]
         window = whole_train_runs(client, "stability", revision)["window_map"]

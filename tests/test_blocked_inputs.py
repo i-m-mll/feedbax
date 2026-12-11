@@ -24,11 +24,6 @@ from tests.support.python_task import reaching_python_task  # noqa: F401
 from tests.support.blocked_inputs import BAD_LINEAR, one_bad_train_row
 
 
-@pytest.fixture
-def host(inline_host):
-    return inline_host
-
-
 def test_one_bad_train_row_blocks_only_the_evaluate_row_that_reads_it():
     plan = compile_project(Project.model_validate(one_bad_train_row()), application_registries(), memo=ProjectPlanMemo())
     bad = RunKey("default", "train", "rate=low")
@@ -201,7 +196,7 @@ def test_objective_expressions_stay_editable_when_the_model_does_not_pair(tmp_pa
 
 
 @pytest.mark.usefixtures("reaching_python_task")
-def test_a_lowered_row_waiting_on_its_producer_cannot_run_and_is_never_submitted(host, tmp_path):
+def test_a_lowered_row_waiting_on_its_producer_cannot_run_and_is_never_submitted(inline_host, tmp_path):
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
     save_project(folders.root / "waiting", Project.model_validate(python_project()))
     snapshot = folders.read_plan("waiting", revision=None)
@@ -210,10 +205,10 @@ def test_a_lowered_row_waiting_on_its_producer_cannot_run_and_is_never_submitted
     assert train.admission_problem is not None
     view = window_service.ProjectPlanRead.without_history(snapshot)
     assert next(row for row in view.status_rows() if row.key == evaluate.key).status == "cannot_run"
-    jobs = JobService(host, new_application_registry_bundle())
+    jobs = JobService(inline_host, new_application_registry_bundle())
     (item,) = jobs.admit_plan(folders, snapshot, run_keys=(evaluate.key,), token=token("waiting")).items
     assert item.disposition == "rejected" and "inputs.subject" in (item.reason or ""), item
-    assert not host.jobs(project=snapshot.project_id)
+    assert not inline_host.jobs(project=snapshot.project_id)
 
 
 def test_a_first_train_whose_task_does_not_pair_with_its_model_is_planned_and_cannot_run(tmp_path):

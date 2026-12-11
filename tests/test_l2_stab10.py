@@ -27,8 +27,8 @@ from feedbax.host.model_input import prepare_model_task
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.array_container import decode_array_container
 from feedbax.runtime.raw_state import bind_raw_state
-from feedbax.tasks.document import TaskParameters
 from feedbax.training.method_runtime import TrainingLoop, initialize_method, replica_value
+from tests.support.rollout_evaluation import evaluate_trials
 
 
 def _leaf(kind, **fields):
@@ -260,8 +260,8 @@ def test_stab10_trains_and_restores_a_semantic_checkpoint(tmp_path, cell):
 
     def rollout(candidate):
         layout = bind_raw_state(candidate, slot.graph)
-        trial = initial.execution.evaluate(
-            candidate, initial.objective, TaskParameters(), key=key, trial_ids=("0",), capture_state=layout.capture,
+        trial = evaluate_trials(
+            initial.execution, initial.objective, candidate, seed=13, trial_ids=("0",), capture_state=layout.capture,
         )
         return trial.retained, trial.history
 
@@ -296,8 +296,8 @@ def test_a_float32_checkpoint_restores_into_a_64_bit_pairing(tmp_path):
         restored = readout(paired.model.graph)
         assert restored.dtype == jnp.float64
         np.testing.assert_allclose(restored, learned, rtol=1e-7)
-        trial = paired.paired.execution.evaluate(
-            paired.model.graph, paired.paired.objective, TaskParameters(), key=jax.random.key(13), trial_ids=("0",),
+        trial = evaluate_trials(
+            paired.paired.execution, paired.paired.objective, paired.model.graph, seed=13, trial_ids=("0",),
         )
         assert trial.objective.loss.dtype == jnp.float64 and np.isfinite(trial.objective.loss)
 
@@ -313,9 +313,8 @@ def _check_authored_precision(precision):
     paired = _realize(_model(), _task(), _objective(), bundle, 19)
     graph, spec = paired.executable.graph, paired.executable.resolved.graph
     layout = bind_raw_state(graph, spec)
-    trial = paired.execution.evaluate(
-        graph, paired.objective, TaskParameters(), key=jax.random.key(13), trial_ids=("0",),
-        capture_state=layout.capture,
+    trial = evaluate_trials(
+        paired.execution, paired.objective, graph, seed=13, trial_ids=("0",), capture_state=layout.capture,
     )
     for label, value in {
         "parameters": graph,

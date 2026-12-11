@@ -26,11 +26,6 @@ _TRAIN = RunKey("default", "train", "default")
 _EVALUATE = RunKey("default", "evaluate", "default")
 
 
-@pytest.fixture
-def host(inline_host):
-    return inline_host
-
-
 def _folders(tmp_path, name):
     registries = application_registries()
     return ProjectFolderService(tmp_path / name, registries)
@@ -50,8 +45,8 @@ def _saved(folders, guards=(), *, name="guarded", evaluate=False):
     return folders.read_plan(snapshot.project_id, revision=snapshot.revision)
 
 
-def _finished(host, job_id):
-    return wait_until(lambda: (row if (row := job_row(host, job_id)) and row["outcome"] is not None else None))
+def _finished(inline_host, job_id):
+    return wait_until(lambda: (row if (row := job_row(inline_host, job_id)) and row["outcome"] is not None else None))
 
 
 def _state(row):
@@ -67,12 +62,12 @@ def _losses(store_root, job_id):
     return success, losses
 
 
-def test_a_guarded_run_until_then_resume_is_the_uninterrupted_request(host, tmp_path, monkeypatch):
+def test_a_guarded_run_until_then_resume_is_the_uninterrupted_request(inline_host, tmp_path, monkeypatch):
     """Run until 6 under a guard on the last update; the guard is not checked there, fails the Resume at the last
     update with a checkpoint, and a Resume once it is removed completes the one request as an uninterrupted run does."""
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     registries = application_registries()
-    jobs = JobService(host, registries)
+    jobs = JobService(inline_host, registries)
     folders = _folders(tmp_path, "guarded")
     guard = {"holds": "train_loss < 0", "from": _UPDATES}
     reviewed = _saved(folders, [guard], evaluate=True)
@@ -84,14 +79,14 @@ def test_a_guarded_run_until_then_resume_is_the_uninterrupted_request(host, tmp_
     assert refused.items[0].disposition == "rejected" and "already at update 0" in refused.items[0].reason
 
     (first,) = jobs.admit_plan(folders, reviewed, run_keys=(_TRAIN,), token=token("until"), until=6).items
-    stopped = _finished(host, first.job_id)
+    stopped = _finished(inline_host, first.job_id)
     assert stopped["state"] == "stopped", stopped["outcome"]
     assert stopped["checkpoint"]["completed_updates"] == 6
 
     with pytest.raises(JobConflict, match="already at update 6"):
         jobs.resume(first.job_id, token("behind"), guards=guards, until=6)
     second = jobs.resume(first.job_id, token("resume-guarded"), guards=guards)
-    failed = _finished(host, second.job_id)
+    failed = _finished(inline_host, second.job_id)
     assert failed["state"] == "failed"
     error = failed["outcome"]["error"]
     assert error["code"] == "guard_violated" and error["phase"] == "running"
@@ -104,7 +99,7 @@ def test_a_guarded_run_until_then_resume_is_the_uninterrupted_request(host, tmp_
     del saved["guards"]
     step.write_text(json.dumps(saved))
     third = jobs.resume(second.job_id, token("resume-unguarded"), guards=guards)
-    done = _finished(host, third.job_id)
+    done = _finished(inline_host, third.job_id)
     assert done["state"] == "succeeded", done["outcome"]
     assert done["request"] == request_id
     _, losses = _losses(reviewed.store_path, third.job_id)
@@ -114,19 +109,19 @@ def test_a_guarded_run_until_then_resume_is_the_uninterrupted_request(host, tmp_
     current = folders.read_plan(reviewed.project_id, revision=None)
     (evaluate,) = jobs.admit_plan(folders, current, run_keys=(_EVALUATE,), token=token("evaluate")).items
     assert evaluate.disposition == "admitted", evaluate.reason
-    assert _finished(host, evaluate.job_id)["state"] == "succeeded"
+    assert _finished(inline_host, evaluate.job_id)["state"] == "succeeded"
 
     control_folders = _folders(tmp_path, "control")
     control = _saved(control_folders)
     assert control.plan.row(_TRAIN).request_id == request_id
     (whole,) = jobs.admit_plan(control_folders, control, run_keys=(_TRAIN,), token=token("whole")).items
-    assert _finished(host, whole.job_id)["state"] == "succeeded"
+    assert _finished(inline_host, whole.job_id)["state"] == "succeeded"
     _, control_losses = _losses(control.store_path, whole.job_id)
     np.testing.assert_array_equal(losses, control_losses)
-    assert _state(done) == _state(_finished(host, whole.job_id))
+    assert _state(done) == _state(_finished(inline_host, whole.job_id))
 
 
-def test_guards_enter_no_request_and_a_bad_guard_is_a_problem_on_the_step(host, tmp_path):
+def test_guards_enter_no_request_and_a_bad_guard_is_a_problem_on_the_step(inline_host, tmp_path):
     folders = _folders(tmp_path, "projects")
     plain = _saved(folders, name="plain")
     guarded = _saved(folders, name="guarded", guards=[{"holds": "train_loss < 50", "through": 4}, {"holds": "finite(train_loss)"}])
@@ -141,7 +136,7 @@ def test_guards_enter_no_request_and_a_bad_guard_is_a_problem_on_the_step(host, 
     assert problems == {
         ("train", "guards.0.holds"), ("train", "guards.1.holds"), ("train", "guards.2.through"), ("train", "guards.3"),
     }
-    jobs = JobService(host, application_registries())
+    jobs = JobService(inline_host, application_registries())
     (item,) = jobs.admit_plan(folders, broken, run_keys=(_TRAIN,), token="refused").items
     assert item.disposition == "rejected" and item.reason.startswith("cannot_run guards.0.holds")
 
@@ -165,10 +160,10 @@ def test_a_guard_holds_at_every_update_of_its_range_for_every_replicate():
     assert (violation.update, violation.holds, violation.values[0].value) == (2, "finite(term.effort)", "nan")
 
 
-def test_a_launch_with_another_until_or_guards_attaches_to_the_live_attempt(host, tmp_path):
+def test_a_launch_with_another_until_or_guards_attaches_to_the_live_attempt(inline_host, tmp_path):
     from tests.support.inline_host import deliveries_held
 
-    jobs = JobService(host, application_registries())
+    jobs = JobService(inline_host, application_registries())
     folders = _folders(tmp_path, "live")
     reviewed = _saved(folders, name="live")
     with deliveries_held():
@@ -179,23 +174,23 @@ def test_a_launch_with_another_until_or_guards_attaches_to_the_live_attempt(host
         assert guarded.plan.steps["default", "train"].guards
         (again,) = jobs.admit_plan(folders, guarded, run_keys=(_TRAIN,), token=token("second")).items
         assert (again.disposition, again.job_id) == ("attached", live.job_id)
-        host.stop([live.job_id], "checkpoint")
+        inline_host.stop([live.job_id], "checkpoint")
 
 
 @pytest.mark.parametrize("until", [3, _UPDATES - 3])
-def test_a_segment_shorter_than_five_updates_rechecks_equal(host, tmp_path, monkeypatch, until):
+def test_a_segment_shorter_than_five_updates_rechecks_equal(inline_host, tmp_path, monkeypatch, until):
     """A Train stopped within five updates of its start or its end and resumed keeps a complete witness of each
     segment, so its result's environment recheck is equal."""
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     registries = application_registries()
-    jobs = JobService(host, registries)
+    jobs = JobService(inline_host, registries)
     folders = _folders(tmp_path, "short")
     reviewed = _saved(folders, name="short")
     (first,) = jobs.admit_plan(folders, reviewed, run_keys=(_TRAIN,), token=token("until"), until=until).items
     assert first.disposition == "admitted", first.reason
-    assert _finished(host, first.job_id)["checkpoint"]["completed_updates"] == until
+    assert _finished(inline_host, first.job_id)["checkpoint"]["completed_updates"] == until
     second = jobs.resume(first.job_id, token("resume"), guards=saved_step_guards(folders))
-    assert _finished(host, second.job_id)["state"] == "succeeded"
+    assert _finished(inline_host, second.job_id)["state"] == "succeeded"
     success, _ = _losses(reviewed.store_path, second.job_id)
     checked = recheck_train(ResultReplay(
         store_root=reviewed.store_path, request_id=success.receipt.request.id, receipt=success.ref,

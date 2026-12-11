@@ -5,7 +5,6 @@ from math import isfinite
 from pathlib import Path
 
 import equinox as eqx
-import jax.random as jr
 import numpy as np
 import pytest
 
@@ -27,11 +26,11 @@ from feedbax.examples import load_shipped_projects
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.model_tree import MODEL_CHECKPOINT_STORE
 from feedbax.runtime._graph_key_schedule import model_initialization_key
-from feedbax.tasks.document import TaskParameters
 from feedbax.training.method_runtime import TrainingLoop, initialize_method, replica_value
 from feedbax.host.method_checkpoint import validate_method_extra
 from feedbax.host.model_checkpoint import SemanticModelSlot, SemanticModelWriter
 from tests.support.documents import editing
+from tests.support.rollout_evaluation import evaluate_trials
 from tests.support.application_registry import new_application_registry_bundle
 
 
@@ -106,8 +105,9 @@ def test_shipped_trial_examples_plan_train_and_score_validation(tmp_path):
         completed = 0
         if name == "simple-reaches":
             first = loop.run_block(state, completed=0, count=1)
-            first_validation = paired.execution.validation(
-                replica_value(first.state.model, 0), paired.objective, TaskParameters(), key=jr.key(27),
+            first_validation = evaluate_trials(
+                paired.execution, paired.objective, replica_value(first.state.model, 0), seed=27,
+                trial_ids=paired.execution.task.condition_ids,
             )
             paths = paired.signal_scope.paths
             values = {paths[address]: array for address, array in first_validation.retained.items()}
@@ -133,8 +133,8 @@ def test_shipped_trial_examples_plan_train_and_score_validation(tmp_path):
         restored = slot.restore(initial_model)
         assert eqx.tree_equal(restored, model)
 
-        result = paired.execution.validation(
-            restored, paired.objective, TaskParameters(), key=jr.key(27),
+        result = evaluate_trials(
+            paired.execution, paired.objective, restored, seed=27, trial_ids=paired.execution.task.condition_ids,
         )
         expected_terms = _REACH_TERMS | (
             {"effector_fixation"} if name == "delayed-reaches" else set()

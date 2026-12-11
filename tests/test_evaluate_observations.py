@@ -3,7 +3,6 @@
 import json
 
 import numpy as np
-import pytest
 
 from tests.support.application_registry import new_application_registry_bundle
 from feedbax.builtins.operations import TrialSpeedParameters, trial_speed
@@ -26,11 +25,6 @@ from tests.support.model_input_defaults import _wire
 from tests.support.evaluate_observations import _model, _task
 from tests.support.saved_project import save_project
 from tests.support.rollout_evaluation import evaluate
-
-
-@pytest.fixture
-def host(inline_host):
-    return inline_host
 
 
 _STATE = semantic_key("model", "state", ("plant",), "vector")
@@ -166,7 +160,7 @@ def test_planned_observations_refuse_a_figure_bound_to_hidden_state():
     assert raw_port.coordinates[field.dims[-1]].dtype == "int"
 
 
-def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path, host, monkeypatch):
+def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path, inline_host, monkeypatch):
     from copy import deepcopy
 
     from fastapi.testclient import TestClient
@@ -195,7 +189,7 @@ def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path, 
     )
     save_project(tmp_path / "scenes", Project.model_validate(raw))
 
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         revision = client.get("/api/projects/scenes").json()["revision"]
         route = "/api/projects/scenes/scene/geometry"
@@ -246,7 +240,7 @@ def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path, 
         assert launched.is_success, launched.text
         (item,) = launched.json()["items"]
         job_id = item["job_id"]
-        finished = wait_until(lambda: job_row(host, job_id, "succeeded") or job_row(host, job_id, "failed"))
+        finished = wait_until(lambda: job_row(inline_host, job_id, "succeeded") or job_row(inline_host, job_id, "failed"))
         assert finished["state"] == "succeeded", finished.get("outcome")
         recorded = {"kind": "recorded", "result": job_id, "poses": [{}]}
         forbidden = recorded | {
@@ -463,7 +457,7 @@ def test_plan_states_the_bytes_an_evaluate_will_keep(tmp_path):
         assert all(isinstance(size, int) and size > 0 for size in sizes.values())
 
 
-def test_admission_refuses_an_evaluate_larger_than_the_store_s_free_space(tmp_path, host, monkeypatch):
+def test_admission_refuses_an_evaluate_larger_than_the_store_s_free_space(tmp_path, inline_host, monkeypatch):
     """Catches an Evaluate admitted, and left to fill the disk, although Plan expects it to keep more than is free."""
     from fastapi.testclient import TestClient
 
@@ -479,7 +473,7 @@ def test_admission_refuses_an_evaluate_larger_than_the_store_s_free_space(tmp_pa
     )
     save_project(tmp_path / "full", Project.model_validate(raw))
     monkeypatch.setattr(feedbax.jobs, "free_space", lambda store: 100)
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         revision = client.get("/api/projects/full").json()["revision"]
         launched = client.post("/api/projects/full/train-runs", json={

@@ -4,7 +4,7 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from feedbax.contracts.expression_check import Checked, check
+from feedbax.contracts.expression_check import check
 from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.contracts.expression_sequence import sequence_definition, structural_integer
 from feedbax.contracts.expression_site import read_field

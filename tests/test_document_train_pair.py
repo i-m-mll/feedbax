@@ -32,13 +32,9 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.rollout_evaluation import evaluate_trials
 from tests.support.saved_project import save_project
 from tests.support.document_train_pair import two_optimizer_rates, document_project
-from tests.support.document_train_pair import authored  # noqa: F401 -- pytest fixture
 from tests.support.application_registry import application_registries, installed_component_registry
 
-
-@pytest.fixture
-def host(inline_host):
-    return inline_host
+pytest_plugins = ["tests.support.document_train_pair"]
 
 
 @pytest.fixture
@@ -526,14 +522,14 @@ def test_cold_plan_reuses_requests_when_authored_expressions_are_respelled(tmp_p
     assert set(changed.requests).isdisjoint(before.requests)
 
 
-def test_managed_admission_carries_authored_settings_and_runs_evaluate_on_cpu(host, tmp_path, authored, monkeypatch):
+def test_managed_admission_carries_authored_settings_and_runs_evaluate_on_cpu(inline_host, tmp_path, authored, monkeypatch):
     from feedbax.planner.project_plan import RunKey
     from feedbax.jobs import JobService
     from feedbax.web.services.project_folder import ProjectFolderService
     from tests.support.host import token
 
     registry = application_registries()
-    jobs = JobService(host, registry)
+    jobs = JobService(inline_host, registry)
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "document-pair"
     raw = document_project(authored, evaluation=True)
@@ -546,19 +542,19 @@ def test_managed_admission_carries_authored_settings_and_runs_evaluate_on_cpu(ho
     evaluate = RunKey("default", "baseline", "default")
     (train_job,) = jobs.admit_plan(folders, plan, run_keys=(train,), token=token("paired-train")).items
     assert train_job.disposition == "admitted", train_job
-    (accepted,) = host.jobs(job_id=train_job.job_id, include_launch=True)
+    (accepted,) = inline_host.jobs(job_id=train_job.job_id, include_launch=True)
     prepared = accepted["launch"]["payload"]["spec"]
     assert prepared["settings"]["optimizer"]["learning_rate"]["value"] == rate
     # A GPU venue passes its backend and x64 settings to ordinary Jobs admission.
     with monkeypatch.context() as venue:
         venue.setenv("JAX_PLATFORMS", "cuda")
         venue.setenv("JAX_ENABLE_X64", "1")
-        venue_jobs = JobService(host, registry)
+        venue_jobs = JobService(inline_host, registry)
     (evaluation_job,) = venue_jobs.admit_plan(
         folders, plan, run_keys=(evaluate,), token=token("paired-evaluate")
     ).items
     assert evaluation_job.disposition == "admitted", evaluation_job
-    (accepted_evaluation,) = host.jobs(job_id=evaluation_job.job_id, include_launch=True)
+    (accepted_evaluation,) = inline_host.jobs(job_id=evaluation_job.job_id, include_launch=True)
     assert accepted_evaluation["launch"]["env"]["JAX_PLATFORMS"] == "cpu"
     assert accepted_evaluation["launch"]["env"]["JAX_ENABLE_X64"] == "0"
 

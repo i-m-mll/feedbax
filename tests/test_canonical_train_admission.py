@@ -48,15 +48,10 @@ from tests.support.canonical_train_admission import CHAIN_UPDATES, saved_chain, 
 from tests.support.application_registry import application_registries
 
 
-@pytest.fixture
-def host(inline_host):
-    return inline_host
-
-
-def test_completed_short_train_metrics_plot_exact_updates(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_completed_short_train_metrics_plot_exact_updates(inline_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    host.policy(compute=1)
+    inline_host.policy(compute=1)
     release = tmp_path / "release"
     with TestClient(create_app(projects_dir=tmp_path / "projects", automatic_run="off")) as client:
         folders = client.app.state.project_folders
@@ -70,9 +65,9 @@ def test_completed_short_train_metrics_plot_exact_updates(host, tmp_path, monkey
             }],
         })).snapshot
         gate = inline_job(token("metric-history-gate"), held_until_released(release), project=project)
-        admit(host, token("metric-history-gate-admission"), gate)
+        admit(inline_host, token("metric-history-gate-admission"), gate)
         try:
-            wait_until(lambda: job_row(host, gate.id, "running"))
+            wait_until(lambda: job_row(inline_host, gate.id, "running"))
             submission = client.post(f"/api/projects/{project}/train-runs", json={
                 "revision": snapshot.revision, "token": token("metric-history-train"),
                 "run_keys": [{"variant": "default", "step": "train", "row": "default"}],
@@ -90,7 +85,7 @@ def test_completed_short_train_metrics_plot_exact_updates(host, tmp_path, monkey
             release.touch()
 
         row = wait_until(lambda: (
-            observed if (observed := job_row(host, job_id)) and observed["outcome"] is not None else None
+            observed if (observed := job_row(inline_host, job_id)) and observed["outcome"] is not None else None
         ))
         assert row["state"] == "succeeded", row["outcome"]
         store = ImmutableArtifactBlobProvider(Path(row["data"]["manifest_root"]))
@@ -179,10 +174,10 @@ def test_completed_short_train_metrics_plot_exact_updates(host, tmp_path, monkey
 def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     private_host, tmp_path, monkeypatch, damage_committed_state,
 ):
-    host = private_host
+    inline_host = private_host
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     registries = application_registries()
-    jobs = JobService(host, registries)
+    jobs = JobService(inline_host, registries)
     folders = ProjectFolderService(tmp_path / "projects", registries)
     snapshot = folders.new("admission").snapshot
     project = snapshot.project_id
@@ -211,20 +206,20 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     assert request_id == ids[stable] and request_id.startswith("train:")
     assert not reviewed.store_path.exists()
 
-    host.policy(compute=1)
+    inline_host.policy(compute=1)
     release = tmp_path / "release"
     gate = run_job(
         "gate",
         held_until_released(release),
         project=project,
     )
-    admit(host, "gate", gate)
-    wait_until(lambda: job_row(host, gate.id, "running"))
+    admit(inline_host, "gate", gate)
+    wait_until(lambda: job_row(inline_host, gate.id, "running"))
     submitted = jobs.admit_plan(folders, reviewed, run_keys=(train,), token="saved-train")
     (item,) = submitted.items
     assert item.disposition == "admitted"
     attempt = item.job_id
-    (row,) = host.jobs(job_id=attempt, include_launch=True)
+    (row,) = inline_host.jobs(job_id=attempt, include_launch=True)
     assert row["request"] == request_id and row["state"] == "queued"
     launch = BoundStudioTrainingJobInput.model_validate(row["launch"]["payload"])
     assert launch.request_id == request_id and launch.manifest_root == reviewed.store_path
@@ -279,11 +274,11 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
         )
     )
     foreign = Job("foreign", project, request_id, foreign_launch)
-    (foreign_item,) = admit(host, "foreign-store", foreign)["items"]
+    (foreign_item,) = admit(inline_host, "foreign-store", foreign)["items"]
     assert (foreign_item["disposition"], foreign_item["job_id"]) == ("admitted", foreign.id)
-    assert job_row(host, foreign.id)["store_id"] == foreign_store_id != job_row(host, attempt)["store_id"]
-    host.stop((foreign.id,), "force")
-    wait_until(lambda: job_row(host, foreign.id, "stopped"))
+    assert job_row(inline_host, foreign.id)["store_id"] == foreign_store_id != job_row(inline_host, attempt)["store_id"]
+    inline_host.stop((foreign.id,), "force")
+    wait_until(lambda: job_row(inline_host, foreign.id, "stopped"))
 
     # Interrupt the Store-to-Host commit, including a missing run ref after index commit.
     probe = tmp_path / "terminal-probe"
@@ -322,13 +317,13 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     repo = Path(__file__).resolve().parents[1]
     with monkeypatch.context() as env:
         env.setenv("PYTHONPATH", os.pathsep.join((str(probe), str(repo), os.environ.get("PYTHONPATH", ""))))
-        restart(host)
+        restart(inline_host)
         release.touch()
         def interrupted():
             if marker.exists():
                 return True
             try:
-                row = job_row(host, attempt)
+                row = job_row(inline_host, attempt)
             except HostError as error:
                 if error.code != "disconnected":
                     raise
@@ -345,7 +340,7 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
 
         def recovered():
             try:
-                return job_row(host, attempt, "failed" if damage_committed_state else "succeeded")
+                return job_row(inline_host, attempt, "failed" if damage_committed_state else "succeeded")
             except HostError as error:
                 if error.code != "disconnected":
                     raise
@@ -444,20 +439,20 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     finally:
         moved_object.rename(object_path)
 
-    restart(host)
-    reopened = JobService(host, registries)
+    restart(inline_host)
+    reopened = JobService(inline_host, registries)
     assert (
         reopened.admit_plan(folders, reviewed, run_keys=(train,), token="saved-train") == submitted
     )
-    (admitted,) = [job for job in host.jobs(project=project) if job["id"] not in (gate.id, foreign.id)]
+    (admitted,) = [job for job in inline_host.jobs(project=project) if job["id"] not in (gate.id, foreign.id)]
     assert admitted["id"] == attempt and admitted["delivery"] == 1
     (terminal,) = [
         event
-        for event in host.events(projects=(project,))["events"]
+        for event in inline_host.events(projects=(project,))["events"]
         if event["job_id"] == attempt and event["kind"] == "terminal"
     ]
     assert terminal["request"] == request_id and terminal["data"]["receipt"] == receipt
-    (raw_submission,) = host.submissions(token="saved-train")
+    (raw_submission,) = inline_host.submissions(token="saved-train")
     assert raw_submission["record"]["command"]["requests"][item.run_key] == request_id
     assert json.loads(item.run_key) == ["default", "train", "default"]
 
@@ -467,10 +462,10 @@ def _checkpoint(job):
     return read_method_checkpoint_manifest(checkpoint.checkpoint_root, checkpoint.pointer)
 
 
-def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_path, monkeypatch, request):
+def test_saved_train_successor_waits_for_and_reuses_exact_completion(inline_host, tmp_path, monkeypatch, request):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     registries = application_registries()
-    jobs = JobService(host, registries)
+    jobs = JobService(inline_host, registries)
     folders = ProjectFolderService(tmp_path / "projects", registries)
     reviewed, prefix, child = saved_chain(folders)
     project = reviewed.project_id
@@ -478,7 +473,7 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_p
     source_input = plan_rows[child].inputs["checkpoint"]
     assert source_input.producer == prefix
 
-    host.policy(compute=1)
+    inline_host.policy(compute=1)
     gate = pytest.MonkeyPatch()
     request.addfinalizer(gate.undo)
     install_inline_finite_gate(gate, tmp_path, stop_at=CHAIN_UPDATES // 2, resume_at=CHAIN_UPDATES + 1)
@@ -487,31 +482,31 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_p
     child_item, parent_item = submitted.items
     assert parent_item.disposition == child_item.disposition == "admitted"
     prefix_id, child_id = parent_item.job_id, child_item.job_id
-    prefix_running = wait_until(lambda: job_row(host, prefix_id, "running"))
+    prefix_running = wait_until(lambda: job_row(inline_host, prefix_id, "running"))
     assert prefix_running["request"] == plan_rows[prefix].request_id
-    waiting = job_row(host, child_id, "queued")
+    waiting = job_row(inline_host, child_id, "queued")
     assert waiting["delivery"] == 0 and not waiting["edges"][0]["satisfied"]
     assert waiting["edges"][0]["job_id"] == prefix_id
 
     wait_until(lambda: (tmp_path / "before-stop").exists())
     (tmp_path / "before-stop").unlink()
     jobs.stop([prefix_id], "checkpoint")
-    stopped_prefix = wait_until(lambda: job_row(host, prefix_id, "stopped"))
+    stopped_prefix = wait_until(lambda: job_row(inline_host, prefix_id, "stopped"))
     assert 0 < stopped_prefix["outcome"]["checkpoint"]["completed_updates"] < CHAIN_UPDATES
-    waiting = job_row(host, child_id, "queued")
+    waiting = job_row(inline_host, child_id, "queued")
     assert waiting["delivery"] == 0 and waiting["edges"][0]["binding"] is None
 
-    restart(host)
+    restart(inline_host)
     assert jobs.admit_plan(folders, reviewed, run_keys=(child, prefix), token=token("chain")) == submitted
     prefix_resume = jobs.resume(prefix_id, token=token("resume-prefix"), guards=no_guards)
     assert prefix_resume.actor == StudioSubmissionActor(client="studio")
     attempts = {job.job_id: job for job in jobs.jobs(project=project).jobs}
     assert attempts[prefix_id].actor == actor
-    succeeded = wait_until(lambda: job_row(host, prefix_resume.job_id, "succeeded"))
+    succeeded = wait_until(lambda: job_row(inline_host, prefix_resume.job_id, "succeeded"))
     producer = succeeded["outcome"]["completion"]
     verify_bound_training_completion(reviewed.store_path, producer)
     assert producer["checkpoint"]["completed_updates"] == CHAIN_UPDATES
-    child_running = wait_until(lambda: job_row(host, child_id, "running"))
+    child_running = wait_until(lambda: job_row(inline_host, child_id, "running"))
     assert child_running["request"] == plan_rows[child].request_id
     assert child_running["edges"][0]["binding"] == {
         "dependency_job_id": prefix_id,
@@ -520,7 +515,7 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_p
 
     wait_until(lambda: (tmp_path / "before-stop").exists())
     jobs.stop([child_id], "checkpoint")
-    stopped_child = wait_until(lambda: job_row(host, child_id, "stopped"))
+    stopped_child = wait_until(lambda: job_row(inline_host, child_id, "stopped"))
     child_outcome = stopped_child["outcome"]
     child_checkpoint = _checkpoint(stopped_child)
     assert 0 < child_checkpoint.clock.completed_updates < CHAIN_UPDATES
@@ -532,10 +527,10 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_p
     assert initialization["id"] == producer["checkpoint"]["transaction_id"]
     assert initialization["metadata"]["manifest_sha256"] == producer["checkpoint"]["manifest_sha256"]
 
-    restart(host)
+    restart(inline_host)
     resumed = jobs.resume(child_id, token=token("resume-child"), guards=no_guards)
     assert jobs.resume(child_id, token=token("resume-child"), guards=no_guards).job_id == resumed.job_id
-    child_done = wait_until(lambda: job_row(host, resumed.job_id, "succeeded"))
+    child_done = wait_until(lambda: job_row(inline_host, resumed.job_id, "succeeded"))
     verify_bound_training_completion(reviewed.store_path, child_done["outcome"]["completion"])
     store = SuccessView(ImmutableArtifactBlobProvider(reviewed.store_path))
     parent_success = store.read_attempt(prefix_resume.job_id)
@@ -548,7 +543,7 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_p
     assert child_done["edges"][0]["binding"] == child_running["edges"][0]["binding"]
     (bound,) = [
         event
-        for event in host.events(projects=(project,))["events"]
+        for event in inline_host.events(projects=(project,))["events"]
         if event["job_id"] == child_id and event["kind"] == "dependency_bound"
     ]
     assert bound["data"] == child_done["edges"][0]["binding"]
@@ -557,16 +552,16 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_p
     gate.undo()
     uninterrupted = jobs.admit_plan(folders, reviewed, run_keys=(child,), token=token("control"))
     (control_item,) = uninterrupted.items
-    control = wait_until(lambda: job_row(host, control_item.job_id, "succeeded"))
+    control = wait_until(lambda: job_row(inline_host, control_item.job_id, "succeeded"))
     assert _checkpoint(control).state_sha256 == resumed_checkpoint.state_sha256
 
 
-def test_saved_stateful_train_fork(host, tmp_path, monkeypatch):
+def test_saved_stateful_train_fork(inline_host, tmp_path, monkeypatch):
     """Two forks of one Train, one preserving its state, schedule and seed and one resetting them, and a fork whose
     optimizer cannot take the preserved state."""
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     registries = application_registries()
-    jobs = JobService(host, registries)
+    jobs = JobService(inline_host, registries)
     folders = ProjectFolderService(tmp_path / "projects", registries)
     snapshot = folders.new("authored-source").snapshot
     source_payload = managed_stored_train_payload(batches=4)
@@ -612,7 +607,7 @@ def test_saved_stateful_train_fork(host, tmp_path, monkeypatch):
 
     def settled(job_id):
         def read():
-            row = job_row(host, job_id)
+            row = job_row(inline_host, job_id)
             return row if row and row["state"] in {"succeeded", "failed", "blocked", "stopped"} else None
 
         return wait_until(read)
@@ -637,7 +632,7 @@ def test_saved_stateful_train_fork(host, tmp_path, monkeypatch):
     assert "checkpoint" in incompatible_result["outcome"]["error"]["message"].lower()
 
 
-def test_a_train_that_lists_values_updates_only_those(host, tmp_path, monkeypatch):
+def test_a_train_that_lists_values_updates_only_those(inline_host, tmp_path, monkeypatch):
     import equinox as eqx
     import jax
 
@@ -645,7 +640,7 @@ def test_a_train_that_lists_values_updates_only_those(host, tmp_path, monkeypatc
 
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     registries = application_registries()
-    jobs = JobService(host, registries)
+    jobs = JobService(inline_host, registries)
     folders = ProjectFolderService(tmp_path / "projects", registries)
     snapshot = folders.new("selected-values").snapshot
     source = managed_stored_train_payload(batches=2)
@@ -675,7 +670,7 @@ def test_a_train_that_lists_values_updates_only_those(host, tmp_path, monkeypatc
 
     def finished(name):
         row = wait_until(lambda: (
-            observed if (observed := job_row(host, attempts[name])) and observed["outcome"] is not None else None
+            observed if (observed := job_row(inline_host, attempts[name])) and observed["outcome"] is not None else None
         ))
         assert row["state"] == "succeeded", row["outcome"]
         return row["outcome"]["completion"]
