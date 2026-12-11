@@ -156,6 +156,11 @@ def admit_cost() -> dict[str, Any]:
     return tomllib.loads(ADMIT_TOML.read_text(encoding="utf-8"))
 
 
+def names_only_files(selection: Sequence[Path]) -> bool:
+    """Whether a session's paths are all files: a targeted run, not the suite or a directory of it."""
+    return bool(selection) and all(path.is_file() for path in selection)
+
+
 def auto_worker_count(selection: Sequence[Path] | None = ()) -> int:
     """Workers Feedbax wants on an idle machine for a session, bounded independently of the core count.
 
@@ -165,7 +170,7 @@ def auto_worker_count(selection: Sequence[Path] | None = ()) -> int:
     """
     if selection is None:
         return 0
-    if selection and len(set(selection)) <= SERIAL_FILE_LIMIT and all(path.is_file() for path in selection):
+    if names_only_files(selection) and len(set(selection)) <= SERIAL_FILE_LIMIT:
         return 0
     requested = int(os.environ.get(AUTO_WORKER_ENV) or admit_cost()["want"])
     if requested < 1:

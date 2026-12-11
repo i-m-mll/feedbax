@@ -13,8 +13,9 @@ from collections.abc import Callable, Iterator
 import itertools
 import logging.config
 import re
+from pathlib import Path
 
-from scripts.full_suite import PROCESS_MARKS, auto_worker_count, configure_native_threads
+from scripts.full_suite import PROCESS_MARKS, auto_worker_count, names_only_files, configure_native_threads
 
 configure_native_threads()
 
@@ -63,9 +64,18 @@ def runs_process_tests_only(config: pytest.Config) -> bool:
     return any(selects(marks) for marks in marked) and not selects(unmarked)
 
 
+def named_paths(config: pytest.Config) -> list[Path]:
+    """The paths the session's arguments name, without any `::test` suffix."""
+    here = config.invocation_params.dir
+    return [here / arg.split("::", 1)[0] for arg in config.args]
+
+
 @pytest.hookimpl(optionalhook=True)
 def pytest_admit_cost(config: pytest.Config) -> dict | None:
-    return REAL_PROCESS_COST if runs_process_tests_only(config) else None
+    """A run of named files accepts one worker; the suite waits for admit.toml's minimum."""
+    if runs_process_tests_only(config):
+        return REAL_PROCESS_COST
+    return {"min": 1} if names_only_files(named_paths(config)) else None
 
 
 @pytest.hookimpl(optionalhook=True)
@@ -73,8 +83,7 @@ def pytest_xdist_auto_num_workers(config: pytest.Config) -> int:
     option = config.option
     if option.collectonly or option.showfixtures or option.show_fixtures_per_test:
         return auto_worker_count(None)
-    here = config.invocation_params.dir
-    workers = auto_worker_count([here / arg.split("::", 1)[0] for arg in config.args])
+    workers = auto_worker_count(named_paths(config))
     return min(workers, REAL_PROCESS_WORKERS) if runs_process_tests_only(config) else workers
 
 
