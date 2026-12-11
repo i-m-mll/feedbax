@@ -409,7 +409,7 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
         for event in inline_host.events(stream_start(inline_host), projects=(project,))["events"]
         if event["job_id"] == attempt and event["kind"] == "terminal"
     ]
-    assert terminal["request"] == request_id and terminal["data"]["receipt"] == receipt
+    assert terminal["request"] == request_id and admitted["outcome"]["receipt"] == receipt
     (raw_submission,) = inline_host.submissions(token="saved-train")
     assert raw_submission["record"]["command"]["requests"][item.run_key] == request_id
     assert json.loads(item.run_key) == ["default", "train", "default"]
