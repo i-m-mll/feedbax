@@ -90,9 +90,9 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
     _sound: set[str]
 
     def __init__(self, root: Path) -> None:
-        super().__init__(root)
         for name, value in (("_computing", []), ("_statuses", []), ("_bytes", {}), ("_sound", set())):
             object.__setattr__(self, name, value)
+        super().__init__(root)  # Opening the Store may convert it, through the overrides below.
 
     @contextmanager
     def status(self) -> Iterator[set[str]]:

@@ -19,6 +19,7 @@ from feedbax.persistence.effective_success import PublishedSuccess, SuccessView,
 from feedbax.persistence.store_check import check_store
 from feedbax.persistence.store_format import INDEX_REF, StoreFormatError
 from feedbax.persistence.store_sync import collect_success_evidence, import_packet, sync_store
+from feedbax.result_accounts import ResultView
 from scripts.proofs.effective_binding_witness import report_request
 
 
@@ -151,6 +152,18 @@ def test_a_store_written_with_the_success_index_is_converted_once_when_opened(tm
     assert view.authored(results["rerun"].receipt.request.id) == results["rerun"]
     assert view.read_success(results["reader"].ref) == results["reader"]
     assert check_store(converted).findings == ()
+
+
+def test_a_result_view_converts_a_store_written_with_the_success_index(tmp_path):
+    """Caught: a Studio read that opens a format-1 Store, as the job list does for each Host job's Store, crashing in
+    the conversion instead of converting it and reading its results."""
+    store, results = _results(tmp_path)
+    _format_one(store)
+    artifact_custody._opened.discard(store.root.resolve())
+
+    view = ResultView(store.root)
+    assert json.loads((store.root / "store.json").read_bytes())["format"] == 2
+    assert view.attempt_ref("reader-01") == results["reader"].ref
 
 
 def test_a_store_a_later_release_wrote_is_refused(tmp_path):
