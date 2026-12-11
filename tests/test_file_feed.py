@@ -13,8 +13,8 @@ import pytest
 
 from feedbax.feeds import Changed, Follower
 from feedbax.file_feed import FileFeed, Watcher, notify_watcher
-
-WAIT = 10.0
+from tests.support.hang import HANG_SECONDS
+from tests.support.host import wait_until
 
 
 class _Started:
@@ -44,13 +44,10 @@ class _Started:
         return Signalling()
 
     def started(self, count: int = 1) -> bool:
-        """Whether at least ``count`` watchers were made and the last is waiting with no restart asked of it."""
-        pause = Event()
-        for _ in range(int(WAIT / 0.01)):
-            if len(self.interrupts) >= count and (last := self.interrupts[-1]) and not last[0].is_set():
-                return True
-            pause.wait(0.01)
-        return False
+        """Wait until at least ``count`` watchers were made and the last is waiting with no restart asked of it."""
+        return wait_until(
+            lambda: len(self.interrupts) >= count and bool(last := self.interrupts[-1]) and not last[0].is_set()
+        )
 
 
 def _drained(feed: FileFeed, folder: Path) -> None:
@@ -59,7 +56,7 @@ def _drained(feed: FileFeed, folder: Path) -> None:
     marker = folder / "marker"
     cursor = feed.journal.cursor
     marker.write_text("marker")
-    for _ in range(int(WAIT / 0.5)):
+    for _ in range(int(HANG_SECONDS / 0.5)):
         answer = feed.changes(cursor, 0.5)
         assert isinstance(answer, Changed)
         if str(marker) in answer.names:
@@ -112,7 +109,7 @@ def test_followers_of_unchanged_files_make_no_stat(tmp_path, monkeypatch):
         _drained(feed, steps)
         counted = _stats(monkeypatch)
         with Follower(asking(feed, "one"), None, wait=0.02), Follower(asking(feed, "two"), None, wait=0.02):
-            asked_enough.wait(WAIT)
+            asked_enough.wait(HANG_SECONDS)
         monkeypatch.undo()
     assert min(asked.values()) > 3 and len(asked) == 2
     assert [path for path in counted if Path(path).is_relative_to(tmp_path)] == []
@@ -143,9 +140,9 @@ def test_a_replaced_file_reaches_every_follower_once(tmp_path):
             replacement = tmp_path / ".data.npy.partial"
             replacement.write_bytes(b"new data")
             os.replace(replacement, data)
-            assert all(seen[label, data].wait(WAIT) for label in told)
+            assert all(seen[label, data].wait(HANG_SECONDS) for label in told)
             Path(settings).write_text("store = 'elsewhere'")
-            assert all(seen[label, settings].wait(WAIT) for label in told)
+            assert all(seen[label, settings].wait(HANG_SECONDS) for label in told)
     assert told == {"one": [data, settings], "two": [data, settings]}
 
 
@@ -160,7 +157,7 @@ class _Losing:
             if self.lose.is_set():
                 self.lose.clear()
                 raise RuntimeError("error in underlying watcher: events were dropped")
-            Event().wait(0.005)
+            Event().wait(step_ms / 1000)
         return "stop"
 
     def close(self):

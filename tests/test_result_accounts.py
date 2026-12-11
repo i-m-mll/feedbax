@@ -32,6 +32,7 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.device_number import _stat_path
 from tests.support.host import job_row, token, wait_until
+from tests.support.hang import HANG_SECONDS
 from tests.support.silent_files import silent_backend_files
 from tests.support.object_memo import forget_read_objects, in_host_process
 from tests.support.saved_project import save_project
@@ -163,7 +164,7 @@ def _told(reports: _SavedReports) -> Iterator[None]:
     dropped = Event()
     with reports.reader.kept_validity.subscribed(lambda _: dropped.set()):
         yield
-        assert dropped.wait(10.0), "the file source did not tell the change"
+        assert dropped.wait(HANG_SECONDS), "the file source did not tell the change"
 
 
 def test_results_that_share_a_prefix_read_it_once_and_a_second_read_opens_no_object(reports, monkeypatch):

@@ -279,6 +279,10 @@ class _Host:
         return {"jobs": self.jobs}
 
 
+@pytest.mark.real_process(
+    "The Service's idle check runs on the real clock, so how many control requests a used backend gets is counted"
+    " against the real time that passed."
+)
 @pytest.mark.parametrize("periods", [3, 12])
 @pytest.mark.parametrize("others", [0, 4])
 @pytest.mark.parametrize("finished", [0, 50])
@@ -317,10 +321,10 @@ def test_a_backend_in_use_costs_one_control_request_a_period_and_no_host_questio
         clients = stubbed.clients[control]
         clients.exchange(ready["ticket"])
         with clients.page_in_flight(released):
-            time.sleep(periods * period)
+            time.sleep(periods * period)  # real clock: the backend is in use for this many idle periods
             requests = sum(asked.values())
             elapsed = time.monotonic() - began
-        assert requests <= elapsed / period
+        assert requests <= elapsed / period  # real clock: at most one control request per idle period that passed
         assert set(asked) <= {control}
         assert host.asked == 0
     finally:

@@ -8,6 +8,7 @@ from time import monotonic
 from hypothesis import given, strategies as st
 
 from feedbax.feeds import Appended, Changed, Cursor, Follower, Journal, ReadAgain
+from tests.support.hang import HANG_SECONDS
 
 NAMES = ("a", "b", "c", "d")
 
@@ -78,16 +79,16 @@ def test_a_waiting_call_returns_on_an_append():
     answers = []
 
     def ask():
+        after = journal.cursor
         ready.set()
-        answers.append(journal.changes(journal.cursor, 30))
+        answers.append(journal.changes(after, 2 * HANG_SECONDS))
 
-    thread = Thread(target=ask)
+    thread = Thread(target=ask, daemon=True)
     thread.start()
     ready.wait()
-    started = monotonic()
     journal.append({"a"})
-    thread.join(timeout=10)
-    assert not thread.is_alive() and monotonic() - started < 10
+    thread.join(timeout=HANG_SECONDS)
+    assert not thread.is_alive()
     assert answers == [Changed(frozenset({"a"}), Cursor("one", 1))]
 
 
@@ -127,10 +128,10 @@ def test_a_follower_tells_names_and_continues_from_a_read_again_after_the_source
 
     follower = Follower(source, stale, wait=0.05, retry_delay=0.02)
     with follower.subscribed(tell), follower:
-        assert arrived.wait(10)
+        assert arrived.wait(HANG_SECONDS)
         assert told == [ReadAgain(Cursor("one", 0))]
         arrived.clear()
         journal.append({"a"}, {"a": 1})
-        assert arrived.wait(10)
+        assert arrived.wait(HANG_SECONDS)
     assert told[1] == Changed(frozenset({"a"}), Cursor("one", 1), {"a": 1})
     assert failures[1] - failures[0] >= 0.02

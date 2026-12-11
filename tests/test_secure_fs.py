@@ -98,8 +98,8 @@ def test_blobs_in_one_operation_open_each_directory_once_and_none_stays_open(
         return opened
 
     monkeypatch.setattr(secure_fs, "open_existing_path", counted)
-    store = ImmutableArtifactBlobProvider(tmp_path / "store")
     with secure_fs.directory_operation():
+        store = ImmutableArtifactBlobProvider(tmp_path / "store")
         refs = [store.store_object(bytes([index]) * 64) for index in range(8)]
         for ref in refs:
             assert store.get_object(ref) == bytes([refs.index(ref)]) * 64
