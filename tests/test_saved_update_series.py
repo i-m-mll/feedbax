@@ -16,7 +16,8 @@ from feedbax.contracts.project import Project
 from feedbax.contracts.jobs import StudioSavedEvaluationRead
 from feedbax.contracts.request_identity import decode_request, encode_request
 from feedbax.contracts.request_refs import UpdateSeriesMember
-from feedbax.jobs import JobNotFound, JobService
+from feedbax.contracts.refusal import JobMissing, Refused
+from feedbax.jobs import JobService
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.saved_project import save_project
@@ -252,8 +253,9 @@ def test_saved_series_settles_late_partial_and_all_gap_results(inline_host, trai
                 assert curve.trials == []
                 assert "trial" not in dataset.descriptor.dimensions
         wrong_row = results["empty" if step == "baseline" else "baseline"].key
-        with pytest.raises(JobNotFound):
+        with pytest.raises(Refused) as missing:
             service.evaluation_objective(project, read.model_copy(update={"key": wrong_row}))
+        assert isinstance(missing.value.refusals[0], JobMissing)
 
     raw["steps"]["empty"]["base"]["inline"]["params"]["seed"] += 1
     _save_reader(folders, project, raw, store_path)

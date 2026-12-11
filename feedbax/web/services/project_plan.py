@@ -140,7 +140,7 @@ from feedbax.planner.figure_names import dataset_view_names
 from feedbax.planner.plan_requests import run_key
 from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts, trial_labels
 from feedbax.contracts.project_resolution import ProjectDiagnostic, diagnostic_refusal
-from feedbax.contracts.refusal import CannotRunRequest, NotReproducible, Place, Refusal, Refused, UndeclaredMetric
+from feedbax.contracts.refusal import CannotRunRequest, DatasetFieldMissing, JobMissing, NotReproducible, PlanHasNoRun, PlanHasNoStep, Place, Refusal, Refused, UndeclaredMetric
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.result_address import parse_labels
 from feedbax.contracts.project_sweep import (
@@ -178,7 +178,7 @@ from feedbax.jobs import (
     AutomaticRuns,
     StepGuards,
     JobConflict,
-    JobNotFound,
+    job_missing,
     StoreReads,
     host_absent,
     JobService,
@@ -1888,7 +1888,7 @@ class ProjectPlanService:
         with kept.lock:
             part = kept.steps.get(at)
         if part is None:
-            raise LookupError(f"The plan of revision {revision} has no step {step} in variant {variant}.")
+            raise Refused(PlanHasNoStep(at=Place(variant=variant, step=step)))
         return StudioPlanStepCompiled(
             project_id=self.folders.project_id(project_id), step=StudioPlanStepAddress(variant=variant, step_id=step),
             structure=part,
@@ -1901,7 +1901,7 @@ class ProjectPlanService:
         plan = self.folders.read_plan(project_id, revision=revision, steps={(variant, step)}).plan
         planned = next((item for item in plan.rows if item.key == key), None)
         if planned is None:
-            raise LookupError(f"The plan of revision {revision} has no run {row} of {step} in variant {variant}.")
+            raise Refused(PlanHasNoRun(at=Place(variant=variant, step=step, row=row)))
         project = plan.variant_projects.get(variant)
         authored = project.steps.get(step) if project is not None else None
         patched = {role for role, _ in patched_bindings(authored.sweep if authored is not None else None)}
@@ -1938,7 +1938,7 @@ class ProjectPlanService:
         with kept.lock:
             part = kept.steps.get(at)
         if part is None:
-            raise LookupError(f"The plan of revision {revision} has no step {step} in variant {variant}.")
+            raise Refused(PlanHasNoStep(at=Place(variant=variant, step=step)))
         return view.response(
             include_window_map=True, evaluation_tasks=self.jobs.registries.python_tasks, steps={at},
             planned=part.window_map,
@@ -2017,26 +2017,26 @@ class ProjectPlanService:
         view = ResultView(settled.store_path)
         ref = view.attempt_ref(job_id)
         if ref is None:
-            raise JobNotFound(job_id)
+            raise job_missing(job_id)
         try:
             receipt = view.read_receipt(ref)
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise JobConflict("The saved result receipt could not be authenticated.") from error
         if role not in _light_products(receipt):
-            raise JobNotFound(job_id)
+            raise job_missing(job_id)
         request = receipt.request.id
         nodes = [node for node in settled.plan.light_requests.values() if node.request_id == request]
         if nodes and view.authored_ref(request) == ref:
             try:
                 account = view.standing(request, ref)
             except (ValueError, KeyError) as error:
-                raise JobNotFound(job_id) from error
+                raise job_missing(job_id) from error
             if isinstance(account, str):
-                raise JobNotFound(job_id)
+                raise job_missing(job_id)
         else:
             nodes = self._nodes_showing(settled, receipt, view)
             if not nodes:
-                raise JobNotFound(job_id)
+                raise job_missing(job_id)
         return _SavedLightReceipt(
             settled, view.store, receipt, tuple(node for node in nodes if isinstance(node, PlannedElement)),
         )
@@ -2087,7 +2087,7 @@ class ProjectPlanService:
                 files = {entry.relative_path: entry.object for entry in store.get_tree(content).files}
                 selected = files.get(member)
                 if selected is None:
-                    raise JobNotFound(job_id)
+                    raise job_missing(job_id)
                 media_type = guess_type(member)[0] or "application/octet-stream"
                 policy = None
                 if member == REPORT_HTML_NAME:
@@ -2097,7 +2097,7 @@ class ProjectPlanService:
                     policy = report_content_security_policy(script.sha256 if script is not None else None)
                 return SavedLightProduct(store.get_object(selected), media_type, policy)
             if (role, member) not in {(TABLE_ROLE, "table.json"), (PLOTLY_FIGURE_ROLE, "figure.json")}:
-                raise JobNotFound(job_id)
+                raise job_missing(job_id)
             request = read_effective_request(receipt, store.get_object)
             if not isinstance(request.spec, RenderRequestSpec):
                 raise ValueError("Expected a saved view request.")
@@ -2127,7 +2127,7 @@ class ProjectPlanService:
     ) -> tuple[_SavedLightReceipt, ReceiptProduct]:
         saved = self._saved_light_receipt(project, revision, job_id, role)
         if not saved.receipt.request.id.startswith(("analyze:", "synthesize:")):
-            raise JobNotFound(job_id)
+            raise job_missing(job_id)
         try:
             product, = saved.receipt.products[role]
         except (TypeError, ValueError, KeyError) as error:
@@ -2180,7 +2180,7 @@ class ProjectPlanService:
     ) -> StudioOperationDatasetPage:
         with self._operation_dataset(project, revision, job_id, role) as (dataset, descriptor):
             if field not in descriptor.variables and field not in descriptor.coords:
-                raise JobNotFound(field)
+                raise Refused(DatasetFieldMissing(field=field))
             shape = descriptor.shape(field)
             total = prod(shape)
             stop = min(total, offset + limit)
@@ -2347,7 +2347,7 @@ class ProjectPlanService:
         key = RunKey(body.key.variant, body.key.step, body.key.row)
         run = settled.plan.row(key)
         if not isinstance(run, PlannedRun) or run.kind != "evaluate":
-            raise JobNotFound(body.job_id)
+            raise job_missing(body.job_id)
         return settled, self.jobs.read_saved_evaluation_result(plan=settled, run=run, job_id=body.job_id)
 
     def evaluation_replay(
@@ -2375,18 +2375,20 @@ class ProjectPlanService:
         key = RunKey(body.key.variant, body.key.step, body.key.row)
         run = next((run for run in plan.runs if run.key == key and run.kind == "evaluate"), None)
         if run is None:
-            raise JobNotFound(body.job_id)
+            raise job_missing(body.job_id)
         try:
             result = self.jobs.read_evaluation_objective_attempt(
                 project=settled.project_id, store=settled.store_path, job_id=body.job_id, request_id=run.request_id,
             )
-        except JobNotFound:
+        except Refused as refused:
+            if not isinstance(refused.refusals[0], JobMissing):
+                raise
             return self._retained_evaluation_objective(project_id, body)
         try:
             raw = plan.requests[run.request_id]
             _, params, subject = decode_rollout_request(run.request_id, raw)
             if not isinstance(subject, ProductRef) or not isinstance(subject.select, UpdateSeriesMember):
-                raise JobNotFound(body.job_id)
+                raise job_missing(body.job_id)
             store = ImmutableArtifactBlobProvider(settled.store_path)
             objective = read_evaluation_objective(decode_evaluation_request(raw), store)
             if objective is None:
@@ -2417,12 +2419,12 @@ class ProjectPlanService:
             receipts = SuccessView(store)
             ref = receipts.attempt_ref(body.job_id)
             if ref is None:
-                raise JobNotFound(body.job_id)
+                raise job_missing(body.job_id)
             saved = receipts.read_receipt(ref)
             raw = store.get_object(saved.request.object)
             _, _, subject = decode_rollout_request(saved.request.id, raw)
             if not isinstance(subject, ProductRef) or not isinstance(subject.select, UpdateSeriesMember):
-                raise JobNotFound(body.job_id)
+                raise job_missing(body.job_id)
             (bound,) = saved.inputs["subject"]
             producer = bound.evaluation_subject
             if producer is None or producer.producer.id != subject.request_id:

@@ -77,7 +77,7 @@ test('a refused save leaves a figure\'s names and choices as they were', async (
   const { group } = (await catalog()).figure_inputs!.states;
   await expect(field).toHaveText(x);
   await page.route((url) => url.pathname === path, (route) => route.request().method() === 'PATCH'
-    ? route.fulfill({ status: 422, json: { detail: 'The test refuses this save' } }) : route.fallback());
+    ? route.fulfill({ status: 422, json: { refusals: [{ code: 'invalid_payload', detail: 'The test refuses this save' }] } }) : route.fallback());
   await pick(field, y);
   await expect(field).toHaveAccessibleDescription('The test refuses this save');
   await expect(field).toHaveText(x);

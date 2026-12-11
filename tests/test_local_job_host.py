@@ -862,11 +862,11 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
     hidden_stop = client.post("/api/jobs/stop", json={"job_ids": [consumer.id], "mode": "force"})
     assert hidden_stop.status_code == 202, hidden_stop.text
     assert hidden_stop.json()[0]["error"]["code"] == "unknown_job"
-    assert client.post(f"/api/jobs/{consumer.id}/seen").status_code == 404
+    assert client.post(f"/api/jobs/{consumer.id}/seen").status_code == 422
     hidden_resume = client.post(
         f"/api/jobs/{consumer.id}/resume", json={"token": "internal-resume"}
     )
-    assert hidden_resume.status_code == 404
+    assert hidden_resume.status_code == 422
     wait_until(lambda: stop_ready.exists() or job_row(host, producer)["outcome"])
     assert stop_ready.exists(), job_row(host, producer)
     stopping = client.post("/api/jobs/stop", json={"job_ids": [producer], "mode": "checkpoint"})
@@ -991,7 +991,7 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
         (candidate, stage) for job, _, candidate, stage in _rejections(host) if job == visible_consumer.id
     ] == [(mismatched.id, "continuation")]
     public = {job: client.get(f"/api/jobs/{job}/events") for job in (continued, visible_consumer.id, consumer.id)}
-    assert public[consumer.id].status_code == 404, public[consumer.id].text
+    assert public[consumer.id].status_code == 422, public[consumer.id].text
     assert public[visible_consumer.id].json()["events"]
     listed = client.get("/api/jobs", params={"project": project})
     assert listed.status_code == 200, listed.text

@@ -22,7 +22,7 @@ test('Load reports every problem of a model file at the Model picker, and shows 
         { kind: 'unexpected_slot', replica: '0', address: 'controller.extra', detail: 'not in the Model' },
         { kind: 'mismatched_slot', replica: '1', address: 'readout.weight', detail: 'shape (2, 8) ≠ (2, 4)' },
       ] } };
-      return route.fulfill({ status: 422, json: result });
+      return route.fulfill({ json: result });
     }
     const name = url.searchParams.get('name')!;
     const [file] = await loadedModelImported(name, url.searchParams.get('model')!);

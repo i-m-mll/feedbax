@@ -100,7 +100,7 @@ from feedbax.contracts.project_inputs import (
 )
 from feedbax.contracts import refusal as refusal_codes
 from feedbax.contracts.outputs import store_only_readers
-from feedbax.contracts.refusal import Place, Refusal, declared_refusals
+from feedbax.contracts.refusal import PlanHasNoStep, Place, Refusal, Refused, declared_refusals
 from feedbax.contracts.project_resolution import (
     FILE_READERS,
     PINNED_READERS,
@@ -1327,6 +1327,8 @@ class ProjectPlan:
     def closure(self, at: tuple[str, str]) -> tuple[tuple[str, str], ...]:
         """``at`` and the steps it reads, each after the steps it reads: the steps compiling ``at`` compiles."""
         found: dict[tuple[str, str], None] = {}
+        if (project := self.variant_projects.get(at[0])) is None or at[1] not in project.steps:
+            raise Refused(PlanHasNoStep(at=Place(variant=at[0], step=at[1])))
 
         def visit(step: tuple[str, str], chain: tuple[tuple[str, str], ...]) -> None:
             if step in found:

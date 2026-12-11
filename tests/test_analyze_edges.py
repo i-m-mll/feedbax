@@ -79,7 +79,7 @@ def test_split_and_merge_are_refused_for_a_shared_document(studio):
     before = _snapshot(client)["project"]
     assert folders.read_plan(PROJECT, revision=None).regroup_refused == {"analyze", "again"}
     refused = _command(client, {"kind": "split", "member": "analyze", "elements": ["profile"]}, status=422)
-    assert "shared" in refused["detail"]
+    assert "shared" in refused["refusals"][0]["detail"]
     _command(client, {"kind": "merge", "member": "analyze", "others": ["again"]}, status=422)
     assert _snapshot(client)["project"] == before
 

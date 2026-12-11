@@ -16,7 +16,8 @@ from feedbax.jobs import ActivityEntry
 from feedbax.web.api import jobs
 from feedbax.web.services.job_activity import HostEvent
 from feedbax.web.services.plan_step_events import PlanStepEvents
-from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderNotFound
+from feedbax.contracts.refusal import ProjectMissing, Refused
+from feedbax.web.services.project_folder import ProjectFolderInvalid
 from tests.support.event_stream import frames_of, frames_until
 from tests.support.hang import HANG_SECONDS
 
@@ -53,7 +54,7 @@ class _FolderObservations:
 
     def fingerprint(self, project_id):
         if project_id not in self.revisions:
-            raise ProjectFolderNotFound(project_id)
+            raise Refused(ProjectMissing(project=project_id))
         return self.fingerprints[project_id]
 
     def revision(self, project_id):

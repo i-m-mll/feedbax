@@ -17,9 +17,10 @@ async function readAtCurrent(request: APIRequestContext, projectPath: string, pa
   for (;;) {
     const response = await request.post(projectPath + path, { data: { ...body, revision } });
     if (response.status() === 409) {
-      const { detail } = await response.json() as { detail: { current?: string } };
-      if (detail.current && detail.current !== revision) {
-        revision = detail.current;
+      const { refusals } = await response.json() as { refusals: { current?: string }[] };
+      const current = refusals.find((refusal) => refusal.current !== undefined)?.current;
+      if (current && current !== revision) {
+        revision = current;
         continue;
       }
     }

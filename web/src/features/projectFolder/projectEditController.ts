@@ -1,4 +1,4 @@
-import { isHttpConflict, isRefusal, isServiceFailure, isUnanswered } from '@/api/request';
+import { answerKind, isServiceFailure, isUnanswered } from '@/api/request';
 import { studioName } from '@/components/activity/studioVocabulary';
 import { canonicalJsonV2 } from '@/utils/canonicalJsonV2';
 import type {
@@ -163,7 +163,7 @@ export function projectRead<T>(editor: ProjectEditController, revision: string, 
       try {
         return await read(signal);
       } catch (error) {
-        if (isHttpConflict(error)) {
+        if (answerKind(error) === 'conflict') {
           signal.throwIfAborted();
           await editor.reconcileRead(revision);
           signal.throwIfAborted();
@@ -171,7 +171,7 @@ export function projectRead<T>(editor: ProjectEditController, revision: string, 
         throw error;
       }
     },
-    retry: (attempt: number, error: Error) => isUnanswered(error) || attempt === 0 && isHttpConflict(error),
+    retry: (attempt: number, error: Error) => isUnanswered(error) || attempt === 0 && answerKind(error) === 'conflict',
   };
 }
 
@@ -597,7 +597,7 @@ export class ProjectEditController {
       try {
         return await operation(this.saved);
       } catch (error) {
-        if (isHttpConflict(error) || isServiceFailure(error)) await this.refresh().catch(() => undefined);
+        if (answerKind(error) === 'conflict' || isServiceFailure(error)) await this.refresh().catch(() => undefined);
         throw error;
       }
     });
@@ -664,7 +664,7 @@ export class ProjectEditController {
       }
       return savedEdit;
     } catch (error) {
-      if (isRefusal(error)) return { status: 'refused', error };
+      if (answerKind(error) === 'refused') return { status: 'refused', error };
       throw error;
     }
   }
@@ -800,7 +800,7 @@ export class ProjectEditController {
       } catch (error) {
         this.abort.signal.throwIfAborted();
         const ambiguous = isServiceFailure(error);
-        if (ambiguous || isHttpConflict(error)) {
+        if (ambiguous || answerKind(error) === 'conflict') {
           const latest = await this.refresh().catch(() => undefined);
           if (ambiguous && latest && achieved(latest, before)) {
             this.outsideBurst = undefined;
@@ -1019,7 +1019,7 @@ export class ProjectEditController {
     try {
       await this.flush();
     } catch (error) {
-      const delivered = isRefusal(error) || error === this.error || this.abort.signal.aborted ||
+      const delivered = answerKind(error) === 'refused' || error === this.error || this.abort.signal.aborted ||
         error instanceof ProjectEditConflictError && this.outside;
       if (!delivered) throw error;
     }
@@ -1196,7 +1196,7 @@ export class ProjectEditController {
       }
       this.cancelSettle();
     } catch (error) {
-      if (isRefusal(error)) {
+      if (answerKind(error) === 'refused') {
         // A refused save cannot succeed on retry: it and the edits built on it are refused, each to its own gesture.
         this.cancelSettle();
         for (const pending of this.queued.splice(0)) pending.settle({ status: 'refused', error });
@@ -1204,7 +1204,7 @@ export class ProjectEditController {
         this.history = this.savedHistory;
       } else {
         this.error = error;
-        if (isHttpConflict(error)) await this.refresh();
+        if (answerKind(error) === 'conflict') await this.refresh();
       }
       throw error;
     } finally {

@@ -16,7 +16,8 @@ from feedbax.contracts.computation_validity import EvaluatePrefix
 from feedbax.contracts.jobs import StudioSavedEvaluationRead
 from feedbax.contracts.live_evaluate import LiveEvaluationObservation, ScoredEvaluationPoint
 from feedbax.contracts.project import Project
-from feedbax.jobs import JobConflict, JobNotFound, JobService, stream_events
+from feedbax.contracts.refusal import JobMissing, Refused
+from feedbax.jobs import JobConflict, JobService, stream_events
 from feedbax.persistence.array_container import ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
@@ -130,8 +131,9 @@ _Events.append = append
     assert [point.checkpoint.completed_updates for point in active_curve.points] == [2, 4]
     assert [point.total for point in active_curve.points] == [point["result"]["total"] for point in prefix]
     assert {"objective/total", "objective/terms/effort", "objective/coverage/effort"} <= checked
-    with pytest.raises(JobNotFound):
+    with pytest.raises(Refused) as missing:
         service.evaluation_objective(project, read.model_copy(update={"job_id": ordinary}))
+    assert isinstance(missing.value.refusals[0], JobMissing)
 
     store = ImmutableArtifactBlobProvider(plan.store_path)
     evidence = jobs.read_evaluation_objective_attempt(

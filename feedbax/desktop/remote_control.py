@@ -27,15 +27,16 @@ from feedbax.contracts.jobs import (
 )
 from feedbax.desktop.control import CONTROL_ROUTE, _LocalConnection
 from feedbax.host import HostError
+from feedbax.contracts.refusal import AnyRefusal, Refused
 from feedbax.host.protocol import JsonObject
-from feedbax.jobs import JobConflict, JobNotFound, JobService
-from feedbax.orchestration.session import ProviderUnreachable, SessionError
+from feedbax.jobs import JobConflict, JobService
+from feedbax.orchestration.session import SessionError
 from feedbax.orchestration.session_jobs import Delegation
 
 from feedbax.web.services.remote_runs import RemoteRunsOwner
 
 ROUTE = CONTROL_ROUTE + "/remote-runs"
-_Fault = Literal["conflict", "not_found", "session", "unreachable", "host"]
+_Fault = Literal["conflict", "refused", "session", "host"]
 
 
 class _Quote(StrictModel):
@@ -83,14 +84,15 @@ class _History(StrictModel):
     projects: list[str]
 
 
+_REFUSALS = TypeAdapter(list[AnyRefusal])
+
+
 def _fault(error: Exception) -> tuple[_Fault, str] | None:
     match error:
-        case JobNotFound():
-            return "not_found", str(error)
+        case Refused():
+            return "refused", _REFUSALS.dump_json(list(error.refusals)).decode()
         case JobConflict():
             return "conflict", str(error)
-        case ProviderUnreachable():
-            return "unreachable", str(error)
         case SessionError():
             return "session", str(error)
         case HostError():
@@ -104,7 +106,7 @@ def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Ca
     def answer(command: Callable[[], Any]) -> Any:
         try:
             return command()
-        except (JobNotFound, JobConflict, SessionError, HostError) as error:
+        except (Refused, JobConflict, SessionError, HostError) as error:
             fault = _fault(error)
             assert fault is not None
             return JSONResponse({"fault": fault[0], "detail": fault[1]}, status_code=409)
@@ -196,9 +198,8 @@ def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Ca
 
 
 _RAISE: dict[_Fault, Callable[[str], Exception]] = {
-    "not_found": JobNotFound,
+    "refused": lambda detail: Refused(*_REFUSALS.validate_json(detail)),
     "conflict": JobConflict,
-    "unreachable": ProviderUnreachable,
     "session": SessionError,
     "host": lambda detail: HostError(*detail.split("\n", 1)),
 }

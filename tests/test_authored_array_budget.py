@@ -20,9 +20,18 @@ def _matrix(size, diagonal=1.0):
 
 def _budget_problem(detail, file, path):
     assert file in detail
+    _budget_text(detail, path)
+
+
+def _budget_text(detail, path):
     assert path in detail
     assert "289 scalars" in detail and "256" in detail
     assert "rule" in detail and "content reference" in detail
+
+
+def _located_budget_problem(refusal, file, path):
+    assert refusal["at"]["file"].endswith(file)
+    _budget_text(refusal["detail"], path)
 
 
 @pytest.fixture
@@ -104,11 +113,11 @@ def test_untyped_document_settings_use_the_same_budget_on_patch_and_read(study):
 
     refused = patch(accepted.json(), _matrix(17))
     assert refused.status_code == 422, refused.text
-    _budget_problem(refused.json()["detail"], file, path)
+    _budget_problem(refused.json()["refusals"][0]["detail"], file, path)
     assert training.read_bytes() == saved
 
     raw["payload"]["settings"]["calibration"]["matrix"] = _matrix(17)
     training.write_text(json.dumps(raw))
     malformed = client.get(_URL)
     assert malformed.status_code == 422, malformed.text
-    _budget_problem(malformed.json()["detail"], file, path)
+    _located_budget_problem(malformed.json()["refusals"][0], file, path)

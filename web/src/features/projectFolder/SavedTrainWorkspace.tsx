@@ -5,7 +5,7 @@ import { editedRun, knownRun, namedRunOf, pendingRun, runOnceKnown } from './nam
 import { useStore } from 'zustand';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { approveSavedRun, fetchExecutionTargets, fetchStoppedCheckpoint, quoteSavedRun, runSavedTrain } from '@/api/jobs';
-import { isRefusal, isUnanswered, landsOnGesture } from '@/api/request';
+import { answerKind, isUnanswered, concernsProject } from '@/api/request';
 import { isStudioDefect, shownError } from '@/api/shownErrors';
 import {
   prepareCheckpointRuleEdit, prepareSubsetToRows, prepareTrainStart, useAuthoringCatalog,
@@ -1151,7 +1151,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     setRefusal(undefined);
   }
   function failed(cause: unknown, refuse?: (reason: string) => Refusal | undefined) {
-    const refused = landsOnGesture(cause) && refuse?.(shownError(cause));
+    const refused = !concernsProject(cause) && refuse?.(shownError(cause));
     if (refused) setRefusal(refused);
     else commandFailed(cause);
   }
@@ -1162,7 +1162,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     return {
       clear: settled,
       fail: (cause, land) => {
-        if (land && landsOnGesture(cause)) land(shownError(cause));
+        if (land && !concernsProject(cause)) land(shownError(cause));
         else failed(cause, refuseStep(stepId));
       },
     };
@@ -2399,7 +2399,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     bindStudioCommand('rename', () => {
       void perform(async () => {
         // A refused pending save already went back to the gesture that made it.
-        const revision = await editor.flush().catch((cause: unknown) => { if (isRefusal(cause)) return undefined; throw cause; });
+        const revision = await editor.flush().catch((cause: unknown) => { if (answerKind(cause) === 'refused') return undefined; throw cause; });
         if (revision === undefined) return;
         setRename({ name: editor.getSnapshot().configuration.project, revision });
       });

@@ -243,7 +243,7 @@ def test_the_follower_recovers_from_one_unexpected_error(local_host, tmp_path, m
             response = studio.get("/api/jobs")
             return response if response.status_code == 503 else None
 
-        assert "one bad event" in wait_until(failing).json()["detail"]["message"]
+        assert wait_until(failing).json()["refusals"][0]["code"] == "job_activity_stopped"
         seen.set()
 
         def recovered():
@@ -285,7 +285,7 @@ def test_reads_recover_as_soon_as_a_quiet_host_answers_again(local_host, tmp_pat
                 response = studio.get("/api/jobs")
                 return response if response.status_code == 503 else None
 
-            assert wait_until(failing).json()["detail"]["code"] == "disconnected"
+            assert wait_until(failing).json()["refusals"][0]["host_code"] == "disconnected"
             down.clear()
             # No event wakes the follower here, so recovery while follow waits are held means its first page was a probe.
             assert wait_until(lambda: studio.get("/api/jobs").status_code == 200)
@@ -327,4 +327,4 @@ def test_a_runs_events_are_its_own_in_order_over_every_page(local_host, tmp_path
         assert reply.status_code == 200, reply.text
         assert [event["cursor"] for event in reply.json()["events"]] == expected
         assert reply.json()["cursor"]["instance"] == studio.app.state.journal.instance
-        assert studio.get(f"/api/jobs/{hidden.id}/events").status_code == 404
+        assert studio.get(f"/api/jobs/{hidden.id}/events").status_code == 422

@@ -25,16 +25,15 @@ from feedbax.contracts.project import Differences, ProjectValueEdit, Sha256, app
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.project_io import PROJECT_DECLARATION_SUFFIX, TextProject, TextProjectExternalInputs
 from feedbax.contracts.project_resolution import BaseReaders, RunKey
+from feedbax.contracts.refusal import ProjectFolderReplaced, ProjectMissing, Refused
 from feedbax.contracts.stored_model import StoredModelDocument, model_keyed_collection, model_member_order
 from feedbax.contracts.studio_project import StudioProjectDocument, StudioProjectSnapshot
 from feedbax.project_environment import PackageAvailability
 from feedbax.examples import ShippedExample
 from feedbax.project_folder import (
-    ProjectFileExists as ProjectFileExists,
     ProjectFolder,
     ProjectFolderLocation,
     ProjectFolderInvalid as ProjectFolderInvalid,
-    ProjectFolderNotFound as ProjectFolderNotFound,
     SettledProjectPlan as SettledProjectPlan,
     check_revision,
     model_edit_source,
@@ -87,7 +86,9 @@ class ProjectFolderService(ProjectFolder):
     def _folder(self, project_id: str) -> ProjectFolderLocation:
         try:
             return super()._folder(project_id)
-        except ProjectFolderNotFound:
+        except Refused as refused:
+            if not isinstance(refused.refusals[0], ProjectMissing):
+                raise
             location = next((found for found in self._recorded_folders() if found.project_id == project_id), None)
             if location is None:
                 raise
@@ -129,14 +130,14 @@ class ProjectFolderService(ProjectFolder):
         try:
             path = folder.parent.resolve(strict=True) / folder.name
         except FileNotFoundError as error:
-            raise ProjectFolderNotFound(str(folder)) from error
+            raise Refused(ProjectMissing(project=folder.name)) from error
         except (OSError, RuntimeError, ValueError) as error:
             raise ProjectFolderInvalid(str(error)) from error
         location = ProjectFolderLocation.selected(path)
         if location.path == self.root:
             raise ProjectFolderInvalid("Choose an individual Studio project folder.")
         if expected_inode is not None and location.inode != expected_inode:
-            raise ProjectFolderNotFound("The saved project folder was replaced")
+            raise Refused(ProjectFolderReplaced())
         if not os.access(location.path, os.R_OK | os.W_OK | os.X_OK):
             raise ProjectFolderInvalid("The selected project folder must be readable and writable.")
         return location

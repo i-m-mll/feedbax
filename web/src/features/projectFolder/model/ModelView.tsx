@@ -7,7 +7,7 @@ import { componentsQuery } from '@/api/components';
 import {
   modelEditRefusal, projectModelFields, readAttachmentDefaults, readEvaluateModel, readModelProjection, reviewModelConnections,
 } from '@/api/projectFolders';
-import { isRefusal } from '@/api/request';
+import { answerKind } from '@/api/request';
 import { shownError } from '@/api/shownErrors';
 import { StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
 import {
@@ -463,7 +463,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
    * Why an evaluation's Model cannot be drawn: the service refused the read, or the Problem that leaves it no Model.
    * It lands on the Model picker, and the view shows the read document.
    */
-  const refused = evaluate && isRefusal(attachments.error) ? shownError(attachments.error)
+  const refused = evaluate && answerKind(attachments.error) === 'refused' ? shownError(attachments.error)
     : evaluate && attachments.data && !attachments.data.resolved_model ? attachments.data.problems?.[0] && studioProblemDetail(attachments.data.problems[0]) : undefined;
   /** A selected value's Model is the one its runs read; what it removes from the document is drawn as a ghost. */
   const shownModel = evaluate && !refused ? effectiveModel : valueRuns && projection.data?.resolved_model || model?.value;

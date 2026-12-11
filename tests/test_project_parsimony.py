@@ -292,7 +292,7 @@ def test_train_refuses_invalid_rule_and_scalar_edits_and_locates_seeded_values(t
             })
             assert refused.status_code == 422, refused.text
             assert "files" not in refused.json()
-            reason = refused.json()["detail"]
+            reason = refused.json()["refusals"][0]["detail"]
             assert reason and f"prices.{field}" not in reason
             assert step.read_bytes() == original
 

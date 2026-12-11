@@ -92,7 +92,7 @@ test('Mounted saved Train runs a canonical successor through Jobs', { tag: '@job
   await runButton.click();
   const conflict = await stale;
   expect(conflict.status()).toBe(409);
-  expect(await conflict.json()).toMatchObject({ detail: { resource: 'project', current: edited!.revision } });
+  expect(await conflict.json()).toMatchObject({ refusals: [{ code: 'revision_changed', resource: 'project', current: edited!.revision }] });
   await expect(page.getByText('Project changed before this edit.', { exact: true }).first()).toBeVisible();
   const staleJobs = await request.get(`/api/jobs?project=${id}`);
   expect(staleJobs.ok(), await staleJobs.text()).toBe(true);
@@ -354,7 +354,7 @@ test('Saved Train compares authenticated receipts after a partial run and stoppe
   await captureStudioWindow(page, info, 'saved-train-loss-comparison');
 
   await page.route(`**/api/jobs/${firstJob}/training-metrics?**`, (route) =>
-    route.fulfill({ status: 409, json: { detail: 'The completed Train metric history is unreadable.' } }));
+    route.fulfill({ status: 409, json: { refusals: [{ code: 'job_conflict', detail: 'The completed Train metric history is unreadable.' }] } }));
   await page.reload();
   await select('train');
   await openResultsSlot(page);

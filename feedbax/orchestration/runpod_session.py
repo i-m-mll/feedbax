@@ -14,6 +14,7 @@ from uuid import UUID
 
 from pydantic import Field, field_validator, model_validator
 
+from feedbax.contracts.refusal import Refused
 from feedbax.contracts import strict_json
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.strict_json import strict_json_loads, strict_model_validate_json
@@ -253,7 +254,7 @@ class RunPodSessionProvider:
             )
         except SessionOpeningFailed:
             raise
-        except (SessionError, OSError, RepoSnapshotError, ValueError) as error:
+        except (SessionError, Refused, OSError, RepoSnapshotError, ValueError) as error:
             raise SessionOpeningFailed(f"RunPod realization failed: {error}") from error
 
     def _realize(
