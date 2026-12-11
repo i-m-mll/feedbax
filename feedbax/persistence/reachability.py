@@ -16,12 +16,7 @@ from feedbax.contracts.artifact_custody import (
     ContentRetentionTarget,
     ContentTreeRef,
 )
-from feedbax.contracts.effective_success import (
-    INDEX_REF,
-    Success,
-    SuccessIndex,
-    decode_success_index,
-)
+from feedbax.contracts.effective_success import Success, read_attempt_ref
 from feedbax.contracts.dataset import DatasetProductRef
 from feedbax.contracts.side_run import SIDE_RUN_REFS, SideRunRecord
 from feedbax.contracts.store_closure import (
@@ -36,6 +31,7 @@ from feedbax.persistence.artifact_custody import (
     _manifest_reference_key,
     _read_store_document,
 )
+from feedbax.persistence.committed import ATTEMPT_REFS, Attempts, run_receipt
 from feedbax.persistence.content_retention import (
     ContentRetentionError,
     _inventory_stats,
@@ -107,17 +103,19 @@ def object_target(ref: ContentObjectRef) -> ContentRetentionTarget:
 
 
 def _success_roots(
-    snapshot: ReceiptClosure,
-    value: dict,
+    closure: ReceiptClosure,
+    attempts: Attempts,
+    accepted: dict[str, datetime],
     gaps: list[str],
     *,
     include_history: bool = False,
 ) -> Iterator[RootObservation]:
-    index = decode_success_index(value)
-    closure = snapshot.committed(index)
+    """The receipts of committed attempts as roots: with ``include_history`` every attempt's newest receipt and its
+    earlier custody receipts, each with its ancestry; otherwise each receipt a committed result supersedes, kept from
+    when the result that supersedes it was accepted. A run ref is the root of a current result."""
     visitors = closure.visitors
     receipts: dict[str, tuple[ContentObjectRef, Success]] = {}
-    for attempt, newest in index.attempt_refs().items():
+    for attempt, newest in attempts.refs.items():
         try:
             if visitors is not None:
                 visitors.object(newest)
@@ -128,53 +126,31 @@ def _success_roots(
         except (ValueError, OSError) as error:
             gaps.append(f"successful attempt {attempt}: {error}")
 
-    def receipt_at(ref: ContentObjectRef) -> Success:
-        found = receipts.get(ref.sha256)
-        if found is None or found[0] != ref:
-            raise ContentRetentionError(f"committed receipt is unavailable: {ref.sha256}")
-        return found[1]
-
     def targets(ref: ContentObjectRef) -> tuple[ContentRetentionTarget, ...]:
         selection = StoreClosureRef(roots=(ReceiptRoot(receipt=ref),), include_ancestry=True)
         return tuple(object_target(item) for item in closure.walk(selection))
 
-    current: dict[str, ContentObjectRef] = {}
-    for key, ref in index.authored.items():
-        try:
-            if receipt_at(ref).request.id != key:
-                raise ContentRetentionError("authored ref points to a different request")
-            current[ref.sha256] = ref
-        except ContentRetentionError as error:
-            gaps.append(f"successful authored ref {key}: {error}")
-    for key, ref in index.effective.items():
-        try:
-            if receipt_at(ref).effective != key:
-                raise ContentRetentionError("effective ref points to different bindings")
-            current[ref.sha256] = ref
-        except ContentRetentionError as error:
-            gaps.append(f"successful effective ref {key}: {error}")
-    selected = (ref for ref, _ in receipts.values()) if include_history else current.values()
-    for ref in selected:
-        try:
-            attempt = receipt_at(ref).attempt
-            name = "success" if index.attempt_ref(attempt) == ref else "custody-success"
-            yield RootObservation(f"{name}:{attempt}", targets(ref))
-        except (ValueError, OSError) as error:
-            gaps.append(f"success {ref.sha256}: {error}")
+    if include_history:
+        for ref, receipt in receipts.values():
+            try:
+                name = "success" if attempts.attempt_ref(receipt.attempt) == ref else "custody-success"
+                yield RootObservation(f"{name}:{receipt.attempt}", targets(ref))
+            except (ValueError, OSError) as error:
+                gaps.append(f"success {ref.sha256}: {error}")
+        return
 
     superseded: set[tuple[str, bool]] = set()
     """Each superseded receipt, with the relation of the receipt that supersedes it. ``supersedes`` holds two
     relations: a later custody receipt of the same attempt (True), and a later result of the same request from another
     attempt (False). A receipt may be superseded once in each; twice in one is an error."""
     for ref, successor in receipts.values():
-        previous = successor.supersedes
-        when = index.accepted(ref)
-        if previous is None:
-            if when is not None:
-                gaps.append(f"success {successor.attempt}: timestamp has no predecessor")
+        if (previous := successor.supersedes) is None:
             continue
         try:
-            predecessor = receipt_at(previous)
+            found = receipts.get(previous.sha256)
+            if found is None or found[0] != previous:
+                raise ContentRetentionError(f"committed receipt is unavailable: {previous.sha256}")
+            predecessor = found[1]
             if predecessor.request.id != successor.request.id or previous == ref:
                 raise ContentRetentionError("supersession differs from the authored request")
             custody = predecessor.attempt == successor.attempt
@@ -184,16 +160,9 @@ def _success_roots(
                     else "two later results of its request from other attempts supersede one receipt"
                 )
             superseded.add((previous.sha256, custody))
-            if when is None and not include_history:
-                gaps.append(
-                    f"success {successor.attempt}: authoritative supersession time unavailable"
-                )
-            if not include_history:
-                yield RootObservation(
-                    f"superseded-success:{predecessor.attempt}",
-                    targets(previous),
-                    when,
-                )
+            yield RootObservation(
+                f"superseded-success:{predecessor.attempt}", targets(previous), accepted[successor.attempt],
+            )
         except (ValueError, OSError) as error:
             gaps.append(f"success {successor.attempt}: {error}")
 
@@ -235,9 +204,16 @@ def ref_root(
     retention_gaps: list[str],
     visitors: ClosureVisitors | None = None,
 ) -> RootObservation:
-    """The root one ref other than the proof index names; raises when it cannot be walked."""
+    """The root one ref names; raises when it cannot be walked. A run ref holds its result with its ancestry, unless an
+    import wrote it, which holds the selection it imported; an attempt ref is not a root."""
+    if name.startswith(f"{ATTEMPT_REFS}/"):
+        read_attempt_ref(value)
+        return RootObservation(f"ref:{name}", ())
     if value.get("schema_version") == STORE_CLOSURE_REF_SCHEMA:
-        closure = closures.walk(read_store_closure_ref(value))
+        selection = read_store_closure_ref(value)
+        if name.startswith("runs/") and not selection.imported:
+            selection = selection.model_copy(update={"include_ancestry": True})
+        closure = closures.walk(selection)
         return RootObservation(f"ref:{name}", tuple(object_target(item) for item in closure))
     if name == "plan" or name.startswith("runs/"):
         retention_gaps.append(f"ref {name}: plan or result root contract is unavailable")
@@ -257,7 +233,7 @@ def ref_root(
 
 
 def _side_run_root(
-    store: ImmutableArtifactBlobProvider, closures: ReceiptClosure, name: str, value: dict, index: dict | None,
+    store: ImmutableArtifactBlobProvider, closures: ReceiptClosure, name: str, value: dict, runs: dict[str, dict],
 ) -> RootObservation:
     """A side run keeps its record and the current result of its request."""
     (record,) = read_store_closure_ref(value).roots
@@ -265,8 +241,9 @@ def _side_run_root(
         raise ContentRetentionError("a side run's ref names its record object")
     targets = [object_target(record)]
     request = SideRunRecord.model_validate_json(store.get_object(record)).request_id
-    if index is not None and (receipt := decode_success_index(index).authored_ref(request)) is not None:
-        selection = StoreClosureRef(roots=(ReceiptRoot(receipt=receipt),), include_ancestry=True)
+    run = runs.get(request)
+    if run is not None and not (selection := read_store_closure_ref(run)).imported:
+        selection = StoreClosureRef(roots=(ReceiptRoot(receipt=run_receipt(selection).receipt),), include_ancestry=True)
         targets.extend(object_target(item) for item in closures.walk(selection))
     return RootObservation(f"side_run:{name.removeprefix(f'{SIDE_RUN_REFS}/')}", tuple(targets))
 
@@ -293,36 +270,67 @@ def manifest_root(ref: ContentManifestRef) -> RootObservation:
     )
 
 
+def _misplaced(closures: ReceiptClosure, name: str, value: dict) -> str | None:
+    """Why a run ref names a receipt of another request, if it does. An attempt ref that names a receipt of another
+    attempt is reported when its attempt's receipts are read."""
+    request = name.rsplit("/", 1)[1]
+    try:
+        selection = read_store_closure_ref(value)
+        if selection.imported or closures.receipt_at(run_receipt(selection).receipt).request.id == request:
+            return None
+    except (ValueError, OSError):
+        return None  # Reported when the ref is walked.
+    return f"successful authored ref {request}: authored ref points to a different request"
+
+
 def _store_refs(
     store: ImmutableArtifactBlobProvider,
-    custody: SuccessIndex | None,
     gaps: list[str],
     *,
     retention_gaps: list[str],
     include_history: bool = False,
     visitors: ClosureVisitors | None = None,
 ) -> Iterator[RootObservation]:
+    """Every ref's root, then the committed attempts' receipts as `_success_roots` gives them. Attempt refs are read
+    in the same listing."""
+    committed: dict[str, ContentObjectRef] = {}
+    accepted: dict[str, datetime] = {}
+    custody = Attempts(committed)
     closures = ReceiptClosure(store, visitors=visitors, custody=custody)
-    index = None
+    runs: dict[str, dict] = {}
     side_runs: dict[str, dict] = {}
+    checked: list[tuple[str, dict]] = []
     for name, path in ref_files(store):
         try:
             value = read_ref_file(store, name, path)[1]
-            if name == INDEX_REF:
-                index = value
-                yield from _success_roots(closures, value, gaps, include_history=include_history)
-                continue
             if name.startswith(f"{SIDE_RUN_REFS}/"):
                 side_runs[name] = value
                 continue
+            if name.startswith(f"{ATTEMPT_REFS}/"):
+                attempt = read_attempt_ref(value)
+                committed[name.removeprefix(f"{ATTEMPT_REFS}/")] = attempt.receipt
+                accepted[name.removeprefix(f"{ATTEMPT_REFS}/")] = attempt.accepted
+            elif name.startswith("runs/"):
+                runs[name.rsplit("/", 1)[1]] = value
+            checked.append((name, value))
+        except (ValueError, OSError) as error:
+            gaps.append(f"ref {name}: {error}")
+    snapshot = closures.committed(custody)
+    for name, value in checked:
+        if name.startswith("runs/") and (gap := _misplaced(snapshot, name, value)) is not None:
+            gaps.append(gap)
+        if name.startswith(f"{ATTEMPT_REFS}/"):
+            continue
+        try:
             yield ref_root(store, closures, name, value, retention_gaps=retention_gaps, visitors=visitors)
         except (ValueError, OSError) as error:
             gaps.append(f"ref {name}: {error}")
     for name, value in side_runs.items():
         try:
-            yield _side_run_root(store, closures, name, value, index)
+            yield _side_run_root(store, closures, name, value, runs)
         except (ValueError, OSError) as error:
             gaps.append(f"ref {name}: {error}")
+    yield from _success_roots(snapshot, custody, accepted, gaps, include_history=include_history)
 
     for path in manifest_ref_files(store):
         name = path.relative_to(store.root).as_posix()
@@ -362,12 +370,14 @@ def retention_roots(
 
 def _legacy_roots(
     store: ImmutableArtifactBlobProvider,
-    custody: SuccessIndex | None,
     now: datetime,
     *,
     retention_gaps: list[str],
 ) -> Iterator[RootObservation]:
-    committed = custody.attempt_refs() if custody is not None else {}
+    try:
+        committed = frozenset(os.listdir(store.root / "refs" / ATTEMPT_REFS))
+    except FileNotFoundError:
+        committed = frozenset()
     for _, root in retention_roots(_read_index(store), now, retention_gaps=retention_gaps, committed=committed):
         yield root
 
@@ -384,16 +394,11 @@ def store_roots(
     """Observe stored root authorities. Without the Store lock, the caller reads again under it if a retirement ran."""
     if os.path.lexists(store.root / "jobs"):
         errors.append("Store jobs namespace has no supported root contract")
-    try:
-        custody = decode_success_index(store.read_ref(INDEX_REF))
-    except (ValueError, OSError):
-        custody = None  # Reported when the index is read as a root.
     readers: tuple[Callable[[], Iterator[RootObservation]], ...] = (
         lambda: _store_refs(
-            store, custody, errors, retention_gaps=retention_gaps, include_history=include_history,
-            visitors=visitors,
+            store, errors, retention_gaps=retention_gaps, include_history=include_history, visitors=visitors,
         ),
-        lambda: _legacy_roots(store, custody, now, retention_gaps=retention_gaps),
+        lambda: _legacy_roots(store, now, retention_gaps=retention_gaps),
     )
     for read in readers:
         try:

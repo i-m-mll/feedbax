@@ -7,7 +7,7 @@ from feedbax.bin.project_commands import CommandOutput
 
 
 _FINDING_WORDS = {
-    "damaged_object": "Damaged", "check_incomplete": "Incomplete", "uncommitted_supersession_time": "Uncommitted",
+    "damaged_object": "Damaged", "check_incomplete": "Incomplete",
 }
 
 

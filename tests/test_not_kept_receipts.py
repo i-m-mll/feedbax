@@ -11,12 +11,13 @@ import pytest
 
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentRetentionTarget, ContentRootRecord
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
-from feedbax.contracts.effective_success import INDEX_REF, NotKeptProduct, Product, custody_pair, decode_success_index
+from feedbax.contracts.effective_success import NotKeptProduct, Product, custody_pair
 from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.request_refs import ContentRef, InputMember, ProductRef
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.dataset import Dataset, Variable
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.committed import CommittedResults, attempt_ref_name, attempt_value, run_ref_name, run_value
 from feedbax.persistence.canonical_evaluate import evaluation_manifest_id
 from feedbax.persistence.dataset import encode_dataset, publish_dataset
 from feedbax.persistence.reachability import measure_store
@@ -84,8 +85,7 @@ def test_a_not_kept_product_is_recorded_and_its_reader_carries_the_mark(fixture)
 
 
 def _closure(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef) -> set[str]:
-    index = decode_success_index(store.read_ref(INDEX_REF))
-    reached = ReceiptClosure(store, index).walk(StoreClosureRef(roots=(ReceiptRoot(receipt=ref),), include_ancestry=True))
+    reached = ReceiptClosure(store, CommittedResults(store)).walk(StoreClosureRef(roots=(ReceiptRoot(receipt=ref),), include_ancestry=True))
     return {item.sha256 for item in reached}
 
 
@@ -108,8 +108,7 @@ def test_retiring_a_not_kept_result_removes_its_receipt(fixture):
     planned = plan_retirement(store, selection)
     assert planned.refusals == ()
     apply_retirement(planned, planned.plan.id, reason="test", source="test")
-    index = decode_success_index(store.read_ref(INDEX_REF))
-    assert not index.attempts
+    assert not CommittedResults(store).attempt_refs()
     assert not store.object_path(fixture.producer.ref).exists()
     assert not store.object_path(fixture.descriptor).exists()
     assert check_store(store).findings == ()
@@ -165,7 +164,7 @@ def test_a_kept_receipt_is_the_same_attempt_and_its_not_kept_receipt_stays_commi
     measured = measure_store(store, now=datetime.now(UTC), keep_superseded_days=1)
     assert measured.gaps == ()
     names = {root.name for root in measured.roots}
-    assert {"success:producer-01", "superseded-success:producer-01"} <= names
+    assert {f"ref:{run_ref_name(not_kept.request.id)}", "superseded-success:producer-01"} <= names
 
 
 def test_retiring_a_kept_result_removes_both_its_receipts(fixture):
@@ -175,8 +174,7 @@ def test_retiring_a_kept_result_removes_both_its_receipts(fixture):
     planned = plan_retirement(store, selection)
     assert planned.refusals == ()
     apply_retirement(planned, planned.plan.id, reason="test", source="test")
-    index = decode_success_index(store.read_ref(INDEX_REF))
-    assert not index.attempts and not index.supersession_times
+    assert not CommittedResults(store).attempt_refs()
     assert not store.object_path(fixture.producer.ref).exists() and not store.object_path(kept.ref).exists()
     assert check_store(store).findings == ()
 
@@ -188,17 +186,22 @@ def test_no_other_receipt_of_an_attempt_stays_committed(fixture):
     assert not custody_pair(kept.receipt, kept.ref, fixture.producer.receipt)
 
 
-def test_store_check_reports_a_supersession_time_for_a_receipt_the_index_does_not_commit(fixture):
+@pytest.mark.parametrize("misplaced", ["run", "attempt"])
+def test_store_check_names_a_result_ref_that_names_another_requests_or_attempts_receipt(fixture, misplaced):
+    """Caught: a run ref or an attempt ref written by hand, or by a bug, naming another result's receipt, which every
+    reader would take as that request's or attempt's result."""
     store = fixture.store
-    _keep(fixture)
     assert check_store(store).findings == ()
-    value = store.read_ref(INDEX_REF)
-    stray = "ab" * 32
-    (when,) = value["supersession_times"].values()
-    times = {**value["supersession_times"], stray: when}
-    assert store.compare_and_swap_ref(INDEX_REF, expected=value, replacement={**value, "supersession_times": times})
-    (finding,) = check_store(store).findings
-    assert (finding.code, finding.address) == ("uncommitted_supersession_time", stray)
+    if misplaced == "run":
+        subject = fixture.producer.receipt.request.id
+        name, value = run_ref_name(subject), run_value(fixture.reader.ref)
+    else:
+        subject = "stray-01"
+        name, value = attempt_ref_name(subject), attempt_value(fixture.reader.ref, datetime.now(UTC))
+    assert store.compare_and_swap_ref(name, expected=store.read_ref(name), replacement=value)
+    findings = check_store(store).findings
+    assert findings and all(finding.code == "check_incomplete" for finding in findings)
+    assert any(subject in finding.detail for finding in findings)
 
 
 def _kept_producer(store: ImmutableArtifactBlobProvider, title: str, attempt: str, gain: float = 2.0) -> PublishedSuccess:
@@ -302,8 +305,7 @@ def test_an_attempts_custody_receipts_form_a_chain_that_retiring_it_removes_whol
     planned = plan_retirement(store, selection)
     assert planned.refusals == ()
     apply_retirement(planned, planned.plan.id, reason="test", source="test")
-    index = decode_success_index(store.read_ref(INDEX_REF))
-    assert not index.attempts and not index.supersession_times
+    assert not CommittedResults(store).attempt_refs()
     assert not any(store.object_path(ref).exists() for ref in chain)
     assert check_store(store).findings == ()
 
@@ -355,8 +357,7 @@ def test_a_packet_of_a_reader_whose_producer_was_released_carries_its_custody_an
     for ref in (reader.ref, producer.ref, release.released, *release.descriptors):
         assert packet.object_path(ref).exists()
     assert not packet.object_path(_object(output)).exists()
-    carried = decode_success_index(packet.read_ref(INDEX_REF))
-    assert carried.attempts == {"producer-01": release.released, "reader-01": reader.ref}
+    assert CommittedResults(packet).attempt_refs() == {"producer-01": release.released, "reader-01": reader.ref}
     assert check_store(packet).findings == ()
 
     import_packet(packet, keeper, packet_ref="packets/export", name="gain")
@@ -440,17 +441,21 @@ def _counted_store(tmp_path, *, selected: int, rest: int, history: int):
     return store, chosen
 
 
-def _counted(monkeypatch, store: ImmutableArtifactBlobProvider, plan) -> tuple[Counter[str], Counter[str]]:
+def _counted(
+    monkeypatch, store: ImmutableArtifactBlobProvider, plan, kind: str,
+) -> tuple[Counter[str], Counter[str]]:
     """What ``plan()``, then applying the plan it returns, read: Store objects by kind (receipt, other) and ref files
-    opened. Each also stats every entry under the job, checkpoint and execution refs once: asserted here, and left out
-    of the counts, since that floor grows by one per ref by design."""
+    opened. Each also stats every entry under the job, checkpoint and execution refs once, and a retirement every run
+    ref, which it finds by the receipt it names: asserted here, and left out of the counts, since that floor grows by
+    one per ref by design."""
     import os
     from pathlib import Path
 
     from feedbax.persistence import retirement
 
-    receipts = {ref.sha256 for ref in decode_success_index(store.read_ref(INDEX_REF)).attempts.values()}
-    families = [store.root / "refs" / family for family in ("jobs", "checkpoints", "execution")]
+    receipts = {ref.sha256 for ref in CommittedResults(store).attempt_refs().values()}
+    named = ("jobs", "checkpoints", "execution", *(("runs",) if kind == "retire" else ()))
+    families = [store.root / "refs" / family for family in named]
     reads: Counter[str] = Counter()
     original_object = ImmutableArtifactBlobProvider.get_object
     original_ref = retirement.read_ref_file
@@ -528,7 +533,7 @@ def _plan_reads(tmp_path, monkeypatch, kind: str, **sizes: int) -> tuple[Counter
         def plan():
             return plan_retirement(store, selection, summaries=summaries)
     plan()
-    return _counted(monkeypatch, store, plan)
+    return _counted(monkeypatch, store, plan, kind)
 
 
 @pytest.mark.parametrize("kind", ("release", "retire"))
@@ -557,7 +562,7 @@ def test_a_cold_plan_reads_each_committed_receipt_once_and_the_next_reads_none(t
     from feedbax.persistence.receipt_summaries import ReceiptSummaries
 
     store, chosen = _counted_store(tmp_path, selected=2, rest=3, history=2)
-    receipts = {ref.sha256 for ref in decode_success_index(store.read_ref(INDEX_REF)).attempts.values()}
+    receipts = {ref.sha256 for ref in CommittedResults(store).attempt_refs().values()}
     selected = {item.ref.sha256 for item in chosen}
     selection = Selection(selectors=("test",), attempts=(), releases={item.receipt.request.id: None for item in chosen})
     reads: Counter[str] = Counter()

@@ -12,7 +12,6 @@ from feedbax.contracts.jobs import ReplayTrial
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import DatasetProductRef
-from feedbax.contracts.effective_success import INDEX_REF
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import RunKey
@@ -422,7 +421,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     wrong_ref = store.bind_manifest(wrong_manifest.kind, wrong_manifest.id, wrong_manifest.model_dump_json().encode())
     source_evidence = read_result_evidence(store, raw_success.receipt)
     evidence = stage_evidence(store, source_evidence.model_copy(update={"attempt": attempt}))
-    before = store.read_ref(INDEX_REF)
+    before = SuccessView(store).attempt_refs()
     with pytest.raises(ValueError, match="states differ from accepted checkpoint coverage or trials"):
         publish_evaluate_success(
             attempt=attempt, request_id=raw_attempt["request"], project=plan.project_id,
@@ -430,7 +429,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
             receipt={"manifest_id": wrong_manifest.id, "manifest_sha256": wrong_ref.object.sha256},
             execution_evidence=evidence,
         )
-    assert store.read_ref(INDEX_REF) == before
+    assert SuccessView(store).attempt_refs() == before
     assert SuccessView(store).attempt_ref(attempt) is None
 
     restart(host)

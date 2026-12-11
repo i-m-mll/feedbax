@@ -1,7 +1,7 @@
 """What a Store says about its results, kept while what they read is unchanged.
 
-A kept value is a function of the Store objects it parsed, of the index entries it looked up, of the few files the
-Store keeps outside its objects, and of the Store's damage records. It is used again while each entry it looked up and
+A kept value is a function of the Store objects it parsed, of the result refs it looked up, of the few files the
+Store keeps outside its objects, and of the Store's damage records. It is used again while each ref it looked up and
 each file it read, its parsed objects included, stat the same and no damage has been recorded or cleared since. The
 objects it only checked for soundness are not looked at again. Which result is current is read on every request.
 """
@@ -51,13 +51,13 @@ if TYPE_CHECKING:
 
 type _FileState = tuple[int, ...] | None
 type _Source = Path | tuple[Literal["authored", "attempt"], str]
-"""A file the Store keeps outside its objects, or an entry of the success index: a request's authored receipt or an
-attempt's receipt."""
+"""A file the Store keeps outside its objects, or a ref of a committed result: a request's run ref or an attempt's
+ref."""
 
 
 @dataclass
 class _Reads:
-    """What one computation has read: each file's state and each index entry, from before the read."""
+    """What one computation has read: each file's state and each result ref, from before the read."""
 
     sources: dict[_Source, Any] = field(default_factory=dict)
     complete: bool = True
@@ -361,7 +361,8 @@ class ResultView(SuccessView):
             if isinstance(source, Path):
                 current = self.store.path_state(source)
             else:
-                ref = (self._index.authored_ref if source[0] == "authored" else self._index.attempt_ref)(source[1])
+                committed = self._committed
+                ref = (committed.authored_ref if source[0] == "authored" else committed.attempt_ref)(source[1])
                 current = ref.root if ref is not None else None
             if current != before:
                 return False

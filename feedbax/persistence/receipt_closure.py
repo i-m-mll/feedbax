@@ -10,8 +10,8 @@ from feedbax.contracts.effective_success import (
     BoundMember,
     Product,
     Products,
+    Committed,
     Success,
-    SuccessIndex,
     releasable as is_releasable,
     custody_pair,
     kept_form,
@@ -84,13 +84,14 @@ class ReceiptClosure:
     so ``visitors`` see those objects and array anchors in the first walk that reaches it."""
 
     def __init__(
-        self, store: ImmutableArtifactBlobProvider, index: SuccessIndex | None = None, *,
-        visitors: ClosureVisitors | None = None, custody: SuccessIndex | None = None,
+        self, store: ImmutableArtifactBlobProvider, index: Committed | None = None, *,
+        visitors: ClosureVisitors | None = None, custody: Committed | None = None,
     ) -> None:
         self.store = store
         self.index = index
+        """What a receipt must be committed by to be read; with none, any receipt is read."""
         self.custody = index if custody is None else custody
-        """The index whose newest receipt of each attempt states where its output is; ``index`` when given."""
+        """What states each attempt's newest receipt, which says where its output is; ``index`` when given."""
         self.visitors = visitors
         self._receipts: dict[str, tuple[ContentObjectRef, Success]] = {}
         self._requests: dict[str, DecodedRequest] = {}
@@ -110,7 +111,7 @@ class ReceiptClosure:
         """Read ``documents``, by digest, as Store objects: receipts of a generation planned and not yet written."""
         self._documents.update(documents)
 
-    def committed(self, index: SuccessIndex) -> "ReceiptClosure":
+    def committed(self, index: Committed) -> "ReceiptClosure":
         """A closure in the same snapshot that reads only receipts ``index`` commits, sharing what this one has
         derived from receipts."""
         closure = ReceiptClosure(self.store, index, visitors=self.visitors)
@@ -140,7 +141,7 @@ class ReceiptClosure:
             raise ValueError(f"No committed receipt for attempt {attempt!r}")
         receipt = self.receipt_at(ref)
         if receipt.attempt != attempt:
-            raise ValueError(f"Receipt differs from the indexed attempt {attempt!r}")
+            raise ValueError(f"Receipt differs from the committed attempt {attempt!r}")
         return ref, receipt
 
     def earlier_receipts(self, ref: ContentObjectRef) -> tuple[ContentObjectRef, ...]:
@@ -364,7 +365,7 @@ class ReceiptClosure:
         return ancestry
 
     def parts(self, ref: ContentObjectRef) -> ReceiptParts:
-        """What the receipt at ``ref`` names, read without the index: each part as `ReceiptParts` describes it."""
+        """What the receipt at ``ref`` names, read whether or not it is committed: each part as `ReceiptParts` describes it."""
         receipt = read_success_object(ref, self.read)
         own = [ref, *self._own(ref, receipt)]
         owned, held, inputs = self._ancestry(ref, receipt)

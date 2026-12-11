@@ -8,13 +8,14 @@ from hashlib import sha256
 import os
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.effective_success import INDEX_REF, decode_success_index, read_success_object
+from feedbax.contracts.effective_success import read_success_object
 from feedbax.contracts.store_check import AttemptScope, CheckResult, StoreCheckFinding, StoreScope
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.persistence.array_container import ArrayContainerError, TensorDigestError, verify_container_chunks
 from feedbax.persistence.artifact_custody import (
     _READ_CHUNK_SIZE, ImmutableArtifactBlobProvider, _open_blob_for_read, _require_identity,
 )
+from feedbax.persistence.committed import CommittedResults
 from feedbax.persistence.content_retention import _inventory_stats, _target_objects
 from feedbax.persistence.reachability import store_roots
 from feedbax.persistence.receipt_closure import ReceiptClosure
@@ -206,8 +207,8 @@ class _Check:
         ))
 
     def receipt(self, attempt: str) -> ContentObjectRef:
-        index = decode_success_index(self.store.read_ref(INDEX_REF))
-        if (ref := index.attempt_ref(attempt)) is None:
+        committed = CommittedResults(self.store)
+        if (ref := committed.attempt_ref(attempt)) is None:
             from feedbax.persistence.retirement import no_committed_receipt
 
             raise ValueError(no_committed_receipt(self.store, attempt))
@@ -215,7 +216,7 @@ class _Check:
         self.verify()
         if not self.sound[ref.sha256]:
             return ref
-        closure = ReceiptClosure(self.store, index, visitors=self.visitors)
+        closure = ReceiptClosure(self.store, committed, visitors=self.visitors)
         try:
             closure.receipt_for_attempt(attempt)
             selection = StoreClosureRef(roots=(ReceiptRoot(receipt=ref),), include_ancestry=True)
@@ -245,27 +246,7 @@ class _Check:
                     self.incomplete(root.name, str(error))
         for error in errors:
             self.incomplete(str(self.store.root), error)
-        self.supersession_times()
         self.retirements()
-
-    def supersession_times(self) -> None:
-        """Report each supersession time in the success index that names no committed receipt: neither an attempt's
-        newest receipt nor one of its earlier custody receipts."""
-        index = decode_success_index(self.store.read_ref(INDEX_REF))
-        unnamed = index.supersession_times.keys() - {ref.sha256 for ref in index.attempt_refs().values()}
-        if not unnamed:
-            return
-        closure = ReceiptClosure(self.store, index)
-        for ref in index.attempt_refs().values():
-            try:
-                unnamed.difference_update(earlier.sha256 for earlier in closure.earlier_receipts(ref))
-            except (ValueError, OSError):
-                continue  # A receipt the walk cannot read is reported by the walk.
-        for digest in sorted(unnamed):
-            self.findings.append(StoreCheckFinding(
-                code="uncommitted_supersession_time", address=digest, path=str(self.store._ref_path(INDEX_REF)),
-                detail="The success index records a supersession time for a receipt it does not commit.",
-            ))
 
     def retirements(self) -> None:
         """Read every retirement record, and report one whose commit was interrupted."""
@@ -317,7 +298,7 @@ def check_store(store: ImmutableArtifactBlobProvider, *, attempt: str | None = N
     with explicit_check(store):
         receipt = read_unlocked(store, read, settle)
         if attempt is None:
-            check.details(tuple(decode_success_index(store.read_ref(INDEX_REF)).attempt_refs().values()))
+            check.details(tuple(CommittedResults(store).attempt_refs().values()))
             scope = StoreScope(kind="store", verified_objects=check.verified_objects(), verified_bytes=check.verified_bytes())
         else:
             assert receipt is not None

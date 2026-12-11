@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from datetime import datetime
-from typing import Annotated, Literal, TypeGuard
+from typing import Annotated, Literal, Protocol, TypeGuard
 
 from pydantic import AwareDatetime, ConfigDict, Field, JsonValue, model_validator
 
@@ -40,9 +39,6 @@ from feedbax.contracts.request_refs import (
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.plugins.declarations import DistributionSource
-
-
-INDEX_REF = "proof/effective-successes-v1"
 
 
 class RequestObject(ReferenceValue):
@@ -415,44 +411,30 @@ class Success(ReferenceValue):
         return self
 
 
-class SuccessIndex(ReferenceValue):
-    schema_version: Literal["feedbax.proof.success-index.v1"] = "feedbax.proof.success-index.v1"
-    authored: dict[RequestId, ContentObjectRef] = Field(default_factory=dict)
-    effective: dict[EffectiveBindingId, ContentObjectRef] = Field(default_factory=dict)
-    attempts: dict[Name, ContentObjectRef] = Field(default_factory=dict)
-    supersession_times: dict[Sha256, AwareDatetime] = Field(
-        default_factory=dict,
-        exclude_if=lambda times: not times,
-    )
-
-    """`attempts` names each attempt's newest receipt, which states where its output is. The attempt's earlier
-    custody receipts, each superseded by one that differs only in its products' form (`custody_pair`), stay committed
-    behind it with their own supersession times; Store check reports a time that names no committed receipt."""
-
-    def authored_ref(self, request: RequestId) -> ContentObjectRef | None:
-        """The request's current receipt."""
-        return self.authored.get(request)
-
-    def attempt_ref(self, attempt: str) -> ContentObjectRef | None:
-        """The attempt's newest receipt."""
-        return self.attempts.get(attempt)
-
-    def attempt_refs(self) -> Mapping[str, ContentObjectRef]:
-        """Every attempt with its newest receipt."""
-        return self.attempts
-
-    def accepted(self, receipt: ContentObjectRef) -> datetime | None:
-        """When the receipt was accepted, where the Store records it."""
-        return self.supersession_times.get(receipt.sha256)
+ATTEMPT_REF_SCHEMA = "feedbax.attempt_ref.v1"
 
 
-def decode_success_index(value: dict[str, JsonValue] | None) -> SuccessIndex:
-    if value is None:
-        return SuccessIndex()
-    index = SuccessIndex.model_validate(value)
-    if index.model_dump(mode="json") != value:
-        raise ValueError("Successful-result index has an incomplete or noncanonical schema")
-    return index
+class AttemptRef(ReferenceValue):
+    """The value of ``refs/attempts/<attempt>``: the attempt's newest receipt, committed to this Store, and when the
+    attempt's result was first accepted here. A later receipt of the same attempt (a keep or a release) replaces
+    ``receipt`` and leaves ``accepted``."""
+
+    schema_version: Literal["feedbax.attempt_ref.v1"] = ATTEMPT_REF_SCHEMA
+    receipt: ContentObjectRef
+    accepted: AwareDatetime
+
+
+def read_attempt_ref(value: dict[str, JsonValue]) -> AttemptRef:
+    attempt = AttemptRef.model_validate(value)
+    if attempt.model_dump(mode="json") != value:
+        raise ValueError("Attempt ref is incomplete or noncanonical")
+    return attempt
+
+
+class Committed(Protocol):
+    """Which receipt is each attempt's newest, as a Store or a transfer states it."""
+
+    def attempt_ref(self, attempt: str) -> ContentObjectRef | None: ...
 
 
 def success_content_ref(content: ContentRef) -> ContentObjectRef | ContentTreeRef:
@@ -466,7 +448,7 @@ def success_content_ref(content: ContentRef) -> ContentObjectRef | ContentTreeRe
 
 
 class UncommittedReceipt(ValueError):
-    """The Store's committed index has no attempt for this receipt."""
+    """The Store commits no attempt to this receipt."""
 
 
 def kept_form(products: Products) -> Products:
@@ -517,21 +499,21 @@ def custody_pair(newer: Success, ref: ContentObjectRef, older: Success) -> bool:
 
 
 def read_committed_success(
-    index: SuccessIndex,
+    committed: Committed,
     ref: ContentObjectRef,
     read_object: Callable[[ContentObjectRef], bytes],
 ) -> Success:
-    """The receipt at ``ref`` when ``index`` commits it: its attempt's newest receipt, or one of that attempt's earlier
-    custody receipts."""
+    """The receipt at ``ref`` when ``committed`` commits it: its attempt's newest receipt, or one of that attempt's
+    earlier custody receipts."""
     receipt = read_success_object(ref, read_object)
-    at = index.attempt_ref(receipt.attempt)
+    at = committed.attempt_ref(receipt.attempt)
     while at != ref:
         newer = None if at is None else read_success_object(at, read_object)
         if newer is None or newer.supersedes is None:
-            raise UncommittedReceipt("Receipt has no attempt in this committed Store generation")
+            raise UncommittedReceipt("Receipt has no committed attempt in this Store")
         older = receipt if newer.supersedes == ref else read_success_object(newer.supersedes, read_object)
         if not custody_pair(newer, newer.supersedes, older):
-            raise UncommittedReceipt("Receipt has no attempt in this committed Store generation")
+            raise UncommittedReceipt("Receipt has no committed attempt in this Store")
         at = newer.supersedes
     return receipt
 

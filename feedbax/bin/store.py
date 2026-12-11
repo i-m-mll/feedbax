@@ -23,25 +23,22 @@ _PACKET_REF = "packets/export"
 def _export_selection(
     store: ImmutableArtifactBlobProvider, args: argparse.Namespace
 ) -> StoreClosureRef:
-    from feedbax.contracts.effective_success import (
-        INDEX_REF,
-        decode_success_index,
-        read_committed_success,
-    )
+    from feedbax.contracts.effective_success import read_committed_success
     from feedbax.contracts.request_refs import NamedMember, ProductRef
     from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
+    from feedbax.persistence.committed import CommittedResults
 
     if args.member is not None and args.product is None:
         raise ValueError("--member requires --product")
     with store._exclusive_lock(create=False):
-        index = decode_success_index(store.read_ref(INDEX_REF))
-        if (ref := index.attempt_ref(args.attempt)) is None:
+        committed = CommittedResults(store)
+        if (ref := committed.attempt_ref(args.attempt)) is None:
             from feedbax.persistence.retirement import no_committed_receipt
 
             raise ValueError(no_committed_receipt(store, args.attempt))
-        receipt = read_committed_success(index, ref, store.get_object)
+        receipt = read_committed_success(committed, ref, store.get_object)
         if receipt.attempt != args.attempt:
-            raise ValueError(f"Receipt differs from the indexed attempt {args.attempt!r}")
+            raise ValueError(f"Receipt differs from the committed attempt {args.attempt!r}")
 
     product = None
     if args.product is not None:
@@ -140,7 +137,6 @@ def _show_plan(planned: Planned, output: CommandOutput) -> None:
         f"{sum(len(item.files) for item in items)} files, "
         f"{sum(len(item.refs) for item in items)} refs, "
         f"{sum(len(item.retention) for item in items) + len(plan.import_roots)} retention records, "
-        f"{sum(len(item.index) for item in items)} index entries, "
         f"{sum(len(item.manifest_rows) for item in items)} manifest rows"
     )
     output.write(
@@ -150,10 +146,10 @@ def _show_plan(planned: Planned, output: CommandOutput) -> None:
         if item.wrote_nothing:
             detail = "wrote nothing"
         else:
-            restored = sum(entry.after is not None for entry in item.index)
+            restored = sum(entry.after is not None for entry in item.refs)
             detail = (
-                f"{len(item.index)} index entries{f' ({restored} restored)' if restored else ''}, "
-                f"{len(item.refs)} refs, {len(item.files)} files, {len(item.retention)} retention records"
+                f"{len(item.refs)} refs{f' ({restored} restored)' if restored else ''}, "
+                f"{len(item.files)} files, {len(item.retention)} retention records"
                 + (", receipt scanned for references" if item.scanned else "")
             )
         output.write(f"{item.attempt}\t{item.request or '-'}\t{detail}")

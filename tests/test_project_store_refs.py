@@ -38,7 +38,7 @@ def test_authored_store_retains_identity_refs_and_the_same_object_after_move(tmp
 
     store = ImmutableArtifactBlobProvider(load_text_project(root).store_path)
     identity = store.store_id
-    assert json.loads((store.root / "store.json").read_bytes()) == {"id": identity}
+    assert json.loads((store.root / "store.json").read_bytes()) == {"format": 2, "id": identity}
     assert store.compare_and_swap_ref(
         "fixtures/dataset", expected=None, replacement=binding.model_dump(mode="json")
     )
@@ -234,7 +234,7 @@ def test_reads_return_while_another_process_holds_the_store_lock(tmp_path):
     def reads():
         assert store.read_ref(run_ref_name(run)) == closure
         assert store.store_id
-        assert SuccessView(store)._expected is None
+        assert SuccessView(store).authored_ref(run) == receipt
         assert terminal_train_subject(store, run, read=lambda found, _run, _product: found) == receipt
         with pytest.raises(FileNotFoundError, match="No collected checkpoint"):
             read_train_job(store, "attempt")

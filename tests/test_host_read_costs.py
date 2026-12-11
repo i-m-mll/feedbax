@@ -390,9 +390,10 @@ def _standing_read(tmp_path: Path, monkeypatch, *, asked: int, others: int, hist
     first asked request also has a live attempt, queued behind a held job."""
     from hashlib import sha256
 
-    from feedbax.contracts.artifact_custody import ContentObjectRef
-    from feedbax.contracts.effective_success import INDEX_REF, SuccessIndex
+    from datetime import UTC, datetime
+
     from feedbax.host_evidence import _LAUNCH_READ
+    from feedbax.persistence.committed import attempt_ref_name, attempt_value, run_ref_name, run_value
     from feedbax.persistence.effective_success import SuccessView
 
     name = f"{asked}-{others}-{history}"
@@ -431,11 +432,14 @@ def _standing_read(tmp_path: Path, monkeypatch, *, asked: int, others: int, hist
         )
         host.admit(token("live"), [AdmissionItem(job.id, job) for job in (gate, live)], record={})
         wait_until(lambda: host.jobs(job_id=gate.id)[0]["state"] == "running")
-        ref = {job.id: ContentObjectRef((sha256(job.id.encode()).hexdigest(), 1)) for job in jobs}
-        ImmutableArtifactBlobProvider(root).compare_and_swap_ref(INDEX_REF, expected=None, replacement=SuccessIndex(
-            authored={request: ref[made[-1].id] for request, made in attempts.items()},
-            attempts=ref,
-        ).model_dump(mode="json"))
+        store = ImmutableArtifactBlobProvider(root)
+        ref = {job.id: store.store_object(job.id.encode()) for job in jobs}
+        for job, receipt in ref.items():
+            store.compare_and_swap_ref(
+                attempt_ref_name(job), expected=None, replacement=attempt_value(receipt, datetime.now(UTC)),
+            )
+        for request, made in attempts.items():
+            store.compare_and_swap_ref(run_ref_name(request), expected=None, replacement=run_value(ref[made[-1].id]))
         with monkeypatch.context() as patch:
             patch.setattr(SuccessView, "read_receipt", counted)
             reply = host.jobs_snapshot(
