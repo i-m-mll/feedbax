@@ -765,9 +765,18 @@ def test_plan_preserves_full_variant_lineage_and_named_subset_after_edit(study):
     }
     assert after.subsets == before.subsets and after.sources == before.sources
 
+    reselected = _patch(
+        client, edited.json()["revision"], "2", kind="document", name="selected", path="/payload/clauses/0/seed/0/id",
+    )
+    assert reselected.status_code == 200, reselected.text
+    narrowed = _read_plan(client, root, reselected.json())
+    assert {variant: narrowed.subsets[variant, "follow", "checkpoint"].members for variant in narrowed.variants} == {
+        variant: (RunKey(variant, "fit", "seed=2"),) for variant in narrowed.variants
+    }
+
     broken = _patch(
         client,
-        edited.json()["revision"],
+        reselected.json()["revision"],
         "missing",
         kind="step",
         name="follow",
