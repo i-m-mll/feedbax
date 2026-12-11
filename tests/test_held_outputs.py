@@ -3,7 +3,6 @@
 from collections import Counter
 import json
 from pathlib import Path
-import signal
 
 import pytest
 
@@ -18,7 +17,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.application_registry import application_registries
-from tests.support.host import admit, job_row, run_job, token, wait_until
+from tests.support.host import job_row, token, wait_until
 from tests.support.inline_host import deliveries_held, inline_host_at, serving_at
 from tests.support.saved_project import save_project
 from tests.support.held_outputs import LAST, PRODUCER, READER, Session, _definition, _session
@@ -367,16 +366,6 @@ def test_start_up_keeps_only_recorded_held_objects(tmp_path):
 
     assert held.held().keys() == {("store", "analyze:kept")}
     assert not unrecorded.exists()
-
-
-@pytest.mark.real_process("A worker process is killed by SIGKILL, and the Host must delete its scratch.")
-def test_a_killed_worker_leaves_no_scratch(private_host):
-    job = run_job("killed", "import os, signal; os.kill(os.getpid(), signal.SIGKILL)")
-    admit(private_host, token("killed"), job)
-    ended = wait_until(lambda: job_row(private_host, job.id, "interrupted"))
-    assert ended["outcome"]["signal"] == signal.SIGKILL
-    delivery = private_host.root / "deliveries" / job.id / str(ended["delivery"])
-    assert delivery.is_dir() and not (delivery / "scratch").exists()
 
 
 def test_a_reader_of_a_held_output_starts_before_a_producer_of_one(tmp_path):

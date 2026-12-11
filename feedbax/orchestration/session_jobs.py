@@ -56,6 +56,8 @@ class Delegation(SessionModel):
     run_keys: tuple[RunKey, ...]
     request_ids: tuple[RequestId, ...] | None = None
     files: dict[str, str] | None = None
+    """The saved project as frozen for the machine; removed once the delegation's runs are collected or its session
+    is closed (`_SNAPSHOT_ENDS`)."""
     local_store: str | None = None
     project_root: str | None = None
     environment: str | None = None
@@ -181,8 +183,27 @@ def _create_journal(driver: SessionDriver) -> None:
                 session TEXT NOT NULL, job TEXT NOT NULL, mode TEXT NOT NULL, reply TEXT,
                 PRIMARY KEY(session, job, mode)
             );
+            CREATE TRIGGER IF NOT EXISTS session_closed_snapshots AFTER UPDATE OF state ON sessions
+            WHEN json_extract(NEW.state, '$.phase') = 'closed' BEGIN
+                UPDATE session_delegations SET request=json_remove(request, '$.files')
+                WHERE session=NEW.id AND json_extract(request, '$.files') IS NOT NULL;
+            END;
             """
         )
+
+
+_SNAPSHOT_ENDS = f"""UPDATE session_delegations SET request=json_remove(request, '$.files')
+    WHERE session=? AND submission IS NOT NULL AND json_extract(request, '$.files') IS NOT NULL
+    AND NOT EXISTS (
+        SELECT 1 FROM json_each(submission, '$.items') item WHERE json_extract(item.value, '$.job_id') IS NOT NULL
+        AND NOT EXISTS (
+            SELECT 1 FROM session_custody c WHERE c.session=session_delegations.session
+            AND c.attempt=json_extract(item.value, '$.job_id')
+            AND json_extract(c.observed, '$.state') NOT IN ({", ".join(f"'{state}'" for state in LIVE_STATES)})
+        )
+    )"""
+"""Remove the project snapshot of each delegation of a session whose every admitted run has ended and been collected.
+The session's close removes the rest (the `session_closed_snapshots` trigger)."""
 
 
 _UNSETTLED_OPENINGS = """FROM session_openings a
@@ -670,4 +691,6 @@ class SessionJobs:
             if not live:
                 self.host.acknowledge_collection(str(attempt["id"]), ref.sha256)
             collected.append(CollectedAttempt(str(attempt["id"]), ref.sha256))
+        with self.driver.connection() as db:
+            db.execute(_SNAPSHOT_ENDS, (self.session_id,))
         return tuple(collected)

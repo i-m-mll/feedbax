@@ -400,7 +400,11 @@ def test_an_unused_backend_ends_and_the_next_command_starts_another_while_an_ope
                     ended = _backend_of(paths, pid, used)
                     ended_processes = _processes(ended)
                     command()
+                    temporary = set((paths.cache / "tmp").glob("b*"))
+                    assert len(temporary) == 2
                 wait_until(lambda: not any(process.is_running() for process in ended_processes))
+                # The ended backend's temporary folder goes with it; the open window's backend keeps its own.
+                wait_until(lambda: len(temporary & set((paths.cache / "tmp").glob("b*"))) == 1)
                 assert call(paths, "health", timeout=HANG_SECONDS)["pid"] == pid
                 command()
                 assert _backend_of(paths, pid, used) != ended

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import shutil
@@ -330,6 +331,13 @@ def test_session_rehearses_saved_train_and_evaluate_after_controller_exit(host, 
             project=project_id, store=destination_store, pending=pending,
         )} == pending
         assert not resumed.host.session_status()["pending"]
+        with driver.connection() as db:
+            (stored,) = db.execute(
+                "SELECT request FROM session_delegations WHERE session=?", (str(request.id),),
+            ).fetchone()
+        assert "files" not in json.loads(stored)
+        (listed,) = openings.visibility({request.id: driver.record(request.id)})
+        assert {row.job_id for row in listed.rows} == {train_id, evaluation_id}
         local_jobs = _jobs(host)
         for attempt in attempts:
             mirrored = held_activity(attempt, destination_store)

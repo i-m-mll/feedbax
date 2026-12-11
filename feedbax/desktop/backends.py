@@ -7,6 +7,7 @@ import http.client
 import logging
 import os
 import secrets
+import shutil
 import socket
 import stat
 import subprocess
@@ -299,10 +300,21 @@ class Backends:
                 idle_seconds=self._idle_seconds,
             )
             record.write(record_path)
+            # The backend's temporary files end with its process: each process starts with the folder empty, and the
+            # folder goes once the backend has ended.
+            temporary = self._paths.cache / "tmp" / f"b{endpoint.port}"
+
+            def clear_temporary() -> None:
+                if temporary.exists():
+                    shutil.rmtree(temporary)
+
+            scope.callback(clear_temporary)
 
             def spawn() -> subprocess.Popen:
                 fd, private_fd = listener.fileno(), channel.fileno()
-                env = os.environ | {ENVIRONMENT_VARIABLE: str(environment.root)}
+                clear_temporary()
+                temporary.mkdir(mode=0o700, parents=True)
+                env = os.environ | {ENVIRONMENT_VARIABLE: str(environment.root), "TMPDIR": str(temporary)}
                 env.pop("FEEDBAX_DESKTOP_RELEASE_ROOT", None)
                 return subprocess.Popen(
                     python_argv(
