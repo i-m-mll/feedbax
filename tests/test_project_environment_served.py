@@ -164,7 +164,7 @@ def test_studio_opened_on_a_uv_project_runs_its_package(tmp_path):
         problems = wait_until(studio.problems)
         packaged = {problem.get("package") for problem in problems if problem["code"] != "blocked_input"}
         assert packaged == {"environment_fixture"}, problems
-        assert len({(problem["code"], problem["detail"]) for problem in problems if placed(problem, "step") is None}) == 1
+        assert len({(problem["code"], problem["detail"]) for problem in problems if placed(problem, "step") is None}) == 1, json.dumps(problems)
         source.write_text(original)
         wait_until(lambda: studio.answering() and studio.problems() == [])
     finally:
