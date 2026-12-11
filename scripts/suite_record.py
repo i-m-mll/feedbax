@@ -6,6 +6,8 @@ was waited for; the profile's `cpu` adds the Hosts and job workers that left it.
 It fails when a test not marked `real_process` spawned a Host or a Studio server, naming the test, and when a
 worker's peak memory with its descendants exceeds what `admit` books for a worker of its group
 (`booked_worker_memory`); a worker that ran a `real_process` test is a real-process worker.
+It fails when the in-process tests' total wall time exceeds `MAX_WAITING_RATIO` times their total CPU time:
+a process-wide leak once made them wait 73% of their time unnoticed.
 Records go to the shared test cache unless `--out` names a directory.
 Arguments after `--` are passed to pytest, which is how a small selection is recorded.
 """
@@ -23,6 +25,16 @@ import time
 from typing import Any
 
 from scripts.full_suite import GROUPS, Group, booked_worker_memory, repo_root_from, shared_cache_root
+
+
+MAX_WAITING_RATIO = 1.5
+
+
+def waiting_ratio(profile: dict[str, Any]) -> float | None:
+    """The in-process tests' total wall time over their total CPU time; None when none used CPU."""
+    tests = [test for test in profile.get("tests", {}).values() if not test.get("real_process")]
+    cpu = sum(test.get("cpu_seconds", 0.0) for test in tests)
+    return sum(test["seconds"] for test in tests) / cpu if cpu > 0 else None
 
 
 def overbooked(profile: dict[str, Any], booked: dict[Group, int]) -> dict[str, tuple[int, int]]:
@@ -105,6 +117,7 @@ def main(argv=None) -> int:
     }
     profile.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
+    ratio = waiting_ratio(data)
     peaks = list(data.get("memory", {}).get("worker_peak_memory_bytes", {}).values())
     summary = {
         "wall_seconds": round(wall, 1),
@@ -114,6 +127,7 @@ def main(argv=None) -> int:
         "returncode": result.returncode,
         "max_worker_peak_gib": round(max(peaks, default=float("nan")) / 2**30, 2),
         "median_worker_peak_gib": round(statistics.median(peaks) / 2**30, 2) if peaks else float("nan"),
+        "waiting_ratio": None if ratio is None else round(ratio, 2),
         "profile": str(profile),
     }
     print(json.dumps(summary))
@@ -129,6 +143,12 @@ def main(argv=None) -> int:
         print("Workers exceeded the memory admit books for them:", file=sys.stderr)
         for worker, (peak, booking) in sorted(over.items()):
             print(f"  {worker}: {peak / 2**30:.2f} GiB, booked {booking / 2**30:.2f} GiB", file=sys.stderr)
+        failed = True
+    if ratio is not None and ratio > MAX_WAITING_RATIO:
+        print(
+            f"In-process tests waited: wall time is {ratio:.2f} times CPU time, above {MAX_WAITING_RATIO}.",
+            file=sys.stderr,
+        )
         failed = True
     return result.returncode or int(failed)
 
