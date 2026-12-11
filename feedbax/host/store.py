@@ -1350,7 +1350,9 @@ class Store:
                                 or (evaluate and job["edges"])
                                 or selected is None or producer.id != checkpoint.get("request_id")
                                 or updates != tuple(update for update in selected.coordinates if update in updates)
-                                or (updates != selected.coordinates and (held is not None or not payload.get("closure")))
+                                or (updates != selected.coordinates and (
+                                    pin.closure is None if held is not None else not payload.get("closure")
+                                ))
                             ):
                                 raise ValueError("Held Train checkpoints are pinned without a checkpoint edge.")
                             store = self._success_view(payload["manifest_root"]).store
@@ -2994,7 +2996,7 @@ class Store:
             facts = CurrentCheckpoints(self, view, job["project"]).host_facts(read.producer)
             results = resolve(read, view, facts)
             pin = (
-                checkpoint_pin(read, results, view, gaps=series_gaps(reference)) if evaluate or train
+                checkpoint_pin(read, results, view, gaps=series_gaps(reference), host=facts) if evaluate or train
                 else checkpoint_members(
                     read, results, member.key, view, facts, series=isinstance(reference.select, UpdateSeriesMember),
                 )

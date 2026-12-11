@@ -4,7 +4,7 @@ from copy import deepcopy
 import pytest
 
 from feedbax.planner.project_plan import RunKey
-from feedbax.contracts.effective_success import EvaluationSubjectValue, success_content_ref
+from feedbax.contracts.effective_success import EvaluationSubjectValue, HeldTrainSubject, success_content_ref
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.array_container import ArrayContainerReader
 from feedbax.persistence.effective_success import SuccessView
@@ -146,6 +146,13 @@ def test_evaluate_series_reads_current_family_label_without_renaming_the_request
     assert requests[0] == requests[1]
 
 
+def launched_held(host, job_id: str) -> HeldTrainSubject:
+    """The held Train checkpoints an Evaluate was admitted with."""
+    return HeldTrainSubject.model_validate(
+        host.jobs(job_id=job_id, include_launch=True)[0]["launch"]["payload"]["canonical_request"]["held"],
+    )
+
+
 def test_saved_series_settles_late_partial_and_all_gap_results(inline_host, trained, tmp_path, monkeypatch):
     store_path, first, producer, finished = trained
     registry = new_application_registry_bundle()
@@ -173,11 +180,11 @@ def test_saved_series_settles_late_partial_and_all_gap_results(inline_host, trai
             row if (row := job_row(inline_host, item.job_id))["outcome"] is not None else None
         ))
         assert row["state"] == "succeeded", row["outcome"]
-        selection = row["edges"][0]["binding"]["checkpoint_selection"]
-        assert selection["requested"] == expected
+        held = launched_held(inline_host, item.job_id)
+        assert [source.pointer.completed_updates for source in held.checkpoints] == observed
         gaps = [{"update": update, "reason": "checkpoint_unavailable"} for update in expected if update not in observed]
-        assert selection["gaps"] == gaps
-        assert selection["closure"] == {"kind": "completion", "product": finished["outcome"]["completion"]}
+        assert held.closure.kind == "completion"
+        assert held.closure.receipt.sha256 == finished["outcome"]["receipt"]["manifest_sha256"]
         result = jobs.read_evaluation_result(store=plan.store_path, job_id=item.job_id)
         manifest = result._manifest()
         assert manifest.provenance.metadata["checkpoint_selection"]["gaps"] == gaps
@@ -384,9 +391,9 @@ def test_a_train_saves_exactly_the_updates_its_rule_states_and_its_last(inline_h
     (item,) = jobs.admit_plan(folders, plan, run_keys=(rows["baseline"].key,), token=token("read")).items
     row = wait_until(lambda: row if (row := job_row(inline_host, item.job_id))["outcome"] is not None else None)
     assert row["state"] == "succeeded", row["outcome"]
-    selection = row["edges"][0]["binding"]["checkpoint_selection"]
-    assert selection["requested"] == list(range(1, 8))
-    assert [gap["update"] for gap in selection.get("gaps", [])] == [2, 4, 6]
+    held = launched_held(inline_host, item.job_id)
+    assert [source.pointer.completed_updates for source in held.checkpoints] == [1, 3, 5, 7]
+    assert held.closure.kind == "completion"
     with jobs.read_evaluation_result(store=plan.store_path, job_id=item.job_id).open_states() as dataset:
         assert dataset.data("update").tolist() == [update for update in _SAVED if update]
 

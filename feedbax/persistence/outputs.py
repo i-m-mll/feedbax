@@ -17,8 +17,8 @@ from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.effective_success import (
     CHECKPOINT_SERIES_MEDIA_TYPE, BoundMember, CheckpointModelSourceEvidence, CheckpointPublicationSource,
-    CheckpointSeriesSourceEvidence, CheckpointSeriesValue, EvaluationClosure, EvaluationGap, EvaluationSubjectValue,
-    HeldTrainSubject, NotKeptProduct, Selection, Success, TerminalTrainSubject, success_content_ref,
+    CheckpointSeriesValue, EvaluationClosure, EvaluationGap, EvaluationSubjectValue,
+    HeldTrainSubject, NotKeptProduct, RequestObject, Selection, Success, TerminalTrainSubject, success_content_ref,
 )
 from feedbax.contracts.outputs import declared_output
 from feedbax.contracts.refusal import (
@@ -261,10 +261,12 @@ def _updates(
 
 
 def can_still_publish(read: Read, results: tuple[Resolved, ...], store: SuccessView, host: HostFacts) -> bool:
-    """Whether a Train's lineage can still publish every item ``read`` did not bind: a job of it is live, or its
-    newest attempt can resume, and each such update is past the newest it published; its last Model is always still
-    to come."""
-    if read.producer not in host.jobs and read.producer not in host.resumable:
+    """Whether a Train's lineage can still publish every item ``read`` did not bind: it has no receipt (a request with
+    one is complete), a job of it is live or its newest attempt can resume, and each such update is past the newest
+    it published; its last Model is always still to come."""
+    if store.authored_ref(read.producer) is not None or (
+        read.producer not in host.jobs and read.producer not in host.resumable
+    ):
         return False
     if not isinstance(read.items, Updates):
         return True
@@ -336,19 +338,18 @@ def series_gaps(reference: object) -> bool:
 
 
 def checkpoint_pin(
-    read: Read, results: tuple[Resolved, ...], store: SuccessView, *, gaps: bool = False,
+    read: Read, results: tuple[Resolved, ...], store: SuccessView, *, gaps: bool = False, host: HostFacts | None = None,
 ) -> HeldTrainSubject | TerminalTrainSubject | Pending | Refusal:
     """What a consumer of a Train's checkpoints binds from ``resolve(read)``: the publications of the updates it
     names, or the terminal Model of the receipt for ``Last``; the job to wait on while one is pending; else the first
-    refusal. With ``gaps``, an update not saved is left out, as a series records it."""
+    refusal. With ``gaps``, an update not saved is a gap: the publications bind with the closure that shows the
+    lineage will not publish the gaps, and without one the read is refused as the update not saved."""
     if (pending := next((result for result in results if isinstance(result, Pending)), None)) is not None:
         return pending
-    refusals = [
-        result for result in results
-        if isinstance(result, Refusal) and not (gaps and isinstance(result, UpdateNotSaved))
-    ]
+    unsaved = [result for result in results if gaps and isinstance(result, UpdateNotSaved)]
+    refusals = [result for result in results if isinstance(result, Refusal) and result not in unsaved]
     bound = [result for result in results if isinstance(result, Bound)]
-    if refusals or not bound:
+    if refusals or (not bound and not unsaved):
         return (refusals or [result for result in results if isinstance(result, Refusal)])[0]
     if isinstance(read.items, Last):
         (only,) = bound
@@ -359,9 +360,27 @@ def checkpoint_pin(
         if not isinstance(item.evidence, CheckpointModelSourceEvidence):
             raise ValueError(f"Update {item.update} of {read.producer} is held only by its receipt")
         sources.append(item.evidence)
+    closure = None
+    if unsaved:
+        assert isinstance(read.items, Updates)
+        missing = tuple(
+            update for update, result in zip(read.items.updates, results, strict=True) if isinstance(result, UpdateNotSaved)
+        )
+        if (closure := gap_closure(store, read.producer, missing, host)) is None:
+            return unsaved[0]
     return HeldTrainSubject(
-        producer=sources[0].producer, checkpoints=tuple(source.publication for source in sources),
+        producer=sources[0].producer if sources else _train_request(store, read.producer, host),
+        checkpoints=tuple(source.publication for source in sources), closure=closure,
     )
+
+
+def _train_request(store: SuccessView, producer: RequestId, host: HostFacts | None) -> RequestObject:
+    """The request object of the Train ``producer``: its receipt's, or that of the newest entry of its lineage."""
+    if (ref := store.authored_ref(producer)) is not None:
+        return store.read_receipt(ref).request
+    newest = host.attempts.get(producer) if host is not None else None
+    (entry, *_) = train_publications(store, producer, newest).attempts
+    return entry.request
 
 
 def bound_member(key: Name, bound: Bound) -> BoundMember:
@@ -407,7 +426,7 @@ def series_member(
     ref = store.store_object(canonical_json_v2_bytes(value.model_dump(mode="json")))
     return BoundMember(
         key=key, content=ContentRef(sha256=ref.sha256, size=ref.size_bytes, media_type=CHECKPOINT_SERIES_MEDIA_TYPE),
-        checkpoint_series=CheckpointSeriesSourceEvidence(
+        checkpoint_series=HeldTrainSubject(
             producer=producer, checkpoints=tuple(source.publication for source in sources if source is not None),
             closure=closure if gaps else None,
         ),

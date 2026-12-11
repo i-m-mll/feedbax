@@ -5041,7 +5041,7 @@ export type StudioEvaluationCheckpoint = {
   "transaction": JobReceipt;
   "transaction_root_sha256": string;
   "binding_sha256": string;
-  "publication_cursor": number;
+  "publication_cursor"?: number | null;
 };
 
 export type StudioEvaluationCheckpointAttempt = {
@@ -17107,7 +17107,7 @@ export const StudioEvaluationCheckpointSchema: z.ZodType<StudioEvaluationCheckpo
     "transaction": JobReceiptSchema,
     "transaction_root_sha256": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
     "binding_sha256": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
-    "publication_cursor": z.number().int().safe().gt(0),
+    "publication_cursor": z.union([z.number().int().safe().gt(0), z.null()]).optional(),
   }).strict()
 );
 

@@ -926,7 +926,7 @@ class JobService(PlanJobReader):
                         try:
                             facts = train_facts(read.producer)
                             results = resolve(read, view, facts)
-                            pin = checkpoint_pin(read, results, view, gaps=series_gaps(checkpoint))
+                            pin = checkpoint_pin(read, results, view, gaps=series_gaps(checkpoint), host=facts)
                         except (ValueError, KeyError, OSError) as error:
                             items[name] = _rejected(name, f"cannot_run /inputs/subject: {error}")
                             continue
