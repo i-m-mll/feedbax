@@ -733,6 +733,8 @@ def test_real_studio_worker_resume_binds_completion_after_daemon_restart(
     from feedbax.host.training_worker import check_train
     from feedbax.persistence.evidence import read_execution_evidence, read_result_evidence, release_checkpoint_evidence, stage_checkpoint_evidence
     from feedbax.web.api import jobs, projects
+    from feedbax.web.boundary import RefusalBoundary
+    from feedbax.web.families import family_refused
     from feedbax.web.services.project_folder import ProjectFolderService
     from feedbax.web.services.project_plan import ProjectPlanService
     from feedbax.web.services.backend_journal import backend_journal
@@ -775,6 +777,7 @@ TrainingLoop.run_block = pause_first_update
         ),
     )
     app = FastAPI()
+    app.add_middleware(RefusalBoundary, refuse=family_refused)
     app.include_router(jobs.router)
     app.include_router(projects.router)
     app.state.job_service = service
@@ -999,7 +1002,7 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
         if event["job_id"] == consumer.id and event["kind"] == "dependency_bound"
     ] == [pinned]
     assert [
-        (candidate, stage) for job, _, candidate, stage in _rejections(host) if job == visible_consumer.id
+        (candidate, stage) for job, _, candidate, stage in _rejections(host) if job == consumer.id
     ] == [(mismatched.id, "continuation")]
     public = {job: client.get(f"/api/jobs/{job}/events") for job in (continued, visible_consumer.id, consumer.id)}
     assert public[consumer.id].status_code == 422, public[consumer.id].text
