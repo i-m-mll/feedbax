@@ -36,22 +36,13 @@ from pydantic import BaseModel
 
 from feedbax._atomic import write_bytes_atomic
 from feedbax.application.bundle import ApplicationRegistryBundle
-from feedbax.planner.project_plan import RunKey, _PlanWork, _WorkEntry
+from feedbax.planner.project_plan import _PlanWork, _StepWork, _WorkEntry
 
 type StepAt = tuple[str, str]
 
-_KINDS = ("compositions", "sweeps", "rows", "analyze_rows", "reports", "initial_rows")
-"""The fields of `_PlanWork` that hold work entries by step, and are kept."""
 _READS = "reads"
 _SUFFIX = ".pickle"
 _LOG = logging.getLogger(__name__)
-
-
-def _step_of(key: Hashable) -> StepAt:
-    if isinstance(key, RunKey):
-        return key.variant, key.step
-    assert isinstance(key, tuple) and len(key) == 2
-    return key
 
 
 def _mapping_proxy(items: dict) -> MappingProxyType:
@@ -160,27 +151,17 @@ class KeptProject:
         if not isinstance(reads, dict):
             self.restart()
             return None
-        loaded: set[StepAt] = set()
-        entries = {kind: _KeptEntries(lambda at: load(at)) for kind in _KINDS}
-
-        def load(at: StepAt) -> None:
-            if at in loaded:
-                return
-            loaded.add(at)
+        def load(at: StepAt) -> _StepWork | None:
             kept = _read(folder / _step_file(at), registered)
             if not isinstance(kept, dict):
-                return
-            for kind, found in kept.items():
-                dict.update(entries[kind], found)
+                return None
+            group = _StepWork(**kept)
             if self._folder == folder:
-                self._sent[at] = _entries_of(kept)
+                self._sent[at] = group.entries()
+            return group
 
         self._reads = reads
-        return _PlanWork(
-            compositions=entries["compositions"], sweeps=entries["sweeps"], rows=entries["rows"],
-            analyze_rows=entries["analyze_rows"], reports=entries["reports"], initial_rows=entries["initial_rows"],
-            external_reads=reads,
-        )
+        return _PlanWork(_KeptGroups(load), external_reads=reads)
 
     def restart(self) -> None:
         """Forget the kept work: the next session starts without it, so what it writes replaces all of it."""
@@ -190,32 +171,29 @@ class KeptProject:
         self._reads = None
         self._compiles.submit(lambda: shutil.rmtree(folder, ignore_errors=True))
 
-    def keep(self, work: _PlanWork, complete: bool) -> None:
-        """Write each step whose entries in ``work`` differ from its file, after the reads they rely on. With
-        ``complete`` (the session has compiled every step), drop the files of steps ``work`` does not hold and the work
-        kept for other code."""
+    def keep(self, work: _PlanWork, steps: tuple[StepAt, ...], complete: bool) -> None:
+        """Write each of ``steps``, just compiled, whose entries in ``work`` differ from its file, after the reads they
+        rely on. With ``complete`` (the session has compiled every step), drop the files of steps ``work`` does not
+        hold and the work kept for other code."""
         folder, registered = self._folder, self._registered
         if folder is None:
             return
         assert registered is not None
-        by_step: dict[StepAt, dict[str, dict[Hashable, _WorkEntry]]] = {}
-        for kind in _KINDS:
-            for key, entry in getattr(work, kind).items():
-                by_step.setdefault(_step_of(key), {}).setdefault(kind, {})[key] = entry
         changed = {}
-        for at, kept in by_step.items():
-            held = _entries_of(kept)
+        for at in steps:
+            group = work.groups[at]
+            held = group.entries()
             sent = self._sent.get(at)
             if sent is None or len(sent) != len(held) or {*map(id, sent)} != {*map(id, held)}:
-                changed[at] = kept
+                changed[at] = group.kept()
                 self._sent[at] = held
         reads = work.external_reads if work.external_reads != self._reads else None
         if reads is not None:
             self._reads = {kind: dict(found) for kind, found in reads.items()}
         if not changed and reads is None and not complete:
             return
-        steps = frozenset(by_step)
-        self._compiles.submit(lambda: _write_steps(folder, registered, reads, changed, steps if complete else None))
+        held_steps = frozenset(work.groups) if complete else None
+        self._compiles.submit(lambda: _write_steps(folder, registered, reads, changed, held_steps))
 
 
 def _write_steps(
@@ -242,20 +220,18 @@ def _write_steps(
                 shutil.rmtree(other, ignore_errors=True)
 
 
-class _KeptEntries(dict):
-    """A kind's kept entries, read from disk a step at a time on the first lookup of a key of that step."""
+class _KeptGroups(dict[StepAt, _StepWork | None]):
+    """Each step's kept group, read from disk on its first lookup; None for a step with no file, or a damaged one."""
 
-    def __init__(self, load: Callable[[StepAt], None]) -> None:
+    def __init__(self, load: Callable[[StepAt], _StepWork | None]) -> None:
         super().__init__()
         self._load = load
 
-    def get(self, key: Hashable, default: object = None) -> Any:
-        self._load(_step_of(key))
-        return super().get(key, default)
-
-
-def _entries_of(kept: Mapping[str, Mapping[Hashable, _WorkEntry]]) -> tuple[_WorkEntry, ...]:
-    return tuple(entry for kind in _KINDS for entry in kept.get(kind, {}).values())
+    def get(self, at: StepAt, default: object = None) -> Any:
+        if at not in self:
+            self[at] = self._load(at)
+        group = super().get(at)
+        return group if group is not None else default
 
 
 @cache

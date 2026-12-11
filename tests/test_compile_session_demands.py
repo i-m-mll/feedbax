@@ -10,14 +10,27 @@ from tests.support.host import wait_until
 STEPS: tuple[StepAt, ...] = tuple(("", name) for name in "abcd")
 
 
+class _Group:
+    computed = 1
+
+
 class _Work:
     external_reads: dict = {}
 
-    def __init__(self, computed: dict[StepAt, int]) -> None:
-        self.computed = computed
+    def __init__(self, groups: dict[StepAt, _Group]) -> None:
+        self.groups = groups
 
     def copy(self) -> "_Work":
-        return _Work(dict(self.computed))
+        return _Work(dict(self.groups))
+
+
+class _Part:
+    diagnostics = ()
+
+
+class _Plan:
+    def __init__(self, steps: tuple[StepAt, ...]) -> None:
+        self.parts = dict.fromkeys(steps, _Part())
 
 
 class _StubCompiler:
@@ -25,7 +38,6 @@ class _StubCompiler:
 
     def __init__(self, started: Event, release: Event, compiled: list[StepAt]) -> None:
         self.runs: dict[StepAt, None] = {}
-        self.diagnostics: list = []
         self.trial_preparations: dict = {}
         self.work = _Work({})
         self._started, self._release, self._compiled = started, release, compiled
@@ -36,8 +48,8 @@ class _StubCompiler:
     def order(self) -> tuple[StepAt, ...]:
         return STEPS
 
-    def snapshot(self, definition: Callable) -> object:
-        return tuple(self.runs)
+    def snapshot(self, definition: Callable) -> _Plan:
+        return _Plan(tuple(self.runs))
 
     def step(self, variant: str, step: str, _inputs: tuple) -> None:
         if not self._compiled:
@@ -45,7 +57,7 @@ class _StubCompiler:
             assert self._release.wait(timeout=HANG_SECONDS)
         self._compiled.append((variant, step))
         self.runs[(variant, step)] = None
-        self.work.computed[(variant, step)] = 1
+        self.work.groups[(variant, step)] = _Group()
 
 
 def test_a_one_step_demand_is_served_before_a_wider_one_that_arrived_first() -> None:

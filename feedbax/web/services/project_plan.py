@@ -676,10 +676,7 @@ def plan_step_structure(
     window_map = plan_map(settled, steps={at}, diagnostics=diagnostics, evaluation_tasks=evaluation_tasks)
     return StudioPlanStructure(
         revision=settled.revision,
-        rows=[
-            _planned_train(run) for run in settled.plan.runs
-            if run.kind == "train" and (run.key.variant, run.key.step) == at
-        ],
+        rows=[_planned_train(run) for run in settled.plan.runs_of({at}) if run.kind == "train"],
         window_map=window_map.model_copy(update={"variants": [], "regroup_refused": []}),
     )
 
@@ -775,15 +772,7 @@ class _SessionStructure:
 
 def _holding_steps(plan: ProjectPlan, requests: Collection[RequestId]) -> set[StepAt]:
     """The steps whose runs or light requests are one of ``requests``."""
-    def steps_by_request() -> Mapping[RequestId, frozenset[StepAt]]:
-        found: dict[RequestId, set[StepAt]] = defaultdict(set)
-        for key, node in chain(((run.key, run) for run in plan.runs), plan.light_requests.items()):
-            run = key.run if isinstance(key, ElementKey) else key
-            found[node.request_id].add((run.variant, run.step))
-        return MappingProxyType({request: frozenset(steps) for request, steps in found.items()})
-
-    held = plan.once(("steps by request",), steps_by_request)
-    return {at for request in requests for at in held.get(request, ())}
+    return {at for at, part in plan.parts.items() if not part.held.isdisjoint(requests)}
 
 
 def _reading_steps(plan: ProjectPlan, steps: Collection[StepAt]) -> set[StepAt]:

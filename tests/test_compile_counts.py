@@ -83,11 +83,11 @@ def test_every_work_stamp_is_data(monkeypatch):
     work = project_plan._work
     stamps = 0
 
-    def stamped(previous, current, key, stamp, inputs, compute):
+    def stamped(previous, current, kind, key, stamp, inputs, compute):
         nonlocal stamps
         stamps += 1
         _Stamp(io.BytesIO(), protocol=pickle.HIGHEST_PROTOCOL).dump(stamp)
-        return work(previous, current, key, stamp, inputs, compute)
+        return work(previous, current, kind, key, stamp, inputs, compute)
 
     monkeypatch.setattr(project_plan, "_work", stamped)
     for project in (shared_rows(2), branching()):

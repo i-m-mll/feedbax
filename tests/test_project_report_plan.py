@@ -1,7 +1,6 @@
 """Bind an authored Report to saved figure elements through the pure Plan."""
 
 from copy import deepcopy
-from dataclasses import replace
 
 from fastapi.testclient import TestClient
 import pytest
@@ -17,6 +16,7 @@ from feedbax.planner import project_plan
 from feedbax.planner.project_plan import (
     ElementChange,
     ElementKey,
+    PLAN_CONTENT,
     ProjectPlanMemo,
     RunKey,
     compile_project,
@@ -409,7 +409,8 @@ def test_analyze_edit_only_lowers_the_edited_steps_rows(compile_forty_step_proje
     expected = compile_project(text.project, application_registries(operations=operations), source_runs=(key,))
     assert len(revised.steps) == 40
     assert not expected.diagnostics
-    assert replace(revised, requests={}, documents={}) == replace(expected, requests={}, documents={})
+    compared = [name for name in PLAN_CONTENT if name not in ("requests", "documents")]
+    assert [getattr(revised, name) for name in compared] == [getattr(expected, name) for name in compared]
     assert revised.requests.keys() == expected.requests.keys()
 
 

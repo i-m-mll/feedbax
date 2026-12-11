@@ -45,16 +45,21 @@ class CompiledSteps:
 
 @dataclass(frozen=True)
 class CompiledPlan:
-    """A plan the session published, and for each step it holds the work entries the session computed for it."""
+    """A plan the session published, and the session's work as of that plan."""
 
     plan: ProjectPlan
-    computed: Mapping[StepAt, int]
+    work: _PlanWork
+
+    def computed(self, steps: Collection[StepAt]) -> dict[StepAt, int]:
+        """For each of ``steps`` the plan holds, the work entries the session computed for it."""
+        return {at: self.work.groups[at].computed for at in steps if at in self.plan.parts}
 
 
 type CompiledListener = Callable[[CompiledSteps], None]
 
-type WorkKeeper = Callable[[_PlanWork, bool], None]
-"""Told, on the session's thread, of the work after each top-level step, and whether every step is compiled."""
+type WorkKeeper = Callable[[_PlanWork, tuple[StepAt, ...], bool], None]
+"""Told, on the session's thread, of the work after each top-level step, the steps it completed, and whether every
+step is compiled."""
 
 
 class _Requests:
@@ -118,8 +123,6 @@ class _State:
     prepared: ProjectPlan | None = None
     latest: ProjectPlan | None = None
     published: dict[StepAt, None] = field(default_factory=dict)
-    computed: dict[StepAt, int] = field(default_factory=dict)
-    """The entries computed for each published step, as of the last step published."""
     demands: list[_Demand] = field(default_factory=list)
     running: bool = False
     closed: bool = False
@@ -166,7 +169,8 @@ class CompileSession:
         with self._changed:
             state = self._state
             if state.prepared is not None and self._satisfied(demand):
-                return CompiledPlan(state.latest if state.latest is not None else state.prepared, state.computed)
+                assert state.work is not None
+                return CompiledPlan(state.latest if state.latest is not None else state.prepared, state.work)
             state.demands.append(demand)
             self._run()
             self._changed.notify_all()
@@ -310,24 +314,22 @@ class CompileSession:
         assert compiler is not None
         with self._lock:
             before = len(compiler.runs)
-            start = len(compiler.diagnostics)
             compiler.step(*at, ())
             steps = tuple(compiler.runs)[before:]
             plan = compiler.snapshot(self.definition)
             work = compiler.work.copy()
-            diagnostics = _attribute(compiler.diagnostics[start:], steps)
             if complete := len(compiler.runs) == len(compiler.order()):
                 compiler.trial_preparations.clear()
         if self._listener is not None:
             self._listener(CompiledSteps(
-                self.number, steps, plan, diagnostics, {at: work.computed[at] for at in steps},
+                self.number, steps, plan, {at: plan.parts[at].diagnostics for at in steps},
+                {at: work.groups[at].computed for at in steps},
             ))
         if self._keep is not None:
-            self._keep(work, complete)
+            self._keep(work, steps, complete)
         with self._changed:
             self._state.latest = plan
             self._state.published.update(dict.fromkeys(steps))
-            self._state.computed = {at: work.computed[at] for at in self._state.published}
             self._state.observed = work.external_reads
             self._state.work = work
             self._settle(plan)
@@ -337,21 +339,8 @@ class CompileSession:
         state = self._state
         for demand in state.demands:
             if self._satisfied(demand):
-                demand.plan = CompiledPlan(plan, state.computed)
+                assert state.work is not None
+                demand.plan = CompiledPlan(plan, state.work)
         state.demands = [demand for demand in state.demands if demand.plan is None]
         self._changed.notify_all()
 
-
-def _attribute(
-    diagnostics: list[ProjectDiagnostic], steps: tuple[StepAt, ...],
-) -> dict[StepAt, tuple[ProjectDiagnostic, ...]]:
-    """Each Problem by the step it names, or by the last step to complete (the one asked) when it names none of
-    ``steps``."""
-    owned: dict[StepAt, list[ProjectDiagnostic]] = {at: [] for at in steps}
-    for diagnostic in diagnostics:
-        owner = next((
-            at for at in steps
-            if at[1] == diagnostic.step and diagnostic.variant in (None, at[0])
-        ), steps[-1])
-        owned[owner].append(diagnostic)
-    return {at: tuple(found) for at, found in owned.items()}
