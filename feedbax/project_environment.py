@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+import csv
 from dataclasses import dataclass
 from enum import StrEnum
-import csv
 from hashlib import sha256
 from importlib import metadata
 import json
