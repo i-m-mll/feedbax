@@ -115,7 +115,7 @@ def terminal_train_provenance(
 
 
 
-def _verify_terminal(
+def verify_train_terminal(
     store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, checkpoint: CheckpointPublicationSource,
     completed_updates: int | None,
 ) -> TrainingRunManifest:
@@ -252,7 +252,7 @@ def evaluation_subject_objects(
                 for ref in refs:
                     visitors.object(ref)
             transaction, spec = read_retained_checkpoint(store, checkpoint, claim.producer)
-            receipt = _verify_terminal(store, claim.receipt, checkpoint, spec.target_total)
+            receipt = verify_train_terminal(store, claim.receipt, checkpoint, spec.target_total)
             if (
                 transaction.clock.completed_updates != spec.target_total
                 or transaction.metrics_prefix != ranked.references[0]
@@ -334,7 +334,7 @@ def evaluation_subject_objects(
         if source.closure.receipt is not None:
             if closure.clock.completed_updates != spec.target_total:
                 raise ValueError("Evaluate coverage completion differs from its authored horizon")
-            _verify_terminal(store, source.closure.receipt, source.closure.checkpoint, closure.clock.completed_updates)
+            verify_train_terminal(store, source.closure.receipt, source.closure.checkpoint, closure.clock.completed_updates)
             objects.append(source.closure.receipt)
 
     models = []
@@ -375,7 +375,7 @@ def evaluation_subject_objects(
         if source.terminal_receipt is not None:
             if item.coordinate != spec.target_total:
                 raise ValueError("Evaluate terminal checkpoint differs from its authored horizon")
-            _verify_terminal(store, source.terminal_receipt, checkpoint, item.coordinate)
+            verify_train_terminal(store, source.terminal_receipt, checkpoint, item.coordinate)
             objects.append(source.terminal_receipt)
         model_objects = success_content_objects(store, product, visitors=visitors)
         models.append(success_content_ref(product.content))

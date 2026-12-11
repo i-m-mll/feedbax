@@ -6,13 +6,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE, ImportedModelSource, decode_imported_model_document
-
-from feedbax.contracts.model_input import (
-    INITIAL_MODEL_MEDIA_TYPE,
-    InitialModelSource,
-    read_document_input,
-)
+from feedbax.contracts.model_input import read_document_input
 from feedbax.contracts.operation import DatasetInputPort, ModelPort, TaskPort
 from feedbax.contracts.objective_document import ObjectiveDocument
 from feedbax.contracts.retained_state import STATE_FIELD, state_field_components
@@ -140,23 +134,9 @@ def run_operation(
     if model_member is not None:
         from feedbax.execution.trial_resolution import PreparedTrialExecution, resolve_trial_objective
         from feedbax.objectives.document import ObjectiveUse
-        from feedbax.persistence.model_input import model_product_source
-        from feedbax.host.model_input import ImportedModelWeights, prepare_model_task, reconstruct_model
+        from feedbax.host.model_input import bound_model_source, prepare_model_task, reconstruct_model
 
-        producer_documents = None
-        if model_member.content.media_type == INITIAL_MODEL_MEDIA_TYPE:
-            source = read_document_input(model_member.content, artifacts)
-            if not isinstance(source, InitialModelSource):
-                raise ValueError(f"Operation input {model_role!r} requires an initial Model document")
-        elif model_member.content.media_type == IMPORTED_MODEL_MEDIA_TYPE:
-            imported = read_document_input(model_member.content, artifacts)
-            assert isinstance(imported, ImportedModelSource)
-            pinned = decode_imported_model_document(artifacts.get_object(imported.model))
-            source = ImportedModelWeights(
-                tree=imported.weights, encoding=imported.encoding, initial=InitialModelSource(document=pinned),
-            )
-        else:
-            source, producer_documents = model_product_source(model_member, artifacts=artifacts)
+        source, producer_documents = bound_model_source(model_member, artifacts)
         paired_task = task_source or (producer_documents.task_source if producer_documents is not None else None)
         if paired_task is None:
             model = reconstruct_model(source, registry=registry, artifacts=artifacts)
