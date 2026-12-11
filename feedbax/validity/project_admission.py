@@ -18,7 +18,8 @@ from feedbax.contracts.receipt_validity import FileDifference, InputDifference, 
 from feedbax.contracts.request_refs import ContentRef, LastMember, ProductRef
 from feedbax.validity.admission import decide_validity, observe_files, observe_notice
 from feedbax.validity.environment import read_environment
-from feedbax.persistence.evidence import walk_evidence
+from feedbax.persistence.evidence import RecordedFile, trace_files, walk_evidence
+from feedbax.persistence.receipt_summaries import ReceiptSummaries
 from feedbax.validity.registry import snapshot_registry
 from feedbax.validity.source import RequestSources, SourceCatalog, admission_source_catalog
 
@@ -70,7 +71,7 @@ class ProjectValidity:
 
     @cached_property
     def _catalog(self):
-        return admission_source_catalog(self.root, self._owners)
+        return admission_source_catalog(self.root, self._owners, ReceiptSummaries.studio())
 
     @property
     def roots(self) -> dict[str, Path]:
@@ -149,7 +150,7 @@ class ProjectValidity:
         """The observation of the files the traces of ``published`` read, which is a function of its receipt."""
 
         def observe(sources: SourceCatalog) -> tuple[FileDifference, ...]:
-            return file_differences(view, published.receipt, sources)
+            return file_differences(view, published, sources)
 
         if not self._keeps(view):
             return observe(catalog)
@@ -188,11 +189,23 @@ class RequestValidity(ProjectValidity):
         return RequestSources(self._catalog)
 
 
-def file_differences(view: SuccessView, receipt: Success, catalog: SourceCatalog) -> tuple[FileDifference, ...]:
-    """The files outside Feedbax that the traces of ``receipt`` read and that now differ or were not settled."""
-    if receipt.evidence is None:
+def file_differences(
+    view: SuccessView, published: PublishedSuccess, catalog: SourceCatalog,
+) -> tuple[FileDifference, ...]:
+    """The files outside Feedbax that the evidence of ``published`` recorded and that now differ or were not
+    settled."""
+    if published.receipt.evidence is None:
         return ()
-    return observe_files(receipt_traces(view, receipt), catalog=catalog)
+    return observe_files(recorded_files(view, published), catalog=catalog)
+
+
+def recorded_files(view: SuccessView, published: PublishedSuccess) -> frozenset[RecordedFile]:
+    """The files outside Feedbax that the evidence of ``published`` recorded, from the record of its receipt, which
+    reads its traces only the first time."""
+    return ReceiptSummaries.studio().files(
+        published.ref,
+        lambda: (file for trace in receipt_traces(view, published.receipt) for file in trace_files(trace)),
+    )
 
 
 def receipt_traces(view: SuccessView, receipt: Success) -> tuple[CodeTrace, ...]:

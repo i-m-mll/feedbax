@@ -1636,7 +1636,7 @@ def _recorded_files(
     and every other run with a result `others` other data files; with the project's id, the recorded file by the name
     its readers give it, the steps
     whose shares the event connection received since the last call, and the plan. Its runs read no data file, so
-    their traces are given the files as they are read."""
+    their records are given the files as they are read."""
     from hashlib import sha256
     from threading import Event
 
@@ -1659,13 +1659,13 @@ def _recorded_files(
     files = {run.request_id: other for run in folder.plan.runs} | {
         run.request_id: (recorded,) for run in folder.plan.runs if run.key.step == "evaluate-0"
     }
-    traces = project_admission.receipt_traces
+    recorded_files = project_admission.recorded_files
 
-    def read(view, receipt):
-        first, *rest = traces(view, receipt)
-        return first.model_copy(update={"files": (*first.files, *files.get(receipt.request.id, ()))}), *rest
+    def read(view, published):
+        added = files.get(published.receipt.request.id, ())
+        return recorded_files(view, published) | {(file.path, file.sha256, False) for file in added}
 
-    monkeypatch.setattr(project_admission, "receipt_traces", read)
+    monkeypatch.setattr(project_admission, "recorded_files", read)
     arrived = Event()
     with subscribed_steps(client.app.state.project_folders.step_events, [project], arrived.set) as events:
 

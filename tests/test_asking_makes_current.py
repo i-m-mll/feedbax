@@ -65,25 +65,25 @@ def test_a_listed_current_evaluate_is_reused_and_runs_again_only_when_asked(budg
 def test_a_result_whose_data_file_was_replaced_runs_again_before_the_watcher_tells(budget_bundle, tmp_path, monkeypatch):
     """Caught: an admission that reuses a result by its kept status while the file source has not told that a data
     file the result read was replaced (its event not yet delivered, or dropped by the kernel), so the run is silently
-    skipped. The source's watcher reports nothing here; its traces are given the data file as they are read."""
+    skipped. The source's watcher reports nothing here; its record is given the data file as it is read."""
     folders, review = saved_responses(budget_bundle, tmp_path)
     (source,) = [run for run in review.plan.runs if run.key.step == "source"]
     data = folders.root / "budgets" / "data.bin"
     data.write_bytes(b"recorded")
     recorded = FileSnapshot(path=SourcePath(scope="project", path="data.bin"), sha256=sha256(b"recorded").hexdigest())
-    traces = project_admission.receipt_traces
+    files = project_admission.recorded_files
 
-    def read(view, receipt):
-        first, *rest = traces(view, receipt)
-        if receipt.request.id == source.request_id:
-            first = first.model_copy(update={"files": (*first.files, recorded)})
-        return first, *rest
+    def read(view, published):
+        found = files(view, published)
+        if published.receipt.request.id == source.request_id:
+            found |= {(recorded.path, recorded.sha256, False)}
+        return found
 
     with silent_backend_files(monkeypatch), inline_host_at(AppPaths.resolve(instance_root=tmp_path / "host").host) as host:
         host.policy(compute=1, light=1)
         made = run_budgets(host, folders, review, "source")
         assert all(job["state"] == "succeeded" for job in made), [job["outcome"] for job in made]
-        monkeypatch.setattr(project_admission, "receipt_traces", read)
+        monkeypatch.setattr(project_admission, "recorded_files", read)
         jobs = JobService(host, budget_bundle)
 
         def admitted(name: str) -> str:
@@ -141,8 +141,8 @@ def test_an_unnamed_out_of_date_evaluate_starts_only_when_short_or_confirmed(bud
                 return inspect(observer, view, published, **kwargs)
             return ReceiptValidity(receipt=published.ref, state="stale", reasons=(changed,))
 
-        def changed_files(view, receipt, catalog):
-            return (changed,) if stale(receipt) else file_differences(view, receipt, catalog)
+        def changed_files(view, published, catalog):
+            return (changed,) if stale(published.receipt) else file_differences(view, published, catalog)
 
         monkeypatch.setattr(ProjectValidity, "inspect", out_of_date)
         monkeypatch.setattr(deferred_reuse, "file_differences", changed_files)

@@ -16,6 +16,7 @@ from feedbax.contracts.receipt_validity import (
 from feedbax.contracts.request_refs import ReferenceValue
 
 if TYPE_CHECKING:
+    from feedbax.persistence.evidence import RecordedFile
     from feedbax.validity.source import SourceCatalog
 
 
@@ -32,12 +33,13 @@ def _registry_identity(binding: RegistryBinding) -> dict:
     return binding.model_dump(exclude={"version"})
 
 
-def observe_files(traces: Sequence[CodeTrace], *, catalog: SourceCatalog) -> tuple[FileDifference, ...]:
-    """The files outside Feedbax that ``traces`` read and that now differ or were not settled: evidence that a
-    result is out of date. Compares digests only."""
+def observe_files(files: Iterable[RecordedFile], *, catalog: SourceCatalog) -> tuple[FileDifference, ...]:
+    """The recorded files outside Feedbax that now differ or were not settled: evidence that a result is out of date.
+    Compares digests only."""
     return _canonical_order(
-        FileDifference(path=path, before=before, after=after, status=status)
-        for path, before, after, status in _file_reads(traces, catalog) if path.scope != "feedbax"
+        FileDifference(path=path, before=before, after=after, status="indeterminate" if unsettled else "changed")
+        for path, before, unsettled in files if path.scope != "feedbax"
+        if (after := _file_digest(catalog, path)) != before or unsettled
     )
 
 
