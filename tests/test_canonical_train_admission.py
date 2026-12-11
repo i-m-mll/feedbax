@@ -411,6 +411,23 @@ def _checkpoint(job):
     return read_method_checkpoint_manifest(checkpoint.checkpoint_root, checkpoint.pointer)
 
 
+def _assert_progress_tiles(host, project, job_id):
+    """A stopped attempt keeps its progress events; their metric intervals run on from update 0, the origin of the history, with no gap and no
+    update counted twice. Caught: an interval starting before or after the one it follows, or averaging updates its
+    neighbour averaged."""
+    intervals = [
+        event["data"]["metric_interval"]
+        for event in host.events(stream_start(host), projects=(project,), limit=1000)["events"]
+        if event["job_id"] == job_id and event["kind"] == "progress" and "metric_interval" in event["data"]
+    ]
+    assert intervals
+    end = 0
+    for interval in intervals:
+        loss = next(series for series in interval["series"] if series["path"] == ["train_loss"])["reduction"]
+        assert interval["start_exclusive"] == end and loss["count"] == interval["end_inclusive"] - end
+        end = interval["end_inclusive"]
+
+
 def test_saved_train_successor_waits_for_and_reuses_exact_completion(inline_host, tmp_path, monkeypatch, request):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     registries = application_registries()
@@ -442,6 +459,7 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(inline_host
     jobs.stop([prefix_id], "checkpoint")
     stopped_prefix = wait_until(lambda: job_row(inline_host, prefix_id, "stopped"))
     assert 0 < stopped_prefix["outcome"]["checkpoint"]["completed_updates"] < CHAIN_UPDATES
+    _assert_progress_tiles(inline_host, project, prefix_id)
     waiting = job_row(inline_host, child_id, "queued")
     assert waiting["delivery"] == 0 and waiting["edges"][0]["binding"] is None
 
@@ -467,6 +485,7 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(inline_host
     child_checkpoint = _checkpoint(stopped_child)
     assert 0 < child_checkpoint.clock.completed_updates < CHAIN_UPDATES
     assert child_checkpoint.clock.seed == 7 and child_checkpoint.clock.segment_start == 0
+    _assert_progress_tiles(inline_host, project, child_id)
     manifest = load_manifest(canonical_manifest_path(
         "TrainingRunManifest", child_outcome["receipt"]["manifest_id"], root=reviewed.store_path,
     ))
