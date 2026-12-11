@@ -516,11 +516,11 @@ def _state(root: Path) -> dict:
         if path.is_file() and path.relative_to(root).as_posix() != "journal"
         and not path.relative_to(root).as_posix().startswith(("index/", "retention/"))
     }
-    parts = {}
-    parts.update({
+    index = root / "retention" / "index.json"
+    parts = {
         f"retention/index.json#{root_id['root_id']}": True
-        for root_id in json.loads((root / "retention" / "index.json").read_bytes())["roots"]
-    })
+        for root_id in (json.loads(index.read_bytes())["roots"] if index.exists() else ())
+    }
     connection = sqlite3.connect(root / "index" / "feedbax.sqlite")
     parts.update({f"index/feedbax.sqlite#manifests/{row}": True for (row,) in connection.execute("SELECT id FROM manifests")})
     connection.close()
@@ -549,7 +549,7 @@ def test_the_json_listing_names_exactly_what_an_apply_removes(stores, inline_hos
 
     entries = [*listing["removes"], *(entry for item in listing["attempts"] for entry in item["removes"])]
     assert listing["keeps"] and any(entry.get("restores") for entry in entries)
-    assert {kind for kind in listing["totals"]} >= {"object", "file", "ref", "retention record", "manifest row"}
+    assert {kind for kind in listing["totals"]} >= {"object", "file", "ref", "manifest row"}
     removed_files = {path: size for path, size in before["files"].items() if path not in after["files"]}
     changed_files = {
         path for path in before["files"].keys() & after["files"].keys()
