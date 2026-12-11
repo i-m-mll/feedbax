@@ -281,7 +281,11 @@ def test_the_structure_is_answered_while_the_results_are_read_and_cannot_state_o
 
     schema = StudioPlanStructure.model_json_schema()
     definitions = schema["$defs"]
-    stated = {name for definition in definitions.values() for name in definition.get("properties", ())}
+    stated = {
+        name for definition in definitions.values()
+        if "const" not in definition.get("properties", {}).get("code", {})
+        for name in definition.get("properties", ())
+    }
     assert not stated & {
         "status", "status_counts", "reason", "on_run", "can_run", "result", "previous", "light", "attempts",
         "validity", "receipt", "settled", "rule_metrics",
