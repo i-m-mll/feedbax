@@ -126,10 +126,10 @@ def resolve(
     )
     output = declared_output(read.producer, read.role)
     if output is None:
-        return (NoSuchOutput(output=read.role),) * count
+        return (NoSuchOutput(producer=read.producer, output=read.role),) * count
     current = store.authored_ref(read.producer)
     if read.producer in at and at[read.producer] != current:
-        return (ProducerChanged(),) * count
+        return (ProducerChanged(producer=read.producer),) * count
     job = host.jobs.get(read.producer) if host is not None else None
     receipt = store.read_receipt(current) if current is not None else None
     if isinstance(read.items, Updates):
@@ -138,13 +138,13 @@ def resolve(
         newest = host.attempts.get(read.producer, job.id if job is not None else None) if host is not None else None
         return _updates(read, store, current, receipt, job, newest)
     if receipt is None or current is None:
-        return (Pending(job.id) if job is not None else ProducerHasNoResult(),) * count
+        return (Pending(job.id) if job is not None else ProducerHasNoResult(producer=read.producer),) * count
     if isinstance(read.items, Names):
         names = read.items.names
     elif members := receipt.products.get(read.role, ()):
         names = (members[-1].name,)
     else:
-        return (Pending(job.id) if job is not None else NoSuchOutput(output=read.role),)
+        return (Pending(job.id) if job is not None else NoSuchOutput(producer=read.producer, output=read.role),)
     return tuple(_named(read.role, name, store, current, receipt, host) for name in names)
 
 
@@ -157,16 +157,16 @@ def _named(
             break
         older = receipt.supersedes
         if older is None:
-            return NoSuchOutput(output=f"{role}/{name}")
+            return NoSuchOutput(producer=receipt.request.id, output=f"{role}/{name}")
         previous = store.read_receipt(older)
         if previous.effective != receipt.effective:
-            return NoSuchOutput(output=f"{role}/{name}")
+            return NoSuchOutput(producer=receipt.request.id, output=f"{role}/{name}")
         ref, receipt = older, previous
     evidence = Selection(receipt=ref, member=name)
     if isinstance(product, NotKeptProduct):
         if host is not None and product.recorded.sha256 in host.scratch:
             return Bound(name, product.recorded, product.descriptor, InScratch(), evidence)
-        return OutputNotKept(outputs=(f"{role}/{name}",))
+        return OutputNotKept(producer=receipt.request.id, outputs=(f"{role}/{name}",))
     return Bound(name, product.content, product.descriptor, InStore(), evidence)
 
 
@@ -192,7 +192,7 @@ def _updates(
                 manifest = verify_method_checkpoint_content(store.store, checkpoint.pointer, checkpoint.content)
                 files = {file.relative_path: file.object for file in store.store.get_tree(checkpoint.content.tree).files}
             except (OSError, ValueError):
-                results.append(OutputUnreadable(output=f"{read.role}/{update}"))
+                results.append(OutputUnreadable(producer=read.producer, output=f"{read.role}/{update}"))
                 continue
             product = model_product(manifest)
             results.append(Bound(
@@ -213,10 +213,10 @@ def _updates(
             results.append(Pending(job.id))
         elif saved:
             results.append(UpdateNotSaved(
-                updates=(update,), nearest=min(saved, key=lambda candidate: (abs(candidate - update), candidate)),
+                producer=read.producer, updates=(update,), nearest=min(saved, key=lambda candidate: (abs(candidate - update), candidate)),
             ))
         else:
-            results.append(Pending(job.id) if job is not None else ProducerHasNoResult())
+            results.append(Pending(job.id) if job is not None else ProducerHasNoResult(producer=read.producer))
     return tuple(results)
 
 
@@ -260,8 +260,10 @@ def _lineage(store: ImmutableArtifactBlobProvider, request: RequestId, attempt: 
             break
         if entry.request.id != request:
             raise ValueError("A Train attempt's entry names a different request")
-        lineage.append(entry)
         binding = StoredTrainBinding.model_validate_json(store.get_object(entry.binding))
+        if binding.request_id != request:
+            raise ValueError("A Train attempt's binding names a different request")
+        lineage.append(entry)
         attempt = binding.collected_resume or (binding.resume.run_id if binding.resume is not None else None)
     return tuple(lineage)
 

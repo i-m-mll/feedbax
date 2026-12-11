@@ -2108,6 +2108,7 @@ export type NoAccountTarget = {
 export type NoSuchOutput = {
   "code": "no_such_output";
   "at"?: Place;
+  "producer": string;
   "output": string;
 };
 
@@ -2232,12 +2233,14 @@ export type OutputBoundaryEnd = {
 export type OutputNotKept = {
   "code": "output_not_kept";
   "at"?: Place;
+  "producer": string;
   "outputs": Array<string>;
 };
 
 export type OutputUnreadable = {
   "code": "output_unreadable";
   "at"?: Place;
+  "producer": string;
   "output": string;
 };
 
@@ -2457,11 +2460,13 @@ export type ProblemCode = "parse" | "unknown_name" | "duplicate_name" | "unknown
 export type ProducerChanged = {
   "code": "producer_changed";
   "at"?: Place;
+  "producer": string;
 };
 
 export type ProducerHasNoResult = {
   "code": "producer_has_no_result";
   "at"?: Place;
+  "producer": string;
 };
 
 export type Project = {
@@ -7244,6 +7249,7 @@ export type UpdateCheckpoint = {
 export type UpdateNotSaved = {
   "code": "update_not_saved";
   "at"?: Place;
+  "producer": string;
   "updates": Array<number>;
   "nearest": number;
 };
@@ -8082,12 +8088,15 @@ export const refusalTexts = {
   "producer_has_no_result": {
     "kind": "refused",
     "template": "The step this reads has no result yet.",
-    "slots": {}
+    "slots": {
+      "producer": "key"
+    }
   },
   "output_not_kept": {
     "kind": "refused",
     "template": "{outputs} is not kept. Keep it, or run its step again.",
     "slots": {
+      "producer": "key",
       "outputs": "name"
     }
   },
@@ -8095,6 +8104,7 @@ export const refusalTexts = {
     "kind": "refused",
     "template": "Update {updates} was not saved; the nearest saved update is {nearest}.",
     "slots": {
+      "producer": "key",
       "updates": "number",
       "nearest": "number"
     }
@@ -8103,18 +8113,22 @@ export const refusalTexts = {
     "kind": "refused",
     "template": "The step this reads makes no {output}.",
     "slots": {
+      "producer": "key",
       "output": "name"
     }
   },
   "producer_changed": {
     "kind": "conflict",
     "template": "The step this reads has a new result since it was reviewed.",
-    "slots": {}
+    "slots": {
+      "producer": "key"
+    }
   },
   "output_unreadable": {
     "kind": "refused",
     "template": "The saved {output} cannot be read.",
     "slots": {
+      "producer": "key",
       "output": "name"
     }
   },
@@ -11277,6 +11291,7 @@ export const NoSuchOutputSchema: z.ZodType<NoSuchOutput> = z.lazy(() =>
   z.object({
     "code": z.literal("no_such_output"),
     "at": PlaceSchema.optional(),
+    "producer": z.string(),
     "output": z.string(),
   }).strict()
 );
@@ -11441,6 +11456,7 @@ export const OutputNotKeptSchema: z.ZodType<OutputNotKept> = z.lazy(() =>
   z.object({
     "code": z.literal("output_not_kept"),
     "at": PlaceSchema.optional(),
+    "producer": z.string(),
     "outputs": z.array(z.string()),
   }).strict()
 );
@@ -11449,6 +11465,7 @@ export const OutputUnreadableSchema: z.ZodType<OutputUnreadable> = z.lazy(() =>
   z.object({
     "code": z.literal("output_unreadable"),
     "at": PlaceSchema.optional(),
+    "producer": z.string(),
     "output": z.string(),
   }).strict()
 );
@@ -11742,6 +11759,7 @@ export const ProducerChangedSchema: z.ZodType<ProducerChanged> = z.lazy(() =>
   z.object({
     "code": z.literal("producer_changed"),
     "at": PlaceSchema.optional(),
+    "producer": z.string(),
   }).strict()
 );
 
@@ -11749,6 +11767,7 @@ export const ProducerHasNoResultSchema: z.ZodType<ProducerHasNoResult> = z.lazy(
   z.object({
     "code": z.literal("producer_has_no_result"),
     "at": PlaceSchema.optional(),
+    "producer": z.string(),
   }).strict()
 );
 
@@ -18039,6 +18058,7 @@ export const UpdateNotSavedSchema: z.ZodType<UpdateNotSaved> = z.lazy(() =>
   z.object({
     "code": z.literal("update_not_saved"),
     "at": PlaceSchema.optional(),
+    "producer": z.string(),
     "updates": z.array(z.number().int().safe()),
     "nearest": z.number().int().safe(),
   }).strict()
