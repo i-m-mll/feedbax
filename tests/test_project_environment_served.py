@@ -101,7 +101,7 @@ class _Studio:
     def plans(self, step: str) -> bool:
         try:
             _, window = self.window()
-        except OSError:
+        except (EOFError, OSError):
             return False
         return any(row["key"]["step"] == step for row in window["rows"]) and not any(
             placed(problem, "step") == step for problem in window["problems"]
