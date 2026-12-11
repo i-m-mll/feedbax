@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { dismissSideRun, fetchSideRuns, launchSideRun, promoteSideRun, rerunSideRun, SideRunRefused } from '@/api/jobs';
+import { dismissSideRun, fetchSideRuns, launchSideRun, promoteSideRun, rerunSideRun, sideRunRefusal } from '@/api/jobs';
 import { readProjectFolder } from '@/api/projectFolders';
 import { StudioRunProgress, StudioRunCompleted, StudioRunStatus } from '@/components/activity/StudioRunStatus';
-import { studioAccessibleName, studioName, studioReason } from '@/components/activity/studioVocabulary';
+import { studioAccessibleName, studioName, studioProblemDetail, studioReason } from '@/components/activity/studioVocabulary';
 import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
 import { Section } from '@/components/ui/Section';
@@ -13,9 +13,9 @@ import { InspectorRow } from '@/components/pipeline/StudioRuns';
 import type { PlanRunView, PlanStepView } from '@/features/pipeline/planView';
 import { selectStep, selectRun, type PipelineSelectionState } from '@/features/pipeline/selection';
 import { bindStudioCommand, jobAllowsCommand, type StudioCommand } from '@/features/projectWindow/studioCommands';
-import type {
-  JobProgress, PatchValue, StudioActivityJob, StudioJobSubmission, StudioSavedTrainAttempt, StudioSavedTrainKey,
-  StudioSavedTrainRow, StudioSideRun,
+import {
+  stepKinds, type JobProgress, type PatchValue, type StudioActivityJob, type StudioJobSubmission, type StudioSavedTrainAttempt,
+  type StudioSavedTrainKey, type StudioSavedTrainRow, type StudioSideRun,
 } from '@/generated/studioContracts';
 import { StudioName } from '@/help/StudioName';
 import type { focusedResult } from './SavedResults';
@@ -227,7 +227,7 @@ export interface SideRunInputs {
 export function useSideRuns(inputs: SideRunInputs) {
   const { editor, project, step, shown, state, jobs, applies, perform } = inputs;
   const queries = useQueryClient();
-  const kind = step?.kind === 'train' || step?.kind === 'evaluate';
+  const kind = !!step && stepKinds[step.kind].side_runs;
   /** The side runs' attempts the window follows; a change of their status reads the listing again. */
   const prefix = step && JSON.stringify(['~', step.id]).slice(0, -1) + ',';
   const followed = prefix ? jobs.filter(({ run_key }) => run_key.startsWith(prefix)).map(({ job_id, status }) => [job_id, status]) : [];
@@ -286,7 +286,7 @@ export function useSideRuns(inputs: SideRunInputs) {
           token: token([revision, gathered.run, patches, note, start]), confirmed: start,
         });
         if (answer.refused) {
-          inputs.confirmLong(answer.refusal.run_keys.map(savedRunId), (runs) => launch(gathered, runs));
+          inputs.confirmLong(answer.refusal.runs.map(savedRunId), (runs) => launch(gathered, runs));
           return;
         }
         const { id, submission: result } = answer.answer;
@@ -299,9 +299,10 @@ export function useSideRuns(inputs: SideRunInputs) {
         armed.current = false;
         setChosenId(id);
       } catch (error) {
-        if (!(error instanceof SideRunRefused)) throw error;
-        const anchor = anchorOf(error.refusal.path);
-        setLaunching({ ...gathered, refusal: { ...gathered.values.has(anchor) && { anchor }, reason: error.refusal.detail } });
+        const refused = sideRunRefusal(error);
+        if (!refused) throw error;
+        const anchor = refused.at?.path ? anchorOf(refused.at.path) : undefined;
+        setLaunching({ ...gathered, refusal: { ...anchor && gathered.values.has(anchor) && { anchor }, reason: studioProblemDetail(refused) } });
       }
     });
   }
@@ -312,7 +313,7 @@ export function useSideRuns(inputs: SideRunInputs) {
       const start = confirmed.map(savedRunKey);
       const answer = await rerunSideRun(project, id, { token: token(['rerun', id, start]), confirmed: start });
       if (answer.refused) {
-        inputs.confirmLong(answer.refusal.run_keys.map(savedRunId), (runs) => rerun(line, runs));
+        inputs.confirmLong(answer.refusal.runs.map(savedRunId), (runs) => rerun(line, runs));
         return;
       }
       const reason = admitted(answer.answer.submission);

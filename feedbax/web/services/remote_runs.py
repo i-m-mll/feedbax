@@ -19,6 +19,7 @@ from typing import Literal, Protocol
 from uuid import UUID, uuid4
 
 
+from feedbax.contracts.refusal import Refused
 from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
 from feedbax.contracts.execution_target import (
     LOCAL_PROFILE, LOCAL_RUN_KINDS, LOCAL_TARGET_ID, SESSION_RUN_KINDS, CloseWhenIdle, ExecutionTargets, ReadyTarget,
@@ -40,9 +41,9 @@ from feedbax.planner.project_plan import PlannedRun, RunKey
 from feedbax.host import HostError
 from feedbax.host.protocol import LIVE_STATES, JsonObject
 from feedbax.contracts.train_guard import Guard
-from feedbax.jobs import JobConflict, JobNotFound, JobService, StepGuards, can_resume_job
+from feedbax.jobs import JobConflict, JobService, job_missing, StepGuards, can_resume_job
 from feedbax.orchestration.session import (
-    ProviderMachineObservation, ProviderUnreachable, SessionAuthorization, SessionDriver, SessionError, SessionRecord, SessionRequest,
+    ProviderMachineObservation, SessionAuthorization, SessionDriver, SessionError, SessionRecord, SessionRequest,
 )
 from feedbax.orchestration.session_jobs import (
     ApprovedRowStatus, ApprovedRunClosed, ApprovedRunVisibility, ApprovedSessionRuns, Delegation, LiveSession,
@@ -197,6 +198,10 @@ class RemoteRunsOwner(Protocol):
     def venue_history(
         self, stream: StudioVenueStream, *, after: int, through: int, projects: Sequence[str],
     ) -> StudioJobEventHistory: ...
+
+    def venue_frame(self, job_id: str) -> JsonObject | None:
+        """A machine's job's latest frame as last observed; None for a job no machine ran or one with no frame."""
+        ...
 
     def advance_openings(self) -> None: ...
 
@@ -552,7 +557,7 @@ class StudioRemoteRuns:
             raise JobConflict("Studio cannot connect a RunPod account here.")
         return self._runpod.disconnect(self._account_in_use)
 
-    def _provider_response(self, request: SessionRequest, error: ProviderUnreachable | None = None) -> None:
+    def _provider_response(self, request: SessionRequest, error: Refused | None = None) -> None:
         with self._lock:
             previous = self._unreachable.get(request.target)
             reason = str(error) if error is not None else None
@@ -571,7 +576,7 @@ class StudioRemoteRuns:
             return
         try:
             venue.review_quote(outage.request)
-        except ProviderUnreachable as error:
+        except Refused as error:
             self._provider_response(outage.request, error)
         except SessionError:
             # The provider answered, but could not confirm this quote.
@@ -590,7 +595,7 @@ class StudioRemoteRuns:
         )
         try:
             offer = venue.review_quote(request)
-        except ProviderUnreachable as error:
+        except Refused as error:
             self._provider_response(request, error)
             raise
         self._provider_response(request)
@@ -716,7 +721,7 @@ class StudioRemoteRuns:
             self._opening_error(session_id, None)
             log.warning("Approved runs %s were not confirmed: %s", session_id, error)
             self.acknowledge_opening(session_id)
-        except (HostError, OSError, SessionError) as error:
+        except (HostError, OSError, SessionError, Refused) as error:
             if self._opening_error(session_id, str(error)):
                 log.warning("Approved runs %s await recovery: %s", session_id, error)
         except Exception:
@@ -778,7 +783,7 @@ class StudioRemoteRuns:
                     # A newer pass recorded a different entry than the one queued: take that one instead.
                     stale = {job for job in wanted if job not in collected and live.get(job, wanted[job]) != wanted[job]}
                     wanted = {job: live[job] for job in advanced | stale if job in live}
-            except (HostError, OSError, JobConflict, SessionError, ValueError):
+            except (HostError, OSError, JobConflict, SessionError, Refused, ValueError):
                 log.exception("Result collection is unresolved for %s on %s", project, session_id)
             finally:
                 with self._lock:
@@ -800,7 +805,7 @@ class StudioRemoteRuns:
             return last
         try:
             result = driver.provider.machine_observation(record.venue)
-        except ProviderUnreachable as error:
+        except Refused as error:
             self._provider_response(record.launch.request, error)
             return None
         except (OSError, SessionError) as error:
@@ -868,7 +873,7 @@ class StudioRemoteRuns:
             if target not in self._reconciled_openings:
                 try:
                     venue.driver.reconcile_unconfirmed_creates()
-                except (OSError, SessionError) as error:
+                except (OSError, SessionError, Refused) as error:
                     log.debug("Could not reconcile earlier %s acquisitions: %s", target, error)
                 else:
                     self._reconciled_openings.add(target)
@@ -907,7 +912,7 @@ class StudioRemoteRuns:
                     cutoff = round(state["expires_at"] * 1000)
                     if state["session_id"] != str(session_id) or cutoff != record.launch.ends_at_ms:
                         raise SessionError("The machine did not confirm the authorized cutoff.")
-                except (HostError, OSError, SessionError) as error:
+                except (HostError, OSError, SessionError, Refused) as error:
                     self._forget_session(session_id)
                     if previous is None or previous.reachable:
                         log.info("Venue %s is unreachable: %s", session_id, error)
@@ -1083,7 +1088,13 @@ class StudioRemoteRuns:
                 cursor=cursor, oldest_cursor=0,
                 events=JobService.venue_events(tuple(event for event in events if event["job_id"] in owned_jobs), stream),
             )
-        raise JobNotFound(str(stream.session_id))
+        raise job_missing(str(stream.session_id))
+
+    def venue_frame(self, job_id: str) -> JsonObject | None:
+        for history in self._history.values():
+            if (frame := history.frame(job_id)) is not None:
+                return frame
+        return None
 
     def _project_jobs(self, observation: _VenueObservation) -> tuple[StudioActivityJob, ...]:
         session = observation.record.launch.request.id
@@ -1151,7 +1162,7 @@ class StudioRemoteRuns:
         with self._lock:
             observation = self._observations.get(session_id)
         if observation is None:
-            raise JobNotFound(str(session_id))
+            raise job_missing(str(session_id))
         self._venues[observation.record.launch.request.target].driver.close(session_id)
 
     def change_spending(self, change: StudioSpendingChange) -> None:
@@ -1190,7 +1201,7 @@ class StudioRemoteRuns:
             if (provider is None or provider.state != "off") and record.venue is not None:
                 try:
                     provider = venue.driver.provider.machine_observation(record.venue)
-                except (OSError, ProviderUnreachable, SessionError) as error:
+                except (OSError, Refused, SessionError) as error:
                     log.info("The cost of machine %s is not yet known: %s", session_id, error)
                     return "held"
             start = (provider.billing_started_at_ms if provider is not None else None) or started or launch.acquired_at_ms
@@ -1270,6 +1281,9 @@ class ProjectRemoteRuns:
     ) -> StudioJobEventHistory:
         return self.owner.venue_history(stream, after=after, through=through, projects=projects)
 
+    def venue_frame(self, job_id: str) -> JsonObject | None:
+        return self.owner.venue_frame(job_id)
+
     def quote(self, view: ProjectPlanRead, body: StudioSavedMachineQuoteRequest, local: JobService) -> StudioMachineQuote:
         """Quote the selected rows on a machine, or with ``body.continues`` the Resume of one Train row's attempt."""
         if body.target == LOCAL_TARGET_ID:
@@ -1291,7 +1305,7 @@ class ProjectRemoteRuns:
         selected = [run for key in keys if isinstance(run := reviewed.plan.row(key), PlannedRun)]
         if len(selected) != len(keys):
             raise JobConflict("This machine cannot run the selection.")
-        if any(run.kind not in {"train", "evaluate"} for run in selected):
+        if any(run.kind not in SESSION_RUN_KINDS for run in selected):
             raise JobConflict("This machine cannot run the selection.")
         values = [{axis: item.value for axis, item in run.coordinates.items()} for run in selected]
         varied = {
@@ -1382,7 +1396,7 @@ class ProjectRemoteRuns:
                 try:
                     root = folders.read_authored_snapshot(project, revision=None).root
                     local.mirror_session_attempt(held.attempt, project=project, store=Path(held.store), project_root=root)
-                except (HostError, OSError, JobConflict, ProjectFolderInvalid, ValueError) as error:
+                except (HostError, OSError, JobConflict, ProjectFolderInvalid, Refused, ValueError) as error:
                     if self._unmirrored.get(key) != str(error):
                         self._unmirrored[key] = str(error)
                         log.warning("Held result %s is not yet a run of %s: %s", key[1], project, error)

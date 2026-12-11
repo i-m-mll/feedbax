@@ -56,7 +56,7 @@ from feedbax.contracts.objective_document import (
 )
 from feedbax.contracts.model_values import model_owner_problem
 from feedbax.contracts.operation import DatasetPort, ModelSelector
-from feedbax.contracts.studio_authoring import InputProducer, InputRole
+from feedbax.contracts.step_kinds import DEFINITION, STEP_KINDS, InputRole, Role
 from feedbax.contracts.studio_place import StudioTaskStart, authored_task_link_path, path_parts, task_start, variation_targets
 from feedbax.contracts.project import (
     DifferenceNotApplied, Differences, Document, DocumentReference, InlineBase, LoadedModelDocument, Payload, Project, RootDocument, Step,
@@ -100,7 +100,7 @@ from feedbax.contracts.project_inputs import (
 )
 from feedbax.contracts import refusal as refusal_codes
 from feedbax.contracts.outputs import store_only_readers
-from feedbax.contracts.refusal import Place, Refusal, declared_refusals
+from feedbax.contracts.refusal import PlanHasNoStep, Place, Refusal, Refused, declared_refusals
 from feedbax.contracts.project_resolution import (
     FILE_READERS,
     PINNED_READERS,
@@ -1109,7 +1109,7 @@ class PlanPart:
     @cached_property
     def light_requests(self) -> Mapping[RunKey | ElementKey, PlannedRun | PlannedElement]:
         return MappingProxyType({
-            **{run.key: run for run in self.runs if run.kind in {"report", "synthesize"}}, **self.elements,
+            **{run.key: run for run in self.runs if run.kind not in HEAVY_READERS}, **self.elements,
         })
 
     @cached_property
@@ -1327,6 +1327,8 @@ class ProjectPlan:
     def closure(self, at: tuple[str, str]) -> tuple[tuple[str, str], ...]:
         """``at`` and the steps it reads, each after the steps it reads: the steps compiling ``at`` compiles."""
         found: dict[tuple[str, str], None] = {}
+        if (project := self.variant_projects.get(at[0])) is None or at[1] not in project.steps:
+            raise Refused(PlanHasNoStep(at=Place(variant=at[0], step=at[1])))
 
         def visit(step: tuple[str, str], chain: tuple[tuple[str, str], ...]) -> None:
             if step in found:
@@ -1423,86 +1425,22 @@ def _variant_label(row: ExpandedRow, number: int) -> str:
     return row.label or ("Default" if row.id == DEFAULT_SWEEP_ROW else f"Variant {number}")
 
 
-DEFINITION = "definition"
-"""What a role read only for its definition takes of a producer row in place of a product."""
-
-
-@dataclass(frozen=True)
-class _Role:
-    name: str
-    required: bool
-    producer_kind: StepKind
-    product_role: str
-    gathers: bool = False
-    """Whether the role takes a list of selections."""
-    operation_outputs: bool = False
-    """Whether a selection may instead name an Analyze operation's dataset product, read from the card that holds it."""
-    documents: tuple[Literal["model", "task", "loaded_model"], ...] = ()
-    """The documents the role may read instead of a step's rows."""
-    checkpoint_sets: bool = False
-    """Whether a selection's checkpoint may name a series of updates, read as one member with an ``update``
-    dimension."""
-    definition: bool = False
-    """Whether the role reads a step's rows only for their definitions: any step's, with no product."""
-
-    @property
-    def producers(self) -> tuple[InputProducer, ...]:
-        if self.definition:
-            return tuple(
-                InputProducer(kind=kind, product=DEFINITION, operation_outputs=False)
-                for kind in get_args(StepKind.__value__)
-            )
-        primary = InputProducer(
-            kind=self.producer_kind, product=self.product_role, operation_outputs=self.operation_outputs,
-        )
-        if self.producer_kind == "train" and self.product_role == "checkpoint":
-            return primary, InputProducer(kind="synthesize", product="model", operation_outputs=False)
-        if self.producer_kind == "evaluate" and self.operation_outputs:
-            return primary, InputProducer(kind="train", product="metrics", operation_outputs=False)
-        return (primary,)
-
-    @property
-    def entry(self) -> InputRole:
-        return InputRole(
-            required=self.required, gathers=self.gathers,
-            producers=list(self.producers),
-            documents=list(self.documents), checkpoint_sets=self.checkpoint_sets,
-        )
-
-
-_ROLES = {
-    "train": _Role("checkpoint", False, "train", "checkpoint", documents=("loaded_model",)),
-    "evaluate": _Role(
-        "subject", True, "train", "checkpoint", gathers=True, documents=("model", "loaded_model"), checkpoint_sets=True,
-    ),
-}
 _ANALYZE_TASK_ROLE = InputRole(required=True, gathers=False, producers=[], documents=["task"], checkpoint_sets=False)
-_OBJECTIVE_ROLE = InputRole(
-    required=False, gathers=False, producers=[], documents=["objective"], checkpoint_sets=False,
-)
 
 
-def _analyze_role(name: str, declaration: AnalyzeInput) -> _Role | None:
+def _analyze_role(name: str, declaration: AnalyzeInput) -> Role | None:
     """The role an Analyze document's input declares; a Task input reads only a Task document and has none."""
     match declaration:
         case AnalyzeModelInput():
-            return _Role(
+            return Role(
                 name, True, "train", "checkpoint", gathers=True, documents=("model", "loaded_model"), checkpoint_sets=True,
             )
         case AnalyzeDatasetInput():
-            return _Role(name, True, "evaluate", "states", gathers=True, operation_outputs=True)
+            return Role(name, True, "evaluate", "states", gathers=True, operation_outputs=True)
         case AnalyzeDefinitionInput():
-            return _Role(name, True, "train", DEFINITION, definition=True)
+            return Role(name, True, "train", DEFINITION, definition=True)
         case AnalyzeTaskInput():
             return None
-
-
-def step_input_roles() -> dict[str, dict[str, InputRole]]:
-    """Each step kind's inputs by name, as the planner resolves them."""
-    roles = {kind: {role.name: role.entry} for kind, role in _ROLES.items()}
-    roles["evaluate"]["objective"] = _OBJECTIVE_ROLE
-    roles["analyze"] = {"objective": _OBJECTIVE_ROLE}
-    return roles
 
 
 def analyze_input_roles() -> dict[str, InputRole]:
@@ -1577,7 +1515,7 @@ def _role_printed_names(items: Iterable[PlannedInput]) -> dict[tuple[str, LabelN
     return {(label, name): text for label, names in values.items() for name, text in printed_names(names).items()}
 
 
-def _labelled(role: _Role, members: _Members) -> bool:
+def _labelled(role: Role, members: _Members) -> bool:
     """Whether a role's members carry their labels: an Evaluate's always, and operation outputs when several
     elements are listed.
 
@@ -1831,7 +1769,7 @@ class _Selection:
     """For each member, the key of its root role's member it was followed from."""
     refused: dict[str, dict[str, ProjectDiagnostic]] = field(default_factory=dict)
     """Why a root member's producer cannot be followed, by followed role and root member key."""
-    followed_roles: dict[str, _Role] = field(default_factory=dict)
+    followed_roles: dict[str, Role] = field(default_factory=dict)
     """Each role that follows an input, which labels the members a row reads as an authored binding of it would."""
     problems: list[ProjectDiagnostic] = field(default_factory=list)
     _labelled_rows: dict[tuple[str, str | None], tuple[PlannedInput, ...]] = field(default_factory=dict, repr=False)
@@ -2751,7 +2689,7 @@ def _encode_row(
     repeated: Mapping[str, tuple[PlannedInput, ...]] = MappingProxyType({}),
     repeat_names: Mapping[str, Mapping[str, str]] = MappingProxyType({}),
 ) -> _LoweredRow:
-    if kind in ("train", "synthesize") and (
+    if STEP_KINDS[kind].produces_model and (
         unregistered := _unregistered_component(payload, components)
     ) is not None:
         place = f"payload.{unregistered.path}"
@@ -3275,7 +3213,7 @@ class ProjectPlanMemo:
 def compiler_authority(registries: ApplicationRegistryBundle) -> tuple[object, ...]:
     """Identify the compiler code and registries whose output a memoized plan depends on."""
     return (
-        compose_step, StepTemplate.resolve, expand_sweep, source_shape, tuple(_ROLES.items()),
+        compose_step, StepTemplate.resolve, expand_sweep, source_shape, tuple(STEP_KINDS.items()),
         request_identity.request_codec_authority(), registries,
     )
 
@@ -3432,7 +3370,7 @@ class _Compiler:
                 address = target.address
                 if target.step is not None:
                     step = self.project.steps.get(target.step)
-                    if step is None or step.kind not in {"train", "evaluate", "synthesize"}:
+                    if step is None or not STEP_KINDS[step.kind].trial_documents:
                         return False
                     template = compose_step(self.project, target.step, readers=self.readers)
                     if isinstance(template, ProjectDiagnostic):
@@ -3440,7 +3378,7 @@ class _Compiler:
                     resolved = template.resolve()
                     if isinstance(resolved, ProjectDiagnostic):
                         return False
-                    if step.kind in {"train", "synthesize"}:
+                    if STEP_KINDS[step.kind].produces_model:
                         _, source = self.lower_producer_model(
                             RunKey(DEFAULT_SWEEP_ROW, target.step, DEFAULT_SWEEP_ROW),
                             resolved.payload, resolved.document_ids, resolved.document_pointers,
@@ -3962,7 +3900,7 @@ class _Compiler:
                 return model
 
             def model_sites() -> tuple[tuple[str | None, ModelDocument], ...]:
-                if kind in {"train", "synthesize"}:
+                if STEP_KINDS[kind].produces_model:
                     source = producer_model()
                     return ((source.document, source.model),) if source is not None else ()
                 if isinstance(reference := composition.inputs.get("subject"), InitialModelReference):
@@ -3980,7 +3918,7 @@ class _Compiler:
                 if target is None:
                     if kind == "evaluate":
                         return _integer_subject_task_site(path, subject_tasks, self.registries.python_tasks)
-                    if kind not in {"train", "synthesize"}:
+                    if not STEP_KINDS[kind].produces_model:
                         return False
                     resolved = resolved_definition()
                     if kind == "synthesize" and isinstance(resolved, ResolvedStep):
@@ -4522,7 +4460,7 @@ class _Compiler:
             set_origins = {}
             read = reader or self.variants[key.variant].documents.get
             trial_names = train.trial_names if train is not None else None
-            if kind in {"train", "synthesize"}:
+            if STEP_KINDS[kind].produces_model:
                 flat = kind == "synthesize"
                 trial = payload if flat else payload.get("trial_documents")
                 if (
@@ -5746,18 +5684,6 @@ class _Compiler:
             guards=authored.guards, keep=step_keep(project.steps, name),
         )
         self.steps[variant, name] = step
-        role = _ROLES.get(kind)
-        if role is None and kind not in ("analyze", "report", "synthesize"):
-            self.diagnostics.append(
-                ProjectDiagnostic(
-                    ResolutionCode.UNSUPPORTED_PLAN,
-                    "kind",
-                    f"{kind} lowering is unavailable",
-                    name,
-                    variant=variant,
-                )
-            )
-            return ()
         template = self.compose(variant, name)
         if isinstance(template, ProjectDiagnostic):
             self.diagnostics.append(replace(template, variant=variant))
@@ -5779,14 +5705,14 @@ class _Compiler:
             return self.compile_analyze_step(variant, name, template, active)
         if kind == "synthesize":
             return self.compile_synthesize_step(variant, name, template, active)
+        record = STEP_KINDS[kind]
+        role = record.role
         assert role is not None
         if kind == "evaluate" and (refused := self.models_differ(variant, name, sweep)):
             self.diagnostics.extend(refused)
             return ()
         initial = "model" in role.documents and document_subject(template.inputs.get(role.name))
-        roles = {"subject", "task", "objective"} if initial else (
-            {role.name, "objective"} if kind == "evaluate" else {role.name}
-        )
+        roles = {"subject", "task", "objective"} if initial else {declared.name for declared in record.roles}
         dataset_roles = self.training_inputs(variant, template) if kind == "train" else ()
         if dataset_roles:
             roles |= set(dataset_roles)
@@ -5825,8 +5751,8 @@ class _Compiler:
         members, omissions, subsets = selected
         self.record_subsets(variant, name, subsets)
 
-        def dataset_role_of(dataset_role: str) -> _Role:
-            return _Role(dataset_role, True, "evaluate", "states", gathers=True, operation_outputs=True)
+        def dataset_role_of(dataset_role: str) -> Role:
+            return Role(dataset_role, True, "evaluate", "states", gathers=True, operation_outputs=True)
 
         static = _Selection()
         static.add(role.name, members)
@@ -6346,7 +6272,7 @@ class _Compiler:
         selected = {}
         unknown_roles = sorted(template.inputs.keys() - roles.keys())
         for name_of_role in sorted(template.inputs.keys() & roles.keys()):
-            role = _Role(name_of_role, True, "analyze", roles[name_of_role])
+            role = Role(name_of_role, True, "analyze", roles[name_of_role])
             result = self.select_input(variant, name, template, role, active)
             if isinstance(result, ProjectDiagnostic):
                 if roles[name_of_role] == "table":
@@ -6389,7 +6315,7 @@ class _Compiler:
                 identity = to_json((name_of_role, to_jsonable_python(binding))).decode()
                 if identity not in patched_members:
                     chosen = self.select_input(
-                        variant, name, template, _Role(name_of_role, True, "analyze", roles[name_of_role]), active, binding,
+                        variant, name, template, Role(name_of_role, True, "analyze", roles[name_of_role]), active, binding,
                     )
                     if isinstance(chosen, ProjectDiagnostic):
                         self.diagnostics.append(replace(chosen, variant=variant, row=row.id))
@@ -6534,7 +6460,7 @@ class _Compiler:
             if role_name not in template.inputs:
                 problem(f"inputs.{role_name}", "Select the dataset this input reads.")
                 continue
-            role = _Role(role_name, True, "evaluate", "states", operation_outputs=True)
+            role = Role(role_name, True, "evaluate", "states", operation_outputs=True)
             resolved = self.select_input(variant, name, template, role, active)
             if isinstance(resolved, ProjectDiagnostic):
                 self.diagnostics.append(replace(resolved, variant=variant))
@@ -6571,7 +6497,7 @@ class _Compiler:
                 identity = to_json((role_name, to_jsonable_python(binding))).decode()
                 if identity not in patched_members:
                     chosen = self.select_input(
-                        variant, name, template, _Role(role_name, True, "evaluate", "states", operation_outputs=True),
+                        variant, name, template, Role(role_name, True, "evaluate", "states", operation_outputs=True),
                         active, binding,
                     )
                     patched_members[identity] = replace(chosen, variant=variant, row=row.id) \
@@ -6666,7 +6592,7 @@ class _Compiler:
             subsets: dict[str, PlannedSubset] = {}
             followed: dict[str, FollowedReference] = {}
 
-            def followed_role(name_of_role: str) -> _Role:
+            def followed_role(name_of_role: str) -> Role:
                 role = _analyze_role(name_of_role, declarations[name_of_role])
                 assert role is not None, "a Task role cannot follow"
                 return role
@@ -7250,7 +7176,7 @@ class _Compiler:
         return _LoweredAnalyzeRow(run, tuple(encoded), tuple(problems))
 
     def rank_input(
-        self, name: str, template: StepComposition, role: _Role, members: _Members,
+        self, name: str, template: StepComposition, role: Role, members: _Members,
         subset: PlannedSubset, reference: StepReference, at: str,
     ) -> tuple[_Members, dict[str, str], PlannedSubset] | ProjectDiagnostic:
         path = f"{at}.where"
@@ -7263,7 +7189,7 @@ class _Compiler:
         return ProjectDiagnostic(ResolutionCode.BAD_REFERENCE, f"{path}.rule", reason, name)
 
     def rank_groups(
-        self, name: str, template: StepComposition, role: _Role, members: _Members, subset: PlannedSubset,
+        self, name: str, template: StepComposition, role: Role, members: _Members, subset: PlannedSubset,
         reference: StepReference, path: str,
     ) -> tuple[_Members, dict[str, str], PlannedSubset] | ProjectDiagnostic:
         best = subset.best
@@ -7432,7 +7358,7 @@ class _Compiler:
         variant: str,
         name: str,
         template: StepComposition,
-        role: _Role,
+        role: Role,
         active: tuple[tuple[str, str], ...],
         binding: InputBinding | None | EllipsisType = ...,
     ) -> tuple[_Members, dict[str, str], dict[str, PlannedSubset]] | ProjectDiagnostic:
@@ -7450,7 +7376,7 @@ class _Compiler:
 
     def follow_roles(
         self, variant: str, name: str, selection: _Selection, references: Mapping[str, FollowedReference],
-        role_of: Callable[[str], _Role],
+        role_of: Callable[[str], Role],
     ) -> None:
         """Resolve each followed role into ``selection`` after the role it follows.
 
@@ -7657,7 +7583,7 @@ class _Compiler:
         variant: str,
         name: str,
         template: StepComposition,
-        role: _Role,
+        role: Role,
         active: tuple[tuple[str, str], ...],
         references: list[StepReference],
     ) -> tuple[_Members, dict[str, str], dict[str, PlannedSubset]] | ProjectDiagnostic:
@@ -7733,7 +7659,7 @@ class _Compiler:
         variant: str,
         name: str,
         template: StepComposition,
-        role: _Role,
+        role: Role,
         active: tuple[tuple[str, str], ...],
         reference: Reference | None,
         path: str,

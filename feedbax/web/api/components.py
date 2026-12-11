@@ -1,8 +1,8 @@
 from __future__ import annotations
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 
 from feedbax.compiler.model_templates import with_model_placement_reason
-from feedbax.plugins.declarations import missing_declaration
+from feedbax.contracts.refusal import ComponentMissing, Refused
 from feedbax.contracts.studio_api import (
     ComponentDetailResponse,
     ComponentListResponse,
@@ -24,5 +24,5 @@ async def get_component(name: str, request: Request) -> ComponentDetailResponse:
     registry = request.app.state.bootstrap_state.bundle.components
     component = registry.get(name)
     if component is None:
-        raise HTTPException(status_code=404, detail=missing_declaration("component", name))
+        raise Refused(ComponentMissing())
     return ComponentDetailResponse(data=with_model_placement_reason(registry._to_definition(component), registry))

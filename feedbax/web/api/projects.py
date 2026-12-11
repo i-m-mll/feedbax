@@ -5,12 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Body, Query, Request, Response
 
 from feedbax.contracts.base import diagnostic_detail
-from feedbax.contracts.authored_arrays import AuthoredArrayBudgetError
-from feedbax.contracts.canonical_json import CanonicalJsonError
 from feedbax.contracts.expression_site import ExpressionPartSite
+from feedbax.contracts.refusal import ProjectFileUnavailable, Refused, ReplayRefused, TrialViewUnavailable
 from feedbax.contracts.model_edit import (
     EvaluateModelRequest, EvaluateModelState,
     ModelAttachmentDefaults, ModelAttachmentDefaultsRequest,
@@ -34,7 +33,6 @@ from feedbax.contracts.studio_authoring import (
     StudioTrainStartRequest,
 )
 from feedbax.contracts.studio_project import (
-    StudioAuthoredFileRevisionsUnavailable,
     StudioAuthoredFiles,
     StudioAuthoredFilesRead,
     StudioMemberCommand,
@@ -75,11 +73,8 @@ from feedbax.contracts.studio_scene import (
 from feedbax.contracts.studio_field import ModelFieldRequest, ModelFieldResponse, TrainFieldRequest, TrainFieldResponse
 from feedbax.web.services.job_activity import studio_cursor
 from feedbax.web.services.project_folder import (
-    ProjectFileExists,
-    ProjectFileRevisionUnavailable,
     ProjectFolderInvalid,
-    ProjectFolderNotFound,
-    ProjectRevisionConflict,
+    revision_changed,
 )
 
 
@@ -90,34 +85,8 @@ _NO_STORE = {"Cache-Control": "no-store"}
 def _project_response[Result](response: Response, operation: Callable[[], Result]) -> Result:
     try:
         snapshot = operation()
-    except ProjectFolderNotFound as exc:
-        raise HTTPException(404, detail=str(exc), headers=_NO_STORE) from exc
-    except (ProjectFolderInvalid, CanonicalJsonError, AuthoredArrayBudgetError) as exc:
-        raise HTTPException(422, detail=str(exc), headers=_NO_STORE) from exc
-    except ProjectRevisionConflict as exc:
-        raise HTTPException(
-            409,
-            detail={"message": str(exc), "current": exc.current, "resource": exc.resource},
-            headers=_NO_STORE,
-        ) from exc
-    except ProjectFileExists as exc:
-        raise HTTPException(
-            409,
-            detail={"code": "authored_file_exists", "message": f"An authored file already exists at {exc}."},
-            headers=_NO_STORE,
-        ) from exc
-    except ProjectFileRevisionUnavailable as exc:
-        detail = StudioAuthoredFileRevisionsUnavailable(code="file_revision_unavailable", addresses=exc.addresses)
-        raise HTTPException(409, detail=detail.model_dump(mode="json"), headers=_NO_STORE) from exc
     except OSError as exc:
-        raise HTTPException(
-            503,
-            detail={
-                "code": "project_file_unavailable",
-                "message": "Project file operation could not be confirmed.",
-            },
-            headers=_NO_STORE,
-        ) from exc
+        raise Refused(ProjectFileUnavailable()) from exc
     response.headers.update(_NO_STORE)
     return snapshot
 
@@ -341,13 +310,6 @@ def choose_document(
     ))
 
 
-def _trial_view_unavailable() -> HTTPException:
-    return HTTPException(
-        409, detail={"code": "trial_view_unavailable", "message": "Reload trial authoring before requesting another expression menu."},
-        headers=_NO_STORE,
-    )
-
-
 @router.post("/{project_id}/authoring/trials/expression-menu")
 def read_trial_expression_menu(
     project_id: ProjectName, body: StudioTrialExpressionMenuRequest, request: Request, response: Response,
@@ -358,7 +320,7 @@ def read_trial_expression_menu(
         functions = request.app.state.bootstrap_state.bundle.expression_functions
         part = folders.trial_views.menu(project_id, body, functions)
         if part is None:
-            raise _trial_view_unavailable()
+            raise Refused(TrialViewUnavailable())
         return part
 
     return _project_response(response, read)
@@ -380,7 +342,7 @@ def read_scene_geometry(
     project_id: ProjectName, body: StudioSceneGeometryRequest, request: Request, response: Response,
 ) -> StudioSceneGeometryResponse:
     from feedbax.contracts.studio_scene import ScenePlannedRequest, SceneRecordedRequest
-    from feedbax.jobs import JobConflict, JobNotFound
+    from feedbax.jobs import JobConflict
     from feedbax.planner.project_plan import RunKey
     from feedbax.studio.scene_geometry import planned_scene_pose, prepare_scene_geometry
     from feedbax.web.services.trial_authoring import read_run_trial_sample
@@ -389,7 +351,7 @@ def read_scene_geometry(
         folders = request.app.state.project_folders
         snapshot = folders.read(project_id)
         if snapshot.revision != body.revision:
-            raise ProjectRevisionConflict("project", snapshot.revision)
+            raise revision_changed("project", snapshot.revision)
         bundle = request.app.state.bootstrap_state.bundle
         planned = retained = None
         try:
@@ -410,8 +372,6 @@ def read_scene_geometry(
                 snapshot.project, body.document_id, body.draw, bundle,
                 planned=planned, retained=retained,
             )
-        except JobNotFound as error:
-            raise HTTPException(404, detail="No retained Evaluate result for this Scene.", headers=_NO_STORE) from error
         except (ValueError, JobConflict) as error:
             raise ProjectFolderInvalid(diagnostic_detail(error)) from error
         return StudioSceneGeometryResponse(
@@ -462,7 +422,7 @@ def _compile_saved_revision(folders, project_id: str, revision: str) -> None:
     """Start a revision's compile as soon as it is written, so the requests that follow the edit find it compiling."""
     try:
         folders.plan_progress(project_id, revision=revision)
-    except (ProjectFolderNotFound, ProjectFolderInvalid, ProjectRevisionConflict, OSError):
+    except (ProjectFolderInvalid, Refused, OSError):
         pass  # The window's own read of the plan reports the failure, or a later write replaced the revision.
 
 
@@ -553,7 +513,7 @@ def read_evaluate_model(
             ).state,
         )
     except (KeyError, ValueError) as error:
-        raise HTTPException(422, detail=diagnostic_detail(error), headers=_NO_STORE) from error
+        raise Refused(ReplayRefused(detail=diagnostic_detail(error))) from error
 
 
 @router.put("/{project_id}/presentation", response_model_exclude_unset=True)
@@ -593,10 +553,7 @@ def new_project(body: StudioProjectNew, request: Request, response: Response) ->
     return document
 
 
-@router.post(
-    "/{project_id}/loaded-models/import", status_code=201,
-    responses={422: {"model": StudioLoadedModelImportResult}},
-)
+@router.post("/{project_id}/loaded-models/import", status_code=201)
 def import_model_archive(
     project_id: ProjectName, query: Annotated[StudioLoadedModelImportQuery, Query()],
     raw: Annotated[bytes, Body(media_type="application/octet-stream")],
@@ -606,7 +563,7 @@ def import_model_archive(
 
     result = _project_response(response, lambda: import_loaded_model(request.app.state.project_folders, project_id, query, raw))
     if result.root.status != "imported":
-        response.status_code = 422
+        response.status_code = 200
     return result
 
 

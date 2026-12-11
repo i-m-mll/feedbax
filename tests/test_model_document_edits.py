@@ -16,7 +16,7 @@ from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, Stor
 from feedbax.contracts.time_units import TimeValue
 from feedbax.planner.project_plan import compile_project
 from feedbax.web.services.project_plan import row_problems
-from tests.support.project_files import changed
+from tests.support.project_files import changing
 from tests.support.application_registry import application_regions, application_registries, installed_component_registry
 from tests.support.evaluate_documents import MASS, TASK, _based, _data, _model, with_mass, with_push
 from tests.support.model_document_edits import PLANT, _Project, URL
@@ -74,8 +74,8 @@ def test_saved_model_commands_omit_defaults_and_keep_authored_keys(tmp_path, bas
             wire = raw["differences"]["/interior/wires/capture"]["value"]
             raw["differences"]["/interior/components/relay"]["value"].update(revision=None, exposed=False)
             wire["attachments"] = {}
-            path.write_text(json.dumps(raw))
-            changed(path)
+            with changing(path):
+                path.write_text(json.dumps(raw))
             expected_paths = {
                 "/differences/~1interior~1components~1relay/value/revision",
                 "/differences/~1interior~1components~1relay/value/exposed",
@@ -720,10 +720,9 @@ def test_library_previews_the_same_reason_as_an_unplaceable_template_edit(tmp_pa
             "op": "add_component", "graph": graph, "position": {"x": 20, "y": 30},
             "component": {"kind": "definition", "definition": "feedbax.SimpleFeedbackLoop"},
         })
-        assert refused.status_code == 200, refused.text
-        result = refused.json()["result"]
-        assert result["status"] == "refused"
-        assert result["problem"] == {"address": graph, "detail": reason}
+        assert refused.status_code == 422, refused.text
+        (refusal,) = refused.json()["refusals"]
+        assert (refusal["code"], refusal["at"]["part"]["member"], refusal["detail"]) == ("model_edit_refused", graph, reason)
         assert project.snapshot()["revision"] == before["revision"]
 
 
@@ -848,8 +847,8 @@ def test_equations_edits_store_and_run_like_a_direct_document(
             refused = project.model_edit({
                 "op": "add_component", "graph": inner, "position": position, "component": leaf(type_),
             })
-            assert refused.status_code == 200, refused.text
-            assert refused.json()["result"]["status"] == "refused"
+            assert refused.status_code == 422, refused.text
+            assert refused.json()["refusals"][0]["code"] == "model_edit_refused"
             assert project.snapshot()["revision"] == revision
         project.edit({"op": "add_port", "graph": inner, "direction": "physical", "port": free})
         for key, component in leaves.items():
@@ -871,11 +870,11 @@ def test_equations_edits_store_and_run_like_a_direct_document(
         duplicate = project.model_edit({
             "op": "connect_physical", "graph": inner, "connection": connection(end("body"), flange),
         })
-        assert duplicate.status_code == 200, duplicate.text
-        assert duplicate.json()["result"]["status"] == "refused"
+        assert duplicate.status_code == 422, duplicate.text
+        assert duplicate.json()["refusals"][0]["code"] == "model_edit_refused"
         bad = project.model_edit(insertion | {"b_port": "missing"})
-        assert bad.status_code == 200, bad.text
-        assert bad.json()["result"]["status"] == "refused"
+        assert bad.status_code == 422, bad.text
+        assert bad.json()["refusals"][0]["code"] == "model_edit_refused"
         assert project.snapshot()["revision"] == before["revision"]
         assert project.snapshot()["presentation_revision"] == before["presentation_revision"]
         added = project.edit(insertion)

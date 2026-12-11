@@ -83,7 +83,7 @@ export async function runStep(
     const jobs = new Set(items.map(({ job_id }) => job_id));
     const failed = (await (await page.request.get('/api/jobs')).json() as StudioJobSnapshot).jobs
       .filter(({ job_id, status }) => jobs.has(job_id) && status === 'failed')
-      .map(({ kind, reason, log_tail }) => ({ kind, reason, log_tail }));
+      .map(({ kind, reason }) => ({ kind, reason }));
     expect(failed).toEqual([]);
   }
   return items;

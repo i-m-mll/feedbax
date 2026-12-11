@@ -24,6 +24,8 @@ from feedbax.host.model_archive import read_fitted_imported_replicas
 from feedbax.host.model_checkpoint import ModelCheckpointError, ModelRestoreTarget, ModelSlotPrecision, SemanticModelSlot
 
 if TYPE_CHECKING:
+    from feedbax.contracts.effective_success import BoundMember
+    from feedbax.contracts.training import TrialDocuments
     from feedbax.compiler.graph import ResolvedGraph
     from feedbax.component_registry import ComponentRegistry
     from feedbax.contracts.graph import GraphSpec
@@ -36,6 +38,33 @@ if TYPE_CHECKING:
 
 class ImportedModelWeights(CheckpointModelSource):
     """An archive's immutable learned values, paired with the authored Model selected at Load."""
+
+
+def bound_model_source(
+    member: BoundMember, artifacts: ImmutableArtifactBlobProvider,
+) -> tuple[ModelSource, TrialDocuments | None]:
+    """The Model a bound input holds, decoded by its media type: an authored Model document, a Loaded Model, or a
+    Train's or Synthesize's product with its producer's trial documents."""
+    from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE, ImportedModelSource, decode_imported_model_document
+    from feedbax.contracts.model_input import INITIAL_MODEL_MEDIA_TYPE, read_document_input
+    from feedbax.persistence.model_input import model_product_source
+
+    match member.content.media_type:
+        case media_type if media_type == INITIAL_MODEL_MEDIA_TYPE:
+            source = read_document_input(member.content, artifacts)
+            if not isinstance(source, InitialModelSource):
+                raise ValueError(f"Model input {member.key!r} requires an initial Model document")
+            return source, None
+        case media_type if media_type == IMPORTED_MODEL_MEDIA_TYPE:
+            imported = read_document_input(member.content, artifacts)
+            assert isinstance(imported, ImportedModelSource)
+            pinned = decode_imported_model_document(artifacts.get_object(imported.model))
+            return ImportedModelWeights(
+                tree=imported.weights, encoding=imported.encoding, initial=InitialModelSource(document=pinned),
+            ), None
+    source, documents = model_product_source(member, artifacts=artifacts)
+    assert isinstance(source, CheckpointModelSource | SynthesizedModelSource)
+    return source, documents
 
 
 def _imported_source_overrides(

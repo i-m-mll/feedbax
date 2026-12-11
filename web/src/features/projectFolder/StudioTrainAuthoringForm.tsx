@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { newestRead } from '@/api/queryClient';
-import { isRefusal } from '@/api/request';
+import { answerKind } from '@/api/request';
 import { shownError } from '@/api/shownErrors';
 import { RegionSkeleton, StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
 import {
@@ -379,8 +379,8 @@ function useTrainForm(props: Props) {
   const numeric = useTrainFields(editor, stepId, scope, forScope, waits);
   const active = useRef<AbortController | null>(null);
   const shown = definition.data;
-  const refused = [definition.error, numeric.fields.error].find(isRefusal);
-  const refusal = refused && shownError(refused);
+  const refused = [definition.error, numeric.fields.error].find((error) => answerKind(error) === 'refused');
+  const refusal = refused ? shownError(refused) : undefined;
   const onRefused = useRef(props.onRefused);
   onRefused.current = props.onRefused;
   useEffect(() => { onRefused.current?.(refusal); }, [refusal]);

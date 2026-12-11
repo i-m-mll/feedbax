@@ -19,7 +19,10 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest
 from feedbax.planner.project_plan import RunKey
-from feedbax.project_folder import ProjectFileExists, ProjectFolderInvalid, ProjectFolderNotFound
+from feedbax.contracts.refusal import (
+    AttemptNotOfRow, AuthoredFileExists, CheckpointUnavailable, Place, Refused,
+)
+from feedbax.project_folder import ProjectFolderInvalid
 from feedbax.project_model_assets import (
     ModelAssetError, composed_loaded_model_projection, read_pinned_project_model, stage_project_archive,
 )
@@ -40,10 +43,10 @@ def import_loaded_model(
     if read(query.name) is not None:
         saved = compose_document(read, query.name, regions=folders.regions)
         if isinstance(saved, ProjectDiagnostic) or saved.schema_id != LOADED_MODEL_SCHEMA_ID:
-            raise ProjectFileExists(f"documents/{query.name}.json")
+            raise Refused(AuthoredFileExists(file=f"documents/{query.name}.json"))
         existing = LoadedModelDocument.model_validate(saved.payload)
         if existing.model != reference:
-            raise ProjectFileExists(f"documents/{query.name}.json")
+            raise Refused(AuthoredFileExists(file=f"documents/{query.name}.json"))
         try:
             model = read_pinned_project_model(
                 authored.root, authored.store_path, existing.lower(),
@@ -63,7 +66,7 @@ def import_loaded_model(
     with stage_project_archive(raw, model, components) as (staging, staged):
         if isinstance(staged, ModelFitReport):
             if existing is not None:
-                raise ProjectFileExists(f"documents/{query.name}.json")
+                raise Refused(AuthoredFileExists(file=f"documents/{query.name}.json"))
             return StudioLoadedModelImportResult(StudioLoadedModelDoesNotFit(status="does_not_fit", report=staged))
         if isinstance(staged, UnreadableModelArchive):
             return StudioLoadedModelImportResult(StudioLoadedModelUnreadableArchive(
@@ -90,7 +93,7 @@ def export_loaded_model(
         attempts = (*view.attempts_by_run.get(key, ()), *view.jobs.by_address.get(plan_attempt_key(key), ()))
         attempt = next((item for item in attempts if item.job_id == body.job_id and item.light_success is not None), None)
         if attempt is None or attempt.light_success.request.id.partition(":")[0] != "synthesize":
-            raise ProjectFolderNotFound("The selected attempt does not belong to this Synthesize row.")
+            raise Refused(AttemptNotOfRow(at=Place(variant=key.variant, step=key.step, row=key.row)))
         model, = attempt.light_success.products["model"]
         tree = success_content_ref(model.content)
         assert isinstance(tree, ContentTreeRef)
@@ -103,7 +106,7 @@ def export_loaded_model(
     attempts = () if run is None else (*view.attempts_by_run.get(key, ()), *view.previous_train_attempts(run))
     attempt = next((item for item in attempts if item.job_id == body.job_id), None)
     if attempt is None:
-        raise ProjectFolderNotFound("The selected attempt does not belong to this Train row.")
+        raise Refused(AttemptNotOfRow(at=Place(variant=key.variant, step=key.step, row=key.row)))
     if attempt.read().successful_receipt is not None:
         store = ImmutableArtifactBlobProvider(view.settled.store_path)
         published = SuccessView(store).read_attempt(attempt.job_id)
@@ -124,7 +127,7 @@ def export_loaded_model(
     except HostError as error:
         raise ProjectFolderInvalid(str(error)) from error
     if checkpoint is None:
-        raise ProjectFolderNotFound("The selected Train checkpoint is unavailable.")
+        raise Refused(CheckpointUnavailable(at=Place(variant=key.variant, step=key.step, row=key.row)))
     published = PublishedTrainingCheckpoint.model_validate(checkpoint)
     manifest = read_method_checkpoint_manifest(published.checkpoint_root, published.pointer)
     store = ImmutableArtifactBlobProvider(view.settled.store_path)

@@ -123,7 +123,7 @@ test('structure changes are drawn before the service answers and a refused one i
     if (change?.kind !== 'structure') return route.fallback();
     await new Promise<void>((resolve) => { release = resolve; });
     release = undefined;
-    if (change.changes[0].op === 'rename') return route.fulfill({ status: 422, json: { detail: 'Refused.' } });
+    if (change.changes[0].op === 'rename') return route.fulfill({ status: 422, json: { refusals: [{ code: 'invalid_delta', detail: 'Refused.' }] } });
     return route.fallback();
   });
   const answer = async () => {

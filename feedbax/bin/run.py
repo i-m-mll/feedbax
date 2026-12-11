@@ -77,10 +77,13 @@ def _rejections(submission, output: CommandOutput) -> None:
         output.refused(*rejected)
 
 
-def _unconfirmed(error, output: CommandOutput) -> int:
-    from .project_commands import runs_unconfirmed
+def _unconfirmed(refused, output: CommandOutput) -> int:
+    """A Run refused for long runs nobody confirmed, with the flag that starts them; any other refusal, raised."""
+    from feedbax.contracts.refusal import RunsUnconfirmed
 
-    code = output.refused(*runs_unconfirmed(error).refusals)
+    if not any(isinstance(refusal, RunsUnconfirmed) for refusal in refused.refusals):
+        raise refused
+    code = output.refused(*refused.refusals)
     if not output.json:
         print("Pass --start-long to start them.", file=output.stderr)
     return code
@@ -92,10 +95,6 @@ def launch_side_run(args: argparse.Namespace, output: CommandOutput, backend: Co
     from feedbax.contracts.jobs import StudioSubmissionActor
     from feedbax.contracts.refusal import AmbiguousRun, Place, Refused, SideRunPath
     from feedbax.contracts.side_run import SideRunPatches, StudioSideRunLaunched
-    from feedbax.jobs import RunsUnconfirmed
-    from feedbax.web.services.side_runs import SideRunRefused
-
-    from .project_commands import side_run_refused
 
     if len(args.runs) != 1:
         raise Refused(AmbiguousRun(
@@ -127,10 +126,8 @@ def launch_side_run(args: argparse.Namespace, output: CommandOutput, backend: Co
                 client="cli", label=args.label if args.label is not None else backend.environment.get("FEEDBAX_ACTOR_LABEL"),
             ),
         )
-    except SideRunRefused as error:
-        raise side_run_refused(error) from error
-    except RunsUnconfirmed as error:
-        return _unconfirmed(error, output)
+    except Refused as refused:
+        return _unconfirmed(refused, output)
     except OSError as error:
         raise file_unavailable(error, args.project_dir) from error
     backend.state.job_activity.advance()
@@ -154,7 +151,7 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput, backend: 
         return launch_side_run(args, output, backend)
     from feedbax.contracts.jobs import StudioSubmissionActor
     from feedbax.contracts.project_io import project_declaration_name
-    from feedbax.jobs import RunsUnconfirmed
+    from feedbax.contracts.refusal import Refused
     from feedbax.web.services.project_plan import admit_run_selection
 
     try:
@@ -179,8 +176,8 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput, backend: 
             ),
             status=output.status,
         )
-    except RunsUnconfirmed as error:
-        return _unconfirmed(error, output)
+    except Refused as refused:
+        return _unconfirmed(refused, output)
     except OSError as error:
         raise file_unavailable(error, args.project_dir) from error
     backend.state.job_activity.advance()

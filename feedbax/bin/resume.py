@@ -11,8 +11,8 @@ from .project_commands import CommandBackend, CommandOutput, file_unavailable
 def resume_saved_project(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
     from feedbax.contracts.jobs import StudioSubmissionActor
     from feedbax.contracts.model_origin import ModelProductKey
-    from feedbax.contracts.refusal import CannotResume, NoAttemptToResume, NotATrainRun, Place
-    from feedbax.jobs import JobConflict, JobNotFound
+    from feedbax.contracts.refusal import CannotResume, NoAttemptToResume, NotATrainRun, Place, Refused
+    from feedbax.jobs import JobConflict
     from feedbax.web.services.project_plan import saved_step_guards
     from .project_plan import _address
     from .run import select_runs
@@ -41,7 +41,7 @@ def resume_saved_project(args: argparse.Namespace, output: CommandOutput, backen
             continue
         try:
             resumed = jobs.resume(attempts[-1].job_id, uuid4().hex, guards=guards, until=args.until, actor=actor)
-        except (JobConflict, JobNotFound) as error:
+        except (JobConflict, Refused) as error:
             refused = True
             output.refused(CannotResume(run=run, detail=str(error), at=at))
             continue

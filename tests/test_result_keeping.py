@@ -15,7 +15,8 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.store_check import check_store
 from feedbax.planner.compile_counts import Derivation, counting
 from feedbax.web.services.project_folder import ProjectFolderService
-from feedbax.web.services.result_keeping import ResultKeeping, ResultKeepingRefused
+from feedbax.contracts.refusal import Refused
+from feedbax.web.services.result_keeping import ResultKeeping
 from feedbax.web.services.trial_scope import preview_stored
 from tests.support.host import wait_until
 from tests.support.held_outputs import PRODUCER, READER, _session
@@ -185,8 +186,9 @@ def test_recompute_result_makes_only_the_released_output_and_holds_it_until_the_
         assert descriptor.status_code == 200, descriptor.text
         field = next(iter(descriptor.json()["variables"]))
         released = session.client.get(f"{base}/{role}/values", params={"field": field})
-        assert released.status_code == 409 and released.json()["detail"]["code"] == "not_kept"
-        assert released.json()["detail"]["descriptor"]["variables"].keys() == descriptor.json()["variables"].keys()
+        (not_kept,) = released.json()["refusals"]
+        assert released.status_code == 422 and not_kept["code"] == "result_not_kept"
+        assert not_kept["descriptor"]["variables"].keys() == descriptor.json()["variables"].keys()
 
         response = session.client.post(f"/api/projects/{session.project}/result-keeping/recompute", json={
             "revision": revision, "token": "recompute-once", "request_ids": [shown["request_id"]],
@@ -239,7 +241,7 @@ def test_an_output_another_store_holds_in_equal_bytes_is_not_read_for_a_store_wh
         wait_until(lambda: not ended.held(ended_product))
         assert standing.held(standing_product)
 
-        for session, status in ((ended, 409), (standing, 200)):
+        for session, status in ((ended, 422), (standing, 200)):
             shown, _ = session.shown(PRODUCER)
             revision = session.client.get(f"/api/projects/{session.project}").json()["revision"]
             base = f"/api/projects/{session.project}/operation-products/{revision}/{shown['result']['job_id']}"
@@ -272,9 +274,9 @@ def test_keep_settings_are_written_only_where_they_differ_from_what_they_would_t
         restored = preview_stored(stopped, ResultKeeping._step_edit(stopped, "analyze", True))
         assert restored.steps["analyze"].keep is None and step_keep(restored.steps, "variant") is True
 
-        with pytest.raises(ResultKeepingRefused) as refused:
+        with pytest.raises(Refused) as refused:
             keeping.keep_edit(session.project, revision, "analyze", "no-such-node", True)
-        assert refused.value.code == "not_an_operation"
+        assert refused.value.refusals[0].code == "not_an_operation"
 
 
 @pytest.mark.parametrize("element", ["crossing", None])
@@ -294,11 +296,12 @@ def test_stop_keeping_result_is_refused_on_an_output_a_train_reads_compiling_onl
     keeping = ResultKeeping(folders, None, None)
 
     with counting(Derivation(compose_step, key=lambda arguments: arguments["step"])) as counts:
-        with pytest.raises(ResultKeepingRefused) as refused:
+        with pytest.raises(Refused) as refused:
             keeping.keep_edit("budgets", revision, "calibration-low", element, False)
 
     node = "/steps/calibration-low" + ("" if element is None else f"/{element}")
-    assert (refused.value.code, refused.value.path, refused.value.reader) == ("read_by_heavy_step", node, "campaign")
+    (read,) = refused.value.refusals
+    assert (read.code, read.at.path, read.reader.step) == ("read_by_heavy_step", node, "campaign")
     composed = set(counts["compose_step"].inputs)
     assert "campaign" in composed and "spare" not in composed, composed
     assert not keeping.keep_edit("budgets", revision, "calibration-low", element, True).files
@@ -315,13 +318,12 @@ def test_stop_keeping_result_on_a_shared_document_is_refused_for_a_train_reading
     save_project(folders.root / "budgets", Project.model_validate(raw))
     keeping = ResultKeeping(folders, None, None)
 
-    with pytest.raises(ResultKeepingRefused) as refused:
+    with pytest.raises(Refused) as refused:
         keeping.keep_edit("budgets", folders.read("budgets").revision, "calibration-spare", "crossing", False)
 
-    assert (refused.value.code, refused.value.path, refused.value.reader) == (
-        "read_by_heavy_step", "/steps/calibration-spare/crossing", "campaign",
-    )
-    assert "calibration-high" in refused.value.detail.lower().replace(" ", "-"), refused.value.detail
+    (read,) = refused.value.refusals
+    assert (read.code, read.at.path, read.reader.step) == ("read_by_heavy_step", "/steps/calibration-spare/crossing", "campaign")
+    assert "calibration-high" in read.detail.lower().replace(" ", "-"), read.detail
 
 
 @pytest.mark.usefixtures("reader_fails")
@@ -428,10 +430,9 @@ def test_remove_kept_results_releases_what_stop_keeping_result_named_and_a_refus
         refused = session.client.post(f"{path}/remove-kept", json={
             "command": "stopKeepingResult", "steps": ["analyze"], "element": PRODUCER, "plan": "0" * 64,
         })
-        assert refused.status_code == 409
-        assert (refused.json()["detail"]["code"], refused.json()["detail"]["path"]) == (
-            "release_refused", f"/steps/analyze/{PRODUCER}",
-        )
+        assert refused.status_code == 422
+        (release,) = refused.json()["refusals"]
+        assert (release["code"], release["at"]["path"]) == ("release_refused", f"/steps/analyze/{PRODUCER}")
         marked = folders.read_authored_snapshot(session.project, revision=None).project
         assert _keeping(session).marked_not_kept(session.project)[1] and stored.is_file()
         assert marked == folders.read_authored_snapshot(session.project, revision=None).project

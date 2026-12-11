@@ -1,10 +1,7 @@
 import { ApiRequestError, asApiRequestError, requestJson, requestResponse, sentBody } from '@/api/request';
 import {
   parseContract,
-  StudioRunRefusalSchema,
-  StudioSideRunRefusalSchema,
   type StudioSideRunLaunch,
-  type StudioSideRunRefusal,
   type StudioSideRunRerun,
   type ContractName,
   type ContractTypeMap,
@@ -16,7 +13,8 @@ import {
   type StudioSavedEvaluationRead,
   type StudioSavedEvaluationReplayRequest,
   type StudioSavedMachineQuoteRequest,
-  type StudioRunRefusal,
+  type Refusal,
+  type RunsUnconfirmed,
   type StudioSavedTrainRunRequest,
   type RunPodEmailCodeMethod,
   type RunPodKeyMethod,
@@ -93,15 +91,15 @@ export function fetchStepTrials(project: string, revision: string, variant: stri
 /** What the Service did with a Run: its answer, or the refusal for which it admitted nothing. */
 export type RunAnswer<T> =
   | { readonly refused: false; readonly answer: T }
-  | { readonly refused: true; readonly refusal: StudioRunRefusal };
+  | { readonly refused: true; readonly refusal: RunsUnconfirmed };
 
 async function runAnswer<T>(read: Promise<T>): Promise<RunAnswer<T>> {
   try {
     return { refused: false, answer: await read };
   } catch (error) {
-    const refusal = error instanceof ApiRequestError && error.status === 409
-      ? StudioRunRefusalSchema.safeParse(error.detail) : undefined;
-    if (refusal?.success) return { refused: true, refusal: refusal.data };
+    const refusal = error instanceof ApiRequestError
+      ? error.refusals.find((refused): refused is RunsUnconfirmed => refused.code === 'runs_unconfirmed') : undefined;
+    if (refusal) return { refused: true, refusal };
     throw error;
   }
 }
@@ -116,27 +114,14 @@ function sideRunsPath(project: string, sideRun?: string) {
   return sideRun === undefined ? path : `${path}/${encodeURIComponent(sideRun)}`;
 }
 
-/** A side run the Service refused to launch or change, for the reason it states on its path. */
-export class SideRunRefused extends Error {
-  readonly refusal: StudioSideRunRefusal;
+const sideRunCodes: ReadonlySet<Refusal['code']> = new Set([
+  'unknown_run', 'ambiguous_run', 'side_run_kind', 'side_run_path', 'side_run_is_a_row', 'step_changed', 'side_run_live',
+  'unknown_side_run',
+]);
 
-  constructor(refusal: StudioSideRunRefusal) {
-    super(refusal.detail);
-    this.name = 'SideRunRefused';
-    this.refusal = refusal;
-  }
-}
-
-/** `read`'s answer; a side run's refusal is thrown as `SideRunRefused`. */
-async function sideRunAnswer<T>(read: Promise<T>): Promise<T> {
-  try {
-    return await read;
-  } catch (error) {
-    const refusal = error instanceof ApiRequestError && error.status === 409
-      ? StudioSideRunRefusalSchema.safeParse(error.detail) : undefined;
-    if (refusal?.success) throw new SideRunRefused(refusal.data);
-    throw error;
-  }
+/** Why the Service refused to launch or change a side run, stated on its path, when `error` is that refusal. */
+export function sideRunRefusal(error: unknown): Refusal | undefined {
+  return error instanceof ApiRequestError ? error.refusals.find((refusal) => sideRunCodes.has(refusal.code)) : undefined;
 }
 
 /** The side runs of `step`, with the status of each one's latest attempt. */
@@ -146,25 +131,25 @@ export function fetchSideRuns(project: string, step: string, signal?: AbortSigna
 
 /** Launches a side run: one run of a step with changes, recorded beside the step's runs. */
 export function launchSideRun(project: string, body: StudioSideRunLaunch) {
-  return runAnswer(sideRunAnswer(readContract(sideRunsPath(project), 'StudioSideRunLaunched', undefined,
-    { contract: 'StudioSideRunLaunch', body })));
+  return runAnswer(readContract(sideRunsPath(project), 'StudioSideRunLaunched', undefined,
+    { contract: 'StudioSideRunLaunch', body }));
 }
 
 /** Runs a side run's request again. */
 export function rerunSideRun(project: string, sideRun: string, body: StudioSideRunRerun) {
-  return runAnswer(sideRunAnswer(readContract(`${sideRunsPath(project, sideRun)}/rerun`, 'StudioSideRunLaunched', undefined,
-    { contract: 'StudioSideRunRerun', body })));
+  return runAnswer(readContract(`${sideRunsPath(project, sideRun)}/rerun`, 'StudioSideRunLaunched', undefined,
+    { contract: 'StudioSideRunRerun', body }));
 }
 
 /** Makes a side run a copy of the run it was launched from, writing the project. */
 export function promoteSideRun(project: string, sideRun: string, signal?: AbortSignal) {
-  return sideRunAnswer(readContract(`${sideRunsPath(project, sideRun)}/promote`, 'StudioSideRunPromoted', { method: 'POST', signal }));
+  return readContract(`${sideRunsPath(project, sideRun)}/promote`, 'StudioSideRunPromoted', { method: 'POST', signal });
 }
 
 /** Removes a side run from the list; its result stays under its request. */
 export async function dismissSideRun(project: string, sideRun: string) {
   const path = sideRunsPath(project, sideRun);
-  await sideRunAnswer(requestResponse(path, { method: 'DELETE' }).catch((error: unknown) => { throw asApiRequestError(error, path); }));
+  await requestResponse(path, { method: 'DELETE' }).catch((error: unknown) => { throw asApiRequestError(error, path); });
 }
 
 export function fetchExecutionTargets(kinds: readonly TargetOption['run_kinds'][number][], signal?: AbortSignal) {
@@ -257,6 +242,20 @@ export function fetchSavedEvaluationObjective(project: string, input: StudioSave
 export function fetchTrainMetricHistory(project: string, jobId: string, intervals: number, signal?: AbortSignal) {
   const query = new URLSearchParams({ project, intervals: String(intervals) });
   return readContract(`/api/jobs/${encodeURIComponent(jobId)}/training-metrics?${query}`, 'StudioTrainMetricHistory', { signal });
+}
+
+/**
+ * Part of a job's log: its last lines, or with `start` at most `limit` bytes after it, waiting up to `wait` seconds for
+ * them to be written.
+ */
+export function fetchStudioJobLog(
+  jobId: string, { start, limit, wait }: { start?: number; limit?: number; wait?: number }, signal?: AbortSignal,
+) {
+  const query = new URLSearchParams();
+  if (start !== undefined) query.set('start', String(start));
+  if (limit !== undefined) query.set('limit', String(limit));
+  if (wait !== undefined) query.set('wait', String(wait));
+  return readContract(`/api/jobs/${encodeURIComponent(jobId)}/log?${query}`, 'StudioJobLog', { signal });
 }
 
 /** A Train attempt's latest frame, or that of the nearest attempt it continues; none before the first. */

@@ -152,34 +152,6 @@ def file_unavailable(error: OSError, path: str | Path) -> Refused:
     return Refused(ProjectFileUnavailable(at=Place(file=error.filename or str(path))))
 
 
-def runs_unconfirmed(error) -> Refused:
-    """A ``RunsUnconfirmed`` as its record, until R4a raises the record where it is found."""
-    from feedbax.contracts.model_origin import ModelProductKey
-    from feedbax.contracts.refusal import Place, Refused, RunsUnconfirmed
-
-    return Refused(RunsUnconfirmed(
-        runs=tuple(ModelProductKey.model_validate(key, from_attributes=True) for key in error.refusal.run_keys),
-        at=Place(path="/runs"),
-    ))
-
-
-def side_run_refused(error) -> Refused:
-    """A ``SideRunRefused`` as its record, until R4a raises the record where it is found."""
-    from feedbax.contracts import refusal
-
-    return refusal.Refused(refusal.declared_refusals()[error.code](detail=error.detail, at=refusal.Place(path=error.path)))
-
-
-def result_keeping_refused(error) -> Refused:
-    """A ``ResultKeepingRefused`` as its record, until R4a raises the record where it is found."""
-    from feedbax.contracts.refusal import Place, ReadByHeavyStep, Refused, declared_refusals
-
-    at = Place(path=error.path)
-    if error.code == "read_by_heavy_step":
-        return Refused(ReadByHeavyStep(reader=Place(step=error.reader), detail=error.detail, at=at))
-    return Refused(declared_refusals()[error.code](detail=error.detail, at=at))
-
-
 def answered(output: CommandOutput, command: Callable[[], int]) -> int:
     """``command``'s exit code, or 2 once what refused it is written; anything else it raises is a defect, raised."""
     from feedbax.contracts.refusal import Refused

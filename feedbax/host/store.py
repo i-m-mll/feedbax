@@ -87,8 +87,6 @@ CREATE TABLE jobs (
     worker_pid INTEGER,
     worker_token TEXT,
     event_offset INTEGER NOT NULL DEFAULT 0,
-    stdout_offset INTEGER NOT NULL DEFAULT 0,
-    stderr_offset INTEGER NOT NULL DEFAULT 0,
     unsatisfied_edges INTEGER NOT NULL DEFAULT 0,
     store_id TEXT,
     preexisting_collision INTEGER NOT NULL DEFAULT 0,
@@ -141,7 +139,7 @@ CREATE TABLE events (
     time REAL NOT NULL
 );
 CREATE INDEX project_event_cursor ON events(project, cursor);
-CREATE INDEX job_event_kind ON events(job, kind, cursor);
+CREATE INDEX job_event_cursor ON events(job, cursor);
 CREATE TABLE submissions (
     id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, response TEXT NOT NULL
 );
@@ -579,7 +577,7 @@ class Store:
         reused = outcome["outcome"] == "reused"
         if not reused:
             self.deferred.discard(row["id"])
-        self.append(row, "reused" if reused else "terminal", outcome, now)
+        self.append(row, "reused" if reused else "terminal", {"outcome": outcome["outcome"]}, now)
         if outcome["outcome"] in {"succeeded", "reused"}:
             self.db.execute(
                 "UPDATE edges SET satisfied=1 WHERE parent=? AND publication='' AND NOT authenticated_completion",
@@ -616,6 +614,7 @@ class Store:
                 "UPDATE jobs SET binding_sha256=? WHERE id=? AND binding_sha256 IS NULL", (digest, job_id),
             ).rowcount and self.db.execute("SELECT binding_sha256 FROM jobs WHERE id=?", (job_id,)).fetchone()[0] != digest:
                 raise ValueError("The job reported a second, different binding.")
+            data = {}
         elif kind == "publication":
             if self.get(job_id)["state"] in TERMINAL_STATES:
                 return
@@ -630,7 +629,7 @@ class Store:
             if custody is not None and (product is None or custody.get("pointer") != product["checkpoint"]):
                 raise ValueError("Checkpoint custody differs from its published checkpoint")
             self.db.execute(
-                "INSERT INTO publications VALUES (?,?,?,?)", (job_id, key, self.append(row, kind, data), dump(data)),
+                "INSERT INTO publications VALUES (?,?,?,?)", (job_id, key, self.append(row, kind, {"key": key}), dump(data)),
             )
             self.db.execute(
                 "UPDATE edges SET satisfied=1 WHERE parent=? AND publication=?", (job_id, key)
@@ -954,7 +953,7 @@ class Store:
             )
             recorded = self.get(job["id"])
             assert recorded is not None
-            self.append(recorded, "terminal", outcome)
+            self.append(recorded, "terminal", {"outcome": outcome["outcome"]})
 
     def _is_managed_launch(self, row: sqlite3.Row, entrypoint: str) -> bool:
         launch = json.loads(row["launch"])
@@ -1346,7 +1345,8 @@ class Store:
                     best = isinstance(checkpoint, dict) and checkpoint.get("kind") == "best_rank"
                     start = canonical_request.get("start") if canonical_request is not None and not evaluate else None
                     terminal = canonical_request.get("terminal") if evaluate else None
-                    held = canonical_request.get("held") if evaluate else payload.get("held") if light else None
+                    held = canonical_request.get("held") if evaluate else None
+                    admitted = payload.get("checkpoints") if light else None
                     initial = canonical_request.get("initial_model") if evaluate else None
                     synthesized = canonical_request.get("model") if evaluate else None
                     if synthesized is not None:
@@ -1427,24 +1427,33 @@ class Store:
                                 "reason": f"{input_path}: {error}",
                             })
                             continue
-                    elif held is not None:
-                        from feedbax.contracts.effective_success import HeldTrainSubject
+                    elif held is not None or admitted:
+                        from feedbax.contracts.effective_success import BoundMember, HeldTrainSubject
                         from feedbax.persistence.checkpoint_publication import read_retained_checkpoint
 
                         try:
-                            pin = HeldTrainSubject.model_validate(held)
+                            if held is not None:
+                                pin = HeldTrainSubject.model_validate(held)
+                                producer, publications = pin.producer, pin.checkpoints
+                            else:
+                                sources = [BoundMember.model_validate(item).checkpoint_model for item in admitted]
+                                if any(source is None or source.producer != sources[0].producer for source in sources):
+                                    raise ValueError("Admitted Train checkpoints name no single Train.")
+                                producer = sources[0].producer
+                                publications = tuple(source.publication for source in sources)
+                            updates = tuple(publication.pointer.completed_updates for publication in publications)
                             if (
                                 not allow_completion or job["continues"] is not None
                                 or any(edge.get("authenticated_completion") for edge in job["edges"])
                                 or (evaluate and job["edges"])
-                                or selected is None or pin.producer.id != checkpoint.get("request_id")
-                                or tuple(publication.pointer.completed_updates for publication in pin.checkpoints)
-                                != selected.coordinates
+                                or selected is None or producer.id != checkpoint.get("request_id")
+                                or updates != tuple(update for update in selected.coordinates if update in updates)
+                                or (updates != selected.coordinates and (held is not None or not payload.get("closure")))
                             ):
                                 raise ValueError("Held Train checkpoints are pinned without a checkpoint edge.")
                             store = self._success_view(payload["manifest_root"]).store
-                            for publication in pin.checkpoints:
-                                read_retained_checkpoint(store, publication, pin.producer)
+                            for publication in publications:
+                                read_retained_checkpoint(store, publication, producer)
                         except (OSError, TypeError, ValueError, KeyError) as error:
                             results.append({
                                 "run_key": run_key, "job_id": None, "disposition": "rejected",
@@ -1484,7 +1493,8 @@ class Store:
                         raise HostError("invalid_request", f"{input_path}: Evaluate requires a Train subject.")
                     source = None
                     if (
-                        terminal is None and held is None and start is None and not best and checkpoint is not None
+                        terminal is None and held is None and not admitted and start is None and not best
+                        and checkpoint is not None
                         and job["continues"] is None
                     ):
                         edges = [edge for edge in job["edges"] if edge.get("authenticated_completion")]
@@ -1612,7 +1622,7 @@ class Store:
                             for edge in job["edges"]
                         )
                         if placement is not None:
-                            self.append(row, live_evaluate.PLACEMENT_EVENT, placement)
+                            self.append(row, live_evaluate.PLACEMENT_EVENT, {})
                     aliases[job["id"]] = job_id
                     results.append(
                         {
@@ -2140,6 +2150,15 @@ class Store:
         return CurrentCheckpoints(self, self._success_view(manifest_root), project).native_anchor(request)
 
     @inspect_without_recording()
+    def output_facts(self, *, project: str, manifest_root: str, requests: list[str]) -> dict:
+        """What this Host says of each of ``requests`` in the Store at ``manifest_root``, in `HostFacts`' JSON form."""
+        from feedbax.host.current_checkpoints import CurrentCheckpoints
+        from feedbax.persistence.outputs import HostFacts
+
+        selection = CurrentCheckpoints(self, self._success_view(manifest_root), project)
+        return HostFacts.merged(selection.host_facts(request) for request in requests).json()
+
+    @inspect_without_recording()
     def _project_checkpoints(
         self, rows: list[dict], project: str, root: str, requests: list[str], *, include_producers: bool,
     ) -> tuple[dict, dict, dict, dict]:
@@ -2547,7 +2566,7 @@ class Store:
                 "UPDATE jobs SET outcome=? WHERE id=?",
                 (dump(outcome | success | {"receipt": outcome["receipt"] | {"manifest_sha256": ref.sha256}}), job),
             )
-            self.append(row, "kept", success)
+            self.append(row, "kept", {})
             self.held.end_hold(row["store_id"], row["request"])
 
     def record_put(self, key: str, value: dict) -> None:
@@ -3045,7 +3064,7 @@ class Store:
             self.evaluation_error(producer, str(error))
             return
         self.db.execute("INSERT INTO evaluation_points VALUES (?,?,?)", (owner["id"], cursor, dump(data)))
-        self.append(owner, LIVE_EVALUATE_POINT, data | {"publication_cursor": cursor})
+        self.append(owner, LIVE_EVALUATE_POINT, {})
 
     def evaluation_error(self, producer: sqlite3.Row, message: str) -> None:
         owner = live_evaluate.assigned_evaluation(self.db, producer, producer["delivery"])

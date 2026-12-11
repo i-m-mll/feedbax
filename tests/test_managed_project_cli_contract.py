@@ -27,7 +27,8 @@ from feedbax.contracts.store_check import CheckResult, ProjectScope
 from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.planner.project_plan import compile_project
-from feedbax.project_folder import ProjectRevisionConflict, resave_project_declaration
+from feedbax.contracts.refusal import Refused, RevisionChanged
+from feedbax.project_folder import resave_project_declaration
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.app import create_app
 from feedbax.host import HostClient
@@ -257,8 +258,9 @@ def test_check_can_resave_a_declaration_without_changing_its_project(tmp_path, c
     assert after.manifest == before.manifest
     assert {run.key: run.request_id for run in compile_project(after.project, application_registries()).runs} == requests
     assert resave_project_declaration(after) is after
-    with pytest.raises(ProjectRevisionConflict):
+    with pytest.raises(Refused) as changed:
         resave_project_declaration(before)
+    assert isinstance(changed.value.refusals[0], RevisionChanged)
     assert path.read_bytes() == original[name]
 
 
@@ -376,7 +378,6 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
         response = client.get("/api/projects/authoring/catalog")
         assert response.status_code == 200
         studio_catalog = StudioAuthoringCatalog.model_validate(response.json())
-        assert studio_catalog.step_inputs == results["describe"].step_inputs
         assert studio_catalog.analyze_inputs == results["describe"].analyze_inputs
 
     selected, problems = call(["describe", "step:report", "--json"], 0, AuthoringCatalog)

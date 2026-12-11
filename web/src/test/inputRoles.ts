@@ -1,4 +1,4 @@
-import type { InputRole, Step } from '@/generated/studioContracts';
+import { stepKinds, type InputRole, type Step } from '@/generated/studioContracts';
 
 const model = (kind: 'train' | 'synthesize', product: string) => ({ kind, product, operation_outputs: false });
 const models: InputRole = {
@@ -10,9 +10,8 @@ const datasets: InputRole = {
   documents: [], checkpoint_sets: false,
 };
 
-/** Inputs as the Service's catalog states them: an Evaluate's subject, and an Analyze's `model` and `states`. */
+/** A step's inputs as its kind's record states them, and an Analyze's `model` and `states` as the catalog does. */
 export function testInputRole(step: Step, role: string): InputRole | undefined {
-  if (step.kind === 'evaluate') return role === 'subject' ? models : undefined;
   if (step.kind === 'analyze') return role === 'model' ? models : role === 'states' ? datasets : undefined;
-  return undefined;
+  return stepKinds[step.kind].inputs[role];
 }

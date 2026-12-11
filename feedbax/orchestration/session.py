@@ -39,10 +39,6 @@ class OpeningReport(Protocol):
     def __call__(self, step: OpeningStep, venue: VenueObservation | None = None, /) -> None: ...
 
 
-class ProviderUnreachable(SessionError):
-    """The configured provider did not answer its control-plane request."""
-
-
 class SessionOpeningFailed(SessionError):
     """An opening stopped and requires reconciling its owned resources."""
 

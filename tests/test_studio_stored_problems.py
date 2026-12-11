@@ -361,7 +361,7 @@ def test_model_projection_refuses_a_wrong_trial_document_kind(tmp_path, binding,
             "revision": studio.before["revision"], "document": "point-mass", "run": studio.run("simple-reaches"),
         })
     assert response.status_code == 422, response.text
-    assert f"trial_documents.{binding}" in response.json()["detail"]
+    assert f"trial_documents.{binding}" in response.json()["refusals"][0]["detail"]
 
 
 @pytest.mark.parametrize(("seed", "witness"), [

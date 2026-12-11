@@ -71,7 +71,7 @@ def test_an_analyze_over_more_members_than_the_inherited_open_file_limit_succeed
     startup.touch()
     job = tmp_path / "job"
     job.mkdir()
-    paths = {name: str(job / name) for name in ("event_log", "stdout", "stderr", "stop_file", "scratch")}
+    paths = {name: str(job / name) for name in ("event_log", "log", "frame", "stop_file", "scratch")}
     control, peer = socket.socketpair()
     report, reported = os.pipe()
     with control, peer:

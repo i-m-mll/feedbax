@@ -19,7 +19,7 @@ import sqlite3
 
 import pytest
 
-from feedbax.host import HostError, frames, ladder
+from feedbax.host import HostError, frames, ladder, logs
 from feedbax.host.store import Store, jobs_written_to_store
 
 FIXTURE = Path(__file__).parent / "fixtures" / "host_ladder"
@@ -94,6 +94,7 @@ def test_a_database_written_before_the_ladder_converts_to_the_schema_of_a_new_on
         frames.path(directory, RESUMED).unlink()
         assert frames.latest(host.db, directory, RESUMED)["job_id"] == PRODUCER
         assert not host.db.execute("SELECT 1 FROM events WHERE kind='frame' AND data LIKE '%trajectory%'").fetchall()
+        assert logs.read(database.parent / logs.DELIVERIES / FAILING)["text"].splitlines() == ["out line", "err line"]
         converted = _schema(host.db)
     new = Store(tmp_path / "new.sqlite")
     with closing(new.db):

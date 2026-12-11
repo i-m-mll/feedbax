@@ -46,8 +46,8 @@ for (const malformed of rejectedDeclarations) {
 
     const refused = await open(brokenId);
     expect(refused.status()).toBe(422);
-    const { detail } = await refused.json() as { detail: string };
-    expect(detail).toContain(declaration);
+    const [{ detail, at }] = (await refused.json() as { refusals: [{ detail: string; at: { file: string } }] }).refusals;
+    expect(at.file).toContain(declaration);
     expect(detail).toContain(malformed.field);
     if (malformed.hidden) {
       expect(detail).not.toContain(malformed.hidden);
@@ -55,7 +55,7 @@ for (const malformed of rejectedDeclarations) {
     }
     const alert = page.getByRole('alert');
     await expect(alert).toBeVisible();
-    await expect(alert).toHaveText(detail);
+    await expect(alert).toContainText(detail);
 
     expect((await open(projectId)).status()).toBe(200);
     await expect(heading).toBeVisible();
@@ -70,7 +70,7 @@ test('a failed Task read retries in its slot without disturbing Runs', async ({ 
   const waiting = new Promise<void>((resolve) => { resume = resolve; });
   await page.route(routePath, async (route) => {
     await waiting;
-    await route.fulfill({ status: 500, json: { detail: 'private Task implementation detail' } });
+    await route.fulfill({ status: 500, json: { defect: '0badc0de' } });
   }, { times: 1 });
   try {
     await page.goto('/?project=' + snapshot.project_id);

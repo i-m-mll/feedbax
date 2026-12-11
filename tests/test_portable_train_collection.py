@@ -18,7 +18,8 @@ from feedbax.contracts.checkpoint_projection import CheckpointOccurrenceRef
 from feedbax.contracts.execution_target import SessionTargetProfile
 from feedbax.contracts.method_checkpoint import MethodCheckpointManifest, method_checkpoint_extra_path
 from feedbax.contracts.store_closure import read_store_closure_ref
-from feedbax.jobs import JobConflict, JobNotFound, JobService, take_custody
+from feedbax.contracts.refusal import JobMissing, Refused
+from feedbax.jobs import JobConflict, JobService, take_custody
 from feedbax.orchestration.session import KeepOpen, SessionAuthorization, SessionDriver, SessionError
 from feedbax.orchestration.session_jobs import SessionJobs
 from feedbax.orchestration.targets import TargetRegistry
@@ -138,6 +139,8 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(private_h
         control_metrics = recorded_metrics(destination, control)
         final = read_train_job(destination, control_item.job_id, expected=ContentObjectRef.model_validate(venue_row(session, control_item.job_id)["train_entry"]))
         assert [c.pointer.completed_updates for c in final.checkpoints] == [0, 16, 32, 48, 64]
+        # The run's scene is its last frame on the machine, kept here when it was observed.
+        assert (remote.venue_frame(str(control_item.job_id)) or {}).get("completed_updates") == 64
         assert read_held_lineage(destination, final.request.id)[0] == final
 
         # Observation keeps one attachment to an open machine, and attaches again after a pass that failed.
@@ -295,8 +298,9 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(private_h
             observe()
         assert [listed.reachable for listed in owner.state().machines if listed.session.id == request.id] == [False]
         assert not private_host.jobs(job_id=cut)
-        with pytest.raises(JobNotFound):
+        with pytest.raises(Refused) as missing:
             remote.resume(local_jobs, cut, "early-resume", guards=no_guards)
+        assert isinstance(missing.value.refusals[0], JobMissing)
 
         # The provider removes the machine without Stop or Close: the run is interrupted here at its held entry.
         provider.remove(state.venue)

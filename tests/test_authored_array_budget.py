@@ -20,9 +20,18 @@ def _matrix(size, diagonal=1.0):
 
 def _budget_problem(detail, file, path):
     assert file in detail
+    _budget_text(detail, path)
+
+
+def _budget_text(detail, path):
     assert path in detail
     assert "289 scalars" in detail and "256" in detail
     assert "rule" in detail and "content reference" in detail
+
+
+def _located_budget_problem(refusal, file, path):
+    assert refusal["at"]["file"].endswith(file)
+    _budget_text(refusal["detail"], path)
 
 
 @pytest.fixture
@@ -57,8 +66,7 @@ def test_model_edit_accepts_256_scalars_and_refuses_289_at_the_matrix_field(stud
             "revision": snapshot["revision"], "presentation_revision": snapshot["presentation_revision"],
             "document": "model", "command": {"operation": {"op": "set_field", "address": address, "value": value}},
         })
-        assert response.status_code == 200, response.text
-        return response.json()["result"]
+        return response.json()["result"] if response.status_code == 200 else response.json()
 
     opened = client.get(_URL)
     assert opened.status_code == 200, opened.text
@@ -68,9 +76,9 @@ def test_model_edit_accepts_256_scalars_and_refuses_289_at_the_matrix_field(stud
     assert json.loads(saved)["payload"]["interior"]["components"]["plant"]["fields"]["A"] == _matrix(16, 0.5)
 
     refused = edit(accepted["snapshot"], _matrix(17))
-    assert refused["status"] == "refused"
-    assert refused["problem"]["address"] == address
-    _budget_problem(refused["problem"]["detail"], "documents/model.json", "/payload/interior/components/plant/fields/A")
+    (refusal,) = refused["refusals"]
+    assert (refusal["code"], refusal["at"]["part"]["member"]) == ("model_edit_refused", address)
+    _budget_problem(refusal["detail"], "documents/model.json", "/payload/interior/components/plant/fields/A")
     assert model.read_bytes() == saved
 
 
@@ -105,11 +113,11 @@ def test_untyped_document_settings_use_the_same_budget_on_patch_and_read(study):
 
     refused = patch(accepted.json(), _matrix(17))
     assert refused.status_code == 422, refused.text
-    _budget_problem(refused.json()["detail"], file, path)
+    _budget_problem(refused.json()["refusals"][0]["detail"], file, path)
     assert training.read_bytes() == saved
 
     raw["payload"]["settings"]["calibration"]["matrix"] = _matrix(17)
     training.write_text(json.dumps(raw))
     malformed = client.get(_URL)
     assert malformed.status_code == 422, malformed.text
-    _budget_problem(malformed.json()["detail"], file, path)
+    _located_budget_problem(malformed.json()["refusals"][0], file, path)

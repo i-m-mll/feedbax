@@ -110,9 +110,10 @@ async function atCurrentRevision(revision: string, read: (revision: string) => P
   for (;;) {
     const response = await read(revision);
     if (response.status() === 409) {
-      const { detail } = await response.json() as { detail: { current?: string } };
-      if (detail.current && detail.current !== revision) {
-        revision = detail.current;
+      const { refusals } = await response.json() as { refusals: { current?: string }[] };
+      const current = refusals.find((refusal) => refusal.current !== undefined)?.current;
+      if (current && current !== revision) {
+        revision = current;
         continue;
       }
     }
@@ -159,7 +160,8 @@ export async function trainPlan(request: APIRequestContext, projectPath: string,
       return await withDetails(request, projectPath, await checkedTrainRuns(origin, projectPath, at));
     } catch (error) {
       const current = error instanceof TrainRunsRefused && error.status === 409
-        ? (JSON.parse(error.body) as { detail: { current?: string } }).detail.current : undefined;
+        ? (JSON.parse(error.body) as { refusals: { current?: string }[] }).refusals.find((refusal) => refusal.current !== undefined)?.current
+        : undefined;
       if (!current || current === at) throw error;
       at = current;
     }

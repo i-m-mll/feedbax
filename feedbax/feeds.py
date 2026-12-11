@@ -204,7 +204,8 @@ class Follower:
         self._stopped = Event()
         self._thread: Thread | None = None
         self._told = Condition()
-        self._delivered: Cursor | None = None
+        self._delivered: Cursor | None = after
+        """The cursor through which every subscriber has been told; where following starts, nothing is owed."""
 
     def delivered(self, cursor: Cursor, timeout: float) -> bool:
         """Wait up to ``timeout`` seconds until every subscriber has been told the changes up to ``cursor``, a cursor of

@@ -38,9 +38,12 @@ def test_exact_model_operation_uses_earlier_publication_and_refuses_missing(prob
     review = probe.save()
     (earlier,) = probe.run(review, "earlier")
     (last,) = probe.run(review, "last")
-    (missing,) = probe.run(review, "missing")
+    (missing,) = probe.jobs.admit_plan(
+        probe.folders, review, run_keys=tuple(row.key for row in review.plan.rows if row.key.step == "missing"),
+        token="missing",
+    ).items
     assert earlier["state"] == last["state"] == "succeeded", (earlier["outcome"], last["outcome"])
-    assert missing["state"] == "blocked" and missing["outcome"]["error"]["code"] == "input_unavailable"
+    assert missing.disposition == "rejected" and missing.job_id is None
 
     store = ImmutableArtifactBlobProvider(review.store_path)
     shutil.rmtree(store.root / "checkpoints" / trained["id"])

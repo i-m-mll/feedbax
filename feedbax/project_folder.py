@@ -41,7 +41,10 @@ from feedbax.contracts.base import StrictModel, diagnostic_detail, sha256_bytes
 from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, is_figure_document_pin
 from feedbax.contracts.matrix_core import apply_value_patch_in_place
 from feedbax.contracts.project_resolution import diagnostic_refusal
-from feedbax.contracts.refusal import InvalidSweep, Place, Refusal
+from feedbax.contracts.refusal import (
+    AuthoredFileExists, AuthoredFileMissing, InvalidSweep, ModelEditRefusal, Place, ProjectFolderReplaced,
+    ProjectMissing, Refusal, Refused, RevisionChanged,
+)
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.contracts.artifact_custody import ArtifactBlobCustodyError
 from feedbax.contracts.model_address import ModelAddress
@@ -122,6 +125,7 @@ from feedbax.contracts.studio_project import (
     MemberFamily,
     NamedFileCreation,
     PresentationDocument,
+    FileRevisionUnavailable,
     ReplayDeclarationAddress,
     ReplayFileAddress,
     StudioProjectFilePatch,
@@ -319,11 +323,11 @@ def model_edit_source(
 ) -> tuple[dict[str, JsonValue], dict[str, JsonValue]]:
     source = compose_document(snapshot.project.documents.get, document, regions=regions)
     if isinstance(source, ProjectDiagnostic) and source.document == document and source.document_path is None:
-        raise ProjectFolderNotFound(document)
+        raise Refused(AuthoredFileMissing(file=f"documents/{document}.json"))
     if isinstance(source, ProjectDiagnostic):
         raise ProjectFolderInvalid(source.detail)
     if source.schema_id != STORED_MODEL_DOCUMENT_SCHEMA_ID:
-        raise ProjectFolderNotFound(document)
+        raise Refused(AuthoredFileMissing(file=f"documents/{document}.json"))
     if snapshot.presentation is None:
         raise ProjectFolderInvalid("The project presentation document is unreadable")
     assert isinstance(source.payload, dict)
@@ -331,33 +335,21 @@ def model_edit_source(
 
 
 
-class ProjectFolderNotFound(FileNotFoundError):
-    """The addressed project does not exist in the Studio project directory."""
-
-
 class ProjectFolderInvalid(ValueError):
     """The folder or the requested edit is invalid."""
 
 
-class ProjectFileExists(FileExistsError):
-    """The requested authored name already has a file in its family."""
+def model_edit_refused(document: str, problem: ModelEditProblem) -> Refused:
+    """The Model edit's ``problem`` as the refusal raised for it, placed on its element of ``document``."""
+    from feedbax.contracts.studio_place import StudioModelPlace
+
+    at = Place(part=StudioModelPlace(part="model", document=document, member=problem.address))
+    return Refused(ModelEditRefusal(detail=problem.detail, at=at))
 
 
-class ProjectRevisionConflict(RuntimeError):
-    """The addressed resource changed before the edit could be published."""
-
-    def __init__(self, resource: _Resource, current: str) -> None:
-        self.resource = resource
-        self.current = current
-        super().__init__(f"{resource.capitalize()} changed before this edit.")
-
-
-class ProjectFileRevisionUnavailable(RuntimeError):
-    """The Service no longer holds one or more requested authored file revisions."""
-
-    def __init__(self, addresses: list[ReplayFileAddress | ReplayDeclarationAddress]) -> None:
-        self.addresses = addresses
-        super().__init__("An authored file revision is unavailable.")
+def revision_changed(resource: _Resource, current: str) -> Refused:
+    """The addressed resource changed before the edit could be published; ``current`` is its revision now."""
+    return Refused(RevisionChanged(current=current, resource=resource))
 
 
 def _apply_file_edits(entry: dict, file: StudioProjectFilePatch, *, model_operation: bool = False) -> None:
@@ -1205,7 +1197,7 @@ class ProjectFolderLocation:
         with _project_directory_chain(self.path) as chain:
             _, directory, info = chain[-1]
             if self.inode != info.st_ino:
-                raise ProjectFolderNotFound("The selected project folder was replaced")
+                raise Refused(ProjectFolderReplaced())
             try:
                 return read_text_project_declaration(self.path, directory, expected=expected)
             except (OSError, ProjectReadError) as error:
@@ -1219,7 +1211,7 @@ def _project_directory_chain(path: Path) -> Iterator[list[DirectoryRecord]]:
             path, create=False, error_factory=ProjectFolderInvalid, context="Project folder",
         )
     except FileNotFoundError as error:
-        raise ProjectFolderNotFound("Project folder is missing") from error
+        raise Refused(ProjectMissing(project=path.name)) from error
     try:
         yield chain
     finally:
@@ -1271,7 +1263,7 @@ def _folder_lock(
     with _project_directory_chain(root) as chain:
         _, directory, info = chain[-1]
         if info.st_ino != location.inode:
-            raise ProjectFolderNotFound("The selected project folder was replaced")
+            raise Refused(ProjectFolderReplaced())
 
         def check_folder() -> None:
             recheck_directory_chain(chain, error_factory=ProjectFolderInvalid, context="Project folder")
@@ -1335,7 +1327,7 @@ def _delete_project_folder(location: ProjectFolderLocation, parent: int) -> None
                     error_factory=OSError, context="restore replaced Studio project folder",
                 )
                 empty = True
-                raise ProjectFolderNotFound("The selected project folder was replaced")
+                raise Refused(ProjectFolderReplaced())
             rmtree("project", dir_fd=staged)
             empty = True
         finally:
@@ -1349,7 +1341,7 @@ def _delete_project_folder(location: ProjectFolderLocation, parent: int) -> None
 
 def check_revision(resource: _Resource, expected: str, current: str) -> None:
     if expected != current:
-        raise ProjectRevisionConflict(resource, current)
+        raise revision_changed(resource, current)
 
 
 def resave_project_declaration(project: TextProject) -> TextProject:
@@ -1719,7 +1711,7 @@ class ProjectFolder:
     def _folder(self, project_id: str) -> ProjectFolderLocation:
         if self._local_folder is not None:
             if project_id not in (self._local_folder.path.name, self._local_folder.project_id):
-                raise ProjectFolderNotFound(project_id)
+                raise Refused(ProjectMissing(project=project_id))
             return self._local_folder
         with self._known_locations_lock:
             location = self._known_locations.get(project_id)
@@ -1732,21 +1724,17 @@ class ProjectFolder:
                         continue
                     try:
                         location = ProjectFolderLocation.selected(child)
-                    except (ProjectFolderInvalid, ProjectFolderNotFound):
+                    except (ProjectFolderInvalid, Refused):
                         continue
                     if location.project_id == project_id:
                         self._remember_location(location)
                         return location
-            raise ProjectFolderNotFound(project_id)
+            raise Refused(ProjectMissing(project=project_id))
         try:
             _FOLDER_ID.validate_python(project_id)
         except ValidationError as error:
             raise ProjectFolderInvalid("Invalid project name") from error
-        folder = self.root / project_id
-        try:
-            return ProjectFolderLocation.selected(folder)
-        except ProjectFolderNotFound as error:
-            raise ProjectFolderNotFound(project_id) from error
+        return ProjectFolderLocation.selected(self.root / project_id)
 
     def _remember_location(self, location: ProjectFolderLocation) -> None:
         with self._known_locations_lock:
@@ -2089,7 +2077,7 @@ class ProjectFolder:
             if place == "home" and not any(child.name.endswith(PROJECT_DECLARATION_SUFFIX) for child in folder.iterdir()):
                 return None
             location = ProjectFolderLocation.selected(folder)
-        except OSError:
+        except (OSError, Refused):
             return None
         try:
             text = self._load(location)
@@ -2097,7 +2085,7 @@ class ProjectFolder:
             modified_ns = max(held[name].stamp[3] for name in text.files if name in held)
             if ProjectFolderLocation.selected(folder) != location:
                 return None
-        except (OSError, ProjectFolderInvalid, ProjectReadError):
+        except (OSError, Refused, ProjectFolderInvalid, ProjectReadError):
             return StudioUnreadableProject(
                 project_id=location.project_id, folder=str(location.path), place=place, unreadable=True,
             )
@@ -2110,11 +2098,11 @@ class ProjectFolder:
     def represented_declaration(self, project_id: str, inode: int) -> Path:
         location = self._folder(project_id)
         if location.inode != inode:
-            raise ProjectFolderNotFound("The saved project folder was replaced")
+            raise Refused(ProjectFolderReplaced())
         with _project_directory_chain(location.path) as chain:
             _, directory, info = chain[-1]
             if info.st_ino != inode:
-                raise ProjectFolderNotFound("The saved project folder was replaced")
+                raise Refused(ProjectFolderReplaced())
             try:
                 declaration = read_text_project_declaration(location.path, directory)
             except ProjectReadError as error:
@@ -2153,7 +2141,7 @@ class ProjectFolder:
                     else:
                         found.append((file, data))
         if missing:
-            raise ProjectFileRevisionUnavailable(missing)
+            raise Refused(FileRevisionUnavailable(addresses=tuple(missing)))
         return StudioAuthoredFiles(files=[
             StudioAuthoredFile(address=file.address, revision=file.revision, data=b64encode(data).decode("ascii"))
             for file, data in found
@@ -2273,7 +2261,7 @@ class ProjectFolder:
         if example is not None:
             shipped = self.project_examples().get(example)
             if shipped is None:
-                raise ProjectFolderNotFound(example)
+                raise Refused(ProjectMissing(project=example))
             project = shipped.project
         self.root.mkdir(parents=True, exist_ok=True)
         destination = self.root / name
@@ -2282,17 +2270,17 @@ class ProjectFolder:
                 destination, project, configuration, PresentationDocument(), registries=self.regions,
             )
         except FileExistsError as error:
-            raise ProjectFileExists(name) from error
+            raise Refused(AuthoredFileExists(file=name)) from error
         except OSError as error:
             raise ProjectFolderInvalid(str(error)) from error
         return self._open_folder(ProjectFolderLocation.selected(destination))
 
     def delete(self, project_id: str) -> None:
         if not _CANONICAL_PROJECT_ID.fullmatch(project_id):
-            raise ProjectFolderNotFound(project_id)
+            raise Refused(ProjectMissing(project=project_id))
         location = self._folder(project_id)
         if location.path.parent != self.root:
-            raise ProjectFolderNotFound(project_id)
+            raise Refused(ProjectMissing(project=project_id))
         with _folder_lock(location, verify_project=True, detach=partial(_delete_project_folder, location)) as folder:
             self._load(folder.location, exact=True)
         with self._known_locations_lock:
@@ -2319,7 +2307,7 @@ class ProjectFolder:
                         context="Rename project declaration",
                     )
                 except FileExistsError as error:
-                    raise ProjectFileExists(destination) from error
+                    raise Refused(AuthoredFileExists(file=str(destination))) from error
                 os.fsync(folder.descriptor)
                 folder.check()
                 text = self._load(folder.location, exact=True)
@@ -2343,7 +2331,7 @@ class ProjectFolder:
             address = AuthoredFileAddress(kind=file.kind, id=file.id)
             relative = _relative_file(address)
             if relative in text.files or relative in additions:
-                raise ProjectFileExists(relative)
+                raise Refused(AuthoredFileExists(file=relative))
             additions[relative] = address
             if isinstance(file, CreateNamedDocument):
                 documents[file.id] = file.document
@@ -2387,10 +2375,10 @@ class ProjectFolder:
             if existing:
                 document = compose_document(text.project.documents.get, name, regions=self.regions)
                 if isinstance(document, ProjectDiagnostic) or document.schema_id != LOADED_MODEL_SCHEMA_ID:
-                    raise ProjectFileExists(f"documents/{name}.json")
+                    raise Refused(AuthoredFileExists(file=f"documents/{name}.json"))
                 saved = LoadedModelDocument.model_validate(document.payload)
                 if saved.lower() != model.lower() or saved.model != model.model:
-                    raise ProjectFileExists(f"documents/{name}.json")
+                    raise Refused(AuthoredFileExists(file=f"documents/{name}.json"))
                 model = saved
             archive = model.archive_path(name)
             source = model.lower()
@@ -2407,7 +2395,7 @@ class ProjectFolder:
                     )
                     publish_project_model(text.store_path, staging, source)
                 except FileExistsError as error:
-                    raise ProjectFileExists(*error.args) from error
+                    raise Refused(AuthoredFileExists(file=str(error.args[0]))) from error
                 except (ModelAssetError, ArtifactBlobCustodyError) as error:
                     raise ProjectFolderInvalid(str(error)) from error
 
@@ -2443,7 +2431,7 @@ class ProjectFolder:
                         raise ProjectFolderInvalid(f"{relative} is addressed twice")
                     seen.add(relative)
                     if text.file_revisions.get(relative) != file.before:
-                        raise ProjectRevisionConflict("project", text.revision)
+                        raise revision_changed("project", text.revision)
                     if file.after is None:
                         if declaration:
                             raise ProjectFolderInvalid("The project declaration is required")
@@ -2503,7 +2491,7 @@ class ProjectFolder:
         if isinstance(member, StudioNewStepName):
             return new_step_name(project.steps, member.step)
         if member.document not in project.documents:
-            raise ProjectFolderNotFound(f"documents/{member.document}.json")
+            raise Refused(AuthoredFileMissing(file=f"documents/{member.document}.json"))
         entry = compose_document(project.documents.get, member.document, regions=self.regions)
         if isinstance(entry, ProjectDiagnostic):
             raise ProjectFolderInvalid(entry.detail)
@@ -2560,19 +2548,19 @@ class ProjectFolder:
             if command.kind in ("split", "merge"):
                 for card in (member, *(command.others if command.kind == "merge" else ())):
                     if card not in text.project.steps:
-                        raise ProjectFolderNotFound(f"steps/{card}.json")
+                        raise Refused(AuthoredFileMissing(file=f"steps/{card}.json"))
             elif command.kind == "rename" and command.family == "elements":
                 document = command.document
                 assert document is not None
                 if document not in text.project.documents:
-                    raise ProjectFolderNotFound(f"documents/{document}.json")
+                    raise Refused(AuthoredFileMissing(file=f"documents/{document}.json"))
                 if member not in payload_elements(composed(document)["payload"]):
-                    raise ProjectFolderNotFound(f"documents/{document}.json#{member}")
+                    raise Refused(AuthoredFileMissing(file=f"documents/{document}.json#{member}"))
             elif command.kind == "detach" or command.family == "documents":
                 if member not in text.project.documents:
-                    raise ProjectFolderNotFound(f"documents/{member}.json")
+                    raise Refused(AuthoredFileMissing(file=f"documents/{member}.json"))
             elif member not in text.project.steps:
-                raise ProjectFolderNotFound(f"steps/{member}.json")
+                raise Refused(AuthoredFileMissing(file=f"steps/{member}.json"))
 
             if command.kind == "split":
                 card = new_step_name(text.project.steps, "analyze", text.project.steps[member].label)
@@ -2615,7 +2603,7 @@ class ProjectFolder:
                     copy = new_step_name(text.project.steps, step.kind, step.label)
                     name, copy_label = command.name or copy.id, copy.label
                 if name in members:
-                    raise ProjectFileExists(f"{family}/{name}.json")
+                    raise Refused(AuthoredFileExists(file=f"{family}/{name}.json"))
                 source = preserve_dangling_member(source, family, name, self.regions)
                 if family == "steps":
                     assert copy_label is not None
@@ -2675,7 +2663,7 @@ class ProjectFolder:
     def apply_model_command(
         self, project_id: str, body: ModelEditRequest, store: ModelStore,
         source: dict[str, JsonValue] | None = None,
-    ) -> AppliedModelEdit | ModelEditProblem | ModelEditAsked:
+    ) -> AppliedModelEdit | ModelEditAsked:
         """Apply a named Model operation to the shown document's composed content, or to ``source``, the selected runs'
         copy of it, and commit what ``store`` makes of it with the layout, in one write.
 
@@ -2699,7 +2687,7 @@ class ProjectFolder:
                     source=f"documents/{body.document}.json",
                 )
             except AuthoredArrayBudgetError as error:
-                return ModelEditProblem(address=operation.address, detail=str(error))
+                raise model_edit_refused(body.document, ModelEditProblem(address=operation.address, detail=str(error))) from error
         shown = payload, layout = model_edit_source(snapshot, body.document, self.regions)
         if source is not None:
             payload = source
@@ -2747,13 +2735,13 @@ class ProjectFolder:
             ), command.signal),
         )
         if isinstance(result, ModelEditProblem):
-            return result
+            raise model_edit_refused(body.document, result)
         problems = result.problems
         if result.state.document != state.document:
             found = (*problems, *inspect_model_signals(result.state.document, components).problems)
             problems = tuple({(item.address.to_text(), item.reason): item for item in found}.values())
         if body.store_choice is not None and result.state.document == state.document and not body.files:
-            raise ProjectRevisionConflict("project", body.revision)
+            raise revision_changed("project", body.revision)
         if any(file.address.kind != "step" for file in body.files):
             raise ProjectFolderInvalid("A Model edit writes step files alongside its command.")
         change = None
@@ -2862,7 +2850,7 @@ class ProjectFolder:
                 address = AuthoredFileAddress(kind="document", id=document.id)
                 relative = _relative_file(address)
                 if document.id in project.documents or document.id in documents or relative in text.files:
-                    raise ProjectFileExists(relative)
+                    raise Refused(AuthoredFileExists(file=relative))
                 documents[document.id] = document.document.model_dump(mode="json", by_alias=True, exclude_unset=True)
                 addresses[relative] = address
                 made.add(relative)
@@ -2906,7 +2894,7 @@ class ProjectFolder:
                             entry = configuration
                     else:
                         if relative not in text.files and relative not in made:
-                            raise ProjectFolderNotFound(file.address.id)
+                            raise Refused(AuthoredFileMissing(file=relative))
                         family = _FAMILIES[file.address.kind]
                         if family == "documents":
                             entry = dumped(documents, project.documents, file.address.id)

@@ -8,7 +8,7 @@ from pydantic import AfterValidator, AwareDatetime, Field, FiniteFloat, JsonValu
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.jobs import StudioCursor
-from feedbax.contracts.refusal import AnyRefusal
+from feedbax.contracts.refusal import AnyRefusal, Refusal
 from feedbax.contracts.project import Document, Project, Sha256, Step, StepKind
 from feedbax.contracts.project import OrderProjectValue as OrderProjectValue
 from feedbax.contracts.project import ProjectValueEdit as ProjectValueEdit
@@ -244,9 +244,12 @@ class StudioAuthoredFiles(StrictModel):
     files: list[StudioAuthoredFile] = Field(min_length=1)
 
 
-class StudioAuthoredFileRevisionsUnavailable(StrictModel):
-    code: Literal["file_revision_unavailable"]
-    addresses: list[ReplayFileAddress | ReplayDeclarationAddress] = Field(min_length=1)
+class FileRevisionUnavailable(
+    Refusal, code="file_revision_unavailable", text="A revision of a project file is no longer held.",
+):
+    """The Service no longer holds one or more requested authored file revisions."""
+
+    addresses: tuple[ReplayFileAddress | ReplayDeclarationAddress, ...]
 
 
 class StudioReplayFile(StrictModel):

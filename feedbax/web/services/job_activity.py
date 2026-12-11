@@ -6,6 +6,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from threading import Condition
 
+from feedbax.contracts.refusal import JobActivityStopped, Refused
 from feedbax.contracts.jobs import (
     StudioActivityJob,
     StudioCursor,
@@ -39,10 +40,6 @@ class HostEvent:
 
 def studio_cursor(cursor: Cursor) -> StudioCursor:
     return StudioCursor(instance=cursor.instance, position=cursor.position)
-
-
-class FollowerStopped(Exception):
-    """The follower cannot answer: it met an error it is reloading after, or it has stopped."""
 
 
 def _project_of(row: StudioActivityJob | InvalidJobRecord) -> str:
@@ -123,7 +120,7 @@ class JobActivity:
 
     def _await_loaded(self) -> None:
         if self._stopped:
-            raise FollowerStopped("Studio has stopped following host jobs.")
+            raise Refused(JobActivityStopped())
         if self._follower is None:
             self._follower = Follower(
                 self._changes, None, wait=_FOLLOW_WAIT, retry_delay=_PROBE_DELAY, retry_limit=_PROBE_LIMIT,
@@ -134,11 +131,11 @@ class JobActivity:
         while not self._loaded and self._error is None and not self._stopped:
             self._changed.wait()
         if self._stopped:
-            raise FollowerStopped("Studio has stopped following host jobs.")
+            raise Refused(JobActivityStopped())
         if isinstance(self._error, HostError):
             raise self._error
         if self._error is not None:
-            raise FollowerStopped(f"Studio is reloading host jobs after {self._error!r}.") from self._error
+            raise Refused(JobActivityStopped()) from self._error
 
     def _changes(self, after: Cursor | None, wait: float) -> Changed:
         """The host's events after ``after`` as a change of their requests, each carrying the page; or, when nothing

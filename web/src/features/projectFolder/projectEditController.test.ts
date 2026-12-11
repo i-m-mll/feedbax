@@ -12,6 +12,13 @@ import { projectWindowPlan, savedRunId } from './projectWindowPlan';
 import { documentPayload } from './documentPayload';
 import { modelDocumentSchemaId, objectiveDocumentSchemaId, taskDocumentSchemaId } from '@/generated/studioContracts';
 
+
+const conflict = (path: string, message: string) => new ApiRequestError('http', path, message, {
+  status: 409, refusals: [{ code: 'revision_changed', current: 'a'.repeat(64), resource: 'project' }],
+});
+const refusal = (path: string, message: string) => new ApiRequestError('http', path, message, {
+  status: 422, refusals: [{ code: 'value_above_maximum', maximum: 1 }],
+});
 const model: AuthoredFileAddress = { kind: 'document', id: 'model' };
 const task: AuthoredFileAddress = { kind: 'document', id: 'task' };
 const hex = (number: number) => number.toString(16).padStart(64, '0');
@@ -110,11 +117,11 @@ function fixture(settleMs = 400, start = initial) {
     return current;
   };
   const write = vi.fn<ProjectEditTransport['write']>(async (_id, body) => {
-    if (body.revision !== current.revision) throw new ApiRequestError('http', '/api/projects/reach', 'Changed', { status: 409 });
+    if (body.revision !== current.revision) throw conflict('/api/projects/reach', 'Changed');
     const files = 'files' in body ? body.files : [body];
     if (files.some(({ address }) => address.kind === 'presentation') &&
         body.presentation_revision !== current.presentation_revision) {
-      throw new ApiRequestError('http', '/api/projects/reach', 'Presentation changed', { status: 409 });
+      throw conflict('/api/projects/reach', 'Presentation changed');
     }
     for (const creation of 'files' in body ? body.created ?? [] : []) {
       const address = { kind: 'document' as const, id: creation.id };
@@ -136,7 +143,7 @@ function fixture(settleMs = 400, start = initial) {
     return membersOf(current, body.files, sequence);
   });
   const replay = vi.fn<ProjectEditTransport['replay']>(async (_id, body) => {
-    if (body.revision !== current.revision) throw new ApiRequestError('http', '/history/replay', 'Changed', { status: 409 });
+    if (body.revision !== current.revision) throw conflict('/history/replay', 'Changed');
     const documents = { ...current.project.documents };
     const revisions = new Map(current.file_revisions.map((file) => [addressKey(file.address), file]));
     for (const { address, before, after } of body.files) {
@@ -165,11 +172,11 @@ function fixture(settleMs = 400, start = initial) {
   };
   const read = vi.fn<ProjectEditTransport['read']>(async () => document());
   const rename = vi.fn<ProjectEditTransport['rename']>(async (_id, body) => {
-    if (body.revision !== current.revision) throw new ApiRequestError('http', '/api/projects/reach/rename', 'Changed', { status: 409 });
+    if (body.revision !== current.revision) throw conflict('/api/projects/reach/rename', 'Changed');
     return externalRename(body.name);
   });
   const create = vi.fn<ProjectEditTransport['create']>(async (_id, body) => {
-    if (body.revision !== current.revision) throw new ApiRequestError('http', '/api/projects/reach/files', 'Changed', { status: 409 });
+    if (body.revision !== current.revision) throw conflict('/api/projects/reach/files', 'Changed');
     for (const file of body.files) {
       if (file.kind !== 'document') throw new Error('The fake transport creates documents only');
       const data = btoa(JSON.stringify(file.document));
@@ -182,7 +189,7 @@ function fixture(settleMs = 400, start = initial) {
     return document();
   });
   const memberCommand = vi.fn<NonNullable<ProjectEditTransport['memberCommand']>>(async (_id, body) => {
-    if (body.revision !== current.revision) throw new ApiRequestError('http', '/members/command', 'Changed', { status: 409 });
+    if (body.revision !== current.revision) throw conflict('/members/command', 'Changed');
     const { member: from, kind } = body.command;
     if (kind === 'detach') throw new Error('The fake transport does not detach');
     const to = (kind === 'duplicate' ? body.command.name : undefined) ?? `${from}-2`;
@@ -469,7 +476,7 @@ it('reports a Rename conflict after reading the current name and never retries t
   const { editor, rename, externalRename } = fixture();
   rename.mockImplementationOnce(async () => {
     externalRename('other-name');
-    throw new ApiRequestError('http', '/api/projects/reach/rename', 'Changed', { status: 409 });
+    throw conflict('/api/projects/reach/rename', 'Changed');
   });
   await expect(editor.rename('my-name')).rejects.toMatchObject({ status: 409 });
   expect(editor.getSnapshot().configuration.project).toBe('other-name');
@@ -664,7 +671,7 @@ it('checks a structural edit guard against outside dependencies on undo and Keep
 
 it('returns a refused save to its gesture and keeps no project error', async () => {
   const { editor, write } = fixture();
-  write.mockRejectedValueOnce(new ApiRequestError('http', '/api/projects/reach', 'Value 2 is out of range.', { status: 422 }));
+  write.mockRejectedValueOnce(refusal('/api/projects/reach', 'Value 2 is out of range.'));
   editor.edit(model, 'Refused edit', [value(2)]);
   await expect(editor.flush()).rejects.toMatchObject({ status: 422 });
   const snapshot = editor.getSnapshot();
@@ -676,7 +683,7 @@ it('returns a refused save to its gesture and keeps no project error', async () 
 
 it('delivers a timer-drained refusal to the gesture that queued the edit', async () => {
   const { editor, write } = fixture(10);
-  const refused = new ApiRequestError('http', '/api/projects/reach', 'Value 2 is out of range.', { status: 422 });
+  const refused = refusal('/api/projects/reach', 'Value 2 is out of range.');
   write.mockRejectedValueOnce(refused);
   const settlement = await editor.edit(model, 'Refused edit', [value(2)]);
   expect(settlement).toEqual({ status: 'refused', error: refused });

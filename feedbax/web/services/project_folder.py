@@ -25,22 +25,20 @@ from feedbax.contracts.project import Differences, ProjectValueEdit, Sha256, app
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.project_io import PROJECT_DECLARATION_SUFFIX, TextProject, TextProjectExternalInputs
 from feedbax.contracts.project_resolution import BaseReaders, RunKey
+from feedbax.contracts.refusal import ProjectFolderReplaced, ProjectMissing, Refused
 from feedbax.contracts.stored_model import StoredModelDocument, model_keyed_collection, model_member_order
 from feedbax.contracts.studio_project import StudioProjectDocument, StudioProjectSnapshot
 from feedbax.project_environment import PackageAvailability
 from feedbax.examples import ShippedExample
 from feedbax.project_folder import (
-    ProjectFileExists as ProjectFileExists,
-    ProjectFileRevisionUnavailable as ProjectFileRevisionUnavailable,
     ProjectFolder,
     ProjectFolderLocation,
     ProjectFolderInvalid as ProjectFolderInvalid,
-    ProjectFolderNotFound as ProjectFolderNotFound,
-    ProjectRevisionConflict as ProjectRevisionConflict,
     SettledProjectPlan as SettledProjectPlan,
     check_revision,
     model_edit_source,
     preview_authored_files as preview_authored_files,
+    revision_changed,
 )
 
 if TYPE_CHECKING:
@@ -89,7 +87,9 @@ class ProjectFolderService(ProjectFolder):
     def _folder(self, project_id: str) -> ProjectFolderLocation:
         try:
             return super()._folder(project_id)
-        except ProjectFolderNotFound:
+        except Refused as refused:
+            if not isinstance(refused.refusals[0], ProjectMissing):
+                raise
             location = next((found for found in self._recorded_folders() if found.project_id == project_id), None)
             if location is None:
                 raise
@@ -131,14 +131,14 @@ class ProjectFolderService(ProjectFolder):
         try:
             path = folder.parent.resolve(strict=True) / folder.name
         except FileNotFoundError as error:
-            raise ProjectFolderNotFound(str(folder)) from error
+            raise Refused(ProjectMissing(project=folder.name)) from error
         except (OSError, RuntimeError, ValueError) as error:
             raise ProjectFolderInvalid(str(error)) from error
         location = ProjectFolderLocation.selected(path)
         if location.path == self.root:
             raise ProjectFolderInvalid("Choose an individual Studio project folder.")
         if expected_inode is not None and location.inode != expected_inode:
-            raise ProjectFolderNotFound("The saved project folder was replaced")
+            raise Refused(ProjectFolderReplaced())
         if not os.access(location.path, os.R_OK | os.W_OK | os.X_OK):
             raise ProjectFolderInvalid("The selected project folder must be readable and writable.")
         return location
@@ -242,7 +242,7 @@ class ProjectFolderService(ProjectFolder):
         self, project_id: str, body: ModelEditRequest,
     ) -> ModelEditResponse:
         from feedbax.contracts.model_edit import (
-            ModelEditApplied, ModelEditAsked, ModelEditProblem, ModelEditRefused, ModelEditResponse,
+            ModelEditApplied, ModelEditAsked, ModelEditResponse,
         )
 
         from feedbax.web.services.model_scope import model_edit_store
@@ -268,8 +268,6 @@ class ProjectFolderService(ProjectFolder):
         )
         if isinstance(result, ModelEditAsked):
             return ModelEditResponse(result=result)
-        if isinstance(result, ModelEditProblem):
-            return ModelEditResponse(result=ModelEditRefused(status="refused", problem=result))
         change = result.change
         token = self._model_inverse(
             change.before_snapshot, body.document, change.before, change.after, result.changed,
@@ -301,7 +299,7 @@ class ProjectFolderService(ProjectFolder):
         check_revision("presentation", body.presentation_revision, snapshot.presentation_revision)
         current = model_edit_source(snapshot, edit.document, self.regions)
         if self._model_edit_digest(current) != edit.before:
-            raise ProjectRevisionConflict("project", snapshot.revision)
+            raise revision_changed("project", snapshot.revision)
         payload = apply_differences(current[0], edit.payload, keyed_collection=model_keyed_collection)
         layout = deepcopy(current[1])
         apply_delta(layout, edit.layout)

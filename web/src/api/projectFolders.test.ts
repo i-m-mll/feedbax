@@ -103,7 +103,7 @@ describe('Studio project folder HTTP contracts', () => {
   it('answers a read of revisions the Service no longer holds with their addresses, not a project conflict', async () => {
     const address = { kind: 'document' as const, id: 'model' };
     const unavailable = { code: 'file_revision_unavailable', addresses: [address] };
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ detail: unavailable }, { status: 409 })));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ refusals: [unavailable] }, { status: 422 })));
     await expect(readProjectFiles('reaches', { files: [{ address, revision }] })).resolves.toEqual(unavailable);
   });
 
@@ -123,17 +123,17 @@ describe('Studio project folder HTTP contracts', () => {
     const bad = snapshot();
     const train = bad.project.steps!.train;
     Object.assign(train.base, { unsupported: true });
-    const detail = { message: 'The presentation changed', current: 'd'.repeat(64), resource: 'presentation' };
+    const refusals = [{ code: 'revision_changed', current: 'd'.repeat(64), resource: 'presentation' }];
     const fetch = vi.fn()
       .mockResolvedValueOnce(Response.json(document('reaches', bad)))
-      .mockResolvedValueOnce(Response.json({ detail }, { status: 409 }));
+      .mockResolvedValueOnce(Response.json({ refusals }, { status: 409 }));
     vi.stubGlobal('fetch', fetch);
 
     await expect(openProjectFolder('reaches')).rejects.toMatchObject({ kind: 'response' });
     await expect(writeProjectPresentation('reaches', {
       revision: presentationRevision,
       presentation: { groups: [{ name: 'Calibration', collapsed: true }] },
-    })).rejects.toMatchObject({ kind: 'http', status: 409, detail });
+    })).rejects.toMatchObject({ kind: 'http', status: 409, refusals });
     expect(fetch).toHaveBeenLastCalledWith('/api/projects/reaches/presentation', expect.objectContaining({
       method: 'PUT',
       cache: 'no-store',

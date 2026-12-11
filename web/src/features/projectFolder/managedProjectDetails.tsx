@@ -12,7 +12,7 @@ import { SceneAxesToggle, SceneCanvas, SceneDrawer, SceneElementInspector, Scene
 import { meanInitialPose, recordedStates, trialScene, type SceneReason, type SceneTrial, type StateValues } from '@/components/scene/trialScene';
 import { emptyScene, fittedCamera, sceneElements, zoomScene, type Scene, type SceneCamera, type SceneLayer, type SceneTool, type SceneView } from '@/components/scene/sceneView';
 import { atRest, useSceneGeometry, type SceneDraw } from '@/components/scene/useSceneGeometry';
-import { isHttpConflict } from '@/api/request';
+import { answerKind } from '@/api/request';
 import { studioRegionIssue, type StudioRegionIssue } from '@/components/activity/StudioRegion';
 import type { PlanStepView, RunAddress } from '@/features/pipeline/planView';
 import type { PipelineSelection } from '@/features/pipeline/selection';
@@ -34,15 +34,14 @@ import { useSetProjectionOn } from './set/SetView';
 import type { DrawerSections } from '@/features/projectWindow/DrawerForms';
 import type { ConfirmRunRemoval } from './runRemoval';
 import type { AskStore } from './storeChoice';
-import { modelDocumentSchemaId } from '@/generated/studioContracts';
+import { modelDocumentSchemaId, stepKinds, type StepKind } from '@/generated/studioContracts';
 import { elementKey, isModelAddress, selectedElement, type ElementAddress, type ElementSelectionStore } from '@/features/projectWindow/elementSelection';
 import { useStore } from 'zustand';
 import { shownReplicate, usePlayhead, type PlayheadStore, type TrialClock, type TrialShowing } from '@/components/timeline/trialClock';
 import { problemPackage, studioProblemDetail } from '@/components/activity/studioVocabulary';
 
 type DetailName = 'model' | 'scene';
-/** A step kind whose product is a model it determines from its authored Model. */
-const producesModel = (kind: string | undefined) => kind === 'train' || kind === 'synthesize';
+const producesModel = (kind: StepKind | undefined) => !!kind && stepKinds[kind].produces_model;
 
 export type StoredModel = { id: string; value: StoredModelDocument };
 
@@ -342,7 +341,7 @@ function useSceneDetail({ editor, activeView, sceneTrial, checkpoints, elements,
   const view: SceneView = failure ?? (!posed ? { kind: 'empty' }
     : posed.kind === 'failed' ? {
       kind: 'failed', issue: studioRegionIssue('scene', posed.error),
-      retry: isHttpConflict(posed.error) ? () => { void editor.readAgain().catch(() => {}); } : posed.retry,
+      retry: answerKind(posed.error) === 'conflict' ? () => { void editor.readAgain().catch(() => {}); } : posed.retry,
     }
       : scene ? sceneDraws(scene) ? { kind: 'drawn', scene } : { kind: 'empty' } : { kind: 'loading' });
   const selection = useSceneSelection(elements, scene);

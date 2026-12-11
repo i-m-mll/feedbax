@@ -5,9 +5,9 @@ import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEve
 import { useStore } from 'zustand';
 import { componentsQuery } from '@/api/components';
 import {
-  projectModelFields, readAttachmentDefaults, readEvaluateModel, readModelProjection, reviewModelConnections,
+  modelEditRefusal, projectModelFields, readAttachmentDefaults, readEvaluateModel, readModelProjection, reviewModelConnections,
 } from '@/api/projectFolders';
-import { ApiRequestError, isRefusal } from '@/api/request';
+import { answerKind } from '@/api/request';
 import { shownError } from '@/api/shownErrors';
 import { StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
 import {
@@ -46,7 +46,7 @@ import type {
   ModelRemovedElement, StoredModelDocument, StudioProjectRevision, StudioProjectSnapshot, StudioSavedTrainKey, StudioTrialAuthoring,
   StudioSetEntryRef, StudioSetViewEntry,
 } from '@/generated/studioContracts';
-import { ModelEditProblemSchema, StoredModelDocumentSchema } from '@/generated/studioContracts';
+import { StoredModelDocumentSchema } from '@/generated/studioContracts';
 import { projectRead, type ProjectEditController } from '../projectEditController';
 import { sendWithStore, type AskStore } from '../storeChoice';
 import { editedElement } from '@/components/ui/ChoiceMenu';
@@ -463,7 +463,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
    * Why an evaluation's Model cannot be drawn: the service refused the read, or the Problem that leaves it no Model.
    * It lands on the Model picker, and the view shows the read document.
    */
-  const refused = evaluate && isRefusal(attachments.error) ? shownError(attachments.error)
+  const refused = evaluate && answerKind(attachments.error) === 'refused' ? shownError(attachments.error)
     : evaluate && attachments.data && !attachments.data.resolved_model ? attachments.data.problems?.[0] && studioProblemDetail(attachments.data.problems[0]) : undefined;
   /** A selected value's Model is the one its runs read; what it removes from the document is drawn as a ghost. */
   const shownModel = evaluate && !refused ? effectiveModel : valueRuns && projection.data?.resolved_model || model?.value;
@@ -573,7 +573,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
           });
           if (!applied) return undefined;
           follow(applied);
-          return applied.status === 'refused' ? applied.problem.detail : undefined;
+          return undefined;
         }
         if (await confirmRunRemoval(sweepValueRuns(result.removed_values))) {
           const variant = result.files?.find(({ address }) => address.kind === 'variant')?.address.id;
@@ -590,7 +590,8 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
         }
         return undefined;
       } catch (error) {
-        return shownError(error);
+        const refusal = modelEditRefusal(error);
+        return refusal ? studioProblemDetail(refusal) : shownError(error);
       }
     });
   }
@@ -868,7 +869,6 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
         try {
           const result = await editModel(from, name, model.id, { arrangement, operation }, reviewed, scope);
           if (!result) return null;
-          if (result.status === 'refused') return { address: result.problem.address, reason: result.problem.detail };
           if (result.status === 'asked') throw new Error('The edit was asked again where it applies.');
           const shown = follow(result);
           if (result.clipboard) clipboard = result.clipboard;
@@ -882,8 +882,10 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
           }
           return null;
         } catch (error) {
-          const problem = ModelEditProblemSchema.safeParse(error instanceof ApiRequestError ? error.detail : undefined);
-          return problem.success ? { address: problem.data.address, reason: problem.data.detail } : { reason: shownError(error) };
+          const refusal = modelEditRefusal(error);
+          const part = refusal?.at?.part;
+          return refusal ? { ...part?.part === 'model' && part.member && { address: part.member }, reason: studioProblemDetail(refusal) }
+            : { reason: shownError(error) };
         }
     });
   }
@@ -912,7 +914,6 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
             step: readBody.run.step, chosen_steps: [...chosenSteps], ...evaluateEditRuns(scope, readBody.run, fieldRows),
           });
           if (!applied) return undefined;
-          if (applied.status === 'refused') throw new Error(applied.problem.detail);
           if (applied.status === 'asked') throw new Error('The edit was asked again where it applies.');
           shown = follow(applied) ?? shown;
           const [first] = applied.changed;

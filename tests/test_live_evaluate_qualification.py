@@ -15,7 +15,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.saved_project import save_project
-from tests.support.host import job_row, restart, token, wait_until, stream_start
+from tests.support.host import evaluation_points, job_row, restart, token, wait_until, stream_start
 from tests.support.saved_update_series import definition
 from tests.support.host import no_guards
 
@@ -113,7 +113,7 @@ def test_live_evaluate_train_stop_and_independent_cancellation(host, tmp_path, m
     assert stopped["checkpoint"]["completed_updates"] == 4
     assert stopped["stop_mode"] == "checkpoint"
     assert stopped["outcome"].get("signal") is None
-    prefix = events(host, plan.project_id, evaluation, "evaluation_point")
+    prefix = evaluation_points(host, evaluation)
     assert [point["checkpoint"]["completed_updates"] for point in prefix] == [2]
     assert job_row(host, evaluation, "queued")["edges"][0]["binding"] is None
     paused_curve = service.evaluation_objective(project, read)
@@ -122,7 +122,7 @@ def test_live_evaluate_train_stop_and_independent_cancellation(host, tmp_path, m
     assert [point.checkpoint.completed_updates for point in paused_curve.points] == [2]
 
     restart(host)
-    assert events(host, plan.project_id, evaluation, "evaluation_point") == prefix
+    assert evaluation_points(host, evaluation) == prefix
     assert service.evaluation_objective(project, read) == paused_curve
     resumed = jobs.resume(producer, token("resume"), guards=no_guards)
     try:
@@ -143,7 +143,7 @@ def test_live_evaluate_train_stop_and_independent_cancellation(host, tmp_path, m
     assert succeeded["continues"] == producer
     cancelled = terminal(host, evaluation, "stopped")
     assert cancelled["delivery"] == 0 and cancelled["outcome"].get("receipt") is None
-    assert events(host, plan.project_id, evaluation, "evaluation_point") == prefix
+    assert evaluation_points(host, evaluation) == prefix
     assert [row["producer_job_id"] for row in events(host, plan.project_id, evaluation, "evaluation_delegated")] == [
         producer, resumed.job_id,
     ]
@@ -167,7 +167,7 @@ def test_live_evaluate_refuses_tampered_assignment_without_failing_train(inline_
     assert failed["data"]["placement"] == "live"
     assert failed["delivery"] == 0 and failed["outcome"].get("receipt") is None
     assert failed["outcome"]["error"]["code"] == "live_evaluation_protocol"
-    assert events(host, plan.project_id, evaluation, "evaluation_point") == []
+    assert evaluation_points(host, evaluation) == []
     succeeded = terminal(host, producer, "succeeded")
     assert succeeded["checkpoint"]["completed_updates"] == 2
     assert succeeded["outcome"].get("receipt") is not None

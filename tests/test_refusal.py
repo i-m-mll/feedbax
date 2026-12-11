@@ -56,16 +56,18 @@ SERVER_TEXT_CODES = frozenset({
     "expression_unbounded_length", "expression_unit_mismatch", "expression_unknown_function", "expression_unknown_name",
     "host_refused", "host_unavailable", "invalid_arguments", "invalid_delta", "invalid_document", "invalid_payload",
     "invalid_project_input", "invalid_sweep", "job_conflict", "missing_authority", "missing_document",
-    "missing_package", "missing_step", "model_owner_unsupported", "models_differ", "not_an_operation",
+    "missing_package", "missing_step", "model_edit_refused", "model_owner_unsupported", "models_differ",
+    "not_an_operation",
     "package_unavailable", "packages_unloadable", "project_invalid", "read_by_heavy_step", "release_refused",
     "retirement_refused", "rule_refused", "service_failed", "set_field_invalid", "side_run_is_a_row", "side_run_kind",
     "side_run_live", "side_run_path", "step_changed", "step_cycle", "store_check_refused", "store_refused",
     "studio_not_running", "studio_unreachable", "ticket_refused", "unbound_required", "undeclared_metric",
     "unknown_address", "unknown_result", "unknown_row", "unknown_run", "unknown_schema", "unknown_selector",
-    "unknown_side_run", "unsupported_plan"
+    "unknown_side_run", "unsupported_plan",
+    "folder_busy", "folder_refused", "help_edit_refused", "replay_refused", "session_refused",
 })
 """The codes whose text is still a sentence the server wrote. A code leaves this list when its sentence becomes
-parameters; no code joins it."""
+parameters; no code joins it except one that passes on another record's sentence by the plan (the launcher's, a machine session's, a help edit's and a replay's)."""
 
 
 def test_no_new_code_states_its_problem_in_server_text() -> None:

@@ -3,8 +3,9 @@
 import os
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 
+from feedbax.contracts.refusal import HelpEditRefused, HelpNotEditable, Refused
 from feedbax.contracts.studio_api import StudioHelp, StudioHelpEdit
 from feedbax.help import PENDING_VARIABLE, loaded_help, pending_help, save_pending_help
 
@@ -31,8 +32,8 @@ async def studio_help(request: Request) -> StudioHelp:
 async def save_help(request: Request, edit: StudioHelpEdit) -> StudioHelp:
     path = _pending_path()
     if path is None:
-        raise HTTPException(status_code=409, detail="This Studio was not started for editing help.")
+        raise Refused(HelpNotEditable())
     try:
         return _help(request, save_pending_help(path, edit.id, edit.text))
     except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
+        raise Refused(HelpEditRefused(detail=str(error))) from error

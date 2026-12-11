@@ -6,27 +6,16 @@ from __future__ import annotations
 import argparse
 from uuid import uuid4
 
-from .project_commands import CommandBackend, CommandOutput, file_unavailable, result_keeping_refused, runs_unconfirmed
+from .project_commands import CommandBackend, CommandOutput, file_unavailable
 
 
 def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
-    from feedbax.contracts.refusal import Refused, RevisionChanged
-    from feedbax.jobs import RunsUnconfirmed
-    from feedbax.project_folder import ProjectRevisionConflict
-    from feedbax.web.services.result_keeping import ResultKeepingRefused
-
     try:
         if args.result_command == "list":
             return _list(args, output, backend)
         if args.result_command == "recompute":
             return _recompute(args, output, backend)
         return _keep(args, output, backend, keep=args.result_command == "keep")
-    except ResultKeepingRefused as error:
-        raise result_keeping_refused(error) from error
-    except RunsUnconfirmed as error:
-        raise runs_unconfirmed(error) from error
-    except ProjectRevisionConflict as error:
-        raise Refused(RevisionChanged(current=error.current, resource=error.resource)) from error
     except OSError as error:
         raise file_unavailable(error, args.project_dir) from error
 

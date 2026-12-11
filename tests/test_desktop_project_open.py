@@ -21,8 +21,8 @@ from feedbax.jobs import PlanJobAttempts
 from feedbax.web.app import create_app
 from tests.support.checked_runs import whole_train_runs
 from tests.support.hang import HANG_SECONDS
-from tests.support.project_files import changed
 from tests.support.desktop_project_open import desktop_clients, ticket_result, write_train
+from tests.support.project_files import changing
 
 
 @pytest.fixture
@@ -167,8 +167,8 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
         assert list(projects.iterdir()) == [created_path]
         assert browser.post(ticket_url, json={"project_folder": str(repo)}, headers=origin).status_code == 403
         assert browser.get("/api/projects/agent%20checkout/open").status_code == 422
-        assert browser.get("/api/projects/external-unknown/open").status_code == 404
-        assert browser.get(f"/api/projects/{repo}/open").status_code == 404
+        assert browser.get("/api/projects/external-unknown/open").status_code == 422
+        assert browser.get(f"/api/projects/{repo}/open").status_code == 422
 
         selected = select(repo)
         project_id = selected["project"]["id"]
@@ -226,7 +226,7 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
         repo.unlink()
         write_train(repo)
         assert select(repo)["project"] != selected["project"]
-        assert browser.get(f"{url}/open").status_code == 404
+        assert browser.get(f"{url}/open").status_code == 422
         assert read_text_project_snapshot(moved).revision == new_revision
 
 
@@ -239,8 +239,9 @@ def test_external_pin_authority(tmp_path, served):
     run, = folders.read_plan(project_id, revision=None).plan.runs
     assert run.request_id == _cli_request_id(repo)
 
-    (repo / "pinned-train.json").rename(tmp_path / "pinned-train.json")
-    (repo / "pinned-train.json").symlink_to(tmp_path / "pinned-train.json")
+    with changing(repo / "pinned-train.json"):
+        (repo / "pinned-train.json").rename(tmp_path / "pinned-train.json")
+        (repo / "pinned-train.json").symlink_to(tmp_path / "pinned-train.json")
     refused = folders.read_plan(project_id, revision=None).plan
     assert not refused.runs
     assert any("outside the authorized directory" in problem.detail for problem in refused.diagnostics)
@@ -271,7 +272,7 @@ def test_replacement_after_grant_lookup_cannot_receive_a_write(tmp_path, monkeyp
         json={"revision": before.revision, "name": "changed"},
         headers=origin,
     )
-    assert response.status_code == 404, response.text
+    assert response.status_code == 422, response.text
     assert not (repo / STUDIO_WRITE_LOCK_FILENAME).exists()
     assert read_text_project_snapshot(repo).revision == read_text_project_snapshot(moved).revision == before.revision
 
@@ -312,8 +313,8 @@ def test_external_replay_restores_exact_git_bytes(tmp_path, served):
     original = step.read_bytes()
     address = {"kind": "step", "id": "train"}
     outside = original.rstrip() + b"\n\n"
-    step.write_bytes(outside)
-    changed(step)
+    with changing(step):
+        step.write_bytes(outside)
     after = browser.get(f"{url}/open").json()["snapshot"]
     assert after["revision"] != before["revision"]
     for current, target in ((outside, original), (original, outside)):
@@ -502,16 +503,16 @@ def test_native_declaration_entry_and_rename_preserve_folder_and_plan(tmp_path, 
     assert _cli_request_id(repo) == request_id
 
     other = repo / "other.feedbax"
-    other.write_bytes(raw)
-    changed(other)
+    with changing(other):
+        other.write_bytes(raw)
     refused = browser.post(f"{url}/rename", json={
         "revision": saved.json()["snapshot"]["revision"], "name": "other",
     }, headers=origin)
     assert refused.status_code == 422 and "Same_title.feedbax, other.feedbax" in refused.text
-    other.unlink()
-    changed(other)
-    renamed.rename(other)
-    changed(renamed, other)
+    with changing(other):
+        other.unlink()
+    with changing(renamed, other):
+        renamed.rename(other)
     reopened = browser.get(f"{url}/open").json()
     assert reopened["configuration"]["project"] == "other"
     assert reopened["snapshot"]["project_id"] == project_id
@@ -563,35 +564,35 @@ def test_represented_declaration_uses_the_private_window_binding(tmp_path, serve
     assert represented() == case_only
 
     outside = repo / "outside.feedbax"
-    case_only.rename(outside)
-    changed(case_only, outside)
+    with changing(case_only, outside):
+        case_only.rename(outside)
     assert represented() == outside
     copied = repo / "other.feedbax"
-    copied.write_bytes(outside.read_bytes())
-    changed(copied)
+    with changing(copied):
+        copied.write_bytes(outside.read_bytes())
     assert represented() is None
-    copied.unlink()
-    changed(copied)
+    with changing(copied):
+        copied.unlink()
     assert represented() == outside
     raw = outside.read_bytes()
-    outside.write_text("invalid")
-    changed(outside)
+    with changing(outside):
+        outside.write_text("invalid")
     assert represented() is None
-    outside.write_bytes(raw)
-    changed(outside)
+    with changing(outside):
+        outside.write_bytes(raw)
     assert represented() == outside
-    outside.unlink()
-    changed(outside)
+    with changing(outside):
+        outside.unlink()
     unrelated = tmp_path / "declaration.json"
     unrelated.write_bytes(raw)
     assert represented() is None
-    outside.symlink_to(unrelated)
-    changed(outside)
+    with changing(outside):
+        outside.symlink_to(unrelated)
     assert represented() is None
-    outside.unlink()
-    changed(outside)
-    outside.write_bytes(raw)
-    changed(outside)
+    with changing(outside):
+        outside.unlink()
+    with changing(outside):
+        outside.write_bytes(raw)
 
     restored = ticket_result(control.post("/_desktop/ticket", json={
         "project_folder": ticket["folder"]["path"], "folder_inode": binding["folder_inode"],
