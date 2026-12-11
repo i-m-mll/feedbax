@@ -86,7 +86,6 @@ from feedbax.contracts.jobs import (
     StudioFigureRole, StudioProjectWindowMapFigure, StudioProjectWindowMapVariant,
     StudioProjectWindowMapInput,
     StudioDefinitionChange,
-    StudioProjectWindowMapProblem,
     StudioProjectWindowMapRow,
     StudioProjectWindowMapStep,
     StudioStepEditor,
@@ -138,7 +137,8 @@ from feedbax.planner.compile_session import CompiledSteps, StepAt
 from feedbax.planner.figure_names import dataset_view_names
 from feedbax.planner.plan_requests import run_key
 from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts, trial_labels
-from feedbax.contracts.project_resolution import ProjectDiagnostic
+from feedbax.contracts.project_resolution import ProjectDiagnostic, diagnostic_refusal
+from feedbax.contracts.refusal import CannotRunRequest, NotReproducible, Place, Refusal, UndeclaredMetric
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.result_address import parse_labels
 from feedbax.contracts.project_sweep import (
@@ -265,7 +265,7 @@ class LightHistory:
     result: StudioSavedLightResult | None
     previous: StudioSavedLightResult | None
     changed: StudioDefinitionChange | None = None
-    problem: StudioProjectWindowMapProblem | None = None
+    problem: Refusal | None = None
     """A Problem on the node's result that does not keep it from running: ``not_reproducible``."""
 
 
@@ -283,7 +283,7 @@ class ProjectPlanRead:
     attempts_by_run: Mapping[RunKey, tuple[PlanJobAttempt, ...]]
     history: Mapping[RunKey, TrainRowHistory]
     evaluations: EvaluationRows
-    evaluation_problems: tuple[StudioProjectWindowMapProblem, ...]
+    evaluation_problems: tuple[Refusal, ...]
     light: Mapping[RunKey | ElementKey, LightHistory]
     openings: Mapping[RunKey, ApprovedRowStatus] = field(default_factory=dict)
     steps: frozenset[StepAt] | None = None
@@ -575,16 +575,15 @@ class ProjectPlanRead:
             ],
             problems=[
                 *planned.problems,
-                *(problem for problem in self.evaluation_problems if includes(problem.variant, problem.step)),
+                *(problem for problem in self.evaluation_problems if includes(problem.at.variant, problem.at.step)),
                 *(
                     problem for history in self.light.values()
-                    if (problem := history.problem) is not None and includes(problem.variant, problem.step)
+                    if (problem := history.problem) is not None and includes(problem.at.variant, problem.at.step)
                 ),
-                *(StudioProjectWindowMapProblem(
-                    code="undeclared_metric", path="method", detail=attempts[-1].metric_problem,
-                    variant=row.key.variant, step=row.key.step, row=row.key.row,
-                    place=definition_place(("method",), row.document_ids.get),
-                ) for row in plan.rows_of(steps) if includes(row.key.variant, row.key.step)
+                *(UndeclaredMetric(detail=attempts[-1].metric_problem, at=Place(
+                    variant=row.key.variant, step=row.key.step, row=row.key.row, path="method",
+                    part=definition_place(("method",), row.document_ids.get),
+                )) for row in plan.rows_of(steps) if includes(row.key.variant, row.key.step)
                     if (attempts := self.attempts_by_run.get(row.key)) and attempts[-1].metric_problem is not None),
             ],
             evaluations=[
@@ -1037,7 +1036,7 @@ def plan_map(
         )
 
     problems = [
-        *(StudioProjectWindowMapProblem.from_diagnostic(
+        *(diagnostic_refusal(
             problem, declaration=project_declaration_name(settled.configuration.project),
         ) for problem in (plan.diagnostics if diagnostics is None else diagnostics) if includes(problem.variant)),
         *row_problems(plan, variants, steps),
@@ -1176,7 +1175,7 @@ def _task_conditions(
 
 def row_problems(
     plan: ProjectPlan, variants: tuple[str, ...] | None = None, steps: Collection[tuple[str, str]] | None = None,
-) -> Iterator[StudioProjectWindowMapProblem]:
+) -> Iterator[Refusal]:
     """Each Problem that keeps a row of ``plan`` from running, once, at its own path."""
     for row in plan.rows_of(steps):
         if variants is not None and row.key.variant not in variants:
@@ -1197,14 +1196,13 @@ def row_problems(
                 variation=lambda _name, target=problem.variation_target: target,
             )
             source = problem.sweep_source
-            yield StudioProjectWindowMapProblem(
-                code="cannot_run", detail=problem.detail,
-                path=".".join(path_parts(source.path)[:5]) if source is not None else problem.path,
+            yield problem.refusal.model_copy(update={"at": Place(
                 variant=row.key.variant, step=row.key.step, row=row.key.row,
-                place=place, document_path=document_path(parts, place),
-                address=f"steps/{source.step if source is not None else row.key.step}.json",
-                authored_path=source.path if source is not None else None,
-            )
+                path=".".join(path_parts(source.path)[:5]) if source is not None else problem.path,
+                part=place, document_pointer=document_path(parts, place),
+                file=f"steps/{source.step if source is not None else row.key.step}.json",
+                pointer=source.path if source is not None else None,
+            )})
 
 
 def _by_element(elements: Iterable[PlannedElement]) -> dict[tuple[RunKey, str], list[PlannedElement]]:
@@ -1348,8 +1346,9 @@ def run_selection(read: ProjectPlanRead, targets: Collection[RunKey]) -> tuple[R
     statuses = {row.key: row for row in read.status_rows() if isinstance(row.key, RunKey)}
     evaluation_problems: dict[RunKey, str] = {}
     for problem in read.evaluation_problems:
-        if problem.variant is not None and problem.step is not None and problem.row is not None:
-            evaluation_problems.setdefault(RunKey(problem.variant, problem.step, problem.row), problem.detail)
+        at = problem.at
+        if at.variant is not None and at.step is not None and at.row is not None:
+            evaluation_problems.setdefault(RunKey(at.variant, at.step, at.row), problem.text())
     seen = set()
     rows = []
     selected = set(targets)
@@ -2579,7 +2578,7 @@ def read_settled_project_plan(
             history[key] = replace(history[key], status=opening.status, reason=opening.reason)
     evaluations = dict(checked.evaluations.standings) if checked is not None else {}
     evaluation_problems = [
-        problem for problem in checked.evaluation_problems if (problem.variant, problem.step) not in steps
+        problem for problem in checked.evaluation_problems if (problem.at.variant, problem.at.step) not in steps
     ] if checked is not None and steps is not None else []
     for run in runs:
         if run.kind == "evaluate":
@@ -2753,7 +2752,7 @@ def _superseded(view: ResultView, current: PlanJobAttempt | None) -> PlanJobAtte
 
 def _not_reproducible(
     node: PlannedRun | PlannedElement, current: PlanJobAttempt | None, superseded: PlanJobAttempt | None,
-) -> StudioProjectWindowMapProblem | None:
+) -> Refusal | None:
     """The Problem on an Analyze node whose current result supersedes one that ran the same code in the same environment
     on the same target and recorded another output, where either output is not kept."""
     if current is None or superseded is None or not isinstance(node, PlannedElement):
@@ -2777,16 +2776,13 @@ def _not_reproducible(
     if differing is None:
         return None
     run = node.key.run
-    return StudioProjectWindowMapProblem(
-        code="not_reproducible", path=f"payload.operations.{node.key.name}",
-        detail=f"Running {node.label or node.key.name} again with the same code and environment made a different "
-        f"{differing}.",
-        variant=run.variant, step=run.step, row=run.row,
-        place=definition_place(
+    return NotReproducible(operation=node.label or node.key.name, output=differing, at=Place(
+        variant=run.variant, step=run.step, row=run.row, path=f"payload.operations.{node.key.name}",
+        part=definition_place(
             ("payload", "operations", node.key.name), lambda _slot: None,
             element=node.key.name, element_name=node.label,
         ),
-    )
+    ))
 
 
 def _operation_values(
@@ -2890,7 +2886,7 @@ class _Refused(Exception):
 def _evaluation_standing(
     settled: SettledProjectPlan, run: PlannedRun, jobs: PlanJobAttempts,
     history: Mapping[RunKey, TrainRowHistory], view: ResultView,
-) -> tuple[EvaluationStanding, StudioProjectWindowMapProblem | None]:
+) -> tuple[EvaluationStanding, Refusal | None]:
     """The run's row, and the Problem its saved inputs give it. The Model it reads is the plan's: the compile states
     why its request cannot run as the row's Problem, and admission decodes the request it admits."""
     row = _planned_evaluation(run)
@@ -2953,16 +2949,15 @@ def _evaluation_standing(
         can_run = False
     except CannotRun as error:
         can_run = False
-        problem = StudioProjectWindowMapProblem(
-            code="cannot_run", path=error.path, detail=error.reason,
-            variant=key.variant, step=key.step, row=key.row,
-            place=definition_place(
+        problem = CannotRunRequest(detail=error.reason, at=Place(
+            variant=key.variant, step=key.step, row=key.row, path=error.path,
+            part=definition_place(
                 path_parts(error.path), run.document_ids.get,
                 variation=settled.plan.once(
                     ("evaluation_variation", run.key), lambda: variation_targets(_evaluation_params(settled, run)),
                 ),
             ),
-        )
+        ))
     attempts = jobs.by_request.get(run.request_id, ())
     success, previous = _evaluation_successes(run, jobs)
     retained = bool(attempts and attempts[-1].collected_evaluate) or (

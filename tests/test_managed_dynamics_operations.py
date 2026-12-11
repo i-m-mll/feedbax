@@ -25,6 +25,7 @@ from tests.support.checked_runs import whole_train_runs
 from tests.support.host import job_row, token, wait_until
 from tests.support.saved_project import save_project
 from tests.support.managed_dynamics_operations import dynamics_project
+from tests.support.refusals import placed
 
 
 @pytest.mark.parametrize(("axis", "checkpoint"), [("checkpoint", "last"), ("update", [{"every": 1}])])
@@ -178,7 +179,7 @@ def test_pca_accepts_a_delayed_state_and_offers_only_vector_states(inline_host, 
         assert "Controller" in choices[_DELAY_STATE]
         assert _LONG_DELAY_STATE not in choices and _TARGET_SIGNAL not in choices
         problems = whole_train_runs(client, name, revision)["window_map"]["problems"]
-        assert [(problem["place"]["element"], problem["place"]["field"]) for problem in problems] == [
+        assert [(placed(problem, "part")["element"], placed(problem, "part")["field"]) for problem in problems] == [
             ("history", "/params/state"), ("target", "/params/state"),
         ]
 

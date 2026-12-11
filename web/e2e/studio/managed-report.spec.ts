@@ -74,7 +74,7 @@ test('authors an ordered shared Report from a planned Analyze figure', { tag: '@
   const created = await snapshot();
   expect(read(created)).toEqual([profile]);
   const map = await windowMap(created.revision);
-  expect(map.problems.filter(({ step }) => step === 'report')).toEqual([]);
+  expect(map.problems.filter(({ at }) => at?.step === 'report')).toEqual([]);
   expect(map.rows).toContainEqual(expect.objectContaining({
     key: expect.objectContaining({ step: 'report' }), status: 'waiting',
   }));
@@ -151,7 +151,7 @@ test('authors an ordered shared Report from a planned Analyze figure', { tag: '@
   expect(reopened.revision).toBe(permissive.revision);
   expect(report(reopened)).toEqual(report(permissive));
   expect(inputs(reopened)).toEqual(inputs(permissive));
-  expect((await windowMap(reopened.revision)).problems.filter(({ step }) => step === 'report')).toEqual([]);
+  expect((await windowMap(reopened.revision)).problems.filter(({ at }) => at?.step === 'report')).toEqual([]);
   const jobs = await request.get('/api/jobs', { params: { project } });
   expect(jobs.ok(), await jobs.text()).toBe(true);
   expect((await jobs.json() as StudioJobSnapshot).jobs).toEqual([]);
@@ -191,7 +191,7 @@ test('draws a Report block once per run of its source, by its Runs field', { tag
   const side = await edit(() => pick(layout, 'Side by Side'));
   expect(stored(side).block).toEqual({ figure: 'figure-profile', repeat: { axis: 'scale', layout: 'side_by_side' } });
   const map = (await trainPlan(request, path, side.revision)).window_map!;
-  expect(map.problems.filter(({ step }) => step === 'report')).toEqual([]);
+  expect(map.problems.filter(({ at }) => at?.step === 'report')).toEqual([]);
   const stacked = stored(await edit(() => pick(layout, 'Stacked')));
   expect(stacked.block).toEqual(repeated.block);
 

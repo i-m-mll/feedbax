@@ -8,7 +8,7 @@ import { baseOf, documentKeys, documentLabelled, stepDocuments, storedDocument, 
 import { applyTo } from './fixtures/controls';
 import { figureButton } from './fixtures/members';
 import { trialView } from './fixtures/trialFields';
-import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
+import { studioName, studioProblemDetail, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 
 function submitted(page: Page, path: string) {
   return page.waitForResponse((response) =>
@@ -159,7 +159,7 @@ test('a Train step keeps a new Model with its Problems and a duplicated Model wi
     const runs = await trainPlan(request, projectPath, revision);
     return {
       status: runs.window_map!.rows.find(({ key }) => key.step === 'train')?.status,
-      details: runs.window_map!.problems.filter(({ step }) => step === 'train').map(({ detail }) => detail),
+      details: runs.window_map!.problems.filter(({ at }) => at?.step === 'train').map(studioProblemDetail),
     };
   }
   const model = async () => (await stepDocuments(request, projectPath, (await saved()).revision, 'train')).model;

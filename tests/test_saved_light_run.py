@@ -53,6 +53,7 @@ from tests.support.project_report_plan import report_project
 from web.e2e.studio.fixtures.report_task_names import report_task_names_project
 from tests.support.saved_light_run import TRIALS, saved_light_definition
 from tests.support.application_registry import application_registries, new_application_registry_bundle
+from tests.support.refusals import placed
 
 
 def test_saved_figure_and_regenerated_report_take_current_task_names(inline_host, tmp_path, monkeypatch):
@@ -437,7 +438,7 @@ def test_an_invalid_upstream_refuses_only_its_own_branch(inline_host, tmp_path, 
 
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         window = whole_train_runs(client, "reaching", snapshot.revision)["window_map"]
-        problems = {problem["step"]: problem["detail"] for problem in window["problems"]}
+        problems = {placed(problem, "step"): problem["detail"] for problem in window["problems"]}
         assert "undefined_weight" in problems["broken-train"]
         assert {row["key"]["step"]: row["on_run"] for row in window["rows"] if row["key"]["step"].startswith("broken")} == {
             "broken-train": "cannot", "broken-evaluate": "cannot",

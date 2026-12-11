@@ -36,6 +36,7 @@ from tests.support.documents import editing, relabel
 from tests.support.managed_train_fixture import managed_evaluation_step
 from tests.support.project_analyze_plan import _conditions, _operations, _project
 from tests.support.saved_project import save_project
+from tests.support.refusals import placed
 
 
 _KEY = RunKey("default", "analyze", "default")
@@ -217,7 +218,7 @@ def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(tm
         assert [
             verdict["source"] for verdict in before["sources"]["profile"]["speed"] if verdict.get("refused")
         ] == [{"element": "align", "product": "velocity"}, {"input": "states"}]
-        assert {problem["path"]: problem["place"]["field"] for problem in before["problems"]} == {
+        assert {placed(problem, "path"): placed(problem, "part")["field"] for problem in before["problems"]} == {
             "payload.operations.summarize.params.ddof": "/params/ddof",
             "payload.views.profile.inputs.speed": "/inputs/speed",
             "payload.views.summary.inputs.summary": "/inputs/summary",
@@ -239,7 +240,7 @@ def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(tm
         assert after["created"][0]["document"]["differences"]["/operations/summarize/params/ddof"] == {"value": 0}
         assert fitting(after, "profile", "speed") == [{"element": "trial_speed", "product": "speed"}]
         assert fitting(after, "summary", "summary") == [{"element": "summarize", "product": "summary"}]
-        assert {problem["place"]["field"] for problem in after["problems"]} == {"/inputs/speed", "/inputs/summary"}
+        assert {placed(problem, "part")["field"] for problem in after["problems"]} == {"/inputs/speed", "/inputs/summary"}
         assert client.get(url).json()["revision"] == revision
 
 
@@ -688,7 +689,7 @@ def test_figure_plans_stacked_member_keys_and_refuses_a_display_name_at_selectio
         assert body["figure_bindings"]["profile"]["/layers/bounds/encode/y/select/xy"]["kind"] == "named"
         assert body["figure_bindings"]["profile"]["/layers/bounds/select/member"]["kind"] == "problem"
         (refusal,) = body["problems"]
-        assert refusal["place"]["field"] == "/figure/layers/bounds/select/member"
+        assert placed(refusal, "part")["field"] == "/figure/layers/bounds/select/member"
 
 
 def test_figure_catalog_matches_plan_for_sweeps_and_shared_color_scales(tmp_path, monkeypatch):

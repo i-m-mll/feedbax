@@ -17,6 +17,7 @@ from tests.support.managed_train_fixture import managed_train_project
 from tests.support.saved_project import save_project
 from tests.support.document_train_pair import authored_documents, document_project
 from tests.support.application_registry import application_registries
+from tests.support.refusals import placed
 
 PROJECT = "sets"
 BASE = f"/api/projects/{PROJECT}"
@@ -862,8 +863,8 @@ def test_required_set_can_be_emptied_and_repaired(tmp_path):
         assert [file["address"] for file in removed["files"]] == [{"kind": "document", "id": "draft"}]
         assert _runs(folders, "train") == {"draft=two": before["draft=two"]}
         emptied = _set_edit(folders, client, remove | {"value": "two"})
-        assert emptied["files"] and emptied["problems"][0]["address"] == "documents/draft.json"
-        assert emptied["problems"][0]["authored_path"] == "/payload/entries"
+        assert emptied["files"] and placed(emptied["problems"][0], "file") == "documents/draft.json"
+        assert placed(emptied["problems"][0], "pointer") == "/payload/entries"
         snapshot = folders.read(PROJECT)
         assert snapshot.project.documents["draft"].payload["entries"] == {}
         assert snapshot.project.steps["train"].sweep.axes["draft"].set == "draft"
@@ -910,15 +911,15 @@ def test_applying_an_inapplicable_set_stores_the_reference_and_marks_the_differe
     save_project(folders.root / PROJECT, Project.model_validate(raw))
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         applied = _set_edit(folders, client, {"kind": "apply_set", "step": "train", "set": "draft"})
-        assert applied["files"] and applied["problems"][0]["address"] == "documents/draft.json"
-        assert applied["problems"][0]["authored_path"].startswith("/payload/entries/heavy/differences/")
+        assert applied["files"] and placed(applied["problems"][0], "file") == "documents/draft.json"
+        assert placed(applied["problems"][0], "pointer").startswith("/payload/entries/heavy/differences/")
         assert folders.read(PROJECT).project.steps["train"].sweep.axes["draft"].set == "draft"
         plan = folders.read_plan(PROJECT, revision=None).plan
         assert any(problem.document == "draft" and pointer in problem.detail for problem in plan.diagnostics)
 
         inlined = _set_edit(folders, client, {"kind": "inline_set", "step": "train", "axis": "draft"})
-        assert inlined["files"] and inlined["problems"][0]["address"] == "steps/train.json"
-        path = inlined["problems"][0]["authored_path"]
+        assert inlined["files"] and placed(inlined["problems"][0], "file") == "steps/train.json"
+        path = placed(inlined["problems"][0], "pointer")
         assert path.startswith("/sweep/axes/draft/values/heavy/patches/")
         assert any(problem.authored_path.startswith(path) for problem in folders.read_plan(PROJECT, revision=None).plan.diagnostics
                    if problem.authored_path is not None)

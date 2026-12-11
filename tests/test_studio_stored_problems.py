@@ -18,6 +18,7 @@ from tests.support.studio_edits import store_edit
 from tests.support.evaluate_documents import MASS, _based, _data, _model, _reads, with_mass
 from tests.support.saved_update_series import definition
 from tests.support.application_registry import application_registries
+from tests.support.refusals import placed
 
 
 _PROJECT = "stored-problems"
@@ -247,7 +248,7 @@ def _bad_run_rule(studio):
     reopened = studio.reopen(written, "step", "baseline")
     assert reopened["project"]["steps"]["baseline"]["inputs"]["subject"]["where"]["rule"] == text
     assert any(
-        (problem["address"], problem["path"], problem["authored_path"])
+        (placed(problem, "file"), placed(problem, "path"), placed(problem, "pointer"))
         == ("steps/baseline.json", "inputs.subject.where.rule", f"{path}/rule")
         for problem in studio.plan_problems(reopened["revision"])
     )
@@ -260,13 +261,13 @@ def _invalid_checkpoint(studio):
         "/authoring/checkpoint-rule", run=run,
         edit={"kind": "set", "scope": {"kind": "rows", "rows": [run["row"]]}, "rule": held},
     )
-    assert any(problem["path"] == "inputs.subject.checkpoint" for problem in prepared["problems"])
+    assert any(placed(problem, "path") == "inputs.subject.checkpoint" for problem in prepared["problems"])
     reopened = studio.reopen(studio.write(prepared["files"]), "step", "baseline")
     [exception] = reopened["project"]["steps"]["baseline"]["sweep"]["exceptions"].values()
     assert exception["patches"][SUBJECT_CHECKPOINT]["value"] == held["text"]
     assert any(
-        (problem["address"], problem["path"]) == ("steps/baseline.json", "inputs.subject.checkpoint")
-        and (problem.get("authored_path") or "").endswith("/value")
+        (placed(problem, "file"), placed(problem, "path")) == ("steps/baseline.json", "inputs.subject.checkpoint")
+        and (placed(problem, "pointer") or "").endswith("/value")
         for problem in studio.plan_problems(reopened["revision"])
     )
 
@@ -283,14 +284,14 @@ def _missing_sweep_target(studio):
     assert "plant" not in reopened["project"]["documents"]["model"]["payload"]["interior"]["components"]
     assert reopened["project"]["steps"]["fee"]["sweep"]["axes"]["mass"]["path"] == _MASS_TARGET
     assert any(
-        (problem["address"], problem.get("authored_path")) == ("steps/fee.json", "/sweep/axes/mass/path")
+        (placed(problem, "file"), placed(problem, "pointer")) == ("steps/fee.json", "/sweep/axes/mass/path")
         for problem in edit["sweep_problems"]
     )
     problems = studio.plan_problems(reopened["revision"])
     assert any(
-        problem["address"] == "steps/fee.json"
-        and (problem.get("authored_path") or "").startswith("/sweep/axes/mass/")
-        and (problem.get("place") or {}).get("member") == MASS
+        placed(problem, "file") == "steps/fee.json"
+        and (placed(problem, "pointer") or "").startswith("/sweep/axes/mass/")
+        and (placed(problem, "part") or {}).get("member") == MASS
         for problem in problems
     ), problems
 
@@ -312,7 +313,7 @@ def _empty_required_set(studio):
     assert reopened["project"]["documents"]["draft"]["payload"]["entries"] == {}
     assert reopened["project"]["steps"]["fee"]["sweep"]["axes"]["draft"]["set"] == "draft"
     assert any(
-        (problem["address"], problem.get("authored_path")) == ("documents/draft.json", "/payload/entries")
+        (placed(problem, "file"), placed(problem, "pointer")) == ("documents/draft.json", "/payload/entries")
         for problem in studio.plan_problems(reopened["revision"])
     )
 
@@ -332,11 +333,11 @@ def _detach_with_broken_reader(studio):
     assert "base" not in document and document["payload"]["interior"]["components"]["plant"]["fields"]["mass"] == 3.0
     assert reopened["project"]["steps"]["check"]["base"]["inline"]["trial_documents"]["model"] == {"document": "heavy"}
     assert any(
-        (problem["address"], problem["path"]) == ("steps/check.json", "payload.trial_documents.model")
+        (placed(problem, "file"), placed(problem, "path")) == ("steps/check.json", "payload.trial_documents.model")
         for problem in edit["problems"]
     )
     view = studio.post("/model/evaluate-model", revision=reopened["revision"], run=run, scope={"kind": "step"})
-    assert any(problem["path"] == "payload.trial_documents.model" for problem in view["problems"])
+    assert any(placed(problem, "path") == "payload.trial_documents.model" for problem in view["problems"])
 
 
 @pytest.mark.parametrize(("binding", "document"), [

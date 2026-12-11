@@ -11,7 +11,7 @@ import { longReplicateNames, planarAndFlat, refusedException, sceneModels } from
 import { scanStudio } from './fixtures/studioAccessibility';
 import { tabTo } from './fixtures/studioKeyboard';
 import { trainPlan } from './fixtures/stored';
-import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
+import { studioName, studioProblemDetail, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 import { readSaved, runsPanel, runsTable, tab, windowInspector } from './fixtures/page';
 
 const rejectedDeclarations = [
@@ -454,7 +454,7 @@ test('mounted Scene owns its drawer and inspector and Problems matches the saved
   // backend (about 5-8 s cold, 0.5 s warm), so this read waits on that real cost.
   const { window_map } = await trainPlan(request, projectPath, snapshot.revision);
   const problems = window_map!.problems;
-  const brokenProblems = problems.filter(({ step }) => step === 'broken');
+  const brokenProblems = problems.filter(({ at }) => at?.step === 'broken');
   expect(brokenProblems.length, JSON.stringify(window_map!.steps)).toBeGreaterThan(0);
   expect(window_map!.steps.find(({ step_id }) => step_id === 'broken')?.status_counts).toEqual({ cannot_run: 1 });
   expect(window_map!.rows.filter(({ key }) => key.step === 'rowless')).toHaveLength(0);
@@ -550,9 +550,9 @@ test('mounted Scene owns its drawer and inspector and Problems matches the saved
 
   // Catches a Model drawn at rest for a trial that cannot pose it, with nothing on its row saying why.
   const mechanics = drawer.getByRole('tree', { name: studioName('outline') }).getByRole('treeitem', { name: /^Mechanics/ });
-  const [problem] = problems.filter(({ step }) => step === 'train');
+  const [problem] = problems.filter(({ at }) => at?.step === 'train');
   await scene.focus();
-  await expect(mechanics.getByRole('img', { name: problem.detail, exact: true })).toBeVisible();
+  await expect(mechanics.getByRole('img', { name: studioProblemDetail(problem), exact: true })).toBeVisible();
   await expect(page.getByRole('complementary', { name: studioName('windowInspector') })).toContainText('upper.proximal');
   await mapStep(page, 'single').click();
   await expect(scene.locator('header')).toContainText('Single');

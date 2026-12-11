@@ -15,7 +15,8 @@ from feedbax.contracts.project import RootDocument, Sha256, StepKind
 from feedbax.contracts.task_document import StoredTaskDocument
 from feedbax.contracts.project_inputs import InputBinding, LoadedModelReference, NonemptyText, ProjectName, StepReference
 from feedbax.contracts.request_refs import Name
-from feedbax.contracts.jobs import StudioProjectWindowMapProblem, StudioSavedTrainKey, StudioStepEditor
+from feedbax.contracts.refusal import AnyRefusal
+from feedbax.contracts.jobs import StudioSavedTrainKey, StudioStepEditor
 from feedbax.contracts.studio_project import CreateNamedDocument, StudioProjectFilePatch
 from feedbax.contracts.studio_scope import StudioStoreChoice
 
@@ -299,7 +300,7 @@ class StudioTrainStartRequest(StrictModel):
 class StudioTrainStartEdit(StrictModel):
     revision: Sha256
     files: list[StudioProjectFilePatch]
-    problems: list[StudioProjectWindowMapProblem] = Field(default_factory=list)
+    problems: list[AnyRefusal] = Field(default_factory=list)
 
 
 class StudioClassMember(StrictModel):

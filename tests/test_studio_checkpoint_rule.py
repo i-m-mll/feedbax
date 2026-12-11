@@ -18,6 +18,7 @@ from tests.support.checked_runs import whole_train_runs
 from tests.support.saved_project import save_project
 from tests.support.saved_update_series import definition
 from tests.support.application_registry import application_registries
+from tests.support.refusals import placed
 
 
 def test_checkpoint_draft_is_only_raw_text_in_a_saved_reference():
@@ -83,7 +84,7 @@ def test_bad_rule_commits_and_reopens_for_repair(tmp_path, monkeypatch, site):
             response = prepare(before.revision, held)
             assert response.status_code == 200, response.text
             [problem] = response.json()["problems"]
-            assert problem["path"] == expected_path
+            assert placed(problem, "path") == expected_path
             files = response.json()["files"]
         assert folders.read(project).revision == before.revision
 
@@ -103,8 +104,8 @@ def test_bad_rule_commits_and_reopens_for_repair(tmp_path, monkeypatch, site):
 
         window = whole_train_runs(client, project, revision)["window_map"]
         [reopened_problem] = window["problems"]
-        assert (reopened_problem["address"], reopened_problem["path"]) == ("steps/baseline.json", expected_path)
-        assert reopened_problem["authored_path"].endswith("/where/rule" if site == "run" else "/value")
+        assert (placed(reopened_problem, "file"), placed(reopened_problem, "path")) == ("steps/baseline.json", expected_path)
+        assert placed(reopened_problem, "pointer").endswith("/where/rule" if site == "run" else "/value")
         step = next(step for step in window["steps"] if step["step_id"] == "baseline")
         [subject] = step["inputs"]
         if site == "run":

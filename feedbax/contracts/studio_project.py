@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, AwareDatetime, Field, FiniteFloat, JsonValue, model_validator
 
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.jobs import StudioProjectWindowMapProblem
+from feedbax.contracts.refusal import AnyRefusal
 from feedbax.contracts.project import Document, Project, Sha256, Step, StepKind
 from feedbax.contracts.project import OrderProjectValue as OrderProjectValue
 from feedbax.contracts.project import ProjectValueEdit as ProjectValueEdit
@@ -128,7 +128,7 @@ class StudioProjectSnapshot(StudioProjectRevision):
     """The composed payload of each based document whose base chain composes."""
     report_values: dict[ProjectName, StudioReportValues]
     """Effective completeness of each readable Report at this revision."""
-    problems: list[StudioProjectWindowMapProblem] = Field(default_factory=list)
+    problems: list[AnyRefusal] = Field(default_factory=list)
 
 
 class StudioProjectFilePatch(StrictModel):
@@ -344,7 +344,7 @@ class StudioMemberCommand(StrictModel):
 class StudioMemberCommandResult(StrictModel):
     member: ProjectName
     snapshot: StudioProjectSnapshot
-    problems: list[StudioProjectWindowMapProblem] = Field(default_factory=list)
+    problems: list[AnyRefusal] = Field(default_factory=list)
 
 
 class StudioTrainStep(Step):

@@ -258,7 +258,7 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
       .map(({ name, requests: [{ request_id }] }) => [name, request_id]),
   );
   expect(Object.keys(requests(original)).sort()).toEqual(['aligned-velocity', 'summarize', 'velocity-summary']);
-  expect(original.problems.filter(({ step }) => step === 'analyze')).toEqual([]);
+  expect(original.problems.filter(({ at }) => at?.step === 'analyze')).toEqual([]);
   expectAnalyzeSources(original);
   await openView(page, 'figures');
   await activate(page, figures.getByRole('button', { name: 'Velocity Summary', exact: true }));
@@ -278,7 +278,7 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   expect('figure' in figureBlock && inputs[figureBlock.figure]).toMatchObject({ step: 'analyze', element: 'velocity-summary' });
 
   const settled = await plan(ordered.revision);
-  expect(settled.problems.filter(({ step }) => step === 'analyze' || step === 'report')).toEqual([]);
+  expect(settled.problems.filter(({ at }) => at?.step === 'analyze' || at?.step === 'report')).toEqual([]);
   expect(requests(settled)).toEqual(requests(original));
   const reportRequest = settled.requests?.find(({ key }) => key.variant === scope && key.step === 'report');
   expect(reportRequest?.request_id).toMatch(/^report:/);

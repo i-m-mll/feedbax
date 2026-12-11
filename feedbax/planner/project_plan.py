@@ -97,6 +97,8 @@ from feedbax.contracts.project_inputs import (
     producer_member_key,
     select_step_rows,
 )
+from feedbax.contracts import refusal as refusal_codes
+from feedbax.contracts.refusal import Place, Refusal, declared_refusals
 from feedbax.contracts.project_resolution import (
     BaseReaders,
     missing_document_detail,
@@ -602,9 +604,11 @@ class BlockedRow(PlannedRow):
 
 @dataclass(frozen=True)
 class RunProblem:
-    path: str
-    """A path in the row's request, or in its definition's ``inputs``, as a JSON pointer or a dotted path."""
-    detail: str
+    """A refusal that keeps a row from running, and what placing it needs that its site knows and the row does not."""
+
+    refusal: Refusal
+    """Its ``at.path`` is a path in the row's request, or in its definition's ``inputs``, as a JSON pointer or a
+    dotted path."""
     model_address: ModelAddress | None = None
     variable: str | None = None
     """The Task variable a link at ``path`` belongs to."""
@@ -614,6 +618,33 @@ class RunProblem:
     """The dotted path the variation entry at ``path`` patches, which places the problem."""
     sweep_source: ValueSource | None = None
     """The authored sweep member that supplied the Model field at this Problem."""
+
+    @property
+    def path(self) -> str:
+        return self.refusal.at.path or ""
+
+    @property
+    def detail(self) -> str:
+        """The refusal's text, as ``feedbax`` prints it."""
+        return self.refusal.text()
+
+    def moved(self, path: str) -> RunProblem:
+        """This Problem at ``path``."""
+        return replace(self, refusal=self.refusal.model_copy(update={"at": self.refusal.at.model_copy(update={"path": path})}))
+
+
+def _at(path: str) -> Place:
+    return Place(path=path)
+
+
+def _expression_refusal(problem: Problem, path: str) -> Refusal:
+    """An expression Problem's refusal at ``path``, under its own code."""
+    return declared_refusals()[f"expression_{problem.code}"](detail=problem.reason, at=_at(path))
+
+
+def _diagnostic_refusal(problem: ProjectDiagnostic) -> Refusal:
+    """A diagnostic's refusal at its path, under its own code."""
+    return declared_refusals()[problem.code](detail=problem.detail, at=_at(problem.path))
 
 
 @dataclass(frozen=True)
@@ -2464,7 +2495,7 @@ def _trial_problems(
             else None
         )
         placed.append(RunProblem(
-            pointer((*slot, *parts)), problem.reason, problem.model_address, problem.variable, start=start,
+            _expression_refusal(problem, pointer((*slot, *parts))), problem.model_address, problem.variable, start=start,
         ))
     return tuple(placed)
 
@@ -2504,7 +2535,7 @@ def _set_problems(problems: Iterable[RunProblem], origins: SetOrigins) -> tuple[
         if place is None:
             placed.append(problem)
         elif place not in reported:
-            placed.append(replace(problem, path=pointer(place)))
+            placed.append(problem.moved(pointer(place)))
             reported.add(place)
     return tuple(placed)
 
@@ -2522,11 +2553,13 @@ def _checkpoint_fit_problem(
     from feedbax.contracts.model_values import component_model_facts
 
     if source.replicates != spec.training_config.replicates:
-        return RunProblem("/training_config/replicates", f"The checkpoint has {source.replicates} replicates.")
+        return RunProblem(refusal_codes.CheckpointReplicatesDiffer(
+            replicates=source.replicates, at=_at("/training_config/replicates"),
+        ))
     continuation = spec.continuation
     preserve = continuation is not None and continuation.state == "preserve"
     if preserve and source.method != spec.method:
-        return RunProblem("/method", f"Carrying state needs the checkpoint's method, {source.method!r}.")
+        return RunProblem(refusal_codes.CheckpointMethodNeeded(method=source.method, at=_at("/method")))
     misfit = checkpoint_transfer(source.graph, preparation.graph, components)
     if not isinstance(misfit, Misfit):
         nodes = dict(graph_leaf_specs(preparation.graph))
@@ -2536,17 +2569,14 @@ def _checkpoint_fit_problem(
             and any(value.kind == "parameter" for value in facts.values)
             for path in misfit.added
         )):
-            return RunProblem(
-                "/checkpoint_initialization/state",
-                "Carrying training state needs a Model with the checkpoint's learned values and no others.",
-            )
+            return RunProblem(refusal_codes.CheckpointStateMismatch(at=_at("/checkpoint_initialization/state")))
         return None
     if not misfit.path:
-        return RunProblem("/trial_documents/model", misfit.reason)
+        return RunProblem(refusal_codes.CheckpointMisfit(detail=misfit.reason, at=_at("/trial_documents/model")))
     graph_path = _owner_graph_path(misfit.path)
     address = preparation.lowered.source_address(pointer(graph_path))
     path = ("trial_documents", "model", *address.stored_path()) if address is not None else graph_path
-    return RunProblem(pointer(path), misfit.reason, address)
+    return RunProblem(refusal_codes.CheckpointMisfit(detail=misfit.reason, at=_at(pointer(path))), address)
 
 
 class _PayloadProblems(Exception):
@@ -2819,7 +2849,7 @@ def _encode_row(
                 pairing_problems = _trial_problems(problems, documents.model, synthesis=True)
             else:
                 if (problem := prepared.checkpoint_problem) is not None:
-                    checkpoint_problem = replace(problem, path=problem.path.removeprefix("/trial_documents"))
+                    checkpoint_problem = problem.moved(problem.path.removeprefix("/trial_documents"))
         else:
             spec = request_identity.REQUEST_KINDS[kind].spec_type.model_validate(payload)
         if isinstance(spec, DocumentTrainingRequestSpec):
@@ -2961,16 +2991,16 @@ def _encode_row(
         if pairing_problems:
             refusals = pairing_problems
         elif documents is not None and not documents.model.interior.components:
-            refusals = (RunProblem("/trial_documents/model/interior/components", "Model has no components."),)
+            refusals = (RunProblem(refusal_codes.ModelHasNoComponents(at=_at("/trial_documents/model/interior/components"))),)
         elif documents is not None and not any(term.enabled for term in documents.objective.terms):
-            refusals = (RunProblem("/trial_documents/objective/terms", "Objective has no enabled terms."),)
+            refusals = (RunProblem(refusal_codes.ObjectiveHasNoEnabledTerms(at=_at("/trial_documents/objective/terms"))),)
         elif isinstance(spec, EvaluationRequestSpec):
             from feedbax.contracts.rollout_request import check_rollout_request
 
             try:
                 check_rollout_request(spec, {role: (binding.request_member,) for role, binding in inputs.items()})
             except CannotRun as error:
-                refusals = (RunProblem(error.path, error.reason),)
+                refusals = (RunProblem(refusal_codes.CannotRunRequest(detail=error.reason, at=_at(error.path))),)
             else:
                 refusals = ()
         else:
@@ -4379,9 +4409,9 @@ class _Compiler:
                                 place = (*place, "condition")
                             elif error.entry is not None:
                                 place = (*place, "entries", error.entry, *error.member_path)
-                            problem = RunProblem(pointer(place), str(error))
+                            problem = RunProblem(refusal_codes.SetFieldInvalid(detail=str(error), at=_at(pointer(place))))
                         else:
-                            problem = RunProblem("/task" if flat else "/trial_documents/task", "A Set field needs a Task document.")
+                            problem = RunProblem(refusal_codes.SetNeedsTask(at=_at("/task" if flat else "/trial_documents/task")))
                         return _LoweredRow(
                             None, (), lowering_stamp, problems=(problem,), document_ids=document_ids,
                             document_uses=document_uses, train=train,
@@ -4424,7 +4454,7 @@ class _Compiler:
                 trial_names = payload.trial_names
                 evaluation_trials = payload.evaluation_trials
                 refusals = tuple(
-                    RunProblem(problem.path, problem.detail, problem.model_address, problem.variation_target)
+                    RunProblem(_diagnostic_refusal(problem), problem.model_address, problem.variation_target)
                     for problem in payload.problems
                 )
                 if payload.payload is None:
@@ -4554,7 +4584,9 @@ class _Compiler:
             if problem := model_owner_problem(pairing.graph.graph, "checkpoint", components):
                 address = pairing.lowered.source_address(pointer(problem.path))
                 path = ("trial_documents", "model", *address.stored_path()) if address is not None else problem.path
-                checkpoint_problem = RunProblem(pointer(path), problem.reason, address)
+                checkpoint_problem = RunProblem(
+                    refusal_codes.ModelOwnerUnsupported(detail=problem.reason, at=_at(pointer(path))), address,
+                )
                 break
         graph = product.graph.graph
         evaluation: GraphSpec | ProjectDiagnostic = graph
@@ -4989,10 +5021,12 @@ class _Compiler:
                         )
                         refusals = tuple(
                             RunProblem(
-                                _set_placement(problem, set_origins)
-                                or (pointer(("inputs", *authored.path)) if authored is not problem
-                                    else variant.task_refusal(problem).path),
-                                authored.reason, problem.model_address,
+                                _expression_refusal(
+                                    authored, _set_placement(problem, set_origins)
+                                    or (pointer(("inputs", *authored.path)) if authored is not problem
+                                        else variant.task_refusal(problem).path),
+                                ),
+                                problem.model_address,
                             )
                             for problem, authored in zip(problems, authored_problems, strict=True)
                         )
@@ -5053,7 +5087,7 @@ class _Compiler:
         except SetFieldProblem as error:
             problem = _evaluate_set_problem(key, error)
             return _LoweredRow(
-                None, (), problems=(RunProblem(problem.path, problem.detail),),
+                None, (), problems=(RunProblem(refusal_codes.SetFieldInvalid(detail=problem.detail, at=_at(problem.path))),),
                 document_ids=document_ids, document_uses=document_uses,
                 pinned_model=pinned,
                 followed_documents=followed,
@@ -5250,7 +5284,7 @@ class _Compiler:
                 paired_task = pairing.task
                 if objective is not None:
                     refusals = tuple(ProjectDiagnostic(
-                        ResolutionCode.INVALID_PAYLOAD, problem.path, problem.detail, key.step,
+                        ResolutionCode.INVALID_PAYLOAD, problem.path, problem.refusal.text(), key.step,
                         row=key.row, variant=key.variant, model_address=problem.model_address,
                     ) for problem in objective.problems(
                         documents.model, self.objective_in_trials(objective.lowered, documents.model, pairing, read),
@@ -6021,11 +6055,10 @@ class _Compiler:
                 producer = self.rows[element.run]
                 if isinstance(producer, PlannedAnalyzeRun) and not producer.elements[element].keep:
                     label = producer.elements[element].label or element.name
-                    problems[role] = RunProblem(
-                        f"/inputs/{role}",
-                        f"{self.steps[element.run.variant, element.run.step].name} does not keep {label}. "
-                        "Keep it to read it here.",
-                    )
+                    problems[role] = RunProblem(refusal_codes.InputNotKept(
+                        step=self.steps[element.run.variant, element.run.step].name, output=label,
+                        at=_at(f"/inputs/{role}"),
+                    ))
         return tuple(problems.values())
 
     def record_run(

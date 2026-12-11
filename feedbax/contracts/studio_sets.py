@@ -9,7 +9,8 @@ from feedbax.contracts.expression_storage import AuthoredExpressionText, Authore
 from feedbax.contracts.expression_values import ValueType, WeightPart
 from feedbax.contracts.member_family import IndexName
 from feedbax.contracts.model_address import ModelAddress
-from feedbax.contracts.jobs import StudioProjectWindowMapProblem, StudioSavedTrainKey
+from feedbax.contracts.refusal import AnyRefusal
+from feedbax.contracts.jobs import StudioSavedTrainKey
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.studio_refinements import validate_cross_field_refinements
 from feedbax.contracts.request_refs import Sha256
@@ -311,7 +312,7 @@ class StudioSetEdit(StrictModel):
     created: list[CreateNamedDocument] = Field(default_factory=list)
     selected: StudioAxisValue | None = None
     entry: StudioSetEntryRef | None = None
-    problems: list[StudioProjectWindowMapProblem] = Field(default_factory=list)
+    problems: list[AnyRefusal] = Field(default_factory=list)
     store_choices: list[StudioStoreChoice] | None = None
 
 

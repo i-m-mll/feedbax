@@ -13,7 +13,8 @@ from feedbax.contracts.model_document import (
     CompositeComponent, LeafComponent, ModelName, ModelPhysicalConnection,
     ModelDocument, ModelWire, PhysicalPort, PhysicalPortType, SignalInput, SignalOutput, SignalType,
 )
-from feedbax.contracts.jobs import StudioProjectWindowMapProblem, StudioSavedTrainKey
+from feedbax.contracts.refusal import AnyRefusal
+from feedbax.contracts.jobs import StudioSavedTrainKey
 from feedbax.contracts.project import Sha256
 from feedbax.contracts.project_inputs import AxisValueId, ProjectName, RowKey
 from feedbax.contracts.stored_model import (
@@ -524,7 +525,7 @@ class EvaluateModelState(StrictModel):
     changed_from: ProjectName | None = None
     """The nearest document the read Model document shares with the subject's, when they differ: what the
     evaluation changes is the read document's differences from it."""
-    problems: list[StudioProjectWindowMapProblem] = Field(default_factory=list)
+    problems: list[AnyRefusal] = Field(default_factory=list)
     ungroup: tuple[ModelUngroupEligibility, ...] = ()
 
 
@@ -539,7 +540,7 @@ class ModelEditApplied(StrictModel):
     undo_token: ModelUndoToken | None = None
     created: tuple[ProjectName, ...] = ()
     problems: tuple[ModelGraphProblem, ...] = ()
-    sweep_problems: tuple[StudioProjectWindowMapProblem, ...] = ()
+    sweep_problems: tuple[AnyRefusal, ...] = ()
 
 
 class ModelEditRefused(StrictModel):

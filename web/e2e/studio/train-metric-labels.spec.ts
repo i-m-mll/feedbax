@@ -49,7 +49,7 @@ test('a metric the method does not declare is a Problem on the method and has no
   const { revision } = await readSaved(request, projectPath);
   const runs = await trainPlan(request, projectPath, revision);
   const undeclared = runs.window_map?.problems.filter(({ code }) => code === 'undeclared_metric') ?? [];
-  expect(undeclared.map(({ step, place }) => [step, place?.part])).toEqual([['train', 'method']]);
+  expect(undeclared.map(({ at }) => [at?.step, at?.part?.part])).toEqual([['train', 'method']]);
 
   await table.getByRole('button').first().click();
   await openResultsSlot(page);

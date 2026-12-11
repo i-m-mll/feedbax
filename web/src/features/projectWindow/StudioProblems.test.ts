@@ -1,17 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import type { StudioProjectWindowMapProblem } from '@/generated/studioContracts';
+import type { Refusal } from '@/generated/studioContracts';
 import { studioRunReason } from '@/components/activity/studioVocabulary';
 import { problemEntries, scopedProblems } from './StudioProblems';
 
-const missing = (step: string, row: string): StudioProjectWindowMapProblem => ({
-  code: 'missing_package', path: `payload.operations.${step}.operation`, detail: '',
-  variant: 'default', step, row, place: null, package: 'rlrmp3',
+const missing = (step: string, row: string): Refusal => ({
+  code: 'missing_package', detail: '', package: 'rlrmp3',
+  at: { variant: 'default', step, row, path: `payload.operations.${step}.operation` },
 });
 
-const project: StudioProjectWindowMapProblem = {
-  ...missing('hold', 'default'), code: 'package_unavailable', path: '', detail: 'Package rlrmp3 failed to import.',
-  variant: null, step: null, row: null,
-};
+const project: Refusal = { code: 'package_unavailable', detail: 'Package rlrmp3 failed to import.', package: 'rlrmp3' };
 
 describe('problemEntries', () => {
   it('lists an unavailable package once for the project, with why, however many runs need it', () => {
@@ -20,8 +17,21 @@ describe('problemEntries', () => {
   });
 
   it("lists a step's package Problem as the project's when only that step is shown", () => {
-    const shown = scopedProblems([project, missing('hold', 'default'), missing('reach', 'default')], ({ step }) => step === 'hold');
+    const shown = scopedProblems([project, missing('hold', 'default'), missing('reach', 'default')], ({ at }) => at?.step === 'hold');
     expect(problemEntries(shown)).toEqual([{ problem: project, runs: 1 }]);
+  });
+});
+
+describe("a run's Problem", () => {
+  // Catches a row reading a sentence the record does not carry, as every Problem did when each arrived as `cannot_run`.
+  it('says what its code states, from its parameters', () => {
+    const notKept: Refusal = {
+      code: 'input_not_kept', step: 'Hold', output: 'Speeds', at: { variant: 'default', step: 'train', row: 'r0', path: '/inputs/speeds' },
+    };
+    const reason = studioRunReason({ problems: [notKept] });
+    expect(reason).toContain('Hold');
+    expect(reason).toContain('Speeds');
+    expect(reason).not.toContain('undefined');
   });
 });
 
