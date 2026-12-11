@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, AwareDatetime, Field, FiniteFloat, JsonValue, model_validator
 
 from feedbax.contracts.base import StrictModel
+from feedbax.contracts.jobs import StudioCursor
 from feedbax.contracts.refusal import AnyRefusal
 from feedbax.contracts.project import Document, Project, Sha256, Step, StepKind
 from feedbax.contracts.project import OrderProjectValue as OrderProjectValue
@@ -215,6 +216,12 @@ class StudioPresentationWrite(StrictModel):
 class StudioProjectDocument(StrictModel):
     configuration: ProjectConfiguration
     snapshot: StudioProjectSnapshot
+
+
+class StudioProjectOpened(StudioProjectDocument):
+    """A window's read of its project, with the backend's cursor taken before the read: its stream opens there."""
+
+    cursor: StudioCursor
 
 
 class StudioProjectListEntry(StrictModel):

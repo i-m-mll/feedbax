@@ -4612,6 +4612,11 @@ export type StudioCoordinateChoice = {
   "values": StudioListedValues | StudioRunValues;
 };
 
+export type StudioCursor = {
+  "instance": string;
+  "position": number;
+};
+
 export type StudioDefinitionChange = {
   "path": string;
   "place": StudioModelPlace | StudioTaskPlace | StudioObjectivePlace | StudioTrainingPlace | StudioMethodPlace | StudioAnalysisPlace | StudioInputPlace | StudioSetPlace | StudioStepPlace;
@@ -4772,13 +4777,8 @@ export type StudioEvaluationResultDetail = {
   "bound_subject"?: StudioBoundBestSubject | null;
 };
 
-export type StudioEventReset = {
-  "cursor": number;
-  "oldest_cursor": number;
-};
-
 export type StudioEventWatermark = {
-  "cursor": number;
+  "cursor": StudioCursor;
 };
 
 export type StudioFamily = {
@@ -4993,8 +4993,7 @@ export type StudioJobResumeRequest = {
 export type StudioJobSnapshot = {
   "jobs": Array<StudioActivityJob>;
   "unreadable": Array<StudioUnreadableJob>;
-  "cursor": number;
-  "oldest_cursor": number;
+  "cursor": StudioCursor;
   "sessions": Array<StudioLocalSession | StudioRemoteSession>;
   "remote_version"?: number | null;
   "machine_catalog_version"?: number | null;
@@ -5482,6 +5481,12 @@ export type StudioProjectNew = {
   "example"?: string | null;
 };
 
+export type StudioProjectOpened = {
+  "configuration": ProjectConfiguration;
+  "snapshot": StudioProjectSnapshot;
+  "cursor": StudioCursor;
+};
+
 export type StudioProjectPatch = {
   "address": AuthoredFileAddress;
   "patches": Array<ProjectValueEdit>;
@@ -5836,6 +5841,11 @@ export type StudioRunDetails = {
 export type StudioRunDetailsRead = {
   "revision": string;
   "keys": Array<StudioSavedTrainKey>;
+};
+
+export type StudioRunEvents = {
+  "cursor": StudioCursor;
+  "events": Array<StudioJobEvent>;
 };
 
 export type StudioRunFollowed = {
@@ -15417,6 +15427,13 @@ export const StudioCoordinateChoiceSchema: z.ZodType<StudioCoordinateChoice> = z
   }).strict()
 );
 
+export const StudioCursorSchema: z.ZodType<StudioCursor> = z.lazy(() =>
+  z.object({
+    "instance": z.string().min(1),
+    "position": z.number().int().safe().min(0),
+  }).strict()
+);
+
 export const StudioDefinitionChangeSchema: z.ZodType<StudioDefinitionChange> = z.lazy(() =>
   z.object({
     "path": z.string(),
@@ -15617,16 +15634,9 @@ export const StudioEvaluationResultDetailSchema: z.ZodType<StudioEvaluationResul
   }).strict()
 );
 
-export const StudioEventResetSchema: z.ZodType<StudioEventReset> = z.lazy(() =>
-  z.object({
-    "cursor": z.number().int().safe().min(0),
-    "oldest_cursor": z.number().int().safe().min(0),
-  }).strict()
-);
-
 export const StudioEventWatermarkSchema: z.ZodType<StudioEventWatermark> = z.lazy(() =>
   z.object({
-    "cursor": z.number().int().safe().min(0),
+    "cursor": StudioCursorSchema,
   }).strict()
 );
 
@@ -15905,8 +15915,7 @@ export const StudioJobSnapshotSchema: z.ZodType<StudioJobSnapshot> = z.lazy(() =
   z.object({
     "jobs": z.array(StudioActivityJobSchema),
     "unreadable": z.array(StudioUnreadableJobSchema),
-    "cursor": z.number().int().safe().min(0),
-    "oldest_cursor": z.number().int().safe().min(0),
+    "cursor": StudioCursorSchema,
     "sessions": z.array(z.union([StudioLocalSessionSchema, StudioRemoteSessionSchema])),
     "remote_version": z.union([z.number().int().safe().min(0), z.null()]).optional(),
     "machine_catalog_version": z.union([z.number().int().safe().min(0), z.null()]).optional(),
@@ -16537,6 +16546,14 @@ export const StudioProjectNewSchema: z.ZodType<StudioProjectNew> = z.lazy(() =>
   }).strict()
 );
 
+export const StudioProjectOpenedSchema: z.ZodType<StudioProjectOpened> = z.lazy(() =>
+  z.object({
+    "configuration": ProjectConfigurationSchema,
+    "snapshot": StudioProjectSnapshotSchema,
+    "cursor": StudioCursorSchema,
+  }).strict()
+);
+
 export const StudioProjectPatchSchema: z.ZodType<StudioProjectPatch> = z.lazy(() =>
   z.object({
     "address": AuthoredFileAddressSchema,
@@ -16980,6 +16997,13 @@ export const StudioRunDetailsReadSchema: z.ZodType<StudioRunDetailsRead> = z.laz
   z.object({
     "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
     "keys": z.array(StudioSavedTrainKeySchema),
+  }).strict()
+);
+
+export const StudioRunEventsSchema: z.ZodType<StudioRunEvents> = z.lazy(() =>
+  z.object({
+    "cursor": StudioCursorSchema,
+    "events": z.array(StudioJobEventSchema),
   }).strict()
 );
 
@@ -20259,6 +20283,7 @@ export interface ContractTypeMap {
   StudioClassToSweep: StudioClassToSweep;
   StudioClassToValue: StudioClassToValue;
   StudioCoordinateChoice: StudioCoordinateChoice;
+  StudioCursor: StudioCursor;
   StudioDefinitionChange: StudioDefinitionChange;
   StudioDensity: StudioDensity;
   StudioDependentChoices: StudioDependentChoices;
@@ -20279,7 +20304,6 @@ export interface ContractTypeMap {
   StudioEvaluationPendingCheckpoint: StudioEvaluationPendingCheckpoint;
   StudioEvaluationPointProgress: StudioEvaluationPointProgress;
   StudioEvaluationResultDetail: StudioEvaluationResultDetail;
-  StudioEventReset: StudioEventReset;
   StudioEventWatermark: StudioEventWatermark;
   StudioFamily: StudioFamily;
   StudioFamilyIndex: StudioFamilyIndex;
@@ -20384,6 +20408,7 @@ export interface ContractTypeMap {
   StudioProjectListEntry: StudioProjectListEntry;
   StudioProjectMemberNames: StudioProjectMemberNames;
   StudioProjectNew: StudioProjectNew;
+  StudioProjectOpened: StudioProjectOpened;
   StudioProjectPatch: StudioProjectPatch;
   StudioProjectPatchBatch: StudioProjectPatchBatch;
   StudioProjectPlanChanged: StudioProjectPlanChanged;
@@ -20429,6 +20454,7 @@ export interface ContractTypeMap {
   StudioRunDetail: StudioRunDetail;
   StudioRunDetails: StudioRunDetails;
   StudioRunDetailsRead: StudioRunDetailsRead;
+  StudioRunEvents: StudioRunEvents;
   StudioRunFollowed: StudioRunFollowed;
   StudioRunFollowedMember: StudioRunFollowedMember;
   StudioRunFrame: StudioRunFrame;
@@ -21478,6 +21504,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioClassToSweep: StudioClassToSweepSchema,
   StudioClassToValue: StudioClassToValueSchema,
   StudioCoordinateChoice: StudioCoordinateChoiceSchema,
+  StudioCursor: StudioCursorSchema,
   StudioDefinitionChange: StudioDefinitionChangeSchema,
   StudioDensity: StudioDensitySchema,
   StudioDependentChoices: StudioDependentChoicesSchema,
@@ -21498,7 +21525,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioEvaluationPendingCheckpoint: StudioEvaluationPendingCheckpointSchema,
   StudioEvaluationPointProgress: StudioEvaluationPointProgressSchema,
   StudioEvaluationResultDetail: StudioEvaluationResultDetailSchema,
-  StudioEventReset: StudioEventResetSchema,
   StudioEventWatermark: StudioEventWatermarkSchema,
   StudioFamily: StudioFamilySchema,
   StudioFamilyIndex: StudioFamilyIndexSchema,
@@ -21603,6 +21629,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioProjectListEntry: StudioProjectListEntrySchema,
   StudioProjectMemberNames: StudioProjectMemberNamesSchema,
   StudioProjectNew: StudioProjectNewSchema,
+  StudioProjectOpened: StudioProjectOpenedSchema,
   StudioProjectPatch: StudioProjectPatchSchema,
   StudioProjectPatchBatch: StudioProjectPatchBatchSchema,
   StudioProjectPlanChanged: StudioProjectPlanChangedSchema,
@@ -21648,6 +21675,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioRunDetail: StudioRunDetailSchema,
   StudioRunDetails: StudioRunDetailsSchema,
   StudioRunDetailsRead: StudioRunDetailsReadSchema,
+  StudioRunEvents: StudioRunEventsSchema,
   StudioRunFollowed: StudioRunFollowedSchema,
   StudioRunFollowedMember: StudioRunFollowedMemberSchema,
   StudioRunFrame: StudioRunFrameSchema,

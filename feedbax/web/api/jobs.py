@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
-from time import monotonic
 from typing import Annotated
 from uuid import UUID
 
@@ -24,7 +23,6 @@ from feedbax.contracts.jobs import (
     MAX_TRAIN_METRIC_INTERVALS,
     StudioActivityJob,
     StudioEvaluationObjectiveSeries,
-    StudioEventReset,
     StudioEventWatermark,
     StudioJobEventHistory,
     StudioJobResumeRequest,
@@ -67,6 +65,7 @@ from feedbax.contracts.jobs import (
     StudioStepTrials,
     StudioRunDetails,
     StudioRunDetailsRead,
+    StudioRunEvents,
 )
 from feedbax.contracts.project import Sha256
 from feedbax.contracts.project_inputs import ProjectName
@@ -76,10 +75,10 @@ from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.host import HostError
-from feedbax.jobs import JobConflict, JobNotFound, JobService, RunsUnconfirmed
+from feedbax.jobs import JobConflict, JobNotFound, JobService, RunsUnconfirmed, stream_events
 from feedbax.orchestration.session import ProviderUnreachable, SessionError
 from feedbax.web.api.projects import ProjectRevisionWatch, _project_response
-from feedbax.web.services.job_activity import FollowerStopped, JobActivity
+from feedbax.web.services.job_activity import FollowerStopped, HostEvent, JobActivity, studio_cursor
 from feedbax.web.services.plan_step_events import PlanStepEvent
 from feedbax.web.services.project_plan import ProjectPlanService, ResultNotKept, admit_run_selection, saved_step_guards
 from feedbax.web.services.remote_runs import ProjectRemoteRuns
@@ -98,7 +97,8 @@ from feedbax.contracts.side_run import (
 
 router = APIRouter(prefix="/api", tags=["jobs"])
 _FOLDER_OBSERVATION_INTERVAL = 0.5
-_JOB_RETRY_INTERVAL = 0.5
+_JOURNAL_WAIT = 5.0
+_VENUE_WAIT = 0.75
 _PLAN_JOB_EVENTS = frozenset({
     "activity", "queued", "assigned", "accepted", "stopping", "blocked", "terminal", "reused",
 })
@@ -680,7 +680,9 @@ def acknowledge_job(job_id: str, request: Request) -> StudioActivityJob:
 @router.get("/sessions")
 def list_sessions(request: Request) -> list[StudioLocalSession | StudioRemoteSession]:
     remote = request.app.state.remote_runs
-    local = StudioJobSnapshot(jobs=[], unreadable=[], cursor=0, oldest_cursor=0, sessions=[StudioLocalSession()])
+    local = StudioJobSnapshot(
+        jobs=[], unreadable=[], cursor=studio_cursor(request.app.state.journal.cursor), sessions=[StudioLocalSession()],
+    )
     return remote.snapshot(local).sessions if remote is not None else local.sessions
 
 
@@ -803,32 +805,48 @@ def change_run_memory(body: RunMemoryChange, request: Request) -> RunMemory:
 
 
 @router.get("/events/history")
-def job_event_history(
+def venue_event_history(
     request: Request,
     project: Annotated[str, Query(min_length=1)],
     through: Annotated[int, Query(ge=0)],
+    venue: UUID,
+    stream: Annotated[str, Query(min_length=1)],
     after: Annotated[int, Query(ge=0)] = 0,
-    venue: UUID | None = None,
-    stream: Annotated[str | None, Query(min_length=1)] = None,
 ) -> StudioJobEventHistory:
+    """One project's events of a machine's Host stream after ``after`` and up to ``through``."""
     if after > through:
         raise HTTPException(422, detail="Replay start follows its boundary.")
     try:
-        if venue is not None and stream is not None:
-            return _remote_runs(request).venue_history(
-                StudioVenueStream(session_id=venue, stream_id=stream), after=after, through=through, projects=(project,),
-            )
-        if venue is not None or stream is not None:
-            raise HTTPException(422, detail="Machine history requires both source identifiers.")
-        return _activity(request).history(after=after, project=project, through=through)
-    except FollowerStopped as exc:
-        raise _activity_error(exc) from exc
+        return _remote_runs(request).venue_history(
+            StudioVenueStream(session_id=venue, stream_id=stream), after=after, through=through, projects=(project,),
+        )
     except JobNotFound as exc:
         raise HTTPException(404, detail="Unknown machine history.") from exc
     except SessionError as exc:
         raise HTTPException(409, detail=str(exc)) from exc
     except HostError as exc:
         raise _host_error(exc) from exc
+
+
+@router.get("/jobs/{job_id}/events")
+def run_events(job_id: str, request: Request) -> StudioRunEvents:
+    try:
+        return _activity(request).run_events(job_id)
+    except JobNotFound as exc:
+        raise HTTPException(404, detail="Unknown job.") from exc
+    except HostError as exc:
+        raise _host_error(exc) from exc
+
+
+def _stream_cursor(text: str | None) -> Cursor | None:
+    """The backend cursor a frame id or ``after`` names, written ``<instance>:<position>``; None for none or another
+    form, which the journal answers ``ReadAgain``."""
+    instance, _, position = (text or "").rpartition(":")
+    return Cursor(instance, int(position)) if instance and position.isdigit() else None
+
+
+def _frame_id(cursor: Cursor) -> str:
+    return f"{cursor.instance}:{cursor.position}"
 
 
 @router.get(
@@ -838,91 +856,80 @@ def job_event_history(
 )
 async def job_events(
     request: Request,
-    after: Annotated[int, Query(ge=0)] = 0,
+    after: str | None = None,
     project: Annotated[list[str] | None, Query()] = None,
-    last_event_id: Annotated[int | None, Header(ge=0)] = None,
+    last_event_id: Annotated[str | None, Header()] = None,
     machine: bool = False,
     folder: Annotated[list[ProjectName] | None, Query()] = None,
 ) -> StreamingResponse:
-    """Folder and plan events from the start; job events once the Host's job log has loaded.
+    """The backend's journal after ``after`` (or the browser's ``Last-Event-ID``), one frame per append with the
+    backend's cursor as its id, with no end: job events of the named projects (and every Activity row on a machine
+    stream) and the steps of the named folders. A cursor the journal cannot answer from gets one ``read_again`` frame
+    and the stream ends; the window reads again and opens at that read's cursor. Folder observations follow, without
+    an id.
 
-    A connection that names only folders follows no jobs, so it never starts the Host.
+    A connection that names only folders sends no job events.
     """
     remote = request.app.state.remote_runs if machine else None
+    journal = request.app.state.journal
     projects = tuple(dict.fromkeys(project or ()))
     folders = tuple(dict.fromkeys(folder or ()))
     follows_jobs = bool(projects) or machine or not folders
-    start = last_event_id if last_event_id is not None else after
+    start = _stream_cursor(last_event_id if last_event_id is not None else after)
     observed: set[str] = set()
-    resynced: set[str] = set()
-    replayed = False
+    told: set[str] = set()
 
-    def resync() -> list[str]:
-        """Each observed folder not yet told, since job replay completed, that its plan may have changed."""
-        if not replayed:
-            return []
-        due = sorted(observed - resynced)
-        resynced.update(due)
+    def untold() -> list[str]:
+        """Each observed folder not yet told that its plan may have changed."""
+        due = sorted(observed - told)
+        told.update(due)
         return due
 
-    async def job_frames() -> AsyncIterator[str]:
-        nonlocal replayed
-        service = _activity(request)
+    async def journal_frames() -> AsyncIterator[str]:
         venue_positions = {
             (cursor.session_id, cursor.stream_id): cursor.cursor
             for cursor in await run_in_threadpool(remote.venue_cursors)
         } if remote is not None and projects else {}
-        boundary: int | None = None
-        cursor: Cursor | None = None
+        cursor = start
         last_remote_version = 0
         wait = 0.0
         while True:
-            try:
-                if cursor is None:
-                    # The window's cursor is a position of the database the Host had when it read.
-                    cursor = Cursor((await run_in_threadpool(service.cursor)).instance, start)
-                answer = await run_in_threadpool(
-                    service.events, after=cursor, projects=projects, wait=wait, machine=machine,
-                )
-            except HostError:
-                await asyncio.sleep(_JOB_RETRY_INTERVAL)
-                continue
-            except FollowerStopped:
-                if not folders:
-                    return
-                await asyncio.sleep(_JOB_RETRY_INTERVAL)
-                continue
-            wait = 5 if remote is None else 0.75
+            answer = await run_in_threadpool(journal.appends, cursor, wait)
             if isinstance(answer, ReadAgain):
-                reset = StudioEventReset(oldest_cursor=0, cursor=answer.cursor.position)
-                yield f"event: reset\ndata: {reset.model_dump_json()}\n\n"
+                watermark = StudioEventWatermark(cursor=studio_cursor(answer.cursor))
+                yield f"event: read_again\ndata: {watermark.model_dump_json()}\n\n"
                 return
-            head, page = answer
-            if boundary is None:
-                boundary = head.position
+            wait = _JOURNAL_WAIT if remote is None else _VENUE_WAIT
             changed_plans: set[str] = set()
             rechecks = _Rechecks()
-            for event in page.events:
-                if not replayed and event.cursor > boundary:
-                    replayed = True
-                    yield _watermark_event("replay_complete", boundary)
-                yield f"id: {event.cursor}\ndata: {event.model_dump_json()}\n\n"
-                if replayed and event.project_id in folders:
-                    if event.kind in _PLAN_JOB_EVENTS:
-                        changed_plans.add(event.project_id)
-                    else:
-                        rechecks.add(event.project_id, event.request_id, event.kind, Cursor(cursor.instance, event.cursor))
-            cursor = Cursor(cursor.instance, page.cursor)
-            if not replayed and cursor.position >= boundary:
-                replayed = True
-                yield _watermark_event("replay_complete", boundary)
-            if not page.events:
-                yield _watermark_event("heartbeat", cursor.position)
-            if remote is not None and replayed and remote.version != last_remote_version:
+            sent = cursor
+            for append in answer.appends:
+                for value in append.values.values():
+                    if isinstance(value, HostEvent):
+                        if not follows_jobs:
+                            continue
+                        for event in stream_events((value.entry,), projects=projects, machine=machine):
+                            yield f"id: {_frame_id(append.cursor)}\ndata: {event.model_dump_json()}\n\n"
+                            sent = append.cursor
+                            if event.project_id in folders:
+                                if event.kind in _PLAN_JOB_EVENTS:
+                                    changed_plans.add(event.project_id)
+                                else:
+                                    rechecks.add(
+                                        event.project_id, event.request_id, event.kind,
+                                        Cursor(value.host.instance, event.cursor),
+                                    )
+                    elif value.project_id in folders:
+                        yield plan_step_event(value, append.cursor)
+                        sent = append.cursor
+            cursor = answer.cursor
+            if sent != cursor or not answer.appends:
+                yield _watermark_event("heartbeat", cursor)
+            if remote is not None and remote.version != last_remote_version:
                 last_remote_version = remote.version
                 yield f'event: machines_changed\ndata: {{"version":{last_remote_version}}}\n\n'
                 changed_plans.update(observed)
-            if remote is not None and replayed and projects:
+            if remote is not None and projects:
                 for source in await run_in_threadpool(remote.venue_cursors):
                     key = (source.session_id, source.stream_id)
                     position = venue_positions.get(key, 0)
@@ -942,12 +949,10 @@ async def job_events(
                                 rechecks.add(event.project_id, event.request_id, event.kind, None)
             if rechecks.runs:
                 await run_in_threadpool(rechecks.run, request.app.state.project_plan)
-            for changed in sorted(changed_plans.union(resync())):
+            for changed in sorted(changed_plans):
                 yield _plan_changed_event(changed)
 
-    async def folder_frames(
-        watch: ProjectRevisionWatch, compiled_steps: Callable[[], list[PlanStepEvent]], stepped: asyncio.Event,
-    ) -> AsyncIterator[str]:
+    async def folder_frames(watch: ProjectRevisionWatch) -> AsyncIterator[str]:
         ready = False
         while True:
             changes = await run_in_threadpool(watch.changed)
@@ -960,35 +965,15 @@ async def job_events(
             if not ready:
                 ready = True
                 yield "event: folders_ready\ndata: {}\n\n"
-            for changed in resync():
+            for changed in untold():
                 yield _plan_changed_event(changed)
-            deadline = monotonic() + _FOLDER_OBSERVATION_INTERVAL
-            while True:
-                for compiled in compiled_steps():
-                    yield plan_step_event(compiled)
-                try:
-                    await asyncio.wait_for(stepped.wait(), max(0, deadline - monotonic()))
-                except TimeoutError:
-                    break
-                stepped.clear()
+            await asyncio.sleep(_FOLDER_OBSERVATION_INTERVAL)
 
-    async def stream() -> AsyncIterator[str]:
-        sources: list[AsyncIterator[str]] = [job_frames()] if follows_jobs else []
-        if not folders:
-            async for chunk in _merged(sources):
-                yield chunk
-            return
-        loop = asyncio.get_running_loop()
-        stepped = asyncio.Event()
-        watch = ProjectRevisionWatch(request.app.state.project_folders, folders)
-        with request.app.state.project_folders.step_events.subscribed(
-            folders, lambda: loop.call_soon_threadsafe(stepped.set),
-        ) as compiled_steps:
-            async for chunk in _merged([*sources, folder_frames(watch, compiled_steps, stepped)]):
-                yield chunk
-
+    sources = [journal_frames()]
+    if folders:
+        sources.append(folder_frames(ProjectRevisionWatch(request.app.state.project_folders, folders)))
     return StreamingResponse(
-        stream(),
+        _merged(sources),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
@@ -1029,7 +1014,7 @@ def _plan_changed_event(project_id: str) -> str:
     return f"event: project_plan_changed\ndata: {StudioProjectPlanChanged(project_id=project_id).model_dump_json()}\n\n"
 
 
-def plan_step_event(event: PlanStepEvent) -> str:
+def plan_step_event(event: PlanStepEvent, cursor: Cursor) -> str:
     match event:
         case StudioPlanStepCompiled():
             kind = "plan_step"
@@ -1037,8 +1022,9 @@ def plan_step_event(event: PlanStepEvent) -> str:
             kind = "plan_step_checked"
         case StudioPlanCheckFailed():
             kind = "plan_check_failed"
-    return f"event: {kind}\ndata: {sent_json(event)}\n\n"
+    return f"id: {_frame_id(cursor)}\nevent: {kind}\ndata: {sent_json(event)}\n\n"
 
 
-def _watermark_event(kind: str, cursor: int) -> str:
-    return f"id: {cursor}\nevent: {kind}\ndata: {StudioEventWatermark(cursor=cursor).model_dump_json()}\n\n"
+def _watermark_event(kind: str, cursor: Cursor) -> str:
+    watermark = StudioEventWatermark(cursor=studio_cursor(cursor))
+    return f"id: {_frame_id(cursor)}\nevent: {kind}\ndata: {watermark.model_dump_json()}\n\n"

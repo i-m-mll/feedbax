@@ -17,7 +17,7 @@ from feedbax.persistence.reachability import DEFAULT_SUPERSEDED_DAYS
 from feedbax.web.api import jobs
 from feedbax.web.app import create_app
 from tests.support.application_registry import application_registries
-from tests.support.event_stream import frames_until
+from tests.support.event_stream import frames_until, opened_at
 from tests.support.project_history_replay import DECLARATION, URL, _files, read_file_bytes, replay_body
 
 
@@ -220,7 +220,7 @@ def test_replay_restores_exact_model_bytes_and_emits_one_revision(study, monkeyp
             assert restored.revision == before["revision"]
         return len(revisions) == 2
 
-    frames = asyncio.run(frames_until(client.app, "folder=study", until))
+    frames = asyncio.run(frames_until(client.app, f"{opened_at(client.app)}&folder=study", until))
     notices = [frame.data for frame in frames if frame.event == "project_revision"]
     assert [notice["revision"] for notice in notices] == [outside["revision"], before["revision"]]
     assert path.read_bytes() == original

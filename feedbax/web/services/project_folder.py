@@ -15,6 +15,8 @@ from threading import Lock
 from typing import TYPE_CHECKING
 
 from feedbax.project_files import ProjectFiles
+from feedbax.feeds import Journal
+from feedbax.web.services.backend_journal import backend_journal
 from feedbax.web.services.plan_step_events import PlanStepEvents
 from feedbax.contracts.base import StrictModel, diagnostic_detail, sha256_bytes
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
@@ -70,13 +72,14 @@ class ProjectFolderService(ProjectFolder):
         packages: PackageAvailability | None = None,
         recorded_folders: Callable[[], Iterable[ProjectFolderLocation]] = tuple,
         compile_cache: Path | None = None,
+        journal: Journal | None = None,
     ) -> None:
         super().__init__(
             root, registries, load_examples=load_examples, packages=packages, compile_cache=compile_cache,
         )
         self._model_undo_key = token_bytes(32)
         self.trial_views = TrialViews()
-        self.step_events = PlanStepEvents()
+        self.step_events = PlanStepEvents(journal if journal is not None else backend_journal())
         """Each compiled step's share of its plan structure, for the event connections."""
         self._task_choice_problems: OrderedDict[tuple[object, ...], tuple[Problem, ...]] = OrderedDict()
         self._task_choice_lock = Lock()

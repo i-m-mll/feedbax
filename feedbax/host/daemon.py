@@ -54,7 +54,7 @@ READERS = 4
 _READS = {
     "jobs_snapshot", "touched_requests", "jobs", "submissions", "address_requests", "record_get", "record_get_many",
     "checkpoint_producer",
-    "stopped_checkpoint", "checkpoint_for_export", "job_frame",
+    "stopped_checkpoint", "checkpoint_for_export", "job_events", "job_frame",
 }
 # Session operations answered before the caller authenticates.
 _UNAUTHENTICATED = {"session_epoch", "adopt_session", "recover_session_close"}

@@ -62,9 +62,10 @@ def whole_plan_structure(client: Any, project: str, revision: str | None) -> dic
 
 def sent_event(event: Any) -> dict:
     """The data of ``event`` as the event connection sends it."""
+    from feedbax.feeds import Cursor
     from feedbax.web.api.jobs import plan_step_event
 
-    (data,) = (line for line in plan_step_event(event).splitlines() if line.startswith("data: "))
+    (data,) = (line for line in plan_step_event(event, Cursor("sent", 1)).splitlines() if line.startswith("data: "))
     return json.loads(data.removeprefix("data: "))
 
 
@@ -75,9 +76,10 @@ def requested_train_runs(client: Any, project: str, revision: str, timeout: floa
     from threading import Event
 
     from feedbax.contracts.jobs import StudioPlanCheckFailed, StudioPlanStepChecked
+    from tests.support.plan_steps import subscribed_steps
 
     arrived = Event()
-    with client.app.state.project_folders.step_events.subscribed([project], arrived.set) as events:
+    with subscribed_steps(client.app.state.project_folders.step_events, [project], arrived.set) as events:
         response = client.get(f"/api/projects/{quote(project)}/train-runs", params={"revision": revision})
         assert response.status_code == 200, response.text
         runs = response.json()

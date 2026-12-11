@@ -1,99 +1,55 @@
-"""Project-folder observations on the Studio event stream."""
+"""The Studio event stream: the backend's journal after a window's cursor, and project-folder observations."""
 
 from __future__ import annotations
 
 import asyncio
 import json
-from collections import deque
-from threading import Event
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from feedbax.contracts.jobs import StudioJobEvent, StudioJobEventHistory, StudioPlanCheckFailed, StudioPlanStepAddress
+from feedbax.contracts.jobs import StudioPlanCheckFailed, StudioPlanStepAddress
 from feedbax.contracts.studio_project import StudioProjectRevision
-from feedbax.feeds import Cursor
-from feedbax.host import HostError
+from feedbax.feeds import Cursor, Journal
+from feedbax.jobs import ActivityEntry
 from feedbax.web.api import jobs
-from feedbax.web.services.job_activity import FollowerStopped
+from feedbax.web.services.job_activity import HostEvent
 from feedbax.web.services.plan_step_events import PlanStepEvents
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderNotFound
 from tests.support.event_stream import frames_of, frames_until
 from tests.support.hang import HANG_SECONDS
 
 
-_HOST = "host"
-"""The instance of the Host stream these job logs stand for."""
+_HOST = Cursor("host", 0)
+"""The Host stream the journal's job events came from."""
 
 
-def _job_page(
-    head: int, cursor: int, *event_ids: int, kind: str = "log", project: str = "training-project",
-) -> tuple[Cursor, StudioJobEventHistory]:
-    return Cursor(_HOST, head), StudioJobEventHistory(
-        cursor=cursor,
-        oldest_cursor=0,
-        events=[
-            StudioJobEvent(
-                cursor=event_id,
-                job_id="job",
-                project_id=project,
-                request_id="request",
-                kind=kind,
-                data={"line": f"update {event_id}"},
-            )
-            for event_id in event_ids
-        ],
-    )
+@pytest.fixture(autouse=True)
+def _short_waits(monkeypatch):
+    """A connection's wait on the journal ends soon after the test disconnects."""
+    monkeypatch.setattr(jobs, "_JOURNAL_WAIT", 0.05)
+    monkeypatch.setattr(jobs, "_FOLDER_OBSERVATION_INTERVAL", 0.01)
 
 
-class _JobEvents:
-    """The Host's job log as a connection reads it: ``pages`` in turn, each a page or an error raised in its place.
+def _job_event(journal: Journal, position: int, *, kind: str = "log", project: str = "training-project") -> Cursor:
+    """Append one Host event at Host ``position`` to the journal, and return the journal's cursor after it."""
+    event = {
+        "cursor": position, "job_id": "job", "project": project, "request": "request", "kind": kind,
+        "data": {"line": f"update {position}"}, "time": 0.0,
+    }
+    return journal.append(("job:job",), {"job:job": HostEvent(_HOST, ActivityEntry(event, None))})
 
-    Past the last page the log ends the connection, or with ``idle`` holds each long poll open, with no new event,
-    until the test closes the log.
-    """
 
-    def __init__(self, *pages: tuple[int, StudioJobEventHistory] | Exception, on_poll=None, idle=False) -> None:
-        self.pages = deque(pages)
-        self.on_poll = on_poll
-        self.idle = idle
-        self.closed = Event()
-        self.calls = []
-
-    def cursor(self):
-        return Cursor(_HOST, 0)
-
-    def events(self, *, after, projects, wait, machine):
-        self.calls.append((after.position, projects, wait, machine))
-        if self.on_poll is not None:
-            self.on_poll(len(self.calls))
-        if not self.pages:
-            if not self.idle:
-                raise FollowerStopped("Stream ended")
-            assert self.closed.wait(HANG_SECONDS)
-            return after, StudioJobEventHistory(cursor=after.position, oldest_cursor=0, events=[])
-        page = self.pages.popleft()
-        if isinstance(page, Exception):
-            raise page
-        return page
-
-    def closing(self, until):
-        """``until``, which also closes the log once it accepts, so that no long poll outlives the connection."""
-
-        def accepted(frames):
-            if until(frames):
-                self.closed.set()
-                return True
-            return False
-
-        return accepted
+def _id(cursor: Cursor) -> str:
+    return f"{cursor.instance}:{cursor.position}"
 
 
 class _FolderObservations:
-    def __init__(self, folders: dict[str, StudioProjectRevision]) -> None:
+    def __init__(self, folders: dict[str, StudioProjectRevision], journal: Journal) -> None:
         self.revisions = folders
         self.fingerprints = dict.fromkeys(folders, 0)
-        self.step_events = PlanStepEvents()
+        self.step_events = PlanStepEvents(journal)
 
     def fingerprint(self, project_id):
         if project_id not in self.revisions:
@@ -126,11 +82,10 @@ class _Rechecks:
         self.calls.append((project_id, dict(requests), readers))
 
 
-def _app(job_events, folders=None, plans=None):
+def _app(journal: Journal, folders=None, plans=None):
     app = FastAPI()
     app.include_router(jobs.router)
-    app.state.job_service = job_events
-    app.state.job_activity = job_events
+    app.state.journal = journal
     app.state.remote_runs = None
     app.state.project_plan = plans if plans is not None else _Rechecks()
     if folders is not None:
@@ -142,32 +97,35 @@ def _jobs_from(frames):
     return [(frame.event, frame.id) for frame in frames if frame.id is not None]
 
 
-def test_folder_revisions_do_not_advance_the_job_cursor(monkeypatch):
-    """Caught: a folder observation carries an event id, which would move the job cursor a reconnect resumes from;
-    or an edit to a folder is not observed."""
-    monkeypatch.setattr(jobs, "_FOLDER_OBSERVATION_INTERVAL", 0.01)
+def test_a_stream_sends_each_append_after_its_cursor_once_and_folder_revisions_without_an_id():
+    """Caught: a window misses or repeats an event after the cursor it opened at; a frame's id is not the backend's
+    cursor a reconnect resumes from; an append for another project moves no cursor, so a reconnect starts further
+    back than it needs; or a folder observation carries an id, or an edit to a folder is not observed."""
+    journal = Journal("backend", 64)
+    before = _job_event(journal, 7)
+    opened = _job_event(journal, 9)
     first = _revision("first")
     second = _revision("second")
-    folders = _FolderObservations({"first": first, "second": second})
-    job_events = _JobEvents(
-        _job_page(12, 10, 10), _job_page(13, 13, 12, 13), _job_page(14, 14, 14), _job_page(14, 14), idle=True,
-    )
+    folders = _FolderObservations({"first": first, "second": second}, journal)
+    later = []
 
     def until(frames):
         revisions = [frame for frame in frames if frame.event == "project_revision"]
-        if len(revisions) == 2:
+        if len(revisions) == 2 and not later:
             folders.write("first", revision=f"{3:064x}")
             folders.write("second", presentation_revision=f"{4:064x}")
-        return len(revisions) == 4 and ("heartbeat", "14") in _jobs_from(frames)
+            later.extend([_job_event(journal, 10), _job_event(journal, 11, project="other")])
+        return len(revisions) == 4 and later and ("heartbeat", _id(later[-1])) in _jobs_from(frames)
 
     frames = asyncio.run(frames_until(
-        _app(job_events, folders),
-        "after=3&project=training-project&machine=true&folder=first&folder=missing&folder=second&folder=first",
-        job_events.closing(until), headers=[(b"last-event-id", b"9")],
+        _app(journal, folders),
+        f"after={_id(before)}&project=training-project&folder=first&folder=missing&folder=second&folder=first",
+        until,
     ))
-    assert _jobs_from(frames)[:6] == [
-        ("message", "10"), ("message", "12"), ("replay_complete", "12"), ("message", "13"), ("message", "14"),
-        ("heartbeat", "14"),
+    assert [(frame.event, frame.id, frame.data.get("cursor")) for frame in frames if frame.id is not None] == [
+        ("message", _id(opened), 9),
+        ("message", _id(later[0]), 10),
+        ("heartbeat", _id(later[1]), {"instance": "backend", "position": later[1].position}),
     ]
     revisions = [frame for frame in frames if frame.event == "project_revision"]
     assert all(frame.id is None for frame in revisions)
@@ -175,15 +133,122 @@ def test_folder_revisions_do_not_advance_the_job_cursor(monkeypatch):
         json.dumps(revision.model_dump(mode="json"), sort_keys=True)
         for revision in (first, second, folders.revisions["first"], folders.revisions["second"])
     )
-    assert [after for after, *_ in job_events.calls][:4] == [9, 10, 13, 14]
-    assert all(projects == ("training-project",) and machine for _, projects, _, machine in job_events.calls)
 
 
-def test_a_folder_that_can_no_longer_be_read_has_its_window_read_its_plan_again(monkeypatch):
+def test_a_cursor_the_journal_cannot_answer_ends_the_stream_with_read_again():
+    """Caught: a window that opens with no cursor, one of an earlier backend process, or one given out before the
+    journal forgot (the Host's database was replaced) is sent events from 0 or from a place that no longer exists,
+    instead of being told once to read again and opening at that read's cursor."""
+    journal = Journal("backend", 64)
+    held = _job_event(journal, 1)
+    client = TestClient(_app(journal))
+    for query in ("", f"?after={_id(Cursor('earlier', held.position))}"):
+        response = client.get(f"/api/events{query}")
+        assert response.status_code == 200
+        assert response.headers["Cache-Control"] == "no-store"
+        assert [(frame.event, frame.data) for frame in frames_of(response.text)] == [
+            ("read_again", {"cursor": {"instance": "backend", "position": held.position}}),
+        ]
+    journal.forget()
+    response = client.get("/api/events", headers={"Last-Event-ID": _id(held)})
+    assert [(frame.event, frame.data) for frame in frames_of(response.text)] == [
+        ("read_again", {"cursor": {"instance": "backend", "position": journal.cursor.position}}),
+    ]
+    assert client.get("/api/events", params={"folder": "../outside"}).status_code == 422
+
+
+def test_an_open_stream_is_told_to_read_again_when_the_journal_forgets():
+    """Caught: a window following the stream when the Host's database is replaced keeps the jobs of the old one."""
+    journal = Journal("backend", 64)
+    opened = _job_event(journal, 1)
+
+    def until(frames):
+        if [frame.event for frame in frames] == ["heartbeat"]:
+            journal.forget()
+        return any(frame.event == "read_again" for frame in frames)
+
+    frames = asyncio.run(frames_until(_app(journal), f"after={_id(opened)}&project=training-project", until))
+    assert [frame.event for frame in frames] == ["heartbeat", "read_again"]
+
+
+def test_plan_changes_follow_subscribed_jobs():
+    """Caught: a window is not told to read its plan again for a job event that can change it, or is told for one
+    that cannot, or that belongs to another project."""
+    journal = Journal("backend", 64)
+    folders = _FolderObservations({name: _revision(name) for name in ("training-project", "other")}, journal)
+    opened = journal.cursor
+    _job_event(journal, 1, kind="terminal")
+    _job_event(journal, 2, kind="terminal", project="other")
+    last = _job_event(journal, 3, kind="log")
+
+    def until(frames):
+        notices = [frame for frame in frames if frame.event == "project_plan_changed"]
+        return len(notices) >= 2 and ("message", _id(last)) in _jobs_from(frames)
+
+    frames = asyncio.run(frames_until(
+        _app(journal, folders), f"after={_id(opened)}&folder=training-project&project=training-project", until,
+    ))
+    # One for the terminal event, and one as the folder is first observed.
+    assert [frame.data for frame in frames if frame.event == "project_plan_changed"] == [
+        {"project_id": "training-project"},
+    ] * 2
+
+
+def test_a_running_jobs_reports_check_its_steps_again_and_tell_no_window_to_read_its_plan():
+    """Caught: a job's progress, phase or publication makes a window read its whole plan again, or does not check
+    again the steps it changes: those that hold its request, and for a publication the steps that read them."""
+    journal = Journal("backend", 64)
+    folders = _FolderObservations({name: _revision(name) for name in ("training-project", "other")}, journal)
+    plans = _Rechecks()
+    opened = journal.cursor
+    _job_event(journal, 2, kind="progress")
+    _job_event(journal, 3, kind="progress")
+    _job_event(journal, 4, kind="phase")
+    _job_event(journal, 5, kind="publication")
+    last = _job_event(journal, 6, project="other", kind="progress")
+    frames = asyncio.run(frames_until(
+        _app(journal, folders, plans), f"after={_id(opened)}&folder=training-project&project=training-project",
+        lambda frames: ("heartbeat", _id(last)) in _jobs_from(frames) and "folders_ready" in [
+            frame.event for frame in frames
+        ],
+    ))
+    # The one notice is the folder's, as it is first observed.
+    assert [frame.data for frame in frames if frame.event == "project_plan_changed"] == [
+        {"project_id": "training-project"},
+    ]
+    assert plans.calls == [
+        ("training-project", {"request": Cursor("host", 4)}, False),
+        ("training-project", {"request": Cursor("host", 5)}, True),
+    ]
+
+
+def test_a_published_step_reaches_the_windows_of_its_folder_with_an_id():
+    """Caught: a step compiled or checked in a folder does not reach its window, reaches another folder's window, or
+    carries no cursor, so that a reconnect sends it again or never."""
+    journal = Journal("backend", 64)
+    folders = _FolderObservations({"training-project": _revision("training-project")}, journal)
+    opened = journal.cursor
+
+    def failed(project):
+        return StudioPlanCheckFailed(
+            project_id=project, revision="0" * 64, check=1,
+            steps=[StudioPlanStepAddress(variant="default", step_id="train")], code="unavailable",
+        )
+
+    folders.step_events.publish(failed("other"))
+    folders.step_events.publish(failed("training-project"))
+    sent = journal.cursor
+    frames = asyncio.run(frames_until(
+        _app(journal, folders), f"after={_id(opened)}&folder=training-project",
+        lambda frames: any(frame.event == "plan_check_failed" for frame in frames),
+    ))
+    (frame,) = [frame for frame in frames if frame.event == "plan_check_failed"]
+    assert (frame.id, frame.data) == (_id(sent), failed("training-project").model_dump(mode="json"))
+
+
+def test_a_folder_that_can_no_longer_be_read_has_its_window_read_its_plan_again():
     """Caught: a watched folder whose files stop parsing is dropped from the observation without a word, so its window
     keeps showing the last revision and never reads the plan whose refusal says why."""
-    monkeypatch.setattr(jobs, "_FOLDER_OBSERVATION_INTERVAL", 0.01)
-
     class Breaking(_FolderObservations):
         broken = False
         observed = 0
@@ -197,157 +262,28 @@ def test_a_folder_that_can_no_longer_be_read_has_its_window_read_its_plan_again(
             return super().fingerprint(project_id)
 
     # Another folder, edited at every observation, keeps frames arriving whether or not the broken one is reported.
-    folders = Breaking({"first": _revision("first"), "edited": _revision("edited")})
-    job_events = _JobEvents(idle=True)
+    journal = Journal("backend", 64)
+    folders = Breaking({"first": _revision("first"), "edited": _revision("edited")}, journal)
+
+    def told(frames):
+        return [frame.data for frame in frames if frame.event == "project_plan_changed"].count({"project_id": "first"})
 
     def until(frames):
         folders.broken = any(frame.event == "project_revision" for frame in frames)
-        return any(frame.event == "project_plan_changed" for frame in frames) or folders.observed > 20
-
-    frames = asyncio.run(frames_until(_app(job_events, folders), "folder=first&folder=edited", job_events.closing(until)))
-    assert [frame.data for frame in frames if frame.event == "project_plan_changed"] == [{"project_id": "first"}]
-
-
-def test_unsubscribed_job_stream_keeps_its_wait_and_rejects_path_queries():
-    job_events = _JobEvents(_job_page(2, 2, 2))
-    client = TestClient(_app(job_events))
-    response = client.get("/api/events?after=1")
-    assert response.status_code == 200
-    assert response.headers["Cache-Control"] == "no-store"
-    assert [frame.event for frame in frames_of(response.text)] == ["message", "replay_complete"]
-    assert job_events.calls == [(1, (), 0, False), (2, (), 5, False)]
-
-    response = client.get("/api/events", params={"folder": "../outside"})
-    assert response.status_code == 422
-    assert len(job_events.calls) == 2
-
-
-def test_plan_changes_follow_subscribed_jobs_and_resync_after_replay():
-    """Caught: a window is not told to read its plan again once the jobs it missed have replayed, or is told for a job
-    event that cannot change its plan or that belongs to another project."""
-    folders = _FolderObservations({name: _revision(name) for name in ("training-project", "other")})
-    resynced = Event()
-
-    def hold_live_events(call_count):
-        if call_count == 2:
-            assert resynced.wait(HANG_SECONDS)
-
-    job_events = _JobEvents(
-        _job_page(1, 1, 1, kind="terminal"),
-        _job_page(3, 3, 2, 3, kind="terminal"),
-        _job_page(4, 4, 4, project="other", kind="terminal"),
-        _job_page(5, 5, 5, kind="log"),
-        _job_page(5, 5),
-        on_poll=hold_live_events, idle=True,
-    )
-
-    def until(frames):
-        if any(frame.event == "project_plan_changed" for frame in frames):
-            resynced.set()
-        return ("heartbeat", "5") in _jobs_from(frames)
+        return told(frames) > 1 or folders.observed > 20
 
     frames = asyncio.run(frames_until(
-        _app(job_events, folders), "folder=training-project&project=training-project", job_events.closing(until),
+        _app(journal, folders), f"after={_id(journal.cursor)}&folder=first&folder=edited", until,
     ))
-    notices = [frame.data for frame in frames if frame.event == "project_plan_changed"]
-    assert notices == [{"project_id": "training-project"}] * 2
-    first_notice = next(index for index, frame in enumerate(frames) if frame.event == "project_plan_changed")
-    assert frames[first_notice - 1].event in {"replay_complete", "project_revision", "folders_ready"}
-
-
-def test_a_running_jobs_reports_check_its_steps_again_and_tell_no_window_to_read_its_plan():
-    """Caught: a job's progress, phase or publication makes every window read its whole plan again, or does not check
-    again the steps it changes: those that hold its request, and for a publication the steps that read them."""
-    folders = _FolderObservations({name: _revision(name) for name in ("training-project", "other")})
-    plans = _Rechecks()
-    job_events = _JobEvents(
-        _job_page(1, 1),
-        _job_page(3, 3, 2, 3, kind="progress"),
-        _job_page(4, 4, 4, kind="phase"),
-        _job_page(5, 5, 5, kind="publication"),
-        _job_page(6, 6, 6, project="other", kind="progress"),
-        _job_page(6, 6),
-        idle=True,
-    )
-    frames = asyncio.run(frames_until(
-        _app(job_events, folders, plans), "folder=training-project&project=training-project",
-        job_events.closing(lambda frames: ("heartbeat", "6") in _jobs_from(frames)),
-    ))
-    notices = [frame.data for frame in frames if frame.event == "project_plan_changed"]
-    assert notices == [{"project_id": "training-project"}]
-    assert plans.calls == [
-        ("training-project", {"request": Cursor(_HOST, 3)}, False),
-        ("training-project", {"request": Cursor(_HOST, 4)}, False),
-        ("training-project", {"request": Cursor(_HOST, 5)}, True),
-    ]
-
-
-def test_plan_events_do_not_wait_for_the_hosts_job_log():
-    """Caught: a window receives no step's status while the Host is down or still loading its jobs, or receives one
-    twice; or job events arrive out of order once the Host has loaded."""
-    folders = _FolderObservations({"training-project": _revision("training-project")})
-    loaded = Event()
-
-    def load_late(call_count):
-        if call_count == 2:
-            assert loaded.wait(HANG_SECONDS)
-
-    job_events = _JobEvents(
-        HostError("unavailable", "The Host is not running."),
-        _job_page(2, 2, 1, 2),
-        _job_page(3, 3, 3),
-        _job_page(3, 3),
-        on_poll=load_late, idle=True,
-    )
-    failed = StudioPlanCheckFailed(
-        project_id="training-project", revision="0" * 64, check=1,
-        steps=[StudioPlanStepAddress(variant="default", step_id="train")], code="unavailable",
-    )
-
-    def until(frames):
-        kinds = [frame.event for frame in frames]
-        if kinds.count("folders_ready") == 1 and "plan_check_failed" not in kinds:
-            folders.step_events.publish(failed)
-        if "plan_check_failed" in kinds:
-            loaded.set()
-        return ("heartbeat", "3") in _jobs_from(frames)
-
-    frames = asyncio.run(frames_until(
-        _app(job_events, folders), "machine=true&project=training-project&folder=training-project",
-        job_events.closing(until),
-    ))
-    kinds = [frame.event for frame in frames]
-    assert kinds.count("folders_ready") == 1
-    assert [frame.data for frame in frames if frame.event == "plan_check_failed"] == [failed.model_dump(mode="json")]
-    assert kinds.index("plan_check_failed") < kinds.index("replay_complete")
-    assert _jobs_from(frames)[:5] == [
-        ("message", "1"), ("message", "2"), ("replay_complete", "2"), ("message", "3"), ("heartbeat", "3"),
-    ]
-
-
-def test_a_stopped_job_follower_does_not_end_a_windows_plan_events(monkeypatch):
-    """Caught: Activity's follower stopping (reloading after a failure) closes every window's whole event connection,
-    so no window hears that its plan changed; or job events do not resume once the follower is back."""
-    monkeypatch.setattr(jobs, "_JOB_RETRY_INTERVAL", 0.01)
-    folders = _FolderObservations({"training-project": _revision("training-project")})
-    job_events = _JobEvents(
-        FollowerStopped("Studio is reloading host jobs."), _job_page(1, 1, 1), _job_page(1, 1), idle=True,
-    )
-
-    def until(frames):
-        return "folders_ready" in [frame.event for frame in frames] and ("heartbeat", "1") in _jobs_from(frames)
-
-    frames = asyncio.run(frames_until(
-        _app(job_events, folders), "project=training-project&folder=training-project", job_events.closing(until),
-    ))
-    assert _jobs_from(frames)[:2] == [("message", "1"), ("replay_complete", "1")]
+    # One notice as the folder is first observed, and one when it can no longer be read.
+    assert told(frames) == 2
 
 
 def test_disconnecting_during_a_folder_notice_stops_the_observation():
-    """Caught: a connection that names only folders reads the Host's jobs, which starts the Host."""
-    folders = _FolderObservations({"first": _revision("first")})
-    job_events = _JobEvents(_job_page(0, 0))
-    app = _app(job_events, folders)
+    """Caught: a connection whose window has gone keeps observing its folders."""
+    journal = Journal("backend", 64)
+    folders = _FolderObservations({"first": _revision("first")}, journal)
+    app = _app(journal, folders)
 
     async def run():
         received_notice = asyncio.Event()
@@ -366,7 +302,7 @@ def test_disconnecting_during_a_folder_notice_stops_the_observation():
             "asgi": {"version": "3.0", "spec_version": "2.3"},
             "method": "GET",
             "path": "/api/events",
-            "query_string": b"folder=first",
+            "query_string": f"after={_id(journal.cursor)}&folder=first".encode(),
             "headers": [],
             "http_version": "1.1",
             "scheme": "http",
@@ -376,4 +312,3 @@ def test_disconnecting_during_a_folder_notice_stops_the_observation():
         assert received_notice.is_set()
 
     asyncio.run(run())
-    assert job_events.calls == []

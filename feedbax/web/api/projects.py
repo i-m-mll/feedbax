@@ -44,6 +44,7 @@ from feedbax.contracts.studio_project import (
     StudioPresentationWrite,
     StudioProjectCreateFiles,
     StudioProjectDocument,
+    StudioProjectOpened,
     StudioProjectExample,
     StudioProjectExamples,
     StudioProjectList,
@@ -71,6 +72,7 @@ from feedbax.contracts.studio_scene import (
     StudioSceneGeometryResponse,
 )
 from feedbax.contracts.studio_field import ModelFieldRequest, ModelFieldResponse, TrainFieldRequest, TrainFieldResponse
+from feedbax.web.services.job_activity import studio_cursor
 from feedbax.web.services.project_folder import (
     ProjectFileExists,
     ProjectFileRevisionUnavailable,
@@ -620,8 +622,14 @@ def delete_project(project_id: ProjectName, request: Request, response: Response
 
 
 @router.get("/{project_id}/open", response_model_exclude_unset=True)
-def open_project(project_id: ProjectName, request: Request, response: Response) -> StudioProjectDocument:
-    return _project_response(response, lambda: request.app.state.project_folders.open(project_id))
+def open_project(project_id: ProjectName, request: Request, response: Response) -> StudioProjectOpened:
+    cursor = studio_cursor(request.app.state.journal.cursor)
+
+    def opened() -> StudioProjectOpened:
+        document = request.app.state.project_folders.open(project_id)
+        return StudioProjectOpened(configuration=document.configuration, snapshot=document.snapshot, cursor=cursor)
+
+    return _project_response(response, opened)
 
 
 @router.post("/{project_id}/rename", response_model_exclude_unset=True)
