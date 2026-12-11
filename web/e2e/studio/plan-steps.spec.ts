@@ -86,7 +86,7 @@ test('a step whose event arrives before an older reply is drawn when the reply a
     const seen = { ready: false, steps: [] as string[] };
     window.seenOnChannel = seen;
     new BroadcastChannel('feedbax-studio-jobs').onmessage = ({ data }) => {
-      if (data.type === 'folders-ready') seen.ready = true;
+      if (data.type === 'state' && data.state === 'connected') seen.ready = true;
       if (data.type === 'plan-step') seen.steps.push(data.compiled.step.step_id);
     };
   });
