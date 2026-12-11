@@ -4487,6 +4487,12 @@ export type StudioJobEventHistory = {
   "events": Array<StudioJobEvent>;
 };
 
+export type StudioJobFrame = {
+  "job_id": string;
+  "completed_updates": number;
+  "trajectory": TrainingTrajectoryPayload;
+};
+
 export type StudioJobResumeRequest = {
   "token": string;
   "until"?: number | null;
@@ -5355,6 +5361,10 @@ export type StudioRunFollowed = {
 export type StudioRunFollowedMember = {
   "run": StudioSavedTrainKey;
   "element"?: string | null;
+};
+
+export type StudioRunFrame = {
+  "frame": StudioJobFrame | null;
 };
 
 export type StudioRunRefusal = {
@@ -13757,6 +13767,14 @@ export const StudioJobEventHistorySchema: z.ZodType<StudioJobEventHistory> = z.l
   }).strict()
 );
 
+export const StudioJobFrameSchema: z.ZodType<StudioJobFrame> = z.lazy(() =>
+  z.object({
+    "job_id": z.string(),
+    "completed_updates": z.number().int().safe().min(0),
+    "trajectory": TrainingTrajectoryPayloadSchema,
+  }).strict()
+);
+
 export const StudioJobResumeRequestSchema: z.ZodType<StudioJobResumeRequest> = z.lazy(() =>
   z.object({
     "token": z.string().min(1).max(128),
@@ -14860,6 +14878,12 @@ export const StudioRunFollowedMemberSchema: z.ZodType<StudioRunFollowedMember> =
   z.object({
     "run": StudioSavedTrainKeySchema,
     "element": z.union([z.string(), z.null()]).optional(),
+  }).strict()
+);
+
+export const StudioRunFrameSchema: z.ZodType<StudioRunFrame> = z.lazy(() =>
+  z.object({
+    "frame": z.union([StudioJobFrameSchema, z.null()]),
   }).strict()
 );
 
@@ -17938,6 +17962,7 @@ export interface ContractTypeMap {
   StudioInterventionValueBounds: StudioInterventionValueBounds;
   StudioJobEvent: StudioJobEvent;
   StudioJobEventHistory: StudioJobEventHistory;
+  StudioJobFrame: StudioJobFrame;
   StudioJobResumeRequest: StudioJobResumeRequest;
   StudioJobSnapshot: StudioJobSnapshot;
   StudioJobStopItem: StudioJobStopItem;
@@ -18056,6 +18081,7 @@ export interface ContractTypeMap {
   StudioRunDetailsRead: StudioRunDetailsRead;
   StudioRunFollowed: StudioRunFollowed;
   StudioRunFollowedMember: StudioRunFollowedMember;
+  StudioRunFrame: StudioRunFrame;
   StudioRunRefusal: StudioRunRefusal;
   StudioRunRuleCheck: StudioRunRuleCheck;
   StudioRunRuleChosen: StudioRunRuleChosen;
@@ -19052,6 +19078,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioInterventionValueBounds: StudioInterventionValueBoundsSchema,
   StudioJobEvent: StudioJobEventSchema,
   StudioJobEventHistory: StudioJobEventHistorySchema,
+  StudioJobFrame: StudioJobFrameSchema,
   StudioJobResumeRequest: StudioJobResumeRequestSchema,
   StudioJobSnapshot: StudioJobSnapshotSchema,
   StudioJobStopItem: StudioJobStopItemSchema,
@@ -19170,6 +19197,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioRunDetailsRead: StudioRunDetailsReadSchema,
   StudioRunFollowed: StudioRunFollowedSchema,
   StudioRunFollowedMember: StudioRunFollowedMemberSchema,
+  StudioRunFrame: StudioRunFrameSchema,
   StudioRunRefusal: StudioRunRefusalSchema,
   StudioRunRuleCheck: StudioRunRuleCheckSchema,
   StudioRunRuleChosen: StudioRunRuleChosenSchema,

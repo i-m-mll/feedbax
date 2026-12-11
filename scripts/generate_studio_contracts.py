@@ -46,7 +46,6 @@ from feedbax.contracts.result_keeping import StudioResultKeepingRefusal
 from feedbax.contracts.set_document import SetDocument
 from feedbax.contracts.side_run import StudioSideRunRefusal
 from feedbax.contracts.stored_model import StoredGraphInterior, StoredModelDocument, StoredModelPorts
-from feedbax.contracts.studio_api import TrainingTrajectoryPayload
 from feedbax.contracts.studio_field import StudioFieldView
 from feedbax.contracts.studio_figure import FigureProduct
 from feedbax.contracts.studio_project import (
@@ -79,7 +78,7 @@ HAND_WRITTEN = frozenset({"JsonValue"})
 # specs the refinement helpers below name.
 ROOT_MODELS: tuple[type[BaseModel], ...] = (
     StudioEventReset, StudioEventWatermark, StudioPlanCheckFailed, StudioPlanStepChecked, StudioProjectPlanChanged,
-    StudioProjectRevision, StudioTrainMetricInterval, TrainingTrajectoryPayload, StudioFieldView, TrialRecord,
+    StudioProjectRevision, StudioTrainMetricInterval, StudioFieldView, TrialRecord,
     StudioRunRefusal, StudioSideRunRefusal, StudioResultKeepingRefusal, StudioAuthoredFileRevisionsUnavailable,
     AnalysisDocument, SetDocument, SetInterventionKey, ReportDocument, LoadedModelDocument, FigureProduct,
     TableContent, TableProduct, FieldTextResult, FunctionInfo,

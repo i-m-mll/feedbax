@@ -162,7 +162,7 @@ def test_a_blocked_call_reports_a_count_of_its_first_blocked_dimension_rising_to
     log.touch()
     delivery = Delivery(
         job_id="job", input=tmp_path / "input", event_log=log, stop_file=tmp_path / "stop", scratch=tmp_path,
-        stdout=tmp_path / "out", stderr=tmp_path / "err",
+        stdout=tmp_path / "out", stderr=tmp_path / "err", frame=tmp_path / "frame.json",
     )
     with delivering(delivery):
         prepared = prepare(_call())

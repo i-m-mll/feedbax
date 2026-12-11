@@ -24,7 +24,7 @@ from pathlib import Path
 from feedbax._secure_fs import directory_operation
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.execution_target import HostRuntime
-from feedbax.host import jax_cache, live_evaluate, memory
+from feedbax.host import frames, jax_cache, live_evaluate, memory
 from feedbax.persistence.checkpoint_selection import requested_checkpoint_selection
 from feedbax.persistence.completion import CompletionFileError
 from feedbax.host.io import OWNER_ENV, encode, private_directory, socket_path, write_json
@@ -56,13 +56,13 @@ READERS = 4
 _READS = {
     "jobs_snapshot", "touched_requests", "jobs", "submissions", "address_requests", "record_get", "record_get_many",
     "checkpoint_producer",
-    "stopped_checkpoint", "checkpoint_for_export",
+    "stopped_checkpoint", "checkpoint_for_export", "job_frame",
 }
 # Session operations answered before the caller authenticates.
 _UNAUTHENTICATED = {"session_epoch", "adopt_session", "recover_session_close"}
 _SESSION_READS = {
     "ping", "events", "jobs_snapshot", "touched_requests", "stopped_checkpoint", "checkpoint_producer", "jobs", "submissions",
-    "address_requests", "record_get", "record_get_many", "checkpoint_for_export",
+    "address_requests", "record_get", "record_get_many", "checkpoint_for_export", "job_frame",
 }
 
 
@@ -181,6 +181,7 @@ class Host:
                 raise HostError("session_expired", "A watchdog cannot start an expired venue Host.")
         self.address = socket_path(root)
         self.deliveries = private_directory(root / "deliveries")
+        self.frames = private_directory(root / frames.DIRECTORY)
         self.worker_root = private_directory(root / "workers")
         self.cache = jax_cache.directory_for_host(root)
         self.executor = executor if executor is not None else ProcessExecutor(self.cache)
@@ -313,6 +314,7 @@ class Host:
             "input": directory / "input.json",
             "stdout": directory / "stdout",
             "stderr": directory / "stderr",
+            "frame": frames.path(self.frames, row["id"]),
             "scratch": directory / "scratch",
             "stop_file": directory / "stop",
         }
@@ -1148,6 +1150,8 @@ class Host:
                 fence.require_open()
         if op in WRITES:
             return await self._write(op, _WRITERS[op](self, message, fence))
+        if op == "job_frame":
+            return await self._read(lambda store: frames.latest(store.db, self.frames, **message))
         if op in _READS:
             return await self._read(lambda store: getattr(store, op)(**message))
         match op:
