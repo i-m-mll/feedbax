@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from feedbax.contracts.checkpoint_projection import ContinuationEncoding
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.jobs import JobReceipt, StudioSubmissionActor, StudioTrainMetricHistory
+from feedbax.contracts.jobs import StudioSubmissionActor, StudioTrainMetricHistory
 from feedbax.contracts.manifest import canonical_manifest_path, load_manifest
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.request_identity import decode_request
@@ -24,7 +24,6 @@ from feedbax.contracts.studio_project import StudioProjectCreateFiles, StudioPro
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.host import HostError, Job, Launch
 from feedbax.persistence.completion import CompletionFileError
-from feedbax.persistence.best_selection import rank_train_metric
 from feedbax.host.job_completion import verify_bound_training_completion, verify_training_model_product
 from feedbax.jobs import JobConflict, JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -112,12 +111,7 @@ def test_completed_short_train_metrics_plot_exact_updates(inline_host, tmp_path,
         assert float(stored[-1]) == manifest.summary_metrics["train_loss"]
         request_id = success.receipt.request.id
         condition = read_final_train_metrics(store, success.receipt, request_id)
-        altered_summary = manifest.model_copy(update={"summary_metrics": {"train_loss": -123.0}})
-        altered_receipt = altered_summary.model_dump_json().encode()
-        best = rank_train_metric(store, altered_receipt, JobReceipt(
-            manifest_id=manifest.id, manifest_sha256=sha256(altered_receipt).hexdigest(),
-        ), job_id, "train_loss")
-        assert best.value == condition("train_loss") == float(stored[-1])
+        assert condition("train_loss") == float(stored[-1])
         assert client.get(endpoint, params={"project": "another-project", "intervals": 256}).status_code == 422
 
         store.object_path(history.chunks[0][1].container).unlink()

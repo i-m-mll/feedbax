@@ -20,7 +20,6 @@ from feedbax.contracts.request_refs import (
     is_synthesized_model_product,
 )
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec, EvaluationRequestSpec
-from feedbax.persistence.canonical_train import StoredTrainBinding
 from feedbax.contracts.rollout import ROLLOUT_TYPE, ResolvedRolloutMember, RolloutParameters
 from feedbax.contracts.jobs import JobReceipt
 from feedbax.persistence.canonical_evaluate import (
@@ -35,8 +34,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
 from feedbax.persistence.method_checkpoint import parse_method_checkpoint_manifest
 from feedbax.persistence.receipt_content import ClosureVisitors, success_content_objects, verify_success_content
-from feedbax.persistence.best_selection import rank_train_metric
-from feedbax.persistence.train_metrics import passes_final_metric_condition
+from feedbax.persistence.train_metrics import final_metric_score, passes_final_metric_condition
 
 
 type DecodeSuccess = Callable[[ContentObjectRef], tuple[Success, DecodedRequest]]
@@ -235,38 +233,14 @@ def evaluation_subject_objects(
     if isinstance(reference, BestRank):
         scores = []
         for candidate, claim in zip(reference.candidates, source.ranked_candidates, strict=True):
-            if claim.producer.id != candidate.reference.request_id:
+            success = read_success_object(claim.receipt, read)
+            if success.request.id != candidate.reference.request_id:
                 raise ValueError("Best receipt lists a different candidate")
-            checkpoint = claim.checkpoint
-            refs = (
-                claim.receipt, checkpoint.transaction, checkpoint.train_binding,
-                claim.producer.object, *claim.producer.documents,
-            )
-            raw = store.get_object(claim.receipt)
-            ranked = rank_train_metric(store, raw, JobReceipt(
-                manifest_id=training_run_manifest_id(claim.attempt), manifest_sha256=claim.receipt.sha256,
-            ), claim.attempt, reference.metric)
-            scores.append(ranked.value)
-            refs += ranked.references
-            if visitors is not None:
-                for ref in refs:
-                    visitors.object(ref)
-            transaction, spec = read_retained_checkpoint(store, checkpoint, claim.producer)
-            receipt = verify_train_terminal(store, claim.receipt, checkpoint, spec.target_total)
-            if (
-                transaction.clock.completed_updates != spec.target_total
-                or transaction.metrics_prefix != ranked.references[0]
-            ):
-                raise ValueError("Best score is detached from its admitted Train execution")
-            if receipt.inherited_terminal_checkpoint is not None:
-                resume = StoredTrainBinding.model_validate_json(store.get_object(checkpoint.train_binding)).resume
-                if (
-                    resume is None or resume.completed_updates != spec.target_total
-                    or (resume.run_id, resume.transaction_id, resume.manifest_sha256)
-                    != (checkpoint.occurrence.run_id, checkpoint.occurrence.transaction_id, checkpoint.occurrence.manifest_sha256)
-                ):
-                    raise ValueError("Best receipt inherited a different terminal checkpoint")
-            objects.extend(refs)
+            scores.append(final_metric_score(store, success, success.request.id, reference.metric))
+            objects.extend((
+                claim.receipt, success.request.object, *success.request.documents,
+                *success_content_objects(store, success.products["metrics"][0], visitors=visitors),
+            ))
         winner = reference.winner(scores)
         if source.terminal_receipt != source.ranked_candidates[winner].receipt:
             raise ValueError("Evaluate receipt does not retain the ranked producer's terminal receipt")
@@ -341,7 +315,7 @@ def evaluation_subject_objects(
     if source.terminal_checkpoint is not None:
         if (
             not isinstance(selector, LastMember) or source.terminal_receipt is None
-            or source.checkpoints or source.ranked_candidates or resolved is None
+            or source.checkpoints or resolved is None
         ):
             raise ValueError("Malformed terminal Train subject evidence")
         success = read_success_object(source.terminal_receipt, read)
@@ -515,11 +489,12 @@ def verify_evaluation_success_evidence(
             or len(source.ranked_candidates) != len(subject.candidates)
         ):
             raise ValueError("Accepted Evaluate manifest lacks its ranked candidate evidence")
-        for evidence_item, claim in zip(best["candidates"], source.ranked_candidates, strict=True):
-            if (
-                evidence_item["attempt"], evidence_item["request_id"],
-                evidence_item["receipt_sha256"], evidence_item["binding_sha256"],
-            ) != (claim.attempt, claim.producer.id, claim.receipt.sha256, claim.checkpoint.train_binding.sha256):
+        for evidence_item, claim, candidate in zip(
+            best["candidates"], source.ranked_candidates, subject.candidates, strict=True,
+        ):
+            if (evidence_item["request_id"], evidence_item["receipt_sha256"]) != (
+                candidate.reference.request_id, claim.receipt.sha256,
+            ):
                 raise ValueError("Accepted Evaluate manifest names different ranked candidate evidence")
     elif best is not None or source.ranked_candidates:
         raise ValueError("Fixed Evaluate manifest contains ranked candidate evidence")

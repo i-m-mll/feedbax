@@ -292,7 +292,7 @@ class DeferredAdmissions:
                 from feedbax.persistence.canonical_evaluate import best_bound_rank
 
                 rank = BestRank.model_validate(launch["payload"]["canonical_request"]["checkpoint"])
-                best_bound_rank(rank, binding, root=view.store.root)
+                best_bound_rank(rank, binding, store=view.store)
             elif "terminal" in binding:
                 pin = TerminalTrainSubject.model_validate(binding["terminal"])
                 predecessor = launch["payload"]["canonical_request"]["checkpoint"]["request_id"]

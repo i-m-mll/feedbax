@@ -18,7 +18,7 @@ from feedbax.persistence.completion import completion_checkpoint
 from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
 from feedbax.persistence.checkpoint_selection import verify_dependency_files
 from feedbax.host.model_checkpoint_input import (
-    checkpoint_producer, retain_checkpoint, retain_checkpoint_closure, retain_checkpoint_model, retain_train_receipt,
+    checkpoint_producer, retain_checkpoint, retain_checkpoint_closure, retain_checkpoint_model,
 )
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.array_container import open_array_container
@@ -126,13 +126,17 @@ def _publish(
     publications = ()
     checkpoints, trees = [], []
     producer = None
+    ranked_candidates = ()
     if "terminal" in binding:
-        if not isinstance(subject, ProductRef):
-            raise ValueError("A ranked Evaluate cannot publish a terminal Store subject")
+        chosen = exact_evaluation_subject(subject, binding, store=store)
         pin = TerminalTrainSubject.model_validate(binding["terminal"])
         if launch.canonical_request.terminal not in (None, pin):
             raise ValueError("Evaluate Store subject differs from its exact admitted pin")
-        train, _ = read_terminal_train_subject(store, pin, subject.request_id)
+        train, _ = read_terminal_train_subject(store, pin, chosen.request_id)
+        ranked_candidates = tuple(
+            BestCandidateEvidence(receipt=TerminalTrainSubject.model_validate(claim["terminal"]).receipt)
+            for claim in binding.get("best_rank", {}).get("candidates", ())
+        )
         assert train.continuation is not None
         producer = train.request
         terminal_receipt = pin.receipt
@@ -153,21 +157,15 @@ def _publish(
             manifest_checkpoint, _ = read_retained_checkpoint(store, source, producer)
             checkpoints.append(source)
             trees.append(success_content_ref(model_product(manifest_checkpoint).content))
-    elif (coordinates := evaluation_checkpoint_coordinates(subject)) is not None:
+    else:
+        if not isinstance(subject, ProductRef) or (coordinates := evaluation_checkpoint_coordinates(subject)) is None:
+            raise ValueError("Evaluate binding names no Train subject")
         selected = binding["checkpoint_selection"]
         publications = selected["members"]
         if settled := selected.get("closure"):
             closure = retain_checkpoint_closure(store, settled)
-    else:
-        completion = binding["completion"]
-        terminal_receipt = retain_train_receipt(store, completion)
-        checkpoint = completion_checkpoint(root, completion["checkpoint"])
-        coordinates = (checkpoint.completed_updates,)
-        publications = (completion,)
-        selected = {}
     if terminal_checkpoint is None and "held" not in binding:
         verify_dependency_files(root, binding)
-        exact_evaluation_subject(subject, binding, root=root)
     value = EvaluationSubjectValue(
         axis="update" if isinstance(subject, ProductRef) and isinstance(subject.select, UpdateSeriesMember) else "checkpoint",
         requested=coordinates, gaps=selected.get("gaps", ()), resolved=read_resolved_evaluation(store, manifest),
@@ -211,17 +209,6 @@ def _publish(
         raise ValueError("Evaluate result has no authenticated Train subject")
     value_ref = store.store_object(canonical_json_v2_bytes(value.model_dump(mode="json")))
     tree = store.store_tree(subject_tree(store, value_ref, tuple(trees)))
-    ranked_candidates = []
-    for claim in binding.get("best_rank", {}).get("candidates", ()):
-        completion = claim["completion"]
-        checkpoint = completion_checkpoint(root, completion["checkpoint"])
-        source = retain_checkpoint(store, checkpoint, completion)
-        ranked_candidates.append(BestCandidateEvidence(
-            attempt=completion["producer_job_id"],
-            producer=checkpoint_producer(store, completion, source.train_binding),
-            receipt=retain_train_receipt(store, completion),
-            checkpoint=source,
-        ))
     bound = BoundMember(
         key=member.key, content=ContentRef(
             sha256=tree.descriptor.sha256, size=tree.descriptor.size_bytes,
@@ -231,7 +218,7 @@ def _publish(
         evaluation_subject=EvaluationSubjectSource(
             producer=producer, checkpoints=tuple(checkpoints), closure=closure,
             terminal_receipt=terminal_receipt, terminal_checkpoint=terminal_checkpoint,
-            ranked_candidates=tuple(ranked_candidates),
+            ranked_candidates=ranked_candidates,
             metric_producer=ContentObjectRef.model_validate(binding["metric_producer"])
             if terminal_checkpoint is None and "metric_producer" in binding else None,
         ),

@@ -211,7 +211,6 @@ class SuccessView:
                             bindings.append(series.closure.checkpoint.train_binding)
                     if subject := member.evaluation_subject:
                         bindings.extend(item.train_binding for item in subject.checkpoints)
-                        bindings.extend(item.checkpoint.train_binding for item in subject.ranked_candidates)
                         if subject.closure is not None:
                             bindings.append(subject.closure.checkpoint.train_binding)
             for binding in {ref.root: ref for ref in bindings}.values():

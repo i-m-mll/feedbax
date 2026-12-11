@@ -28,9 +28,9 @@ from feedbax.contracts.request_refs import (
 )
 from feedbax.contracts.validation_placement import ValidationPlacement
 from feedbax.host import ladder, live_evaluate
-from feedbax.persistence.best_selection import BestMetricUnavailable, completion_score, ranked_requests
+from feedbax.persistence.best_selection import Ranked, Waiting, rank_best
 from feedbax.persistence.checkpoint_selection import (
-    CheckpointSelection, is_checkpoint_producer, requested_checkpoint_selection, selector_sha256, verify_selected_publication,
+    CheckpointSelection, requested_checkpoint_selection, selector_sha256, verify_selected_publication,
     verify_dependency_files,
 )
 from feedbax.persistence.completion import (
@@ -1277,6 +1277,7 @@ class Store:
                     raise HostError("invalid_request", "Submission token belongs to a different execution target.")
                 return saved
             results, aliases, inserted = [], {}, []
+            ranked: dict[str, dict] = {}
             considered = set()
             pending_parents: dict[str, tuple[tuple[str, bool], ...]] = {}
             live_drivers: set[str] = set()
@@ -1495,8 +1496,7 @@ class Store:
                     elif best:
                         if not evaluate or job["continues"] is not None:
                             raise HostError("invalid_request", f"{input_path}: Best requires an Evaluate subject.")
-                        checkpoint_parents = self._best_parents(job, checkpoint, aliases)
-                        if checkpoint_parents is None:
+                        if not self._best_edges_admitted(job, checkpoint, aliases):
                             results.append({
                                 "run_key": run_key, "job_id": None, "disposition": "rejected",
                                 "reason": f"{input_path}: a Best candidate was not admitted",
@@ -1548,11 +1548,13 @@ class Store:
                                     "reason": f"{input_path}/checkpoint: {reason}",
                                 })
                                 continue
-                    if evaluate and best and checkpoint_parents:
+                    ranking = None
+                    if best:
                         try:
-                            for parent in sorted(checkpoint_parents):
-                                self._require_evaluate_binding(parent, payload["manifest_root"])
-                        except CompletionFileError as error:
+                            ranking = self._best_ranking(job["project"], payload)
+                            if isinstance(ranking, Refusal):
+                                raise ValueError(ranking.text())
+                        except (OSError, KeyError, TypeError, ValueError) as error:
                             results.append({
                                 "run_key": run_key, "job_id": None, "disposition": "rejected",
                                 "reason": f"{input_path}: {error}",
@@ -1634,6 +1636,8 @@ class Store:
                             job["data"].update(placement=placement["location"], placement_detail=placement)
                         job_id, disposition = job["id"], "admitted"
                         row = self.insert_queued(job)
+                        if isinstance(ranking, Ranked):
+                            ranked[job_id] = ranking.binding()
                         if deferred_reuse is not None:
                             self.deferred.reserve(row, job, deferred_reuse, deferred_roots)
                         inserted.append(job)
@@ -1659,6 +1663,9 @@ class Store:
                 raise HostError("admission_failed", _admission_failure(item)) from error
             for job in inserted:
                 self._bind_edges(job, aliases)
+            for job_id, binding in ranked.items():
+                self._bind_best(job_id, binding)
+                self.append(self.get(job_id), "dependency_bound", binding)
             for job in inserted:
                 self._block_if_dependency_ended(job["id"])
             response = {"id": uuid4().hex, "token": token, "record": record, "items": results}
@@ -1829,7 +1836,9 @@ class Store:
             (job_id,),
         ))
 
-    def _best_parents(self, job: dict, checkpoint: dict, aliases: dict[str, str]) -> frozenset[str] | None:
+    def _best_edges_admitted(self, job: dict, checkpoint: dict, aliases: dict[str, str]) -> bool:
+        """Whether every job a ranked Evaluate's edges name is admitted: each a job of a distinct candidate's Train
+        request, one for each candidate still to come."""
         path = "/inputs/subject"
         try:
             rule = BestRank.model_validate(checkpoint)
@@ -1839,48 +1848,41 @@ class Store:
         root = job["launch"]["payload"].get("manifest_root")
         if not isinstance(root, str) or not Path(root).is_absolute():
             raise HostError("invalid_request", f"{path}: Best requires an explicit project store.")
-        edges = job["edges"]
-        if len(edges) != len(expected) or any(not edge.get("authenticated_completion") for edge in edges):
-            raise HostError("invalid_request", f"{path}: requires one authenticated edge per Best candidate request.")
-        roots = set()
-        missing = False
-        for edge in edges:
-            parent_id = aliases.get(edge["job_id"], edge["job_id"])
-            parent = self.get(parent_id)
+        if any(not edge.get("authenticated_completion") for edge in job["edges"]):
+            raise HostError("invalid_request", f"{path}: a Best candidate's edge must be authenticated.")
+        admitted = True
+        for edge in job["edges"]:
+            parent = self.get(aliases.get(edge["job_id"], edge["job_id"]))
             if parent is None:
-                missing = True
+                admitted = False
                 continue
-            parent_launch = json.loads(parent["launch"])
-            if (
-                not self._shares_scope(parent, job["project"], job["store_id"]) or parent["request"] not in expected
-                or not TRAIN_REQUEST_ID.fullmatch(parent["request"])
-                or not is_checkpoint_producer(
-                    parent_launch, continues=parent["continues"],
-                    manifest_root=parent_launch["payload"].get("manifest_root") if job["store_id"] else root,
-                    collected=json.loads(parent["data"]).get("collected_train", False),
-                )
-            ):
+            if not self._shares_scope(parent, job["project"], job["store_id"]) or parent["request"] not in expected:
                 raise HostError("invalid_request", f"{path}: Best candidate edge differs from its canonical input.")
             expected.remove(parent["request"])
-            roots.add(parent_id)
-        return None if missing else frozenset(roots)
+        return admitted
 
-    def _require_evaluate_binding(self, parent: str, root: str) -> None:
-        """A best-ranked Evaluate is admitted only if each candidate Train that has a result binds its terminal Model."""
+    def _best_ranking(self, project: str, payload: dict) -> Ranked | Waiting | Refusal:
+        """Rank a ranked Evaluate's candidates as the resolver reads them for this Host."""
         from feedbax.host.current_checkpoints import CurrentCheckpoints
-        from feedbax.persistence.outputs import Bound, Last, Read, checkpoint_pin, resolve
 
-        producer = self.get(parent)
-        assert producer is not None
-        read = Read(producer["request"], "checkpoint", Last())
-        view = self._success_view(root)
-        try:
-            results = resolve(read, view, CurrentCheckpoints(self, view, producer["project"]).host_facts(read.producer))
-            if isinstance(results[0], Bound):
-                checkpoint_pin(read, results, view)
-        except (KeyError, OSError, TypeError, ValueError) as error:
-            label = json.loads(producer["data"]).get("label") or producer["request"]
-            raise CompletionFileError(f"The Train {label!r} has no verified checkpoint binding.") from error
+        view = self._success_view(payload["manifest_root"])
+        rule = BestRank.model_validate(payload["canonical_request"]["checkpoint"])
+        return rank_best(rule, view, CurrentCheckpoints(self, view, project).host_facts)
+
+    def _bind_best(self, job_id: str, binding: dict) -> None:
+        """Satisfy a ranked Evaluate's edges with its binding, held by one of them; with no edge, by an edge to itself."""
+        updated = self.db.execute(
+            """UPDATE edges SET satisfied=1, binding=CASE WHEN parent=(
+                   SELECT min(parent) FROM edges WHERE job=? AND authenticated_completion
+               ) THEN ? END
+               WHERE job=? AND authenticated_completion""",
+            (job_id, dump(binding), job_id),
+        ).rowcount
+        if not updated:
+            self.db.execute(
+                "INSERT INTO edges(job, parent, publication, satisfied, authenticated_completion, binding) VALUES (?,?,'',1,1,?)",
+                (job_id, job_id, dump(binding)),
+            )
 
     def _block_if_dependency_ended(self, job_id: str) -> None:
         if self.db.execute(
@@ -2147,12 +2149,6 @@ class Store:
                 break
             events.append({**row, "data": json.loads(row["data"])})
         return {"events": events, "more": more}
-
-    @inspect_without_recording()
-    def checkpoint_producer(self, *, project: str, manifest_root: str, request: str) -> str | None:
-        from feedbax.host.current_checkpoints import CurrentCheckpoints
-
-        return CurrentCheckpoints(self, self._success_view(manifest_root), project).native_anchor(request)
 
     @inspect_without_recording()
     def output_facts(self, *, project: str, manifest_root: str, requests: list[str]) -> dict:
@@ -2704,27 +2700,6 @@ class Store:
         verify_completion_files(root, completion)
         return completion, None
 
-    def _terminal_pin(self, attempt: sqlite3.Row) -> TerminalTrainSubject:
-        """Pin a succeeded Train's terminal model from its Store receipt.
-
-        A collected attempt has no native completion: its proof is the Store's admitted receipt for the attempt.
-        """
-        from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-        from feedbax.persistence.evaluation_subject import terminal_train_subject_at
-
-        outcome = json.loads(attempt["outcome"] or "{}")
-        root = json.loads(attempt["launch"])["payload"]["manifest_root"]
-        ref = ContentObjectRef.model_validate(outcome.get("store_success"))
-        if json.loads(attempt["data"]).get("collected_train"):
-            self._require_completion_store(attempt, root)
-            if self._success_view(root).attempt_ref(attempt["id"]) != ref:
-                raise CompletionFileError("Collected Train success differs from its admitted Store receipt.")
-        else:
-            self._check_completion_identity(attempt, outcome)
-        return terminal_train_subject_at(
-            ImmutableArtifactBlobProvider(Path(root)), ref, attempt["request"], attempt=attempt["id"],
-        )
-
     def _check_completion_identity(self, attempt: sqlite3.Row, outcome: dict) -> Path:
         completion = outcome.get("completion")
         (binding_sha256,) = self.db.execute("SELECT binding_sha256 FROM jobs WHERE id=?", (attempt["id"],)).fetchone()
@@ -2852,26 +2827,11 @@ class Store:
                 return {"kind": "recovery", "product": members[0]}
         return None
 
-    @inspect_without_recording()
-    def _current_completion_tip(self, anchor: str) -> str | None:
-        from feedbax.host.current_checkpoints import CurrentCheckpoints
-
-        producer = self.get(anchor)
-        if producer is None or not producer["request"].startswith("train:"):
-            return None
-        root = json.loads(producer["data"]).get("manifest_root")
-        if root is None:
-            return None
-        return CurrentCheckpoints(self, self._success_view(root), producer["project"]).tip_for_anchor(producer)
-
     def _completion_candidate(
-        self, anchor: str, selection: CheckpointSelection | None = None, *,
-        tip: str | None = None, observe: bool = False, current: bool = False,
+        self, anchor: str, selection: CheckpointSelection, *, tip: str, observe: bool = False,
     ) -> _CompletionCandidate:
-        """Select an authenticated final product or exact checkpoint publications.
-
-        An earlier attempt can still produce another child whenever M1 permits its resume.
-        """
+        """Select the exact checkpoint publications of one Train attempt's lineage: ``tip`` and the attempts it
+        continues back to ``anchor``. Its readers are tied to that attempt: live placement and export."""
         try:
             if (source := self.get(anchor)) is not None and source["state"] == "reused":
                 retained = self.deferred.exact_source(source)
@@ -2880,173 +2840,127 @@ class Store:
                     retained = self.get(retained["continues"])
                     assert retained is not None
                 anchor = retained["id"]
-            elif current and tip is None:
-                tip = self._current_completion_tip(anchor)
+            lineage = []
+            current: str | None = tip
+            while current is not None:
+                row = self.get(current)
+                if row is None:
+                    raise KeyError(f"Train attempt {current} is unknown")
+                lineage.append(row)
+                current = None if current == anchor else row["continues"]
+            if lineage[-1]["id"] != anchor:
+                raise ValueError("The Train attempt does not continue the selected anchor")
         except (KeyError, OSError, ValueError) as error:
             return _CompletionCandidate(None, {"code": "dependency_corrupt", "message": str(error)}, [])
-        attempts = self.db.execute(
-            """WITH RECURSIVE lineage(id) AS (
-                   VALUES (?) UNION ALL
-                   SELECT child.id FROM jobs child JOIN lineage ON child.continues=lineage.id
-               )
-               SELECT jobs.* FROM lineage CROSS JOIN jobs USING (id) ORDER BY jobs.seq""",
-            (anchor,),
-        )
-        pinned_tip = tip
-        if tip is not None:
-            by_id = {attempt["id"]: attempt for attempt in attempts}
-            pinned = []
-            while tip is not None:
-                attempt = by_id[tip]
-                pinned.append(attempt)
-                if tip == anchor:
-                    break
-                tip = attempt["continues"]
-            attempts = reversed(pinned)
-        resume_checkpoints: dict[str, str] = {}
-        paths: dict[str, tuple[sqlite3.Row, ...]] = {}
-        pending_paths: dict[str, tuple[dict, dict | None]] = {}
-        pending = False
+        lineage.reverse()
         rejections: list[_CompletionRejection] = []
-        missing = None
-        settled_series = None
-        completed_series = None
-        for attempt in attempts:
+        path: tuple[sqlite3.Row, ...] = ()
+        previous_boundary = None
+        for attempt in lineage:
             attempt_id = attempt["id"]
-            payload = bound_input(json.loads(attempt["launch"])["payload"])
-            resume = payload.pop("resume", None)
-            if attempt_id == anchor:
-                expected_request = (attempt["project"], attempt["request"])
-                expected_payload = dump(payload, sort_keys=True)
+            resume = json.loads(attempt["launch"])["payload"].get("resume")
+            if path and previous_boundary is None:
+                return _CompletionCandidate(None, {
+                    "code": "input_unavailable", "message": "Producer ended without a resumable completion.",
+                    "path": f"/inputs/{selection.role}/checkpoint",
+                }, rejections)
+            if path and (
+                (attempt["project"], attempt["request"]) != (lineage[0]["project"], lineage[0]["request"])
+                or dump(resume, sort_keys=True) != previous_boundary
+            ):
+                rejections.append(_CompletionRejection(
+                    attempt_id, "continuation", "The continuation does not resume its Train attempt's checkpoint.",
+                ))
+                return _CompletionCandidate(None, {
+                    "code": "dependency_corrupt", "message": rejections[0].message,
+                }, rejections)
+            path = (*path, attempt)
+            is_tip = attempt_id == tip
+            try:
+                absent, members = self._checkpoint_members(path, selection)
+            except CompletionFileError as error:
+                rejections.append(_CompletionRejection(attempt_id, "checkpoint_selection", str(error)))
+                # An exact publication is immutable within this path, including on resume.
+                can_publish = selection.requires_catalog and not selection.allows_gaps
+                absent, binding, observation = (), None, None
             else:
-                source_checkpoint = resume_checkpoints.get(attempt["continues"])
-                if source_checkpoint is None:
-                    continue
-                if (
-                    (attempt["project"], attempt["request"]) != expected_request
-                    or dump(resume, sort_keys=True) != source_checkpoint
-                    or dump(payload, sort_keys=True) != expected_payload
-                ):
-                    rejections.append(_CompletionRejection(
-                        attempt_id, "continuation",
-                        "Explicit continuation changed the producer's bound input.",
-                    ))
-                    continue
-
-            can_publish = True
-            absent = ()
-            observation = None
-            if selection is not None:
-                prior = paths.get(attempt["continues"], ()) if attempt_id != anchor else ()
-                path = (*prior, attempt)
-                paths[attempt_id] = path
+                can_publish = True
+                binding = observation = None
+                if members or selection.allows_gaps:
+                    coordinates = selection.coordinates
+                    binding = {
+                        "dependency_job_id": anchor,
+                        "checkpoint_selection": {
+                            "requested": list(coordinates),
+                            "selector_sha256": selector_sha256(anchor, coordinates),
+                            "lineage_tip": attempt_id,
+                            "lineage": [member["id"] for member in path],
+                            "members": members,
+                        },
+                    }
+                    if observe:
+                        observation = binding["checkpoint_selection"].copy()
+                    if not absent and (not observe or is_tip):
+                        waiting = _pending_checkpoint(attempt, resume, ()) if (
+                            observe and attempt["state"] in LIVE_STATES
+                        ) else None
+                        return _CompletionCandidate(binding, None, rejections, waiting, observation)
+            state = attempt["state"]
+            resumable = can_resume_attempt(state, attempt["checkpoint"], attempt["delivery"])
+            boundary = json.loads(attempt["checkpoint"]) if resumable and attempt["checkpoint"] is not None else (
+                None if resumable else resume
+            )
+            previous_boundary = dump(boundary, sort_keys=True) if resumable else None
+            if not is_tip:
+                continue
+            if binding is not None:
+                binding["checkpoint_selection"]["gaps"] = [
+                    {"update": update, "reason": "checkpoint_unavailable"} for update in absent
+                ]
                 try:
-                    absent, members = self._checkpoint_members(path, selection)
+                    closure = self._series_closure(attempt, path)
                 except CompletionFileError as error:
                     rejections.append(_CompletionRejection(attempt_id, "checkpoint_selection", str(error)))
-                    # An exact publication is immutable within this path, including on resume.
-                    can_publish = selection.requires_catalog and not selection.allows_gaps
-                else:
-                    if members or selection.allows_gaps:
-                        coordinates = selection.coordinates
-                        binding = {
-                            "dependency_job_id": anchor,
-                            "checkpoint_selection": {
-                                "requested": list(coordinates),
-                                "selector_sha256": selector_sha256(anchor, coordinates),
-                                "lineage_tip": attempt_id,
-                                "lineage": [member["id"] for member in path],
-                                "members": members,
-                            },
-                        }
-                        if observe:
-                            observation = binding["checkpoint_selection"].copy()
-                        if not absent and (not observe or pinned_tip is None or attempt_id == pinned_tip):
-                            waiting = _pending_checkpoint(attempt, resume, ()) if (
-                                observe and pinned_tip is not None and attempt["state"] in LIVE_STATES
-                            ) else None
-                            return _CompletionCandidate(
-                                binding, None, rejections, waiting, observation if observe else None,
-                            )
-                        binding["checkpoint_selection"]["gaps"] = [
-                            {"update": update, "reason": "checkpoint_unavailable"} for update in absent
-                        ]
-                        if pinned_tip is None or attempt_id == pinned_tip:
-                            try:
-                                closure = self._series_closure(attempt, path)
-                            except CompletionFileError as error:
-                                rejections.append(_CompletionRejection(attempt_id, "checkpoint_selection", str(error)))
-                            else:
-                                if closure is not None:
-                                    binding["checkpoint_selection"]["closure"] = closure
-                                    if attempt["state"] == "succeeded" and completed_series is None:
-                                        completed_series = binding
-                                    elif settled_series is None:
-                                        settled_series = binding
-                    missing = f"Producer closed without checkpoint coordinates {absent}."
-
-            state = attempt["state"]
-            if state == "succeeded" and selection is None:
-                try:
-                    completion, message = self._completed_product(attempt)
-                except (CompletionFileError, OSError, KeyError, ValueError) as error:
-                    rejections.append(_CompletionRejection(attempt_id, "completion", str(error)))
-                else:
-                    if completion is not None:
+                    closure = None
+                if closure is not None:
+                    binding["checkpoint_selection"]["closure"] = closure
+                    if state == "succeeded":
                         return _CompletionCandidate(
-                            {"dependency_job_id": anchor, "completion": completion}, None, rejections,
+                            binding, None, rejections,
+                            observation=binding["checkpoint_selection"] if observe else None,
                         )
-                    missing = missing or message
-            resumable = can_resume_attempt(state, attempt["checkpoint"], attempt["delivery"])
-            boundary = resume
-            if resumable:
-                raw = attempt["checkpoint"]
-                boundary = json.loads(raw) if raw is not None else None
-                resume_checkpoints[attempt_id] = dump(boundary, sort_keys=True)
-            if (pinned_tip is None or attempt_id == pinned_tip) and (resumable or state in LIVE_STATES):
+            if resumable or state in LIVE_STATES:
                 # A continuation starts after its recovery coordinate.
-                path_pending = (selection is not None and selection.allows_gaps and state in LIVE_STATES) or (
+                pending = (selection.allows_gaps and state in LIVE_STATES) or (
                     can_publish and (
-                        selection is None or selection.requires_catalog
-                        or boundary is None
+                        selection.requires_catalog or boundary is None
                         or any(update > boundary["completed_updates"] for update in (
                             absent if selection.allows_gaps else selection.coordinates[:1]
                         ))
                     )
                 )
-                pending |= path_pending
-                if observe and path_pending and selection is not None and selection.allows_gaps:
-                    for ancestor in path[:-1]:
-                        pending_paths.pop(ancestor["id"], None)
-                    pending_paths[attempt_id] = (
-                        _pending_checkpoint(attempt, boundary, absent), observation,
+                if pending:
+                    waiting = (
+                        _pending_checkpoint(attempt, boundary, absent)
+                        if observe and selection.allows_gaps else None
                     )
-
-        if completed_series is not None:
-            return _CompletionCandidate(
-                completed_series, None, rejections,
-                observation=completed_series["checkpoint_selection"] if observe else None,
-            )
-        if pending:
-            if len(pending_paths) == 1:
-                waiting, observation = next(iter(pending_paths.values()))
-                return _CompletionCandidate(None, None, rejections, waiting, observation)
-            return _CompletionCandidate(None, None, rejections)
-        if rejections:
+                    return _CompletionCandidate(None, None, rejections, waiting, observation if waiting else None)
+            if rejections:
+                return _CompletionCandidate(None, {
+                    "code": "dependency_corrupt", "message": rejections[0].message,
+                }, rejections)
+            if binding is not None and "closure" in binding["checkpoint_selection"]:
+                return _CompletionCandidate(
+                    binding, None, rejections,
+                    observation=binding["checkpoint_selection"] if observe else None,
+                )
             return _CompletionCandidate(None, {
-                "code": "dependency_corrupt",
-                "message": rejections[0].message,
+                "code": "input_unavailable",
+                "message": f"Producer closed without checkpoint coordinates {absent}." if binding is not None or absent
+                else "Producer ended without a resumable completion.",
+                "path": f"/inputs/{selection.role}/checkpoint",
             }, rejections)
-        if settled_series is not None:
-            return _CompletionCandidate(
-                settled_series, None, rejections,
-                observation=settled_series["checkpoint_selection"] if observe else None,
-            )
-        return _CompletionCandidate(None, {
-            "code": "input_unavailable",
-            "message": missing or "Producer ended without a resumable completion.",
-            **({"path": f"/inputs/{selection.role}/checkpoint"} if selection is not None else {}),
-        }, rejections)
+        raise AssertionError("The lineage ends at its tip")
 
     def _record_completion_rejections(
         self, job: sqlite3.Row, anchor: str, rejections: list[_CompletionRejection]
@@ -3125,57 +3039,30 @@ class Store:
             {"evidence": qualification.evidence} if qualification is not None else {}
         )
 
-    def _resolve_best_completion(self, job: sqlite3.Row, manifest_root: Path, rule: BestRank, candidates: dict) -> None:
-        roots = {
-            row["request"]: row["parent"] for row in self.db.execute(
-                """SELECT e.parent, parent.request FROM edges e JOIN jobs parent ON parent.id=e.parent
-                   WHERE e.job=? AND e.authenticated_completion""",
-                (job["id"],),
-            )
-        }
-        completed = {}
-        pending = False
-        for request, anchor in roots.items():
-            key = anchor, None, None, None
-            if key not in candidates:
-                candidates[key] = self._completion_candidate(anchor, current=True)
-            candidate = candidates[key]
-            binding, error, rejections = candidate.binding, candidate.error, candidate.rejections
-            self._record_completion_rejections(job, anchor, rejections)
-            if error is not None:
-                self.finished(job, {"outcome": "blocked", "error": error | {"path": "/inputs/subject"}})
-                return
-            if binding is None:
-                pending = True
-            else:
-                completed[request] = binding
-        if pending:
-            return
+    def _resolve_best(self, job: sqlite3.Row, payload: dict) -> None:
+        """Rank a waiting ranked Evaluate once no candidate is still to come, and bind the winner as a ``Last`` read
+        binds it; or end it with the reason it cannot rank."""
+        from feedbax.persistence.train_metrics import MetricUnavailable
+
         try:
-            scored = {
-                request: completion_score(manifest_root, binding["completion"], rule.metric)
-                for request, binding in completed.items()
-            }
-        except (BestMetricUnavailable, CompletionFileError) as error:
-            code = "input_unavailable" if isinstance(error, BestMetricUnavailable) else "dependency_corrupt"
+            ranking = self._best_ranking(job["project"], payload)
+        except (MetricUnavailable, OSError, KeyError, TypeError, ValueError) as error:
+            code = "input_unavailable" if isinstance(error, MetricUnavailable) else "dependency_corrupt"
             self.finished(job, {"outcome": "blocked", "error": {
                 "code": code, "message": str(error), "path": "/inputs/subject",
             }})
             return
-        ordered, selected = ranked_requests(rule, scored)
-        winner = completed[selected]
-        binding = winner | {"best_rank": {
-            "key": rule.key, "rank": rule.rank, "candidates": [
-                {"completion": completed[request]["completion"], "score": scored[request]}
-                for request in ordered
-            ],
-        }}
-        self.db.execute(
-            """UPDATE edges SET satisfied=1, binding=CASE WHEN parent=? THEN ? END
-               WHERE job=? AND authenticated_completion""",
-            (roots[selected], dump(binding), job["id"]),
-        )
-        self.append(job, "dependency_bound", binding)
+        match ranking:
+            case Waiting():
+                return
+            case Refusal():
+                self.finished(job, {"outcome": "blocked", "error": {
+                    "code": ranking.code, "message": ranking.text(), "path": "/inputs/subject",
+                }})
+            case Ranked():
+                binding = ranking.binding()
+                self._bind_best(job["id"], binding)
+                self.append(job, "dependency_bound", binding)
 
     def _resolve_checkpoint_edge(self, job: sqlite3.Row, parent: str, payload: dict) -> None:
         """Bind a reader's waiting edge on a Train through the resolver: an Evaluate's to the publications of the
@@ -3324,7 +3211,7 @@ class Store:
                    ORDER BY j.seq, e.parent""",
                 (json.dumps(woken),),
             ).fetchall()
-            candidates = {}
+            candidates: dict[tuple, _CompletionCandidate] = {}
             best_processed = set()
             for edge in rows:
                 job = self.get(edge["job"])
@@ -3335,14 +3222,10 @@ class Store:
                 checkpoint = (launch["payload"].get("canonical_request") or {}).get("checkpoint")
                 if isinstance(checkpoint, dict) and checkpoint.get("kind") == "best_rank":
                     if job["id"] not in best_processed:
-                        self._resolve_best_completion(
-                            job, Path(launch["payload"]["manifest_root"]), BestRank.model_validate(checkpoint), candidates,
-                        )
+                        self._resolve_best(job, launch["payload"])
                         best_processed.add(job["id"])
                     continue
-                if job["request"].startswith(("analyze:", "train:")) or (
-                    job["request"].startswith("evaluate:") and json.loads(job["data"]).get("placement") != "live"
-                ):
+                if not job["request"].startswith("evaluate:") or json.loads(job["data"]).get("placement") != "live":
                     self._resolve_checkpoint_edge(job, anchor, launch["payload"])
                     continue
                 try:
@@ -3353,35 +3236,30 @@ class Store:
                         "error": {"code": "invalid_request", "message": str(error)},
                     })
                     continue
-                is_live = json.loads(job["data"]).get("placement") == "live"
-                tip = live_evaluate.pinned_tip(self.db, job["id"]) if is_live else None
-                if is_live and tip is None:
+                tip = live_evaluate.pinned_tip(self.db, job["id"])
+                if tip is None:
                     producer = self.get(anchor)
                     if producer["state"] in TERMINAL_STATES:
                         self.finished(job, {"outcome": "interrupted", "error": {
                             "code": "producer_unassigned", "message": "Train ended before live Evaluate was assigned.",
                         }})
                     continue
-                if tip is not None and tip["state"] in LIVE_STATES:
+                if tip["state"] in LIVE_STATES:
                     continue
-                tip_id = tip["id"] if tip is not None else None
-                key = anchor, selection, tip_id
+                key = anchor, selection, tip["id"]
                 if key in candidates:
                     candidate = candidates[key]
                 else:
-                    candidate = candidates[key] = self._completion_candidate(
-                        anchor, selection, tip=tip_id, current=not is_live,
-                    )
+                    candidate = candidates[key] = self._completion_candidate(anchor, selection, tip=tip["id"])
                 binding, error, rejections = candidate.binding, candidate.error, candidate.rejections
                 self._record_completion_rejections(job, anchor, rejections)
                 if error is not None:
-                    outcome = "interrupted" if is_live and error["code"] == "input_unavailable" else "blocked"
+                    outcome = "interrupted" if error["code"] == "input_unavailable" else "blocked"
                     self.finished(job, {"outcome": outcome, "error": error})
                 elif binding is not None:
-                    if is_live:
-                        binding = binding | {"live_evaluation_points": live_evaluate.selected_points(
-                            self.db, job["id"], binding["checkpoint_selection"]["members"],
-                        )}
+                    binding = binding | {"live_evaluation_points": live_evaluate.selected_points(
+                        self.db, job["id"], binding["checkpoint_selection"]["members"],
+                    )}
                     self.db.execute(
                         """UPDATE edges SET satisfied=1, binding=?
                            WHERE job=? AND parent=? AND authenticated_completion AND NOT satisfied""",
@@ -3446,13 +3324,17 @@ class Store:
                 except (OSError, TypeError, ValueError, KeyError) as error:
                     raise CompletionFileError(str(error)) from error
             elif "terminal" in binding:
+                from feedbax.persistence.canonical_evaluate import exact_evaluation_subject
                 from feedbax.persistence.evaluation_subject import read_terminal_train_subject
 
                 try:
-                    read_terminal_train_subject(
-                        self._success_view(payload["manifest_root"]).store,
-                        TerminalTrainSubject.model_validate(binding["terminal"]), request["checkpoint"]["request_id"],
+                    store = self._success_view(payload["manifest_root"]).store
+                    subject = request["checkpoint"]
+                    producer = (
+                        exact_evaluation_subject(BestRank.model_validate(subject), binding, store=store).request_id
+                        if subject.get("kind") == "best_rank" else subject["request_id"]
                     )
+                    read_terminal_train_subject(store, TerminalTrainSubject.model_validate(binding["terminal"]), producer)
                 except (OSError, TypeError, ValueError, KeyError) as error:
                     raise CompletionFileError(str(error)) from error
             else:

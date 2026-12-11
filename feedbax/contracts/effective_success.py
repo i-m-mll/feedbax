@@ -183,10 +183,9 @@ class EvaluationClosure(ReferenceValue):
 
 
 class BestCandidateEvidence(ReferenceValue):
-    attempt: Name
-    producer: RequestObject
+    """A ranked candidate's Train receipt, from which its score is read again."""
+
     receipt: ContentObjectRef
-    checkpoint: CheckpointPublicationSource
 
 
 class EvaluationSubjectSource(ReferenceValue):

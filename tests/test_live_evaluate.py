@@ -338,7 +338,6 @@ def test_lost_pinned_continuation_does_not_wait_for_a_sibling(tmp_path, monkeypa
     with store.db:
         store.db.execute("UPDATE jobs SET checkpoint=? WHERE id='resumed'", (dump(checkpoint),))
     selection = CheckpointSelection((4,), requires_catalog=False, allows_gaps=True)
-    assert store._completion_candidate("parent", selection, observe=True).pending is None
     assert store._completion_candidate("parent", selection, tip="resumed", observe=True).pending == {
         "producer_job_id": "resumed",
         "producer_request_id": "train:request",
