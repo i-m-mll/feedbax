@@ -26,7 +26,7 @@ from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
 from feedbax.contracts.trial_record import TrialDisplay, TrialTerm, TrialUnavailable
 from feedbax.execution.trial_execution import sample_evaluation_trials, sample_trial
 from feedbax.execution.trial_places import TrialPlacePlan, bind_trial_places, project_term_places
-from feedbax.execution.trial_record import SetChoice, aggregate_trials, shared_trial_records, trial_record, trial_weight_values
+from feedbax.execution.trial_record import SetChoices, aggregate_trials, shared_trial_records, trial_record, trial_weight_values
 from feedbax.execution.trial_resolution import preview_trial_source, resolve_trial_execution
 from feedbax.objectives.document import ObjectiveExecutor, ObjectiveUse, compile_objective
 from feedbax.runtime._graph_key_schedule import map_trial_samples, model_initialization_key, sample_training_trials
@@ -125,7 +125,7 @@ def sample_task_trials(
 
 def _sample_trials(
     payload: TaskTrialSampleRequest, bundle: ApplicationRegistryBundle, *, graph_override: GraphSpec | None = None,
-    set_choices: Sequence[SetChoice] | None = None,
+    set_choices: Sequence[SetChoices] | None = None,
 ) -> TaskTrialSampleResponse:
     selected = payload.task if payload.task is not None else payload.python_task
     assert selected is not None

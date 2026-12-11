@@ -96,7 +96,7 @@ from feedbax.web.services.evaluate_sources import (
 )
 from feedbax.web.services.pinned_model_labels import pinned_model_labels
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
-from feedbax.execution.trial_record import SetChoice
+from feedbax.execution.trial_record import SetChoices
 from feedbax.web.services.set_authoring import prepare_set_entry_task, set_entry_member_count, trial_set_choices, trial_set_fields
 from feedbax.web.services.trial_views import PreparedTrialView, TrialExpressionField
 from feedbax.web.services.store_choice import EditStore, all_readers_store, choose_store
@@ -1350,7 +1350,7 @@ def read_run_trial_sample(
     return documents, graph
 
 
-def read_run_set_choices(folders: ProjectFolderService, project: str, revision: str, key: RunKey) -> list[SetChoice]:
+def read_run_set_choices(folders: ProjectFolderService, project: str, revision: str, key: RunKey) -> list[SetChoices]:
     """Each entry a trial of the selected run can get of each Set its step uses in trials."""
     plan = folders.read_plan(project, revision=revision, source_runs=(key,), steps={(key.variant, key.step)}).plan
     return trial_set_choices(plan.variant_projects[key.variant], plan.run_set_fields(key))

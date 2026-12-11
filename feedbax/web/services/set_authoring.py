@@ -31,15 +31,13 @@ from feedbax.contracts.studio_scope import StudioSetEntryRef
 from feedbax.contracts.studio_sets import (
     AddSetEntry, ApplySet, DuplicateRun, InlineSet, NewSet, RemoveAxisValue, RemoveSetEntry, RenameSetVariable,
     SaveSet, SetEntryTask, SetFieldWeight, SetToField, SetToSweep, SetFieldSampling, RemoveSetField,
-    StudioAxisValue, StudioSetEdit, StudioSetEditRequest,
-    StudioSetsOffered, StudioSetsOfferedRequest,
+    StudioAxisValue, StudioMemberKey, StudioSetEdit, StudioSetEditRequest, StudioSetMemberValue, StudioSetMembers,
+    StudioSetMembersRequest, StudioSetPlacedMember, StudioSetsOffered, StudioSetsOfferedRequest,
 )
 from feedbax.contracts.model_edit import ListedRuns
-from feedbax.contracts.member_family import FamilyProblem, expand_members, family_member_count
-from feedbax.contracts.stored_members import scoped_set_member_id
+from feedbax.contracts.member_family import ExpandedFamilyMember, FamilyPositions, FamilyProblem, family_member_count
 from feedbax.contracts.studio_trials import StudioSetEntryParts, StudioSetField, StudioSetFieldEntry
-from feedbax.contracts.trial_record import TrialSetEntry
-from feedbax.execution.trial_record import SetChoice
+from feedbax.execution.trial_record import SetChoices
 from feedbax.project_members import generated_name, new_document_name
 from feedbax.web.services.authored_scope import choose_authored_store, choose_prepared_edit, selected_edit_runs
 from feedbax.web.services.axis_values import axis_values, gather_axes
@@ -106,28 +104,54 @@ def trial_set_fields(
     return fields
 
 
-def trial_set_choices(project: Project, uses: Mapping[str, TrialSetField]) -> list[SetChoice]:
-    """Each entry and member a trial can get of each Set in ``uses``, a run's uses in trials, as the trial lowering
-    draws it: one choice of the axis numbered from 1 in expanded order, or for co-occurring entries one switch each."""
+def trial_set_choices(project: Project, uses: Mapping[str, TrialSetField]) -> list[SetChoices]:
+    """Each Set in ``uses``, a run's uses in trials, as the choices a trial can get of it; one member is bound when a
+    trial's choice is read."""
     choices = []
     for axis, field in uses.items():
         try:
-            expanded = list(expand_members(read_set(project.documents.get, field.axis.set).entries, unique_labels=True))
+            entries = read_set(project.documents.get, field.axis.set).entries
+            choices.append(SetChoices(axis, field.axis.set, isinstance(field.sampling, CooccurringSetTrials), entries))
         except (FamilyProblem, ValueError):
             continue
-        cooccurring = isinstance(field.sampling, CooccurringSetTrials)
-        choices.extend(
-            SetChoice(
-                variable=scoped_set_member_id(axis, item.key) if cooccurring else axis,
-                value=True if cooccurring else index, key=item.key,
-                entry=TrialSetEntry(
-                    axis=axis, set=field.axis.set, entry=item.source_key,
-                    member=item.key if item.coordinates else None, label=item.value.label,
-                ),
-            )
-            for index, item in enumerate(expanded, 1)
-        )
     return choices
+
+
+def set_members(folders, project_id: str, body: StudioSetMembersRequest) -> StudioSetMembers:
+    """The members of one family entry of a Set that lie in a range, or the one with a key, each bound alone."""
+    project = folders.read(project_id, revision=body.revision).project
+    try:
+        entries = read_set(project.documents.get, body.set).entries
+    except ValueError as error:
+        raise ProjectFolderInvalid(str(error)) from error
+    entry = entries.get(body.entry)
+    if entry is None or entry.over is None:
+        raise ProjectFolderInvalid(f"{body.entry} is not a family of the Set {body.set}.")
+    try:
+        positions = FamilyPositions(body.entry, entry)
+        if isinstance(body.members, StudioMemberKey):
+            ordinal = positions.ordinal(body.members.key)
+            if ordinal is None:
+                raise ProjectFolderInvalid(f"{body.members.key} is not a member of the family {body.entry}.")
+            ordinals = range(ordinal, ordinal + 1)
+        else:
+            first = min(body.members.first, positions.count)
+            stop = positions.count if body.members.count is None else min(positions.count, first + body.members.count)
+            ordinals = range(first, stop)
+        members = [_placed_member(ordinal, positions.at(ordinal)) for ordinal in ordinals]
+    except FamilyProblem as error:
+        raise ProjectFolderInvalid(str(error)) from error
+    return StudioSetMembers(count=positions.count, members=members)
+
+
+def _placed_member(ordinal: int, member: ExpandedFamilyMember[SetEntry]) -> StudioSetPlacedMember:
+    return StudioSetPlacedMember(
+        ordinal=ordinal, key=member.key, label=member.value.label, indices=dict(member.coordinate_names),
+        variables=[
+            StudioSetMemberValue(label=variable.label, value=variable.model_dump(mode="json")["value"])
+            for variable in member.value.task_variables.values()
+        ],
+    )
 
 
 def sets_offered_to(folders, project_id: str, body: StudioSetsOfferedRequest) -> StudioSetsOffered:

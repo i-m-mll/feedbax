@@ -240,16 +240,26 @@ class StudioTrialStructureDraw(RootModel[Annotated[
     pass
 
 
+class StudioMemberRange(StrictModel):
+    """The members of a family from position ``first`` on, ``count`` of them, or every one that remains."""
+
+    first: int = Field(default=0, ge=0)
+    count: int | None = Field(default=None, ge=0)
+
+
 class StudioValidationMembersRequest(StrictModel):
-    """The members of the validation trial family stored at ``key``."""
+    """The members of the validation trial family stored at ``key`` that lie in ``range``."""
 
     key: str
     trial: StoredValidationTrial
+    range: StudioMemberRange = Field(default_factory=StudioMemberRange)
 
 
 class StudioValidationMember(StrictModel):
-    """One member of a validation trial family: its name, and the values it gives with its index values bound."""
+    """One member of a validation trial family: its position, its name, and the values it gives with its index values
+    bound."""
 
+    ordinal: int
     label: str
     variables: dict[str, AuthoredExpressionValue]
     epoch_steps: dict[str, AuthoredExpressionValue]
@@ -257,6 +267,8 @@ class StudioValidationMember(StrictModel):
 
 class StudioValidationMembersListed(StrictModel):
     kind: Literal["listed"]
+    count: int
+    """The members the whole family has."""
     members: list[StudioValidationMember]
 
 

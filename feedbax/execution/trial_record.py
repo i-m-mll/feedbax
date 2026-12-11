@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from bisect import bisect_left
+from itertools import accumulate
 from math import prod
 from typing import TYPE_CHECKING
 
@@ -16,7 +17,9 @@ from feedbax.contracts.trial_record import (
     TaskEpochShare, TaskSignalAggregate, TaskTimelineCue, TaskVariableRange, TrialAggregate, TrialRecord,
     TrialRecords, TrialSetEntry, TrialTerm, TrialTermAggregate,
 )
+from feedbax.contracts.member_family import FamilyPositions, StoredNamedFamilyMember, family_member_count
 from feedbax.contracts.rollout_dataset import intervention_key
+from feedbax.contracts.stored_members import scoped_set_member_id
 if TYPE_CHECKING:
     from feedbax.contracts.task_document import TaskDocument
     from feedbax.tasks.document import Trial
@@ -25,36 +28,91 @@ if TYPE_CHECKING:
 _PERCENTILES = (5, 25, 50, 75, 95)
 
 
-@dataclass(frozen=True)
-class SetChoice:
-    """An entry a trial can get of a Set used in trials, by its expanded ``key``. A trial got it where its value of
-    ``variable`` is ``value``, or where a recorded Listed choice holds ``key`` itself."""
+class SetChoices:
+    """The entries and members a trial can get of one Set used in trials. It answers "which is choice n" from the
+    entries' member counts and binds only the member asked for.
 
-    variable: str
-    value: int | bool
-    key: str
-    entry: TrialSetEntry
+    Choices are numbered from 1 in the expanded order of ``entries``. A trial's variable ``axis`` holds its choice
+    (or, for a Listed Set, the member's key). With co-occurring entries each member has a variable of its own, true
+    where the trial got that member."""
+
+    def __init__(
+        self, axis: str, set: str, cooccurring: bool, entries: Mapping[str, StoredNamedFamilyMember],
+    ) -> None:
+        self.axis = axis
+        self.set = set
+        self.cooccurring = cooccurring
+        self._ids = tuple(entries)
+        self._entries = entries
+        self._ends = tuple(accumulate(family_member_count(id, entry) for id, entry in entries.items()))
+        self._positions: dict[str, FamilyPositions] = {}
+        self._variables: dict[str, int] | None = None
+
+    @property
+    def count(self) -> int:
+        return self._ends[-1] if self._ends else 0
+
+    def _family(self, id: str) -> FamilyPositions:
+        if id not in self._positions:
+            self._positions[id] = FamilyPositions(id, self._entries[id])
+        return self._positions[id]
+
+    def _start(self, index: int) -> int:
+        return self._ends[index - 1] if index else 0
+
+    def entry(self, choice: int) -> TrialSetEntry:
+        """The entry and member of choice ``choice``, from 1."""
+        if not 1 <= choice <= self.count:
+            raise IndexError(f"Set {self.set!r} has no choice {choice}; it has {self.count}.")
+        index = bisect_left(self._ends, choice)
+        member = self._family(self._ids[index]).at(choice - 1 - self._start(index))
+        return TrialSetEntry(
+            axis=self.axis, set=self.set, entry=member.source_key, member=member.key if member.coordinates else None,
+            label=member.value.label,
+        )
+
+    def choice_of(self, key: str) -> int | None:
+        """The choice numbered for the member with ``key``, or none where no entry has one."""
+        for index, id in enumerate(self._ids):
+            if key == id or key.startswith(f"{id}-"):
+                if (ordinal := self._family(id).ordinal(key)) is not None:
+                    return self._start(index) + ordinal + 1
+        return None
+
+    def entries_got(self, variables: Mapping[str, object]) -> list[TrialSetEntry]:
+        """The entries one trial got of this Set, in choice order."""
+        if not self.cooccurring:
+            if self.axis not in variables:
+                return []
+            value = np.asarray(variables[self.axis]).item()
+            choice = self.choice_of(value) if isinstance(value, str) else value if type(value) is int else None
+            return [self.entry(choice)] if choice is not None and 1 <= choice <= self.count else []
+        if self._variables is None:
+            self._variables = {
+                scoped_set_member_id(self.axis, positions.member_key(ordinal)): self._start(index) + ordinal + 1
+                for index, id in enumerate(self._ids)
+                for positions in (self._family(id),)
+                for ordinal in range(positions.count)
+            }
+        chosen = sorted(
+            choice for name, value in variables.items()
+            if (choice := self._variables.get(name)) is not None and np.asarray(value).item() is True
+        )
+        return [self.entry(choice) for choice in chosen]
 
 
-def trial_set_entries(variables: Mapping[str, object], choices: Sequence[SetChoice] | None) -> list[TrialSetEntry] | None:
+def trial_set_entries(variables: Mapping[str, object], choices: Sequence[SetChoices] | None) -> list[TrialSetEntry] | None:
     """The entries one trial got, read from its variables; none where the step uses no Set in trials."""
     if choices is None:
         return None
-    got = []
-    for choice in choices:
-        if choice.variable not in variables:
-            continue
-        value = np.asarray(variables[choice.variable]).item()
-        if value == choice.key if isinstance(value, str) else value == choice.value and type(value) is type(choice.value):
-            got.append(choice.entry)
-    return got
+    return [entry for used in choices for entry in used.entries_got(variables)]
 
 
 def trial_record(
     trial: Trial, *, id: str, epoch_ids: Sequence[str],
     terms: dict[str, TrialTerm],
     document: TaskDocument | None = None,
-    set_choices: Sequence[SetChoice] | None = None,
+    set_choices: Sequence[SetChoices] | None = None,
 ) -> TrialRecord:
     timeline = [
         TaskTimelineCue(epoch=epoch, start=int(start), end=int(end), outcome=int(outcome))
