@@ -93,8 +93,11 @@ CREATE TABLE jobs (
     store_id TEXT,
     preexisting_collision INTEGER NOT NULL DEFAULT 0,
     train_entry TEXT,
-    train_entry_error TEXT
+    train_entry_error TEXT,
+    submitted_at_ms INTEGER,
+    ended_at_ms INTEGER
 );
+CREATE INDEX jobs_by_end ON jobs(ended_at_ms);
 CREATE INDEX jobs_by_state ON jobs(state, slot, seq);
 CREATE INDEX jobs_by_continues ON jobs(continues, seq);
 CREATE INDEX jobs_by_request ON jobs(request, seq);
@@ -239,7 +242,7 @@ class StoreJob(NamedTuple):
     id: str
     request: str
     state: str
-    queued_at: float
+    submitted_at_ms: int
 
 
 def jobs_written_to_store(database: Path, store_id: str, *, since: float | None, until: float | None) -> list[StoreJob]:
@@ -250,17 +253,14 @@ def jobs_written_to_store(database: Path, store_id: str, *, since: float | None,
     try:
         ladder.require_current(connection)
         rows = connection.execute(
-            """SELECT jobs.id, jobs.request, jobs.state, (
-                   SELECT time FROM events WHERE job=jobs.id AND kind='queued' ORDER BY cursor LIMIT 1
-               ) AS queued_at
-               FROM jobs WHERE store_id=? ORDER BY seq""",
+            "SELECT id, request, state, submitted_at_ms FROM jobs WHERE store_id=? ORDER BY seq",
             (store_id,),
         ).fetchall()
     finally:
         connection.close()
     return [
         StoreJob(*row) for row in rows
-        if row[3] is not None and (since is None or row[3] >= since) and (until is None or row[3] <= until)
+        if row[3] is not None and (since is None or row[3] >= since * 1000) and (until is None or row[3] <= until * 1000)
     ]
 
 
@@ -484,10 +484,10 @@ class Store:
     def get(self, job_id: str) -> sqlite3.Row | None:
         return self.db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
 
-    def append(self, row: sqlite3.Row, kind: str, data: dict) -> None:
+    def append(self, row: sqlite3.Row, kind: str, data: dict, now: float | None = None) -> None:
         self.db.execute(
             "INSERT INTO events(job, project, kind, data, time) VALUES (?,?,?,?,?)",
-            (row["id"], row["project"], kind, dump(data), time.time()),
+            (row["id"], row["project"], kind, dump(data), time.time() if now is None else now),
         )
 
     def finished(self, row: sqlite3.Row, outcome: dict) -> None:
@@ -516,13 +516,15 @@ class Store:
         if self._is_managed_launch(row, TRAINING_ENTRYPOINT) and (completion := outcome.get("completion")) is not None:
             root = Path(json.loads(row["launch"])["payload"]["manifest_root"])
             checkpoint = completion_checkpoint(root, completion["checkpoint"]).model_dump(mode="json")
+        now = time.time()
         updated = self.db.execute(
-            """UPDATE jobs SET state=?, outcome=?, checkpoint=coalesce(checkpoint, ?)
+            """UPDATE jobs SET state=?, outcome=?, checkpoint=coalesce(checkpoint, ?), ended_at_ms=?
                WHERE id=? AND outcome IS NULL""",
             (
                 outcome["outcome"],
                 dump(outcome),
                 dump(checkpoint) if checkpoint is not None else None,
+                int(now * 1000),
                 row["id"],
             ),
         )
@@ -532,7 +534,7 @@ class Store:
         reused = outcome["outcome"] == "reused"
         if not reused:
             self.deferred.discard(row["id"])
-        self.append(row, "reused" if reused else "terminal", outcome)
+        self.append(row, "reused" if reused else "terminal", outcome, now)
         if outcome["outcome"] in {"succeeded", "reused"}:
             self.db.execute(
                 "UPDATE edges SET satisfied=1 WHERE parent=? AND publication='' AND NOT authenticated_completion",
@@ -884,17 +886,16 @@ class Store:
                     raise HostError("invalid_resume", "Collect the exact continued Train attempt first.")
             self.db.execute(
                 """INSERT INTO jobs(id, project, store_id, request, launch, slot, continues, data,
-                   state, progress, checkpoint, outcome, delivery, train_entry) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   state, progress, checkpoint, outcome, delivery, train_entry, submitted_at_ms, ended_at_ms)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (job["id"], job["project"], store_id, job["request"], dump(job["launch"]), "compute", job["continues"], dump(data),
                  state, dump(progress) if progress is not None else None,
                  dump(checkpoint) if checkpoint is not None else None, dump(outcome), delivery,
-                 dump(train_entry) if train_entry is not None else None),
+                 dump(train_entry) if train_entry is not None else None, submitted_at_ms, ended_at_ms),
             )
             recorded = self.get(job["id"])
             assert recorded is not None
-            self.append(recorded, "terminal", outcome | {"venue_times": {
-                "submitted_at_ms": submitted_at_ms, "ended_at_ms": ended_at_ms,
-            }})
+            self.append(recorded, "terminal", outcome)
 
     def _is_managed_launch(self, row: sqlite3.Row, entrypoint: str) -> bool:
         launch = json.loads(row["launch"])
@@ -1580,13 +1581,17 @@ class Store:
         return response
 
     def insert_queued(self, job: dict) -> sqlite3.Row:
+        now = time.time()
         self.db.execute(
-            "INSERT INTO jobs(id, project, store_id, request, launch, slot, data) VALUES (?,?,?,?,?,?,?)",
-            (job["id"], job["project"], job["store_id"], job["request"], dump(job["launch"]), job["slot"], dump(job["data"])),
+            "INSERT INTO jobs(id, project, store_id, request, launch, slot, data, submitted_at_ms) VALUES (?,?,?,?,?,?,?,?)",
+            (
+                job["id"], job["project"], job["store_id"], job["request"], dump(job["launch"]), job["slot"],
+                dump(job["data"]), int(now * 1000),
+            ),
         )
         row = self.get(job["id"])
         assert row is not None
-        self.append(row, "queued", {})
+        self.append(row, "queued", {}, now)
         return row
 
     def _recheck_reuses(self, items: list[dict], record: dict, *, allow_completion: bool) -> None:
@@ -1968,27 +1973,7 @@ class Store:
             params += states
         where = "WHERE " + " AND ".join(conditions) if conditions else ""
         rows = self.db.execute(
-            f"""SELECT jobs.*, {_STUDIO_CONTINUATION} AS continued,
-                       coalesce(
-                           CAST(queued.time * 1000 AS INTEGER),
-                           json_extract(terminal.data, '$.venue_times.submitted_at_ms'),
-                           CAST(terminal.time * 1000 AS INTEGER)
-                       ) AS submitted_at_ms,
-                       coalesce(
-                           CASE WHEN queued.cursor IS NULL
-                               THEN json_extract(terminal.data, '$.venue_times.ended_at_ms') END,
-                           CAST(terminal.time * 1000 AS INTEGER)
-                       ) AS ended_at_ms
-                FROM jobs
-                LEFT JOIN events queued ON queued.cursor = (
-                    SELECT cursor FROM events WHERE job=jobs.id AND kind='queued' ORDER BY cursor LIMIT 1
-                )
-                LEFT JOIN events terminal ON jobs.state IN {TERMINAL} AND terminal.cursor = (
-                    SELECT cursor FROM events WHERE job=jobs.id
-                    AND kind=CASE WHEN jobs.state='reused' THEN 'reused' ELSE 'terminal' END
-                    ORDER BY cursor LIMIT 1
-                )
-                {where} ORDER BY jobs.seq""",
+            f"SELECT jobs.*, {_STUDIO_CONTINUATION} AS continued FROM jobs {where} ORDER BY jobs.seq",
             params,
         )
         result = []
