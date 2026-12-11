@@ -23,7 +23,7 @@ from feedbax.planner.collection import collect_less_often
 from feedbax.jobs import JobService
 from feedbax.web.api import projects as project_routes
 from feedbax.web.services.project_plan import ProjectPlanService
-from tests.support.event_stream import frames_until
+from tests.support.event_stream import frames_until, opened_at
 from tests.support.checked_runs import requested_train_runs, sent_event, with_step_event
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
@@ -33,6 +33,7 @@ from tests.support.progressive_plan import answered, open_in_place, project_id, 
 from tests.support.studio_costs import absent_host  # noqa: F401 -- autouse pytest fixture
 from tests.support.progressive_plan import home  # noqa: F401 -- autouse pytest fixture
 from tests.support.saved_project import save_project
+from tests.support.plan_steps import subscribed_steps
 
 
 class _Gate:
@@ -127,7 +128,7 @@ def test_closing_the_application_ends_its_compile_and_check_threads(tmp_path, mo
     with TestClient(open_in_place(tmp_path, folder)) as client:
         revision = answered(client.get(project_url(client)))["revision"]
         arrived = Event()
-        with client.app.state.project_folders.step_events.subscribed([project_id(client)], arrived.set) as events:
+        with subscribed_steps(client.app.state.project_folders.step_events, [project_id(client)], arrived.set) as events:
             answered(client.get(f"{project_url(client)}/train-runs", params={"revision": revision}))
             # A check thread starts once a step compiles; the application closes while it may still be checking.
             while not any(isinstance(event, StudioPlanStepChecked) for event in events()):
@@ -161,7 +162,7 @@ def test_a_check_waiting_on_the_host_does_not_hold_the_application_open(tmp_path
     monkeypatch.setattr(HostClient, "close", closing)
     client = TestClient(open_in_place(tmp_path, folder)).__enter__()
     project = project_id(client)
-    with client.app.state.project_folders.step_events.subscribed([project]) as events:
+    with subscribed_steps(client.app.state.project_folders.step_events, [project]) as events:
         revision = answered(client.get(project_url(client)))["revision"]
         answered(client.get(f"{project_url(client)}/train-runs", params={"revision": revision}))
         assert waiting.wait(HANG_SECONDS)
@@ -184,7 +185,7 @@ def test_a_failed_check_names_its_steps_and_the_next_request_checks_them_again(t
         project, url = project_id(client), project_url(client)
         revision = answered(client.get(url))["revision"]
         arrived = Event()
-        with client.app.state.project_folders.step_events.subscribed([project], arrived.set) as events:
+        with subscribed_steps(client.app.state.project_folders.step_events, [project], arrived.set) as events:
             runs = answered(client.get(f"{url}/train-runs", params={"revision": revision}))
             failed: dict[tuple[str, str], str] = {}
             while len(failed) < SMALL:
@@ -196,7 +197,7 @@ def test_a_failed_check_names_its_steps_and_the_next_request_checks_them_again(t
                         failed |= {(step.variant, step.step_id): event.code for step in event.steps}
         assert set(failed.values()) == {"unavailable"} and "step_checks" not in runs
         monkeypatch.setattr(ProjectPlanService, "_check_steps", check)
-        with client.app.state.project_folders.step_events.subscribed([project], arrived.set) as events:
+        with subscribed_steps(client.app.state.project_folders.step_events, [project], arrived.set) as events:
             again = answered(client.get(f"{url}/train-runs", params={"revision": revision}))
             checked = again
             while checked.get("failed"):
@@ -353,7 +354,8 @@ def test_a_window_receives_a_compiles_plan_events_while_the_host_is_refused(tmp_
             }
             return len(failed) == SMALL
 
-        frames = asyncio.run(frames_until(client.app, urlencode({"folder": project}), until))
+        # No read of the jobs, which starts the Host, is made.
+        frames = asyncio.run(frames_until(client.app, f"{opened_at(client.app)}&{urlencode({'folder': project})}", until))
     compiled = {
         (frame.data["step"]["variant"], frame.data["step"]["step_id"]) for frame in frames if frame.event == "plan_step"
     }

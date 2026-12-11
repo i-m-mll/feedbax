@@ -1275,11 +1275,20 @@ class StudioUnreadableJob(StrictModel):
     reason: str
 
 
+class StudioCursor(StrictModel):
+    """A place in the backend's change stream: ``instance`` is one backend process, ``position`` is ordered within it.
+
+    The page stores a cursor and passes it back; only its follower compares two, and only of one instance."""
+
+    instance: str = Field(min_length=1)
+    position: int = Field(ge=0)
+
+
 class StudioJobSnapshot(StrictModel):
     jobs: list[StudioActivityJob]
     unreadable: list[StudioUnreadableJob]
-    cursor: int = Field(ge=0)
-    oldest_cursor: int = Field(ge=0)
+    cursor: StudioCursor
+    """The backend's cursor, taken before the rows were read: they hold every change up to it."""
     sessions: list[StudioLocalSession | StudioRemoteSession]
     remote_version: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     machine_catalog_version: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
@@ -1392,9 +1401,15 @@ class StudioTrainMetricHistory(StrictModel):
         return self
 
 
+class StudioRunEvents(StrictModel):
+    """One run's events in order, read after the backend's ``cursor``: they hold every change up to it, and may hold
+    later ones, which a reader applies by each event's own ``cursor`` (its identity within the run)."""
+
+    cursor: StudioCursor
+    events: list[StudioJobEvent]
+
+
 class StudioEventWatermark(StrictModel):
-    cursor: int = Field(ge=0)
+    """The backend's cursor on a frame that carries no change: a wait that ended with nothing, or ``read_again``."""
 
-
-class StudioEventReset(StudioEventWatermark):
-    oldest_cursor: int = Field(ge=0)
+    cursor: StudioCursor

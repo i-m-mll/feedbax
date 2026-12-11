@@ -2116,6 +2116,23 @@ class Store:
             "events": events, "cursor": {"instance": self.instance, "position": reached}, "head": self.cursor(),
         }
 
+    def job_events(self, job: str, after: int, limit: int) -> dict:
+        """One job's events after position ``after``, at most ``limit`` and about 8 MiB of them; ``more`` says whether
+        later ones remain. A position is an event's identity, not a cursor of the stream."""
+        rows = self.db.execute(
+            """SELECT e.cursor, e.job AS job_id, e.project, j.request, e.kind, e.data, e.time
+               FROM events e JOIN jobs j ON j.id=e.job WHERE e.job=? AND e.cursor>? ORDER BY e.cursor LIMIT ?""",
+            (job, after, limit + 1),
+        )
+        events, remaining, more = [], 8 * 1024 * 1024, False
+        for row in rows:
+            remaining -= len(row["data"].encode())
+            if len(events) == limit or (remaining < 0 and events):
+                more = True
+                break
+            events.append({**row, "data": json.loads(row["data"])})
+        return {"events": events, "more": more}
+
     @inspect_without_recording()
     def checkpoint_producer(self, *, project: str, manifest_root: str, request: str) -> str | None:
         from feedbax.host.current_checkpoints import CurrentCheckpoints

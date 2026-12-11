@@ -7,13 +7,14 @@ from time import monotonic
 
 from hypothesis import given, strategies as st
 
-from feedbax.feeds import Changed, Cursor, Follower, Journal, ReadAgain
+from feedbax.feeds import Appended, Changed, Cursor, Follower, Journal, ReadAgain
 
 NAMES = ("a", "b", "c", "d")
 
 appends = st.tuples(
     st.just("append"), st.sets(st.sampled_from(NAMES)), st.dictionaries(st.sampled_from(NAMES), st.integers(), max_size=2),
 )
+forgets = st.tuples(st.just("forget"))
 asks = st.tuples(
     st.just("ask"),
     st.sampled_from(("seen", "other_instance", "ahead", "none")),
@@ -21,16 +22,28 @@ asks = st.tuples(
 )
 
 
-@given(capacity=st.integers(min_value=0, max_value=6), ops=st.lists(st.one_of(appends, asks), max_size=40))
-def test_changes_names_everything_after_a_cursor_or_reads_again(capacity, ops):
+@given(
+    capacity=st.integers(min_value=0, max_value=6),
+    ops=st.lists(st.one_of(appends, asks, forgets), max_size=40),
+)
+def test_changes_and_appends_follow_what_was_appended_or_read_again(capacity, ops):
+    """Caught: a name appended after a cursor is missing from ``changes``, an append is missing or out of order in
+    ``appends``, a value is not its name's latest, or a cursor the journal cannot answer from (another instance, ahead,
+    older than what it keeps, or given out before ``forget``) is not answered ``ReadAgain``."""
     journal = Journal("one", capacity)
-    model: list[tuple[frozenset[str], dict[str, int]]] = []
+    model: list[tuple[frozenset[str], dict[str, int]] | None] = []
+    forgotten = 0
     seen = [journal.cursor]
     for op in ops:
         if op[0] == "append":
             _, names, values = op
             seen.append(journal.append(names, values))
             model.append((frozenset(names) | values.keys(), values))
+            continue
+        if op[0] == "forget":
+            journal.forget()
+            model.append(None)
+            forgotten = len(model)
             continue
         _, kind, pick = op
         head = len(model)
@@ -41,16 +54,22 @@ def test_changes_names_everything_after_a_cursor_or_reads_again(capacity, ops):
             "none": lambda: None,
         }[kind]()
         answer = journal.changes(after, 0)
-        assert answer.cursor == Cursor("one", head)
-        retained = after is not None and after.instance == "one" and head - capacity <= after.position <= head
-        assert isinstance(answer, Changed) == retained
+        appended = journal.appends(after, 0)
+        assert answer.cursor == appended.cursor == Cursor("one", head)
+        floor = max(forgotten, head - capacity)
+        retained = after is not None and after.instance == "one" and floor <= after.position <= head
+        assert isinstance(answer, Changed) == retained == isinstance(appended, Appended)
         if not isinstance(answer, Changed):
             continue
         later = model[after.position:]
+        assert all(entry is not None for entry in later)
         assert answer.names >= frozenset().union(*(names for names, _ in later))
         for name, value in answer.values.items():
             last = next(entry for entry in reversed(later) if name in entry[0])
             assert last[1].get(name) == value and name in last[1]
+        assert [(append.cursor.position, append.names, dict(append.values)) for append in appended.appends] == [
+            (after.position + offset + 1, names, values) for offset, (names, values) in enumerate(later)
+        ]
 
 
 def test_a_waiting_call_returns_on_an_append():

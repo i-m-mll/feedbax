@@ -51,7 +51,7 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
 from tests.support import external_method_witness
 from tests.support.managed_train_fixture import managed_train_project
-from tests.support.event_stream import frames_until
+from tests.support.event_stream import frames_until, opened_at
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import job_row, token
 from tests.support.saved_project import save_project
@@ -1662,7 +1662,7 @@ def test_existing_event_stream_observes_an_external_edit(study, monkeypatch, thr
             edit()
         return len(revisions) == 2
 
-    frames = asyncio.run(frames_until(client.app, "folder=reach", until))
+    frames = asyncio.run(frames_until(client.app, f"{opened_at(client.app)}&folder=reach", until))
     observations = [frame.data for frame in frames if frame.event == "project_revision"]
     assert [notice["revision"] for notice in observations] == [
         before,

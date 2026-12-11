@@ -52,6 +52,23 @@ class ReadAgain:
 
 
 type Answer = Changed | ReadAgain
+
+
+@dataclass(frozen=True, slots=True)
+class Append:
+    """One append of a journal: the names it changed, their values where given, and the cursor after it."""
+
+    names: frozenset[str]
+    cursor: Cursor
+    values: Mapping[str, object] = field(default=_NO_VALUES)
+
+
+@dataclass(frozen=True, slots=True)
+class Appended:
+    """The appends after the asked cursor in order, none when a wait ended with nothing; ``cursor`` is the last's."""
+
+    appends: tuple[Append, ...]
+    cursor: Cursor
 type ChangesCall = Callable[[Cursor | None, float], Answer]
 
 
@@ -107,8 +124,50 @@ class Journal:
             with self._changed:
                 del self._subscribers[number]
 
+    def forget(self) -> None:
+        """Answer ``ReadAgain`` to every cursor given out before this call, as when the source cannot say what changed.
+
+        The head moves past every earlier cursor and nothing before it is kept.
+        """
+        with self._changed:
+            self._head += 1
+            self._entries.clear()
+            woken = list(self._subscribers.values())
+            self._changed.notify_all()
+        for callback in woken:
+            callback()
+
     def changes(self, after: Cursor | None, wait: float) -> Answer:
-        """The names appended after ``after``; at the head, wait up to ``wait`` seconds for one."""
+        """The names appended after ``after``, joined; at the head, wait up to ``wait`` seconds for one."""
+        answer = self._after(after, wait)
+        if not isinstance(answer, tuple):
+            return answer
+        head, entries = answer
+        names: set[str] = set()
+        values: dict[str, object] = {}
+        for entry_names, entry_values in entries:
+            names |= entry_names
+            for name in entry_names:
+                values.pop(name, None)
+            values.update(entry_values)
+        return Changed(frozenset(names), head, MappingProxyType(values))
+
+    def appends(self, after: Cursor | None, wait: float) -> Appended | ReadAgain:
+        """The appends after ``after`` one at a time, each with its own cursor; at the head, wait up to ``wait`` seconds
+        for one. A reader that must see every value a name took, not only its last, reads these."""
+        answer = self._after(after, wait)
+        if not isinstance(answer, tuple):
+            return answer
+        head, entries = answer
+        first = head.position - len(entries) + 1
+        return Appended(tuple(
+            Append(names, Cursor(self.instance, first + offset), values)
+            for offset, (names, values) in enumerate(entries)
+        ), head)
+
+    def _after(
+        self, after: Cursor | None, wait: float,
+    ) -> ReadAgain | tuple[Cursor, list[tuple[frozenset[str], Mapping[str, object]]]]:
         deadline = monotonic() + wait
         with self._changed:
             while True:
@@ -116,22 +175,9 @@ class Journal:
                 floor = self._head - len(self._entries)
                 if after is None or after.instance != self.instance or not floor <= after.position <= self._head:
                     return ReadAgain(head)
-                if after.position < self._head:
-                    return self._since(after.position, head)
-                remaining = deadline - monotonic()
-                if remaining <= 0:
-                    return Changed(frozenset(), head)
+                if after.position < self._head or (remaining := deadline - monotonic()) <= 0:
+                    return head, list(islice(self._entries, len(self._entries) - (self._head - after.position), None))
                 self._changed.wait(remaining)
-
-    def _since(self, position: int, head: Cursor) -> Changed:
-        names: set[str] = set()
-        values: dict[str, object] = {}
-        for entry_names, entry_values in reversed(list(islice(reversed(self._entries), head.position - position))):
-            names |= entry_names
-            for name in entry_names:
-                values.pop(name, None)
-            values.update(entry_values)
-        return Changed(frozenset(names), head, MappingProxyType(values))
 
 
 class Follower:

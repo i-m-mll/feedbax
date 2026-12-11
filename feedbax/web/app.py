@@ -40,6 +40,7 @@ from feedbax.home import CACHE_VARIABLE, studio_data_root
 from feedbax.web import start_phases
 from feedbax.web.launcher import StudioLauncher
 from feedbax.web.services.desktop_jobs import StudioJobLifecycle
+from feedbax.web.services.backend_journal import backend_journal
 from feedbax.web.services.job_activity import JobActivity
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
@@ -108,6 +109,7 @@ def create_app(
         start_phases.mark("imports")
         app.state.bootstrap_state = await compose_application()
         start_phases.mark("registry")
+        app.state.journal = backend_journal()
         app.state.project_folders = ProjectFolderService(
             project_root, app.state.bootstrap_state.bundle,
             load_examples=load_shipped_examples,
@@ -117,13 +119,14 @@ def create_app(
             ),
             recorded_folders=recorded_folders,
             compile_cache=Path(cache) / "compiled" if (cache := os.environ.get(CACHE_VARIABLE)) else None,
+            journal=app.state.journal,
         )
         app.state.job_service = JobService(
             host if host is not None else HostClient(interpreter=Path(sys.executable), owner=os.getpid()), app.state.bootstrap_state.bundle,
             targets=targets,
             automatic_run=automatic_run, quick_duration=quick_duration,
         )
-        app.state.job_activity = JobActivity(app.state.job_service)
+        app.state.job_activity = JobActivity(app.state.job_service, app.state.journal)
         remote = ProjectRemoteRuns(remote_runs) if remote_runs is not None else None
         app.state.remote_runs = remote
         app.state.project_plan = ProjectPlanService(

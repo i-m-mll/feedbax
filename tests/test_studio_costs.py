@@ -62,6 +62,7 @@ from tests.support.studio_costs import absent_host  # noqa: F401 -- autouse pyte
 from tests.support.saved_project import save_project
 from feedbax.application.stored_regions import StoredRegionRegistries
 from tests.support.application_registry import application_registries
+from tests.support.plan_steps import subscribed_steps
 
 LARGE = 2 * SMALL
 """The larger size compared: a cost that grows with the project doubles between the two."""
@@ -829,7 +830,7 @@ def test_the_plan_structure_answers_before_any_step_and_the_step_events_complete
     )) as client:
         opened = client.get(f"/api/projects/{project}").json()
         project, revision = opened["project_id"], opened["revision"]
-        with client.app.state.project_folders.step_events.subscribed([project]) as compiled_steps, counting(compose_step) as counts:
+        with subscribed_steps(client.app.state.project_folders.step_events, [project]) as compiled_steps, counting(compose_step) as counts:
             reply = client.get(f"/api/projects/{project}/plan-structure", params={"revision": revision})
             assert reply.status_code == 200, reply.text
             assert counts["compose_step"].calls == 0
@@ -870,7 +871,7 @@ def test_a_step_read_of_the_plan_structure_is_that_steps_event(tmp_path, monkeyp
     with TestClient(create_app(projects_dir=tmp_path / "projects", automatic_run="off")) as client:
         opened = client.get("/api/projects/branching").json()
         project, revision = opened["project_id"], opened["revision"]
-        with client.app.state.project_folders.step_events.subscribed([project]) as compiled_steps:
+        with subscribed_steps(client.app.state.project_folders.step_events, [project]) as compiled_steps:
             reply = client.get(f"/api/projects/{project}/plan-step", params={
                 "revision": revision, "variant": "default", "step": CHAIN[-1],
             })
@@ -1220,7 +1221,7 @@ def test_the_checked_reply_answers_before_any_step_and_the_step_checks_complete_
             assert edited.status_code == 200, edited.text
             revision = edited.json()["revision"]
             checked = Event()
-            with client.app.state.project_folders.step_events.subscribed([project["project_id"]], checked.set) as events:
+            with subscribed_steps(client.app.state.project_folders.step_events, [project["project_id"]], checked.set) as events:
                 with counting(compose_step) as counts:
                     reply = client.get(f"{URL}/train-runs", params={"revision": revision})
                     assert reply.status_code == 200, reply.text
@@ -1268,7 +1269,7 @@ def test_a_superseded_check_keeps_and_sends_the_steps_it_finished(tmp_path, monk
         monkeypatch.setattr(project_plan, "read_settled_project_plan", held)
         checked = Event()
         try:
-            with client.app.state.project_folders.step_events.subscribed([project], checked.set) as events:
+            with subscribed_steps(client.app.state.project_folders.step_events, [project], checked.set) as events:
                 started = client.get(f"{URL}/train-runs", params={"revision": revision}).json()
                 first = started["started_check"]
                 steps = {(step["variant"], step["step_id"]) for step in started["pending"]}
@@ -1373,7 +1374,7 @@ def _rechecked(
 
         monkeypatch.setattr(project_plan, "read_settled_project_plan", recorded)
         arrived = Event()
-        with client.app.state.project_folders.step_events.subscribed([project], arrived.set) as events:
+        with subscribed_steps(client.app.state.project_folders.step_events, [project], arrived.set) as events:
             with _opened(store, monkeypatch) as opened:
                 numbers = []
                 for cursor, readers in calls:
@@ -1462,7 +1463,7 @@ def _recorded_files(
 
     monkeypatch.setattr(project_admission, "receipt_traces", read)
     arrived = Event()
-    with client.app.state.project_folders.step_events.subscribed([project], arrived.set) as events:
+    with subscribed_steps(client.app.state.project_folders.step_events, [project], arrived.set) as events:
 
         def checked() -> set[tuple[str, str]]:
             return {
@@ -1540,7 +1541,7 @@ def test_a_replaced_data_file_turns_its_row_stale_and_its_content_restored_turns
         requested_train_runs(client, project, revision)
         wait_until(lambda: _drained(client))
         original = recorded.read_bytes()
-        with events.subscribed([project]) as shares:
+        with subscribed_steps(events, [project]) as shares:
 
             def state() -> str | None:
                 states = [
@@ -1586,7 +1587,7 @@ def test_a_whole_check_sends_every_step_and_admits_while_reports_arrive_faster_t
         """For each read, whether reports arrived during it."""
         read = project_plan.read_settled_project_plan
 
-        with client.app.state.project_folders.step_events.subscribed([project]) as events:
+        with subscribed_steps(client.app.state.project_folders.step_events, [project]) as events:
 
             def reported(*args, **kwargs):
                 sent.extend(
@@ -1643,7 +1644,7 @@ def _whole_check_calls(root: Path, steps: int, width: int) -> int:
         folders = client.app.state.project_folders
         folders.read_plan(project, revision=revision)
         checked = Event()
-        with folders.step_events.subscribed([project], checked.set) as events, _python_calls() as calls:
+        with subscribed_steps(folders.step_events, [project], checked.set) as events, _python_calls() as calls:
             reply = client.get(f"{URL}/train-runs", params={"revision": revision})
             assert reply.status_code == 200, reply.text
             pending = {(step["variant"], step["step_id"]) for step in reply.json()["pending"]}
@@ -1797,7 +1798,7 @@ def test_a_check_again_during_a_compile_checks_a_step_compiled_after_an_earlier_
         later = advance()
         (at, part), *_ = ((at, part) for at, part in later.parts.items() if at not in first.parts)
         wait_until(lambda: not kept.check.draining)
-        with client.app.state.project_folders.step_events.subscribed([project]) as events:
+        with subscribed_steps(client.app.state.project_folders.step_events, [project]) as events:
             service.recheck(project, {part.runs[0].request_id: None}, readers=False)
             number = kept.check.number
             wait_until(lambda: not kept.check.draining)
@@ -1945,7 +1946,7 @@ def test_one_steps_runs_compile_and_read_that_step_and_what_it_reads_and_start_n
         view = ResultView(store)
         receipts = {ref.sha256 for ref in decode_success_index(ImmutableArtifactBlobProvider(store).read_ref(INDEX_REF)).attempts.values()}
         composed: Counter[str] = Counter()
-        with client.app.state.project_folders.step_events.subscribed([project]) as published:
+        with subscribed_steps(client.app.state.project_folders.step_events, [project]) as published:
             with _compiled(composed), _opened(store, monkeypatch) as opened:
                 reply = client.get(f"/api/projects/{project}/step-runs", params={
                     "revision": revision, "variant": shown[0], "step": shown[1],

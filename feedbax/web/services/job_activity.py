@@ -2,18 +2,18 @@
 
 from __future__ import annotations
 
-from collections import deque
 from contextlib import ExitStack
+from dataclasses import dataclass
 from threading import Condition
-from time import monotonic
 
 from feedbax.contracts.jobs import (
     StudioActivityJob,
-    StudioJobEventHistory,
+    StudioCursor,
     StudioJobSnapshot,
     StudioLocalSession,
+    StudioRunEvents,
 )
-from feedbax.feeds import Answer, Changed, Cursor, Follower, ReadAgain
+from feedbax.feeds import Answer, Changed, Cursor, Follower, Journal, ReadAgain
 from feedbax.host import HostError
 from feedbax.jobs import (
     ActivityEntry,
@@ -21,16 +21,24 @@ from feedbax.jobs import (
     ActivitySnapshot,
     InvalidJobRecord,
     JobService,
-    history_events,
-    stream_events,
 )
 
 _FOLLOW_WAIT = 5.0
 # While the host is unreachable, probe it from this delay, doubling to the limit, so reads recover soon after it answers.
 _PROBE_DELAY = 0.05
 _PROBE_LIMIT = 1.0
-_LOG_LIMIT = 8192
-_PAGE_LIMIT = 256
+
+
+@dataclass(frozen=True, slots=True)
+class HostEvent:
+    """A Host event as the backend's journal holds it: the Host cursor of its page, and the event with its row."""
+
+    host: Cursor
+    entry: ActivityEntry
+
+
+def studio_cursor(cursor: Cursor) -> StudioCursor:
+    return StudioCursor(instance=cursor.instance, position=cursor.position)
 
 
 class FollowerStopped(Exception):
@@ -44,90 +52,41 @@ def _project_of(row: StudioActivityJob | InvalidJobRecord) -> str:
 class JobActivity:
     """Answer job reads from state learned from the host's events, never from a read-time host call.
 
-    One `Follower` follows the host's events. Each page is applied to the held Activity rows before its events join
-    the log that every Studio event stream reads, so a held snapshot's cursor is at or past every event any window
-    has received. Ranges older than the log are read from the host. When the host cannot say what changed since the
-    held cursor (its database was replaced), or applying a page failed, every row is read again, and a stream whose
-    cursor is of an earlier database is answered `ReadAgain`.
+    One `Follower` follows the host's events. Each page is applied to the held Activity rows, and then each of its
+    events is appended to the backend's journal as one change of its job, so a snapshot read after a journal cursor
+    holds every event up to it. When the host cannot say what changed since the held cursor (its database was
+    replaced), or applying a page failed, every row is read again and the journal forgets, so every window reads again.
     """
 
-    def __init__(self, service: JobService) -> None:
+    def __init__(self, service: JobService, journal: Journal) -> None:
         self._service = service
+        self._journal = journal
         self._changed = Condition()
         self._follower: Follower | None = None
         self._subscription = ExitStack()
         self._stopped = False
         self._loaded = False
+        self._held = False
         self._error: Exception | None = None
         self._rows: dict[str, StudioActivityJob | InvalidJobRecord] = {}
         self._cursor = Cursor("", 0)
-        self._log: deque[ActivityEntry] = deque()
-        self._log_floor = 0
-
-    def cursor(self) -> Cursor:
-        """The host cursor the held state is at."""
-        with self._changed:
-            self._await_loaded()
-            return self._cursor
 
     def snapshot(self, *, project: str | None = None) -> StudioJobSnapshot:
         with self._changed:
             self._await_loaded()
+            cursor = self._journal.cursor
             rows = [row for row in self._rows.values() if project is None or _project_of(row) == project]
             return StudioJobSnapshot(
                 jobs=[row for row in rows if isinstance(row, StudioActivityJob)],
                 unreadable=[row.unreadable() for row in rows if isinstance(row, InvalidJobRecord)],
-                cursor=self._cursor.position, oldest_cursor=0,
+                cursor=studio_cursor(cursor),
                 sessions=[StudioLocalSession()],
             )
 
-    def events(
-        self, *, after: Cursor, projects: tuple[str, ...], wait: float, machine: bool,
-    ) -> tuple[Cursor, StudioJobEventHistory] | ReadAgain:
-        """The held cursor and the events after ``after``, waiting up to ``wait`` seconds for one; ``ReadAgain`` for a
-        cursor of another host database or ahead of the held one."""
-        with self._changed:
-            self._await_loaded()
-            if after.instance != self._cursor.instance or after.position > self._cursor.position:
-                return ReadAgain(self._cursor)
-            floor = self._log_floor
-        if after.position < floor:
-            page = self._service.events(after=after, projects=projects, wait=0, machine=machine)
-            if isinstance(page, ReadAgain):
-                return page
-            if page.cursor > floor:
-                page = page.model_copy(update={
-                    "cursor": floor, "events": [event for event in page.events if event.cursor <= floor],
-                })
-            return Cursor(after.instance, floor), page
-        deadline = monotonic() + wait
-        with self._changed:
-            while (
-                self._cursor == after and self._error is None and (remaining := deadline - monotonic()) > 0
-            ):
-                self._changed.wait(remaining)
-            self._await_loaded()
-            if after.instance != self._cursor.instance:
-                return ReadAgain(self._cursor)
-            entries = [entry for entry in self._log if entry.event["cursor"] > after.position][:_PAGE_LIMIT]
-            cursor = entries[-1].event["cursor"] if len(entries) == _PAGE_LIMIT else self._cursor.position
-            return self._cursor, StudioJobEventHistory(
-                cursor=cursor, oldest_cursor=0,
-                events=stream_events(entries, projects=projects, machine=machine),
-            )
-
-    def history(self, *, after: int, project: str, through: int) -> StudioJobEventHistory:
-        with self._changed:
-            self._await_loaded()
-            instance = self._cursor.instance
-            if after >= self._log_floor and through <= self._cursor.position:
-                return StudioJobEventHistory(
-                    cursor=through, oldest_cursor=0,
-                    events=history_events(
-                        [entry for entry in self._log if after < entry.event["cursor"] <= through], project=project,
-                    ),
-                )
-        return self._service.event_history(after=Cursor(instance, after), project=project, through=through)
+    def run_events(self, job_id: str) -> StudioRunEvents:
+        """One run's events, read from the host after the journal's cursor is taken."""
+        cursor = self._journal.cursor
+        return StudioRunEvents(cursor=studio_cursor(cursor), events=self._service.run_events(job_id))
 
     def advance(self) -> None:
         """Return once the follower has applied every event the host holds now, so this server's own writes are
@@ -219,8 +178,10 @@ class JobActivity:
         with self._changed:
             self._rows = {row.job_id: row for row in snapshot.rows}
             self._cursor = snapshot.cursor
-            self._log_floor = snapshot.cursor.position
-            self._log.clear()
+            if self._held:
+                # Rows are replaced first, so that a snapshot whose cursor survives this holds them.
+                self._journal.forget()
+            self._held = True
             self._loaded = True
             self._error = None
             self._changed.notify_all()
@@ -244,8 +205,8 @@ class JobActivity:
                     self._rows[entry.activity.job_id] = entry.activity
             for snapshot in refreshed:
                 self._rows.update((row.job_id, row) for row in snapshot.rows)
-            self._log.extend(page.entries)
-            while len(self._log) > _LOG_LIMIT:
-                self._log_floor = self._log.popleft().event["cursor"]
             self._cursor = page.cursor
             self._changed.notify_all()
+        for entry in page.entries:
+            name = f"job:{entry.event['job_id']}"
+            self._journal.append((name,), {name: HostEvent(page.cursor, entry)})
