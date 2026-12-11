@@ -853,12 +853,7 @@ class Host:
 
     def _deliver_stop(self, row: sqlite3.Row, paths: dict[str, Path]) -> None:
         if row["stop_mode"] == "checkpoint" and not paths["stop_file"].exists():
-            temp = paths["stop_file"].with_suffix(".tmp")
-            with temp.open("w") as stream:
-                stream.write(row["id"] + "\n")
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temp, paths["stop_file"])
+            write_json(paths["stop_file"], {"job_id": row["id"]})
         if row["stop_mode"] not in ("force", "interrupt"):
             return
         now = time.monotonic()

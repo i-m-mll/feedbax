@@ -20,6 +20,7 @@ from pathlib import Path
 import sqlite3
 import time
 
+from feedbax._atomic import sync_directory
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, content_object_relative_path
 
 HELD_SCHEMA = """
@@ -134,7 +135,7 @@ class HeldOutputs:
             if target.stat().st_size != size:
                 raise ValueError(f"A held object named {sha256} has a different size.") from None
         else:
-            _sync_directory(target.parent)
+            sync_directory(target.parent)
         self.db.execute(
             """INSERT INTO held_outputs VALUES (?,?,?,?,?)
                ON CONFLICT(store_id, request) DO UPDATE SET job=excluded.job, sha256=excluded.sha256, size=excluded.size""",
@@ -231,11 +232,3 @@ class HeldOutputs:
             (row[0], row[1]): (row[2], row[3])
             for row in self.db.execute("SELECT store_id, request, sha256, size FROM held_outputs")
         }
-
-
-def _sync_directory(path: Path) -> None:
-    descriptor = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)

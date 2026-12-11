@@ -35,13 +35,14 @@ Everything here fails closed and never guesses:
 from __future__ import annotations
 
 import hashlib
-import os
 import re
 from dataclasses import dataclass
 from enum import Enum
 from importlib import resources
 from pathlib import Path
 from typing import Sequence
+
+from feedbax._atomic import write_bytes_atomic
 
 #: The schema identity every managed block declares.
 AGENT_INSTRUCTIONS_SCHEMA_ID = "feedbax.agent_instructions"
@@ -272,17 +273,7 @@ def apply_block(text: str, *, source: str = "<text>") -> str:
 
 def write_atomic(path: Path, content: str | bytes) -> None:
     """Write text or exact bytes to *path* atomically, creating parent directories."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.parent / f".{path.name}.feedbax-tmp"
-    try:
-        if isinstance(content, str):
-            temporary.write_text(content, encoding="utf-8")
-        else:
-            temporary.write_bytes(content)
-        os.replace(temporary, path)
-    finally:
-        if temporary.exists():  # pragma: no cover - only on a failed replace
-            temporary.unlink()
+    write_bytes_atomic(path, content.encode() if isinstance(content, str) else content, mode=0o666)
 
 
 # --- which files a repository's instructions actually live in ----------------

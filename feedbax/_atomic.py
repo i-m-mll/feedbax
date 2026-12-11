@@ -16,6 +16,7 @@ def write_bytes_atomic(
     replace: bool = True,
     before_publish: Callable[[], None] | None = None,
     directory_fd: int | None = None,
+    durable: bool = True,
 ) -> None:
     """Publish a document after flushing its unique same-directory staging file.
 
@@ -29,6 +30,7 @@ def write_bytes_atomic(
     publication in the containing directory. Unsupported directory sync raises.
     Errors after replacement can leave new bytes visible without confirmed durability.
     A caller may check a precondition after staging and immediately before publication.
+    A write that is not ``durable``, such as a cache entry whose loss costs only time, is atomic but syncs nothing.
     """
     temporary_name = f".{path.name}.{uuid.uuid4().hex}.tmp"
     if directory_fd is None:
@@ -51,8 +53,9 @@ def write_bytes_atomic(
             raise
         with stream:
             stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
+            if durable:
+                stream.flush()
+                os.fsync(stream.fileno())
         if before_publish is not None:
             before_publish()
         if replace:
@@ -60,9 +63,9 @@ def write_bytes_atomic(
         else:
             os.link(staging, destination, **publication)
             os.unlink(staging, **location)
-        if directory_fd is None:
+        if durable and directory_fd is None:
             sync_parent_directories(path)
-        else:
+        elif durable:
             os.fsync(directory_fd)
     finally:
         try:
@@ -75,11 +78,12 @@ def sync_parent_directories(path: Path) -> None:
     """Sync a file's parent directory and all its resolved ancestors."""
     parent = path.parent.resolve(strict=True)
     for directory in (parent, *parent.parents):
-        _fsync_directory(directory)
+        sync_directory(directory)
 
 
-def _fsync_directory(path: Path) -> None:
-    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+def sync_directory(path: Path) -> None:
+    """Sync one directory, which must not be a symbolic link."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         os.fsync(descriptor)
     finally:

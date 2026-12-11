@@ -12,6 +12,7 @@ import zipfile
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
+from feedbax._atomic import write_bytes_atomic
 from feedbax._distribution_provenance import DistributionProvenanceError, load_and_verify_provenance
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.strict_json import strict_model_validate_json
@@ -235,10 +236,7 @@ def seal_project_lock(root: Path, snapshot_parent: Path, *, uv: Path) -> Project
                 commit=commit, generated={(project_dir / path.name).as_posix(): path for path in wheels},
                 snapshot_parent=parent,
             ).record
-        cache.parent.mkdir(exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=cache.parent, delete=False) as stream:
-            stream.write(record.model_dump_json().encode())
-        os.replace(stream.name, cache)
+        write_bytes_atomic(cache, record.model_dump_json().encode())
     return ProjectLock(
         project_dir=project_dir.as_posix(), snapshot=record, feedbax=feedbax[0] if feedbax is not None else None,
     )

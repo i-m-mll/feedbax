@@ -29,12 +29,12 @@ from pathlib import Path
 import pickle
 import shutil
 import stat
-import tempfile
 from types import MappingProxyType
 from typing import Any
 
 from pydantic import BaseModel
 
+from feedbax._atomic import write_bytes_atomic
 from feedbax.application.bundle import ApplicationRegistryBundle
 from feedbax.planner.project_plan import RunKey, _PlanWork, _WorkEntry
 
@@ -271,14 +271,7 @@ def _logged(write: Callable[[], None]) -> None:
 
 
 def _write(path: Path, value: object, registered: _Registered) -> None:
-    data = _dumps(value, registered)
-    descriptor, name = tempfile.mkstemp(prefix=".write-", dir=path.parent)
-    try:
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(data)
-        os.replace(name, path)
-    finally:
-        Path(name).unlink(missing_ok=True)
+    write_bytes_atomic(path, _dumps(value, registered), durable=False)
 
 
 def _read(path: Path, registered: _Registered) -> object:

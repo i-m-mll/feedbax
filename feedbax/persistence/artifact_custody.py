@@ -53,7 +53,8 @@ from feedbax.contracts.artifact_custody import (
 )
 from feedbax.contracts.canonical_json import canonical_json_v1_bytes, canonical_json_v2_bytes
 from feedbax.contracts.strict_json import strict_json_loads
-from feedbax.persistence._store_metadata import sync_directory, write_store_metadata
+from feedbax._atomic import sync_directory
+from feedbax.persistence._store_metadata import write_store_metadata
 from feedbax.persistence.store_damage import (
     EVALUATION_DETAIL, ObjectVerificationError, checking_explicitly, clear_damage, inspect_without_recording,
     observe_failure, occurrence, read_damage, record_damage, require_sound,
