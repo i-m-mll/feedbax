@@ -8,7 +8,7 @@ shows, not the Host's other jobs or the submissions it accepted before.
 
 from collections import Counter
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -20,7 +20,7 @@ from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.model_checkpoint import model_replica_array_path
 from feedbax.contracts.project import Project
 from feedbax.contracts.jobs import StudioActivityJob
-from feedbax.host import AdmissionItem, Edge, HostClient
+from feedbax.host import AdmissionItem, Edge, HostClient, ladder
 from feedbax.jobs import JobService, take_custody
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -275,10 +275,9 @@ def test_activity_marks_the_row_a_later_submission_gave_another_request(tmp_path
     with inline_host_at(root) as host:
         (a,) = _admit_rows(host, "a", project, store, [address], actor=False)
         (b,) = _admit_rows(host, "b", project, store, [address], actor=False)
-    with sqlite3.connect(root / "host.sqlite") as database:
+    with closing(sqlite3.connect(root / "host.sqlite")) as database, database:
         database.execute("DROP TABLE address_requests")
-        database.execute("PRAGMA user_version=0")
-    database.close()
+        ladder.STEPS[0](database)
 
     def activity(host):
         rows = JobService(host, new_application_registry_bundle()).activity_snapshot(project=project).rows

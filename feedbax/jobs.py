@@ -136,7 +136,7 @@ type StepGuards = Callable[[str, str], Sequence[Guard]]
 DEFAULT_AUTOMATIC_RUN: AutomaticRun = "no_train"
 
 _LIVE_STATES = frozenset({"queued", "assigned", "running", "stopping"})
-_HOST_ONLY_EVENTS = frozenset({"dependency_bound", "dependency_rejected", "continued", "kept"})
+_HOST_ONLY_EVENTS = frozenset({"dependency_bound", "continued", "kept"})
 _CHECKPOINT_ACTIVITY_EVENTS = frozenset({LIVE_EVALUATE_POINT, DELEGATION_EVENT})
 _ACTIVITY_EVENTS = frozenset(
     {
@@ -2391,8 +2391,7 @@ class JobService(PlanJobReader):
     def _visible_events(
         self, events: list[dict[str, Any]], *, activity: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
-        hidden = {"dependency_rejected"} if activity else {"dependency_rejected", "continued"}
-        visible = [event for event in events if event["kind"] not in hidden]
+        visible = [event for event in events if activity or event["kind"] != "continued"]
         if not visible:
             return [], {}
         ids = tuple(dict.fromkeys(event["job_id"] for event in visible))

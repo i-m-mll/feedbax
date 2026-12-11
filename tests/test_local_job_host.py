@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -116,6 +117,25 @@ with open(os.environ["FEEDBAX_HOST_EVENT_LOG"], "a") as stream:
     release.touch()
     wait_until(lambda: job_row(local_host, dependent.id, "succeeded"))
     wait_until(lambda: job_row(local_host, blocked.id, "blocked"))
+
+
+def test_a_key_published_again_fails_the_job_only_when_its_data_differs(local_host):
+    def publishing(name, *data):
+        lines = "".join(
+            json.dumps({"kind": "publication", "data": {"key": "checkpoint:1"} | item}) + "\n" for item in data
+        )
+        return run_job(name, f"""
+import os
+with open(os.environ["FEEDBAX_HOST_EVENT_LOG"], "a") as stream:
+    stream.write({lines!r})
+""")
+
+    same = publishing("same", {"step": 1}, {"step": 1})
+    different = publishing("different", {"step": 1}, {"step": 2})
+    admit(local_host, "published-again", same, different)
+    assert wait_until(lambda: job_row(local_host, same.id, "succeeded"))
+    failed = wait_until(lambda: job_row(local_host, different.id, "failed"))
+    assert failed["outcome"]["error"]["code"] == "worker_event_protocol"
 
 
 @pytest.mark.parametrize("stop_first", [False, True])
@@ -236,6 +256,7 @@ def test_force_escalates_and_separates_interruption_from_worker_fault(local_host
         f"""
 import os
 import signal
+import sqlite3
 import time
 from pathlib import Path
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -430,6 +451,12 @@ def _bound_edge(host, job_id="consumer"):
     return next(edge["binding"] for edge in row["edges"] if edge.get("authenticated_completion"))
 
 
+def _rejections(host) -> list[tuple[str, str, str, str]]:
+    """The completion candidates the Host rejected, as (job, anchor, candidate, stage), in the order recorded."""
+    with contextlib.closing(sqlite3.connect(host.root / "host.sqlite")) as db:
+        return db.execute("SELECT job, anchor, candidate, stage FROM completion_rejections ORDER BY rowid").fetchall()
+
+
 def test_authenticated_completion_pins_the_explicit_attempt_across_restart(
     local_host,
     tmp_path,
@@ -545,17 +572,10 @@ def test_authenticated_completion_resolves_exact_resume_branches(
     )
 
     def check_rejections(dependents):
-        rejections = [
-            event for event in local_host.events()["events"] if event["kind"] == "dependency_rejected"
-        ]
-        assert [event["job_id"] for event in rejections] == (
-            [dependent.id for dependent in dependents] if rejection_stage is not None else []
+        assert _rejections(local_host) == (
+            [(dependent.id, original.id, first.id, rejection_stage) for dependent in dependents]
+            if rejection_stage is not None else []
         )
-        for event in rejections:
-            assert event["data"]["dependency_job_id"] == original.id
-            assert event["data"]["candidate_job_id"] == first.id
-            assert event["data"]["stage"] == rejection_stage
-            assert event["data"]["error"]["code"] == "dependency_corrupt"
 
     check_rejections((consumer,))
 
@@ -952,19 +972,9 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
         for event in raw["events"]
         if event["job_id"] == consumer.id and event["kind"] == "dependency_bound"
     ] == [pinned]
-    (refusal,) = [
-        event
-        for event in raw["events"]
-        if event["job_id"] == visible_consumer.id and event["kind"] == "dependency_rejected"
-    ]
-    assert refusal["data"]["candidate_job_id"] == mismatched.id
-    assert refusal["data"]["stage"] == "continuation"
-    hidden_history = client.get(
-        "/api/events/history",
-        params={"project": project, "after": refusal["cursor"] - 1, "through": refusal["cursor"]},
-    )
-    assert hidden_history.status_code == 200, hidden_history.text
-    assert hidden_history.json() == {"cursor": refusal["cursor"], "oldest_cursor": 0, "events": []}
+    assert [
+        (candidate, stage) for job, _, candidate, stage in _rejections(host) if job == visible_consumer.id
+    ] == [(mismatched.id, "continuation")]
     history = client.get(
         "/api/events/history", params={"project": project, "after": cursor, "through": raw["head"]}
     )
@@ -985,7 +995,7 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
     assert shown["status"] == "succeeded" and not shown["can_resume"]
     assert shown["progress"]["completed"] == shown["progress"]["total"] == 2
     assert not any(
-        event["kind"] in {"dependency_bound", "dependency_rejected"}
+        event["kind"] == "dependency_bound"
         or {"completion", "completion_error"} & event["data"].keys()
         for event in public
     ), "Detailed history exposed host-only completion evidence."
@@ -1052,7 +1062,6 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
     assert any(f"id: {raw['head']}\nevent: replay_complete\n" in frame for frame in replay)
     assert not any(
         '"kind":"dependency_bound"' in frame
-        or '"kind":"dependency_rejected"' in frame
         or '"completion":' in frame
         or '"completion_error":' in frame
         for frame in replay
