@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from feedbax.planner.compile_counts import Derivation, counting, distinct_arguments
 from feedbax.planner.project_plan import compile_project
+from tests.support.incremental_compile import Incremental
 from tests.support.compile_projects import BRANCHES, CHAIN, branching, shared_rows
 from tests.support.application_registry import application_registries
 
@@ -83,15 +84,15 @@ def test_every_work_stamp_is_data(monkeypatch):
     work = project_plan._work
     stamps = 0
 
-    def stamped(previous, current, kind, key, stamp, inputs, compute):
+    def stamped(previous, current, kind, key, stamp, inputs, reads, compute):
         nonlocal stamps
         stamps += 1
         _Stamp(io.BytesIO(), protocol=pickle.HIGHEST_PROTOCOL).dump(stamp)
-        return work(previous, current, kind, key, stamp, inputs, compute)
+        return work(previous, current, kind, key, stamp, inputs, reads, compute)
 
     monkeypatch.setattr(project_plan, "_work", stamped)
     for project in (shared_rows(2), branching()):
-        memo = project_plan.ProjectPlanMemo()
+        incremental = Incremental()
         for _ in range(2):
-            compile_project(project, application_registries(), memo=memo)
+            incremental(project, application_registries())
     assert stamps and not held

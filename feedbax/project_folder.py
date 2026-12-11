@@ -90,7 +90,7 @@ from feedbax.contracts.jobs import StudioCursor
 from feedbax.planner.compile_session import Advanced, CompiledSteps, CompileSession, CompileState, SessionClosed, StepAt
 from feedbax.planner.kept_compile import KeptCompiles, KeptProject
 from feedbax.planner.project_plan import (
-    CompileShared, ProjectChanges, ProjectPlan, ProjectPlanMemo, RunKey, _Compiler, _PlanWork, advance,
+    CompileShared, ProjectChanges, ProjectPlan, RunKey, _Compiler, _PlanWork, advance,
     compile_project, compiler_authority, open_compiler, project_variants,
 )
 from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic, ResolutionCode, compose_document
@@ -679,7 +679,7 @@ class CompileSessions:
             session.close()
 
 
-class SavedPlanMemo(ProjectPlanMemo):
+class SavedPlanMemo:
     """A project's one compile session, and the states of its recent revisions, most recent last.
 
     A revision asked for is the state that has it while nothing it read has changed since. Otherwise it is advanced
@@ -691,7 +691,6 @@ class SavedPlanMemo(ProjectPlanMemo):
         self, listener: SettledStepsListener | None = None, started: CompileSessions | None = None,
         kept: KeptProject | None = None, advanced: AdvancedListener | None = None,
     ) -> None:
-        super().__init__()
         self.kept = kept
         """The project's work kept on disk, which a state opened from nothing starts from when this process has none."""
         self.lock = Lock()
@@ -704,11 +703,13 @@ class SavedPlanMemo(ProjectPlanMemo):
         self._session: CompileSession | None = None
         self._shared = CompileShared()
 
-    def _begin(self, authority: tuple[object, ...]) -> tuple[int, _PlanWork | None]:
-        ticket, work = super()._begin(authority)
+    def work(self, registries: ApplicationRegistryBundle) -> _PlanWork | None:
+        """The latest state's work as of its last step published, if compiled by the same code and registries: what
+        a compile of an unsaved edit reuses, and publishes nothing to."""
         latest = next(reversed(self.states.values()), None)
-        newer = latest.state.current_work() if latest is not None and latest.settle.authority == authority else None
-        return ticket, newer or work
+        if latest is None or latest.settle.authority != compiler_authority(registries):
+            return None
+        return latest.state.current_work()
 
     def _told(self, compiled: CompiledSteps) -> None:
         settle = self._settles.get(compiled.session)
@@ -982,7 +983,7 @@ def _saved_state(
     problems = package_problems(packages, text.root)
 
     def open() -> _Compiler:
-        work = memo._begin(authority)[1]
+        work = memo.work(registries)
         if kept is not None:
             kept.bind(text.root, registries)
             if work is None:
@@ -2328,7 +2329,7 @@ class ProjectFolder:
         saved = self._compile(location, text, steps=edit.steps)
         plan = compile_project(
             edit.apply(text.project, saved.plan), self.registries, readers=saved.readers,
-            memo=self.plan_memo(location.project_id), steps=edit.steps,
+            previous=self.plan_memo(location.project_id).work(self.registries), steps=edit.steps,
             packages=package_problems(self.packages, text.root),
         )
         return replace(saved, plan=plan)

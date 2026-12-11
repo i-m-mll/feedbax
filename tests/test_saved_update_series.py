@@ -399,7 +399,7 @@ def test_a_train_saves_exactly_the_updates_its_rule_states_and_its_last(inline_h
 # Catches a cadence counted from a continuation's start instead of the absolute update clock, and a step without a
 # rule that stops saving every 100 updates.
 def test_plan_states_the_updates_each_train_saves_on_the_absolute_clock():
-    from feedbax.planner.project_plan import ProjectPlanMemo, compile_project
+    from feedbax.planner.project_plan import compile_project
 
     raw = definition([{"every": 2}])
     del raw["steps"]["train"]["base"]["inline"]["training_config"]["checkpoints"]
@@ -415,7 +415,7 @@ def test_plan_states_the_updates_each_train_saves_on_the_absolute_clock():
             {"path": "training_config.n_batches", "op": "replace", "value": 270},
         ]}],
     }
-    plan = compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
+    plan = compile_project(Project.model_validate(raw), application_registries())
     saved = {row.key.step: row.train.saved_updates for row in plan.rows if row.train is not None}
     assert saved == {"train": (0, 100, 200, 250), "successor": (300, 400, 500, 520)}
 

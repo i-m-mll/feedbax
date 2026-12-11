@@ -49,7 +49,7 @@ def preview_plan(
     """Compile an edited project, reusing the saved revision's compiler work for what the edit leaves unchanged."""
     return compile_project(
         project, folders.registries, readers=settled.readers, source_runs=source_runs, capture_sources=capture_sources,
-        memo=folders.plan_memo(settled.project_id),
+        previous=folders.plan_memo(settled.project_id).work(folders.registries),
     )
 
 

@@ -9,7 +9,6 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import cache, cached_property, partial
 from itertools import chain, count
-from threading import Lock
 from types import EllipsisType, MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast, get_args
 
@@ -3186,8 +3185,7 @@ class _PlanReads:
     """What a compile reads through its input readers, recorded on the work that read it.
 
     Every read is recorded in each open frame, innermost to outermost: the entries being computed and the step being
-    compiled. A read made with no frame open, as a run's definition is composed, must be one its step's record
-    holds. A recorded read is verified by reading it again, each once per compile: a file by its present observation,
+    compiled. A read made with no frame open must be one the finished step's part names, as `named` states. A recorded read is verified by reading it again, each once per compile: a file by its present observation,
     a Store reader by its value. A reader of `PINNED_READERS` is recorded only when it fails, with the asset files a
     success would recover from."""
 
@@ -3195,7 +3193,9 @@ class _PlanReads:
         self.files = readers.files
         self._readers = readers.inputs()
         self.frames: list[dict[PlanRead, _Observed]] = []
-        self._expected: Collection[PlanRead] | None = None
+        self._expected: PartReads | None = None
+        self.recorded = False
+        """Whether the compile's readers record what they read."""
         self._observed: dict[PlanRead, _Observed] = {}
         self._located: dict[str, FileRead] = {}
 
@@ -3203,6 +3203,7 @@ class _PlanReads:
         """``readers`` with each input reader recording what it reads."""
         if self._readers.keys() & (FILE_READERS | PINNED_READERS) and self.files is None:
             raise AssertionError("A compile that keeps its work reads files only through readers that name them.")
+        self.recorded = True
         return replace(readers, **{
             kind: partial(self._read_file if kind in FILE_READERS else self._read_store, kind, reader)
             for kind, reader in self._readers.items()
@@ -3219,13 +3220,15 @@ class _PlanReads:
             self.frames.pop()
 
     @contextmanager
-    def within(self, record: Collection[PlanRead]) -> Iterator[None]:
-        """Reads made with no frame open, each of which ``record`` must hold."""
-        self._expected = record
+    def named(self, reads: PartReads) -> Iterator[None]:
+        """Reads made for a finished step, each of which its part's ``reads`` must name, and none recorded in a frame
+        open for another step."""
+        frames, expected = self.frames, self._expected
+        self.frames, self._expected = [], reads
         try:
             yield
         finally:
-            self._expected = None
+            self.frames, self._expected = frames, expected
 
     def record(self, reads: Iterable[tuple[PlanRead, _Observed]]) -> None:
         """Record ``reads`` in every open frame, as work that made them is used."""
@@ -3251,7 +3254,10 @@ class _PlanReads:
         return self._observed[read]
 
     def _made(self, read: PlanRead, observed: _Observed) -> None:
-        if not self.frames and (self._expected is None or read not in self._expected):
+        if not self.frames and (
+            (expected := self._expected) is None
+            or read not in (expected.store if isinstance(read, tuple) else expected.files)
+        ):
             raise AssertionError(f"{read!r} was read outside every step, and no step's record holds it.")
         self._observed.setdefault(read, observed)
         self.record(((read, observed),))
@@ -3289,30 +3295,6 @@ class _PlanReads:
         if kind not in PINNED_READERS:
             self._made(read, value)
         return value
-
-
-class ProjectPlanMemo:
-    """Process-local compiler work for one project's most recent read."""
-
-    def __init__(self) -> None:
-        self._lock = Lock()
-        self._work = _PlanWork()
-        self._authority: tuple[object, ...] = ()
-        self._started = 0
-        self._published = 0
-
-    def _begin(self, authority: tuple[object, ...]) -> tuple[int, _PlanWork | None]:
-        """A ticket for a compile, and the work published under ``authority`` if any."""
-        with self._lock:
-            self._started += 1
-            return self._started, self._work if self._authority == authority else None
-
-    def _publish(self, ticket: int, authority: tuple[object, ...], work: _PlanWork) -> None:
-        with self._lock:
-            if ticket > self._published:
-                self._published = ticket
-                self._authority = authority
-                self._work = work
 
 
 def compiler_authority(registries: ApplicationRegistryBundle) -> tuple[object, ...]:
@@ -4198,7 +4180,9 @@ class _Compiler:
             fields = self._set_fields[at] = step_set_fields(self.variants[variant].steps, step)
         return fields
 
-    def definition_template(self, variant: str, step: str) -> StepComposition | ProjectDiagnostic:
+    def definition_template(
+        self, variant: str, step: str, read_document: Callable[[str], Document | None] | None = None,
+    ) -> StepComposition | ProjectDiagnostic:
         at = (variant, step)
         if at not in self.definition_templates:
             row = self.variant_rows[variant]
@@ -4206,12 +4190,11 @@ class _Compiler:
                 applied = self.apply_variant(row, track=True)
                 assert not isinstance(applied, ProjectDiagnostic)
                 _, self.variant_sources[variant] = applied
-            part = self.parts.get(at)
-            with self.plan_reads.within((*part.reads.files, *part.reads.store) if part is not None else ()):
-                template = compose_step(
-                    self.variants[variant], step, readers=self.readers, track_sources=True,
-                    variant_sources=self.variant_sources.get(variant), inline_origin=self.inline_origin,
-                )
+            template = compose_step(
+                self.variants[variant], step, readers=self.readers, track_sources=True,
+                variant_sources=self.variant_sources.get(variant), inline_origin=self.inline_origin,
+                read_document=read_document,
+            )
             self.definition_templates[at] = template if isinstance(template, ProjectDiagnostic) else template.composition
         return self.definition_templates[at]
 
@@ -4639,13 +4622,13 @@ class _Compiler:
 
     def project_definition(
         self, key: RunKey, row: ExpandedRow, inputs: Mapping[str, tuple[PlannedInput, ...]],
-        *, composition: StepComposition | None = None,
+        *, composition: StepComposition | None = None, read_document: Callable[[str], Document | None] | None = None,
     ) -> SelectedRunDefinition | None:
         if composition is None:
-            composition = self.definition_template(key.variant, key.step)
+            composition = self.definition_template(key.variant, key.step, read_document)
         if isinstance(composition, ProjectDiagnostic):
             return None
-        resolved = self.resolve_row(composition, key, row, None, sources=True, check_requires=False)
+        resolved = self.resolve_row(composition, key, row, read_document, sources=True, check_requires=False)
         if isinstance(resolved, ProjectDiagnostic) or resolved.sources is None:
             return None
         sources = {f"/payload{path}": source for path, source in resolved.sources.items()}
@@ -6507,15 +6490,34 @@ class _Compiler:
             self.definition_rows[key] = _DefinitionInputs(row, dict(inputs))
 
     def run_definition(self, key: RunKey) -> SelectedRunDefinition | None:
+        """The run's definition, composed once. On a finished step of a compile that records its reads, each document,
+        file and Store read it makes must be one the step's part names: the definition is carried with the part, and a
+        read the part does not name would leave it stale."""
         if key not in self.definition_rows:
             return None
         if key not in self.definitions:
-            self.definitions[key] = self._run_definition(key)
+            at = key.variant, key.step
+            part = self.parts.get(at)
+            if part is None or not self.plan_reads.recorded:
+                self.definitions[key] = self._run_definition(key)
+            else:
+                documents = self.variants[key.variant].documents
+                authored = part.reads.authored
+
+                def read_document(name: str) -> Document | None:
+                    if ("document", name) not in authored:
+                        raise AssertionError(f"The definition of {key!r} read document {name!r}, which its step's part does not name.")
+                    return documents.get(name)
+
+                with self.plan_reads.named(part.reads):
+                    self.definitions[key] = self._run_definition(key, read_document)
         return self.definitions[key]
 
-    def _run_definition(self, key: RunKey) -> SelectedRunDefinition | None:
+    def _run_definition(
+        self, key: RunKey, read_document: Callable[[str], Document | None] | None = None,
+    ) -> SelectedRunDefinition | None:
         inputs = self.definition_rows[key]
-        if (definition := self.project_definition(key, inputs.row, inputs.bindings)) is None:
+        if (definition := self.project_definition(key, inputs.row, inputs.bindings, read_document=read_document)) is None:
             return None
         subjects = inputs.bindings.get("subject", ())
         if self.steps[key.variant, key.step].kind == "evaluate" and len(subjects) == 1:
@@ -8452,7 +8454,7 @@ def compile_project(
     *,
     readers: BaseReaders = BaseReaders(),
     source_runs: Iterable[RunKey] = (),
-    memo: ProjectPlanMemo | None = None,
+    previous: _PlanWork | None = None,
     capture_sources: bool = False,
     retain_definitions: bool = False,
     steps: Collection[tuple[str, str]] | None = None,
@@ -8460,32 +8462,29 @@ def compile_project(
 ) -> ProjectPlan:
     """Plan static requests and value sources with the application's declaration registries.
 
-    With ``steps``, the plan holds only those steps and the steps they read, and the compile publishes nothing to
-    ``memo``: its work covers only part of the project.
+    With ``previous``, each entry of it whose recorded reads still read the same is reused; a compile that captures
+    sources, or reads per run, reuses nothing. With ``steps``, the plan holds only those steps and the steps they read.
     """
-    if capture_sources or memo is None or readers.run is not None:
-        return _Compiler(
+    if previous is None or capture_sources or readers.run is not None:
+        compiler = _Compiler(
             project, replace(readers, **{kind: cache(reader) for kind, reader in readers.inputs().items()}),
             source_runs, registries, capture_sources=capture_sources, retain_definitions=retain_definitions,
             packages=packages,
-        ).plan()
-    authority = compiler_authority(registries)
-    ticket, previous = memo._begin(authority)
-    compiler = open_compiler(
-        project, readers, registries, previous, source_runs=source_runs, retain_definitions=retain_definitions,
-        packages=packages,
-    )
-    if steps is not None:
+        )
+    else:
+        compiler = open_compiler(
+            project, readers, registries, previous, source_runs=source_runs, retain_definitions=retain_definitions,
+            packages=packages,
+        )
+    if steps is None:
+        plan = compiler.plan()
+    else:
         with collect_less_often():
             compiler.prepare()
             for at in steps:
                 compiler.step(*at, ())
             plan = compiler.snapshot()
-        compiler.previous = None
-        return plan if retain_definitions else plan.with_definitions(compiler.wanted_sources)
-    plan = compiler.plan()
-    if authority == compiler_authority(registries):
-        memo._publish(ticket, authority, compiler.work)
+        plan = plan if retain_definitions else plan.with_definitions(compiler.wanted_sources)
     compiler.previous = None
     return plan
 

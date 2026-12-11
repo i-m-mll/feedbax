@@ -6,7 +6,7 @@ import pytest
 from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.project import Project
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
-from feedbax.planner.project_plan import BlockedRow, PlannedRun, ProjectPlanMemo, RunKey, compile_project
+from feedbax.planner.project_plan import BlockedRow, PlannedRun, RunKey, compile_project
 from feedbax.contracts.project_resolution import ResolutionCode
 from feedbax.contracts.project_sources import pointer
 from feedbax.studio.library import first_train_task
@@ -25,7 +25,7 @@ from tests.support.blocked_inputs import BAD_LINEAR, one_bad_train_row
 
 
 def test_one_bad_train_row_blocks_only_the_evaluate_row_that_reads_it():
-    plan = compile_project(Project.model_validate(one_bad_train_row()), application_registries(), memo=ProjectPlanMemo())
+    plan = compile_project(Project.model_validate(one_bad_train_row()), application_registries())
     bad = RunKey("default", "train", "rate=low")
     (train,) = [row for row in plan.rows if row.key == bad]
     assert isinstance(train, PlannedRun) and train.admission_problem is not None
@@ -51,7 +51,7 @@ def test_an_evaluate_of_an_unadmissible_train_keeps_its_own_problem():
     original = controller["wires"]["read"]
     original["target"], output = _end("passthrough", "input"), original["target"]
     controller["wires"]["read-output"] = {"source": _end("passthrough", "output"), "target": output}
-    plan = compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
+    plan = compile_project(Project.model_validate(raw), application_registries())
     (train,) = [run for run in plan.runs if run.key.step == "train"]
     assert train.admission_problem is not None and "no enabled terms" in train.admission_problem.detail
     problems = [problem for problem in plan.diagnostics if problem.step == "baseline"]
@@ -99,7 +99,7 @@ def _at(at: int, *, origin: int = 0):
         }
         source = "successor"
     raw["steps"]["baseline"]["inputs"]["subject"] = {"step": source, "checkpoint": {"at": at}}
-    return compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
+    return compile_project(Project.model_validate(raw), application_registries())
 
 
 def test_a_checkpoint_in_the_subjects_range_plans_and_is_demanded_of_the_train():
@@ -126,7 +126,7 @@ def test_a_blocked_evaluate_still_reports_an_update_outside_its_train():
     raw = one_bad_train_row()
     raw["steps"]["train"]["base"]["inline"]["training_config"]["n_batches"] = 4
     raw["steps"]["baseline"]["inputs"]["subject"]["checkpoint"] = {"at": 9}
-    plan = compile_project(Project.model_validate(raw), application_registries(), memo=ProjectPlanMemo())
+    plan = compile_project(Project.model_validate(raw), application_registries())
     blocked = next(row for row in plan.rows if isinstance(row, BlockedRow))
     problems = {
         (problem.code, problem.path) for problem in plan.diagnostics

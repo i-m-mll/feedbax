@@ -19,7 +19,6 @@ from feedbax.planner.project_plan import (
     ElementChange,
     ElementKey,
     PlannedAnalyzeRun,
-    ProjectPlanMemo,
     RunKey,
     compile_project,
     diff_analyze_elements,
@@ -37,6 +36,7 @@ from tests.support.managed_train_fixture import managed_evaluation_step
 from tests.support.project_analyze_plan import _conditions, _operations, _project
 from tests.support.saved_project import save_project
 from tests.support.refusals import placed
+from tests.support.incremental_compile import Incremental
 
 
 _KEY = RunKey("default", "analyze", "default")
@@ -387,12 +387,12 @@ def test_managed_wire_review_uses_plan_ports_without_writing_a_draft():
 def test_element_edit_and_upstream_attribution_leave_independent_requests_equal():
     project = _project()
     operations = _operations()
-    memo = ProjectPlanMemo()
-    original = compile_project(project, application_registries(operations=operations), memo=memo)
+    incremental = Incremental()
+    original = incremental(project, application_registries(operations=operations))
     edited = deepcopy(project)
     with editing(edited, "velocity-analysis") as analysis:
         analysis["operations"]["summarize"]["params"]["bounds_scale"] = 2.0
-    revised = compile_project(edited, application_registries(operations=operations), memo=memo)
+    revised = incremental(edited, application_registries(operations=operations))
     assert revised == compile_project(edited, application_registries(operations=operations))
     assert revised.runs == original.runs
     align, summary, figure = (ElementKey(_KEY, name) for name in ("align", "summarize", "profile"))
@@ -403,7 +403,7 @@ def test_element_edit_and_upstream_attribution_leave_independent_requests_equal(
     }
     with editing(edited, "velocity-figure") as payload:
         payload["theme"] = "plotly_dark"
-    figure_edit = compile_project(edited, application_registries(operations=operations), memo=memo)
+    figure_edit = incremental(edited, application_registries(operations=operations))
     assert diff_analyze_elements(revised, figure_edit) == {
         align: ElementChange("unchanged"),
         summary: ElementChange("unchanged"),
@@ -420,9 +420,9 @@ def test_named_figure_matches_inline_and_variant_edit_reaches_both_views():
         views["inline"]["figure"] = thaw_json(project.documents["velocity-figure"].payload)
     project.sweep = Sweep.model_validate({"rows": {"base": {}, "dark": {}}})
     operations = _operations()
-    memo = ProjectPlanMemo()
+    incremental = Incremental()
     base, dark = (RunKey(variant, "analyze", "default") for variant in ("base", "dark"))
-    initial = compile_project(project, application_registries(operations=operations), source_runs=(base, dark), memo=memo)
+    initial = incremental(project, application_registries(operations=operations), source_runs=(base, dark))
     assert not initial.diagnostics
     keys = {ElementKey(row, view) for row in (base, dark) for view in views}
     (request_id,) = {initial.elements[key].request_id for key in keys}
@@ -460,7 +460,7 @@ def test_named_figure_matches_inline_and_variant_edit_reaches_both_views():
     project.sweep = Sweep.model_validate({"rows": {
         "base": {}, "dark": {"patches": {"documents.velocity-figure.payload.theme": {"value": "plotly_dark"}}},
     }})
-    revised = compile_project(project, application_registries(operations=operations), source_runs=(base, dark), memo=memo)
+    revised = incremental(project, application_registries(operations=operations), source_runs=(base, dark))
     assert not revised.diagnostics and revised.runs == initial.runs
     assert revised == compile_project(project, application_registries(operations=operations), source_runs=(base, dark))
     changes = diff_analyze_elements(initial, revised)
@@ -513,11 +513,11 @@ def test_installed_figure_template_shares_identity_with_its_inline_figure():
     )
     bundle = new_application_registry_bundle()
     bundle.seal()
-    memo = ProjectPlanMemo()
+    incremental = Incremental()
 
     def plan():
-        return compile_project(
-            project, bundle, memo=memo,
+        return incremental(
+            project, bundle,
         )
 
     def figure(payload):
