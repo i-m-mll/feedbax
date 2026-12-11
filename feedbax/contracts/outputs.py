@@ -16,8 +16,9 @@ from feedbax.contracts.method_checkpoint import TRAIN_METRIC_HISTORY_MEDIA_TYPE
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
 from feedbax.contracts.request_refs import RequestId, RequestKind
 
-type ItemNaming = Literal["one", "by_update"]
-"""``one``: a single item. ``by_update``: one item per saved update; a receipt lists the last."""
+type ItemNaming = Literal["one", "by_update", "by_field"]
+"""``one``: a single item. ``by_update``: one item per saved update; a receipt lists the last. ``by_field``: one
+dataset per recorded field, named by its key, and ``summary``; a reader that selects no item reads them joined."""
 
 @dataclass(frozen=True)
 class Output:
@@ -46,7 +47,7 @@ OUTPUTS: Mapping[RequestKind, KindOutputs] = {
         Output("checkpoint", MODEL_TREE_MEDIA_TYPE, items="by_update", item="model"),
         Output("metrics", TRAIN_METRIC_HISTORY_MEDIA_TYPE),
     )),
-    "evaluate": KindOutputs((Output("states", DATASET_MEDIA_TYPE, item="states"),)),
+    "evaluate": KindOutputs((Output("states", DATASET_MEDIA_TYPE, items="by_field"),)),
     "synthesize": KindOutputs((Output("model", MODEL_TREE_MEDIA_TYPE, item="model"),), "operation", True),
     "analyze": KindOutputs((), "operation", True),
     "render": KindOutputs((), "document", True),
@@ -79,6 +80,12 @@ def reads_as_dataset(request: RequestId, role: str) -> bool:
     Train's metrics."""
     output = declared_output(request, role)
     return output is not None and output.media_type in (DATASET_MEDIA_TYPE, TRAIN_METRIC_HISTORY_MEDIA_TYPE)
+
+
+def joins_items(request: RequestId, role: str) -> bool:
+    """Whether a reader of output ``role`` of ``request`` that selects no item reads all its items joined."""
+    output = declared_output(request, role)
+    return output is not None and output.items == "by_field"
 
 
 def produces_model(kind: RequestKind) -> bool:

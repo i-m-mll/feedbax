@@ -285,7 +285,7 @@ def test_saved_grouped_best_binds_and_freezes_each_group(inline_host, tmp_path, 
     every_condition = decoded.spec.model_copy(update={"params": decoded.spec.params | {"trial_set": {"kind": "every_condition"}}})
     with pytest.raises(ValueError, match="authored selection"):
         evaluation_subject_objects(view.store, replace(decoded, spec=every_condition), decoded.inputs["subject"][0], bound)
-    with jobs.read_evaluation_result(store=saved.store_path, job_id=ids[ranked.key]).open_states() as states:
+    with jobs.read_evaluation_result(store=saved.store_path, job_id=ids[ranked.key]).open() as states:
         assert states.data("trial").tolist() == trial_ids == list(ranked.evaluation_trials)
 
     attempts = [ids[run.key] for run in reversed(tuple(ranks.values()))]

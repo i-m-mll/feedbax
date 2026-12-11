@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from collections.abc import Collection, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -213,7 +213,7 @@ def verify_rollout_trial_axis(
     from feedbax.persistence.dataset import open_stored_dataset
 
     if descriptor is None:
-        with open_stored_dataset(store, states_ref(manifest)) as dataset:
+        with open_stored_dataset(store, summary_ref(manifest)) as dataset:
             descriptor = dataset.descriptor
     trials = recorded_rollout_trials(binding)
     if trials:
@@ -551,25 +551,52 @@ def verify_evaluation_receipt(
     raise ValueError("Evaluate binding names no Train subject")
 
 
-def states_ref(manifest: EvaluationRunManifest) -> DatasetProductRef:
-    (artifact,) = (item for item in manifest.artifacts if item.role == "states")
-    if artifact.media_type != STATES_MEDIA_TYPE or artifact.storage_backend != "feedbax-cas":
-        raise ValueError("Evaluation states do not name a safetensors object in custody.")
-    return DatasetProductRef(
-        content=ContentRef(sha256=artifact.sha256, size=artifact.size_bytes),
-        descriptor_sha256=artifact.metadata["descriptor_sha256"],
-    )
+def states_refs(manifest: EvaluationRunManifest) -> dict[str, DatasetProductRef]:
+    """The run's outputs by name: ``summary`` first, then one per recorded field."""
+    refs = {}
+    for artifact in manifest.artifacts:
+        if artifact.role != "states":
+            continue
+        if artifact.media_type != STATES_MEDIA_TYPE or artifact.storage_backend != "feedbax-cas":
+            raise ValueError("Evaluation states do not name a safetensors object in custody.")
+        if refs.setdefault(artifact.logical_name, DatasetProductRef(
+            content=ContentRef(sha256=artifact.sha256, size=artifact.size_bytes),
+            descriptor_sha256=artifact.metadata["descriptor_sha256"],
+        )).content.sha256 != artifact.sha256:
+            raise ValueError("Evaluation states name an output twice.")
+    if next(iter(refs), None) != "summary":
+        raise ValueError("Evaluation states do not begin with their summary.")
+    return refs
 
 
-def states_product(manifest: EvaluationRunManifest):
-    """Project the manifest's exact dataset to the shared typed Store product."""
+def summary_ref(manifest: EvaluationRunManifest) -> DatasetProductRef:
+    """The run's totals, index coordinates and attributes."""
+    return states_refs(manifest)["summary"]
+
+
+def states_products(manifest: EvaluationRunManifest):
+    """Project the manifest's outputs to the shared typed Store products."""
     from feedbax.contracts.effective_success import Product
 
-    states = states_ref(manifest)
-    return Product(
-        name="states", content=states.content.model_copy(update={"media_type": STATES_MEDIA_TYPE}),
-        descriptor={"descriptor_sha256": states.descriptor_sha256},
+    return tuple(
+        Product(
+            name=name, content=ref.content.model_copy(update={"media_type": STATES_MEDIA_TYPE}),
+            descriptor={"descriptor_sha256": ref.descriptor_sha256},
+        )
+        for name, ref in states_refs(manifest).items()
     )
+
+
+@contextmanager
+def open_states(
+    store: ImmutableArtifactBlobProvider, refs: Mapping[str, DatasetProductRef], *, verify: bool = False,
+) -> Iterator[Dataset]:
+    """The named outputs of one run, joined into one dataset whose fields are read lazily."""
+    from feedbax.dataset import Dataset
+    from feedbax.persistence.dataset import open_stored_dataset
+
+    with ExitStack() as stack:
+        yield Dataset.join([stack.enter_context(open_stored_dataset(store, ref, verify=verify)) for ref in refs.values()])
 
 
 def _evaluation_model_document(
@@ -639,17 +666,20 @@ class EvaluationResult:
 
     @property
     def size_bytes(self) -> int:
-        return states_ref(self._manifest()).content.size
+        return sum(ref.content.size for ref in states_refs(self._manifest()).values())
 
     @contextmanager
-    def open_states(self, *, verify: bool = False) -> Iterator[Dataset]:
-        """Read Store-owned slices, or authenticate selected tensors on request."""
-        from feedbax.persistence.dataset import open_stored_dataset
-
+    def open(self, names: Collection[str] | None = None, *, verify: bool = False) -> Iterator[Dataset]:
+        """The run's outputs joined into one dataset: the named ones with ``summary``, or all of them. Reads
+        Store-owned slices, or authenticates selected tensors on request."""
         store = ImmutableArtifactBlobProvider(self._root)
         manifest, params, _ = self._verified_manifest(store)
-        ref = states_ref(manifest)
-        with open_stored_dataset(store, ref, verify=verify) as dataset:
+        refs = states_refs(manifest)
+        if names is not None:
+            if missing := set(names) - refs.keys():
+                raise ValueError(f"This Evaluate records no field {min(missing)!r}.")
+            refs = {name: ref for name, ref in refs.items() if name == "summary" or name in names}
+        with open_states(store, refs, verify=verify) as dataset:
             if dataset.descriptor.schema_id != params.states_schema:
                 raise ValueError("Evaluation receipt names an incompatible states schema.")
             yield dataset
@@ -665,7 +695,7 @@ class EvaluationResult:
 
     def recorded_pose_addresses(self, components: ComponentRegistry) -> frozenset[str]:
         """Identify the retained state samples and their derived planar point addresses."""
-        with self.open_states() as dataset:
+        with self.open() as dataset:
             variables = dataset.descriptor.variables
             return frozenset(
                 retained_model_address(name).to_text()
@@ -683,7 +713,7 @@ class EvaluationResult:
         from feedbax.execution.trial_record import aggregate_trials, shared_trial_records
 
         trial = show.id if isinstance(show, ReplayTrial) else None
-        with self.open_states() as dataset:
+        with self.open() as dataset:
             replicates = dataset.descriptor.dimensions.get(REPLICATE_DIM)
             if replicates is not None:
                 if replicate is None:
@@ -783,7 +813,7 @@ class EvaluationResult:
             raise ValueError("Evaluate checkpoint publications and gaps do not cover the saved rule.")
         condition = None
         trials = ()
-        with self.open_states() as dataset:
+        with self.open() as dataset:
             if dataset.data("update").tolist() != updates:
                 raise ValueError("Evaluate dataset updates differ from its checkpoint publications.")
             points = []

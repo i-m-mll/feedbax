@@ -258,7 +258,7 @@ def test_saved_evaluates_use_their_own_trials_and_the_placing_trains_weights(inl
         )
         assert direct.objective is not None and direct.history is not None
         result = jobs.read_evaluation_result(store=snapshot.store_path, job_id=job.job_id)
-        with result.open_states() as states:
+        with result.open() as states:
             assert tuple(states.data("trial")) == trial_ids
             velocity = states.data("/v1/model/state/plant/effector~1velocity")[0, 0]
             np.testing.assert_allclose(velocity, direct.history["velocity"], rtol=2e-5, atol=1e-7)

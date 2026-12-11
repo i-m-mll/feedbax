@@ -14,7 +14,7 @@ from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.task_document import SetInterventionKey
 from feedbax.host.light_jobs import dataset_member
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.dataset import open_stored_dataset
+from feedbax.persistence.canonical_evaluate import open_states
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -98,7 +98,9 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(inline_ho
         return store, SuccessView(store).read_success(ContentObjectRef.model_validate(job["outcome"]["store_success"])).receipt
 
     def rollout(store, accepted, *, checkpoint=None):
-        with open_stored_dataset(store, dataset_member(accepted.products["states"][0])) as data:
+        with open_states(store, {
+            item.name: dataset_member(item) for item in accepted.products["states"]
+        }) as data:
             result = {}
             for name, variable in {**data.descriptor.coords, **data.descriptor.variables}.items():
                 if name == "checkpoint":

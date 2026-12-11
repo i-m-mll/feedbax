@@ -19,7 +19,7 @@ from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE, SemanticModelEncoding
 from feedbax.contracts.model_input import INITIAL_MODEL_MEDIA_TYPE, OBJECTIVE_INPUT_MEDIA_TYPE, TASK_INPUT_MEDIA_TYPE
 from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE
-from feedbax.contracts.outputs import OUTPUTS, declared_output, kind_of
+from feedbax.contracts.outputs import OUTPUTS, declared_output, joins_items, kind_of
 from feedbax.contracts.rollout import ResolvedRolloutBinding, ResolvedRolloutMember
 from feedbax.contracts.request_identity import DecodedRequest, decode_request, effective_binding_id
 from feedbax.contracts.request_refs import (
@@ -577,24 +577,35 @@ def select_success_product(reference: ProductRef, receipt: Success) -> ReceiptPr
             )
 
 
-def select_bound_product(
+def select_success_products(reference: ProductRef, receipt: Success) -> tuple[ReceiptProduct, ...]:
+    """The items a reference reads: every item of an output read joined when it selects none, else its one member."""
+    if reference.select is None and joins_items(reference.request_id, reference.role):
+        members = receipt.products.get(reference.role)
+        if receipt.request.id != reference.request_id or not members:
+            raise ValueError(f"Receipt does not supply {reference.request_id}/{reference.role}")
+        return members
+    return (select_success_product(reference, receipt),)
+
+
+def select_bound_products(
     request: DecodedRequest,
     reference: ProductRef,
     receipt: Success,
-) -> tuple[ReceiptProduct, CheckpointOccurrenceRef | None]:
-    """Project the selected occurrence according to the consuming request."""
-    product = select_success_product(reference, receipt)
+) -> tuple[tuple[ReceiptProduct, ...], CheckpointOccurrenceRef | None]:
+    """The items a consuming request reads, with the selected occurrence projected according to it."""
+    products = select_success_products(reference, receipt)
     spec = request.spec
     if reference.role != "checkpoint" or not isinstance(spec, DocumentTrainingRequestSpec):
-        return product, None
+        return products, None
+    (product,) = products
     occurrence = receipt.continuation
     if occurrence is None or not isinstance(product, Product) or product.name != "model":
         raise ValueError("Selected Train checkpoint has no authenticated model occurrence")
     if (policy := spec.continuation) is None:
-        return product, occurrence.provenance
+        return products, occurrence.provenance
     if occurrence.clock.completed_updates != policy.source_completed_updates:
         raise ValueError("Selected checkpoint differs from the authored continuation boundary")
     if policy.state == "preserve" and occurrence.state.method_key != spec.method:
         raise ValueError("Carrying training state requires the same method")
     encoding = occurrence.project(SemanticModelEncoding.model_validate(product.descriptor), policy)
-    return product.model_copy(update={"descriptor": encoding.model_dump(mode="json")}), occurrence.provenance
+    return (product.model_copy(update={"descriptor": encoding.model_dump(mode="json")}),), occurrence.provenance

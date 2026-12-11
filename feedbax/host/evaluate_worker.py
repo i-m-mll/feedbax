@@ -85,6 +85,7 @@ if TYPE_CHECKING:
     from feedbax.contracts.training import DocumentTrainingRequestSpec, TrialDocuments
     from feedbax.contracts.trial_bindings import InputDriver
     from feedbax.dataset import Dataset
+    from feedbax.execution.evaluation_fields import EvaluationFields
     from feedbax.runtime.graph import Graph
     from feedbax.runtime.raw_state import RawStateLayout
     from feedbax.execution.trial_execution import TrialEvaluation
@@ -382,6 +383,24 @@ def _prepare_synthesized_rollout(
     )
 
 
+def rollout_fields(
+    prepared: PreparedRollout, params: RolloutParameters, update_axis: UpdateAxis | None,
+) -> EvaluationFields:
+    """The fields a run of ``prepared`` records."""
+    from feedbax.execution.evaluation_fields import declare_evaluation_fields
+    from feedbax.contracts.task_document import TaskDocument
+
+    paired, variant = prepared.paired, prepared.variant
+    return declare_evaluation_fields(
+        paired.execution.task, params.states_schema, update_axis,
+        documented_task=variant.task if isinstance(variant.task, TaskDocument) else None,
+        trials=prepared.member.trials, objective=paired.objective,
+        places=prepared.scorer.places, scope=paired.signal_scope, raw_states=params.retention == "raw_states",
+        model_states=tuple(value.field for value in prepared.layout.values), model_outputs=paired.rollout_outputs,
+        kept=None if isinstance(params.retention, str) else params.retention,
+    )
+
+
 def rollout_dataset(
     prepared: PreparedRollout, evaluated: TrialEvaluation, params: RolloutParameters,
     *, update_axis: UpdateAxis | None = "checkpoint",
@@ -392,7 +411,6 @@ def rollout_dataset(
     from feedbax.contracts.authored_canonical import canonical_sha256
     from feedbax.contracts.rollout_dataset import term_field
     from feedbax.dataset import Dataset, Variable
-    from feedbax.execution.evaluation_fields import declare_evaluation_fields
     from feedbax.persistence.evaluation_trial_records import trial_dataset_fields
     from feedbax.contracts.task_document import TaskDocument
 
@@ -402,13 +420,7 @@ def rollout_dataset(
     assert evaluated.history is not None
     leading = rollout_leading(update_axis)
     document = variant.task if isinstance(variant.task, TaskDocument) else None
-    declaration = declare_evaluation_fields(
-        paired.execution.task, params.states_schema, update_axis,
-        documented_task=document, trials=prepared.member.trials, objective=paired.objective,
-        places=prepared.scorer.places, scope=paired.signal_scope, raw_states=params.retention == "raw_states",
-        model_states=tuple(value.field for value in layout.values), model_outputs=paired.rollout_outputs,
-        kept=None if isinstance(params.retention, str) else params.retention,
-    )
+    declaration = rollout_fields(prepared, params, update_axis)
 
     variables, state_coordinates = {}, {}
     if layout.values:
@@ -647,6 +659,7 @@ def _series_dataset(
     from feedbax.mapped_call import Admission
 
     datasets, summaries, resolved_members, objectives = [], [], [], set()
+    prepared = None
     executables, admission = RolloutExecutables(), Admission()
     with progress.counting(len(members)) if len(members) > 1 else nullcontext() as checkpoints:
         for coordinate, prepare in members:
@@ -684,7 +697,11 @@ def _series_dataset(
                 checkpoints.advance()
     if stop.exists():
         return None
-    return _series_product(datasets, summaries, resolved_members, objectives, params, update_axis)
+    dataset, summary, effective = _series_product(datasets, summaries, resolved_members, objectives, params, update_axis)
+    outputs = (
+        rollout_fields(prepared, params, update_axis).outputs(dataset) if prepared is not None else {"summary": dataset}
+    )
+    return outputs, summary, effective
 
 
 def _scored_product(opened, store, point, coordinate, params):
@@ -911,13 +928,13 @@ def main(argv: Sequence[str]) -> int:
             )
             if result is None or stop.exists():
                 return events.result(_Result("stopped"))
-            dataset, summary, effective = result
+            outputs, summary, effective = result
             effective_metadata = {}
             if is_series:
                 effective_metadata["placement"] = "live" if "live_evaluation_points" in binding else "ordinary"
             events.phase("finalizing")
             with store._exclusive_lock():
-                ref = publish_dataset(store, dataset)
+                refs = {name: publish_dataset(store, output) for name, output in outputs.items()}
                 resolved = (
                     store.store_object(canonical_json_v2_bytes(effective.model_dump(mode="json")))
                     if effective is not None else None
@@ -933,11 +950,12 @@ def main(argv: Sequence[str]) -> int:
                     provenance=provenance,
                     artifacts=[
                         ArtifactRef(
-                            role="states", logical_name="states", sha256=ref.content.sha256,
+                            role="states", logical_name=name, sha256=ref.content.sha256,
                             size_bytes=ref.content.size, media_type=STATES_MEDIA_TYPE,
                             storage_backend="feedbax-cas",
                             metadata={"descriptor_sha256": ref.descriptor_sha256},
-                        ),
+                        )
+                        for name, ref in refs.items()
                     ],
                     summary_metrics=summary,
                     metadata=effective_metadata,
@@ -946,7 +964,8 @@ def main(argv: Sequence[str]) -> int:
                     manifest.kind, manifest.id, manifest.model_dump_json(exclude_none=True).encode(),
                 )
                 stage_outputs(
-                    store, job_id, manifest_ref.object, ref.object_ref, *((resolved,) if resolved is not None else ()),
+                    store, job_id, manifest_ref.object, *(ref.object_ref for ref in refs.values()),
+                    *((resolved,) if resolved is not None else ()),
                 )
         receipt = JobReceipt(manifest_id=manifest.id, manifest_sha256=manifest_ref.object.sha256)
         return events.result(_Result("succeeded", receipt=receipt.model_dump(mode="json")))

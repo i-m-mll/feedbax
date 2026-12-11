@@ -22,6 +22,7 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.code_validity import SourcePath
 from feedbax.contracts.figure_document import StoredFigureDocument
 from feedbax.contracts.project import Project
+from feedbax.contracts.request_refs import by_member
 from feedbax.contracts.receipt_validity import (
     FileDifference, ReceiptValidity, ResultReplay,
 )
@@ -35,6 +36,7 @@ from feedbax.host.light_worker import replay_light
 from feedbax.host.light_jobs import dataset_member
 from feedbax.host.store import Store
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.canonical_evaluate import open_states
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.validity.project_admission import ProjectValidity
@@ -118,7 +120,9 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(inline_host
         store = ImmutableArtifactBlobProvider(tmp_path / project / "results")
         source, = before["layout"]["meta"]["runs"]["states"]
         rollout_success = SuccessView(store).read_attempt(source["job_id"]).receipt
-        with open_stored_dataset(store, dataset_member(rollout_success.products["states"][0])) as data:
+        with open_states(store, {
+            item.name: dataset_member(item) for item in rollout_success.products["states"]
+        }) as data:
             descriptor = data.descriptor.json_value()
             layout = descriptor["attrs"]["trial_record"]
             assert "move" in layout["epochs"]
@@ -912,8 +916,12 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
             assert job["outcome"]["receipt"]["manifest_sha256"] == ref.sha256
             (edge,) = job["edges"]
             (role,) = retained.inputs
-            (bound,) = retained.inputs[role]
-            assert bound.selection.receipt == ContentObjectRef.model_validate(by_id[edge["job_id"]]["outcome"]["store_success"])
+            (items,) = by_member(retained.inputs[role]).values()
+            assert all(
+                item.selection.receipt
+                == ContentObjectRef.model_validate(by_id[edge["job_id"]]["outcome"]["store_success"])
+                for item in items
+            )
             assert edge["satisfied"]
 
         settled = window(rev)
@@ -1459,8 +1467,10 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(inline_host, tmp_
 
     evaluations = [proof(request) for request in evaluation_ids]
     align_ref, aligned = proof(align.request_id)
-    assert [item.key for item in aligned.inputs["states"]] == members
-    assert [item.selection.receipt for item in aligned.inputs["states"]] == [ref for ref, _ in evaluations]
+    assert list(by_member(aligned.inputs["states"])) == members
+    assert [items[0].selection.receipt for items in by_member(aligned.inputs["states"]).values()] == [
+        ref for ref, _ in evaluations
+    ]
     assert {edge["job_id"] for edge in by_request[align.request_id]["edges"]} == {
         by_request[request]["id"] for request in evaluation_ids
     }
@@ -1473,7 +1483,7 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(inline_host, tmp_
 
     conditions, source_attrs, times = [], [], []
     for _, receipt in evaluations:
-        with open_stored_dataset(store, dataset_member(receipt.products["states"][0])) as data:
+        with open_states(store, {item.name: dataset_member(item) for item in receipt.products["states"]}) as data:
             hand = "/v1/model/state/plant/effector~1position"
             producer = next(run for run in plan.runs if run.request_id == receipt.request.id)
             declared = producer.dataset_port.variables[hand]

@@ -32,7 +32,7 @@ from feedbax.contracts.operation import DatasetInputPort
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import DecodedRequest
 from feedbax.contracts.model_input import read_document_input
-from feedbax.contracts.request_refs import ContentRef
+from feedbax.contracts.request_refs import ContentRef, by_member
 from feedbax.contracts.rollout import CannotRun
 from feedbax.contracts.request_specs import (
     AnalysisRequestSpec,
@@ -117,6 +117,16 @@ def _open_input(
     return stack.enter_context(open_stored_dataset(store, ref))
 
 
+def _open_member(
+    store: ImmutableArtifactBlobProvider, items: tuple[BoundMember, ...], stack: ExitStack,
+    held: ImmutableArtifactBlobProvider | None = None,
+) -> Dataset:
+    """The dataset one input member reads: its one item, or the items it reads joined."""
+    if len(items) == 1:
+        return _open_input(store, items[0], stack, held)
+    return Dataset.join([_open_input(store, item, stack, held) for item in items])
+
+
 def _dataset_inputs(
     store: ImmutableArtifactBlobProvider,
     request: DecodedRequest,
@@ -132,9 +142,9 @@ def _dataset_inputs(
     datasets = {}
     for role, members in bindings.items():
         labelled = {member.key: member for member in labelled_members(request.inputs[role])}
-        inputs = []
-        for member in members:
-            inputs.append((labelled[member.key], _open_input(store, member, stack, held)))
+        inputs = [
+            (labelled[key], _open_member(store, items, stack, held)) for key, items in by_member(members).items()
+        ]
         if len(inputs) == 1 and not inputs[0][0].coordinates:
             ((_, datasets[role]),) = inputs
         else:
@@ -168,33 +178,36 @@ def _recorded_figure_trials(
     success: SuccessView, roles: set[str], bindings: Bindings, stack: ExitStack,
 ) -> dict[str, list[FigureRecordedDataset]]:
     """Find the exact source clocks, retaining the member keys of stacked Analyze inputs."""
-    opened: dict[str, Dataset] = {}
+    opened: dict[tuple[str, ...], Dataset] = {}
 
-    def recorded(member: BoundMember, keys: frozenset[str]) -> Iterator[tuple[str, frozenset[str]]]:
-        ref = dataset_member(member)
-        digest = ref.content.sha256
-        dataset = opened.get(digest)
+    def recorded(
+        items: tuple[BoundMember, ...], keys: frozenset[str],
+    ) -> Iterator[tuple[tuple[str, ...], frozenset[str]]]:
+        digests = tuple(item.content.sha256 for item in items)
+        dataset = opened.get(digests)
         if dataset is None:
-            dataset = stack.enter_context(open_stored_dataset(success.store, ref))
-            opened[digest] = dataset
+            dataset = opened[digests] = Dataset.join([
+                stack.enter_context(open_stored_dataset(success.store, dataset_member(item))) for item in items
+            ])
+        member = items[0]
         keys = keys | {member.key}
         descriptor = dataset.descriptor
         if "trial_record" in descriptor.attrs and "epoch_start" in descriptor.variables:
-            yield digest, keys
+            yield digests, keys
         elif member.selection is not None:
             producer = success.read_receipt(member.selection.receipt)
             for members in producer.inputs.values():
-                for parent in members:
-                    if parent.content.media_type == DATASET_MEDIA_TYPE:
+                for parent in by_member(members).values():
+                    if parent[0].content.media_type == DATASET_MEDIA_TYPE:
                         yield from recorded(parent, keys)
 
     sources = {}
     for role in roles:
-        by_digest: dict[str, frozenset[str]] = {}
-        for member in bindings[role]:
-            for digest, keys in recorded(member, frozenset()):
-                by_digest[digest] = by_digest.get(digest, frozenset()) | keys
-        sources[role] = [_figure_recorded_dataset(opened[digest], keys) for digest, keys in by_digest.items()]
+        by_digest: dict[tuple[str, ...], frozenset[str]] = {}
+        for items in by_member(bindings[role]).values():
+            for digests, keys in recorded(items, frozenset()):
+                by_digest[digests] = by_digest.get(digests, frozenset()) | keys
+        sources[role] = [_figure_recorded_dataset(opened[digests], keys) for digests, keys in by_digest.items()]
     return sources
 
 

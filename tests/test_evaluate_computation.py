@@ -460,7 +460,7 @@ def test_saved_evaluate_of_256_trials_does_not_duplicate_states_in_prefix(inline
     from tests.support.application_registry import new_application_registry_bundle
     from feedbax.examples import load_shipped_projects
     from feedbax.jobs import JobService
-    from feedbax.persistence.canonical_evaluate import states_ref
+    from feedbax.persistence.canonical_evaluate import states_refs
     from feedbax.persistence.effective_success import SuccessView
     from feedbax.persistence.evidence import read_result_evidence
     from feedbax.web.services.project_folder import ProjectFolderService
@@ -495,12 +495,12 @@ def test_saved_evaluate_of_256_trials_does_not_duplicate_states_in_prefix(inline
     trace = read_result_evidence(store, published.receipt).trace
     assert isinstance(trace.computation.prefix, EvaluatePrefix)
     result = jobs.read_evaluation_result(store=store.root, job_id=submitted.job_id)
-    with result.open_states() as dataset:
+    with result.open() as dataset:
         assert len(dataset.data("trial")) == 256
-    state_path = store.object_path(states_ref(result._manifest()).object_ref)
+    state_paths = {store.object_path(ref.object_ref) for ref in states_refs(result._manifest()).values()}
     shared_sources = {store.object_path(source.content) for source in trace.sources}
     non_states_bytes = sum(
-        path.stat().st_size for path in store.root.rglob("*") if path.is_file() and path != state_path
+        path.stat().st_size for path in store.root.rglob("*") if path.is_file() and path not in state_paths
     )
     source_bytes = sum(path.stat().st_size for path in shared_sources)
     evaluate_bytes = non_states_bytes - source_bytes

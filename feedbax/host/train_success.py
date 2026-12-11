@@ -166,7 +166,7 @@ def bind_train_inputs(
     if datasets.keys() and (origins or {}).keys() != {reference.request_id for reference in datasets.values()}:
         raise ValueError("Train result lacks the exact producers of its dataset inputs")
     read = {
-        role: (view.resolve(decoded, decoded.inputs[role][0], origins[reference.request_id]),)
+        role: view.resolve(decoded, decoded.inputs[role][0], origins[reference.request_id])
         for role, reference in datasets.items()
     } if origins else {}
     return read | _bind_train_start(view, decoded, start, binding)
@@ -184,12 +184,12 @@ def _bind_train_start(
     if start is not None:
         if not isinstance(reference, ProductRef) or read_success_object(start, view.store.get_object).request.id != reference.request_id:
             raise ValueError("Train result names a different predecessor request")
-        return {"checkpoint": (view.resolve(decoded, member, start),)}
+        return {"checkpoint": view.resolve(decoded, member, start)}
     if "model_receipt" in binding and is_synthesized_model_product(reference):
-        return {"checkpoint": (view.resolve(decoded, member, ContentObjectRef.model_validate(binding["model_receipt"])),)}
+        return {"checkpoint": view.resolve(decoded, member, ContentObjectRef.model_validate(binding["model_receipt"]))}
     if isinstance(reference, ContentRef):
         from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE
 
         if reference.media_type == IMPORTED_MODEL_MEDIA_TYPE:
-            return {"checkpoint": (view.resolve(decoded, member, None),)}
+            return {"checkpoint": view.resolve(decoded, member, None)}
     raise ValueError("Train result lacks its exact predecessor binding")

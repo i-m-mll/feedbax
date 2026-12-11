@@ -562,7 +562,7 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
     assert subject.terminal_receipt == original[0][0]
     assert subject.terminal_checkpoint.run_id == train_id
     result = local_jobs.read_evaluation_result(store=local_store, job_id=evaluate_id)
-    with result.open_states(verify=True) as states:
+    with result.open(verify=True) as states:
         assert states.descriptor.dimensions["checkpoint"] == 1
 
 

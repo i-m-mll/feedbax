@@ -25,7 +25,7 @@ from feedbax.contracts.jobs import JobReceipt
 from feedbax.persistence.canonical_evaluate import (
     EvaluationManifestRead, SynthesizedSubjectBinding, evaluation_manifest_id, read_evaluation_manifest,
     read_resolved_evaluation,
-    states_product, states_ref, verified_imported_subject, verify_initial_rollout, verify_rollout_selection,
+    states_products, summary_ref, verified_imported_subject, verify_initial_rollout, verify_rollout_selection,
     verify_rollout_trial_axis, verify_synthesized_rollout,
 )
 from feedbax.contracts.rollout_request import initial_evaluation_references
@@ -375,7 +375,7 @@ def verify_initial_evaluation_states(
     from math import isfinite
 
     member = verify_initial_rollout(store, manifest, refs, params)
-    states = states_ref(manifest)
+    states = summary_ref(manifest)
     should_score = "objective" in refs
     with (
         store.open_owned_object(states.object_ref) as path,
@@ -423,7 +423,7 @@ def verify_evaluation_success_evidence(
     if read is None:
         read = read_success_evaluation(store, success)
     manifest, params, subject = read.manifest, read.params, read.subject
-    if success.products != {"states": (states_product(manifest),)} or manifest.request != success.request.object:
+    if success.products != {"states": states_products(manifest)} or manifest.request != success.request.object:
         raise ValueError("Accepted Evaluate manifest differs from the typed Store success")
     manifest_objects = (ref,)
     if manifest.resolved_binding is not None:

@@ -29,7 +29,7 @@ from feedbax.contracts.effective_success import (
     read_committed_success,
     read_effective_request,
     read_success_object,
-    select_bound_product,
+    select_bound_products,
 )
 from feedbax.contracts.request_identity import (
     DecodedRequest,
@@ -46,6 +46,7 @@ from feedbax.contracts.request_refs import (
     ProductRef,
     RequestId,
     RequestInputs,
+    by_member,
 )
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef, read_store_closure_ref
 from feedbax.contracts.strict_json import StrictJsonError
@@ -235,11 +236,12 @@ class SuccessView:
 
     def resolve(
         self, request: DecodedRequest, member: InputMember, origin: ContentObjectRef | None,
-    ) -> BoundMember:
+    ) -> tuple[BoundMember, ...]:
+        """The items one authored member binds: its content, or each item it selects of its producer's result."""
         reference = member.reference
         if isinstance(reference, ContentRef):
             verify_success_content(self.store, reference)
-            return BoundMember(key=member.key, content=reference)
+            return (BoundMember(key=member.key, content=reference),)
         if isinstance(reference, BestRank):
             raise ValueError("Best requires an authenticated Host selection")
         if origin is None:
@@ -253,17 +255,25 @@ class SuccessView:
                 raise ValueError("The producer's final metrics do not meet the rule")
         else:
             read_effective_request(producer, self.store.get_object)
-        product, occurrence = select_bound_product(request, reference, producer)
-        verify_success_content(self.store, product)
-        return BoundMember(
-            key=member.key,
-            content=product.recorded,
-            descriptor=product.descriptor,
-            selection=Selection(receipt=origin, member=product.name, occurrence=occurrence),
-            kept=isinstance(product, Product),
+        products, occurrence = select_bound_products(request, reference, producer)
+        for product in products:
+            verify_success_content(self.store, product)
+        return tuple(
+            BoundMember(
+                key=member.key,
+                content=product.recorded,
+                descriptor=product.descriptor,
+                selection=Selection(receipt=origin, member=product.name, occurrence=occurrence),
+                kept=isinstance(product, Product),
+            )
+            for product in products
         )
 
-    def _verify_bound(self, decoded: DecodedRequest, member: InputMember, bound: BoundMember) -> None:
+    def _verify_bound(self, decoded: DecodedRequest, member: InputMember, items: tuple[BoundMember, ...]) -> None:
+        bound = items[0]
+        if bound.checkpoint_bound or bound.evaluation_subject is not None:
+            if len(items) != 1:
+                raise ValueError(f"Input {member.key!r} binds one Model")
         if bound.checkpoint_bound:
             exact = exact_model_checkpoint_input(decoded)
             if exact is None or exact[1] != member:
@@ -278,7 +288,7 @@ class SuccessView:
                 self.store.verify_object(ref)
         else:
             origin = bound.selection.receipt if bound.selection else None
-            if self.resolve(decoded, member, origin) != bound:
+            if self.resolve(decoded, member, origin) != items:
                 raise ValueError(f"Receipt input provenance differs for {member.key!r}")
 
     def bind(
@@ -292,7 +302,7 @@ class SuccessView:
             raise ValueError("Analyze requires the exact Host checkpoint binding")
         model_member = checkpoint[1] if checkpoint is not None else None
         if model_member is not None and checkpoint_bound is not None:
-            self._verify_bound(decoded, model_member, checkpoint_bound)
+            self._verify_bound(decoded, model_member, (checkpoint_bound,))
         if origins is None:
             origin = self.authored_ref
         else:
@@ -307,13 +317,16 @@ class SuccessView:
             origin = origins.get
         inputs = {
             role: tuple(
-                checkpoint_bound if member == model_member and checkpoint_bound is not None else self.resolve(
-                    decoded, member,
-                    origin(member.reference.request_id)
-                    if isinstance(member.reference, ProductRef)
-                    else None,
-                )
+                item
                 for member in members
+                for item in (
+                    (checkpoint_bound,) if member == model_member and checkpoint_bound is not None else self.resolve(
+                        decoded, member,
+                        origin(member.reference.request_id)
+                        if isinstance(member.reference, ProductRef)
+                        else None,
+                    )
+                )
             )
             for role, members in retained.items()
         }
@@ -365,8 +378,8 @@ class SuccessView:
 
     def _verify_inputs(self, decoded: DecodedRequest, bindings: Bindings, excluded: ExcludedInputs) -> None:
         for role, members in self.retained_inputs(decoded, excluded).items():
-            for member, bound in zip(members, bindings[role], strict=True):
-                self._verify_bound(decoded, member, bound)
+            for member, items in zip(members, by_member(bindings[role]).values(), strict=True):
+                self._verify_bound(decoded, member, items)
 
     def read_owned_success(self, receipt_ref: ContentObjectRef) -> PublishedSuccess:
         """Verify committed replay evidence without rereading historical inputs."""
