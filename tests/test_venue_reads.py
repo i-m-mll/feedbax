@@ -104,6 +104,7 @@ def test_a_poll_keeps_the_frame_and_the_log_of_each_job_that_changed_with_one_re
     assert sorted(host.reads) == [("log", EVALUATE), ("log", TRAIN)]
     assert session.history.log(TRAIN) == {"text": "epoch 1\nepoch 2\n", "start": 0, "end": 16}
     assert session.history.log(EVALUATE)["text"] == "évaluation\ndone\n"
+    assert session.history.log_tails(SESSION) == {TRAIN: ["epoch 1", "epoch 2"], EVALUATE: ["évaluation", "done"]}
 
     # An ended job with no notice is not read again.
     host.reads.clear()

@@ -25,7 +25,7 @@ from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.host.client import HostClient
 from feedbax.host.plan_history import plan_run_key
 from feedbax.host import logs as host_logs
-from feedbax.host.protocol import LIVE_STATES, EventPage, HostError, JsonObject, StopMode
+from feedbax.host.protocol import LIVE_STATES, EventPage, HostCursor, HostError, StopMode
 from feedbax.host.records import JobsSnapshot
 from feedbax.jobs import JobConflict, JobService, attempt_evidence, take_custody
 from feedbax.orchestration.session import (
@@ -612,7 +612,7 @@ class SessionJobs:
         `frame` notice in the batch and the new part of the log of each job live or with a notice in it."""
         observed = self._observation()
         stream = self._check_stream(observed)
-        before = {"instance": stream, "position": observed[1] if observed is not None else 0}
+        before: HostCursor = {"instance": stream, "position": observed[1] if observed is not None else 0}
         page = self.host.events(before, limit=limit, wait=wait)
         if "read_again" in page:
             raise SessionError("The venue Host event stream no longer matches the saved cursor.")
@@ -629,7 +629,7 @@ class SessionJobs:
         )
         return page
 
-    def _log_after(self, job: str, end: int | None) -> JsonObject:
+    def _log_after(self, job: str, end: int | None) -> host_logs.LogPart:
         """The part of ``job``'s log after ``end``; its last lines when none is kept, or when more was printed
         since ``end`` than one read returns."""
         if end is not None:

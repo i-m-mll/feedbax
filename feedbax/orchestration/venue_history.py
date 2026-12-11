@@ -14,6 +14,8 @@ from feedbax.orchestration.session import SessionDriver, SessionError
 
 
 _LIVE = ("queued", "assigned", "running", "stopping")
+_TAIL_LINES = 12
+_TAIL_LINE = 1024
 MACHINE_LOST = {"code": "machine_lost", "message": "The machine was lost while this run was training."}
 
 
@@ -157,11 +159,17 @@ class VenueHistory:
             row = db.execute("SELECT frame FROM session_frames WHERE job=?", (job,)).fetchone()
         return strict_json_loads(row[0]) if row is not None else None
 
-    def log(self, job: str) -> JsonObject | None:
+    def log(self, job: str) -> host_logs.LogPart | None:
         """The last lines of a venue job's log as last observed, as `{text, start, end}` byte offsets in its log."""
         with self.driver.connection() as db:
             row = db.execute("SELECT text, start, end FROM session_logs WHERE job=?", (job,)).fetchone()
         return {"text": row[0], "start": row[1], "end": row[2]} if row is not None else None
+
+    def log_tails(self, session: UUID | str) -> dict[str, list[str]]:
+        """The last lines of each kept log of ``session``, as a machine's run shows them in Activity."""
+        with self.driver.connection() as db:
+            rows = db.execute("SELECT job, text FROM session_logs WHERE session=?", (str(session),)).fetchall()
+        return {job: [line[:_TAIL_LINE] for line in text.splitlines()[-_TAIL_LINES:]] for job, text in rows if text}
 
     def log_ends(self, session: UUID | str) -> dict[str, int]:
         """The end offset of each kept log of ``session``: where the next read of the venue's log starts."""
@@ -200,7 +208,7 @@ class VenueHistory:
     def record(
         self, session: str, observed: tuple[str, int, JobsSnapshot] | None, stream: str,
         cursor: int, snapshot: JobsSnapshot, events: Sequence[Event],
-        *, frames: Mapping[str, JsonObject], logs: Mapping[str, JsonObject],
+        *, frames: Mapping[str, JsonObject], logs: Mapping[str, host_logs.LogPart],
     ) -> None:
         """Record a poll of the venue: its events, its snapshot, and the frames and log parts read with them, each
         part joined to the kept log it continues and the result cut to its last `logs.LIMIT` bytes."""

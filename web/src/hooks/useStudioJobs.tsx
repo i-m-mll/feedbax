@@ -109,7 +109,7 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
         through = frame;
       }
       const { activity, unreadable } = event;
-      if (event.kind === 'frame' && !event.venue) void cache.invalidateQueries({ queryKey: frameKey(event.job_id), exact: true });
+      if (event.kind === 'frame') void cache.invalidateQueries({ queryKey: frameKey(event.job_id), exact: true });
       if ((activity || unreadable) && ownsSnapshot && !event.venue) {
         cache.setQueryData<StudioJobSnapshot>(jobsKey, (snapshot) => {
           if (!snapshot) return snapshot;
