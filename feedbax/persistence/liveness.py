@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentRetentionTarget
 from feedbax.contracts.document_kinds import NAMES_NOTHING, document_kinds
-from feedbax.contracts.effective_success import RequestObject
+from feedbax.contracts.effective_success import CheckpointPublicationSource, RequestObject
 from feedbax.contracts.job_bindings import JobBinding
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document
@@ -40,7 +40,6 @@ from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.feeds import Cursor
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, _read_store_document
 from feedbax.persistence.committed import ATTEMPT_REFS, CommittedResults
-from feedbax.persistence.method_checkpoint import parse_method_checkpoint_manifest
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.receipt_content import success_content_objects
 from feedbax.persistence.receipt_summaries import ReceiptSummaries, ReceiptSummary
@@ -180,6 +179,7 @@ class Holds:
         self.after = after
         self._receipts: dict[str, frozenset[str]] = {}
         self._requests: dict[str, frozenset[str]] = {}
+        self._entries: dict[str, str] | None = None
 
     def receipt(self, ref: ContentObjectRef) -> frozenset[str]:
         """What a root naming the receipt at ``ref`` holds: the receipt and what its custody holds, its attempt's
@@ -212,19 +212,35 @@ class Holds:
         return frozenset(summary.objects.keys()).union(*(self.receipt(receipt) for receipt in summary.receipts))
 
     def binding(self, binding: JobBinding) -> frozenset[str]:
-        """What a job that may still run holds: the objects its launch names, the model tree of each checkpoint it
-        publishes from, each request object with the documents and content inputs it reads, and what each receipt it
-        binds holds."""
-        store = self.roots.store
+        """What a job that may still run holds: the objects its launch names, what the ref naming each checkpoint
+        publication it reads holds, each request object with the documents and content inputs it reads, and what each
+        receipt it binds holds. Raises when no ref of the Store names a publication it reads."""
         held = {ref.sha256 for ref in binding.objects}
         for source in binding.publications:
-            manifest = parse_method_checkpoint_manifest(store.get_object(source.transaction), source.pointer)
-            held.update(ref.sha256 for ref in self.roots.summaries.tree(store, manifest.model.tree))
+            held |= self.ref(self.publisher(source))
         for request in binding.requests:
             held |= self.request(request)
         for receipt in binding.receipts:
             held |= self.receipt(receipt)
         return frozenset(held)
+
+    def publisher(self, source: CheckpointPublicationSource) -> str:
+        """The ref that names a checkpoint publication: its checkpoint ref, else the entry of the Train that published
+        it; raises when neither does."""
+        name = f"checkpoints/{source.pointer.run_id}/{source.pointer.transaction_id}"
+        if name in self.roots.ref_names:
+            return name
+        if self._entries is None:
+            summaries, key = self.roots.summaries, self.roots.key
+            self._entries = {
+                digest: entry for entry in self.roots.names("jobs")
+                if (summary := summaries.ref(key, entry)) is not None for digest in summary.objects
+            }
+        if (entry := self._entries.get(source.transaction.sha256)) is None:
+            raise ValueError(
+                f"checkpoint {source.pointer.transaction_id} of run {source.pointer.run_id} is named by no ref",
+            )
+        return entry
 
     def request(self, request: RequestObject) -> frozenset[str]:
         """A request object, its documents, the documents its decoding reads, and the objects of its content

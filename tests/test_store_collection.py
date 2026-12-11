@@ -11,8 +11,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from feedbax.contracts.artifact_custody import ContentObjectRef, ContentRetentionTarget
-from feedbax.contracts.effective_success import Product, RequestObject
+from feedbax.contracts.artifact_custody import ContentObjectRef, ContentRetentionTarget, ContentTreeRef
+from feedbax.contracts.effective_success import CheckpointPublicationSource, Product, RequestObject
+from feedbax.contracts.store_closure import read_store_closure_ref
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
 from feedbax.contracts.job_bindings import JobBinding
 from feedbax.contracts.project import RootDocument
@@ -25,6 +26,8 @@ from feedbax.persistence.committed import CommittedResults
 from feedbax.persistence.dataset import publish_dataset
 from feedbax.persistence.effective_success import SuccessView, store_request
 from feedbax.persistence.evidence import release_staged, stage_outputs
+from feedbax.persistence.outputs import _publication
+from feedbax.persistence.train_job import TrainJobEntry
 from feedbax.persistence.liveness import CollectionPlan, Days, DocumentRoot, plan_collection, stated_requests
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
 from feedbax.persistence.retirement import apply_retirement, plan_retirement, select_attempts
@@ -55,6 +58,8 @@ class Written:
     """A request object stored two days ago, which a queued job names."""
     loaded: str
     """An object only a Loaded Model names."""
+    publication: CheckpointPublicationSource
+    """An intermediate checkpoint of the base Train result, whose step was edited after it ran."""
     day0: datetime
 
 
@@ -91,6 +96,13 @@ def written(module_inline_host, tmp_path_factory) -> Written:
     assert ended(host, stopped.job_id)["state"] == "stopped"
     attempts["stopped-train"] = stopped.job_id
     (attempts["base-train"],) = _run(jobs, folders, "base", "train", "base")
+    edited_base = _project()
+    edited_base.steps["train"].base.inline["training_config"]["n_batches"] = 4  # type: ignore[union-attr]
+    save_project(folders.root / "base", edited_base, store=str(results))
+    (entry_root, *_) = read_store_closure_ref(store.read_ref(f"jobs/{attempts['base-train']}")).roots
+    entry = TrainJobEntry.model_validate_json(store.get_object(entry_root))
+    assert len(entry.checkpoints) > 1
+    _, publication = _publication(store, entry.checkpoints[0], entry)
 
     project = _project()
     save_project(folders.root / "p", project, store=str(results))
@@ -119,16 +131,27 @@ def written(module_inline_host, tmp_path_factory) -> Written:
     _aged(store, loaded.sha256, 30)
     return Written(
         store, stated, reader, stated | {SuccessView(store).read_attempt(reader).receipt.request.id}, attempts,
-        frozenset(first), output.sha256, request, loaded.sha256, datetime.now(UTC),
+        frozenset(first), output.sha256, request, loaded.sha256, publication, datetime.now(UTC),
+    )
+
+
+def _queued(written: Written) -> tuple[JobBinding, ...]:
+    """A queued Report that reads a request object, and a queued Evaluate that reads the intermediate checkpoint."""
+    publication = written.publication
+    return (
+        JobBinding(job="queued", request="report:queued", state="queued", requests=(written.request,)),
+        JobBinding(
+            job="reader", request="evaluate:reader", state="queued",
+            objects=(publication.transaction, publication.train_binding), publications=(publication,),
+        ),
     )
 
 
 def _plan(written: Written, summaries: ReceiptSummaries, days: float, *, stated=None, keep=Days(14), queued=True,
-          ) -> CollectionPlan:
-    binding = JobBinding(job="queued", request="report:queued", state="queued", requests=(written.request,))
+          bindings: tuple[JobBinding, ...] | None = None) -> CollectionPlan:
     return plan_collection(
-        written.store, stated=written.stated if stated is None else stated,
-        documents=(_loaded(written),), bindings=(binding,) if queued else (), keep=keep,
+        written.store, stated=written.stated if stated is None else stated, documents=(_loaded(written),),
+        bindings=(_queued(written) if queued else ()) if bindings is None else bindings, keep=keep,
         now=written.day0 + timedelta(days=days), summaries=summaries,
     )
 
@@ -199,6 +222,36 @@ def test_an_unknown_stated_set_finds_no_result_unstated(written):
     unknown = plan_collection(written.store, stated=None, now=written.day0 + timedelta(days=30))
     assert written.reader not in _attempts((*unknown.due, *unknown.waiting))
     assert [gap.blocks for gap in unknown.gaps] == ["unstated"]
+
+
+def test_a_checkpoint_a_queued_job_reads_stays_with_its_ref(written):
+    """Caught: a queued Evaluate's checkpoint, of a Train result its project no longer states, left to collection or
+    retired with that result; or a checkpoint no ref names taken as held, so its objects pass for unreferenced."""
+    store = written.store
+    checkpoint = f"checkpoints/{written.publication.pointer.run_id}/{written.publication.pointer.transaction_id}"
+    held: set[str] = set()
+    for root in read_store_closure_ref(store.read_ref(checkpoint)).roots:
+        trees = ReceiptSummaries(None).tree(store, root) if isinstance(root, ContentTreeRef) else (root,)
+        held.update(ref.sha256 for ref in trees)
+    plan = _plan(written, ReceiptSummaries(None), 400, keep=Days(0))
+    assert written.attempts["base-train"] in _attempts(plan.trains)
+    assert written.publication.transaction.sha256 in held
+    assert not held & {ref.sha256 for ref in (*plan.unreferenced, *plan.young)}
+
+    selection = select_attempts(store, attempts=[written.attempts["base-train"]], selectors=("test",))
+    refused = plan_retirement(store, selection, bindings=_queued(written)).refusals
+    assert [refusal.subject for refusal in refused] == ["job:reader"], refused
+    assert not plan_retirement(store, selection).refusals
+
+    unnamed = written.publication.model_copy(update={
+        "pointer": written.publication.pointer.model_copy(update={"transaction_id": "tx-unnamed", "manifest_sha256": "0" * 64}),
+        "transaction": ContentObjectRef(("0" * 64, 1)),
+    })
+    gap = _plan(written, ReceiptSummaries(None), 15, bindings=(
+        JobBinding(job="lost", request="evaluate:lost", state="queued", publications=(unnamed,)),
+    ))
+    assert [(item.subject, item.blocks) for item in gap.gaps] == [("job lost", "unreferenced")]
+    assert gap.unreferenced == ()
 
 
 def _dataset(gain: float) -> Dataset:

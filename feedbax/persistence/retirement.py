@@ -381,10 +381,13 @@ def _held(
         name = f"job:{binding.job}"
         try:
             reached = holds.binding(binding)
+            removed = sorted({holds.publisher(source) for source in binding.publications} & owned_refs)
         except (ValueError, OSError) as error:
             refusals.append(Refusal(name, f"cannot be walked: {error}"))
             continue
         held |= reached & candidates
+        if removed:
+            refusals.append(Refusal(name, f"{binding.name} ({binding.state}) reads the checkpoint that {removed[0]} names"))
         if used := reached & retired_receipts.keys():
             refusals.append(Refusal(name, _reaches(roots, f"{binding.name} ({binding.state})", used, retired_receipts, labels)))
     phases.mark("held by other roots", held=len(held))
