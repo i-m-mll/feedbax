@@ -942,6 +942,7 @@ class Host:
                 if worker.served == 0:
                     self.profiles.pop(worker.profile_key, None)
                 shutil.rmtree(worker.profile_dir)
+                threading.Thread(target=jax_cache.at(self.cache).collect, name="jax-cache", daemon=True).start()
         active = self.store.active()
         for row in active:
             self._observe(row, self._paths(row), recovering=recovering)
@@ -1296,7 +1297,6 @@ class Host:
                 self._notify()
 
     async def run(self) -> None:
-        jax_cache.evict_in_background(self.cache)
         self.address.unlink(missing_ok=True)
         self._watch_owner()
         server = await asyncio.start_unix_server(self._accept, str(self.address), limit=MAX_RPC_BYTES)

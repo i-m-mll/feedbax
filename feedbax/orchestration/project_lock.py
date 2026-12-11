@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Collection
 import hashlib
 import os
 from pathlib import Path, PurePosixPath
@@ -12,6 +13,7 @@ import zipfile
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
+from feedbax import cache as caches
 from feedbax._atomic import write_bytes_atomic
 from feedbax._distribution_provenance import DistributionProvenanceError, load_and_verify_provenance
 from feedbax.contracts.base import StrictModel
@@ -141,12 +143,15 @@ def _feedbax_commit(source: Path) -> tuple[str, bool]:
     return commit, True
 
 
-def _feedbax_wheel(source: Path, cache: Path, uv: Path) -> tuple[str, Path]:
-    """The commit of the Feedbax project at ``source`` and the wheel built from it, kept in ``cache`` by that commit.
-    A Git checkout is built from a clone of its ``HEAD``; any other project is built as it is."""
+def _feedbax_wheel(source: Path, snapshots: caches.Cache, uv: Path) -> tuple[str, Path]:
+    """The commit of the Feedbax project at ``source`` and the wheel built from it, kept in ``snapshots`` by that
+    commit. A Git checkout is built from a clone of its ``HEAD``; any other project is built as it is."""
     commit, checkout = _feedbax_commit(source)
+    cache = snapshots.directory / "feedbax"
     kept = cache / commit
-    if not kept.is_dir():
+    if kept.is_dir():
+        caches.touch(kept)
+    else:
         cache.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".feedbax-", dir=cache) as work:
             root, out = (Path(work) / "feedbax" if checkout else source), Path(work) / "wheel"
@@ -161,6 +166,7 @@ def _feedbax_wheel(source: Path, cache: Path, uv: Path) -> tuple[str, Path]:
                     raise RepoSnapshotSourceFault(f"Could not copy the Feedbax at {source} to build it.") from error
             _build_wheel(root, uv, out, source / "pyproject.toml")
             out.rename(kept)
+        snapshots.wrote(caches.size(kept))
     (wheel,) = kept.glob("*.whl")
     return commit, wheel
 
@@ -182,25 +188,34 @@ def _require_tracked_members(wheel: Path, top: Path) -> None:
 
 
 def _cached(cache: Path, parent: Path) -> RepoSnapshotRecord | None:
-    """The record of the sealed tree in ``cache``, while that tree is intact."""
+    """The record of the sealed tree in ``cache``, while that tree is intact; a read of both."""
     try:
         record = strict_model_validate_json(RepoSnapshotRecord, cache.read_bytes())
-        verify_repo_snapshot(
-            repo_snapshot_path(parent, "project", record.content_sha256),
-            content_sha256=record.content_sha256, file_count=record.file_count,
-        )
+        tree = repo_snapshot_path(parent, "project", record.content_sha256)
+        verify_repo_snapshot(tree, content_sha256=record.content_sha256, file_count=record.file_count)
     except (OSError, ValueError, RepoSnapshotError):
         return None
+    caches.touch(cache)
+    caches.touch(tree)
     return record
 
 
-def seal_project_lock(root: Path, snapshot_parent: Path, *, uv: Path) -> ProjectLock:
+def sealed_entries(parent: Path, lock: ProjectLock) -> tuple[Path, ...]:
+    """The entries of the snapshot cache at ``parent`` that ``lock`` names."""
+    tree = repo_snapshot_path(parent, "project", lock.snapshot.content_sha256)
+    return (tree,) if lock.feedbax is None else (tree, parent / "feedbax" / lock.feedbax)
+
+
+def seal_project_lock(
+    root: Path, snapshot_parent: Path, *, uv: Path, held: Callable[[], Collection[Path]] = lambda: (),
+) -> ProjectLock:
     """Seal the uv project at ``root`` in a clean checkout, whose lock is current by ``uv`` on This Mac, as its
     ``pyproject.toml``, its ``uv.lock`` and the wheel that ``uv`` builds from it. When the lock names Feedbax from a
     local directory, that directory must be a clean checkout or a Studio release's Feedbax project, and the wheel built
     from its commit is sealed beside the project's; otherwise a venue installs the Feedbax the lock names.
 
-    The sealed tree is built once for a commit, project directory and Feedbax commit, and reused while it is intact."""
+    The sealed tree is built once for a commit, project directory and Feedbax commit, and reused while it is intact.
+    ``snapshot_parent`` is a `feedbax.cache.SNAPSHOTS` cache; ``held`` names the entries an open session holds."""
     root = root.resolve(strict=True)
     groups = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8")).get("dependency-groups", {})
     if REMOTE_GROUP not in groups:
@@ -218,8 +233,9 @@ def seal_project_lock(root: Path, snapshot_parent: Path, *, uv: Path) -> Project
         raise RepoSnapshotSourceFault("Commit the project's uncommitted changes before running remotely.")
     project_dir = PurePosixPath(root.relative_to(top).as_posix())
     parent = Path(snapshot_parent).resolve()
+    snapshots = caches.Cache(parent, caches.SNAPSHOTS, held)
     source = _local_feedbax(root)
-    feedbax = None if source is None else _feedbax_wheel(source, parent / "feedbax", uv)
+    feedbax = None if source is None else _feedbax_wheel(source, snapshots, uv)
     key = hashlib.sha256(b"\0".join((
         commit.encode(), os.fsencode(root), (feedbax[0] if feedbax is not None else "lock").encode(),
     ))).hexdigest()
@@ -237,6 +253,7 @@ def seal_project_lock(root: Path, snapshot_parent: Path, *, uv: Path) -> Project
                 snapshot_parent=parent,
             ).record
         write_bytes_atomic(cache, record.model_dump_json().encode())
+        snapshots.wrote(caches.size(repo_snapshot_path(parent, "project", record.content_sha256)))
     return ProjectLock(
         project_dir=project_dir.as_posix(), snapshot=record, feedbax=feedbax[0] if feedbax is not None else None,
     )

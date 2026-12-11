@@ -2,7 +2,7 @@
 
 Test processes and the Hosts they start share one Feedbax-managed cache across invocations
 and worktrees: an entry is keyed by the lowered program and the jaxlib version, so it is a
-function of its inputs. The controller evicts it once at the start of a session; a controller
+function of its inputs. The controller collects it once at the start of a session; a controller
 that hands every test to xdist workers runs no JAX, so it neither imports nor configures it. Tests
 whose subject is the cache configure a directory of their own.
 """
@@ -37,7 +37,7 @@ def pytest_configure(config: pytest.Config) -> None:
         scope.enter_context(pytest.MonkeyPatch.context()).setenv(JAX_CACHE_ENV, str(shared))
     cache_dir = private_directory(Path(os.environ[JAX_CACHE_ENV]).expanduser())
     if not hasattr(config, "workerinput"):
-        jax_cache.evict(cache_dir)
+        jax_cache.at(cache_dir).collect()
         if getattr(config.option, "dist", "no") != "no":
             return
 

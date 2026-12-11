@@ -11,7 +11,8 @@ hold one whose parts (a metric's local function) pickle by no name of their own.
 pickled is logged as an error naming it, and has no file.
 
 The files are what this computer derived, not project documents: they are never in the project folder or the Store,
-and deleting them changes nothing but time.
+and deleting them changes nothing but time. The folder is a `feedbax.cache.KEPT_COMPILES` cache whose entries are the
+``<project id>/<code key>/`` folders: a session's read touches its folder, and the writer counts what it writes.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from feedbax._atomic import write_bytes_atomic
+from feedbax import cache as caches
 from feedbax.application.bundle import ApplicationRegistryBundle
 from feedbax.planner.project_plan import _PlanWork, _StepWork, _WorkEntry
 
@@ -98,6 +99,7 @@ class KeptCompiles:
     def __init__(self, folder: Path, code_key: Callable[[Path], str]) -> None:
         """``code_key`` names the code that compiles the project at a folder."""
         self.folder = folder
+        self.cache = caches.Cache(folder, caches.KEPT_COMPILES)
         self.code_key = code_key
         self._writer = ThreadPoolExecutor(1, thread_name_prefix="kept-compile")
 
@@ -143,6 +145,7 @@ class KeptProject:
         none."""
         folder, registered = self._folder, self._registered
         assert folder is not None and registered is not None
+        caches.touch(folder)
 
         def load(at: StepAt) -> _StepWork | None:
             kept = _read(folder / _step_file(at), registered)
@@ -173,18 +176,22 @@ class KeptProject:
         if not changed and not complete:
             return
         held_steps = frozenset(work.groups) if complete else None
-        self._compiles.submit(lambda: _write_steps(folder, registered, changed, held_steps))
+        compiles = self._compiles.cache
+        self._compiles.submit(lambda: _write_steps(compiles, folder, registered, changed, held_steps))
 
 
 def _write_steps(
-    folder: Path, registered: _Registered,
+    compiles: caches.Cache, folder: Path, registered: _Registered,
     changed: Mapping[StepAt, Mapping[str, Mapping[Hashable, _WorkEntry]]], steps: frozenset[StepAt] | None,
 ) -> None:
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    written = 0
     for at, kept in changed.items():
         path = folder / _step_file(at)
         try:
-            _write(path, kept, registered)
+            data = _dumps(kept, registered)
+            caches.stage(path, data)
+            written += len(data)
         except Exception:  # noqa: BLE001  An entry the pickler refuses can raise anything; the step is kept no more.
             path.unlink(missing_ok=True)
             _LOG.error("The compile of step %r of variant %r could not be kept", at[1], at[0], exc_info=True)
@@ -196,6 +203,7 @@ def _write_steps(
         for other in folder.parent.iterdir():
             if other != folder:
                 shutil.rmtree(other, ignore_errors=True)
+    compiles.wrote(written)
 
 
 class _KeptGroups(dict[StepAt, _StepWork | None]):
@@ -222,10 +230,6 @@ def _logged(write: Callable[[], None]) -> None:
         write()
     except Exception:
         _LOG.error("Compile work could not be kept", exc_info=True)
-
-
-def _write(path: Path, value: object, registered: _Registered) -> None:
-    write_bytes_atomic(path, _dumps(value, registered), durable=False)
 
 
 def _read(path: Path, registered: _Registered) -> object:
