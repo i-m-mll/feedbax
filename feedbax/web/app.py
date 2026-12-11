@@ -33,7 +33,6 @@ from feedbax.web.api import (
     folders,
     help,
     jobs,
-    penzai,
     projects,
 )
 from feedbax.home import CACHE_VARIABLE, studio_data_root
@@ -174,7 +173,6 @@ def create_app(
     app.state.rules = rules
 
     app.include_router(components.router, prefix="/api/components", tags=["components"])
-    app.include_router(penzai.router, prefix="/api/penzai", tags=["penzai"])
     @app.get("/api/health")
     async def health():
         return {"status": "ready"}

@@ -1138,20 +1138,6 @@
       "output_limit": "Limit on the magnitude of the output, if any."
     }
   },
-  "feedbax.PenzaiAdapter": {
-    "help": "Wrap a registered Penzai model builder for portable inference.",
-    "inputs": {
-      "input": "Input passed to the Penzai model."
-    },
-    "outputs": {
-      "output": "Output of the Penzai model."
-    },
-    "params": {
-      "builder_name": "Name of the registered Penzai model builder.",
-      "input_port": "Name of this component's input port.",
-      "output_port": "Name of this component's output port."
-    }
-  },
   "feedbax.PlanarLink": {
     "help": "Rigid link along local +X, with length in m and mass in kg.",
     "inputs": {
