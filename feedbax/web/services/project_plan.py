@@ -1827,11 +1827,12 @@ class ProjectPlanService:
 
     def read(
         self, project_id: str, *, revision: str | None, steps: Collection[StepAt] | None = None,
-        source_runs: Iterable[RunKey] = (), maintain_validity: bool = False,
+        source_runs: Iterable[RunKey] = (), maintain_validity: bool = False, exact: bool = False,
         status: Callable[[str], None] = lambda text: None,
     ) -> ProjectPlanRead:
         """Read one saved revision and its request-scoped attempt evidence: of ``steps`` and the steps they read, or
-        of every step. Waits for the compile of those steps only. ``status`` hears when the results check starts."""
+        of every step. Waits for the compile of those steps only. ``status`` hears when the results check starts. An
+        ``exact`` read stats the files of the results it shows, for a command; a window's follows the file feed."""
         settled = self.folders.read_plan(project_id, revision=revision, source_runs=source_runs, steps=steps)
         phases.mark(
             "compile",
@@ -1847,7 +1848,7 @@ class ProjectPlanService:
         status(f"Checking {counted(runs, 'run')}")
         remote = self._remote_attempts(settled) if self._remote_attempts is not None else ()
         openings = self._remote_openings(settled) if self._remote_openings is not None else None
-        reads = self.jobs.open_store(settled.store_path, settled.project_root, settled.plan)
+        reads = self.jobs.open_store(settled.store_path, settled.project_root, settled.plan, exact=exact)
         view = read_settled_project_plan(
             settled, self.jobs, remote_attempts=remote, openings=openings, reads=reads, steps=checked,
         )

@@ -3,10 +3,11 @@ when named or confirmed (04c0be2)."""
 
 import json
 from datetime import timedelta
+from hashlib import sha256
 
 import pytest
 
-from feedbax.contracts.code_validity import SourcePath
+from feedbax.contracts.code_validity import FileSnapshot, SourcePath
 from feedbax.contracts.jobs import StudioJobSubmission
 from feedbax.contracts.receipt_validity import FileDifference, ReceiptValidity
 from feedbax.contracts.request_identity import decode_request
@@ -14,11 +15,13 @@ from feedbax.desktop.release import AppPaths
 from feedbax.host import deferred_reuse
 from feedbax.jobs import JobService, RunsUnconfirmed
 from feedbax.planner.project_plan import PlannedAnalyzeRun, PlannedRun
+from feedbax.validity import project_admission
 from feedbax.validity.project_admission import ProjectValidity, file_differences
 from feedbax.web.services.project_plan import admit_run_selection, read_settled_project_plan
 from tests.support.commands import command_on
 from tests.support.host import token, wait_until
 from tests.support.inline_host import inline_host_at
+from tests.support.silent_files import silent_backend_files
 from tests.support.train_dataset_inputs import run_budgets
 from tests.support.asking_makes_current import saved_responses
 
@@ -56,6 +59,45 @@ def test_a_listed_current_evaluate_is_reused_and_runs_again_only_when_asked(budg
         again = _started(host, review, before)
     assert {job["request"] for job in _executed(again, evaluates)} == evaluates, again
     assert not _executed(again, trains), again
+
+
+def test_a_result_whose_data_file_was_replaced_runs_again_before_the_watcher_tells(budget_bundle, tmp_path, monkeypatch):
+    """Caught: an admission that reuses a result by its kept status while the file source has not told that a data
+    file the result read was replaced (its event not yet delivered, or dropped by the kernel), so the run is silently
+    skipped. The source's watcher reports nothing here; its traces are given the data file as they are read."""
+    folders, review = saved_responses(budget_bundle, tmp_path)
+    (source,) = [run for run in review.plan.runs if run.key.step == "source"]
+    data = folders.root / "budgets" / "data.bin"
+    data.write_bytes(b"recorded")
+    recorded = FileSnapshot(path=SourcePath(scope="project", path="data.bin"), sha256=sha256(b"recorded").hexdigest())
+    traces = project_admission.receipt_traces
+
+    def read(view, receipt):
+        first, *rest = traces(view, receipt)
+        if receipt.request.id == source.request_id:
+            first = first.model_copy(update={"files": (*first.files, recorded)})
+        return first, *rest
+
+    with silent_backend_files(monkeypatch), inline_host_at(AppPaths.resolve(instance_root=tmp_path / "host").host) as host:
+        host.policy(compute=1, light=1)
+        made = run_budgets(host, folders, review, "source")
+        assert all(job["state"] == "succeeded" for job in made), [job["outcome"] for job in made]
+        monkeypatch.setattr(project_admission, "receipt_traces", read)
+        jobs = JobService(host, budget_bundle)
+
+        def admitted(name: str) -> str:
+            submission = admit_run_selection(
+                read_settled_project_plan(review, jobs), (source.key,), folders, jobs, token=token(name),
+                named=(source.key,),
+            )
+            (item,) = submission.items
+            return item.disposition
+
+        assert admitted("kept") == "reused"
+        before = {job["id"] for job in host.jobs(project=review.project_id)}
+        data.write_bytes(b"replaced")
+        assert admitted("replaced") == "admitted"
+        _started(host, review, before)
 
 
 def test_again_without_a_selection_is_refused(budget_bundle, tmp_path):
