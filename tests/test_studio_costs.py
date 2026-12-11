@@ -829,6 +829,109 @@ def test_a_save_reads_the_files_it_writes_and_composes_the_documents_based_on_th
     folders.close()
 
 
+def _create(folders: ProjectFolder, project: str, snapshot, written: list[str]):
+    from feedbax.contracts.studio_project import StudioProjectCreateFiles
+
+    task = snapshot.project.documents["simple-reaches-task"]
+    return folders.create_files(project, StudioProjectCreateFiles.model_validate({
+        "revision": snapshot.revision,
+        "files": [{"kind": "document", "id": f"new-{name}", "document": task} for name in written],
+    }))
+
+
+def _replay(folders: ProjectFolder, project: str, snapshot, written: list[str]):
+    from base64 import b64encode
+
+    from feedbax.contracts.studio_project import StudioProjectReplay
+
+    revisions = {entry.address.id: entry.revision for entry in snapshot.file_revisions}
+    files = []
+    for name in written:
+        body = json.loads((folders.root / project / "documents" / f"{name}.json").read_bytes())
+        body["label"] = "Replayed"
+        files.append({
+            "address": {"kind": "document", "id": name}, "before": revisions[name],
+            "after": b64encode(json.dumps(body).encode()).decode(),
+        })
+    return folders.replay(project, StudioProjectReplay.model_validate({"revision": snapshot.revision, "files": files}))
+
+
+def _rename(folders: ProjectFolder, project: str, snapshot, written: list[str]):
+    from feedbax.contracts.studio_project import StudioMemberCommand
+
+    (name,) = written
+    return folders.member_command(project, StudioMemberCommand.model_validate({
+        "revision": snapshot.revision, "presentation_revision": snapshot.presentation_revision,
+        "command": {"kind": "rename", "family": "documents", "member": name, "label": "Renamed"},
+    })).members
+
+
+def _present(folders: ProjectFolder, project: str, snapshot, written: list[str]):
+    from feedbax.contracts.studio_project import StudioPresentationWrite
+
+    assert not written
+    return folders.write_presentation(project, StudioPresentationWrite.model_validate({
+        "revision": snapshot.presentation_revision,
+        "presentation": {"steps": {"wide": {"sweep_order": []}}},
+    }))
+
+
+@pytest.mark.parametrize(("writer", "written"), [
+    (_create, 1), (_create, 3), (_replay, 1), (_replay, 3), (_rename, 1), (_present, 0),
+])
+@pytest.mark.parametrize(("analyzes", "saved"), [(2, 1), (8, 1), (2, 10)])
+def test_each_writer_reads_and_validates_only_the_files_it_writes(writer, written, analyzes, saved, tmp_path):
+    """Caught: a writer other than the patch (file creation, history replay, a member command, a presentation write)
+    reads or validates every file of the project, or builds a whole snapshot for its reply, so its cost grows with the
+    project or its history; or its reply is not the project the folder then holds."""
+    from feedbax.contracts.project_io import parse_text_project_member
+    from tests.support.compile_projects import branching
+
+    grown = branching()
+    for number in range(analyzes - 2):
+        grown.steps[f"analysis-{number}"] = grown.steps["wide"].model_copy(update={"label": f"Analysis {number}"})
+    save_project(tmp_path / "branching", grown)
+    folders, project = ProjectFolder(tmp_path, application_registries()), "branching"
+    documents = ["simple-reaches-task", "simple-reaches-objective", "velocity-analysis"][:written]
+    revision = folders.read(project).revision
+    for number in range(saved):
+        revision = folders.patch(project, _relabelled(revision, ["wide-analysis"], f"Earlier {number}")).revision
+    before = folders.read(project)
+    with counting(parse_text_project_member, ProjectFolder._snapshot) as counts:
+        reply = writer(folders, project, before, documents)
+    assert {name: counts[name].calls for name in ("parse_text_project_member", "ProjectFolder._snapshot")} == {
+        "parse_text_project_member": written, "ProjectFolder._snapshot": 0,
+    }
+    read = folders.read(project)
+    assert (reply.revision, reply.presentation_revision) == (read.revision, read.presentation_revision)
+    assert {name: read.project.documents[name] for name in reply.documents} == reply.documents
+    folders.close()
+
+
+@pytest.mark.parametrize("analyzes", [2, 8])
+def test_a_store_command_on_a_warm_backend_reads_no_unchanged_authored_file(analyzes, tmp_path):
+    """Caught: `feedbax store` reads and validates the whole project from disk on every command, so a warm backend's
+    command costs as much as the project; or it answers from a project its files no longer make."""
+    from feedbax import project_folder
+    from feedbax.contracts.project_io import parse_text_project_member
+    from tests.support.commands import backend
+    from tests.support.compile_projects import branching
+
+    grown = branching()
+    for number in range(analyzes - 2):
+        grown.steps[f"analysis-{number}"] = grown.steps["wide"].model_copy(update={"label": f"Analysis {number}"})
+    save_project(tmp_path / "branching", grown)
+    with backend(tmp_path) as state:
+        assert command(state, "store", "retired", "--project-dir", "branching", cwd=tmp_path)[0] == 0
+        with counting(parse_text_project_member, project_folder._read_held) as counts:
+            code, _, err = command(state, "store", "retired", "--project-dir", "branching", cwd=tmp_path)
+        assert code == 0, err
+        assert (counts["parse_text_project_member"].calls, counts["_read_held"].calls) == (0, 0)
+        (tmp_path / "branching/documents/velocity-analysis.json").write_text("{")
+        code, _, err = command(state, "store", "retired", "--project-dir", "branching", cwd=tmp_path)
+        assert code == 2 and "velocity-analysis" in err, err
+
+
 def test_an_edit_that_changes_no_value_writes_nothing(tmp_path):
     """Caught: a save rewrites a file whose canonical bytes are already on disk, moving its revision and telling every
     window of a change."""
@@ -1251,7 +1354,7 @@ def test_the_checked_reply_answers_before_any_step_and_the_step_checks_complete_
             {"kind": "step", "id": "unrunnable", "step": unrunnable}, {"kind": "step", "id": "failing", "step": failing},
         ]})
         assert added.status_code == 201, added.text
-        revision = added.json()["snapshot"]["revision"]
+        revision = added.json()["revision"]
         settled = client.app.state.project_folders.read_plan(project["project_id"], revision=revision)
         (run,) = (run for run in settled.plan.runs if run.key.step == "failing")
         job = replace(

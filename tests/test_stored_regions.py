@@ -319,7 +319,7 @@ def test_studio_plans_and_resets_a_based_optimizer_whose_adam_default_is_omitted
                 "document": {"schema": TRAINING_DOCUMENT_SCHEMA_ID, "label": name, **document},
             }]})
             assert reply.status_code == 201, reply.text
-            return reply.json()["snapshot"]
+            return reply.json()
 
         snapshot = create("training", {"payload": training})
         base_file = root / "documents/training.json"

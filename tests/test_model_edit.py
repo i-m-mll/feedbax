@@ -53,6 +53,16 @@ def _component_problem(component, domain):
     return None
 
 
+def _settled(client, url, result):
+    """The result with the project a fresh read gives, after checking the reply's revisions against it."""
+    snapshot = client.get(url).json()
+    members = result["members"]
+    assert (members["revision"], members["presentation_revision"]) == (
+        snapshot["revision"], snapshot["presentation_revision"],
+    )
+    return result | {"snapshot": snapshot}
+
+
 def _execute(state, op, **fields):
     if op in {"add_component", "insert_component", "insert_physical_component"}:
         fields["component"] = stored_model_component(TypeAdapter(ModelComponent).validate_python(fields["component"]))
@@ -410,7 +420,7 @@ def test_addressed_route_settles_document_and_position_and_rejects_raw_patch(tmp
         assert replay(reopened, token).status_code == 409
         undone = replay(later, token)
         assert undone.status_code == 200, undone.text
-        inverse = undone.json()["result"]
+        inverse = _settled(client, url, undone.json()["result"])
         saved = inverse["snapshot"]
         assert saved["project"] == before["project"]
         assert saved["presentation"]["groups"] == [{"name": "A group", "hidden": True}]
@@ -419,7 +429,7 @@ def test_addressed_route_settles_document_and_position_and_rejects_raw_patch(tmp
         canonical = f"/api/projects/{saved['project_id']}"
         redone = replay(saved, inverse["undo_token"], canonical)
         assert redone.status_code == 200, redone.text
-        reapplied = redone.json()["result"]["snapshot"]
+        reapplied = _settled(client, canonical, redone.json()["result"])["snapshot"]
         assert reapplied["project"] == reopened["project"]
         assert reapplied["presentation"] == later["presentation"]
         retired = path.rename(tmp_path / "old-project")
@@ -450,7 +460,7 @@ def test_card_move_and_relabel_keep_compact_position_on_reopen(tmp_path):
             assert response.status_code == 200, response.text
             result = response.json()["result"]
             assert result["status"] == "applied", result
-            return result["snapshot"]
+            return _settled(client, url, result)["snapshot"]
 
         before = client.get(url).json()
         moved = apply(before, {"op": "place_cards", "placements": [{"address": address, "position": position}]})
@@ -498,7 +508,8 @@ def test_batch_created_model_recovers_its_original_file_revision_after_undo(tmp_
             ],
         })
         assert response.status_code == 201, response.text
-        original = response.json()["snapshot"]
+        original = client.get(url).json()
+        assert response.json()["revision"] == original["revision"]
         response = client.post(url + "/model/edit", json={
             "revision": original["revision"], "presentation_revision": original["presentation_revision"],
             "document": "model",
@@ -511,14 +522,14 @@ def test_batch_created_model_recovers_its_original_file_revision_after_undo(tmp_
         assert response.is_success, response.text
         result = response.json()["result"]
         assert result["status"] == "applied", result
-        edited = result["snapshot"]
+        edited = _settled(client, url, result)["snapshot"]
         assert edited["revision"] != original["revision"]
         response = client.post(url + "/model/undo", json={
             "revision": edited["revision"], "presentation_revision": edited["presentation_revision"],
             "token": result["undo_token"],
         })
         assert response.is_success, response.text
-        restored = response.json()["result"]["snapshot"]
+        restored = _settled(client, url, response.json()["result"])["snapshot"]
         assert restored["file_revisions"] == original["file_revisions"]
         assert restored["revision"] == original["revision"]
 
@@ -617,7 +628,7 @@ def test_connection_review_edit_and_undo_keep_the_addressed_model(tmp_path, ambi
             "token": result["undo_token"],
         })
         assert response.status_code == 200, response.text
-        undone = response.json()["result"]["snapshot"]
+        undone = _settled(client, url, response.json()["result"])["snapshot"]
         assert undone["project"] == before["project"]
         assert undone["presentation"] == before["presentation"]
 
@@ -668,7 +679,7 @@ def test_served_connect_adds_and_undoes_one_delay_and_can_move_it(tmp_path):
             assert response.status_code == 200, response.text
             result = response.json()["result"]
             assert result["status"] == "applied", result
-            return result
+            return _settled(client, url, result)
 
         def wires(snapshot):
             return snapshot["project"]["documents"]["model"]["payload"]["interior"]["wires"]
@@ -690,7 +701,7 @@ def test_served_connect_adds_and_undoes_one_delay_and_can_move_it(tmp_path):
             "token": result["undo_token"],
         })
         assert undo.status_code == 200, undo.text
-        undone = undo.json()["result"]["snapshot"]
+        undone = _settled(client, url, undo.json()["result"])["snapshot"]
         assert wires(undone) == wires(drive)
 
         result = edit(undone, close_loop)
@@ -954,7 +965,9 @@ def test_exposing_a_member_stores_one_key_and_leaves_with_its_composite(tmp_path
                 "revision": snapshot["revision"], "presentation_revision": snapshot["presentation_revision"],
                 "document": document, "command": {"operation": operation},
             })
-            return response.json()["result"] if response.status_code == 200 else response.json()
+            if response.status_code != 200:
+                return response.json()
+            return _settled(client, url, response.json()["result"])
 
         snapshot = client.get(url).json()
         shown = edit(snapshot, "derived", {"op": "set_field", "address": exposed, "value": True})
@@ -1008,7 +1021,7 @@ def test_a_composite_shows_and_edits_the_parameters_its_members_expose(tmp_path)
             "document": "model", "command": prepared["command"],
         })
         assert applied.status_code == 200, applied.text
-        stored = applied.json()["result"]["snapshot"]["project"]["documents"]["model"]["payload"]
+        stored = _settled(client, url, applied.json()["result"])["snapshot"]["project"]["documents"]["model"]["payload"]
         outer = stored["interior"]["components"]["outer"]["interior"]["components"]
         assert outer["inner"]["interior"]["components"]["deep"]["fields"]["gain"] == 3
         assert outer["shown"]["fields"]["gain"] == 2

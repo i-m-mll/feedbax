@@ -14,7 +14,7 @@ def saved_step(folders, snapshot, name, step):
                 "files": [{"kind": "step", "id": name, "step": step}],
             }
         ),
-    ).snapshot
+    )
 
 
 CHAIN_UPDATES = 4

@@ -24,7 +24,7 @@ const project: Project = {
 };
 const names = { base: { documents: { summary: 'Summary' }, steps: { analyze: 'Movement', report: 'Summary' } } };
 const saved = {
-  project_id: 'reach', revision: hex(1), presentation_revision: hex(2), semantic_root: hex(3), presentation: null,
+  project_id: 'reach', revision: hex(1), presentation_revision: hex(2), presentation: null,
   file_revisions: [], project, variant_names: names, report_values: { summary: { completeness: 'complete' } },
 } satisfies StudioProjectSnapshot;
 const snapshot = {

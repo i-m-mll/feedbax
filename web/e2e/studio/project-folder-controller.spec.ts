@@ -201,7 +201,7 @@ test('M2 managed commands preserve edits, identity and names across Rename and r
   expect(blank.renamed.configuration.project).toBe('blank-name');
   expect(blank.after).toEqual(blank.renamed);
   expect(blank.renamed.snapshot).toMatchObject({
-    project_id: blank.original.project_id, file_revisions: [], semantic_root: blank.original.semantic_root,
+    project_id: blank.original.project_id, file_revisions: [],
   });
 
   await open(page, alias);

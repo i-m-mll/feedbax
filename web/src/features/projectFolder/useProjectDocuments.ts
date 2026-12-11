@@ -191,7 +191,7 @@ export function useProjectDocuments({ editor, documents: shown, stepId, run, sco
           kind: 'document', schema_id: loadedModelDocumentSchemaId, label: archive.name.replace(/\.[^.]*$/, '') || undefined,
         }, before.revision);
         const result = await importLoadedModel(projectId, { revision: before.revision, name, label, model }, archive, signal);
-        return { outcome: result, snapshot: result.status === 'imported' ? result.snapshot : undefined };
+        return { outcome: result, members: result.status === 'imported' ? result.members : undefined };
       });
       if (outcome.status === 'imported') onLoaded?.(outcome.document);
       else setUnfit({ model, problems: importProblems(outcome) });
@@ -276,7 +276,7 @@ export function useProjectDocuments({ editor, documents: shown, stepId, run, sco
       duplicate: repoint && composes && fitted === undefined ? () => attempt(role, async () => {
         const result = await editor.memberCommand(studioAccessibleName('duplicate', kind),
           { kind: 'duplicate', family: 'documents', member: document }, editor.getSnapshot().saved,
-          (result) => use(role, result.member, result.snapshot.revision));
+          (result) => use(role, result.member, result.members.revision));
         return result.member;
       }) : undefined,
       rename: editable ? (label) => {

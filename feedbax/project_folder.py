@@ -318,8 +318,24 @@ def _model_sweep_changes(
     return files, problems
 
 
+class AuthoredContent(Protocol):
+    """A saved revision's project and presentation."""
+
+    @property
+    def project(self) -> Project: ...
+
+    @property
+    def presentation(self) -> PresentationDocument | None: ...
+
+
+@dataclass(frozen=True)
+class SavedContent:
+    project: Project
+    presentation: PresentationDocument | None
+
+
 def model_edit_source(
-    snapshot: StudioProjectSnapshot, document: ProjectName, regions: StoredRegionResolver,
+    snapshot: AuthoredContent, document: ProjectName, regions: StoredRegionResolver,
 ) -> tuple[dict[str, JsonValue], dict[str, JsonValue]]:
     source = compose_document(snapshot.project.documents.get, document, regions=regions)
     if isinstance(source, ProjectDiagnostic) and source.document == document and source.document_path is None:
@@ -495,13 +511,14 @@ class SettledProjectPlan:
 
     project_id: str
     revision: str
-    semantic_root: str
     configuration: ProjectConfiguration
     store_path: Path
     plan: ProjectPlan
     readers: BaseReaders
     project_root: Path
     regroup_refused: frozenset[str]
+    authored: Project = field(repr=False, compare=False)
+    """The saved project the plan was compiled from."""
     computed: Mapping[StepAt, int] = MappingProxyType({})
     """For each step the read covered, the work entries its compile computed rather than took from earlier work: kept
     work of the project or of this process. A read that computes nothing in a step reports 0 for it. A preview edit
@@ -514,10 +531,14 @@ class SettledProjectPlan:
         store: Path | None = None,
     ) -> SettledProjectPlan:
         return cls(
-            location.project_id, text.revision, project_semantic_root(text.project),
-            text.configuration, text.store_path if store is None else store, plan, readers, text.root,
-            regroup_refused(text.project),
+            location.project_id, text.revision, text.configuration, text.store_path if store is None else store, plan, readers, text.root,
+            regroup_refused(text.project), text.project,
         )
+
+    @cached_property
+    def semantic_root(self) -> str:
+        """The semantic root of the saved project, which an admission records; computed when first asked for."""
+        return project_semantic_root(self.authored)
 
 
 @dataclass(frozen=True)
@@ -542,6 +563,7 @@ class SavedProjectPlans(Protocol):
     ) -> SettledProjectPlan: ...
 
     def holding_revision(self, project_id: str, revision: str) -> AbstractContextManager[bool]: ...
+
 
 
 _SAVED_PLAN_CACHE_SIZE = 4
@@ -867,7 +889,6 @@ class _Settle:
         self.store = store
         self.readers = readers
         self.packages = packages
-        self.semantic_root = project_semantic_root(text.project)
         self.regroup_refused = regroup_refused(text.project)
 
     def __call__(self, plan: ProjectPlan, computed: Mapping[StepAt, int] = MappingProxyType({})) -> SettledProjectPlan:
@@ -875,8 +896,8 @@ class _Settle:
         if self.packages is not None:
             plan = package_problems(plan, self.packages, text.root)
         return SettledProjectPlan(
-            self.project_id, text.revision, self.semantic_root, text.configuration, self.store, plan, self.readers,
-            text.root, self.regroup_refused, computed,
+            self.project_id, text.revision, text.configuration, self.store, plan, self.readers,
+            text.root, self.regroup_refused, text.project, computed,
         )
 
     def steps(self, compiled: CompiledSteps) -> tuple[SettledProjectPlan, CompiledSteps]:
@@ -907,7 +928,7 @@ def _saved_session(
         return settle, None
     authority = compiler_authority(registries)
     stamp = (
-        project_id, text.revision, settle.semantic_root, text.root, store, authority,
+        project_id, text.revision, text.root, store, authority,
         readers.external is not None, readers.figure_external is not None,
     )
     memo = memo if memo is not None else SavedPlanMemo()
@@ -1430,7 +1451,7 @@ class ModelEditChange:
 class AppliedModelEdit:
     """``change`` is the shown document's change when the edit wrote its file and layout alone."""
 
-    snapshot: StudioProjectSnapshot
+    members: StudioProjectMembers
     changed: tuple[ModelAddress, ...]
     clipboard: ModelClipboard | None
     change: ModelEditChange | None
@@ -1485,9 +1506,10 @@ def _address(relative: str) -> AuthoredFileAddress:
     return AuthoredFileAddress(kind=_KINDS[family], id=file.removesuffix(".json"))
 
 
-def _read_held(root: Path, relative: str) -> _HeldFile | None:
+def _read_held(root: Path, relative: str, parsed: tuple[str, TextProjectMember] | None = None) -> _HeldFile | None:
     """The file at ``relative`` as it is now, read and validated; None when there is none, or when only a differently
-    cased name finds it on a case-insensitive volume."""
+    cased name finds it on a case-insensitive volume. ``parsed`` is a digest and the member those bytes make, which is
+    taken rather than validated again when the file has that digest."""
     path = root / relative
     for _ in range(3):
         try:
@@ -1515,11 +1537,14 @@ def _read_held(root: Path, relative: str) -> _HeldFile | None:
             continue
         if relative == STUDIO_PRESENTATION_FILENAME:
             return _HeldFile(_stamp(before), data, sha256_bytes(b"feedbax.presentation.v1\1" + data), None)
+        digest = sha256_bytes(data)
+        if parsed is not None and parsed[0] == digest:
+            return _HeldFile(_stamp(before), data, digest, parsed[1])
         try:
             member: TextProjectMember | ProjectReadError = parse_text_project_member(root, relative, data)
         except ProjectReadError as error:
             member = error
-        return _HeldFile(_stamp(before), data, sha256_bytes(data), member)
+        return _HeldFile(_stamp(before), data, digest, member)
     return _HeldFile((0, 0, 0, 0, 0), b"", "", ProjectReadError(path, "changed while it was being read"))
 
 
@@ -1546,6 +1571,8 @@ class _FolderState:
         self.based: Mapping[str, tuple[str, ...]] = MappingProxyType({})
         self.pending: set[str] = set()
         """Files named while another process's Studio edit was pending, applied once it is finished."""
+        self.parsed: dict[str, tuple[str, TextProjectMember]] = {}
+        """Members a write in this process validated before writing their bytes, by file, with those bytes' digest."""
 
     @property
     def presentation_revision(self) -> str:
@@ -1586,7 +1613,7 @@ class _FolderState:
             except OSError:
                 info = None
             if held is None or info is None or _stamp(info) != held.stamp:
-                found[name] = _read_held(root, name)
+                found[name] = _read_held(root, name, self.parsed.get(name))
         return found
 
     def take(self, found: Mapping[str, _HeldFile | None]) -> frozenset[str]:
@@ -1681,7 +1708,6 @@ class ProjectFolder:
         )
         self._plan_memos_lock = Lock()
         self._names: OrderedDict[str, dict[str, StudioProjectMemberNames]] = OrderedDict()
-        self._semantic_roots: OrderedDict[str, str] = OrderedDict()
         self._texts_lock = Lock()
         self._authored_files = _AuthoredFileHistory(_AUTHORED_FILE_CACHE_BYTES)
         self._known_locations: dict[str, ProjectFolderLocation] = {}
@@ -1912,17 +1938,6 @@ class ProjectFolder:
                 report_values[name] = StudioReportValues(completeness=report.completeness)
         return composed, report_values, problems
 
-    def _semantic_root(self, text: TextProject) -> str:
-        with self._texts_lock:
-            root = self._semantic_roots.get(text.revision)
-        if root is None:
-            root = project_semantic_root(text.project)
-            with self._texts_lock:
-                self._semantic_roots[text.revision] = root
-                while len(self._semantic_roots) > _TEXT_CACHE_SIZE:
-                    self._semantic_roots.popitem(last=False)
-        return root
-
     def _presentation(self, root: Path) -> tuple[PresentationDocument | None, str, Literal["unreadable_presentation"] | None]:
         data, revision = _read_presentation(root)
         try:
@@ -1947,7 +1962,6 @@ class ProjectFolder:
             problems=problems,
             revision=text.revision,
             project=text.project,
-            semantic_root=self._semantic_root(text),
             presentation=presentation,
             presentation_revision=presentation_revision,
             presentation_error=presentation_error,
@@ -1997,7 +2011,6 @@ class ProjectFolder:
             presentation_revision=presentation_revision or self._state(location).presentation_revision,
             cursor=StudioCursor(instance=cursor.instance, position=cursor.position),
             files=addresses,
-            semantic_root=self._semantic_root(text),
             documents=documents,
             steps=steps,
             sweep=project.sweep,
@@ -2022,17 +2035,38 @@ class ProjectFolder:
     def members(self, project_id: str, body: StudioProjectMembersRead) -> StudioProjectMembers:
         """A window's read of the members of ``body.files`` at ``body.revision``, which it merges into the snapshot it
         holds; the cursor is taken before the read."""
+        return self._current_members(project_id, body.revision, body.files)
+
+    def _current_members(
+        self, project_id: str, revision: str, addresses: Iterable[AuthoredFileAddress] = (),
+    ) -> StudioProjectMembers:
+        """The members of ``addresses`` at ``revision``, the folder's revision now; with none, what a write that
+        changed nothing replies."""
         cursor = self.journal.cursor
         with self._locked_folder(project_id, write=False) as folder:
             text = self._load(folder.location)
-            check_revision("project", body.revision, text.revision)
-            files = [text.declaration if address == DECLARATION_ADDRESS else _relative_file(address) for address in body.files]
+            check_revision("project", revision, text.revision)
+            files = [text.declaration if address == DECLARATION_ADDRESS else _relative_file(address) for address in addresses]
             return self._members(folder.location, text, files, cursor)
 
-    def _saved_snapshot(
-        self, location: ProjectFolderLocation, text: TextProject, files: Collection[str], cursor: Cursor,
-    ) -> StudioProjectSnapshot:
-        return self._snapshot(location, text)
+    def _content(self, project_id: str, revision: str) -> SavedContent:
+        """The project and presentation at ``revision``, without the values a snapshot composes."""
+        text = self.read_authored_snapshot(project_id, revision=revision)
+        return SavedContent(text.project, self._presentation(text.root)[0])
+
+    def _exact(self, folder: _LockedProjectFolder) -> tuple[TextProject, _FolderChange | None]:
+        """The held folder's project as its files are now, and what reading them found changed."""
+        state = self._state(folder.location)
+        found = self._advance(state, None)
+        return self._held(state), found
+
+    def _saved(self, folder: _LockedProjectFolder, found: _FolderChange | None) -> StudioProjectMembers:
+        """A writer's reply: the members of the files that changed while ``folder`` was held, ``found`` before its
+        writes and its writes after, with the journal's cursor after them."""
+        text = self._held(self._state(folder.location))
+        heard = ([found] if found is not None else []) + folder.heard
+        changed = frozenset().union(*(change.files for change in heard))
+        return self._members(folder.location, text, changed, heard[-1].cursor if heard else self.journal.cursor)
 
     def _document(self, location: ProjectFolderLocation, text: TextProject) -> StudioProjectDocument:
         return StudioProjectDocument(
@@ -2313,16 +2347,17 @@ class ProjectFolder:
                 text = self._load(folder.location, exact=True)
             return self._document(folder.location, text)
 
-    def create_files(self, project_id: str, body: StudioProjectCreateFiles) -> StudioProjectDocument:
+    def create_files(self, project_id: str, body: StudioProjectCreateFiles) -> StudioProjectMembers:
         with self._locked_folder(project_id) as folder:
-            text = self._load(folder.location, exact=True)
+            text, found = self._exact(folder)
             check_revision("project", body.revision, text.revision)
-            return self._create_files(folder, text, body.files)
+            self._create_files(folder, text, body.files)
+            return self._saved(folder, found)
 
     def _create_files(
         self, folder: _LockedProjectFolder, text: TextProject, files: Sequence[NamedFileCreation],
         *, before_create: Callable[[], None] | None = None,
-    ) -> StudioProjectDocument:
+    ) -> None:
         root = folder.path
         documents = dict(text.project.documents)
         steps = dict(text.project.steps)
@@ -2361,15 +2396,14 @@ class ProjectFolder:
             _PendingFile(address=address, before=None, data=encoded[relative].decode())
             for relative, address in additions.items()
         ], guard)
-        return self._document(folder.location, self._load(folder.location, exact=True))
 
     def publish_loaded_model(
         self, project_id: str, *, revision: str, name: str, model: LoadedModelDocument,
         staging: ImmutableArtifactBlobProvider, raw_archive: bytes, label: str | None = None,
-    ) -> StudioProjectSnapshot:
+    ) -> StudioProjectMembers:
         """Commit one checked Load after its exact project assets and Store root are durable."""
         with self._locked_folder(project_id) as folder:
-            text = self._load(folder.location, exact=True)
+            text, found = self._exact(folder)
             check_revision("project", revision, text.revision)
             existing = name in text.project.documents
             if existing:
@@ -2402,23 +2436,25 @@ class ProjectFolder:
             if existing:
                 publish()
                 check()
-                return self._snapshot(folder.location, text)
-            file = CreateNamedDocument(kind="document", id=name, document=RootDocument(
-                schema=LOADED_MODEL_SCHEMA_ID, payload=model.model_dump(mode="json"),
-                label=label or new_document_name(text.project.documents, LOADED_MODEL_SCHEMA_ID).label,
-            ))
-            return self._create_files(folder, text, [file], before_create=publish).snapshot
+            else:
+                self._create_files(folder, text, [CreateNamedDocument(kind="document", id=name, document=RootDocument(
+                    schema=LOADED_MODEL_SCHEMA_ID, payload=model.model_dump(mode="json"),
+                    label=label or new_document_name(text.project.documents, LOADED_MODEL_SCHEMA_ID).label,
+                ))], before_create=publish)
+            return self._saved(folder, found)
 
     def patch(self, project_id: str, body: StudioProjectPatch | StudioProjectPatchBatch) -> StudioProjectMembers:
         """Save ``body`` and return the members of the files the save changed, and of the documents based on them,
         with the cursor of the change in the backend's journal."""
-        return self._patch(project_id, body, model_operation=False, read=self._members)
+        return self._patch(project_id, body, model_operation=False)
 
-    def replay(self, project_id: str, body: StudioProjectReplay) -> StudioProjectSnapshot:
-        """Apply a window's guarded replay against one acknowledged folder snapshot."""
-        with self._locked_folder(project_id) as folder:
+    def replay(self, project_id: str, body: StudioProjectReplay) -> StudioProjectMembers:
+        """Apply a window's guarded replay against one acknowledged folder snapshot. Only the files it changes are
+        read and validated again; the others are as the folder's state holds them."""
+        with self._locked_folder(project_id) as folder, self._state(folder.location).lock:
             root = folder.path
-            text = self._load(folder.location, exact=True)
+            state = self._state(folder.location)
+            text, found = self._exact(folder)
             check_revision("project", body.revision, text.revision)
             proposed = dict(text.files)
             pending = []
@@ -2461,11 +2497,19 @@ class ProjectFolder:
                         ))
                 if pending:
                     _check_file_spellings(root, proposed)
-                    validated = parse_text_project_files(root, proposed)
+                    members: dict[str, TextProjectMember] = {}
+                    digests = {}
+                    for name, data in proposed.items():
+                        if data == text.files.get(name):
+                            member = state.files[name].member
+                            assert not isinstance(member, ProjectReadError) and member is not None
+                            members[name], digests[name] = member, text.file_revisions[name]
+                        else:
+                            members[name], digests[name] = parse_text_project_member(root, name, data), sha256_bytes(data)
+                            state.parsed[name] = digests[name], members[name]
+                    validated = text_project_of(root, proposed, members, digests)
                     if body.presentation is not None:
                         _validate_model_presentation(body.presentation.after, validated.project)
-                    # Validate the encodings the acknowledged snapshot will need before committing.
-                    project_semantic_root(validated.project)
                     authored_declaration_revision(validated.manifest)
             except (ValueError, RecursionError) as error:
                 if isinstance(error, ProjectFolderInvalid):
@@ -2477,10 +2521,11 @@ class ProjectFolder:
                 if body.presentation is not None:
                     check_revision("presentation", presentation_revision, _read_presentation(root)[1])
 
-            if pending:
+            try:
                 _publish_patch(folder, pending, guard)
-                text = self._load(folder.location, exact=True)
-            return self._snapshot(folder.location, text)
+                return self._saved(folder, found)
+            finally:
+                state.parsed.clear()
 
     def member_name(self, project_id: str, body: StudioMemberNameRequest) -> StudioMemberName:
         """Allocate an authored name against the same revision as its eventual write."""
@@ -2522,7 +2567,7 @@ class ProjectFolder:
         command = body.command
         with self._locked_folder(project_id) as folder:
             root = folder.path
-            text = self._load(folder.location, exact=True)
+            text, found = self._exact(folder)
             check_revision("project", body.revision, text.revision)
             presentation_data, presentation_revision = _read_presentation(root)
             check_revision("presentation", body.presentation_revision, presentation_revision)
@@ -2651,14 +2696,13 @@ class ProjectFolder:
                 check_revision("presentation", presentation_revision, _read_presentation(root)[1])
 
             _publish_patch(folder, pending, guard)
-            saved = self._load(folder.location, exact=True)
+            members = self._saved(folder, found)
+            saved = self._held(self._state(folder.location))
             problems = [
                 diagnostic_refusal(item, declaration=saved.declaration)
                 for item in self._compile(folder.location, saved).plan.diagnostics
             ] if command.kind != "rename" else []
-            return StudioMemberCommandResult(
-                member=name, snapshot=self._snapshot(folder.location, saved), problems=problems,
-            )
+            return StudioMemberCommandResult(member=name, members=members, problems=problems)
 
     def apply_model_command(
         self, project_id: str, body: ModelEditRequest, store: ModelStore,
@@ -2745,6 +2789,7 @@ class ProjectFolder:
         if any(file.address.kind != "step" for file in body.files):
             raise ProjectFolderInvalid("A Model edit writes step files alongside its command.")
         change = None
+        members: StudioProjectMembers | None = None
         sweep_problems = []
         created: tuple[str, ...] = ()
         if result.state != state or body.files:
@@ -2793,21 +2838,26 @@ class ProjectFolder:
             created = tuple(document.id for document in stored.created)
             if patches := _layout_patches(snapshot.presentation, layouts):
                 files.append(StudioProjectFilePatch(address=PRESENTATION_ADDRESS, patches=patches))
-            before = snapshot
             if files or stored.created:
-                snapshot = self._patch(snapshot.project_id, StudioProjectPatchBatch(
+                members = self._patch(snapshot.project_id, StudioProjectPatchBatch(
                     revision=snapshot.revision, presentation_revision=snapshot.presentation_revision,
                     files=files, created=list(stored.created),
-                ), model_operation=True, read=self._saved_snapshot)
+                ), model_operation=True)
+            else:
+                members = self._current_members(snapshot.project_id, snapshot.revision)
             if alone:
-                change = ModelEditChange(before, (payload, layout), model_edit_source(snapshot, body.document, self.regions))
-        return AppliedModelEdit(snapshot, result.changed, result.clipboard, change, created, problems, tuple(sweep_problems))
+                change = ModelEditChange(snapshot, (payload, layout), model_edit_source(
+                    self._content(snapshot.project_id, members.revision), body.document, self.regions,
+                ))
+        if members is None:
+            members = self._current_members(snapshot.project_id, snapshot.revision)
+        return AppliedModelEdit(members, result.changed, result.clipboard, change, created, problems, tuple(sweep_problems))
 
     def _write_model_change(
         self, snapshot: StudioProjectSnapshot, document: ProjectName,
         payload: dict[str, JsonValue], layout: dict[str, JsonValue],
         *, had_entry: bool = True, had_documents: bool = True,
-    ) -> StudioProjectSnapshot:
+    ) -> StudioProjectMembers:
         """Give ``document`` the composed content ``payload`` and the Model ``layout``."""
         assert snapshot.presentation is not None
         entry = snapshot.project.documents[document]
@@ -2820,17 +2870,15 @@ class ProjectFolder:
         ):
             files.append(StudioProjectFilePatch(address=PRESENTATION_ADDRESS, patches=patches))
         if not files:
-            return snapshot
+            return self._current_members(snapshot.project_id, snapshot.revision)
         return self._patch(snapshot.project_id, StudioProjectPatchBatch(
             revision=snapshot.revision, presentation_revision=snapshot.presentation_revision, files=files,
-        ), model_operation=True, read=self._saved_snapshot)
+        ), model_operation=True)
 
-    def _patch[Saved](
+    def _patch(
         self, project_id: str, body: StudioProjectPatch | StudioProjectPatchBatch, *, model_operation: bool,
-        read: Callable[[ProjectFolderLocation, TextProject, Collection[str], Cursor], Saved],
-    ) -> Saved:
-        """Apply ``body``'s file patches, after creating the ``created`` documents, in one write; ``read`` is given the
-        files that changed while the folder was held, and the journal's cursor after them."""
+    ) -> StudioProjectMembers:
+        """Apply ``body``'s file patches, after creating the ``created`` documents, in one write."""
         with self._locked_folder(project_id) as folder, self._state(folder.location).lock:
             state = self._state(folder.location)
             found = self._advance(state, None)
@@ -2952,17 +3000,14 @@ class ProjectFolder:
                     )
                     for relative, data in changes.items()
                 ], guard)
-            text = self._held(state)
-            heard = ([found] if found is not None else []) + folder.heard
-            changed = frozenset().union(*(change.files for change in heard))
-            return read(folder.location, text, changed, heard[-1].cursor if heard else self.journal.cursor)
+            return self._saved(folder, found)
 
     def write_presentation(
         self, project_id: str, body: StudioPresentationWrite
-    ) -> StudioProjectSnapshot:
+    ) -> StudioProjectMembers:
         with self._locked_folder(project_id) as folder:
             root = folder.path
-            text = self._load(folder.location, exact=True)
+            text, found = self._exact(folder)
             data, revision = _read_presentation(root)
             check_revision("presentation", body.revision, revision)
             _validate_model_presentation(body.presentation, text.project)
@@ -2974,8 +3019,7 @@ class ProjectFolder:
                     check_revision("presentation", revision, _read_presentation(root)[1])
 
                 folder.write(path, replacement, mode=mode, before_publish=guard)
-                text = self._load(folder.location, exact=True)
-            return self._snapshot(folder.location, text)
+            return self._saved(folder, found)
 
 
 class RevisionPlan:

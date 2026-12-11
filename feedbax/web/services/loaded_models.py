@@ -73,11 +73,11 @@ def import_loaded_model(
                 status="unreadable_archive", path=staged.path, detail=staged.detail,
             ))
         payload = LoadedModelDocument.from_source(reference, staged)
-        snapshot = folders.publish_loaded_model(
+        members = folders.publish_loaded_model(
             project, revision=query.revision, name=query.name, label=query.label, model=payload, staging=staging, raw_archive=raw,
         )
         return StudioLoadedModelImportResult(StudioLoadedModelImported(
-            status="imported", document=query.name, snapshot=snapshot,
+            status="imported", document=query.name, members=members,
         ))
 
 

@@ -60,7 +60,7 @@ def test_completed_short_train_metrics_plot_exact_updates(inline_host, tmp_path,
                 "kind": "step", "id": "train",
                 "step": {"label": "Train", "kind": "train", "base": {"inline": managed_stored_train_payload(batches=3)}},
             }],
-        })).snapshot
+        }))
         gate = inline_job(token("metric-history-gate"), held_until_released(release), project=project)
         admit(inline_host, token("metric-history-gate-admission"), gate)
         try:
@@ -153,7 +153,7 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
                     }],
                 }
             ),
-        ).snapshot
+        )
 
     train = RunKey("default", "train", "default")
     stable = RunKey("default", "stable", "default")

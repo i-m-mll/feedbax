@@ -186,7 +186,7 @@ def test_each_named_operation_has_core_and_http_file_parity(tmp_path, monkeypatc
             operation, body, partial(model_document_store, core, operation),
         )
         assert isinstance(result, AppliedModelEdit), (operation, result)
-        changed = (result.snapshot.revision, result.snapshot.presentation_revision) != (
+        changed = (result.members.revision, result.members.presentation_revision) != (
             before.revision, before.presentation_revision,
         )
         assert changed == (operation != "copy"), operation
@@ -203,9 +203,9 @@ def test_each_named_operation_has_core_and_http_file_parity(tmp_path, monkeypatc
             reply = response.json()["result"]
             assert reply["status"] == "applied", (operation, reply)
             assert (reply.get("undo_token") is not None) == (result.change is not None), operation
-            snapshot = reply["snapshot"]
-            assert snapshot["revision"] == result.snapshot.revision, operation
-            assert snapshot["presentation_revision"] == result.snapshot.presentation_revision, operation
+            members = reply["members"]
+            assert members["revision"] == result.members.revision, operation
+            assert members["presentation_revision"] == result.members.presentation_revision, operation
             assert reply["changed"] == [address.model_dump(mode="json") for address in result.changed], operation
             assert reply.get("clipboard") == (
                 result.clipboard.model_dump(mode="json", exclude_unset=True) if result.clipboard else None
@@ -245,7 +245,7 @@ def test_named_files_and_patch_batches_have_core_and_http_parity(tmp_path, model
             {"kind": "step", "id": "next", "step": {"label": "Step", "kind": "train", "base": {"step": "train"}}},
         ):
             body = StudioProjectCreateFiles.model_validate({"revision": snapshot.revision, "files": [file]})
-            snapshot = compare("POST", "/files", body, core.create_files("project", body), envelope=True)
+            snapshot = compare("POST", "/files", body, core.create_files("project", body))
         patch = {"address": {"kind": "document", "id": "settings"},
                  "patches": [{"op": "replace", "path": "/payload/id", "value": "two"}]}
         body = StudioProjectPatch.model_validate({"revision": snapshot.revision, **patch})

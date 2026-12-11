@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  createProjectFolder, openProjectFolder, patchProjectFolder, readProjectFiles, readProjectFolder, renameProjectFolder, replayProjectHistory, writeProjectPresentation,
+  createProjectFolder, openProjectFolder, patchProjectFolder, readProjectFiles, readProjectFolder, renameProjectFolder, writeProjectPresentation,
 } from '@/api/projectFolders';
 import type { StudioProjectSnapshot } from '@/generated/studioContracts';
 import { documentPayload } from '../features/projectFolder/documentPayload';
@@ -15,7 +15,6 @@ function snapshot(): StudioProjectSnapshot {
     project_id: 'reaches',
     revision,
     presentation_revision: presentationRevision,
-    semantic_root: 'c'.repeat(64),
     presentation: {},
     declaration: { revision, authored_revision: revision },
     file_revisions: [{ address: { kind: 'document', id: 'model' }, revision }],
@@ -88,16 +87,6 @@ describe('Studio project folder HTTP contracts', () => {
     }));
     await expect(openProjectFolder('reaches')).resolves.toEqual(distinct);
     await expect(readProjectFolder('reaches')).rejects.toMatchObject({ kind: 'response' });
-  });
-
-  it('replays one revision-bound authored history transaction', async () => {
-    const fetch = vi.fn().mockResolvedValue(Response.json(snapshot()));
-    vi.stubGlobal('fetch', fetch);
-    const body = { revision, files: [{ address: { kind: 'document' as const, id: 'model' }, before: revision, after: 'e30=' }] };
-    expect(await replayProjectHistory('reaches', body)).toEqual(snapshot());
-    expect(fetch).toHaveBeenCalledWith('/api/projects/reaches/history/replay', expect.objectContaining({
-      method: 'POST', body: JSON.stringify(body),
-    }));
   });
 
   it('answers a read of revisions the Service no longer holds with their addresses, not a project conflict', async () => {

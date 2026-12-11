@@ -495,7 +495,6 @@ def test_native_declaration_entry_and_rename_preserve_folder_and_plan(tmp_path, 
     renamed = repo / "Same_title.feedbax"
     assert [path.name for path in repo.glob("*.feedbax")] == [renamed.name]
     assert renamed.stat().st_ino == inode and renamed.read_bytes() == raw
-    assert saved.json()["snapshot"]["semantic_root"] == snapshot["semantic_root"]
     assert saved.json()["snapshot"]["revision"] != snapshot["revision"]
     assert browser.post(f"{url}/rename", json=rename, headers=origin).status_code == 409
     refused_declaration = control.post("/_desktop/ticket", json=path_ticket)

@@ -286,9 +286,10 @@ def rerun_side_run(
 
 @router.post("/projects/{project_id}/side-runs/{side_run}/promote")
 def promote_side_run(
-    project_id: ProjectName, side_run: str, request: Request, response: Response,
+    project_id: ProjectName, side_run: str, request: Request, response: Response, revision: Sha256 | None = None,
 ) -> StudioSideRunPromoted:
-    return _side_run_response(response, request, lambda runs: runs.promote(project_id, side_run))
+    """``revision`` is the one the window holds, which the copy's save must follow."""
+    return _side_run_response(response, request, lambda runs: runs.promote(project_id, side_run, revision=revision))
 
 
 @router.delete("/projects/{project_id}/side-runs/{side_run}", status_code=204)

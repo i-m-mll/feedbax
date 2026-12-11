@@ -274,7 +274,6 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(inline_host,
         def read():
             view = service.read("reach", revision=revision, source_runs=selection)
             assert view.settled.revision == revision
-            assert view.settled.semantic_root == opened["semantic_root"]
             return view
 
         before = read()

@@ -2,7 +2,7 @@ import { expect, jobTimeout, test } from './fixtures/studio';
 import { type Page } from '@playwright/test';
 import type {
   ModelFieldResponse, StudioActivityJob, StudioRunEvents, StudioJobSnapshot, StudioJobSubmission,
-  StudioProjectDocument, StudioProjectSnapshot, StudioSavedTrainKey, StudioTrainMetricReduction,
+  StudioProjectMembers, StudioProjectSnapshot, StudioSavedTrainKey, StudioTrainMetricReduction,
 } from '../../src/generated/studioContracts';
 import { StudioTrainMetricIntervalSchema } from '../../src/generated/studioContracts';
 import { appendManagedFiles, authorLearningRateSweep, chooseSweepValue, enter, fixture, mapStep, openResultsSlot, runName, shownRunLabel, runProjectFixture, seedManagedProject, mapCard, stepTrials } from './fixtures/canonicalTrain';
@@ -388,7 +388,7 @@ test('M2 authors and widens a saved Evaluate subset without resubmitting complet
   await chooseStepKind(page, 'Evaluate');
   const response = await created;
   expect(response.status(), await response.text()).toBe(201);
-  const authored = (await response.json() as StudioProjectDocument).snapshot.revision;
+  const authored = (await response.json() as StudioProjectMembers).revision;
   expect((await mappedStep(request, projectPath, authored, 'evaluate')).inputs.find(({ id }) => id === 'subject')).toMatchObject({
     source_step_id: 'train',
     subset: { terms: { clauses: [{ 'learning-rate': rates.slice(0, 2).sort((left, right) => left.id.localeCompare(right.id)) }] } },
@@ -479,8 +479,8 @@ test('M2 authors and widens a saved Evaluate subset without resubmitting complet
   await chooseStepKind(page, 'Evaluate');
   const secondCreated = await second;
   expect(secondCreated.status(), await secondCreated.text()).toBe(201);
-  const { snapshot: withSecond } = await secondCreated.json() as StudioProjectDocument;
-  expect((await mappedStep(request, projectPath, withSecond.revision, 'evaluate-2')).inputs.find(({ id }) => id === 'subject'))
+  const { revision: withSecond } = await secondCreated.json() as StudioProjectMembers;
+  expect((await mappedStep(request, projectPath, withSecond, 'evaluate-2')).inputs.find(({ id }) => id === 'subject'))
     .toMatchObject({ subset: { terms: { clauses: [{ 'learning-rate': [rates[0], rates[2]].sort((left, right) => left.id.localeCompare(right.id)) }] } } });
   await expect(ruleRow).toContainText('Rows2/3');
   await expect(trialSet.getByRole('combobox')).toHaveText(studioName('everyCondition'));

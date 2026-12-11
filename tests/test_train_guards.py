@@ -41,7 +41,7 @@ def _saved(folders, guards=(), *, name="guarded", evaluate=False):
         files.append({"kind": "step", "id": "evaluate", "step": managed_evaluation_step("train")})
     snapshot = folders.create_files(snapshot.project_id, StudioProjectCreateFiles.model_validate({
         "revision": snapshot.revision, "files": files,
-    })).snapshot
+    }))
     return folders.read_plan(snapshot.project_id, revision=snapshot.revision)
 
 

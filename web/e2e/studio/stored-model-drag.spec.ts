@@ -130,12 +130,12 @@ async function measureField(page: Page, context: CDPSession, projectPath: string
     expect(response.ok(), await response.text()).toBe(true);
     const { result } = await response.json() as ModelEditResponse;
     if (result.status !== 'applied') throw new Error(JSON.stringify(result));
-    return { snapshot: result.snapshot, acknowledgedAt };
+    return { members: result.members, acknowledgedAt };
   });
   const settled = page.waitForResponse(async (response) => {
     const url = new URL(response.url());
     return response.ok() && response.request().method() === 'GET' &&
-      url.pathname === `${projectPath}/train-runs` && url.searchParams.get('revision') === (await savedEdit).snapshot.revision;
+      url.pathname === `${projectPath}/train-runs` && url.searchParams.get('revision') === (await savedEdit).members.revision;
   }, { timeout: 12_000 });
   void savedEdit.catch(() => {});
   void settled.catch(() => {});
@@ -144,7 +144,7 @@ async function measureField(page: Page, context: CDPSession, projectPath: string
     if (!response.ok() || request.method() !== 'POST' ||
       new URL(response.url()).pathname !== `${projectPath}/model/fields`) return false;
     const body = request.postDataJSON();
-    return !body.edit && body.revision === (await savedEdit).snapshot.revision;
+    return !body.edit && body.revision === (await savedEdit).members.revision;
   }, { timeout: 12_000 });
   void projected.catch(() => {});
   const planCard = mapCard(page, 'train');
@@ -171,10 +171,10 @@ async function measureField(page: Page, context: CDPSession, projectPath: string
   const fields = await preparation.json() as ModelFieldResponse;
   expect(fields.problems).toHaveLength(0);
   expect(fields.command?.operation.op).toBe('set_field');
-  const { snapshot, acknowledgedAt } = await savedEdit;
+  const { members, acknowledgedAt } = await savedEdit;
   await settled;
-  const plan = await trainPlan(page.request, projectPath, snapshot.revision);
-  expect(plan.revision).toBe(snapshot.revision);
+  const plan = await trainPlan(page.request, projectPath, members.revision);
+  expect(plan.revision).toBe(members.revision);
   expect(plan.window_map?.rows).toHaveLength(1);
   const cannotRun = plan.window_map?.steps.find(({ step_id }) => step_id === 'train')?.status_counts.cannot_run;
   expect(cannotRun).toBe(1);

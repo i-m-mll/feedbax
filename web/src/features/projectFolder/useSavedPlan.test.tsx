@@ -21,7 +21,7 @@ const hex = (number: number) => number.toString(16).padStart(64, '0');
 const snapshot: StudioProjectSnapshot = {
   variant_names: {},
   report_values: {},
-  project_id: 'reach', revision: hex(1), presentation_revision: hex(2), semantic_root: hex(3), presentation: null,
+  project_id: 'reach', revision: hex(1), presentation_revision: hex(2), presentation: null,
   declaration: { revision: hex(3), authored_revision: hex(3) }, file_revisions: [], project: {},
 };
 

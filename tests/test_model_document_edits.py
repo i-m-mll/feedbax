@@ -521,7 +521,7 @@ def test_invalid_model_field_survives_reopen_and_can_be_repaired(tmp_path):
         assert recipe["problems"][0]["model_address"] == MASS
         before = project.snapshot()["revision"]
         saved = project.edit(recipe["command"]["operation"], files=recipe["files"])
-        assert saved["snapshot"]["revision"] != before
+        assert saved["members"]["revision"] != before
         assert project.composed("model")["interior"]["components"]["plant"]["fields"]["mass"] == text
         (fee,) = [run for run in project.plan().runs if run.key.step == "fee"]
         assert fee.admission_problem is not None
@@ -598,7 +598,7 @@ def test_removing_a_swept_model_field_keeps_other_fields_readable(tmp_path):
     with project.client:
         before = project.snapshot()["revision"]
         result = project.edit({"op": "delete", "selection": [PLANT]})
-        assert result["snapshot"]["revision"] != before
+        assert result["members"]["revision"] != before
         assert placed(result["sweep_problems"][0], "pointer") == "/sweep/axes/mass/path"
         assert "plant" not in project.composed("model")["interior"]["components"]
         assert project.project().steps["fee"].sweep.axes["mass"].path == _MASS_TEXT
