@@ -65,7 +65,6 @@ from feedbax.contracts.trial_clock import TrialMeanSelection
 from feedbax.contracts.trial_record import StudioTrialReplayResponse, TrialReplayMean
 from feedbax.contracts.task_document import TaskSource, PythonTaskSelection, TaskDocument
 from feedbax.persistence.evaluation_trial_records import read_linear_state_track, read_trial_layout, read_trial_record
-from feedbax.persistence.checkpoint_selection import selected_coordinates
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.content_retention import EVALUATE_ATTEMPT_PREFIX
 from feedbax.persistence.project_subject import imported_model_provenance, read_imported_model
@@ -354,54 +353,10 @@ def evaluation_manifest_id(job_id: str) -> str:
     return f"{EVALUATE_ATTEMPT_PREFIX}{job_id}"
 
 
-def evaluation_subject_provenance(binding: dict) -> tuple[list[ParentRef], Provenance]:
-    """Project the exact Host edge into an Evaluate receipt without reselection."""
-    selection = binding["checkpoint_selection"]
-    members = selection["members"]
-    metadata = {
-        "checkpoint_selection": {
-            "anchor": binding["dependency_job_id"],
-            **{key: selection[key] for key in ("requested", "selector_sha256", "lineage", "lineage_tip")},
-        },
-    }
-    if "live_evaluation_points" in binding:
-        _LIVE_POINTS.validate_python(binding["live_evaluation_points"])
-        metadata["live_evaluation_points"] = binding["live_evaluation_points"]
-    train = []
-    if "gaps" in selection:
-        closure = selection["closure"]
-        product = closure["product"]
-        metadata["checkpoint_selection"]["gaps"] = selection["gaps"]
-        metadata["checkpoint_selection"]["closure"] = {
-            "kind": closure["kind"],
-            "attempt": product["producer_job_id"],
-            "checkpoint": product["checkpoint"]["transaction_root_sha256"],
-        }
-        if closure["kind"] == "completion":
-            receipt = JobReceipt.model_validate(product["receipt"])
-            train.append(ParentRef(
-                kind="TrainingRunManifest", id=receipt.manifest_id, role="coverage_closure",
-                metadata={"manifest_sha256": receipt.manifest_sha256},
-            ))
-    parents = []
-    for member in members:
-        point = member["checkpoint"]
-        attributes = {
-            "manifest_sha256": point["manifest_sha256"],
-            "completed_updates": point["completed_updates"],
-            "producer_job_id": point["run_id"],
-        }
-        attributes.update({
-                "publication_cursor": member["publication_cursor"],
-                "binding_sha256": member["binding_sha256"],
-                "producer_request_id": member["request_id"],
-                "transaction_root_sha256": point["transaction_root_sha256"],
-            })
-        parents.append(ParentRef(
-            kind="TrainingCheckpointTransactionManifest", id=point["transaction_id"],
-            role="checkpoint", metadata=attributes,
-        ))
-    return train, Provenance(parents=parents, metadata=metadata)
+def live_points_metadata(binding: dict) -> list:
+    """The points a live Evaluate scored while its Train ran, as its manifest records them beside its checkpoints."""
+    _LIVE_POINTS.validate_python(binding["live_evaluation_points"])
+    return binding["live_evaluation_points"]
 
 
 def held_selects(pin: HeldTrainSubject, reference: object) -> bool:
@@ -584,43 +539,16 @@ def verify_evaluation_receipt(
             read_retained_checkpoint(store, source, pin.producer)
         verify_held_closure(store, pin)
         train, provenance = held_train_provenance(pin, evaluation_checkpoint_coordinates(subject), store)
+        live = "live_evaluation_points" in binding
+        if live:
+            provenance.metadata["live_evaluation_points"] = live_points_metadata(binding)
         if (
             manifest.input_training_runs != train or manifest.provenance != provenance
-            or manifest.metadata.get("placement", "ordinary") != "ordinary"
+            or manifest.metadata.get("placement", "ordinary") != ("live" if live else "ordinary")
         ):
             raise ValueError("Evaluate receipt differs from its exact held Train provenance")
         return result
-    if not isinstance(subject, ProductRef) or "best_rank" in binding:
-        raise ValueError("A Host checkpoint selection binds only the updates of one Train.")
-    coordinates = evaluation_checkpoint_coordinates(subject)
-    if coordinates is None or "checkpoint_selection" not in binding:
-        raise ValueError("Evaluate binding names no Train subject")
-    selection = binding["checkpoint_selection"]
-    members = selection["members"]
-    if (
-        list(coordinates) != selection["requested"]
-        or ("gaps" in selection and not isinstance(subject.select, UpdateSeriesMember))
-        or selected_coordinates(selection) != tuple(
-            member["checkpoint"]["completed_updates"] for member in members
-        )
-    ):
-        raise ValueError("Evaluate checkpoint selection differs from its authored coordinates.")
-    if "gaps" in selection:
-        members = [*members, selection["closure"]["product"]]
-    if any(
-        member["request_id"] != subject.request_id
-        for member in members
-    ):
-        raise ValueError("Evaluate checkpoint evidence differs from its admitted Train subject.")
-    train, provenance = evaluation_subject_provenance(binding)
-    if (
-        ("live_evaluation_points" in binding) != (manifest.metadata.get("placement") == "live")
-        or manifest.input_training_runs != train
-        or manifest.provenance.parents != provenance.parents
-        or manifest.provenance.metadata != provenance.metadata
-    ):
-        raise ValueError("Evaluate receipt differs from its accepted checkpoint provenance.")
-    return result
+    raise ValueError("Evaluate binding names no Train subject")
 
 
 def states_ref(manifest: EvaluationRunManifest) -> DatasetProductRef:
@@ -831,19 +759,20 @@ class EvaluationResult:
             raise ValueError("The result does not cover the saved checkpoint rule.")
         objective_hash = rollout_objective_sha256(objective)
         source = self._subject_input.evaluation_subject if self._subject_input is not None else None
-        if "lineage" in selection:
-            lineage = selection["lineage"]
-            if not lineage or len(set(lineage)) != len(lineage) or (
-                lineage[0] != selection["anchor"] or lineage[-1] != selection["lineage_tip"]
-            ):
-                raise ValueError("Invalid Evaluate checkpoint lineage.")
-            checkpoints = [_objective_checkpoint(parent) for parent in manifest.provenance.parents]
-        elif source is not None:
-            checkpoints = [_held_objective_checkpoint(source.producer.id, item) for item in source.checkpoints]
-            closing = (source.closure.checkpoint.pointer.run_id,) if source.closure is not None else ()
-            lineage = list(dict.fromkeys((*(checkpoint.job_id for checkpoint in checkpoints), *closing)))
-        else:
+        if source is None:
             raise ValueError("Evaluate result names no checkpoint lineage.")
+        cursors = {
+            (point.checkpoint.run_id, point.checkpoint.transaction_id): point.publication_cursor
+            for point in _LIVE_POINTS.validate_python(manifest.provenance.metadata.get("live_evaluation_points", ()))
+        }
+        checkpoints = [
+            _held_objective_checkpoint(source.producer.id, item).model_copy(update={
+                "publication_cursor": cursors.get((item.pointer.run_id, item.pointer.transaction_id)),
+            })
+            for item in source.checkpoints
+        ]
+        closing = (source.closure.checkpoint.pointer.run_id,) if source.closure is not None else ()
+        lineage = list(dict.fromkeys((*(checkpoint.job_id for checkpoint in checkpoints), *closing)))
         gaps = [StudioEvaluationCheckpointGap.model_validate(gap) for gap in selection.get("gaps", ())]
         updates = [checkpoint.completed_updates for checkpoint in checkpoints]
         if (
@@ -876,19 +805,6 @@ class EvaluationResult:
             lineage=lineage, condition=condition, trials=list(trials), seed=params.seed,
             objective=objective_hash, requested=requested, points=points, gaps=gaps,
         )
-
-
-def _objective_checkpoint(parent: ParentRef) -> StudioEvaluationCheckpoint:
-    if parent.kind != "TrainingCheckpointTransactionManifest" or parent.role != "checkpoint":
-        raise ValueError("Evaluate provenance has an unexpected checkpoint parent.")
-    meta = parent.metadata
-    return StudioEvaluationCheckpoint(
-        job_id=meta["producer_job_id"], request_id=meta["producer_request_id"],
-        completed_updates=meta["completed_updates"],
-        transaction=JobReceipt(manifest_id=parent.id, manifest_sha256=meta["manifest_sha256"]),
-        transaction_root_sha256=meta["transaction_root_sha256"],
-        binding_sha256=meta["binding_sha256"], publication_cursor=meta["publication_cursor"],
-    )
 
 
 def _held_objective_checkpoint(producer: str, source: CheckpointPublicationSource) -> StudioEvaluationCheckpoint:

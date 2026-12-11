@@ -58,7 +58,7 @@ from feedbax.persistence.canonical_evaluate import (
     decode_rollout_request,
     evaluation_manifest_id,
     held_train_provenance,
-    evaluation_subject_provenance,
+    live_points_metadata,
     initial_evaluation_provenance,
     read_evaluation_objective,
     verified_imported_subject,
@@ -115,21 +115,6 @@ class PreparedRollout:
     objective: str | None
     varied: bool
     replicas: tuple[tuple[str, Graph], ...] = ()
-
-
-def _bound_native_subject(
-    request: BoundEvaluationJobInput, binding: dict,
-) -> tuple[tuple[PublishedTrainingCheckpoint, ResolvedTrainBinding], ...]:
-    """The checkpoints of one Train attempt's lineage that a live Evaluate was bound to by the Host."""
-    from feedbax.host.job_completion import load_bound_checkpoint_selection
-
-    subject = request.canonical_request.checkpoint
-    if not isinstance(subject, ProductRef) or (coordinates := evaluation_checkpoint_coordinates(subject)) is None:
-        raise ValueError("A Host checkpoint selection binds only the updates of one Train")
-    return load_bound_checkpoint_selection(
-        binding, root=request.manifest_root, producer_request=subject.request_id, coordinates=coordinates,
-        allow_gaps=isinstance(subject.select, UpdateSeriesMember),
-    )
 
 
 def resolve_rollout(
@@ -647,15 +632,12 @@ def _series_dataset(
 ):
     points = {}
     if "live_evaluation_points" in binding:
-        pinned = {
-            member["publication_cursor"]: member["checkpoint"]
-            for member in binding["checkpoint_selection"]["members"]
-        }
+        pinned = [source.pointer for source in HeldTrainSubject.model_validate(binding["held"]).checkpoints]
         for raw in binding["live_evaluation_points"]:
             point = BoundLiveEvaluationPoint.model_validate(raw)
             if (
                 point.evaluation_job_id != job_id
-                or pinned.get(point.publication_cursor) != point.checkpoint.model_dump(mode="json")
+                or point.checkpoint not in pinned
                 or point.checkpoint.completed_updates in points
             ):
                 raise ValueError("Live Evaluate point differs from its settled checkpoint binding.")
@@ -894,6 +876,8 @@ def main(argv: Sequence[str]) -> int:
                     )))
                 members = tuple(pinned)
                 train, provenance = held_train_provenance(held, evaluation_checkpoint_coordinates(subject), store)
+                if "live_evaluation_points" in binding:
+                    provenance.metadata["live_evaluation_points"] = live_points_metadata(binding)
             elif "terminal" in binding:
                 selected, selected_params, best = subject, params, None
                 if isinstance(subject, BestRank):
@@ -915,14 +899,7 @@ def main(argv: Sequence[str]) -> int:
                 if best is not None:
                     provenance.metadata["best_rank"] = best
             else:
-                checkpoints = _bound_native_subject(request, binding)
-                members = tuple(
-                    (point.completed_updates, partial(
-                        prepare_rollout, source, point, params, objective_override=objective_override,
-                    ))
-                    for point, source in checkpoints
-                )
-                train, provenance = evaluation_subject_provenance(binding)
+                raise ValueError("Evaluate binding names no Train subject")
         events.phase("running")
         is_series = isinstance(subject, ProductRef) and isinstance(subject.select, UpdateSeriesMember)
         with ExitStack() as opened:

@@ -17,9 +17,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.best_selection import Ranked, Waiting, rank_best
 from feedbax.persistence.checkpoint_selection import CheckpointSelection, requested_checkpoint_selection
 from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
-from feedbax.persistence.completion import completion_checkpoint
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest
 from feedbax.persistence.outputs import (
     Bound, HostFacts, HostJob, Pending, Read, Updates, bound_updates, resolve, train_publications,
 )
@@ -180,18 +178,9 @@ def compare_pinned_checkpoint(root: Path, receipt: Success, binding: dict) -> In
                     for member in members
                 )
             else:
-                selection = binding["checkpoint_selection"]
-                publications = selection["members"]
-                source = publications[0] if publications else selection["closure"]["product"]
-                selected = source["request_id"], tuple(_native_model(root, member) for member in publications)
+                raise ValueError("The retained result's binding names no Train subject.")
             return _compare(role, bound, before, selected)
     raise ValueError("The retained result does not name an authenticated checkpoint input.")
-
-
-def _native_model(root: Path, publication: dict) -> tuple[int, str]:
-    checkpoint = completion_checkpoint(root, publication["checkpoint"])
-    manifest = read_method_checkpoint_manifest(checkpoint.checkpoint_root, checkpoint.pointer)
-    return checkpoint.completed_updates, model_product(manifest).content.sha256
 
 
 def _compare(role: str, bound: BoundMember, before: _Updates, after: _Updates) -> InputDifference | None:

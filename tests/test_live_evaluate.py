@@ -218,7 +218,9 @@ _Events.append = append
     result = wait_until(lambda: job_row(host, evaluation, "succeeded"))
     wait_until(lambda: job_row(host, ordinary, "succeeded"))
     bound = result["edges"][0]["binding"]
-    assert bound["checkpoint_selection"]["lineage"] == [producer, resumed.job_id]
+    assert [checkpoint["pointer"]["run_id"] for checkpoint in bound["held"]["checkpoints"]] == [
+        producer, producer, producer, resumed.job_id,
+    ]
     assert [point["checkpoint"]["completed_updates"] for point in points(evaluation)] == [2, 4, 8]
     assert bound["live_evaluation_points"] == points(evaluation)
     assert points(ordinary) == []

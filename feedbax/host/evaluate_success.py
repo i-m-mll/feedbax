@@ -14,12 +14,7 @@ from feedbax.contracts.live_evaluate import (
     BoundLiveEvaluationPoint, ScoredEvaluationPoint, require_evaluation_coverage,
 )
 from feedbax.contracts.request_refs import ContentRef, ProductRef, UpdateSeriesMember, is_synthesized_model_product
-from feedbax.persistence.completion import completion_checkpoint
 from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
-from feedbax.persistence.checkpoint_selection import verify_dependency_files
-from feedbax.host.model_checkpoint_input import (
-    checkpoint_producer, retain_checkpoint, retain_checkpoint_closure, retain_checkpoint_model,
-)
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.array_container import open_array_container
 from feedbax.persistence.effective_success import SuccessView
@@ -123,7 +118,6 @@ def _publish(
     terminal_receipt = None
     terminal_checkpoint = None
     selected = {}
-    publications = ()
     checkpoints, trees = [], []
     producer = None
     ranked_candidates = ()
@@ -160,14 +154,7 @@ def _publish(
             checkpoints.append(source)
             trees.append(success_content_ref(model_product(manifest_checkpoint).content))
     else:
-        if not isinstance(subject, ProductRef) or (coordinates := evaluation_checkpoint_coordinates(subject)) is None:
-            raise ValueError("Evaluate binding names no Train subject")
-        selected = binding["checkpoint_selection"]
-        publications = selected["members"]
-        if settled := selected.get("closure"):
-            closure = retain_checkpoint_closure(store, settled)
-    if terminal_checkpoint is None and "held" not in binding:
-        verify_dependency_files(root, binding)
+        raise ValueError("Evaluate binding names no Train subject")
     value = EvaluationSubjectValue(
         axis="update" if isinstance(subject, ProductRef) and isinstance(subject.select, UpdateSeriesMember) else "checkpoint",
         requested=coordinates, gaps=selected.get("gaps", ()), resolved=read_resolved_evaluation(store, manifest),
@@ -191,22 +178,6 @@ def _publish(
         ):
             raise ValueError("Evaluate states differ from accepted checkpoint coverage or trials")
 
-    for publication in publications:
-        checkpoint = completion_checkpoint(root, publication["checkpoint"])
-        pinned = retain_checkpoint(store, checkpoint, publication)
-        current = checkpoint_producer(store, publication, pinned.train_binding)
-        if producer is not None and current != producer:
-            raise ValueError("Evaluate series changes the exact Train definition")
-        producer = current
-        model_slot = retain_checkpoint_model(store, checkpoint, publication, pinned, current)
-        tree = success_content_ref(model_slot.content)
-        checkpoints.append(pinned)
-        trees.append(tree)
-    if closure is not None and "held" not in binding:
-        closing = checkpoint_producer(store, selected["closure"]["product"], closure.checkpoint.train_binding)
-        if producer is not None and producer != closing:
-            raise ValueError("Evaluate closure changes the exact Train definition")
-        producer = closing
     if producer is None:
         raise ValueError("Evaluate result has no authenticated Train subject")
     value_ref = store.store_object(canonical_json_v2_bytes(value.model_dump(mode="json")))

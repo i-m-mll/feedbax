@@ -1,95 +1,17 @@
 """Bind exact Host publications as immutable model inputs."""
 
-from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from feedbax.contracts.artifact_custody import ContentLeaseRecord, ContentObjectRef, ContentRetentionTarget
-from feedbax.contracts.effective_success import (
-    Bindings, BoundMember, CheckpointPublicationSource, EvaluationClosure, Product, RequestObject,
-    ExcludedInputs, ExcludedProduct, exact_model_checkpoint_input, excluded_inputs,
-)
-from feedbax.contracts.jobs import JobReceipt
-from feedbax.contracts.manifest import canonical_manifest_path
+from feedbax.contracts.effective_success import Bindings, BoundMember, EvaluationClosure, RequestObject, ExcludedInputs, ExcludedProduct, exact_model_checkpoint_input, excluded_inputs
 from feedbax.contracts.request_refs import BatchMember, EffectiveBindingId, ProductRef, RequestId, UpdateSeriesMember
-from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.canonical_train import StoredTrainBinding
-from feedbax.persistence.checkpoint_publication import (
-    checkpoint_model_objects, checkpoint_series_objects, model_product, read_retained_checkpoint,
-)
-from feedbax.persistence.completion import completion_checkpoint
+from feedbax.persistence.checkpoint_publication import checkpoint_model_objects, checkpoint_series_objects
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.outputs import series_member
-from feedbax.persistence.method_checkpoint import method_checkpoint_files
-
-
-def _publication_files(publication: dict) -> dict[str, tuple[str, int]]:
-    return {file["path"]: (file["sha256"], file["size_bytes"]) for file in publication["files"]}
-
-
-def retain_checkpoint(
-    store: ImmutableArtifactBlobProvider, checkpoint: PublishedTrainingCheckpoint, publication: dict,
-) -> CheckpointPublicationSource:
-    files = _publication_files(publication)
-    pointer = checkpoint.pointer
-    transaction = checkpoint.checkpoint_root / pointer.manifest_relative_path
-    launch = checkpoint.checkpoint_root / "binding.json"
-    transaction_path, launch_path = (path.relative_to(store.root).as_posix() for path in (transaction, launch))
-    digest, size = files[transaction_path]
-    launch_digest, launch_size = files[launch_path]
-    if digest != pointer.manifest_sha256 or launch_digest != publication["binding_sha256"]:
-        raise ValueError("Checkpoint transaction or Train binding is absent from the exact Host evidence")
-    return CheckpointPublicationSource(
-        pointer=pointer,
-        transaction=store._store_file(transaction, sha256=digest, size_bytes=size),
-        train_binding=store._store_file(launch, sha256=launch_digest, size_bytes=launch_size),
-    )
-
-
-def retain_train_receipt(store: ImmutableArtifactBlobProvider, publication: dict) -> ContentObjectRef:
-    receipt = JobReceipt.model_validate(publication["receipt"])
-    path = canonical_manifest_path("TrainingRunManifest", receipt.manifest_id, root=store.root)
-    digest, size = _publication_files(publication)[path.relative_to(store.root).as_posix()]
-    if digest != receipt.manifest_sha256:
-        raise ValueError("Train receipt is absent from the exact Host binding")
-    return store._store_file(path, sha256=digest, size_bytes=size)
-
-
-def checkpoint_producer(
-    store: ImmutableArtifactBlobProvider, publication: dict, ref: ContentObjectRef,
-) -> RequestObject:
-    binding = StoredTrainBinding.model_validate_json(store.get_object(ref))
-    if binding.request_id != publication["request_id"]:
-        raise ValueError("Checkpoint lacks its canonical Train request")
-    return binding.request
-
-
-def retain_checkpoint_closure(store: ImmutableArtifactBlobProvider, settled: dict) -> EvaluationClosure:
-    """The retained evidence that a Train lineage ended without the updates a series lacks."""
-    data = settled["product"]
-    checkpoint = completion_checkpoint(store.root, data["checkpoint"])
-    return EvaluationClosure(
-        kind=settled["kind"], checkpoint=retain_checkpoint(store, checkpoint, data),
-        receipt=retain_train_receipt(store, data) if settled["kind"] == "completion" else None,
-    )
-
-
-def retain_checkpoint_model(
-    store: ImmutableArtifactBlobProvider, checkpoint: PublishedTrainingCheckpoint, publication: dict,
-    evidence: CheckpointPublicationSource, producer: RequestObject,
-) -> Product:
-    manifest, _ = read_retained_checkpoint(store, evidence, producer)
-    files = _publication_files(publication)
-    members = method_checkpoint_files(checkpoint.checkpoint_root, checkpoint.pointer, include_extra=False, model_store=store)
-    for path, ref in members.items():
-        if path == checkpoint.checkpoint_root / checkpoint.pointer.manifest_relative_path:
-            continue
-        if files.get(path.relative_to(store.root).as_posix()) != (ref.sha256, ref.size_bytes):
-            raise ValueError("Checkpoint model object is absent from the exact Host evidence")
-        store.verify_object(ref)
-    return model_product(manifest)
 
 
 @contextmanager

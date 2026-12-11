@@ -11,7 +11,7 @@ from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.compiler.model_assets import model_asset_refs
 from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.effective_success import TerminalTrainSubject, read_success_object
+from feedbax.contracts.effective_success import HeldTrainSubject, TerminalTrainSubject, read_success_object
 from feedbax.contracts.document_kinds import NAMES_NOTHING, document_kinds
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import TextProject
@@ -23,7 +23,7 @@ from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.contracts.refusal import Refused
 from feedbax.host import HostClient
-from feedbax.persistence.completion import completion_checkpoint, completion_file
+from feedbax.persistence.completion import completion_file
 from feedbax.host.protocol import LIVE_STATES
 from feedbax.host.records import JobsSnapshot
 from feedbax.jobs import _verified_training_receipt
@@ -207,6 +207,8 @@ def _job_roots(
             raise ValueError("Evaluate launch differs from the scoped job")
         refs.append(binding.canonical_request.request)
         terminal = binding.canonical_request.terminal
+        if binding.canonical_request.held is not None:
+            refs.extend(_held_objects(ImmutableArtifactBlobProvider(root), binding.canonical_request.held))
         store = ImmutableArtifactBlobProvider(root)
         decoded = decode_request(store.get_object(binding.canonical_request.request), store.get_object)
         if binding.canonical_request.initial_model is not None:
@@ -228,9 +230,8 @@ def _job_roots(
                     for claim in bound.get("best_rank", {}).get("candidates", ())
                 )
                 continue
-            for member in bound["checkpoint_selection"]["members"]:
-                refs.extend(_receipt_objects(root, member))
-                pointers.append(completion_checkpoint(root, member["checkpoint"]))
+            if "held" in bound:
+                refs.extend(_held_objects(ImmutableArtifactBlobProvider(root), HeldTrainSubject.model_validate(bound["held"])))
 
     if terminal is not None:
         store = ImmutableArtifactBlobProvider(root)
@@ -321,6 +322,22 @@ class ProjectObservations:
             for request in requests:
                 found.setdefault(request, (job["data"].get("label") or job["id"], job["state"]))
         return found
+
+
+def _held_objects(store: ImmutableArtifactBlobProvider, pin: HeldTrainSubject) -> list[ContentObjectRef]:
+    """What an Evaluate's held Train checkpoints keep: each publication with its Model, the Train request, and the
+    closure with its run manifest."""
+    from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
+
+    refs = [pin.producer.object, *pin.producer.documents]
+    for source in pin.checkpoints:
+        manifest, _ = read_retained_checkpoint(store, source, pin.producer)
+        refs.extend((source.transaction, source.train_binding, *success_content_objects(store, model_product(manifest).content)))
+    if (closure := pin.closure) is not None:
+        refs.extend((closure.checkpoint.transaction, closure.checkpoint.train_binding))
+        if closure.receipt is not None:
+            refs.append(closure.receipt)
+    return refs
 
 
 def _snapshot(
