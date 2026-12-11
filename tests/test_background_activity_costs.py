@@ -17,6 +17,7 @@ from feedbax.host import HostClient, HostError
 from feedbax.host.store import Store
 from feedbax.jobs import JobService, JobStatus
 from tests.support.hang import HANG_SECONDS
+from tests.support.host import vm_steps
 
 GROWTH = 400
 """Rows added along one dimension at a time: a cost that follows them grows by at least this many steps."""
@@ -34,14 +35,11 @@ class _CountedHost:
         reader = Store.reader(self.database)
         try:
             with reader.reading():
-                reader.db.set_progress_handler(self._step, 1)
-                return read(reader)
+                steps, value = vm_steps(reader.db, lambda: read(reader))
         finally:
             reader.db.close()
-
-    def _step(self) -> int:
-        self.steps += 1
-        return 0
+        self.steps += steps
+        return value
 
     def jobs_snapshot(self, *, start_host: bool, background: bool = False, job_ids=(), **filters) -> dict:
         assert not start_host

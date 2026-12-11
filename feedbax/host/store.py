@@ -25,7 +25,7 @@ from feedbax.contracts.live_evaluate import LIVE_EVALUATE_POINT
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
 from feedbax.contracts.request_refs import BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, is_synthesized_model_product
 from feedbax.contracts.validation_placement import ValidationPlacement
-from feedbax.host import live_evaluate
+from feedbax.host import ladder, live_evaluate
 from feedbax.persistence.best_selection import BestMetricUnavailable, completion_score, ranked_requests
 from feedbax.persistence.checkpoint_selection import (
     CheckpointSelection, is_checkpoint_producer, requested_checkpoint_selection, selector_sha256, verify_selected_publication,
@@ -35,7 +35,7 @@ from feedbax.persistence.completion import (
     CompletionFileError, completion_checkpoint,
     train_source_slots, verify_completion_files,
 )
-from feedbax.host.deferred_reuse import DEFERRED_REUSE_SCHEMA, DeferredAdmissions, upgrade_deferred_reuses
+from feedbax.host.deferred_reuse import DeferredAdmissions
 from feedbax.host.held_outputs import DISMISSED_PREFIX, HELD_DIRECTORY, HeldOutputs, held_state
 from feedbax.persistence.artifact_custody import content_object_relative_path
 from feedbax.host import memory
@@ -61,8 +61,13 @@ _STUDIO_CONTINUATION = """EXISTS (
 )"""
 
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS jobs (
+LIVE = "('queued','assigned','running','stopping')"
+ACTIVE = "('assigned','running','stopping')"
+TERMINAL = "('succeeded','reused','stopped','failed','interrupted','blocked','not_chosen')"
+
+
+SCHEMA = f"""
+CREATE TABLE jobs (
     seq INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE,
     project TEXT NOT NULL,
@@ -84,13 +89,23 @@ CREATE TABLE IF NOT EXISTS jobs (
     event_offset INTEGER NOT NULL DEFAULT 0,
     stdout_offset INTEGER NOT NULL DEFAULT 0,
     stderr_offset INTEGER NOT NULL DEFAULT 0,
-    unsatisfied_edges INTEGER NOT NULL DEFAULT 0
+    unsatisfied_edges INTEGER NOT NULL DEFAULT 0,
+    store_id TEXT,
+    preexisting_collision INTEGER NOT NULL DEFAULT 0,
+    train_entry TEXT,
+    train_entry_error TEXT
 );
-CREATE INDEX IF NOT EXISTS jobs_by_state ON jobs(state, slot, seq);
-CREATE INDEX IF NOT EXISTS jobs_by_continues ON jobs(continues, seq);
-CREATE INDEX IF NOT EXISTS jobs_by_request ON jobs(request, seq);
-CREATE INDEX IF NOT EXISTS jobs_by_run_key ON jobs(json_extract(data, '$.run_key'));
-CREATE TABLE IF NOT EXISTS edges (
+CREATE INDEX jobs_by_state ON jobs(state, slot, seq);
+CREATE INDEX jobs_by_continues ON jobs(continues, seq);
+CREATE INDEX jobs_by_request ON jobs(request, seq);
+CREATE INDEX jobs_by_run_key ON jobs(json_extract(data, '$.run_key'));
+CREATE INDEX jobs_by_store ON jobs(store_id, request, state, seq);
+CREATE INDEX jobs_ready ON jobs(slot, seq) WHERE state='queued' AND unsatisfied_edges=0;
+CREATE UNIQUE INDEX one_live_job_by_store ON jobs(store_id, request)
+WHERE state IN {LIVE} AND store_id IS NOT NULL AND NOT preexisting_collision;
+CREATE UNIQUE INDEX one_live_job_by_project ON jobs(project, request)
+WHERE state IN {LIVE} AND store_id IS NULL;
+CREATE TABLE edges (
     job TEXT NOT NULL REFERENCES jobs(id),
     parent TEXT NOT NULL,
     publication TEXT NOT NULL,
@@ -99,13 +114,19 @@ CREATE TABLE IF NOT EXISTS edges (
     binding TEXT,
     PRIMARY KEY (job, parent, publication)
 );
-CREATE INDEX IF NOT EXISTS edges_by_parent ON edges(parent, publication);
-CREATE TABLE IF NOT EXISTS publications (
+CREATE INDEX edges_by_parent ON edges(parent, publication);
+CREATE TRIGGER edge_added AFTER INSERT ON edges WHEN NOT NEW.satisfied BEGIN
+    UPDATE jobs SET unsatisfied_edges=unsatisfied_edges+1 WHERE id=NEW.job;
+END;
+CREATE TRIGGER edge_satisfied AFTER UPDATE OF satisfied ON edges WHEN NEW.satisfied<>OLD.satisfied BEGIN
+    UPDATE jobs SET unsatisfied_edges=unsatisfied_edges + CASE WHEN NEW.satisfied THEN -1 ELSE 1 END WHERE id=NEW.job;
+END;
+CREATE TABLE publications (
     job TEXT NOT NULL REFERENCES jobs(id),
     key TEXT NOT NULL,
     PRIMARY KEY (job, key)
 );
-CREATE TABLE IF NOT EXISTS events (
+CREATE TABLE events (
     cursor INTEGER PRIMARY KEY AUTOINCREMENT,
     job TEXT NOT NULL REFERENCES jobs(id),
     project TEXT NOT NULL,
@@ -113,22 +134,36 @@ CREATE TABLE IF NOT EXISTS events (
     data TEXT NOT NULL,
     time REAL NOT NULL
 );
-CREATE INDEX IF NOT EXISTS project_event_cursor ON events(project, cursor);
-CREATE INDEX IF NOT EXISTS job_event_kind ON events(job, kind, cursor);
-CREATE TABLE IF NOT EXISTS submissions (
+CREATE INDEX project_event_cursor ON events(project, cursor);
+CREATE INDEX job_event_kind ON events(job, kind, cursor);
+CREATE TABLE submissions (
     id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, response TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS records (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS policy (
+CREATE TABLE attempt_addresses (
+    project TEXT NOT NULL,
+    root TEXT NOT NULL,
+    address TEXT NOT NULL,
+    job TEXT NOT NULL REFERENCES jobs(id),
+    PRIMARY KEY (project, root, address, job)
+) WITHOUT ROWID;
+CREATE TABLE address_requests (
+    project TEXT NOT NULL,
+    root TEXT NOT NULL,
+    address TEXT NOT NULL,
+    request TEXT NOT NULL,
+    PRIMARY KEY (project, root, address)
+) WITHOUT ROWID;
+CREATE TABLE records (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE policy (
     slot TEXT PRIMARY KEY,
     capacity INTEGER NOT NULL CHECK (capacity > 0)
 );
-INSERT OR IGNORE INTO policy VALUES ('compute', 4), ('light', 1);
-CREATE TABLE IF NOT EXISTS memory_limit (
+INSERT INTO policy VALUES ('compute', 4), ('light', 1);
+CREATE TABLE memory_limit (
     singleton INTEGER PRIMARY KEY CHECK (singleton=1),
     bytes INTEGER NOT NULL CHECK (bytes > 0)
 );
-CREATE TABLE IF NOT EXISTS memory_claims (
+CREATE TABLE memory_claims (
     asked INTEGER PRIMARY KEY AUTOINCREMENT,
     job TEXT NOT NULL UNIQUE REFERENCES jobs(id),
     delivery INTEGER NOT NULL,
@@ -138,46 +173,48 @@ CREATE TABLE IF NOT EXISTS memory_claims (
     device_limit INTEGER,
     granted INTEGER
 );
-"""
-
-ATTEMPT_ADDRESSES_SCHEMA = """
-CREATE TABLE attempt_addresses (
-    project TEXT NOT NULL,
-    root TEXT NOT NULL,
-    address TEXT NOT NULL,
-    job TEXT NOT NULL REFERENCES jobs(id),
-    PRIMARY KEY (project, root, address, job)
-) WITHOUT ROWID
-"""
-
-ADDRESS_REQUESTS_SCHEMA = """
-CREATE TABLE address_requests (
-    project TEXT NOT NULL,
-    root TEXT NOT NULL,
-    address TEXT NOT NULL,
+CREATE TABLE live_evaluations (
+    evaluation TEXT NOT NULL REFERENCES jobs(id),
+    producer TEXT NOT NULL REFERENCES jobs(id),
+    delivery INTEGER NOT NULL,
+    PRIMARY KEY (evaluation, producer, delivery),
+    UNIQUE (producer, delivery)
+);
+CREATE TABLE deferred_reuses (
+    job TEXT PRIMARY KEY REFERENCES jobs(id),
+    attempt TEXT NOT NULL REFERENCES jobs(id),
+    receipt TEXT NOT NULL,
+    policy TEXT NOT NULL CHECK (policy IN ('selected','automatic','prerequisite','unconfirmed')),
+    threshold_seconds REAL NOT NULL CHECK (threshold_seconds >= 0),
+    roots TEXT NOT NULL,
+    confirmed INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE held_outputs (
+    store_id TEXT NOT NULL,
     request TEXT NOT NULL,
-    PRIMARY KEY (project, root, address)
-) WITHOUT ROWID
+    job TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    PRIMARY KEY (store_id, request)
+);
+CREATE INDEX held_outputs_by_digest ON held_outputs(sha256);
+CREATE TABLE viewer_holds (
+    store_id TEXT NOT NULL,
+    request TEXT NOT NULL,
+    renewed REAL NOT NULL,
+    PRIMARY KEY (store_id, request)
+);
+CREATE TABLE session_stream (
+    singleton INTEGER PRIMARY KEY CHECK (singleton=1), session_id TEXT NOT NULL, id TEXT NOT NULL
+);
 """
-
-UNSATISFIED_EDGES_SCHEMA = """
-CREATE INDEX IF NOT EXISTS jobs_ready ON jobs(slot, seq) WHERE state='queued' AND unsatisfied_edges=0;
-CREATE TRIGGER IF NOT EXISTS edge_added AFTER INSERT ON edges WHEN NOT NEW.satisfied BEGIN
-    UPDATE jobs SET unsatisfied_edges=unsatisfied_edges+1 WHERE id=NEW.job;
-END;
-CREATE TRIGGER IF NOT EXISTS edge_satisfied AFTER UPDATE OF satisfied ON edges WHEN NEW.satisfied<>OLD.satisfied BEGIN
-    UPDATE jobs SET unsatisfied_edges=unsatisfied_edges + CASE WHEN NEW.satisfied THEN -1 ELSE 1 END WHERE id=NEW.job;
-END;
-"""
+"""The Host database at `ladder.VERSION`, which a new database is created from."""
 
 DEPENDENCY_ENDED = {
     "outcome": "blocked",
     "error": {"code": "dependency_ended", "message": "A prerequisite ended before satisfying this job."},
 }
 
-LIVE = "('queued','assigned','running','stopping')"
-ACTIVE = "('assigned','running','stopping')"
-TERMINAL = "('succeeded','reused','stopped','failed','interrupted','blocked','not_chosen')"
 
 JOB_ID = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 TRAIN_REQUEST_ID = re.compile(r"train:[0-9a-f]{64}")
@@ -207,9 +244,11 @@ class StoreJob(NamedTuple):
 
 def jobs_written_to_store(database: Path, store_id: str, *, since: float | None, until: float | None) -> list[StoreJob]:
     """The jobs of the Host database at ``database`` against the Store ``store_id`` that were queued in
-    [``since``, ``until``], in any state, oldest first. Opens the database read-only."""
+    [``since``, ``until``], in any state, oldest first. Opens the database read-only, and refuses it unless it is at the
+    current version."""
     connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
     try:
+        ladder.require_current(connection)
         rows = connection.execute(
             """SELECT jobs.id, jobs.request, jobs.state, (
                    SELECT time FROM events WHERE job=jobs.id AND kind='queued' ORDER BY cursor LIMIT 1
@@ -331,26 +370,10 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("PRAGMA foreign_keys=ON")
-        self.db.executescript(SCHEMA + live_evaluate.SCHEMA + DEFERRED_REUSE_SCHEMA)
-        self._upgrade_job_keys()
-        self._upgrade_train_entries()
-        self._upgrade_progress()
-        upgrade_deferred_reuses(self.db)
-        self._upgrade_attempt_addresses()
-        self._upgrade_address_requests()
+        ladder.prepare(self.db, SCHEMA)
         self.deferred = DeferredAdmissions(self)
         self.held = HeldOutputs(self.db, path.parent / HELD_DIRECTORY)
         self.scratch = scratch
-        if "authenticated_completion" not in {
-            row["name"] for row in self.db.execute("PRAGMA table_info(edges)")
-        }:
-            self.db.executescript("""
-                BEGIN;
-                ALTER TABLE edges ADD COLUMN authenticated_completion INTEGER NOT NULL DEFAULT 0;
-                ALTER TABLE edges ADD COLUMN binding TEXT;
-                COMMIT;
-            """)
-        self._upgrade_unsatisfied_edges()
         self.event_head = self.head()
 
     @classmethod
@@ -381,72 +404,6 @@ class Store:
         finally:
             if self.db.in_transaction:
                 self.db.execute("ROLLBACK")
-
-    def _upgrade_unsatisfied_edges(self) -> None:
-        """Count each job's unsatisfied edges, and block the queued jobs whose prerequisite ended before the count
-        was kept."""
-        if "unsatisfied_edges" not in {row["name"] for row in self.db.execute("PRAGMA table_info(jobs)")}:
-            with self.db:
-                self.db.execute("BEGIN")
-                self.db.execute("ALTER TABLE jobs ADD COLUMN unsatisfied_edges INTEGER NOT NULL DEFAULT 0")
-                self.db.execute(
-                    """UPDATE jobs SET unsatisfied_edges=(SELECT count(*) FROM edges WHERE job=jobs.id AND NOT satisfied)
-                       WHERE id IN (SELECT job FROM edges WHERE NOT satisfied)"""
-                )
-                for (parent,) in self.db.execute(
-                    f"""SELECT DISTINCT e.parent FROM edges e JOIN jobs p ON p.id=e.parent JOIN jobs c ON c.id=e.job
-                        WHERE NOT e.satisfied AND NOT e.authenticated_completion AND p.state IN {TERMINAL}
-                        AND c.state='queued'"""
-                ).fetchall():
-                    self._block_dependents(parent, completions=False)
-        self.db.executescript(UNSATISFIED_EDGES_SCHEMA)
-
-    def _upgrade_progress(self) -> None:
-        """Rewrite a Train's progress recorded as updates done out of a total as the one progress record."""
-        def old(column: str) -> str:
-            return f"json_type({column}, '$.completed_updates') IS NOT NULL AND json_type({column}, '$.fraction') IS NULL"
-
-        def rewritten(column: str) -> str:
-            done, total = f"json_extract({column}, '$.completed_updates')", f"json_extract({column}, '$.total_updates')"
-            return f"""json_set(json_remove({column}, '$.completed_updates', '$.total_updates'),
-                '$.fraction', CASE WHEN {total} > 0 THEN min(1.0, 1.0 * {done} / {total}) ELSE 0.0 END,
-                '$.completed', {done}, '$.total', {total})"""
-
-        if self.db.execute(f"SELECT 1 FROM jobs WHERE {old('progress')} LIMIT 1").fetchone() is None:
-            return
-        with self.db:
-            self.db.execute(f"UPDATE jobs SET progress={rewritten('progress')} WHERE {old('progress')}")
-            self.db.execute(f"UPDATE events SET data={rewritten('data')} WHERE kind='progress' AND {old('data')}")
-
-    def _upgrade_attempt_addresses(self) -> None:
-        """Create the address record and fill it from the submissions recorded before it."""
-        if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='attempt_addresses'").fetchone():
-            return
-        with self.db:
-            self.db.execute("BEGIN")
-            self.db.execute(ATTEMPT_ADDRESSES_SCHEMA)
-            for (response,) in self.db.execute("SELECT response FROM submissions ORDER BY rowid").fetchall():
-                self._record_attempt_addresses(json.loads(response))
-
-    def _upgrade_address_requests(self) -> None:
-        """Create the record of each address's current request and fill it, and the actor of each job admitted
-        before jobs carried one, from the submissions recorded before it, in the order they were accepted."""
-        if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='address_requests'").fetchone():
-            return
-        with self.db:
-            self.db.execute("BEGIN")
-            self.db.execute(ADDRESS_REQUESTS_SCHEMA)
-            for (response,) in self.db.execute("SELECT response FROM submissions ORDER BY rowid").fetchall():
-                response = json.loads(response)
-                self._record_address_requests(response)
-                if (actor := response["record"].get("actor")) is not None:
-                    self.db.executemany(
-                        "UPDATE jobs SET data=json_set(data, '$.actor', json(?)) WHERE id=?",
-                        (
-                            (dump(actor), item["job_id"]) for item in response.get("items", ())
-                            if item.get("disposition") == "admitted" and item.get("job_id") is not None
-                        ),
-                    )
 
     def _record_address_requests(self, response: dict) -> None:
         """Record the request a submission gave each address it names, reused or started, as that address's current
@@ -489,51 +446,6 @@ class Store:
                WHERE j.project=? AND j.request = json_extract(c.value, '$[2]') AND json_extract(j.data, '$.manifest_root')=?""",
             (project, root, dump(candidates), project, root),
         )
-
-    def _upgrade_train_entries(self) -> None:
-        if "train_entry" in {row["name"] for row in self.db.execute("PRAGMA table_info(jobs)")}:
-            return
-        self.db.executescript("""
-            BEGIN;
-            ALTER TABLE jobs ADD COLUMN train_entry TEXT;
-            ALTER TABLE jobs ADD COLUMN train_entry_error TEXT;
-            UPDATE jobs SET train_entry=json_extract(outcome, '$.store_job_entry')
-            WHERE json_type(outcome, '$.store_job_entry') IS NOT NULL;
-            COMMIT;
-        """)
-
-    def _upgrade_job_keys(self) -> None:
-        if "store_id" in {row["name"] for row in self.db.execute("PRAGMA table_info(jobs)")}:
-            return
-        with self.db:
-            self.db.execute("BEGIN")
-            self.db.execute("ALTER TABLE jobs ADD COLUMN store_id TEXT")
-            self.db.execute("ALTER TABLE jobs ADD COLUMN preexisting_collision INTEGER NOT NULL DEFAULT 0")
-            seen = set()
-            for row in self.db.execute(f"SELECT * FROM jobs WHERE state IN {LIVE} ORDER BY seq").fetchall():
-                try:
-                    store_id = _managed_store_id(json.loads(row["launch"]), initialize=True)
-                except (OSError, ValueError):
-                    # The bound location can be missing or damaged after an upgrade.
-                    continue
-                if store_id is None:
-                    continue
-                key = (store_id, row["request"])
-                self.db.execute(
-                    "UPDATE jobs SET store_id=?, preexisting_collision=? WHERE id=?",
-                    (store_id, key in seen, row["id"]),
-                )
-                seen.add(key)
-            self.db.execute("DROP INDEX IF EXISTS one_live_job")
-            self.db.execute(f"""
-                CREATE UNIQUE INDEX one_live_job_by_store ON jobs(store_id, request)
-                WHERE state IN {LIVE} AND store_id IS NOT NULL AND NOT preexisting_collision
-            """)
-            self.db.execute(f"""
-                CREATE UNIQUE INDEX one_live_job_by_project ON jobs(project, request)
-                WHERE state IN {LIVE} AND store_id IS NULL
-            """)
-            self.db.execute("CREATE INDEX jobs_by_store ON jobs(store_id, request, state, seq)")
 
     @staticmethod
     def _shares_scope(source: sqlite3.Row, project: str, store_id: str | None) -> bool:

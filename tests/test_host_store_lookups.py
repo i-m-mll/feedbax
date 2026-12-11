@@ -5,24 +5,15 @@ from contextlib import closing
 import pytest
 
 from feedbax.host.store import Store
+from tests.support.host import vm_steps
 
 PER_REQUEST = 5
 
 
-def vm_steps(host: Store, **filters) -> int:
-    steps = 0
-
-    def count() -> int:
-        nonlocal steps
-        steps += 1
-        return 0
-
-    host.db.set_progress_handler(count, 1)
-    try:
-        host.jobs(include_launch=False, **{"project": None, "request": None, "job_id": None, **filters})
-    finally:
-        host.db.set_progress_handler(None, 0)
-    return steps
+def lookup_steps(host: Store, **filters) -> int:
+    return vm_steps(
+        host.db, lambda: host.jobs(include_launch=False, **{"project": None, "request": None, "job_id": None, **filters}),
+    )[0]
 
 
 def filled(path, jobs: int) -> Store:
@@ -43,4 +34,4 @@ def filled(path, jobs: int) -> Store:
 def test_lookup_cost_does_not_grow_with_the_table(tmp_path, filters):
     small, large = filled(tmp_path / "small.sqlite3", 100), filled(tmp_path / "large.sqlite3", 2000)
     with closing(small.db), closing(large.db):
-        assert vm_steps(large, **filters) <= 2 * vm_steps(small, **filters)
+        assert lookup_steps(large, **filters) <= 2 * lookup_steps(small, **filters)

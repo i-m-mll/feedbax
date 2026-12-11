@@ -32,6 +32,7 @@ import itertools
 import os
 from pathlib import Path
 import signal
+import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -302,6 +303,24 @@ def host_home(host: HostClient) -> Path:
     home = host.root.parents[1]
     assert AppPaths.resolve(instance_root=home).host == host.root, f"The Host at {host.root} belongs to no home."
     return home
+
+
+def vm_steps(db: sqlite3.Connection, operation: Callable[[], T]) -> tuple[int, T]:
+    """The SQLite virtual-machine steps `operation` takes on `db`, and what it returned; the measure of the Host's
+    count tests."""
+    steps = 0
+
+    def step() -> int:
+        nonlocal steps
+        steps += 1
+        return 0
+
+    db.set_progress_handler(step, 1)
+    try:
+        value = operation()
+    finally:
+        db.set_progress_handler(None, 0)
+    return steps, value
 
 
 def token(name: str) -> str:

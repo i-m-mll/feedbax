@@ -37,39 +37,7 @@ if TYPE_CHECKING:
     from feedbax.host.store import Store
 
 
-DEFERRED_REUSE_SCHEMA = """
-CREATE TABLE IF NOT EXISTS deferred_reuses (
-    job TEXT PRIMARY KEY REFERENCES jobs(id),
-    attempt TEXT NOT NULL REFERENCES jobs(id),
-    receipt TEXT NOT NULL,
-    policy TEXT NOT NULL CHECK (policy IN ('selected','automatic','prerequisite','unconfirmed')),
-    threshold_seconds REAL NOT NULL CHECK (threshold_seconds >= 0),
-    roots TEXT NOT NULL,
-    confirmed INTEGER NOT NULL DEFAULT 0
-);
-"""
-
 _RESERVATION = TypeAdapter(DeferredReuse)
-
-
-def upgrade_deferred_reuses(db: sqlite3.Connection) -> None:
-    """Rebuild a reservation table of an earlier form, keeping its reservations with the source roots of their
-    projections, and drop the projections."""
-    columns = {row[1] for row in db.execute("PRAGMA table_info(deferred_reuses)")}
-    if "roots" in columns:
-        return
-    threshold = "threshold_seconds" if "threshold_seconds" in columns else "quick_seconds"
-    confirmed = "d.confirmed" if "confirmed" in columns else "0"
-    db.executescript(
-        "BEGIN; ALTER TABLE deferred_reuses RENAME TO deferred_reuses_before; DROP INDEX IF EXISTS reuse_projection;"
-        + DEFERRED_REUSE_SCHEMA
-        + "INSERT INTO deferred_reuses(job, attempt, receipt, policy, threshold_seconds, roots, confirmed)"
-        " SELECT d.job, d.attempt, d.receipt,"
-        f" CASE d.policy WHEN 'unconfirmed_train' THEN 'unconfirmed' ELSE d.policy END, d.{threshold},"
-        f" COALESCE(json_extract(p.observation, '$.roots'), '{{}}'), {confirmed}"
-        " FROM deferred_reuses_before d LEFT JOIN deferred_projections p ON p.id=d.projection;"
-        " DROP TABLE deferred_reuses_before; DROP TABLE deferred_projections; COMMIT;"
-    )
 
 
 _ROOTS = TypeAdapter(dict[str, Path])

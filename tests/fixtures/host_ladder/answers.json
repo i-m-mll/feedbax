@@ -1,0 +1,6324 @@
+{
+ "checkpoint_for_export": {
+  "2": {
+   "checkpoint_root": "@ROOT@/projects/ladder/results/checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3",
+   "completed_updates": 2,
+   "pointer": {
+    "completed_updates": 2,
+    "final": false,
+    "manifest_sha256": "c3d2cef16fa8330e697d0234c27b882fa406f05ae0a7b33d32040e75c98e6736",
+    "run_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+    "schema_version": "feedbax.method_checkpoint_pointer.v1",
+    "transaction_id": "tx-8e89742cc3a842bba15c7e79d91a640e",
+    "transaction_root_sha256": "050d1f2ac920c462f3cc00b7cc749c7de0dc8d54a2dd21040e858923b1ee204b"
+   }
+  },
+  "4": {
+   "checkpoint_root": "@ROOT@/projects/ladder/results/checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3",
+   "completed_updates": 4,
+   "pointer": {
+    "completed_updates": 4,
+    "final": false,
+    "manifest_sha256": "1571b9338a97b67325f60108239432744c91b960824c11c062d46675597ff2c9",
+    "run_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+    "schema_version": "feedbax.method_checkpoint_pointer.v1",
+    "transaction_id": "tx-e8f83c4c687d4894962a859a1417f9e7",
+    "transaction_root_sha256": "5aa1fbbf9443637fff0e6b744e3023d88dd9775d2da978eff187e83f0d26f69d"
+   }
+  },
+  "6": {
+   "checkpoint_root": "@ROOT@/projects/ladder/results/checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3",
+   "completed_updates": 6,
+   "pointer": {
+    "completed_updates": 6,
+    "final": false,
+    "manifest_sha256": "8de2422cf2b718aec630326ed6ada5220856295d58c7732e2c0bbdc3c76ec4ec",
+    "run_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+    "schema_version": "feedbax.method_checkpoint_pointer.v1",
+    "transaction_id": "tx-7394bc7263a043fb825c505696487afd",
+    "transaction_root_sha256": "a4004c0dd4f9abfa5c8cf21d6907812b6ee7e6ba8173ff7988edd73c732f79b8"
+   }
+  },
+  "8": {
+   "checkpoint_root": "@ROOT@/projects/ladder/results/checkpoints/9c8c565595f94fcfbc11306212a657bf",
+   "completed_updates": 8,
+   "pointer": {
+    "completed_updates": 8,
+    "final": true,
+    "manifest_sha256": "ff06ca6872b3310e9958e5e02aba3a63c486e1f6b2b5f193bb98590e3e7ae52a",
+    "run_id": "9c8c565595f94fcfbc11306212a657bf",
+    "schema_version": "feedbax.method_checkpoint_pointer.v1",
+    "transaction_id": "tx-7a34a755e0714d90a98c7e3ad278cd89",
+    "transaction_root_sha256": "2c394329c0113f993afc4bd0b43ed5ef798ba378aa0b55825b750b09242ee6c4"
+   }
+  }
+ },
+ "checkpoint_members": [
+  {
+   "binding_sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+   "checkpoint": {
+    "completed_updates": 2,
+    "final": false,
+    "manifest_sha256": "c3d2cef16fa8330e697d0234c27b882fa406f05ae0a7b33d32040e75c98e6736",
+    "run_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+    "schema_version": "feedbax.method_checkpoint_pointer.v1",
+    "transaction_id": "tx-8e89742cc3a842bba15c7e79d91a640e",
+    "transaction_root_sha256": "050d1f2ac920c462f3cc00b7cc749c7de0dc8d54a2dd21040e858923b1ee204b"
+   },
+   "files": [
+    {
+     "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/binding.json",
+     "sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+     "size_bytes": 281
+    },
+    {
+     "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-8e89742cc3a842bba15c7e79d91a640e/manifest.json",
+     "sha256": "c3d2cef16fa8330e697d0234c27b882fa406f05ae0a7b33d32040e75c98e6736",
+     "size_bytes": 961
+    },
+    {
+     "path": "artifacts/sha256/fe/fe432795153d25553c09a6a219f3eabd9cd8b084c0cd1a9ed79a9c0d3bf226a4",
+     "sha256": "fe432795153d25553c09a6a219f3eabd9cd8b084c0cd1a9ed79a9c0d3bf226a4",
+     "size_bytes": 481
+    },
+    {
+     "path": "artifacts/sha256/0c/0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+     "sha256": "0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+     "size_bytes": 4928
+    },
+    {
+     "path": "artifacts/sha256/eb/ebc00d62bcde3d40309618631671b10f55fcd8ca2f50e5d5bd6ccf3877d782e6",
+     "sha256": "ebc00d62bcde3d40309618631671b10f55fcd8ca2f50e5d5bd6ccf3877d782e6",
+     "size_bytes": 180
+    },
+    {
+     "path": "artifacts/sha256/04/04db3fa9bdf37641ccc14a764d1f0255cbe54baaf2523f869ae71807ea0e2e3b",
+     "sha256": "04db3fa9bdf37641ccc14a764d1f0255cbe54baaf2523f869ae71807ea0e2e3b",
+     "size_bytes": 129048
+    },
+    {
+     "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-8e89742cc3a842bba15c7e79d91a640e/blobs/7384b329360eceea47a1387b244ec93c3587cd4241ebbae28ca368b2df6dbc5b.safetensors",
+     "sha256": "7384b329360eceea47a1387b244ec93c3587cd4241ebbae28ca368b2df6dbc5b",
+     "size_bytes": 252956
+    }
+   ],
+   "producer_job_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+   "publication_cursor": 18,
+   "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd"
+  },
+  {
+   "binding_sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+   "checkpoint": {
+    "completed_updates": 4,
+    "final": false,
+    "manifest_sha256": "1571b9338a97b67325f60108239432744c91b960824c11c062d46675597ff2c9",
+    "run_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+    "schema_version": "feedbax.method_checkpoint_pointer.v1",
+    "transaction_id": "tx-e8f83c4c687d4894962a859a1417f9e7",
+    "transaction_root_sha256": "5aa1fbbf9443637fff0e6b744e3023d88dd9775d2da978eff187e83f0d26f69d"
+   },
+   "files": [
+    {
+     "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/binding.json",
+     "sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+     "size_bytes": 281
+    },
+    {
+     "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-e8f83c4c687d4894962a859a1417f9e7/manifest.json",
+     "sha256": "1571b9338a97b67325f60108239432744c91b960824c11c062d46675597ff2c9",
+     "size_bytes": 961
+    },
+    {
+     "path": "artifacts/sha256/9a/9afc03505eb3bb4239309382e6845b6f76d26708b3fb6f32f0c139aef78f381c",
+     "sha256": "9afc03505eb3bb4239309382e6845b6f76d26708b3fb6f32f0c139aef78f381c",
+     "size_bytes": 481
+    },
+    {
+     "path": "artifacts/sha256/0c/0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+     "sha256": "0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+     "size_bytes": 4928
+    },
+    {
+     "path": "artifacts/sha256/f6/f691f274706ad119b74544e72fc8d711e77b36092a78c2db563c483352f4d77c",
+     "sha256": "f691f274706ad119b74544e72fc8d711e77b36092a78c2db563c483352f4d77c",
+     "size_bytes": 180
+    },
+    {
+     "path": "artifacts/sha256/fc/fcf9e01085dd2d6d57bfea6c4d0b24928ef08210433ef3d7fbf12289cb629416",
+     "sha256": "fcf9e01085dd2d6d57bfea6c4d0b24928ef08210433ef3d7fbf12289cb629416",
+     "size_bytes": 129048
+    },
+    {
+     "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-e8f83c4c687d4894962a859a1417f9e7/blobs/a8e01c641e50e6fc8bc909e509eb9a485bfb7a14506d08488b7cef950936b114.safetensors",
+     "sha256": "a8e01c641e50e6fc8bc909e509eb9a485bfb7a14506d08488b7cef950936b114",
+     "size_bytes": 252956
+    }
+   ],
+   "producer_job_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+   "publication_cursor": 22,
+   "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd"
+  },
+  {
+   "binding_sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+   "checkpoint": {
+    "completed_updates": 6,
+    "final": false,
+    "manifest_sha256": "8de2422cf2b718aec630326ed6ada5220856295d58c7732e2c0bbdc3c76ec4ec",
+    "run_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+    "schema_version": "feedbax.method_checkpoint_pointer.v1",
+    "transaction_id": "tx-7394bc7263a043fb825c505696487afd",
+    "transaction_root_sha256": "a4004c0dd4f9abfa5c8cf21d6907812b6ee7e6ba8173ff7988edd73c732f79b8"
+   },
+   "files": [
+    {
+     "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/binding.json",
+     "sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+     "size_bytes": 281
+    },
+    {
+     "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-7394bc7263a043fb825c505696487afd/manifest.json",
+     "sha256": "8de2422cf2b718aec630326ed6ada5220856295d58c7732e2c0bbdc3c76ec4ec",
+     "size_bytes": 961
+    },
+    {
+     "path": "artifacts/sha256/1d/1de0c2b777073c49c3e4dc816c2297b61936cb118b18a7d5893b9e6178525d1f",
+     "sha256": "1de0c2b777073c49c3e4dc816c2297b61936cb118b18a7d5893b9e6178525d1f",
+     "size_bytes": 481
+    },
+    {
+     "path": "artifacts/sha256/0c/0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+     "sha256": "0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+     "size_bytes": 4928
+    },
+    {
+     "path": "artifacts/sha256/0f/0f52677cc96dd98f93b3a6c64566c2f88729d0c0aedbc0613f2902026ea0160f",
+     "sha256": "0f52677cc96dd98f93b3a6c64566c2f88729d0c0aedbc0613f2902026ea0160f",
+     "size_bytes": 180
+    },
+    {
+     "path": "artifacts/sha256/53/539be32dc964491fe04284770f84e1e6330fc4e12e0c170b296e7d7e1cd9c1ee",
+     "sha256": "539be32dc964491fe04284770f84e1e6330fc4e12e0c170b296e7d7e1cd9c1ee",
+     "size_bytes": 129048
+    },
+    {
+     "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-7394bc7263a043fb825c505696487afd/blobs/1312ca6e27eda32524f2c7be798dc7c69d4f7b58f696a9fc87e40b94ed9e8597.safetensors",
+     "sha256": "1312ca6e27eda32524f2c7be798dc7c69d4f7b58f696a9fc87e40b94ed9e8597",
+     "size_bytes": 252956
+    }
+   ],
+   "producer_job_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+   "publication_cursor": 25,
+   "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd"
+  },
+  {
+   "binding_sha256": "0944ec96cd3652ce9871919a4ca68e42b8c3ba4e65dd7d2b2840d9fc817c0dbc",
+   "checkpoint": {
+    "completed_updates": 8,
+    "final": true,
+    "manifest_sha256": "ff06ca6872b3310e9958e5e02aba3a63c486e1f6b2b5f193bb98590e3e7ae52a",
+    "run_id": "9c8c565595f94fcfbc11306212a657bf",
+    "schema_version": "feedbax.method_checkpoint_pointer.v1",
+    "transaction_id": "tx-7a34a755e0714d90a98c7e3ad278cd89",
+    "transaction_root_sha256": "2c394329c0113f993afc4bd0b43ed5ef798ba378aa0b55825b750b09242ee6c4"
+   },
+   "files": [
+    {
+     "path": "checkpoints/9c8c565595f94fcfbc11306212a657bf/binding.json",
+     "sha256": "0944ec96cd3652ce9871919a4ca68e42b8c3ba4e65dd7d2b2840d9fc817c0dbc",
+     "size_bytes": 661
+    },
+    {
+     "path": "checkpoints/9c8c565595f94fcfbc11306212a657bf/transactions/tx-7a34a755e0714d90a98c7e3ad278cd89/manifest.json",
+     "sha256": "ff06ca6872b3310e9958e5e02aba3a63c486e1f6b2b5f193bb98590e3e7ae52a",
+     "size_bytes": 960
+    },
+    {
+     "path": "artifacts/sha256/bd/bd83750c018d0803a7df8e10acfdace5b4275a1e28658f4d4eed97db72c84c95",
+     "sha256": "bd83750c018d0803a7df8e10acfdace5b4275a1e28658f4d4eed97db72c84c95",
+     "size_bytes": 481
+    },
+    {
+     "path": "artifacts/sha256/0c/0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+     "sha256": "0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+     "size_bytes": 4928
+    },
+    {
+     "path": "artifacts/sha256/c0/c047127a658b045f8634f6b1deb981a9a283509316ee0987942936759baf13f0",
+     "sha256": "c047127a658b045f8634f6b1deb981a9a283509316ee0987942936759baf13f0",
+     "size_bytes": 180
+    },
+    {
+     "path": "artifacts/sha256/c0/c0a660148b6a23b7d7537837b41553e901867d31de56a73a179a8aa98c4285e0",
+     "sha256": "c0a660148b6a23b7d7537837b41553e901867d31de56a73a179a8aa98c4285e0",
+     "size_bytes": 129048
+    },
+    {
+     "path": "checkpoints/9c8c565595f94fcfbc11306212a657bf/transactions/tx-7a34a755e0714d90a98c7e3ad278cd89/blobs/0b40a4a1337dce2aa5d638b81f9cb8c59a69f3bfbd1e6cc0970bbc73965454c4.safetensors",
+     "sha256": "0b40a4a1337dce2aa5d638b81f9cb8c59a69f3bfbd1e6cc0970bbc73965454c4",
+     "size_bytes": 252956
+    }
+   ],
+   "producer_job_id": "9c8c565595f94fcfbc11306212a657bf",
+   "publication_cursor": 39,
+   "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd"
+  }
+ ],
+ "completion_bindings": {
+  "30289faa9cbe4ba4915abc4ba6829b08": [
+   {
+    "checkpoint_selection": {
+     "lineage": [
+      "5a72f4fe31584b099a0e6d7edb0b9ee3",
+      "9c8c565595f94fcfbc11306212a657bf"
+     ],
+     "lineage_tip": "9c8c565595f94fcfbc11306212a657bf",
+     "members": [
+      {
+       "binding_sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+       "checkpoint": {
+        "completed_updates": 2,
+        "final": false,
+        "manifest_sha256": "c3d2cef16fa8330e697d0234c27b882fa406f05ae0a7b33d32040e75c98e6736",
+        "run_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+        "schema_version": "feedbax.method_checkpoint_pointer.v1",
+        "transaction_id": "tx-8e89742cc3a842bba15c7e79d91a640e",
+        "transaction_root_sha256": "050d1f2ac920c462f3cc00b7cc749c7de0dc8d54a2dd21040e858923b1ee204b"
+       },
+       "files": [
+        {
+         "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/binding.json",
+         "sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+         "size_bytes": 281
+        },
+        {
+         "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-8e89742cc3a842bba15c7e79d91a640e/manifest.json",
+         "sha256": "c3d2cef16fa8330e697d0234c27b882fa406f05ae0a7b33d32040e75c98e6736",
+         "size_bytes": 961
+        },
+        {
+         "path": "artifacts/sha256/fe/fe432795153d25553c09a6a219f3eabd9cd8b084c0cd1a9ed79a9c0d3bf226a4",
+         "sha256": "fe432795153d25553c09a6a219f3eabd9cd8b084c0cd1a9ed79a9c0d3bf226a4",
+         "size_bytes": 481
+        },
+        {
+         "path": "artifacts/sha256/0c/0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+         "sha256": "0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+         "size_bytes": 4928
+        },
+        {
+         "path": "artifacts/sha256/eb/ebc00d62bcde3d40309618631671b10f55fcd8ca2f50e5d5bd6ccf3877d782e6",
+         "sha256": "ebc00d62bcde3d40309618631671b10f55fcd8ca2f50e5d5bd6ccf3877d782e6",
+         "size_bytes": 180
+        },
+        {
+         "path": "artifacts/sha256/04/04db3fa9bdf37641ccc14a764d1f0255cbe54baaf2523f869ae71807ea0e2e3b",
+         "sha256": "04db3fa9bdf37641ccc14a764d1f0255cbe54baaf2523f869ae71807ea0e2e3b",
+         "size_bytes": 129048
+        },
+        {
+         "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-8e89742cc3a842bba15c7e79d91a640e/blobs/7384b329360eceea47a1387b244ec93c3587cd4241ebbae28ca368b2df6dbc5b.safetensors",
+         "sha256": "7384b329360eceea47a1387b244ec93c3587cd4241ebbae28ca368b2df6dbc5b",
+         "size_bytes": 252956
+        }
+       ],
+       "producer_job_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+       "publication_cursor": 18,
+       "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd"
+      },
+      {
+       "binding_sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+       "checkpoint": {
+        "completed_updates": 4,
+        "final": false,
+        "manifest_sha256": "1571b9338a97b67325f60108239432744c91b960824c11c062d46675597ff2c9",
+        "run_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+        "schema_version": "feedbax.method_checkpoint_pointer.v1",
+        "transaction_id": "tx-e8f83c4c687d4894962a859a1417f9e7",
+        "transaction_root_sha256": "5aa1fbbf9443637fff0e6b744e3023d88dd9775d2da978eff187e83f0d26f69d"
+       },
+       "files": [
+        {
+         "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/binding.json",
+         "sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+         "size_bytes": 281
+        },
+        {
+         "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-e8f83c4c687d4894962a859a1417f9e7/manifest.json",
+         "sha256": "1571b9338a97b67325f60108239432744c91b960824c11c062d46675597ff2c9",
+         "size_bytes": 961
+        },
+        {
+         "path": "artifacts/sha256/9a/9afc03505eb3bb4239309382e6845b6f76d26708b3fb6f32f0c139aef78f381c",
+         "sha256": "9afc03505eb3bb4239309382e6845b6f76d26708b3fb6f32f0c139aef78f381c",
+         "size_bytes": 481
+        },
+        {
+         "path": "artifacts/sha256/0c/0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+         "sha256": "0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+         "size_bytes": 4928
+        },
+        {
+         "path": "artifacts/sha256/f6/f691f274706ad119b74544e72fc8d711e77b36092a78c2db563c483352f4d77c",
+         "sha256": "f691f274706ad119b74544e72fc8d711e77b36092a78c2db563c483352f4d77c",
+         "size_bytes": 180
+        },
+        {
+         "path": "artifacts/sha256/fc/fcf9e01085dd2d6d57bfea6c4d0b24928ef08210433ef3d7fbf12289cb629416",
+         "sha256": "fcf9e01085dd2d6d57bfea6c4d0b24928ef08210433ef3d7fbf12289cb629416",
+         "size_bytes": 129048
+        },
+        {
+         "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-e8f83c4c687d4894962a859a1417f9e7/blobs/a8e01c641e50e6fc8bc909e509eb9a485bfb7a14506d08488b7cef950936b114.safetensors",
+         "sha256": "a8e01c641e50e6fc8bc909e509eb9a485bfb7a14506d08488b7cef950936b114",
+         "size_bytes": 252956
+        }
+       ],
+       "producer_job_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+       "publication_cursor": 22,
+       "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd"
+      },
+      {
+       "binding_sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+       "checkpoint": {
+        "completed_updates": 6,
+        "final": false,
+        "manifest_sha256": "8de2422cf2b718aec630326ed6ada5220856295d58c7732e2c0bbdc3c76ec4ec",
+        "run_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+        "schema_version": "feedbax.method_checkpoint_pointer.v1",
+        "transaction_id": "tx-7394bc7263a043fb825c505696487afd",
+        "transaction_root_sha256": "a4004c0dd4f9abfa5c8cf21d6907812b6ee7e6ba8173ff7988edd73c732f79b8"
+       },
+       "files": [
+        {
+         "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/binding.json",
+         "sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+         "size_bytes": 281
+        },
+        {
+         "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-7394bc7263a043fb825c505696487afd/manifest.json",
+         "sha256": "8de2422cf2b718aec630326ed6ada5220856295d58c7732e2c0bbdc3c76ec4ec",
+         "size_bytes": 961
+        },
+        {
+         "path": "artifacts/sha256/1d/1de0c2b777073c49c3e4dc816c2297b61936cb118b18a7d5893b9e6178525d1f",
+         "sha256": "1de0c2b777073c49c3e4dc816c2297b61936cb118b18a7d5893b9e6178525d1f",
+         "size_bytes": 481
+        },
+        {
+         "path": "artifacts/sha256/0c/0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+         "sha256": "0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+         "size_bytes": 4928
+        },
+        {
+         "path": "artifacts/sha256/0f/0f52677cc96dd98f93b3a6c64566c2f88729d0c0aedbc0613f2902026ea0160f",
+         "sha256": "0f52677cc96dd98f93b3a6c64566c2f88729d0c0aedbc0613f2902026ea0160f",
+         "size_bytes": 180
+        },
+        {
+         "path": "artifacts/sha256/53/539be32dc964491fe04284770f84e1e6330fc4e12e0c170b296e7d7e1cd9c1ee",
+         "sha256": "539be32dc964491fe04284770f84e1e6330fc4e12e0c170b296e7d7e1cd9c1ee",
+         "size_bytes": 129048
+        },
+        {
+         "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-7394bc7263a043fb825c505696487afd/blobs/1312ca6e27eda32524f2c7be798dc7c69d4f7b58f696a9fc87e40b94ed9e8597.safetensors",
+         "sha256": "1312ca6e27eda32524f2c7be798dc7c69d4f7b58f696a9fc87e40b94ed9e8597",
+         "size_bytes": 252956
+        }
+       ],
+       "producer_job_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+       "publication_cursor": 25,
+       "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd"
+      },
+      {
+       "binding_sha256": "0944ec96cd3652ce9871919a4ca68e42b8c3ba4e65dd7d2b2840d9fc817c0dbc",
+       "checkpoint": {
+        "completed_updates": 8,
+        "final": true,
+        "manifest_sha256": "ff06ca6872b3310e9958e5e02aba3a63c486e1f6b2b5f193bb98590e3e7ae52a",
+        "run_id": "9c8c565595f94fcfbc11306212a657bf",
+        "schema_version": "feedbax.method_checkpoint_pointer.v1",
+        "transaction_id": "tx-7a34a755e0714d90a98c7e3ad278cd89",
+        "transaction_root_sha256": "2c394329c0113f993afc4bd0b43ed5ef798ba378aa0b55825b750b09242ee6c4"
+       },
+       "files": [
+        {
+         "path": "checkpoints/9c8c565595f94fcfbc11306212a657bf/binding.json",
+         "sha256": "0944ec96cd3652ce9871919a4ca68e42b8c3ba4e65dd7d2b2840d9fc817c0dbc",
+         "size_bytes": 661
+        },
+        {
+         "path": "checkpoints/9c8c565595f94fcfbc11306212a657bf/transactions/tx-7a34a755e0714d90a98c7e3ad278cd89/manifest.json",
+         "sha256": "ff06ca6872b3310e9958e5e02aba3a63c486e1f6b2b5f193bb98590e3e7ae52a",
+         "size_bytes": 960
+        },
+        {
+         "path": "artifacts/sha256/bd/bd83750c018d0803a7df8e10acfdace5b4275a1e28658f4d4eed97db72c84c95",
+         "sha256": "bd83750c018d0803a7df8e10acfdace5b4275a1e28658f4d4eed97db72c84c95",
+         "size_bytes": 481
+        },
+        {
+         "path": "artifacts/sha256/0c/0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+         "sha256": "0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+         "size_bytes": 4928
+        },
+        {
+         "path": "artifacts/sha256/c0/c047127a658b045f8634f6b1deb981a9a283509316ee0987942936759baf13f0",
+         "sha256": "c047127a658b045f8634f6b1deb981a9a283509316ee0987942936759baf13f0",
+         "size_bytes": 180
+        },
+        {
+         "path": "artifacts/sha256/c0/c0a660148b6a23b7d7537837b41553e901867d31de56a73a179a8aa98c4285e0",
+         "sha256": "c0a660148b6a23b7d7537837b41553e901867d31de56a73a179a8aa98c4285e0",
+         "size_bytes": 129048
+        },
+        {
+         "path": "checkpoints/9c8c565595f94fcfbc11306212a657bf/transactions/tx-7a34a755e0714d90a98c7e3ad278cd89/blobs/0b40a4a1337dce2aa5d638b81f9cb8c59a69f3bfbd1e6cc0970bbc73965454c4.safetensors",
+         "sha256": "0b40a4a1337dce2aa5d638b81f9cb8c59a69f3bfbd1e6cc0970bbc73965454c4",
+         "size_bytes": 252956
+        }
+       ],
+       "producer_job_id": "9c8c565595f94fcfbc11306212a657bf",
+       "publication_cursor": 39,
+       "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd"
+      }
+     ],
+     "requested": [
+      2,
+      4,
+      6,
+      8
+     ],
+     "selector_sha256": "4bdd50b929455bcd695c9261520804fb5759ea21ac7a29f9c59f66132caa94d1"
+    },
+    "dependency_job_id": "5a72f4fe31584b099a0e6d7edb0b9ee3"
+   }
+  ],
+  "518dfb06dc824929a593ba470317c165": [
+   {
+    "checkpoint_selection": {
+     "lineage": [
+      "5a72f4fe31584b099a0e6d7edb0b9ee3",
+      "9c8c565595f94fcfbc11306212a657bf"
+     ],
+     "lineage_tip": "9c8c565595f94fcfbc11306212a657bf",
+     "members": [
+      {
+       "binding_sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+       "checkpoint": {
+        "completed_updates": 2,
+        "final": false,
+        "manifest_sha256": "c3d2cef16fa8330e697d0234c27b882fa406f05ae0a7b33d32040e75c98e6736",
+        "run_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+        "schema_version": "feedbax.method_checkpoint_pointer.v1",
+        "transaction_id": "tx-8e89742cc3a842bba15c7e79d91a640e",
+        "transaction_root_sha256": "050d1f2ac920c462f3cc00b7cc749c7de0dc8d54a2dd21040e858923b1ee204b"
+       },
+       "files": [
+        {
+         "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/binding.json",
+         "sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+         "size_bytes": 281
+        },
+        {
+         "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-8e89742cc3a842bba15c7e79d91a640e/manifest.json",
+         "sha256": "c3d2cef16fa8330e697d0234c27b882fa406f05ae0a7b33d32040e75c98e6736",
+         "size_bytes": 961
+        },
+        {
+         "path": "artifacts/sha256/fe/fe432795153d25553c09a6a219f3eabd9cd8b084c0cd1a9ed79a9c0d3bf226a4",
+         "sha256": "fe432795153d25553c09a6a219f3eabd9cd8b084c0cd1a9ed79a9c0d3bf226a4",
+         "size_bytes": 481
+        },
+        {
+         "path": "artifacts/sha256/0c/0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+         "sha256": "0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+         "size_bytes": 4928
+        },
+        {
+         "path": "artifacts/sha256/eb/ebc00d62bcde3d40309618631671b10f55fcd8ca2f50e5d5bd6ccf3877d782e6",
+         "sha256": "ebc00d62bcde3d40309618631671b10f55fcd8ca2f50e5d5bd6ccf3877d782e6",
+         "size_bytes": 180
+        },
+        {
+         "path": "artifacts/sha256/04/04db3fa9bdf37641ccc14a764d1f0255cbe54baaf2523f869ae71807ea0e2e3b",
+         "sha256": "04db3fa9bdf37641ccc14a764d1f0255cbe54baaf2523f869ae71807ea0e2e3b",
+         "size_bytes": 129048
+        },
+        {
+         "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-8e89742cc3a842bba15c7e79d91a640e/blobs/7384b329360eceea47a1387b244ec93c3587cd4241ebbae28ca368b2df6dbc5b.safetensors",
+         "sha256": "7384b329360eceea47a1387b244ec93c3587cd4241ebbae28ca368b2df6dbc5b",
+         "size_bytes": 252956
+        }
+       ],
+       "producer_job_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+       "publication_cursor": 18,
+       "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd"
+      },
+      {
+       "binding_sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+       "checkpoint": {
+        "completed_updates": 4,
+        "final": false,
+        "manifest_sha256": "1571b9338a97b67325f60108239432744c91b960824c11c062d46675597ff2c9",
+        "run_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+        "schema_version": "feedbax.method_checkpoint_pointer.v1",
+        "transaction_id": "tx-e8f83c4c687d4894962a859a1417f9e7",
+        "transaction_root_sha256": "5aa1fbbf9443637fff0e6b744e3023d88dd9775d2da978eff187e83f0d26f69d"
+       },
+       "files": [
+        {
+         "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/binding.json",
+         "sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+         "size_bytes": 281
+        },
+        {
+         "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-e8f83c4c687d4894962a859a1417f9e7/manifest.json",
+         "sha256": "1571b9338a97b67325f60108239432744c91b960824c11c062d46675597ff2c9",
+         "size_bytes": 961
+        },
+        {
+         "path": "artifacts/sha256/9a/9afc03505eb3bb4239309382e6845b6f76d26708b3fb6f32f0c139aef78f381c",
+         "sha256": "9afc03505eb3bb4239309382e6845b6f76d26708b3fb6f32f0c139aef78f381c",
+         "size_bytes": 481
+        },
+        {
+         "path": "artifacts/sha256/0c/0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+         "sha256": "0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+         "size_bytes": 4928
+        },
+        {
+         "path": "artifacts/sha256/f6/f691f274706ad119b74544e72fc8d711e77b36092a78c2db563c483352f4d77c",
+         "sha256": "f691f274706ad119b74544e72fc8d711e77b36092a78c2db563c483352f4d77c",
+         "size_bytes": 180
+        },
+        {
+         "path": "artifacts/sha256/fc/fcf9e01085dd2d6d57bfea6c4d0b24928ef08210433ef3d7fbf12289cb629416",
+         "sha256": "fcf9e01085dd2d6d57bfea6c4d0b24928ef08210433ef3d7fbf12289cb629416",
+         "size_bytes": 129048
+        },
+        {
+         "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-e8f83c4c687d4894962a859a1417f9e7/blobs/a8e01c641e50e6fc8bc909e509eb9a485bfb7a14506d08488b7cef950936b114.safetensors",
+         "sha256": "a8e01c641e50e6fc8bc909e509eb9a485bfb7a14506d08488b7cef950936b114",
+         "size_bytes": 252956
+        }
+       ],
+       "producer_job_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+       "publication_cursor": 22,
+       "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd"
+      },
+      {
+       "binding_sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+       "checkpoint": {
+        "completed_updates": 6,
+        "final": false,
+        "manifest_sha256": "8de2422cf2b718aec630326ed6ada5220856295d58c7732e2c0bbdc3c76ec4ec",
+        "run_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+        "schema_version": "feedbax.method_checkpoint_pointer.v1",
+        "transaction_id": "tx-7394bc7263a043fb825c505696487afd",
+        "transaction_root_sha256": "a4004c0dd4f9abfa5c8cf21d6907812b6ee7e6ba8173ff7988edd73c732f79b8"
+       },
+       "files": [
+        {
+         "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/binding.json",
+         "sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+         "size_bytes": 281
+        },
+        {
+         "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-7394bc7263a043fb825c505696487afd/manifest.json",
+         "sha256": "8de2422cf2b718aec630326ed6ada5220856295d58c7732e2c0bbdc3c76ec4ec",
+         "size_bytes": 961
+        },
+        {
+         "path": "artifacts/sha256/1d/1de0c2b777073c49c3e4dc816c2297b61936cb118b18a7d5893b9e6178525d1f",
+         "sha256": "1de0c2b777073c49c3e4dc816c2297b61936cb118b18a7d5893b9e6178525d1f",
+         "size_bytes": 481
+        },
+        {
+         "path": "artifacts/sha256/0c/0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+         "sha256": "0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+         "size_bytes": 4928
+        },
+        {
+         "path": "artifacts/sha256/0f/0f52677cc96dd98f93b3a6c64566c2f88729d0c0aedbc0613f2902026ea0160f",
+         "sha256": "0f52677cc96dd98f93b3a6c64566c2f88729d0c0aedbc0613f2902026ea0160f",
+         "size_bytes": 180
+        },
+        {
+         "path": "artifacts/sha256/53/539be32dc964491fe04284770f84e1e6330fc4e12e0c170b296e7d7e1cd9c1ee",
+         "sha256": "539be32dc964491fe04284770f84e1e6330fc4e12e0c170b296e7d7e1cd9c1ee",
+         "size_bytes": 129048
+        },
+        {
+         "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-7394bc7263a043fb825c505696487afd/blobs/1312ca6e27eda32524f2c7be798dc7c69d4f7b58f696a9fc87e40b94ed9e8597.safetensors",
+         "sha256": "1312ca6e27eda32524f2c7be798dc7c69d4f7b58f696a9fc87e40b94ed9e8597",
+         "size_bytes": 252956
+        }
+       ],
+       "producer_job_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+       "publication_cursor": 25,
+       "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd"
+      },
+      {
+       "binding_sha256": "0944ec96cd3652ce9871919a4ca68e42b8c3ba4e65dd7d2b2840d9fc817c0dbc",
+       "checkpoint": {
+        "completed_updates": 8,
+        "final": true,
+        "manifest_sha256": "ff06ca6872b3310e9958e5e02aba3a63c486e1f6b2b5f193bb98590e3e7ae52a",
+        "run_id": "9c8c565595f94fcfbc11306212a657bf",
+        "schema_version": "feedbax.method_checkpoint_pointer.v1",
+        "transaction_id": "tx-7a34a755e0714d90a98c7e3ad278cd89",
+        "transaction_root_sha256": "2c394329c0113f993afc4bd0b43ed5ef798ba378aa0b55825b750b09242ee6c4"
+       },
+       "files": [
+        {
+         "path": "checkpoints/9c8c565595f94fcfbc11306212a657bf/binding.json",
+         "sha256": "0944ec96cd3652ce9871919a4ca68e42b8c3ba4e65dd7d2b2840d9fc817c0dbc",
+         "size_bytes": 661
+        },
+        {
+         "path": "checkpoints/9c8c565595f94fcfbc11306212a657bf/transactions/tx-7a34a755e0714d90a98c7e3ad278cd89/manifest.json",
+         "sha256": "ff06ca6872b3310e9958e5e02aba3a63c486e1f6b2b5f193bb98590e3e7ae52a",
+         "size_bytes": 960
+        },
+        {
+         "path": "artifacts/sha256/bd/bd83750c018d0803a7df8e10acfdace5b4275a1e28658f4d4eed97db72c84c95",
+         "sha256": "bd83750c018d0803a7df8e10acfdace5b4275a1e28658f4d4eed97db72c84c95",
+         "size_bytes": 481
+        },
+        {
+         "path": "artifacts/sha256/0c/0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+         "sha256": "0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+         "size_bytes": 4928
+        },
+        {
+         "path": "artifacts/sha256/c0/c047127a658b045f8634f6b1deb981a9a283509316ee0987942936759baf13f0",
+         "sha256": "c047127a658b045f8634f6b1deb981a9a283509316ee0987942936759baf13f0",
+         "size_bytes": 180
+        },
+        {
+         "path": "artifacts/sha256/c0/c0a660148b6a23b7d7537837b41553e901867d31de56a73a179a8aa98c4285e0",
+         "sha256": "c0a660148b6a23b7d7537837b41553e901867d31de56a73a179a8aa98c4285e0",
+         "size_bytes": 129048
+        },
+        {
+         "path": "checkpoints/9c8c565595f94fcfbc11306212a657bf/transactions/tx-7a34a755e0714d90a98c7e3ad278cd89/blobs/0b40a4a1337dce2aa5d638b81f9cb8c59a69f3bfbd1e6cc0970bbc73965454c4.safetensors",
+         "sha256": "0b40a4a1337dce2aa5d638b81f9cb8c59a69f3bfbd1e6cc0970bbc73965454c4",
+         "size_bytes": 252956
+        }
+       ],
+       "producer_job_id": "9c8c565595f94fcfbc11306212a657bf",
+       "publication_cursor": 39,
+       "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd"
+      }
+     ],
+     "requested": [
+      2,
+      4,
+      6,
+      8
+     ],
+     "selector_sha256": "4bdd50b929455bcd695c9261520804fb5759ea21ac7a29f9c59f66132caa94d1"
+    },
+    "dependency_job_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+    "live_evaluation_points": [
+     {
+      "checkpoint": {
+       "completed_updates": 2,
+       "final": false,
+       "manifest_sha256": "c3d2cef16fa8330e697d0234c27b882fa406f05ae0a7b33d32040e75c98e6736",
+       "run_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+       "schema_version": "feedbax.method_checkpoint_pointer.v1",
+       "transaction_id": "tx-8e89742cc3a842bba15c7e79d91a640e",
+       "transaction_root_sha256": "050d1f2ac920c462f3cc00b7cc749c7de0dc8d54a2dd21040e858923b1ee204b"
+      },
+      "evaluation_job_id": "518dfb06dc824929a593ba470317c165",
+      "publication_cursor": 18,
+      "result": {
+       "evidence": [
+        "eb538accad3a41fef4227e7586469565ec611982d215cb53b7e5df73ff4697e0",
+        14843
+       ],
+       "member": {
+        "coordinate": 2,
+        "model": "be7c7369715f390db33a65f7f568de8a9efaf874d087246bb0b619a1408da8be",
+        "model_tree": "fe432795153d25553c09a6a219f3eabd9cd8b084c0cd1a9ed79a9c0d3bf226a4",
+        "task": "d0bc2f7ab24dfb2abbf18eb272d1b4f32552f637daf0a326a5d2eb7c97c94f11",
+        "trials": [
+         "trial-1",
+         "trial-2",
+         "trial-3",
+         "trial-4",
+         "trial-5",
+         "trial-6",
+         "trial-7",
+         "trial-8",
+         "trial-9",
+         "trial-10",
+         "trial-11",
+         "trial-12",
+         "trial-13",
+         "trial-14",
+         "trial-15",
+         "trial-16",
+         "trial-17",
+         "trial-18",
+         "trial-19",
+         "trial-20",
+         "trial-21",
+         "trial-22",
+         "trial-23",
+         "trial-24",
+         "trial-25",
+         "trial-26",
+         "trial-27",
+         "trial-28"
+        ]
+       },
+       "objective": "fe1c74bd96136038c86a98395cec143771791661b1bf08614a4315c1235d5adb",
+       "states": {
+        "content": {
+         "media_type": null,
+         "sha256": "0000692f0f5a601f085acaca83a95e40463e1196a4e0a7e1c9e42387e951006b",
+         "size": 2979084,
+         "tree": false
+        },
+        "descriptor_sha256": "a79c39516c34b2085a78bdac42d8718474d74faa517dfa999c15b1218df492db"
+       },
+       "status": "scored",
+       "total": 0.00037614378379657865
+      }
+     },
+     {
+      "checkpoint": {
+       "completed_updates": 4,
+       "final": false,
+       "manifest_sha256": "1571b9338a97b67325f60108239432744c91b960824c11c062d46675597ff2c9",
+       "run_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+       "schema_version": "feedbax.method_checkpoint_pointer.v1",
+       "transaction_id": "tx-e8f83c4c687d4894962a859a1417f9e7",
+       "transaction_root_sha256": "5aa1fbbf9443637fff0e6b744e3023d88dd9775d2da978eff187e83f0d26f69d"
+      },
+      "evaluation_job_id": "518dfb06dc824929a593ba470317c165",
+      "publication_cursor": 22,
+      "result": {
+       "evidence": [
+        "9dafa21aca14ee929eef16ed2cedbb44011452bd140e8fc1de087c8aca81a73b",
+        14843
+       ],
+       "member": {
+        "coordinate": 4,
+        "model": "be7c7369715f390db33a65f7f568de8a9efaf874d087246bb0b619a1408da8be",
+        "model_tree": "9afc03505eb3bb4239309382e6845b6f76d26708b3fb6f32f0c139aef78f381c",
+        "task": "d0bc2f7ab24dfb2abbf18eb272d1b4f32552f637daf0a326a5d2eb7c97c94f11",
+        "trials": [
+         "trial-1",
+         "trial-2",
+         "trial-3",
+         "trial-4",
+         "trial-5",
+         "trial-6",
+         "trial-7",
+         "trial-8",
+         "trial-9",
+         "trial-10",
+         "trial-11",
+         "trial-12",
+         "trial-13",
+         "trial-14",
+         "trial-15",
+         "trial-16",
+         "trial-17",
+         "trial-18",
+         "trial-19",
+         "trial-20",
+         "trial-21",
+         "trial-22",
+         "trial-23",
+         "trial-24",
+         "trial-25",
+         "trial-26",
+         "trial-27",
+         "trial-28"
+        ]
+       },
+       "objective": "fe1c74bd96136038c86a98395cec143771791661b1bf08614a4315c1235d5adb",
+       "states": {
+        "content": {
+         "media_type": null,
+         "sha256": "6c4ad7585ccd2c2d7c65caf3c6c8bbd070307d0102ebe83e053fd1017dae8691",
+         "size": 2979084,
+         "tree": false
+        },
+        "descriptor_sha256": "e46333fe9b14a23140e471241432c3fff8db776c6c3755464afba929182fafa4"
+       },
+       "status": "scored",
+       "total": 0.0007678659749217331
+      }
+     },
+     {
+      "checkpoint": {
+       "completed_updates": 8,
+       "final": true,
+       "manifest_sha256": "ff06ca6872b3310e9958e5e02aba3a63c486e1f6b2b5f193bb98590e3e7ae52a",
+       "run_id": "9c8c565595f94fcfbc11306212a657bf",
+       "schema_version": "feedbax.method_checkpoint_pointer.v1",
+       "transaction_id": "tx-7a34a755e0714d90a98c7e3ad278cd89",
+       "transaction_root_sha256": "2c394329c0113f993afc4bd0b43ed5ef798ba378aa0b55825b750b09242ee6c4"
+      },
+      "evaluation_job_id": "518dfb06dc824929a593ba470317c165",
+      "publication_cursor": 39,
+      "result": {
+       "evidence": [
+        "c32e1555df8dd9ecd6d8603ab008d5a937beb0864091d567e89b3da5a1fe4f32",
+        14843
+       ],
+       "member": {
+        "coordinate": 8,
+        "model": "be7c7369715f390db33a65f7f568de8a9efaf874d087246bb0b619a1408da8be",
+        "model_tree": "bd83750c018d0803a7df8e10acfdace5b4275a1e28658f4d4eed97db72c84c95",
+        "task": "d0bc2f7ab24dfb2abbf18eb272d1b4f32552f637daf0a326a5d2eb7c97c94f11",
+        "trials": [
+         "trial-1",
+         "trial-2",
+         "trial-3",
+         "trial-4",
+         "trial-5",
+         "trial-6",
+         "trial-7",
+         "trial-8",
+         "trial-9",
+         "trial-10",
+         "trial-11",
+         "trial-12",
+         "trial-13",
+         "trial-14",
+         "trial-15",
+         "trial-16",
+         "trial-17",
+         "trial-18",
+         "trial-19",
+         "trial-20",
+         "trial-21",
+         "trial-22",
+         "trial-23",
+         "trial-24",
+         "trial-25",
+         "trial-26",
+         "trial-27",
+         "trial-28"
+        ]
+       },
+       "objective": "fe1c74bd96136038c86a98395cec143771791661b1bf08614a4315c1235d5adb",
+       "states": {
+        "content": {
+         "media_type": null,
+         "sha256": "d64fbe36bf22a869cfaaedcebdf836e89adfdc711757910dc83a4566a5aa81b8",
+         "size": 2979084,
+         "tree": false
+        },
+        "descriptor_sha256": "b2f8fa1fa254868e7437d874cded80cd9ecaf5538093de954fc7315076a430f9"
+       },
+       "status": "scored",
+       "total": 0.00017464296252001077
+      }
+     }
+    ]
+   }
+  ],
+  "5a72f4fe31584b099a0e6d7edb0b9ee3": [],
+  "9c8c565595f94fcfbc11306212a657bf": [],
+  "failing": []
+ },
+ "evaluation": "518dfb06dc824929a593ba470317c165",
+ "failing": "failing",
+ "jobs": [
+  {
+   "checkpoint": {
+    "checkpoint_root": "@ROOT@/projects/ladder/results/checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3",
+    "completed_updates": 6,
+    "pointer": {
+     "completed_updates": 6,
+     "final": false,
+     "manifest_sha256": "8de2422cf2b718aec630326ed6ada5220856295d58c7732e2c0bbdc3c76ec4ec",
+     "run_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+     "schema_version": "feedbax.method_checkpoint_pointer.v1",
+     "transaction_id": "tx-7394bc7263a043fb825c505696487afd",
+     "transaction_root_sha256": "a4004c0dd4f9abfa5c8cf21d6907812b6ee7e6ba8173ff7988edd73c732f79b8"
+    }
+   },
+   "continued": true,
+   "continues": null,
+   "data": {
+    "actor": {
+     "client": "studio"
+    },
+    "coordinates": {},
+    "label": "Train",
+    "manifest_root": "@ROOT@/projects/ladder/results",
+    "revision": "aa54dab47d08ba4778adf65127c78abd94c19528e3a7d35065b0279dd7848c63",
+    "run_key": "[\"default\",\"train\",\"default\"]",
+    "runtime": "@CHECKOUT@/.venv/bin/python",
+    "scenario_id": "default",
+    "stage_id": "train",
+    "target": {
+     "kind": "local",
+     "profile": "local"
+    }
+   },
+   "delivery": 2,
+   "edges": [],
+   "ended_at_ms": 1796962666788,
+   "id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+   "launch": {
+    "argv": [
+     "@CHECKOUT@/.venv/bin/python"
+    ],
+    "cwd": "@CHECKOUT@",
+    "env": {
+     "CUT_MARKER": "@ROOT@/cut",
+     "JAX_ENABLE_X64": "0",
+     "JAX_PLATFORMS": "cpu",
+     "PYTHONPATH": "@ROOT@:@CHECKOUT@",
+     "REQUEUE_MARKER": "@ROOT@/requeued"
+    },
+    "environment_root": null,
+    "payload": {
+     "canonical_request": {
+      "documents": [
+       [
+        "985b29bfd5ee8a52449c64df599bcabe57f5c7b3da1723acdce937dc8ef5c2cc",
+        163
+       ]
+      ],
+      "request": [
+       "0dd3ddee6c40207ae67b9a7d60610d5c3ea0fdddc902df045d4f34be438af586",
+       29397
+      ]
+     },
+     "manifest_root": "@ROOT@/projects/ladder/results",
+     "project_id": "external-2dc5de466b347c9205dcd326a8da934bd30aaa80df2ff8afbe0c14cbc76aea44",
+     "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd",
+     "spec": {
+      "method": "feedbax.supervised_gradient",
+      "numerical_settings": {},
+      "seed": 0,
+      "settings": {
+       "grad_clip": 1.0,
+       "optimizer": {
+        "b1": 0.9,
+        "b2": 0.999,
+        "eps": 1e-08,
+        "eps_root": 0.0,
+        "learning_rate": {
+         "type": "constant_schedule",
+         "value": 0.001
+        },
+        "nesterov": false,
+        "type": "adam"
+       }
+      },
+      "training_config": {
+       "batch_size": 4,
+       "checkpoints": [
+        {
+         "every": 2
+        }
+       ],
+       "n_batches": 8,
+       "replicates": 1
+      },
+      "trial_documents": {
+       "input_bindings": {
+        "task-input": "target_pos"
+       },
+       "model": {
+        "interior": {
+         "attachments": {
+          "sinks": {},
+          "sources": {}
+         },
+         "components": {
+          "plant": {
+           "attachments": {
+            "sinks": {},
+            "sources": {}
+           },
+           "exposed": false,
+           "fields": {
+            "damping": 0,
+            "mass": 1
+           },
+           "kind": "leaf",
+           "name": "plant",
+           "port_counts": {},
+           "type": "feedbax.PointMass"
+          },
+          "wrapper": {
+           "attachments": {
+            "sinks": {},
+            "sources": {}
+           },
+           "exposed": false,
+           "interior": {
+            "attachments": {
+             "sinks": {},
+             "sources": {}
+            },
+            "components": {
+             "controller": {
+              "attachments": {
+               "sinks": {},
+               "sources": {}
+              },
+              "exposed": false,
+              "interior": {
+               "attachments": {
+                "sinks": {},
+                "sources": {}
+               },
+               "components": {
+                "cell": {
+                 "attachments": {
+                  "sinks": {},
+                  "sources": {}
+                 },
+                 "exposed": false,
+                 "fields": {
+                  "dtype": "float32",
+                  "hidden_size": 100,
+                  "stateful": true,
+                  "use_bias": true
+                 },
+                 "kind": "leaf",
+                 "name": "cell",
+                 "port_counts": {},
+                 "type": "feedbax.GRU"
+                },
+                "readout": {
+                 "attachments": {
+                  "sinks": {},
+                  "sources": {}
+                 },
+                 "exposed": false,
+                 "fields": {
+                  "activation": "identity",
+                  "bias_init": null,
+                  "dtype": "float32",
+                  "initialization": "random",
+                  "output_size": 2,
+                  "trainable": false,
+                  "use_bias": true
+                 },
+                 "kind": "leaf",
+                 "name": "readout",
+                 "port_counts": {},
+                 "type": "feedbax.Linear"
+                }
+               },
+               "wires": {
+                "carry": {
+                 "attachments": [
+                  {
+                   "delay": {
+                    "unit": "st",
+                    "value": 1.0
+                   },
+                   "id": "carry",
+                   "initial_source": {
+                    "kind": "value",
+                    "value": 0.0
+                   },
+                   "kind": "delay"
+                  }
+                 ],
+                 "source": {
+                  "component": "cell",
+                  "owner": "component",
+                  "port": "hidden"
+                 },
+                 "target": {
+                  "component": "cell",
+                  "owner": "component",
+                  "port": "hidden"
+                 }
+                },
+                "decode": {
+                 "attachments": [],
+                 "source": {
+                  "component": "cell",
+                  "owner": "component",
+                  "port": "output"
+                 },
+                 "target": {
+                  "component": "readout",
+                  "owner": "component",
+                  "port": "input"
+                 }
+                },
+                "read": {
+                 "attachments": [],
+                 "source": {
+                  "component": "readout",
+                  "owner": "component",
+                  "port": "output"
+                 },
+                 "target": {
+                  "owner": "outputs",
+                  "port": "force"
+                 }
+                },
+                "target": {
+                 "attachments": [],
+                 "source": {
+                  "owner": "inputs",
+                  "port": "target"
+                 },
+                 "target": {
+                  "component": "cell",
+                  "owner": "component",
+                  "port": "input"
+                 }
+                }
+               }
+              },
+              "kind": "composite",
+              "name": "controller",
+              "ports": {
+               "inputs": [
+                {
+                 "id": "target",
+                 "name": "target",
+                 "type": {
+                  "shape": [
+                   2
+                  ]
+                 }
+                }
+               ],
+               "outputs": [
+                {
+                 "id": "force",
+                 "name": "force",
+                 "type": {
+                  "shape": [
+                   2
+                  ]
+                 }
+                }
+               ],
+               "physical": []
+              },
+              "substeps": 1
+             }
+            },
+            "wires": {
+             "pass-force": {
+              "attachments": [],
+              "source": {
+               "component": "controller",
+               "owner": "component",
+               "port": "force"
+              },
+              "target": {
+               "owner": "outputs",
+               "port": "force"
+              }
+             },
+             "pass-target": {
+              "attachments": [],
+              "source": {
+               "owner": "inputs",
+               "port": "target"
+              },
+              "target": {
+               "component": "controller",
+               "owner": "component",
+               "port": "target"
+              }
+             }
+            }
+           },
+           "kind": "composite",
+           "name": "wrapper",
+           "ports": {
+            "inputs": [
+             {
+              "id": "target",
+              "name": "target",
+              "type": {
+               "shape": [
+                2
+               ]
+              }
+             }
+            ],
+            "outputs": [
+             {
+              "id": "force",
+              "name": "force",
+              "type": {
+               "shape": [
+                2
+               ]
+              }
+             }
+            ],
+            "physical": []
+           },
+           "substeps": 1
+          }
+         },
+         "wires": {
+          "effector-wire": {
+           "attachments": [],
+           "source": {
+            "component": "wrapper",
+            "owner": "component",
+            "port": "force"
+           },
+           "target": {
+            "owner": "outputs",
+            "port": "command"
+           }
+          },
+          "plant-wire": {
+           "attachments": [],
+           "source": {
+            "component": "wrapper",
+            "owner": "component",
+            "port": "force"
+           },
+           "target": {
+            "component": "plant",
+            "owner": "component",
+            "port": "force"
+           }
+          },
+          "task-wire": {
+           "attachments": [],
+           "source": {
+            "owner": "inputs",
+            "port": "task-input"
+           },
+           "target": {
+            "component": "wrapper",
+            "owner": "component",
+            "port": "target"
+           }
+          }
+         }
+        },
+        "ports": {
+         "inputs": [
+          {
+           "id": "task-input",
+           "name": "task-input",
+           "type": {
+            "shape": [
+             2
+            ],
+            "unit": "m"
+           }
+          }
+         ],
+         "outputs": [
+          {
+           "id": "command",
+           "name": "command",
+           "type": {
+            "shape": [
+             2
+            ]
+           }
+          }
+         ],
+         "physical": []
+        },
+        "schema_version": "feedbax.spec.model.v1",
+        "step_seconds": 0.01
+       },
+       "objective": {
+        "id": "movement-effort",
+        "terms": [
+         {
+          "enabled": true,
+          "id": "effort",
+          "measure": {
+           "args": [
+            {
+             "kind": "name",
+             "reference": "{\"composites\":[],\"element\":{\"end\":{\"owner\":\"outputs\",\"port\":\"command\"},\"kind\":\"port\"}}"
+            }
+           ],
+           "function": "sqnorm",
+           "kind": "call",
+           "kwargs": {}
+          },
+          "measure_type": {
+           "base": "real",
+           "dimensions": {
+            "amount": 0,
+            "angle": 0,
+            "current": 0,
+            "length": 0,
+            "luminosity": 0,
+            "mass": 0,
+            "temperature": 0,
+            "time": 0
+           },
+           "shape": []
+          },
+          "reduction": "mean",
+          "weight": {
+           "kind": "literal",
+           "value": 1
+          },
+          "window": {
+           "spans": [
+            {
+             "epoch": "move",
+             "kind": "epoch"
+            }
+           ]
+          }
+         }
+        ]
+       },
+       "task": {
+        "epochs": [
+         {
+          "end": {
+           "kind": "length",
+           "length": {
+            "args": [
+             {
+              "kind": "literal",
+              "unit": "st",
+              "value": 5
+             },
+             {
+              "kind": "literal",
+              "unit": "st",
+              "value": 14
+             }
+            ],
+            "family": "uniform",
+            "kind": "draw",
+            "per": "trial"
+           },
+           "max_steps": 14
+          },
+          "id": "hold",
+          "name": "hold"
+         },
+         {
+          "end": {
+           "kind": "length",
+           "length": {
+            "args": [
+             {
+              "kind": "literal",
+              "unit": "st",
+              "value": 10
+             },
+             {
+              "kind": "literal",
+              "unit": "st",
+              "value": 19
+             }
+            ],
+            "family": "uniform",
+            "kind": "draw",
+            "per": "trial"
+           },
+           "max_steps": 19
+          },
+          "id": "cue",
+          "name": "cue"
+         },
+         {
+          "end": {
+           "kind": "rest"
+          },
+          "id": "move",
+          "name": "move"
+         }
+        ],
+        "fixed_steps": 80,
+        "id": "delayed-reaches",
+        "links": [
+         {
+          "model_field": "{\"composites\":[],\"element\":{\"kind\":\"field\",\"parent\":{\"id\":\"plant\",\"kind\":\"component\"},\"path\":[\"state\",\"effector/position\"]}}",
+          "variable": "start"
+         }
+        ],
+        "signals": [
+         {
+          "cells": [
+           {
+            "first_epoch": "cue",
+            "id": "cue-move",
+            "last_epoch": "move",
+            "value": {
+             "kind": "name",
+             "reference": "target"
+            }
+           }
+          ],
+          "id": "target_pos",
+          "name": "target_pos",
+          "type": {
+           "base": "real",
+           "dimensions": {
+            "amount": 0,
+            "angle": 0,
+            "current": 0,
+            "length": 1,
+            "luminosity": 0,
+            "mass": 0,
+            "temperature": 0,
+            "time": 0
+           },
+           "shape": [
+            2
+           ]
+          }
+         },
+         {
+          "cells": [
+           {
+            "first_epoch": "cue",
+            "id": "cue-move",
+            "last_epoch": "move",
+            "value": {
+             "args": [
+              {
+               "kind": "literal",
+               "value": 0
+              },
+              {
+               "kind": "literal",
+               "value": 0
+              }
+             ],
+             "function": "vector",
+             "kind": "call",
+             "kwargs": {}
+            }
+           }
+          ],
+          "id": "target_vel",
+          "name": "target_vel",
+          "type": {
+           "base": "real",
+           "dimensions": {
+            "amount": 0,
+            "angle": 0,
+            "current": 0,
+            "length": 1,
+            "luminosity": 0,
+            "mass": 0,
+            "temperature": 0,
+            "time": -1
+           },
+           "shape": [
+            2
+           ]
+          }
+         },
+         {
+          "cells": [
+           {
+            "first_epoch": "hold",
+            "id": "hold-cue",
+            "last_epoch": "cue",
+            "value": {
+             "kind": "name",
+             "reference": "start"
+            }
+           },
+           {
+            "first_epoch": "move",
+            "id": "move-move",
+            "last_epoch": "move",
+            "value": {
+             "args": [
+              {
+               "kind": "name",
+               "reference": "catch"
+              },
+              {
+               "kind": "name",
+               "reference": "start"
+              },
+              {
+               "kind": "name",
+               "reference": "target"
+              }
+             ],
+             "function": "where",
+             "kind": "call",
+             "kwargs": {}
+            }
+           }
+          ],
+          "id": "goal",
+          "name": "goal",
+          "type": {
+           "base": "real",
+           "dimensions": {
+            "amount": 0,
+            "angle": 0,
+            "current": 0,
+            "length": 1,
+            "luminosity": 0,
+            "mass": 0,
+            "temperature": 0,
+            "time": 0
+           },
+           "shape": [
+            2
+           ]
+          }
+         },
+         {
+          "cells": [
+           {
+            "first_epoch": "hold",
+            "id": "hold-cue",
+            "last_epoch": "cue",
+            "value": {
+             "kind": "literal",
+             "value": 1
+            }
+           },
+           {
+            "first_epoch": "move",
+            "id": "move-move",
+            "last_epoch": "move",
+            "value": {
+             "args": [
+              {
+               "kind": "name",
+               "reference": "catch"
+              },
+              {
+               "kind": "literal",
+               "value": 1
+              },
+              {
+               "kind": "literal",
+               "value": 0
+              }
+             ],
+             "function": "where",
+             "kind": "call",
+             "kwargs": {}
+            }
+           }
+          ],
+          "id": "fixation",
+          "name": "fixation",
+          "type": {
+           "base": "real",
+           "dimensions": {
+            "amount": 0,
+            "angle": 0,
+            "current": 0,
+            "length": 0,
+            "luminosity": 0,
+            "mass": 0,
+            "temperature": 0,
+            "time": 0
+           },
+           "shape": []
+          }
+         },
+         {
+          "cells": [
+           {
+            "first_epoch": "cue",
+            "id": "cue-move",
+            "last_epoch": "move",
+            "value": {
+             "kind": "literal",
+             "value": 1
+            }
+           }
+          ],
+          "id": "target_on",
+          "name": "target_on",
+          "type": {
+           "base": "real",
+           "dimensions": {
+            "amount": 0,
+            "angle": 0,
+            "current": 0,
+            "length": 0,
+            "luminosity": 0,
+            "mass": 0,
+            "temperature": 0,
+            "time": 0
+           },
+           "shape": []
+          }
+         }
+        ],
+        "validation_trials": [
+         {
+          "epoch_steps": {
+           "cue": 15,
+           "hold": 7
+          },
+          "id": "trial-1",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.3999999761581421
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 11,
+           "hold": 12
+          },
+          "id": "trial-2",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.2117448770875089
+             },
+             {
+              "kind": "literal",
+              "value": 0.34091572931308595
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 10,
+           "hold": 10
+          },
+          "id": "trial-3",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.21126049082001508
+             },
+             {
+              "kind": "literal",
+              "value": 0.43746394416998285
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 13,
+           "hold": 10
+          },
+          "id": "trial-4",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.5504844577930674
+             },
+             {
+              "kind": "literal",
+              "value": 0.16694185763785016
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 19,
+           "hold": 12
+          },
+          "id": "trial-5",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.5504844577930674
+             },
+             {
+              "kind": "literal",
+              "value": -0.266941881479708
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 19,
+           "hold": 8
+          },
+          "id": "trial-6",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.2112604908200152
+             },
+             {
+              "kind": "literal",
+              "value": -0.5374639680118407
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 12,
+           "hold": 7
+          },
+          "id": "trial-7",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.21174487708750878
+             },
+             {
+              "kind": "literal",
+              "value": -0.4409157531549439
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 14,
+           "hold": 13
+          },
+          "id": "trial-8",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.6999999582767487
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 15,
+           "hold": 13
+          },
+          "id": "trial-9",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.5117448592061155
+             },
+             {
+              "kind": "literal",
+              "value": 0.34091572931308595
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 16,
+           "hold": 13
+          },
+          "id": "trial-10",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.08873949129859149
+             },
+             {
+              "kind": "literal",
+              "value": 0.43746394416998285
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 15,
+           "hold": 7
+          },
+          "id": "trial-11",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.25048447567446086
+             },
+             {
+              "kind": "literal",
+              "value": 0.16694185763785016
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 15,
+           "hold": 8
+          },
+          "id": "trial-12",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.2504844756744609
+             },
+             {
+              "kind": "literal",
+              "value": -0.266941881479708
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 12,
+           "hold": 11
+          },
+          "id": "trial-13",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.08873949129859136
+             },
+             {
+              "kind": "literal",
+              "value": -0.5374639680118407
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 12,
+           "hold": 14
+          },
+          "id": "trial-14",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.5117448592061153
+             },
+             {
+              "kind": "literal",
+              "value": -0.4409157531549439
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 16,
+           "hold": 6
+          },
+          "id": "trial-15",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.3999999761581421
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 12,
+           "hold": 7
+          },
+          "id": "trial-16",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.2117448770875089
+             },
+             {
+              "kind": "literal",
+              "value": 0.590915729313086
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 19,
+           "hold": 14
+          },
+          "id": "trial-17",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.21126049082001508
+             },
+             {
+              "kind": "literal",
+              "value": 0.6874639441699828
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 19,
+           "hold": 7
+          },
+          "id": "trial-18",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.5504844577930674
+             },
+             {
+              "kind": "literal",
+              "value": 0.4169418576378502
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 19,
+           "hold": 11
+          },
+          "id": "trial-19",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.5504844577930674
+             },
+             {
+              "kind": "literal",
+              "value": -0.01694188147970796
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 14,
+           "hold": 5
+          },
+          "id": "trial-20",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.2112604908200152
+             },
+             {
+              "kind": "literal",
+              "value": -0.28746396801184076
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 14,
+           "hold": 6
+          },
+          "id": "trial-21",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.21174487708750878
+             },
+             {
+              "kind": "literal",
+              "value": -0.1909157531549439
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 16,
+           "hold": 13
+          },
+          "id": "trial-22",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.6999999582767487
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 12,
+           "hold": 13
+          },
+          "id": "trial-23",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.5117448592061155
+             },
+             {
+              "kind": "literal",
+              "value": 0.590915729313086
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 19,
+           "hold": 7
+          },
+          "id": "trial-24",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.08873949129859149
+             },
+             {
+              "kind": "literal",
+              "value": 0.6874639441699828
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 13,
+           "hold": 13
+          },
+          "id": "trial-25",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.25048447567446086
+             },
+             {
+              "kind": "literal",
+              "value": 0.4169418576378502
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 15,
+           "hold": 9
+          },
+          "id": "trial-26",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.2504844756744609
+             },
+             {
+              "kind": "literal",
+              "value": -0.01694188147970796
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 16,
+           "hold": 8
+          },
+          "id": "trial-27",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.08873949129859136
+             },
+             {
+              "kind": "literal",
+              "value": -0.28746396801184076
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 15,
+           "hold": 8
+          },
+          "id": "trial-28",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.5117448592061153
+             },
+             {
+              "kind": "literal",
+              "value": -0.1909157531549439
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         }
+        ],
+        "variables": [
+         {
+          "id": "start",
+          "name": "start",
+          "type": {
+           "base": "real",
+           "dimensions": {
+            "amount": 0,
+            "angle": 0,
+            "current": 0,
+            "length": 1,
+            "luminosity": 0,
+            "mass": 0,
+            "temperature": 0,
+            "time": 0
+           },
+           "shape": [
+            2
+           ]
+          },
+          "value": {
+           "args": [
+            {
+             "args": [
+              {
+               "kind": "literal",
+               "value": -0.4
+              },
+              {
+               "kind": "literal",
+               "value": 0.5
+              }
+             ],
+             "family": "uniform",
+             "kind": "draw",
+             "per": "trial"
+            },
+            {
+             "args": [
+              {
+               "kind": "literal",
+               "value": -0.3
+              },
+              {
+               "kind": "literal",
+               "value": 0.45
+              }
+             ],
+             "family": "uniform",
+             "kind": "draw",
+             "per": "trial"
+            }
+           ],
+           "function": "vector",
+           "kind": "call",
+           "kwargs": {}
+          }
+         },
+         {
+          "id": "target",
+          "name": "target",
+          "type": {
+           "base": "real",
+           "dimensions": {
+            "amount": 0,
+            "angle": 0,
+            "current": 0,
+            "length": 1,
+            "luminosity": 0,
+            "mass": 0,
+            "temperature": 0,
+            "time": 0
+           },
+           "shape": [
+            2
+           ]
+          },
+          "value": {
+           "args": [
+            {
+             "args": [
+              {
+               "kind": "literal",
+               "value": -0.4
+              },
+              {
+               "kind": "literal",
+               "value": 0.5
+              }
+             ],
+             "family": "uniform",
+             "kind": "draw",
+             "per": "trial"
+            },
+            {
+             "args": [
+              {
+               "kind": "literal",
+               "value": -0.3
+              },
+              {
+               "kind": "literal",
+               "value": 0.45
+              }
+             ],
+             "family": "uniform",
+             "kind": "draw",
+             "per": "trial"
+            }
+           ],
+           "function": "vector",
+           "kind": "call",
+           "kwargs": {}
+          }
+         },
+         {
+          "id": "catch",
+          "name": "catch",
+          "type": {
+           "base": "boolean",
+           "dimensions": {
+            "amount": 0,
+            "angle": 0,
+            "current": 0,
+            "length": 0,
+            "luminosity": 0,
+            "mass": 0,
+            "temperature": 0,
+            "time": 0
+           },
+           "shape": []
+          },
+          "value": {
+           "args": [
+            {
+             "kind": "literal",
+             "value": 0.5
+            }
+           ],
+           "family": "bernoulli",
+           "kind": "draw",
+           "per": "trial"
+          }
+         }
+        ]
+       }
+      }
+     }
+    },
+    "preload": [
+     "jax",
+     "feedbax.host.training_prewarm",
+     "ladder_preload"
+    ],
+    "project_root": "@ROOT@/projects/ladder",
+    "warm_entrypoint": "feedbax.host.training_worker:main"
+   },
+   "outcome": {
+    "error": {
+     "code": "worker_lost",
+     "message": "Worker group disappeared without a terminal event."
+    },
+    "outcome": "interrupted"
+   },
+   "phase": {
+    "at_ms": 1796962663849,
+    "elapsed_seconds": 0.19452874999842606,
+    "phase": "running"
+   },
+   "progress": {
+    "completed": 2,
+    "fraction": 0.25625,
+    "metric_interval": {
+     "end_inclusive": 2,
+     "series": [
+      {
+       "label": "Train loss",
+       "path": [
+        "train_loss"
+       ],
+       "reduction": {
+        "count": 2,
+        "last": 0.0008486664737574756,
+        "max": 0.0025559216737747192,
+        "mean": 0.0017022940737660974,
+        "min": 0.0008486664737574756
+       }
+      },
+      {
+       "label": "Loss \u00b7 effort",
+       "path": [
+        "loss_terms",
+        "effort"
+       ],
+       "reduction": {
+        "count": 2,
+        "last": 0.0008486664737574756,
+        "max": 0.0025559216737747192,
+        "mean": 0.0017022940737660974,
+        "min": 0.0008486664737574756
+       }
+      },
+      {
+       "label": "Gradient norm",
+       "path": [
+        "grad_norm"
+       ],
+       "reduction": {
+        "count": 2,
+        "last": 0.03620358183979988,
+        "max": 0.06476807594299316,
+        "mean": 0.05048582889139652,
+        "min": 0.03620358183979988
+       }
+      },
+      {
+       "label": "Coverage \u00b7 effort",
+       "path": [
+        "loss_term_coverage",
+        "effort"
+       ],
+       "reduction": {
+        "count": 2,
+        "last": 4,
+        "max": 4,
+        "mean": 4.0,
+        "min": 4
+       }
+      }
+     ],
+     "start_exclusive": 0
+    },
+    "metrics": {
+     "grad_norm": 0.03620358183979988,
+     "loss_term_coverage": {
+      "effort": 4
+     },
+     "loss_terms": {
+      "effort": 0.0008486664737574756
+     },
+     "train_loss": 0.0008486664737574756
+    },
+    "remaining_seconds": 1.1662027835022524,
+    "total": 8
+   },
+   "project": "external-2dc5de466b347c9205dcd326a8da934bd30aaa80df2ff8afbe0c14cbc76aea44",
+   "request": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd",
+   "slot": "compute",
+   "state": "interrupted",
+   "stop_mode": null,
+   "store_id": "56616ca1-d143-4e54-ab3f-c143dfff3228",
+   "submitted_at_ms": 1796962660347,
+   "train_entry": [
+    "c2e3b9961960fb6181f18fe613237d32825f743afb8d536a52cdc93a73923317",
+    3776
+   ],
+   "train_entry_error": null,
+   "worker_pid": 29790
+  },
+  {
+   "checkpoint": null,
+   "continued": false,
+   "continues": null,
+   "data": {
+    "actor": {
+     "client": "studio"
+    },
+    "coordinates": {},
+    "label": "Evaluate",
+    "manifest_root": "@ROOT@/projects/ladder/results",
+    "placement": "live",
+    "placement_detail": {
+     "evidence": "synthetic lifecycle qualification",
+     "location": "live",
+     "predicted_update_fraction": 0.075,
+     "reason": "within_budget"
+    },
+    "revision": "aa54dab47d08ba4778adf65127c78abd94c19528e3a7d35065b0279dd7848c63",
+    "run_key": "[\"default\",\"baseline\",\"default\"]",
+    "runtime": "@CHECKOUT@/.venv/bin/python",
+    "scenario_id": "default",
+    "stage_id": "baseline",
+    "target": {
+     "kind": "local",
+     "profile": "local"
+    }
+   },
+   "delivery": 1,
+   "edges": [
+    {
+     "authenticated_completion": true,
+     "binding": {
+      "checkpoint_selection": {
+       "lineage": [
+        "5a72f4fe31584b099a0e6d7edb0b9ee3",
+        "9c8c565595f94fcfbc11306212a657bf"
+       ],
+       "lineage_tip": "9c8c565595f94fcfbc11306212a657bf",
+       "members": [
+        {
+         "binding_sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+         "checkpoint": {
+          "completed_updates": 2,
+          "final": false,
+          "manifest_sha256": "c3d2cef16fa8330e697d0234c27b882fa406f05ae0a7b33d32040e75c98e6736",
+          "run_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+          "schema_version": "feedbax.method_checkpoint_pointer.v1",
+          "transaction_id": "tx-8e89742cc3a842bba15c7e79d91a640e",
+          "transaction_root_sha256": "050d1f2ac920c462f3cc00b7cc749c7de0dc8d54a2dd21040e858923b1ee204b"
+         },
+         "files": [
+          {
+           "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/binding.json",
+           "sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+           "size_bytes": 281
+          },
+          {
+           "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-8e89742cc3a842bba15c7e79d91a640e/manifest.json",
+           "sha256": "c3d2cef16fa8330e697d0234c27b882fa406f05ae0a7b33d32040e75c98e6736",
+           "size_bytes": 961
+          },
+          {
+           "path": "artifacts/sha256/fe/fe432795153d25553c09a6a219f3eabd9cd8b084c0cd1a9ed79a9c0d3bf226a4",
+           "sha256": "fe432795153d25553c09a6a219f3eabd9cd8b084c0cd1a9ed79a9c0d3bf226a4",
+           "size_bytes": 481
+          },
+          {
+           "path": "artifacts/sha256/0c/0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+           "sha256": "0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+           "size_bytes": 4928
+          },
+          {
+           "path": "artifacts/sha256/eb/ebc00d62bcde3d40309618631671b10f55fcd8ca2f50e5d5bd6ccf3877d782e6",
+           "sha256": "ebc00d62bcde3d40309618631671b10f55fcd8ca2f50e5d5bd6ccf3877d782e6",
+           "size_bytes": 180
+          },
+          {
+           "path": "artifacts/sha256/04/04db3fa9bdf37641ccc14a764d1f0255cbe54baaf2523f869ae71807ea0e2e3b",
+           "sha256": "04db3fa9bdf37641ccc14a764d1f0255cbe54baaf2523f869ae71807ea0e2e3b",
+           "size_bytes": 129048
+          },
+          {
+           "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-8e89742cc3a842bba15c7e79d91a640e/blobs/7384b329360eceea47a1387b244ec93c3587cd4241ebbae28ca368b2df6dbc5b.safetensors",
+           "sha256": "7384b329360eceea47a1387b244ec93c3587cd4241ebbae28ca368b2df6dbc5b",
+           "size_bytes": 252956
+          }
+         ],
+         "producer_job_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+         "publication_cursor": 18,
+         "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd"
+        },
+        {
+         "binding_sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+         "checkpoint": {
+          "completed_updates": 4,
+          "final": false,
+          "manifest_sha256": "1571b9338a97b67325f60108239432744c91b960824c11c062d46675597ff2c9",
+          "run_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+          "schema_version": "feedbax.method_checkpoint_pointer.v1",
+          "transaction_id": "tx-e8f83c4c687d4894962a859a1417f9e7",
+          "transaction_root_sha256": "5aa1fbbf9443637fff0e6b744e3023d88dd9775d2da978eff187e83f0d26f69d"
+         },
+         "files": [
+          {
+           "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/binding.json",
+           "sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+           "size_bytes": 281
+          },
+          {
+           "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-e8f83c4c687d4894962a859a1417f9e7/manifest.json",
+           "sha256": "1571b9338a97b67325f60108239432744c91b960824c11c062d46675597ff2c9",
+           "size_bytes": 961
+          },
+          {
+           "path": "artifacts/sha256/9a/9afc03505eb3bb4239309382e6845b6f76d26708b3fb6f32f0c139aef78f381c",
+           "sha256": "9afc03505eb3bb4239309382e6845b6f76d26708b3fb6f32f0c139aef78f381c",
+           "size_bytes": 481
+          },
+          {
+           "path": "artifacts/sha256/0c/0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+           "sha256": "0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+           "size_bytes": 4928
+          },
+          {
+           "path": "artifacts/sha256/f6/f691f274706ad119b74544e72fc8d711e77b36092a78c2db563c483352f4d77c",
+           "sha256": "f691f274706ad119b74544e72fc8d711e77b36092a78c2db563c483352f4d77c",
+           "size_bytes": 180
+          },
+          {
+           "path": "artifacts/sha256/fc/fcf9e01085dd2d6d57bfea6c4d0b24928ef08210433ef3d7fbf12289cb629416",
+           "sha256": "fcf9e01085dd2d6d57bfea6c4d0b24928ef08210433ef3d7fbf12289cb629416",
+           "size_bytes": 129048
+          },
+          {
+           "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-e8f83c4c687d4894962a859a1417f9e7/blobs/a8e01c641e50e6fc8bc909e509eb9a485bfb7a14506d08488b7cef950936b114.safetensors",
+           "sha256": "a8e01c641e50e6fc8bc909e509eb9a485bfb7a14506d08488b7cef950936b114",
+           "size_bytes": 252956
+          }
+         ],
+         "producer_job_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+         "publication_cursor": 22,
+         "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd"
+        },
+        {
+         "binding_sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+         "checkpoint": {
+          "completed_updates": 6,
+          "final": false,
+          "manifest_sha256": "8de2422cf2b718aec630326ed6ada5220856295d58c7732e2c0bbdc3c76ec4ec",
+          "run_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+          "schema_version": "feedbax.method_checkpoint_pointer.v1",
+          "transaction_id": "tx-7394bc7263a043fb825c505696487afd",
+          "transaction_root_sha256": "a4004c0dd4f9abfa5c8cf21d6907812b6ee7e6ba8173ff7988edd73c732f79b8"
+         },
+         "files": [
+          {
+           "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/binding.json",
+           "sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+           "size_bytes": 281
+          },
+          {
+           "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-7394bc7263a043fb825c505696487afd/manifest.json",
+           "sha256": "8de2422cf2b718aec630326ed6ada5220856295d58c7732e2c0bbdc3c76ec4ec",
+           "size_bytes": 961
+          },
+          {
+           "path": "artifacts/sha256/1d/1de0c2b777073c49c3e4dc816c2297b61936cb118b18a7d5893b9e6178525d1f",
+           "sha256": "1de0c2b777073c49c3e4dc816c2297b61936cb118b18a7d5893b9e6178525d1f",
+           "size_bytes": 481
+          },
+          {
+           "path": "artifacts/sha256/0c/0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+           "sha256": "0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+           "size_bytes": 4928
+          },
+          {
+           "path": "artifacts/sha256/0f/0f52677cc96dd98f93b3a6c64566c2f88729d0c0aedbc0613f2902026ea0160f",
+           "sha256": "0f52677cc96dd98f93b3a6c64566c2f88729d0c0aedbc0613f2902026ea0160f",
+           "size_bytes": 180
+          },
+          {
+           "path": "artifacts/sha256/53/539be32dc964491fe04284770f84e1e6330fc4e12e0c170b296e7d7e1cd9c1ee",
+           "sha256": "539be32dc964491fe04284770f84e1e6330fc4e12e0c170b296e7d7e1cd9c1ee",
+           "size_bytes": 129048
+          },
+          {
+           "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-7394bc7263a043fb825c505696487afd/blobs/1312ca6e27eda32524f2c7be798dc7c69d4f7b58f696a9fc87e40b94ed9e8597.safetensors",
+           "sha256": "1312ca6e27eda32524f2c7be798dc7c69d4f7b58f696a9fc87e40b94ed9e8597",
+           "size_bytes": 252956
+          }
+         ],
+         "producer_job_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+         "publication_cursor": 25,
+         "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd"
+        },
+        {
+         "binding_sha256": "0944ec96cd3652ce9871919a4ca68e42b8c3ba4e65dd7d2b2840d9fc817c0dbc",
+         "checkpoint": {
+          "completed_updates": 8,
+          "final": true,
+          "manifest_sha256": "ff06ca6872b3310e9958e5e02aba3a63c486e1f6b2b5f193bb98590e3e7ae52a",
+          "run_id": "9c8c565595f94fcfbc11306212a657bf",
+          "schema_version": "feedbax.method_checkpoint_pointer.v1",
+          "transaction_id": "tx-7a34a755e0714d90a98c7e3ad278cd89",
+          "transaction_root_sha256": "2c394329c0113f993afc4bd0b43ed5ef798ba378aa0b55825b750b09242ee6c4"
+         },
+         "files": [
+          {
+           "path": "checkpoints/9c8c565595f94fcfbc11306212a657bf/binding.json",
+           "sha256": "0944ec96cd3652ce9871919a4ca68e42b8c3ba4e65dd7d2b2840d9fc817c0dbc",
+           "size_bytes": 661
+          },
+          {
+           "path": "checkpoints/9c8c565595f94fcfbc11306212a657bf/transactions/tx-7a34a755e0714d90a98c7e3ad278cd89/manifest.json",
+           "sha256": "ff06ca6872b3310e9958e5e02aba3a63c486e1f6b2b5f193bb98590e3e7ae52a",
+           "size_bytes": 960
+          },
+          {
+           "path": "artifacts/sha256/bd/bd83750c018d0803a7df8e10acfdace5b4275a1e28658f4d4eed97db72c84c95",
+           "sha256": "bd83750c018d0803a7df8e10acfdace5b4275a1e28658f4d4eed97db72c84c95",
+           "size_bytes": 481
+          },
+          {
+           "path": "artifacts/sha256/0c/0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+           "sha256": "0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+           "size_bytes": 4928
+          },
+          {
+           "path": "artifacts/sha256/c0/c047127a658b045f8634f6b1deb981a9a283509316ee0987942936759baf13f0",
+           "sha256": "c047127a658b045f8634f6b1deb981a9a283509316ee0987942936759baf13f0",
+           "size_bytes": 180
+          },
+          {
+           "path": "artifacts/sha256/c0/c0a660148b6a23b7d7537837b41553e901867d31de56a73a179a8aa98c4285e0",
+           "sha256": "c0a660148b6a23b7d7537837b41553e901867d31de56a73a179a8aa98c4285e0",
+           "size_bytes": 129048
+          },
+          {
+           "path": "checkpoints/9c8c565595f94fcfbc11306212a657bf/transactions/tx-7a34a755e0714d90a98c7e3ad278cd89/blobs/0b40a4a1337dce2aa5d638b81f9cb8c59a69f3bfbd1e6cc0970bbc73965454c4.safetensors",
+           "sha256": "0b40a4a1337dce2aa5d638b81f9cb8c59a69f3bfbd1e6cc0970bbc73965454c4",
+           "size_bytes": 252956
+          }
+         ],
+         "producer_job_id": "9c8c565595f94fcfbc11306212a657bf",
+         "publication_cursor": 39,
+         "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd"
+        }
+       ],
+       "requested": [
+        2,
+        4,
+        6,
+        8
+       ],
+       "selector_sha256": "4bdd50b929455bcd695c9261520804fb5759ea21ac7a29f9c59f66132caa94d1"
+      },
+      "dependency_job_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+      "live_evaluation_points": [
+       {
+        "checkpoint": {
+         "completed_updates": 2,
+         "final": false,
+         "manifest_sha256": "c3d2cef16fa8330e697d0234c27b882fa406f05ae0a7b33d32040e75c98e6736",
+         "run_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+         "schema_version": "feedbax.method_checkpoint_pointer.v1",
+         "transaction_id": "tx-8e89742cc3a842bba15c7e79d91a640e",
+         "transaction_root_sha256": "050d1f2ac920c462f3cc00b7cc749c7de0dc8d54a2dd21040e858923b1ee204b"
+        },
+        "evaluation_job_id": "518dfb06dc824929a593ba470317c165",
+        "publication_cursor": 18,
+        "result": {
+         "evidence": [
+          "eb538accad3a41fef4227e7586469565ec611982d215cb53b7e5df73ff4697e0",
+          14843
+         ],
+         "member": {
+          "coordinate": 2,
+          "model": "be7c7369715f390db33a65f7f568de8a9efaf874d087246bb0b619a1408da8be",
+          "model_tree": "fe432795153d25553c09a6a219f3eabd9cd8b084c0cd1a9ed79a9c0d3bf226a4",
+          "task": "d0bc2f7ab24dfb2abbf18eb272d1b4f32552f637daf0a326a5d2eb7c97c94f11",
+          "trials": [
+           "trial-1",
+           "trial-2",
+           "trial-3",
+           "trial-4",
+           "trial-5",
+           "trial-6",
+           "trial-7",
+           "trial-8",
+           "trial-9",
+           "trial-10",
+           "trial-11",
+           "trial-12",
+           "trial-13",
+           "trial-14",
+           "trial-15",
+           "trial-16",
+           "trial-17",
+           "trial-18",
+           "trial-19",
+           "trial-20",
+           "trial-21",
+           "trial-22",
+           "trial-23",
+           "trial-24",
+           "trial-25",
+           "trial-26",
+           "trial-27",
+           "trial-28"
+          ]
+         },
+         "objective": "fe1c74bd96136038c86a98395cec143771791661b1bf08614a4315c1235d5adb",
+         "states": {
+          "content": {
+           "media_type": null,
+           "sha256": "0000692f0f5a601f085acaca83a95e40463e1196a4e0a7e1c9e42387e951006b",
+           "size": 2979084,
+           "tree": false
+          },
+          "descriptor_sha256": "a79c39516c34b2085a78bdac42d8718474d74faa517dfa999c15b1218df492db"
+         },
+         "status": "scored",
+         "total": 0.00037614378379657865
+        }
+       },
+       {
+        "checkpoint": {
+         "completed_updates": 4,
+         "final": false,
+         "manifest_sha256": "1571b9338a97b67325f60108239432744c91b960824c11c062d46675597ff2c9",
+         "run_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+         "schema_version": "feedbax.method_checkpoint_pointer.v1",
+         "transaction_id": "tx-e8f83c4c687d4894962a859a1417f9e7",
+         "transaction_root_sha256": "5aa1fbbf9443637fff0e6b744e3023d88dd9775d2da978eff187e83f0d26f69d"
+        },
+        "evaluation_job_id": "518dfb06dc824929a593ba470317c165",
+        "publication_cursor": 22,
+        "result": {
+         "evidence": [
+          "9dafa21aca14ee929eef16ed2cedbb44011452bd140e8fc1de087c8aca81a73b",
+          14843
+         ],
+         "member": {
+          "coordinate": 4,
+          "model": "be7c7369715f390db33a65f7f568de8a9efaf874d087246bb0b619a1408da8be",
+          "model_tree": "9afc03505eb3bb4239309382e6845b6f76d26708b3fb6f32f0c139aef78f381c",
+          "task": "d0bc2f7ab24dfb2abbf18eb272d1b4f32552f637daf0a326a5d2eb7c97c94f11",
+          "trials": [
+           "trial-1",
+           "trial-2",
+           "trial-3",
+           "trial-4",
+           "trial-5",
+           "trial-6",
+           "trial-7",
+           "trial-8",
+           "trial-9",
+           "trial-10",
+           "trial-11",
+           "trial-12",
+           "trial-13",
+           "trial-14",
+           "trial-15",
+           "trial-16",
+           "trial-17",
+           "trial-18",
+           "trial-19",
+           "trial-20",
+           "trial-21",
+           "trial-22",
+           "trial-23",
+           "trial-24",
+           "trial-25",
+           "trial-26",
+           "trial-27",
+           "trial-28"
+          ]
+         },
+         "objective": "fe1c74bd96136038c86a98395cec143771791661b1bf08614a4315c1235d5adb",
+         "states": {
+          "content": {
+           "media_type": null,
+           "sha256": "6c4ad7585ccd2c2d7c65caf3c6c8bbd070307d0102ebe83e053fd1017dae8691",
+           "size": 2979084,
+           "tree": false
+          },
+          "descriptor_sha256": "e46333fe9b14a23140e471241432c3fff8db776c6c3755464afba929182fafa4"
+         },
+         "status": "scored",
+         "total": 0.0007678659749217331
+        }
+       },
+       {
+        "checkpoint": {
+         "completed_updates": 8,
+         "final": true,
+         "manifest_sha256": "ff06ca6872b3310e9958e5e02aba3a63c486e1f6b2b5f193bb98590e3e7ae52a",
+         "run_id": "9c8c565595f94fcfbc11306212a657bf",
+         "schema_version": "feedbax.method_checkpoint_pointer.v1",
+         "transaction_id": "tx-7a34a755e0714d90a98c7e3ad278cd89",
+         "transaction_root_sha256": "2c394329c0113f993afc4bd0b43ed5ef798ba378aa0b55825b750b09242ee6c4"
+        },
+        "evaluation_job_id": "518dfb06dc824929a593ba470317c165",
+        "publication_cursor": 39,
+        "result": {
+         "evidence": [
+          "c32e1555df8dd9ecd6d8603ab008d5a937beb0864091d567e89b3da5a1fe4f32",
+          14843
+         ],
+         "member": {
+          "coordinate": 8,
+          "model": "be7c7369715f390db33a65f7f568de8a9efaf874d087246bb0b619a1408da8be",
+          "model_tree": "bd83750c018d0803a7df8e10acfdace5b4275a1e28658f4d4eed97db72c84c95",
+          "task": "d0bc2f7ab24dfb2abbf18eb272d1b4f32552f637daf0a326a5d2eb7c97c94f11",
+          "trials": [
+           "trial-1",
+           "trial-2",
+           "trial-3",
+           "trial-4",
+           "trial-5",
+           "trial-6",
+           "trial-7",
+           "trial-8",
+           "trial-9",
+           "trial-10",
+           "trial-11",
+           "trial-12",
+           "trial-13",
+           "trial-14",
+           "trial-15",
+           "trial-16",
+           "trial-17",
+           "trial-18",
+           "trial-19",
+           "trial-20",
+           "trial-21",
+           "trial-22",
+           "trial-23",
+           "trial-24",
+           "trial-25",
+           "trial-26",
+           "trial-27",
+           "trial-28"
+          ]
+         },
+         "objective": "fe1c74bd96136038c86a98395cec143771791661b1bf08614a4315c1235d5adb",
+         "states": {
+          "content": {
+           "media_type": null,
+           "sha256": "d64fbe36bf22a869cfaaedcebdf836e89adfdc711757910dc83a4566a5aa81b8",
+           "size": 2979084,
+           "tree": false
+          },
+          "descriptor_sha256": "b2f8fa1fa254868e7437d874cded80cd9ecaf5538093de954fc7315076a430f9"
+         },
+         "status": "scored",
+         "total": 0.00017464296252001077
+        }
+       }
+      ]
+     },
+     "job_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+     "publication": null,
+     "satisfied": true
+    }
+   ],
+   "ended_at_ms": 1796962675848,
+   "id": "518dfb06dc824929a593ba470317c165",
+   "launch": {
+    "argv": [
+     "@CHECKOUT@/.venv/bin/python"
+    ],
+    "cwd": "@CHECKOUT@",
+    "env": {
+     "JAX_ENABLE_X64": "0",
+     "JAX_PLATFORMS": "cpu"
+    },
+    "environment_root": null,
+    "payload": {
+     "canonical_request": {
+      "checkpoint": {
+       "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd",
+       "role": "checkpoint",
+       "select": {
+        "kind": "update_series",
+        "rule": [
+         {
+          "every": 2
+         }
+        ],
+        "updates": [
+         2,
+         4,
+         6,
+         8
+        ]
+       }
+      },
+      "request": [
+       "ebcb39f2f2c0961a4a3132fa9099e4ebd528acb7d4f1c0ae3d86c7436c9ce20c",
+       510
+      ]
+     },
+     "manifest_root": "@ROOT@/projects/ladder/results",
+     "project_id": "external-2dc5de466b347c9205dcd326a8da934bd30aaa80df2ff8afbe0c14cbc76aea44",
+     "request_id": "evaluate:f47429b9f80ada1d8839b6595dc84ed7685a0d1153f3931ccf6ffb4283240c9a"
+    },
+    "preload": [
+     "jax",
+     "feedbax.application.composition"
+    ],
+    "project_root": "@ROOT@/projects/ladder",
+    "warm_entrypoint": "feedbax.host.evaluate_worker:main"
+   },
+   "outcome": {
+    "completed_updates": 0,
+    "elapsed_seconds": 1.1031146250024904,
+    "outcome": "succeeded",
+    "receipt": {
+     "manifest_id": "feedbax-evaluate-attempt:518dfb06dc824929a593ba470317c165",
+     "manifest_sha256": "83c4922b65ea4e6a3451a3c222a72cc07dd430a173f856e9529f8983a6d43a17"
+    },
+    "store_success": [
+     "6d9f3584b6f4ae586d6ad142ee141f08ae68ad1f69b23e8fd2b33d615d52ffc8",
+     6204
+    ]
+   },
+   "phase": {
+    "at_ms": 1796962674121,
+    "elapsed_seconds": 1.0853918339998927,
+    "phase": "finalizing"
+   },
+   "progress": {
+    "completed": 4,
+    "fraction": 1.0,
+    "total": 4
+   },
+   "project": "external-2dc5de466b347c9205dcd326a8da934bd30aaa80df2ff8afbe0c14cbc76aea44",
+   "request": "evaluate:f47429b9f80ada1d8839b6595dc84ed7685a0d1153f3931ccf6ffb4283240c9a",
+   "slot": "compute",
+   "state": "succeeded",
+   "stop_mode": null,
+   "store_id": "56616ca1-d143-4e54-ab3f-c143dfff3228",
+   "submitted_at_ms": 1796962660350,
+   "train_entry": null,
+   "train_entry_error": null,
+   "worker_pid": 29922
+  },
+  {
+   "checkpoint": null,
+   "continued": false,
+   "continues": null,
+   "data": {
+    "actor": {
+     "client": "studio"
+    },
+    "coordinates": {},
+    "label": "Evaluate",
+    "manifest_root": "@ROOT@/projects/ladder/results",
+    "placement": "ordinary",
+    "placement_detail": {
+     "evidence": "synthetic lifecycle qualification",
+     "location": "ordinary",
+     "reason": "driver_occupied"
+    },
+    "revision": "aa54dab47d08ba4778adf65127c78abd94c19528e3a7d35065b0279dd7848c63",
+    "run_key": "[\"default\",\"other\",\"default\"]",
+    "runtime": "@CHECKOUT@/.venv/bin/python",
+    "scenario_id": "default",
+    "stage_id": "other",
+    "target": {
+     "kind": "local",
+     "profile": "local"
+    }
+   },
+   "delivery": 1,
+   "edges": [
+    {
+     "authenticated_completion": true,
+     "binding": {
+      "checkpoint_selection": {
+       "lineage": [
+        "5a72f4fe31584b099a0e6d7edb0b9ee3",
+        "9c8c565595f94fcfbc11306212a657bf"
+       ],
+       "lineage_tip": "9c8c565595f94fcfbc11306212a657bf",
+       "members": [
+        {
+         "binding_sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+         "checkpoint": {
+          "completed_updates": 2,
+          "final": false,
+          "manifest_sha256": "c3d2cef16fa8330e697d0234c27b882fa406f05ae0a7b33d32040e75c98e6736",
+          "run_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+          "schema_version": "feedbax.method_checkpoint_pointer.v1",
+          "transaction_id": "tx-8e89742cc3a842bba15c7e79d91a640e",
+          "transaction_root_sha256": "050d1f2ac920c462f3cc00b7cc749c7de0dc8d54a2dd21040e858923b1ee204b"
+         },
+         "files": [
+          {
+           "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/binding.json",
+           "sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+           "size_bytes": 281
+          },
+          {
+           "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-8e89742cc3a842bba15c7e79d91a640e/manifest.json",
+           "sha256": "c3d2cef16fa8330e697d0234c27b882fa406f05ae0a7b33d32040e75c98e6736",
+           "size_bytes": 961
+          },
+          {
+           "path": "artifacts/sha256/fe/fe432795153d25553c09a6a219f3eabd9cd8b084c0cd1a9ed79a9c0d3bf226a4",
+           "sha256": "fe432795153d25553c09a6a219f3eabd9cd8b084c0cd1a9ed79a9c0d3bf226a4",
+           "size_bytes": 481
+          },
+          {
+           "path": "artifacts/sha256/0c/0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+           "sha256": "0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+           "size_bytes": 4928
+          },
+          {
+           "path": "artifacts/sha256/eb/ebc00d62bcde3d40309618631671b10f55fcd8ca2f50e5d5bd6ccf3877d782e6",
+           "sha256": "ebc00d62bcde3d40309618631671b10f55fcd8ca2f50e5d5bd6ccf3877d782e6",
+           "size_bytes": 180
+          },
+          {
+           "path": "artifacts/sha256/04/04db3fa9bdf37641ccc14a764d1f0255cbe54baaf2523f869ae71807ea0e2e3b",
+           "sha256": "04db3fa9bdf37641ccc14a764d1f0255cbe54baaf2523f869ae71807ea0e2e3b",
+           "size_bytes": 129048
+          },
+          {
+           "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-8e89742cc3a842bba15c7e79d91a640e/blobs/7384b329360eceea47a1387b244ec93c3587cd4241ebbae28ca368b2df6dbc5b.safetensors",
+           "sha256": "7384b329360eceea47a1387b244ec93c3587cd4241ebbae28ca368b2df6dbc5b",
+           "size_bytes": 252956
+          }
+         ],
+         "producer_job_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+         "publication_cursor": 18,
+         "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd"
+        },
+        {
+         "binding_sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+         "checkpoint": {
+          "completed_updates": 4,
+          "final": false,
+          "manifest_sha256": "1571b9338a97b67325f60108239432744c91b960824c11c062d46675597ff2c9",
+          "run_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+          "schema_version": "feedbax.method_checkpoint_pointer.v1",
+          "transaction_id": "tx-e8f83c4c687d4894962a859a1417f9e7",
+          "transaction_root_sha256": "5aa1fbbf9443637fff0e6b744e3023d88dd9775d2da978eff187e83f0d26f69d"
+         },
+         "files": [
+          {
+           "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/binding.json",
+           "sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+           "size_bytes": 281
+          },
+          {
+           "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-e8f83c4c687d4894962a859a1417f9e7/manifest.json",
+           "sha256": "1571b9338a97b67325f60108239432744c91b960824c11c062d46675597ff2c9",
+           "size_bytes": 961
+          },
+          {
+           "path": "artifacts/sha256/9a/9afc03505eb3bb4239309382e6845b6f76d26708b3fb6f32f0c139aef78f381c",
+           "sha256": "9afc03505eb3bb4239309382e6845b6f76d26708b3fb6f32f0c139aef78f381c",
+           "size_bytes": 481
+          },
+          {
+           "path": "artifacts/sha256/0c/0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+           "sha256": "0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+           "size_bytes": 4928
+          },
+          {
+           "path": "artifacts/sha256/f6/f691f274706ad119b74544e72fc8d711e77b36092a78c2db563c483352f4d77c",
+           "sha256": "f691f274706ad119b74544e72fc8d711e77b36092a78c2db563c483352f4d77c",
+           "size_bytes": 180
+          },
+          {
+           "path": "artifacts/sha256/fc/fcf9e01085dd2d6d57bfea6c4d0b24928ef08210433ef3d7fbf12289cb629416",
+           "sha256": "fcf9e01085dd2d6d57bfea6c4d0b24928ef08210433ef3d7fbf12289cb629416",
+           "size_bytes": 129048
+          },
+          {
+           "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-e8f83c4c687d4894962a859a1417f9e7/blobs/a8e01c641e50e6fc8bc909e509eb9a485bfb7a14506d08488b7cef950936b114.safetensors",
+           "sha256": "a8e01c641e50e6fc8bc909e509eb9a485bfb7a14506d08488b7cef950936b114",
+           "size_bytes": 252956
+          }
+         ],
+         "producer_job_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+         "publication_cursor": 22,
+         "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd"
+        },
+        {
+         "binding_sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+         "checkpoint": {
+          "completed_updates": 6,
+          "final": false,
+          "manifest_sha256": "8de2422cf2b718aec630326ed6ada5220856295d58c7732e2c0bbdc3c76ec4ec",
+          "run_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+          "schema_version": "feedbax.method_checkpoint_pointer.v1",
+          "transaction_id": "tx-7394bc7263a043fb825c505696487afd",
+          "transaction_root_sha256": "a4004c0dd4f9abfa5c8cf21d6907812b6ee7e6ba8173ff7988edd73c732f79b8"
+         },
+         "files": [
+          {
+           "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/binding.json",
+           "sha256": "d11c0161e935c1b68966e696f8fa3cd8552bbbf52fd99ec68ea4a71d7174ed8b",
+           "size_bytes": 281
+          },
+          {
+           "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-7394bc7263a043fb825c505696487afd/manifest.json",
+           "sha256": "8de2422cf2b718aec630326ed6ada5220856295d58c7732e2c0bbdc3c76ec4ec",
+           "size_bytes": 961
+          },
+          {
+           "path": "artifacts/sha256/1d/1de0c2b777073c49c3e4dc816c2297b61936cb118b18a7d5893b9e6178525d1f",
+           "sha256": "1de0c2b777073c49c3e4dc816c2297b61936cb118b18a7d5893b9e6178525d1f",
+           "size_bytes": 481
+          },
+          {
+           "path": "artifacts/sha256/0c/0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+           "sha256": "0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+           "size_bytes": 4928
+          },
+          {
+           "path": "artifacts/sha256/0f/0f52677cc96dd98f93b3a6c64566c2f88729d0c0aedbc0613f2902026ea0160f",
+           "sha256": "0f52677cc96dd98f93b3a6c64566c2f88729d0c0aedbc0613f2902026ea0160f",
+           "size_bytes": 180
+          },
+          {
+           "path": "artifacts/sha256/53/539be32dc964491fe04284770f84e1e6330fc4e12e0c170b296e7d7e1cd9c1ee",
+           "sha256": "539be32dc964491fe04284770f84e1e6330fc4e12e0c170b296e7d7e1cd9c1ee",
+           "size_bytes": 129048
+          },
+          {
+           "path": "checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3/transactions/tx-7394bc7263a043fb825c505696487afd/blobs/1312ca6e27eda32524f2c7be798dc7c69d4f7b58f696a9fc87e40b94ed9e8597.safetensors",
+           "sha256": "1312ca6e27eda32524f2c7be798dc7c69d4f7b58f696a9fc87e40b94ed9e8597",
+           "size_bytes": 252956
+          }
+         ],
+         "producer_job_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+         "publication_cursor": 25,
+         "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd"
+        },
+        {
+         "binding_sha256": "0944ec96cd3652ce9871919a4ca68e42b8c3ba4e65dd7d2b2840d9fc817c0dbc",
+         "checkpoint": {
+          "completed_updates": 8,
+          "final": true,
+          "manifest_sha256": "ff06ca6872b3310e9958e5e02aba3a63c486e1f6b2b5f193bb98590e3e7ae52a",
+          "run_id": "9c8c565595f94fcfbc11306212a657bf",
+          "schema_version": "feedbax.method_checkpoint_pointer.v1",
+          "transaction_id": "tx-7a34a755e0714d90a98c7e3ad278cd89",
+          "transaction_root_sha256": "2c394329c0113f993afc4bd0b43ed5ef798ba378aa0b55825b750b09242ee6c4"
+         },
+         "files": [
+          {
+           "path": "checkpoints/9c8c565595f94fcfbc11306212a657bf/binding.json",
+           "sha256": "0944ec96cd3652ce9871919a4ca68e42b8c3ba4e65dd7d2b2840d9fc817c0dbc",
+           "size_bytes": 661
+          },
+          {
+           "path": "checkpoints/9c8c565595f94fcfbc11306212a657bf/transactions/tx-7a34a755e0714d90a98c7e3ad278cd89/manifest.json",
+           "sha256": "ff06ca6872b3310e9958e5e02aba3a63c486e1f6b2b5f193bb98590e3e7ae52a",
+           "size_bytes": 960
+          },
+          {
+           "path": "artifacts/sha256/bd/bd83750c018d0803a7df8e10acfdace5b4275a1e28658f4d4eed97db72c84c95",
+           "sha256": "bd83750c018d0803a7df8e10acfdace5b4275a1e28658f4d4eed97db72c84c95",
+           "size_bytes": 481
+          },
+          {
+           "path": "artifacts/sha256/0c/0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+           "sha256": "0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+           "size_bytes": 4928
+          },
+          {
+           "path": "artifacts/sha256/c0/c047127a658b045f8634f6b1deb981a9a283509316ee0987942936759baf13f0",
+           "sha256": "c047127a658b045f8634f6b1deb981a9a283509316ee0987942936759baf13f0",
+           "size_bytes": 180
+          },
+          {
+           "path": "artifacts/sha256/c0/c0a660148b6a23b7d7537837b41553e901867d31de56a73a179a8aa98c4285e0",
+           "sha256": "c0a660148b6a23b7d7537837b41553e901867d31de56a73a179a8aa98c4285e0",
+           "size_bytes": 129048
+          },
+          {
+           "path": "checkpoints/9c8c565595f94fcfbc11306212a657bf/transactions/tx-7a34a755e0714d90a98c7e3ad278cd89/blobs/0b40a4a1337dce2aa5d638b81f9cb8c59a69f3bfbd1e6cc0970bbc73965454c4.safetensors",
+           "sha256": "0b40a4a1337dce2aa5d638b81f9cb8c59a69f3bfbd1e6cc0970bbc73965454c4",
+           "size_bytes": 252956
+          }
+         ],
+         "producer_job_id": "9c8c565595f94fcfbc11306212a657bf",
+         "publication_cursor": 39,
+         "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd"
+        }
+       ],
+       "requested": [
+        2,
+        4,
+        6,
+        8
+       ],
+       "selector_sha256": "4bdd50b929455bcd695c9261520804fb5759ea21ac7a29f9c59f66132caa94d1"
+      },
+      "dependency_job_id": "5a72f4fe31584b099a0e6d7edb0b9ee3"
+     },
+     "job_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+     "publication": null,
+     "satisfied": true
+    }
+   ],
+   "ended_at_ms": 1796962676694,
+   "id": "30289faa9cbe4ba4915abc4ba6829b08",
+   "launch": {
+    "argv": [
+     "@CHECKOUT@/.venv/bin/python"
+    ],
+    "cwd": "@CHECKOUT@",
+    "env": {
+     "JAX_ENABLE_X64": "0",
+     "JAX_PLATFORMS": "cpu"
+    },
+    "environment_root": null,
+    "payload": {
+     "canonical_request": {
+      "checkpoint": {
+       "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd",
+       "role": "checkpoint",
+       "select": {
+        "kind": "update_series",
+        "rule": [
+         {
+          "every": 2
+         }
+        ],
+        "updates": [
+         2,
+         4,
+         6,
+         8
+        ]
+       }
+      },
+      "request": [
+       "1b138c7fc5c5acfdc8652c4643a240b0a779a245f33e08116cfa69e1c9f7eb62",
+       510
+      ]
+     },
+     "manifest_root": "@ROOT@/projects/ladder/results",
+     "project_id": "external-2dc5de466b347c9205dcd326a8da934bd30aaa80df2ff8afbe0c14cbc76aea44",
+     "request_id": "evaluate:525ae5faaffd29c2b4e54f21db0506121ab0c85b0013a0683b152cee11c19eaf"
+    },
+    "preload": [
+     "jax",
+     "feedbax.application.composition"
+    ],
+    "project_root": "@ROOT@/projects/ladder",
+    "warm_entrypoint": "feedbax.host.evaluate_worker:main"
+   },
+   "outcome": {
+    "completed_updates": 0,
+    "elapsed_seconds": 0.7503870840009768,
+    "outcome": "succeeded",
+    "receipt": {
+     "manifest_id": "feedbax-evaluate-attempt:30289faa9cbe4ba4915abc4ba6829b08",
+     "manifest_sha256": "36df63db022bcd71184219ce890d20fef744f16c16f9f4b598ed7bd5ec20387f"
+    },
+    "store_success": [
+     "4c6cac55dc7b8693771ed158001073f75302ab420eefd211122642c530b1147e",
+     6204
+    ]
+   },
+   "phase": {
+    "at_ms": 1796962676594,
+    "elapsed_seconds": 0.728982583998004,
+    "phase": "finalizing"
+   },
+   "progress": {
+    "completed": 4,
+    "fraction": 1.0,
+    "total": 4
+   },
+   "project": "external-2dc5de466b347c9205dcd326a8da934bd30aaa80df2ff8afbe0c14cbc76aea44",
+   "request": "evaluate:525ae5faaffd29c2b4e54f21db0506121ab0c85b0013a0683b152cee11c19eaf",
+   "slot": "compute",
+   "state": "succeeded",
+   "stop_mode": null,
+   "store_id": "56616ca1-d143-4e54-ab3f-c143dfff3228",
+   "submitted_at_ms": 1796962660351,
+   "train_entry": null,
+   "train_entry_error": null,
+   "worker_pid": 29922
+  },
+  {
+   "checkpoint": {
+    "checkpoint_root": "@ROOT@/projects/ladder/results/checkpoints/9c8c565595f94fcfbc11306212a657bf",
+    "completed_updates": 8,
+    "pointer": {
+     "completed_updates": 8,
+     "final": true,
+     "manifest_sha256": "ff06ca6872b3310e9958e5e02aba3a63c486e1f6b2b5f193bb98590e3e7ae52a",
+     "run_id": "9c8c565595f94fcfbc11306212a657bf",
+     "schema_version": "feedbax.method_checkpoint_pointer.v1",
+     "transaction_id": "tx-7a34a755e0714d90a98c7e3ad278cd89",
+     "transaction_root_sha256": "2c394329c0113f993afc4bd0b43ed5ef798ba378aa0b55825b750b09242ee6c4"
+    }
+   },
+   "continued": false,
+   "continues": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+   "data": {
+    "actor": {
+     "client": "studio"
+    },
+    "coordinates": {},
+    "label": "Train",
+    "manifest_root": "@ROOT@/projects/ladder/results",
+    "revision": "aa54dab47d08ba4778adf65127c78abd94c19528e3a7d35065b0279dd7848c63",
+    "run_key": "[\"default\",\"train\",\"default\"]",
+    "runtime": "@CHECKOUT@/.venv/bin/python",
+    "scenario_id": "default",
+    "stage_id": "train",
+    "target": {
+     "kind": "local",
+     "profile": "local"
+    }
+   },
+   "delivery": 1,
+   "edges": [],
+   "ended_at_ms": 1796962671694,
+   "id": "9c8c565595f94fcfbc11306212a657bf",
+   "launch": {
+    "argv": [
+     "@CHECKOUT@/.venv/bin/python"
+    ],
+    "cwd": "@CHECKOUT@",
+    "env": {
+     "CUT_MARKER": "@ROOT@/cut",
+     "JAX_ENABLE_X64": "0",
+     "JAX_PLATFORMS": "cpu",
+     "PYTHONPATH": "@ROOT@:@CHECKOUT@",
+     "REQUEUE_MARKER": "@ROOT@/requeued"
+    },
+    "environment_root": null,
+    "payload": {
+     "canonical_request": {
+      "documents": [
+       [
+        "985b29bfd5ee8a52449c64df599bcabe57f5c7b3da1723acdce937dc8ef5c2cc",
+        163
+       ]
+      ],
+      "request": [
+       "0dd3ddee6c40207ae67b9a7d60610d5c3ea0fdddc902df045d4f34be438af586",
+       29397
+      ]
+     },
+     "manifest_root": "@ROOT@/projects/ladder/results",
+     "project_id": "external-2dc5de466b347c9205dcd326a8da934bd30aaa80df2ff8afbe0c14cbc76aea44",
+     "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd",
+     "resume": {
+      "checkpoint_root": "@ROOT@/projects/ladder/results/checkpoints/5a72f4fe31584b099a0e6d7edb0b9ee3",
+      "completed_updates": 6,
+      "pointer": {
+       "completed_updates": 6,
+       "final": false,
+       "manifest_sha256": "8de2422cf2b718aec630326ed6ada5220856295d58c7732e2c0bbdc3c76ec4ec",
+       "run_id": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+       "schema_version": "feedbax.method_checkpoint_pointer.v1",
+       "transaction_id": "tx-7394bc7263a043fb825c505696487afd",
+       "transaction_root_sha256": "a4004c0dd4f9abfa5c8cf21d6907812b6ee7e6ba8173ff7988edd73c732f79b8"
+      }
+     },
+     "spec": {
+      "method": "feedbax.supervised_gradient",
+      "numerical_settings": {},
+      "seed": 0,
+      "settings": {
+       "grad_clip": 1.0,
+       "optimizer": {
+        "b1": 0.9,
+        "b2": 0.999,
+        "eps": 1e-08,
+        "eps_root": 0.0,
+        "learning_rate": {
+         "type": "constant_schedule",
+         "value": 0.001
+        },
+        "nesterov": false,
+        "type": "adam"
+       }
+      },
+      "training_config": {
+       "batch_size": 4,
+       "checkpoints": [
+        {
+         "every": 2
+        }
+       ],
+       "n_batches": 8,
+       "replicates": 1
+      },
+      "trial_documents": {
+       "input_bindings": {
+        "task-input": "target_pos"
+       },
+       "model": {
+        "interior": {
+         "attachments": {
+          "sinks": {},
+          "sources": {}
+         },
+         "components": {
+          "plant": {
+           "attachments": {
+            "sinks": {},
+            "sources": {}
+           },
+           "exposed": false,
+           "fields": {
+            "damping": 0,
+            "mass": 1
+           },
+           "kind": "leaf",
+           "name": "plant",
+           "port_counts": {},
+           "type": "feedbax.PointMass"
+          },
+          "wrapper": {
+           "attachments": {
+            "sinks": {},
+            "sources": {}
+           },
+           "exposed": false,
+           "interior": {
+            "attachments": {
+             "sinks": {},
+             "sources": {}
+            },
+            "components": {
+             "controller": {
+              "attachments": {
+               "sinks": {},
+               "sources": {}
+              },
+              "exposed": false,
+              "interior": {
+               "attachments": {
+                "sinks": {},
+                "sources": {}
+               },
+               "components": {
+                "cell": {
+                 "attachments": {
+                  "sinks": {},
+                  "sources": {}
+                 },
+                 "exposed": false,
+                 "fields": {
+                  "dtype": "float32",
+                  "hidden_size": 100,
+                  "stateful": true,
+                  "use_bias": true
+                 },
+                 "kind": "leaf",
+                 "name": "cell",
+                 "port_counts": {},
+                 "type": "feedbax.GRU"
+                },
+                "readout": {
+                 "attachments": {
+                  "sinks": {},
+                  "sources": {}
+                 },
+                 "exposed": false,
+                 "fields": {
+                  "activation": "identity",
+                  "bias_init": null,
+                  "dtype": "float32",
+                  "initialization": "random",
+                  "output_size": 2,
+                  "trainable": false,
+                  "use_bias": true
+                 },
+                 "kind": "leaf",
+                 "name": "readout",
+                 "port_counts": {},
+                 "type": "feedbax.Linear"
+                }
+               },
+               "wires": {
+                "carry": {
+                 "attachments": [
+                  {
+                   "delay": {
+                    "unit": "st",
+                    "value": 1.0
+                   },
+                   "id": "carry",
+                   "initial_source": {
+                    "kind": "value",
+                    "value": 0.0
+                   },
+                   "kind": "delay"
+                  }
+                 ],
+                 "source": {
+                  "component": "cell",
+                  "owner": "component",
+                  "port": "hidden"
+                 },
+                 "target": {
+                  "component": "cell",
+                  "owner": "component",
+                  "port": "hidden"
+                 }
+                },
+                "decode": {
+                 "attachments": [],
+                 "source": {
+                  "component": "cell",
+                  "owner": "component",
+                  "port": "output"
+                 },
+                 "target": {
+                  "component": "readout",
+                  "owner": "component",
+                  "port": "input"
+                 }
+                },
+                "read": {
+                 "attachments": [],
+                 "source": {
+                  "component": "readout",
+                  "owner": "component",
+                  "port": "output"
+                 },
+                 "target": {
+                  "owner": "outputs",
+                  "port": "force"
+                 }
+                },
+                "target": {
+                 "attachments": [],
+                 "source": {
+                  "owner": "inputs",
+                  "port": "target"
+                 },
+                 "target": {
+                  "component": "cell",
+                  "owner": "component",
+                  "port": "input"
+                 }
+                }
+               }
+              },
+              "kind": "composite",
+              "name": "controller",
+              "ports": {
+               "inputs": [
+                {
+                 "id": "target",
+                 "name": "target",
+                 "type": {
+                  "shape": [
+                   2
+                  ]
+                 }
+                }
+               ],
+               "outputs": [
+                {
+                 "id": "force",
+                 "name": "force",
+                 "type": {
+                  "shape": [
+                   2
+                  ]
+                 }
+                }
+               ],
+               "physical": []
+              },
+              "substeps": 1
+             }
+            },
+            "wires": {
+             "pass-force": {
+              "attachments": [],
+              "source": {
+               "component": "controller",
+               "owner": "component",
+               "port": "force"
+              },
+              "target": {
+               "owner": "outputs",
+               "port": "force"
+              }
+             },
+             "pass-target": {
+              "attachments": [],
+              "source": {
+               "owner": "inputs",
+               "port": "target"
+              },
+              "target": {
+               "component": "controller",
+               "owner": "component",
+               "port": "target"
+              }
+             }
+            }
+           },
+           "kind": "composite",
+           "name": "wrapper",
+           "ports": {
+            "inputs": [
+             {
+              "id": "target",
+              "name": "target",
+              "type": {
+               "shape": [
+                2
+               ]
+              }
+             }
+            ],
+            "outputs": [
+             {
+              "id": "force",
+              "name": "force",
+              "type": {
+               "shape": [
+                2
+               ]
+              }
+             }
+            ],
+            "physical": []
+           },
+           "substeps": 1
+          }
+         },
+         "wires": {
+          "effector-wire": {
+           "attachments": [],
+           "source": {
+            "component": "wrapper",
+            "owner": "component",
+            "port": "force"
+           },
+           "target": {
+            "owner": "outputs",
+            "port": "command"
+           }
+          },
+          "plant-wire": {
+           "attachments": [],
+           "source": {
+            "component": "wrapper",
+            "owner": "component",
+            "port": "force"
+           },
+           "target": {
+            "component": "plant",
+            "owner": "component",
+            "port": "force"
+           }
+          },
+          "task-wire": {
+           "attachments": [],
+           "source": {
+            "owner": "inputs",
+            "port": "task-input"
+           },
+           "target": {
+            "component": "wrapper",
+            "owner": "component",
+            "port": "target"
+           }
+          }
+         }
+        },
+        "ports": {
+         "inputs": [
+          {
+           "id": "task-input",
+           "name": "task-input",
+           "type": {
+            "shape": [
+             2
+            ],
+            "unit": "m"
+           }
+          }
+         ],
+         "outputs": [
+          {
+           "id": "command",
+           "name": "command",
+           "type": {
+            "shape": [
+             2
+            ]
+           }
+          }
+         ],
+         "physical": []
+        },
+        "schema_version": "feedbax.spec.model.v1",
+        "step_seconds": 0.01
+       },
+       "objective": {
+        "id": "movement-effort",
+        "terms": [
+         {
+          "enabled": true,
+          "id": "effort",
+          "measure": {
+           "args": [
+            {
+             "kind": "name",
+             "reference": "{\"composites\":[],\"element\":{\"end\":{\"owner\":\"outputs\",\"port\":\"command\"},\"kind\":\"port\"}}"
+            }
+           ],
+           "function": "sqnorm",
+           "kind": "call",
+           "kwargs": {}
+          },
+          "measure_type": {
+           "base": "real",
+           "dimensions": {
+            "amount": 0,
+            "angle": 0,
+            "current": 0,
+            "length": 0,
+            "luminosity": 0,
+            "mass": 0,
+            "temperature": 0,
+            "time": 0
+           },
+           "shape": []
+          },
+          "reduction": "mean",
+          "weight": {
+           "kind": "literal",
+           "value": 1
+          },
+          "window": {
+           "spans": [
+            {
+             "epoch": "move",
+             "kind": "epoch"
+            }
+           ]
+          }
+         }
+        ]
+       },
+       "task": {
+        "epochs": [
+         {
+          "end": {
+           "kind": "length",
+           "length": {
+            "args": [
+             {
+              "kind": "literal",
+              "unit": "st",
+              "value": 5
+             },
+             {
+              "kind": "literal",
+              "unit": "st",
+              "value": 14
+             }
+            ],
+            "family": "uniform",
+            "kind": "draw",
+            "per": "trial"
+           },
+           "max_steps": 14
+          },
+          "id": "hold",
+          "name": "hold"
+         },
+         {
+          "end": {
+           "kind": "length",
+           "length": {
+            "args": [
+             {
+              "kind": "literal",
+              "unit": "st",
+              "value": 10
+             },
+             {
+              "kind": "literal",
+              "unit": "st",
+              "value": 19
+             }
+            ],
+            "family": "uniform",
+            "kind": "draw",
+            "per": "trial"
+           },
+           "max_steps": 19
+          },
+          "id": "cue",
+          "name": "cue"
+         },
+         {
+          "end": {
+           "kind": "rest"
+          },
+          "id": "move",
+          "name": "move"
+         }
+        ],
+        "fixed_steps": 80,
+        "id": "delayed-reaches",
+        "links": [
+         {
+          "model_field": "{\"composites\":[],\"element\":{\"kind\":\"field\",\"parent\":{\"id\":\"plant\",\"kind\":\"component\"},\"path\":[\"state\",\"effector/position\"]}}",
+          "variable": "start"
+         }
+        ],
+        "signals": [
+         {
+          "cells": [
+           {
+            "first_epoch": "cue",
+            "id": "cue-move",
+            "last_epoch": "move",
+            "value": {
+             "kind": "name",
+             "reference": "target"
+            }
+           }
+          ],
+          "id": "target_pos",
+          "name": "target_pos",
+          "type": {
+           "base": "real",
+           "dimensions": {
+            "amount": 0,
+            "angle": 0,
+            "current": 0,
+            "length": 1,
+            "luminosity": 0,
+            "mass": 0,
+            "temperature": 0,
+            "time": 0
+           },
+           "shape": [
+            2
+           ]
+          }
+         },
+         {
+          "cells": [
+           {
+            "first_epoch": "cue",
+            "id": "cue-move",
+            "last_epoch": "move",
+            "value": {
+             "args": [
+              {
+               "kind": "literal",
+               "value": 0
+              },
+              {
+               "kind": "literal",
+               "value": 0
+              }
+             ],
+             "function": "vector",
+             "kind": "call",
+             "kwargs": {}
+            }
+           }
+          ],
+          "id": "target_vel",
+          "name": "target_vel",
+          "type": {
+           "base": "real",
+           "dimensions": {
+            "amount": 0,
+            "angle": 0,
+            "current": 0,
+            "length": 1,
+            "luminosity": 0,
+            "mass": 0,
+            "temperature": 0,
+            "time": -1
+           },
+           "shape": [
+            2
+           ]
+          }
+         },
+         {
+          "cells": [
+           {
+            "first_epoch": "hold",
+            "id": "hold-cue",
+            "last_epoch": "cue",
+            "value": {
+             "kind": "name",
+             "reference": "start"
+            }
+           },
+           {
+            "first_epoch": "move",
+            "id": "move-move",
+            "last_epoch": "move",
+            "value": {
+             "args": [
+              {
+               "kind": "name",
+               "reference": "catch"
+              },
+              {
+               "kind": "name",
+               "reference": "start"
+              },
+              {
+               "kind": "name",
+               "reference": "target"
+              }
+             ],
+             "function": "where",
+             "kind": "call",
+             "kwargs": {}
+            }
+           }
+          ],
+          "id": "goal",
+          "name": "goal",
+          "type": {
+           "base": "real",
+           "dimensions": {
+            "amount": 0,
+            "angle": 0,
+            "current": 0,
+            "length": 1,
+            "luminosity": 0,
+            "mass": 0,
+            "temperature": 0,
+            "time": 0
+           },
+           "shape": [
+            2
+           ]
+          }
+         },
+         {
+          "cells": [
+           {
+            "first_epoch": "hold",
+            "id": "hold-cue",
+            "last_epoch": "cue",
+            "value": {
+             "kind": "literal",
+             "value": 1
+            }
+           },
+           {
+            "first_epoch": "move",
+            "id": "move-move",
+            "last_epoch": "move",
+            "value": {
+             "args": [
+              {
+               "kind": "name",
+               "reference": "catch"
+              },
+              {
+               "kind": "literal",
+               "value": 1
+              },
+              {
+               "kind": "literal",
+               "value": 0
+              }
+             ],
+             "function": "where",
+             "kind": "call",
+             "kwargs": {}
+            }
+           }
+          ],
+          "id": "fixation",
+          "name": "fixation",
+          "type": {
+           "base": "real",
+           "dimensions": {
+            "amount": 0,
+            "angle": 0,
+            "current": 0,
+            "length": 0,
+            "luminosity": 0,
+            "mass": 0,
+            "temperature": 0,
+            "time": 0
+           },
+           "shape": []
+          }
+         },
+         {
+          "cells": [
+           {
+            "first_epoch": "cue",
+            "id": "cue-move",
+            "last_epoch": "move",
+            "value": {
+             "kind": "literal",
+             "value": 1
+            }
+           }
+          ],
+          "id": "target_on",
+          "name": "target_on",
+          "type": {
+           "base": "real",
+           "dimensions": {
+            "amount": 0,
+            "angle": 0,
+            "current": 0,
+            "length": 0,
+            "luminosity": 0,
+            "mass": 0,
+            "temperature": 0,
+            "time": 0
+           },
+           "shape": []
+          }
+         }
+        ],
+        "validation_trials": [
+         {
+          "epoch_steps": {
+           "cue": 15,
+           "hold": 7
+          },
+          "id": "trial-1",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.3999999761581421
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 11,
+           "hold": 12
+          },
+          "id": "trial-2",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.2117448770875089
+             },
+             {
+              "kind": "literal",
+              "value": 0.34091572931308595
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 10,
+           "hold": 10
+          },
+          "id": "trial-3",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.21126049082001508
+             },
+             {
+              "kind": "literal",
+              "value": 0.43746394416998285
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 13,
+           "hold": 10
+          },
+          "id": "trial-4",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.5504844577930674
+             },
+             {
+              "kind": "literal",
+              "value": 0.16694185763785016
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 19,
+           "hold": 12
+          },
+          "id": "trial-5",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.5504844577930674
+             },
+             {
+              "kind": "literal",
+              "value": -0.266941881479708
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 19,
+           "hold": 8
+          },
+          "id": "trial-6",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.2112604908200152
+             },
+             {
+              "kind": "literal",
+              "value": -0.5374639680118407
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 12,
+           "hold": 7
+          },
+          "id": "trial-7",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.21174487708750878
+             },
+             {
+              "kind": "literal",
+              "value": -0.4409157531549439
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 14,
+           "hold": 13
+          },
+          "id": "trial-8",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.6999999582767487
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 15,
+           "hold": 13
+          },
+          "id": "trial-9",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.5117448592061155
+             },
+             {
+              "kind": "literal",
+              "value": 0.34091572931308595
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 16,
+           "hold": 13
+          },
+          "id": "trial-10",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.08873949129859149
+             },
+             {
+              "kind": "literal",
+              "value": 0.43746394416998285
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 15,
+           "hold": 7
+          },
+          "id": "trial-11",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.25048447567446086
+             },
+             {
+              "kind": "literal",
+              "value": 0.16694185763785016
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 15,
+           "hold": 8
+          },
+          "id": "trial-12",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.2504844756744609
+             },
+             {
+              "kind": "literal",
+              "value": -0.266941881479708
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 12,
+           "hold": 11
+          },
+          "id": "trial-13",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.08873949129859136
+             },
+             {
+              "kind": "literal",
+              "value": -0.5374639680118407
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 12,
+           "hold": 14
+          },
+          "id": "trial-14",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": -0.050000011920928955
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.5117448592061153
+             },
+             {
+              "kind": "literal",
+              "value": -0.4409157531549439
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 16,
+           "hold": 6
+          },
+          "id": "trial-15",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.3999999761581421
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 12,
+           "hold": 7
+          },
+          "id": "trial-16",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.2117448770875089
+             },
+             {
+              "kind": "literal",
+              "value": 0.590915729313086
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 19,
+           "hold": 14
+          },
+          "id": "trial-17",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.21126049082001508
+             },
+             {
+              "kind": "literal",
+              "value": 0.6874639441699828
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 19,
+           "hold": 7
+          },
+          "id": "trial-18",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.5504844577930674
+             },
+             {
+              "kind": "literal",
+              "value": 0.4169418576378502
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 19,
+           "hold": 11
+          },
+          "id": "trial-19",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.5504844577930674
+             },
+             {
+              "kind": "literal",
+              "value": -0.01694188147970796
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 14,
+           "hold": 5
+          },
+          "id": "trial-20",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.2112604908200152
+             },
+             {
+              "kind": "literal",
+              "value": -0.28746396801184076
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 14,
+           "hold": 6
+          },
+          "id": "trial-21",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.10000002384185791
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.21174487708750878
+             },
+             {
+              "kind": "literal",
+              "value": -0.1909157531549439
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 16,
+           "hold": 13
+          },
+          "id": "trial-22",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.6999999582767487
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 12,
+           "hold": 13
+          },
+          "id": "trial-23",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.5117448592061155
+             },
+             {
+              "kind": "literal",
+              "value": 0.590915729313086
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 19,
+           "hold": 7
+          },
+          "id": "trial-24",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.08873949129859149
+             },
+             {
+              "kind": "literal",
+              "value": 0.6874639441699828
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 13,
+           "hold": 13
+          },
+          "id": "trial-25",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.25048447567446086
+             },
+             {
+              "kind": "literal",
+              "value": 0.4169418576378502
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 15,
+           "hold": 9
+          },
+          "id": "trial-26",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": -0.2504844756744609
+             },
+             {
+              "kind": "literal",
+              "value": -0.01694188147970796
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 16,
+           "hold": 8
+          },
+          "id": "trial-27",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.08873949129859136
+             },
+             {
+              "kind": "literal",
+              "value": -0.28746396801184076
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         },
+         {
+          "epoch_steps": {
+           "cue": 15,
+           "hold": 8
+          },
+          "id": "trial-28",
+          "variables": {
+           "catch": {
+            "kind": "literal",
+            "value": false
+           },
+           "start": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.19999995827674866
+             },
+             {
+              "kind": "literal",
+              "value": 0.19999998807907104
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           },
+           "target": {
+            "args": [
+             {
+              "kind": "literal",
+              "value": 0.5117448592061153
+             },
+             {
+              "kind": "literal",
+              "value": -0.1909157531549439
+             }
+            ],
+            "function": "vector",
+            "kind": "call",
+            "kwargs": {}
+           }
+          }
+         }
+        ],
+        "variables": [
+         {
+          "id": "start",
+          "name": "start",
+          "type": {
+           "base": "real",
+           "dimensions": {
+            "amount": 0,
+            "angle": 0,
+            "current": 0,
+            "length": 1,
+            "luminosity": 0,
+            "mass": 0,
+            "temperature": 0,
+            "time": 0
+           },
+           "shape": [
+            2
+           ]
+          },
+          "value": {
+           "args": [
+            {
+             "args": [
+              {
+               "kind": "literal",
+               "value": -0.4
+              },
+              {
+               "kind": "literal",
+               "value": 0.5
+              }
+             ],
+             "family": "uniform",
+             "kind": "draw",
+             "per": "trial"
+            },
+            {
+             "args": [
+              {
+               "kind": "literal",
+               "value": -0.3
+              },
+              {
+               "kind": "literal",
+               "value": 0.45
+              }
+             ],
+             "family": "uniform",
+             "kind": "draw",
+             "per": "trial"
+            }
+           ],
+           "function": "vector",
+           "kind": "call",
+           "kwargs": {}
+          }
+         },
+         {
+          "id": "target",
+          "name": "target",
+          "type": {
+           "base": "real",
+           "dimensions": {
+            "amount": 0,
+            "angle": 0,
+            "current": 0,
+            "length": 1,
+            "luminosity": 0,
+            "mass": 0,
+            "temperature": 0,
+            "time": 0
+           },
+           "shape": [
+            2
+           ]
+          },
+          "value": {
+           "args": [
+            {
+             "args": [
+              {
+               "kind": "literal",
+               "value": -0.4
+              },
+              {
+               "kind": "literal",
+               "value": 0.5
+              }
+             ],
+             "family": "uniform",
+             "kind": "draw",
+             "per": "trial"
+            },
+            {
+             "args": [
+              {
+               "kind": "literal",
+               "value": -0.3
+              },
+              {
+               "kind": "literal",
+               "value": 0.45
+              }
+             ],
+             "family": "uniform",
+             "kind": "draw",
+             "per": "trial"
+            }
+           ],
+           "function": "vector",
+           "kind": "call",
+           "kwargs": {}
+          }
+         },
+         {
+          "id": "catch",
+          "name": "catch",
+          "type": {
+           "base": "boolean",
+           "dimensions": {
+            "amount": 0,
+            "angle": 0,
+            "current": 0,
+            "length": 0,
+            "luminosity": 0,
+            "mass": 0,
+            "temperature": 0,
+            "time": 0
+           },
+           "shape": []
+          },
+          "value": {
+           "args": [
+            {
+             "kind": "literal",
+             "value": 0.5
+            }
+           ],
+           "family": "bernoulli",
+           "kind": "draw",
+           "per": "trial"
+          }
+         }
+        ]
+       }
+      }
+     }
+    },
+    "preload": [
+     "jax",
+     "feedbax.host.training_prewarm",
+     "ladder_preload"
+    ],
+    "project_root": "@ROOT@/projects/ladder",
+    "warm_entrypoint": "feedbax.host.training_worker:main"
+   },
+   "outcome": {
+    "completed_updates": 8,
+    "completion": {
+     "binding_sha256": "0944ec96cd3652ce9871919a4ca68e42b8c3ba4e65dd7d2b2840d9fc817c0dbc",
+     "checkpoint": {
+      "completed_updates": 8,
+      "final": true,
+      "manifest_sha256": "ff06ca6872b3310e9958e5e02aba3a63c486e1f6b2b5f193bb98590e3e7ae52a",
+      "run_id": "9c8c565595f94fcfbc11306212a657bf",
+      "schema_version": "feedbax.method_checkpoint_pointer.v1",
+      "transaction_id": "tx-7a34a755e0714d90a98c7e3ad278cd89",
+      "transaction_root_sha256": "2c394329c0113f993afc4bd0b43ed5ef798ba378aa0b55825b750b09242ee6c4"
+     },
+     "files": [
+      {
+       "path": "checkpoints/9c8c565595f94fcfbc11306212a657bf/binding.json",
+       "sha256": "0944ec96cd3652ce9871919a4ca68e42b8c3ba4e65dd7d2b2840d9fc817c0dbc",
+       "size_bytes": 661
+      },
+      {
+       "path": "manifests/training_runs/feedbax-training-run_9c8c565595f94fcfbc11306212a657bf.json",
+       "sha256": "5d27e36088e66d2f63880def7595c7e2db8a95c38c55f56277e6257d32e9cdec",
+       "size_bytes": 3033
+      },
+      {
+       "path": "artifacts/sha256/0d/0dd3ddee6c40207ae67b9a7d60610d5c3ea0fdddc902df045d4f34be438af586",
+       "sha256": "0dd3ddee6c40207ae67b9a7d60610d5c3ea0fdddc902df045d4f34be438af586",
+       "size_bytes": 29397
+      },
+      {
+       "path": "artifacts/sha256/98/985b29bfd5ee8a52449c64df599bcabe57f5c7b3da1723acdce937dc8ef5c2cc",
+       "sha256": "985b29bfd5ee8a52449c64df599bcabe57f5c7b3da1723acdce937dc8ef5c2cc",
+       "size_bytes": 163
+      },
+      {
+       "path": "checkpoints/9c8c565595f94fcfbc11306212a657bf/transactions/tx-7a34a755e0714d90a98c7e3ad278cd89/manifest.json",
+       "sha256": "ff06ca6872b3310e9958e5e02aba3a63c486e1f6b2b5f193bb98590e3e7ae52a",
+       "size_bytes": 960
+      },
+      {
+       "path": "artifacts/sha256/bd/bd83750c018d0803a7df8e10acfdace5b4275a1e28658f4d4eed97db72c84c95",
+       "sha256": "bd83750c018d0803a7df8e10acfdace5b4275a1e28658f4d4eed97db72c84c95",
+       "size_bytes": 481
+      },
+      {
+       "path": "artifacts/sha256/0c/0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+       "sha256": "0c47e03f911c80a80ad41944e2c733cca350e9de8cf4ba456a4e03bfea2b2ade",
+       "size_bytes": 4928
+      },
+      {
+       "path": "artifacts/sha256/c0/c047127a658b045f8634f6b1deb981a9a283509316ee0987942936759baf13f0",
+       "sha256": "c047127a658b045f8634f6b1deb981a9a283509316ee0987942936759baf13f0",
+       "size_bytes": 180
+      },
+      {
+       "path": "artifacts/sha256/c0/c0a660148b6a23b7d7537837b41553e901867d31de56a73a179a8aa98c4285e0",
+       "sha256": "c0a660148b6a23b7d7537837b41553e901867d31de56a73a179a8aa98c4285e0",
+       "size_bytes": 129048
+      },
+      {
+       "path": "checkpoints/9c8c565595f94fcfbc11306212a657bf/transactions/tx-7a34a755e0714d90a98c7e3ad278cd89/blobs/0b40a4a1337dce2aa5d638b81f9cb8c59a69f3bfbd1e6cc0970bbc73965454c4.safetensors",
+       "sha256": "0b40a4a1337dce2aa5d638b81f9cb8c59a69f3bfbd1e6cc0970bbc73965454c4",
+       "size_bytes": 252956
+      }
+     ],
+     "metrics": [
+      "13b8ed97fe875ab09b0eade3c7cdf6a320a9f97b222252a994e684da5bbdbdcc",
+      296
+     ],
+     "producer_job_id": "9c8c565595f94fcfbc11306212a657bf",
+     "provider": {
+      "distribution": "feedbax",
+      "package": "feedbax.builtins",
+      "version": "0.2.0"
+     },
+     "receipt": {
+      "manifest_id": "feedbax-training-run:9c8c565595f94fcfbc11306212a657bf",
+      "manifest_sha256": "5d27e36088e66d2f63880def7595c7e2db8a95c38c55f56277e6257d32e9cdec"
+     },
+     "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd"
+    },
+    "elapsed_seconds": 3.05389104198548,
+    "model_product": {
+     "content": {
+      "media_type": "application/vnd.feedbax.semantic-model-tree+json",
+      "sha256": "bd83750c018d0803a7df8e10acfdace5b4275a1e28658f4d4eed97db72c84c95",
+      "size": 481,
+      "tree": true
+     },
+     "descriptor": {
+      "descriptor_sha256": "c047127a658b045f8634f6b1deb981a9a283509316ee0987942936759baf13f0"
+     },
+     "name": "model"
+    },
+    "outcome": "succeeded",
+    "receipt": {
+     "manifest_id": "feedbax-training-run:9c8c565595f94fcfbc11306212a657bf",
+     "manifest_sha256": "5d27e36088e66d2f63880def7595c7e2db8a95c38c55f56277e6257d32e9cdec"
+    },
+    "store_success": [
+     "4df1117db0c8230b493d0fc8407d4004d183d54af92ad756a94379ba083c787b",
+     1969
+    ]
+   },
+   "phase": {
+    "at_ms": 1796962671578,
+    "elapsed_seconds": 2.8812087920086924,
+    "phase": "finalizing"
+   },
+   "progress": {
+    "completed": 8,
+    "fraction": 1.0,
+    "metrics": {
+     "grad_norm": 0.026665324345231056,
+     "loss_term_coverage": {
+      "effort": 4
+     },
+     "loss_terms": {
+      "effort": 0.00042602079338394105
+     },
+     "train_loss": 0.00042602079338394105
+    },
+    "total": 8
+   },
+   "project": "external-2dc5de466b347c9205dcd326a8da934bd30aaa80df2ff8afbe0c14cbc76aea44",
+   "request": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd",
+   "slot": "compute",
+   "state": "succeeded",
+   "stop_mode": null,
+   "store_id": "56616ca1-d143-4e54-ab3f-c143dfff3228",
+   "submitted_at_ms": 1796962666887,
+   "train_entry": [
+    "d3904f8a083ffa41958b259207bb3abaf89a05862795b982c3a8e6128620b3ec",
+    1279
+   ],
+   "train_entry_error": null,
+   "worker_pid": 29887
+  },
+  {
+   "checkpoint": null,
+   "continued": false,
+   "continues": null,
+   "data": {},
+   "delivery": 1,
+   "edges": [],
+   "ended_at_ms": 1796962676782,
+   "id": "failing",
+   "launch": {
+    "argv": [
+     "@CHECKOUT@/.venv/bin/python",
+     "-c",
+     "import sys; print('out line'); print('err line', file=sys.stderr); sys.exit(3)"
+    ],
+    "cwd": null,
+    "env": {},
+    "environment_root": null,
+    "payload": {},
+    "preload": [],
+    "project_root": null,
+    "warm_entrypoint": null
+   },
+   "outcome": {
+    "error": {
+     "code": "worker_exit",
+     "message": "Worker exited with status 3."
+    },
+    "exit": 3,
+    "outcome": "failed"
+   },
+   "phase": {
+    "phase": "starting"
+   },
+   "progress": null,
+   "project": "external-2dc5de466b347c9205dcd326a8da934bd30aaa80df2ff8afbe0c14cbc76aea44",
+   "request": "failing",
+   "slot": "compute",
+   "state": "failed",
+   "stop_mode": null,
+   "store_id": null,
+   "submitted_at_ms": 1796962676698,
+   "train_entry": null,
+   "train_entry_error": null,
+   "worker_pid": 30025
+  }
+ ],
+ "manifest_root": "@ROOT@/projects/ladder/results",
+ "ordinary": "30289faa9cbe4ba4915abc4ba6829b08",
+ "producer": "5a72f4fe31584b099a0e6d7edb0b9ee3",
+ "project": "external-2dc5de466b347c9205dcd326a8da934bd30aaa80df2ff8afbe0c14cbc76aea44",
+ "resumed": "9c8c565595f94fcfbc11306212a657bf"
+}

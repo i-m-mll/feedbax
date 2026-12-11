@@ -1,0 +1,13 @@
+{
+  "schema": "feedbax.spec.objective_document.v2",
+  "label": "Objective",
+  "payload": {
+    "id": "movement-effort",
+    "terms": {
+      "effort": {
+        "measure": "sqnorm(outputs.command)",
+        "window": {"spans": [{"kind": "epoch", "epoch": "move"}]}
+      }
+    }
+  }
+}

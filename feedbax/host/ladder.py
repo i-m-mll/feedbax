@@ -1,0 +1,462 @@
+"""The conversion of a Host database to the form the current code reads, keyed by `PRAGMA user_version`.
+
+A new database is created from the current creation text at the current version. A database at an earlier version
+is carried through each later step, each in one transaction with its version; one at a version this code does not
+know is refused. Version 0 is what a release before the ladder wrote.
+
+A step carries its own SQL and reads nothing of `Store`, whose methods later steps change.
+"""
+
+from collections.abc import Callable, Iterator
+import json
+from pathlib import Path
+import sqlite3
+import time
+
+from feedbax.host.protocol import MANAGED_ENTRYPOINTS, HostError
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+
+
+def _statements(script: str) -> Iterator[str]:
+    """The statements of `script`, each ending at the end of a line, so they run in the caller's transaction where
+    `executescript` would commit it."""
+    statement = ""
+    for line in script.splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            yield statement
+            statement = ""
+    if statement.strip():
+        raise ValueError(f"Incomplete SQL statement: {statement.strip()[:80]}")
+
+
+def run_script(db: sqlite3.Connection, script: str) -> None:
+    for statement in _statements(script):
+        db.execute(statement)
+
+
+_LIVE = "('queued','assigned','running','stopping')"
+_TERMINAL = "('succeeded','reused','stopped','failed','interrupted','blocked','not_chosen')"
+
+_BEFORE_LADDER = """
+CREATE TABLE IF NOT EXISTS jobs (
+    seq INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    project TEXT NOT NULL,
+    request TEXT NOT NULL,
+    launch TEXT NOT NULL,
+    slot TEXT NOT NULL,
+    continues TEXT REFERENCES jobs(id),
+    data TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'queued',
+    stop_mode TEXT,
+    phase TEXT,
+    progress TEXT,
+    checkpoint TEXT,
+    outcome TEXT,
+    event_error TEXT,
+    delivery INTEGER NOT NULL DEFAULT 0,
+    worker_pid INTEGER,
+    worker_token TEXT,
+    event_offset INTEGER NOT NULL DEFAULT 0,
+    stdout_offset INTEGER NOT NULL DEFAULT 0,
+    stderr_offset INTEGER NOT NULL DEFAULT 0,
+    unsatisfied_edges INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS jobs_by_state ON jobs(state, slot, seq);
+CREATE INDEX IF NOT EXISTS jobs_by_continues ON jobs(continues, seq);
+CREATE INDEX IF NOT EXISTS jobs_by_request ON jobs(request, seq);
+CREATE INDEX IF NOT EXISTS jobs_by_run_key ON jobs(json_extract(data, '$.run_key'));
+CREATE TABLE IF NOT EXISTS edges (
+    job TEXT NOT NULL REFERENCES jobs(id),
+    parent TEXT NOT NULL,
+    publication TEXT NOT NULL,
+    satisfied INTEGER NOT NULL DEFAULT 0,
+    authenticated_completion INTEGER NOT NULL DEFAULT 0,
+    binding TEXT,
+    PRIMARY KEY (job, parent, publication)
+);
+CREATE INDEX IF NOT EXISTS edges_by_parent ON edges(parent, publication);
+CREATE TABLE IF NOT EXISTS publications (
+    job TEXT NOT NULL REFERENCES jobs(id),
+    key TEXT NOT NULL,
+    PRIMARY KEY (job, key)
+);
+CREATE TABLE IF NOT EXISTS events (
+    cursor INTEGER PRIMARY KEY AUTOINCREMENT,
+    job TEXT NOT NULL REFERENCES jobs(id),
+    project TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    data TEXT NOT NULL,
+    time REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS project_event_cursor ON events(project, cursor);
+CREATE INDEX IF NOT EXISTS job_event_kind ON events(job, kind, cursor);
+CREATE TABLE IF NOT EXISTS submissions (
+    id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, response TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS records (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS policy (
+    slot TEXT PRIMARY KEY,
+    capacity INTEGER NOT NULL CHECK (capacity > 0)
+);
+INSERT OR IGNORE INTO policy VALUES ('compute', 4), ('light', 1);
+CREATE TABLE IF NOT EXISTS memory_limit (
+    singleton INTEGER PRIMARY KEY CHECK (singleton=1),
+    bytes INTEGER NOT NULL CHECK (bytes > 0)
+);
+CREATE TABLE IF NOT EXISTS memory_claims (
+    asked INTEGER PRIMARY KEY AUTOINCREMENT,
+    job TEXT NOT NULL UNIQUE REFERENCES jobs(id),
+    delivery INTEGER NOT NULL,
+    claim INTEGER NOT NULL,
+    need INTEGER NOT NULL,
+    least INTEGER NOT NULL,
+    device_limit INTEGER,
+    granted INTEGER
+);
+CREATE TABLE IF NOT EXISTS live_evaluations (
+    evaluation TEXT NOT NULL REFERENCES jobs(id),
+    producer TEXT NOT NULL REFERENCES jobs(id),
+    delivery INTEGER NOT NULL,
+    PRIMARY KEY (evaluation, producer, delivery),
+    UNIQUE (producer, delivery)
+);
+CREATE TABLE IF NOT EXISTS deferred_reuses (
+    job TEXT PRIMARY KEY REFERENCES jobs(id),
+    attempt TEXT NOT NULL REFERENCES jobs(id),
+    receipt TEXT NOT NULL,
+    policy TEXT NOT NULL CHECK (policy IN ('selected','automatic','prerequisite','unconfirmed')),
+    threshold_seconds REAL NOT NULL CHECK (threshold_seconds >= 0),
+    roots TEXT NOT NULL,
+    confirmed INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS held_outputs (
+    store_id TEXT NOT NULL,
+    request TEXT NOT NULL,
+    job TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    PRIMARY KEY (store_id, request)
+);
+CREATE INDEX IF NOT EXISTS held_outputs_by_digest ON held_outputs(sha256);
+CREATE TABLE IF NOT EXISTS viewer_holds (
+    store_id TEXT NOT NULL,
+    request TEXT NOT NULL,
+    renewed REAL NOT NULL,
+    PRIMARY KEY (store_id, request)
+);
+CREATE TABLE IF NOT EXISTS session_stream (
+    singleton INTEGER PRIMARY KEY CHECK (singleton=1), session_id TEXT NOT NULL, id TEXT NOT NULL
+);
+"""
+"""The tables a release before the ladder created at every open, and the venue's stream table, which it created
+on a venue Host only."""
+
+
+def _columns(db: sqlite3.Connection, table: str) -> set[str]:
+    return {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+
+
+def _has_table(db: sqlite3.Connection, name: str) -> bool:
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
+def _dump(value) -> str:
+    return json.dumps(value, separators=(",", ":"), allow_nan=False)
+
+
+def _store_id(launch: dict) -> str | None:
+    """The identity of the Store a managed launch writes to, made for a Store directory that has none."""
+    if launch["warm_entrypoint"] not in MANAGED_ENTRYPOINTS and launch["payload"].get("canonical_request") is None:
+        return None
+    root = launch["payload"].get("manifest_root")
+    if not isinstance(root, str) or not Path(root).is_absolute():
+        raise ValueError("Managed jobs require an explicit Store.")
+    store = ImmutableArtifactBlobProvider(root)
+    store_id = store.read_store_id()
+    if store_id is None and store.root.is_dir():
+        return store.store_id
+    return store_id
+
+
+def _job_keys(db: sqlite3.Connection) -> None:
+    if "store_id" in _columns(db, "jobs"):
+        return
+    db.execute("ALTER TABLE jobs ADD COLUMN store_id TEXT")
+    db.execute("ALTER TABLE jobs ADD COLUMN preexisting_collision INTEGER NOT NULL DEFAULT 0")
+    seen = set()
+    for job, request, launch in db.execute(f"SELECT id, request, launch FROM jobs WHERE state IN {_LIVE} ORDER BY seq").fetchall():
+        try:
+            store_id = _store_id(json.loads(launch))
+        except (OSError, ValueError):
+            # The bound location can be missing or damaged after an upgrade.
+            continue
+        if store_id is None:
+            continue
+        db.execute(
+            "UPDATE jobs SET store_id=?, preexisting_collision=? WHERE id=?", (store_id, (store_id, request) in seen, job),
+        )
+        seen.add((store_id, request))
+    db.execute("DROP INDEX IF EXISTS one_live_job")
+
+
+def _train_entries(db: sqlite3.Connection) -> None:
+    if "train_entry" in _columns(db, "jobs"):
+        return
+    db.execute("ALTER TABLE jobs ADD COLUMN train_entry TEXT")
+    db.execute("ALTER TABLE jobs ADD COLUMN train_entry_error TEXT")
+    db.execute(
+        """UPDATE jobs SET train_entry=json_extract(outcome, '$.store_job_entry')
+           WHERE json_type(outcome, '$.store_job_entry') IS NOT NULL"""
+    )
+
+
+def _progress(db: sqlite3.Connection) -> None:
+    """Rewrite a Train's progress recorded as updates done out of a total as the one progress record."""
+    def old(column: str) -> str:
+        return f"json_type({column}, '$.completed_updates') IS NOT NULL AND json_type({column}, '$.fraction') IS NULL"
+
+    def rewritten(column: str) -> str:
+        done, total = f"json_extract({column}, '$.completed_updates')", f"json_extract({column}, '$.total_updates')"
+        return f"""json_set(json_remove({column}, '$.completed_updates', '$.total_updates'),
+            '$.fraction', CASE WHEN {total} > 0 THEN min(1.0, 1.0 * {done} / {total}) ELSE 0.0 END,
+            '$.completed', {done}, '$.total', {total})"""
+
+    if db.execute(f"SELECT 1 FROM jobs WHERE {old('progress')} LIMIT 1").fetchone() is None:
+        return
+    db.execute(f"UPDATE jobs SET progress={rewritten('progress')} WHERE {old('progress')}")
+    db.execute(f"UPDATE events SET data={rewritten('data')} WHERE kind='progress' AND {old('data')}")
+
+
+def _deferred_reuses(db: sqlite3.Connection) -> None:
+    """Rebuild a reservation table of an earlier form, keeping its reservations with the source roots of their
+    projections, and drop the projections."""
+    columns = _columns(db, "deferred_reuses")
+    if "roots" in columns:
+        return
+    threshold = "threshold_seconds" if "threshold_seconds" in columns else "quick_seconds"
+    confirmed = "d.confirmed" if "confirmed" in columns else "0"
+    run_script(db, f"""
+ALTER TABLE deferred_reuses RENAME TO deferred_reuses_before;
+DROP INDEX IF EXISTS reuse_projection;
+CREATE TABLE deferred_reuses (
+    job TEXT PRIMARY KEY REFERENCES jobs(id),
+    attempt TEXT NOT NULL REFERENCES jobs(id),
+    receipt TEXT NOT NULL,
+    policy TEXT NOT NULL CHECK (policy IN ('selected','automatic','prerequisite','unconfirmed')),
+    threshold_seconds REAL NOT NULL CHECK (threshold_seconds >= 0),
+    roots TEXT NOT NULL,
+    confirmed INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO deferred_reuses(job, attempt, receipt, policy, threshold_seconds, roots, confirmed)
+SELECT d.job, d.attempt, d.receipt, CASE d.policy WHEN 'unconfirmed_train' THEN 'unconfirmed' ELSE d.policy END,
+d.{threshold}, COALESCE(json_extract(p.observation, '$.roots'), '{{}}'), {confirmed}
+FROM deferred_reuses_before d LEFT JOIN deferred_projections p ON p.id=d.projection;
+DROP TABLE deferred_reuses_before;
+DROP TABLE deferred_projections;
+""")
+
+
+def _submissions(db: sqlite3.Connection) -> Iterator[dict]:
+    for (response,) in db.execute("SELECT response FROM submissions ORDER BY rowid").fetchall():
+        yield json.loads(response)
+
+
+def _attempt_addresses(db: sqlite3.Connection) -> None:
+    """Fill the address record from the submissions recorded before it: the jobs a submission gave each authored
+    address, when the job belongs to its project and Store and was made for the run's request."""
+    if _has_table(db, "attempt_addresses"):
+        return
+    db.execute("""CREATE TABLE attempt_addresses (
+        project TEXT NOT NULL, root TEXT NOT NULL, address TEXT NOT NULL, job TEXT NOT NULL REFERENCES jobs(id),
+        PRIMARY KEY (project, root, address, job)
+    ) WITHOUT ROWID""")
+    for response in _submissions(db):
+        record = response["record"]
+        project, root = record.get("project"), (record.get("command") or {}).get("store")
+        if project is None or root is None:
+            continue
+        by_address: dict[str, set[str]] = {}
+        for item in response.get("items", ()):
+            if item.get("job_id") is not None and item.get("run_key") is not None:
+                by_address.setdefault(item["run_key"], set()).add(item["job_id"])
+        candidates = []
+        for address, run in (record.get("runs") or {}).items():
+            jobs = set(by_address.get(address, ()))
+            if run.get("reused_job_id") is not None:
+                jobs.add(run["reused_job_id"])
+            candidates.extend((address, job, run.get("request_id")) for job in jobs)
+        if candidates:
+            db.execute(
+                """INSERT OR IGNORE INTO attempt_addresses(project, root, address, job)
+                   SELECT ?, ?, json_extract(c.value, '$[0]'), j.id
+                   FROM json_each(?) c JOIN jobs j ON j.id = json_extract(c.value, '$[1]')
+                   WHERE j.project=? AND j.request = json_extract(c.value, '$[2]') AND json_extract(j.data, '$.manifest_root')=?""",
+                (project, root, _dump(candidates), project, root),
+            )
+
+
+def _address_requests(db: sqlite3.Connection) -> None:
+    """Fill the record of each address's current request, and the actor of each job admitted before jobs carried one,
+    from the submissions recorded before it, in the order they were accepted."""
+    if _has_table(db, "address_requests"):
+        return
+    db.execute("""CREATE TABLE address_requests (
+        project TEXT NOT NULL, root TEXT NOT NULL, address TEXT NOT NULL, request TEXT NOT NULL,
+        PRIMARY KEY (project, root, address)
+    ) WITHOUT ROWID""")
+    for response in _submissions(db):
+        record = response["record"]
+        project, root = record.get("project"), (record.get("command") or {}).get("store")
+        if project is not None and root is not None and (runs := record.get("runs")):
+            db.execute(
+                """INSERT INTO address_requests(project, root, address, request)
+                   SELECT ?, ?, key, json_extract(value, '$.request_id') FROM json_each(?)
+                   WHERE json_extract(value, '$.request_id') IS NOT NULL
+                   ON CONFLICT(project, root, address) DO UPDATE SET request=excluded.request""",
+                (project, root, _dump(runs)),
+            )
+        if (actor := record.get("actor")) is not None:
+            db.executemany(
+                "UPDATE jobs SET data=json_set(data, '$.actor', json(?)) WHERE id=?",
+                (
+                    (_dump(actor), item["job_id"]) for item in response.get("items", ())
+                    if item.get("disposition") == "admitted" and item.get("job_id") is not None
+                ),
+            )
+
+
+def _completion_edges(db: sqlite3.Connection) -> None:
+    if "authenticated_completion" not in _columns(db, "edges"):
+        db.execute("ALTER TABLE edges ADD COLUMN authenticated_completion INTEGER NOT NULL DEFAULT 0")
+        db.execute("ALTER TABLE edges ADD COLUMN binding TEXT")
+
+
+_DEPENDENCY_ENDED = {
+    "outcome": "blocked",
+    "error": {"code": "dependency_ended", "message": "A prerequisite ended before satisfying this job."},
+}
+
+
+def _unsatisfied_edges(db: sqlite3.Connection, now: float) -> None:
+    """Count each job's unsatisfied edges, and block the queued jobs whose prerequisite ended before the count was
+    kept, then the jobs waiting on those."""
+    if "unsatisfied_edges" in _columns(db, "jobs"):
+        return
+    db.execute("ALTER TABLE jobs ADD COLUMN unsatisfied_edges INTEGER NOT NULL DEFAULT 0")
+    db.execute(
+        """UPDATE jobs SET unsatisfied_edges=(SELECT count(*) FROM edges WHERE job=jobs.id AND NOT satisfied)
+           WHERE id IN (SELECT job FROM edges WHERE NOT satisfied)"""
+    )
+    pending = [
+        (parent, False) for (parent,) in db.execute(
+            f"""SELECT DISTINCT e.parent FROM edges e JOIN jobs p ON p.id=e.parent JOIN jobs c ON c.id=e.job
+                WHERE NOT e.satisfied AND NOT e.authenticated_completion AND p.state IN {_TERMINAL} AND c.state='queued'"""
+        ).fetchall()
+    ]
+    while pending:
+        parent, through_completions = pending.pop()
+        waiting = db.execute(
+            f"""SELECT DISTINCT jobs.id, jobs.project FROM edges JOIN jobs ON jobs.id=edges.job
+                WHERE edges.parent=? AND NOT edges.satisfied AND jobs.state='queued'
+                {"" if through_completions else "AND NOT edges.authenticated_completion"}""",
+            (parent,),
+        ).fetchall()
+        for job, project in waiting:
+            if db.execute(
+                "UPDATE jobs SET state='blocked', outcome=? WHERE id=? AND outcome IS NULL", (_dump(_DEPENDENCY_ENDED), job),
+            ).rowcount:
+                db.execute("DELETE FROM deferred_reuses WHERE job=?", (job,))
+                db.execute(
+                    "INSERT INTO events(job, project, kind, data, time) VALUES (?,?,'terminal',?,?)",
+                    (job, project, _dump(_DEPENDENCY_ENDED), now),
+                )
+                pending.append((job, True))
+
+
+_STEP_1_INDEXES = f"""
+CREATE UNIQUE INDEX IF NOT EXISTS one_live_job_by_store ON jobs(store_id, request)
+WHERE state IN {_LIVE} AND store_id IS NOT NULL AND NOT preexisting_collision;
+CREATE UNIQUE INDEX IF NOT EXISTS one_live_job_by_project ON jobs(project, request)
+WHERE state IN {_LIVE} AND store_id IS NULL;
+CREATE INDEX IF NOT EXISTS jobs_by_store ON jobs(store_id, request, state, seq);
+CREATE INDEX IF NOT EXISTS jobs_ready ON jobs(slot, seq) WHERE state='queued' AND unsatisfied_edges=0;
+CREATE TRIGGER IF NOT EXISTS edge_added AFTER INSERT ON edges WHEN NOT NEW.satisfied BEGIN
+    UPDATE jobs SET unsatisfied_edges=unsatisfied_edges+1 WHERE id=NEW.job;
+END;
+CREATE TRIGGER IF NOT EXISTS edge_satisfied AFTER UPDATE OF satisfied ON edges WHEN NEW.satisfied<>OLD.satisfied BEGIN
+    UPDATE jobs SET unsatisfied_edges=unsatisfied_edges + CASE WHEN NEW.satisfied THEN -1 ELSE 1 END WHERE id=NEW.job;
+END;
+"""
+
+
+def _step_1(db: sqlite3.Connection) -> None:
+    """Carry a database of any release before the ladder: the tables it may lack, then each of its upgrades, which
+    that release checked for at every open."""
+    run_script(db, _BEFORE_LADDER)
+    _job_keys(db)
+    _train_entries(db)
+    _progress(db)
+    _deferred_reuses(db)
+    _attempt_addresses(db)
+    _address_requests(db)
+    _completion_edges(db)
+    _unsatisfied_edges(db, time.time())
+    run_script(db, _STEP_1_INDEXES)
+
+
+STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (_step_1,)
+"""Step `n` carries a database from version `n - 1` to version `n`."""
+
+VERSION = len(STEPS)
+
+
+def _version(db: sqlite3.Connection) -> int:
+    return db.execute("PRAGMA user_version").fetchone()[0]
+
+
+def _unknown(version: int) -> HostError:
+    return HostError(
+        "host_database_unknown",
+        f"The Host database is at version {version}, and this release reads version {VERSION}; a newer release wrote it.",
+    )
+
+
+def prepare(db: sqlite3.Connection, schema: str) -> None:
+    """Bring the Host database on `db` to `VERSION`: create it from `schema` when it holds no jobs table, or carry
+    it through the steps after its version. Refuses a version this code does not know and any failure of a step."""
+    version = _version(db)
+    if version == VERSION:
+        return
+    if version > VERSION:
+        raise _unknown(version)
+    if version == 0 and not _has_table(db, "jobs"):
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            run_script(db, schema)
+            db.execute(f"PRAGMA user_version={VERSION}")
+        return
+    for number in range(version + 1, VERSION + 1):
+        try:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                STEPS[number - 1](db)
+                db.execute(f"PRAGMA user_version={number}")
+        except Exception as error:  # noqa: BLE001 -- a step reads what an earlier release stored
+            raise HostError(
+                "host_database_unconvertible",
+                f"Converting the Host database to version {number} failed: {error}",
+            ) from error
+
+
+def require_current(db: sqlite3.Connection) -> None:
+    """Refuse a Host database that is not at `VERSION`; a reader does not convert it."""
+    version = _version(db)
+    if version > VERSION:
+        raise _unknown(version)
+    if version < VERSION:
+        raise HostError(
+            "host_database_unconverted",
+            f"The Host database is at version {version}; the Host converts it to version {VERSION} when it next starts.",
+        )

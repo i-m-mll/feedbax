@@ -23,24 +23,6 @@ import time
 from feedbax._atomic import sync_directory
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, content_object_relative_path
 
-HELD_SCHEMA = """
-CREATE TABLE IF NOT EXISTS held_outputs (
-    store_id TEXT NOT NULL,
-    request TEXT NOT NULL,
-    job TEXT NOT NULL,
-    sha256 TEXT NOT NULL,
-    size INTEGER NOT NULL,
-    PRIMARY KEY (store_id, request)
-);
-CREATE INDEX IF NOT EXISTS held_outputs_by_digest ON held_outputs(sha256);
-CREATE TABLE IF NOT EXISTS viewer_holds (
-    store_id TEXT NOT NULL,
-    request TEXT NOT NULL,
-    renewed REAL NOT NULL,
-    PRIMARY KEY (store_id, request)
-);
-"""
-
 HELD_DIRECTORY = "held"
 """The directory under a Host root that holds the outputs Stores do not keep."""
 
@@ -108,7 +90,6 @@ class HeldOutputs:
         self.db = db
         self.root = root
         self.clock = clock
-        self.db.executescript(HELD_SCHEMA)
         self.changed = True
         """Whether a job ended, a run was dismissed, a viewer hold lapsed or the Host started since the last
         `release`."""

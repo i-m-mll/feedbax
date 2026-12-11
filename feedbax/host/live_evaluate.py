@@ -18,15 +18,6 @@ from feedbax.persistence.canonical_train import ResolvedTrainBinding, train_atte
 
 PLACEMENT_EVENT = "evaluation_placement"
 DELEGATION_EVENT = "evaluation_delegated"
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS live_evaluations (
-    evaluation TEXT NOT NULL REFERENCES jobs(id),
-    producer TEXT NOT NULL REFERENCES jobs(id),
-    delivery INTEGER NOT NULL,
-    PRIMARY KEY (evaluation, producer, delivery),
-    UNIQUE (producer, delivery)
-);
-"""
 
 
 def assigned_evaluation(db: sqlite3.Connection, producer: sqlite3.Row, delivery: int) -> sqlite3.Row | None:
