@@ -45,6 +45,7 @@ from feedbax.training.methods import TrainingMethodDeclaration, TrainingMethodRe
 from feedbax.studio.authoring import project_train_fields
 from feedbax.studio.selection import StoredEdit, TrainSelection
 from feedbax.contracts.matrix_core import apply_override_patches
+from feedbax.jobs import JobService
 from feedbax.web.api import jobs
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
@@ -52,6 +53,7 @@ from tests.support import external_method_witness
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.event_stream import frames_until
 from tests.support.hang import HANG_SECONDS
+from tests.support.host import job_row, token
 from tests.support.saved_project import save_project
 from tests.support.studio_edits import prepared, store_edit
 from tests.support.application_registry import application_registries
@@ -811,6 +813,45 @@ def test_in_flight_plan_keeps_the_revision_it_loaded(study, monkeypatch):
         == 4
     )
     assert _read_plan(client, root, changed, selected) == current
+
+
+def test_an_admission_keeps_no_reader_waiting_and_submits_the_revision_saved_while_it_decided(study, inline_host):
+    """Catches an admission that holds its project's lock while it compiles and decides, so that a read of the project
+    waits for it, or that submits the plan of a revision a save replaced meanwhile."""
+    _, client = study
+    opened = _read(client)
+    folders = client.app.state.project_folders
+    reviewed = folders.read_plan("reach", revision=opened["revision"])
+    decided = Event()
+    release = Event()
+    admission_plan = folders.admission_plan
+
+    def pause_first(*args, **kwargs):
+        plan = admission_plan(*args, **kwargs)
+        if not decided.is_set():
+            decided.set()
+            assert release.wait(HANG_SECONDS)
+        return plan
+
+    folders.admission_plan = pause_first
+    jobs = JobService(inline_host, application_registries())
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        admission = pool.submit(
+            jobs.admit_plan, folders, reviewed, run_keys=(RunKey("default", "fit", "seed=10"),), token=token("unlocked"),
+        )
+        try:
+            assert decided.wait(HANG_SECONDS)
+            assert _read(client)["revision"] == opened["revision"]
+            saved = _patch(client, opened["revision"], 3)
+            assert saved.status_code == 200, saved.text
+        finally:
+            release.set()
+        (item,) = admission.result(timeout=HANG_SECONDS).items
+
+    revision = _read(client)["revision"]
+    assert item.disposition == "admitted"
+    assert revision != opened["revision"]
+    assert job_row(inline_host, item.job_id)["data"]["revision"] == revision
 
 
 @pytest.mark.parametrize("source_first", [False, True])

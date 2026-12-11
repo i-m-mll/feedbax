@@ -1915,12 +1915,12 @@ def test_a_run_compiles_and_checks_its_steps_and_what_they_read(run, route, tmp_
 
     locked: set[str] = set()
 
-    def admit(self, token, candidates, record, *, current, **_):
-        locked.update(row.key.step for row in current.plan.rows)
+    def admit(self, token, folders, decide, **_):
+        locked.update(row.key.step for row in decide().current.plan.rows)
         raise Admitted
 
     monkeypatch.setattr(JobService, "_retry", lambda *_, **__: None)
-    monkeypatch.setattr(JobService, "_admit_with_reuse", admit)
+    monkeypatch.setattr(JobService, "_admit_decided", admit)
     session = CompileSession.__init__
     monkeypatch.setattr(CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}))
     with studio(tmp_path, SMALL) as (client, store, revision):
@@ -1972,8 +1972,10 @@ def test_admitting_a_train_waits_for_the_steps_that_read_it_and_a_refused_train_
     locked: set[str] = set()
     catalogs: dict[str, list[int]] = {}
 
-    def admit(self, token, candidates, record, *, current, **_):
-        locked.update(row.key.step for row in current.plan.rows)
+    def admit(self, token, folders, decide, **_):
+        decision = decide()
+        candidates = decision.candidates
+        locked.update(row.key.step for row in decision.current.plan.rows)
         catalogs.update({
             item.run_key: item.job().launch.payload.get("checkpoint_catalog", [])
             for item in candidates if isinstance(item, _Candidate) and item.request.startswith("train:")
@@ -1981,7 +1983,7 @@ def test_admitting_a_train_waits_for_the_steps_that_read_it_and_a_refused_train_
         raise Admitted
 
     monkeypatch.setattr(JobService, "_retry", lambda *_, **__: None)
-    monkeypatch.setattr(JobService, "_admit_with_reuse", admit)
+    monkeypatch.setattr(JobService, "_admit_decided", admit)
     session = CompileSession.__init__
     monkeypatch.setattr(CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}))
 
@@ -2048,7 +2050,8 @@ def test_a_command_holds_the_background_compile_until_it_has_answered(tmp_path, 
     class Admitted(Exception):
         pass
 
-    def admit(*_, **__):
+    def admit(self, token, folders, decide, **_):
+        decide()
         raise Admitted
 
     save_project(tmp_path / "branching", branching())
@@ -2070,7 +2073,7 @@ def test_a_command_holds_the_background_compile_until_it_has_answered(tmp_path, 
 
         monkeypatch.setattr(phases.Phases, "mark", marked)
         monkeypatch.setattr(JobService, "_retry", lambda *_, **__: None)
-        monkeypatch.setattr(JobService, "_admit_with_reuse", admit)
+        monkeypatch.setattr(JobService, "_admit_decided", admit)
         with pytest.raises(Admitted):
             command(state, "run", ".", "velocity", "--start-long", cwd=tmp_path / "branching")
     assert during and during <= asked, during
