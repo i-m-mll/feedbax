@@ -52,13 +52,13 @@ _WAITING_OPERATIONS = {"events", "job_log", "shutdown"}
 READERS = 4
 _READS = {
     "jobs_snapshot", "touched_requests", "jobs", "submissions", "address_requests", "record_get", "record_get_many",
-    "checkpoint_producer",
+    "checkpoint_producer", "output_facts",
     "stopped_checkpoint", "checkpoint_for_export", "job_events", "job_frame", "job_log",
 }
 # Session operations answered before the caller authenticates.
 _UNAUTHENTICATED = {"session_epoch", "adopt_session", "recover_session_close"}
 _SESSION_READS = {
-    "ping", "events", "jobs_snapshot", "touched_requests", "stopped_checkpoint", "checkpoint_producer", "jobs", "submissions",
+    "ping", "events", "jobs_snapshot", "touched_requests", "stopped_checkpoint", "checkpoint_producer", "output_facts", "jobs", "submissions",
     "address_requests", "record_get", "record_get_many", "checkpoint_for_export", "job_frame", "job_log",
 }
 
@@ -318,17 +318,21 @@ class Host:
             "stop_file": directory / "stop",
         }
 
-    def _delete_scratch(self, job_id: str) -> None:
+    def _delete_worker_files(self, job_id: str) -> None:
+        """Delete what a terminal job's workers wrote for the Host to read or for themselves: each delivery's scratch
+        and event file. Its log stays."""
         for scratch in (self.deliveries / job_id).glob("*/scratch"):
             shutil.rmtree(scratch)
+        for events in (self.deliveries / job_id).glob("*/events.jsonl"):
+            events.unlink()
 
     def _settle_custody(self, store: Store) -> None:
-        """At start, on the writer thread: delete the scratch of every terminal job and make the held outputs equal to
-        their records."""
+        """At start, on the writer thread: delete the worker files of every terminal job and make the held outputs
+        equal to their records."""
         terminal = {row["id"] for row in store.db.execute(f"SELECT id FROM jobs WHERE state IN {TERMINAL}")}
         for directory in self.deliveries.iterdir():
             if directory.name in terminal:
-                self._delete_scratch(directory.name)
+                self._delete_worker_files(directory.name)
         store.held.reconcile()
 
     def _profile(self, launch: dict, slot: str, runtime_owner: str | None = None) -> tuple[str, dict]:
@@ -916,7 +920,7 @@ class Host:
         live = {row["id"] for row in self.store.active()}
         for row in active:
             if row["id"] not in live and self.store.get(row["id"])["state"] in TERMINAL_STATES:
-                self._delete_scratch(row["id"])
+                self._delete_worker_files(row["id"])
         if self.store.held.due():
             self.store.held.release()
         for worker in self.workers.values():

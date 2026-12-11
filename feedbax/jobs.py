@@ -26,6 +26,7 @@ from feedbax._secure_fs import (
 )
 from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
+from feedbax.contracts import outputs
 from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.worker_environment import FORWARDED_KEYS
@@ -74,7 +75,7 @@ from feedbax.contracts.project_resolution import ProjectDiagnostic
 from feedbax.contracts.request_identity import DecodedRequest, decode_request
 from feedbax.contracts.receipt_validity import InputDifference, ReceiptValidity, VersionNotice
 from feedbax.contracts.effective_success import (
-    EvaluationSubjectValue, ExcludedProduct, HeldTrainSubject, MetricExclusion, NotKeptProduct, TerminalTrainSubject,
+    BoundMember, EvaluationClosure, EvaluationSubjectValue, ExcludedProduct, HeldTrainSubject, MetricExclusion, NotKeptProduct, TerminalTrainSubject,
 )
 from feedbax.contracts.request_refs import (
     BatchMember, BatchSetMember, BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, RequestId, RequestKind,
@@ -95,6 +96,8 @@ from feedbax.orchestration.targets import TargetRegistry
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.evidence import EvidenceSegment
+from feedbax.contracts.refusal import Refusal, UpdateNotSaved
+from feedbax.persistence.outputs import Bound, HostFacts, Pending, Read, Updates, bound_member, gap_closure, resolve
 from feedbax.persistence.store_damage import inspect_without_recording
 from feedbax.result_accounts import EvaluationDetail, ResultView, is_collected_train, project_best_subject
 from feedbax.application.bundle import ApplicationRegistryBundle
@@ -479,7 +482,7 @@ class PlanJobReader:
             raise ValueError("Launch differs from the canonical Evaluate request.")
         params, checkpoint = check_rollout_request(decoded.spec, decoded.inputs)
         if isinstance(checkpoint, ProductRef) and checkpoint.request_id in plan.requests:
-            if checkpoint.request_id.partition(":")[0] not in {"train", "synthesize"}:
+            if not outputs.produces_model(outputs.kind_of(checkpoint.request_id)):
                 raise CannotRun("/inputs/subject", "Managed Evaluate needs a model product from resolved trial documents.")
         return params, checkpoint
 
@@ -1061,7 +1064,7 @@ class JobService(PlanJobReader):
                         items[name] = _rejected(name, f"cannot_run {problem.path}: {problem.detail}")
                         continue
                     try:
-                        candidate = self._light_candidate(project, current.plan, view, build, row, node, items, pins)
+                        candidate = self._light_candidate(project, current.plan, view, build, row, node, items)
                     except (ValueError, KeyError) as error:
                         items[name] = _rejected(name, f"cannot_run {error}")
                         continue
@@ -1173,16 +1176,16 @@ class JobService(PlanJobReader):
     def _light_candidate(
         self, project: str, plan: ProjectPlan, view: ResultView, build: SharedBuild,
         row: PlannedRow, node: PlannedRun | PlannedElement, items: Mapping[str, AdmissionItem | _Candidate],
-        pins: _HeldPins,
     ) -> _Candidate:
-        store = view.store
         if isinstance(row, PlannedRun) and (problem := row.admission_problem) is not None:
             raise ValueError(f"{problem.path}: {problem.detail}")
         job_id = uuid4().hex
         parents = {}
         excluded = {}
         retained = {}
-        held = None
+        checkpoints: tuple[BoundMember, ...] = ()
+        closure = None
+        awaited = None
         for role, bindings in planned_input_groups(node).items():
             for binding in bindings:
                 reference = binding.member.reference
@@ -1190,36 +1193,38 @@ class JobService(PlanJobReader):
                     continue
                 source = binding.element or binding.producer
                 candidate = items.get(plan_attempt_key(source)) if source is not None else None
-                exact = (
-                    _HeldInput(role, reference.request_id, (
+                if reference.role == "checkpoint" and isinstance(reference.select, (BatchMember, UpdateSeriesMember)):
+                    series = isinstance(reference.select, UpdateSeriesMember)
+                    read = _CheckpointRead(role, binding.member.key, reference.request_id, (
                         reference.select.updates if isinstance(reference.select, UpdateSeriesMember)
                         else (reference.select.batch,)
-                    ))
-                    if reference.role == "checkpoint" and isinstance(reference.select, (BatchMember, UpdateSeriesMember))
-                    else None
-                )
-                exact_checkpoint = exact is not None
-                if candidate is None and exact_checkpoint:
-                    anchor = self._checkpoint_producer(project, store.root, reference.request_id)
-                else:
-                    anchor = self._product_anchor(project, view, reference.request_id, candidate, include_success=False)
+                    ), series)
+                    if candidate is not None:
+                        anchor = self._product_anchor(project, view, reference.request_id, candidate, include_success=False)
+                        if anchor is None:
+                            raise ValueError(f"/inputs/{role}: no admitted exact producer for {reference.request_id}.")
+                        parents.setdefault(reference.request_id, Edge(anchor, authenticated_completion=True))
+                        awaited = read
+                        continue
+                    bound = self._resolve_checkpoints(project, view, read)
+                    if isinstance(bound, Edge):
+                        parents.setdefault(reference.request_id, bound)
+                    else:
+                        checkpoints, closure = bound
+                    continue
+                anchor = self._product_anchor(project, view, reference.request_id, candidate, include_success=False)
                 if anchor is None:
-                    if not exact_checkpoint and candidate is None and (ref := view.authored_ref(reference.request_id)) is not None:
+                    if candidate is None and (ref := view.authored_ref(reference.request_id)) is not None:
                         retained[reference.request_id] = ref
                         continue
-                    if exact is not None and candidate is None:
-                        held = pins.pin(exact)
-                        continue
                     absent = excluded.get(reference.request_id)
-                    if absent is None and not exact_checkpoint:
+                    if absent is None:
                         absent = self._planned_metric_exclusion(plan, view, build, reference.request_id)
                     if absent is None:
                         raise ValueError(f"/inputs/{role}: no admitted exact producer for {reference.request_id}.")
                     excluded[reference.request_id] = absent
                     continue
-                parents.setdefault(reference.request_id, Edge(anchor, authenticated_completion=exact_checkpoint))
-                if exact is not None and candidate is not None:
-                    pins.deferred[job_id] = exact
+                parents.setdefault(reference.request_id, Edge(anchor))
 
         name = plan_attempt_key(node.key)
         data = _plan_run_data(name, plan, row)
@@ -1227,9 +1232,36 @@ class JobService(PlanJobReader):
             data["label"] = run_label(plan, row, node)
         return _Candidate(
             name, job_id, node.request_id, data, partial(self._light_job, project, plan, build, node),
-            edges=tuple(parents.values()), excluded=excluded, retained=retained, held=held,
-            keep=node.keep if isinstance(node, PlannedElement) else True,
+            edges=tuple(parents.values()), excluded=excluded, retained=retained, checkpoints=checkpoints,
+            closure=closure, awaited=awaited, keep=node.keep if isinstance(node, PlannedElement) else True,
         )
+
+    def _resolve_checkpoints(
+        self, project: str, view: ResultView, read: _CheckpointRead,
+    ) -> tuple[tuple[BoundMember, ...], EvaluationClosure | None] | Edge:
+        """The checkpoints ``read`` names, bound from the Store with the closure of a series' gaps, or the edge to the
+        job that will publish one; a ``ValueError`` states the input's refusal."""
+        facts = HostFacts.from_json(self.host.output_facts(
+            project=project, manifest_root=str(view.store.root), requests=(read.request,),
+        ))
+        results = resolve(Read(read.request, "checkpoint", Updates(read.updates)), view, facts)
+        gaps = tuple(
+            update for update, result in zip(read.updates, results, strict=True)
+            if read.series and isinstance(result, UpdateNotSaved)
+        )
+        refused = next((
+            result for update, result in zip(read.updates, results, strict=True)
+            if isinstance(result, Refusal) and update not in gaps
+        ), None)
+        if refused is not None:
+            raise ValueError(f"/inputs/{read.role}: {refused.text()}")
+        if (pending := next((result for result in results if isinstance(result, Pending)), None)) is not None:
+            return Edge(pending.job, authenticated_completion=True)
+        closure = gap_closure(view, read.request, gaps, facts) if gaps else None
+        if gaps and (closure is None or len(gaps) == len(read.updates)):
+            unsaved = next(result for result in results if isinstance(result, UpdateNotSaved))
+            raise ValueError(f"/inputs/{read.role}: {unsaved.text()}")
+        return tuple(bound_member(read.key, result) for result in results if isinstance(result, Bound)), closure
 
     def _light_job(
         self, project: str, plan: ProjectPlan, build: SharedBuild, node: PlannedRun | PlannedElement,
@@ -1253,7 +1285,8 @@ class JobService(PlanJobReader):
             input_names=dict(node.input_names) if isinstance(node, PlannedElement) else {},
             project_id=project, manifest_root=Path(store.root),
             request=build.store_request(node.request_id, raw),
-            excluded=dict(candidate.excluded), retained=dict(candidate.retained), held=candidate.held,
+            excluded=dict(candidate.excluded), retained=dict(candidate.retained), checkpoints=candidate.checkpoints,
+            closure=candidate.closure,
             declaration=AdmittedDeclaration.of(operation) if operation is not None else None,
             keep=candidate.keep,
         )
@@ -1761,6 +1794,24 @@ class JobService(PlanJobReader):
                         candidate = replace(
                             candidate, held=held, edges=tuple(edge for edge in candidate.edges if edge is not held_edge),
                         )
+                if (awaited := candidate.awaited) is not None and (awaited_edge := next((
+                    edge for edge in candidate.edges
+                    if edge.authenticated_completion and edge.job_id in reused
+                    and reused[edge.job_id].receipt.request.id == awaited.request
+                ), None)) is not None:
+                    try:
+                        bound = self._resolve_checkpoints(record["project"], view, awaited)
+                    except ValueError as error:
+                        decided.append(_rejected(candidate.run_key, f"cannot_run {error}"))
+                        continue
+                    candidate = replace(
+                        candidate, awaited=None,
+                        edges=tuple(
+                            bound if edge is awaited_edge else edge for edge in candidate.edges
+                            if edge is not awaited_edge or isinstance(bound, Edge)
+                        ),
+                        **({} if isinstance(bound, Edge) else {"checkpoints": bound[0], "closure": bound[1]}),
+                    )
                 if candidate.checkpoint is not None and (start_edge := next((
                     edge for edge in candidate.edges
                     if edge.authenticated_completion and edge.job_id in reused and edge.job_id not in checkpoint_roots
@@ -2839,6 +2890,12 @@ class _Candidate:
     excluded: Mapping[RequestId, ExcludedProduct] = field(default_factory=dict)
     retained: Mapping[RequestId, ContentObjectRef] = field(default_factory=dict)
     held: HeldTrainSubject | None = None
+    checkpoints: tuple[BoundMember, ...] = ()
+    """A light run's exact checkpoint input, bound at admission."""
+    closure: EvaluationClosure | None = None
+    """The closure of the gaps of a light run's checkpoint series, bound at admission."""
+    awaited: _CheckpointRead | None = None
+    """A light run's exact checkpoint input on a Train in the submission, resolved once that Train is reused."""
     terminal: TerminalTrainSubject | None = None
     last_checkpoint: RequestId | None = None
     """The Train whose last checkpoint an Evaluate reads."""
@@ -2933,6 +2990,18 @@ class _VolumeSpace:
             self.draw(path, -size)
         return False
 
+
+
+@dataclass(frozen=True)
+class _CheckpointRead:
+    """An exact-checkpoint input ``key`` on ``role`` that reads ``updates`` of the Train request ``request``: one
+    update, or a series, which records the updates its Train did not save as gaps."""
+
+    role: str
+    key: str
+    request: RequestId
+    updates: tuple[int, ...]
+    series: bool
 
 
 @dataclass(frozen=True)

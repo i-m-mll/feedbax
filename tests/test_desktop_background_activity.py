@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import asyncio
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -32,6 +34,12 @@ from tests.support.desktop_background_activity import _project
 from tests.support.application_registry import application_registries
 
 ACTIVITY = "/_desktop/activity"
+
+
+def _worker_token(host, job: str) -> str:
+    """The token of the worker that served `job`, which the Host checked against the worker's acceptance."""
+    with closing(sqlite3.connect(host.root / "host.sqlite")) as db:
+        return db.execute("SELECT worker_token FROM jobs WHERE id=?", (job,)).fetchone()[0]
 
 
 @pytest.mark.real_process(
@@ -247,12 +255,9 @@ def test_warming_rewarms_idle_host_after_restart(private_host, tmp_path, monkeyp
         item, = submitted.json()["items"]
         assert item["disposition"] == "admitted"
         job = item["job_id"]
-        done = wait_until(lambda: job_row(host, job, "succeeded"))
-        log = host.root / "deliveries" / job / str(done["delivery"]) / "events.jsonl"
-        with log.open() as stream:
-            acceptance = json.loads(stream.readline())
+        wait_until(lambda: job_row(host, job, "succeeded"))
         profile, = replacement
-        assert acceptance == {"kind": "accepted", "data": {"token": profile.parent.name}}
+        assert _worker_token(host, job) == profile.parent.name
 
 
 @pytest.mark.parametrize("desktop_owned", [False, True], ids=["standalone", "desktop-owned"])
@@ -292,11 +297,8 @@ def test_warming_after_restart_keeps_one_idle_worker_for_the_next_train(
         (item,) = submitted.json()["items"]
         job = item["job_id"]
         minimal_worker.release(tmp_path, job)
-        done = wait_until(lambda: job_row(host, job, "succeeded"))
-        log = host.root / "deliveries" / job / str(done["delivery"]) / "events.jsonl"
-        with log.open() as stream:
-            acceptance = json.loads(stream.readline())
-        assert acceptance == {"kind": "accepted", "data": {"token": replacement.parent.name}}
+        wait_until(lambda: job_row(host, job, "succeeded"))
+        assert _worker_token(host, job) == replacement.parent.name
         assert workers() - original == {replacement}, "The pool keeps a worker beside the one that served the Train."
 
 
@@ -308,7 +310,6 @@ def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_pat
     from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
     from feedbax.host import HostError
     from feedbax.host.process import process_group_member_pids
-    from feedbax.host.io import append
     from feedbax.jobs import JobService
     from tests.support.application_registry import new_application_registry_bundle
     from feedbax.host.method_checkpoint import read_method_checkpoint
@@ -357,8 +358,6 @@ def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_pat
             with pytest.raises(HostError, match="No such file"):
                 jobs.host.ping()
             assert not host.address.exists()
-        log = root / "deliveries" / attempt / str(before["delivery"]) / "events.jsonl"
-        append(log, "terminal", {"outcome": "failed"}, sync=True)
         assert host.retire_runtime(runtime, str(release), "interrupt") == {"status": "absent"}
         assert host.ping()["pid"] != owner
         interrupted = job_row(host, attempt, "interrupted")

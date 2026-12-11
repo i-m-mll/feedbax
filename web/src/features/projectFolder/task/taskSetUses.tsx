@@ -1,4 +1,5 @@
 import type { PlanStepView } from '@/features/pipeline/planView';
+import { stepKinds } from '@/generated/studioContracts';
 import type { ProjectEditController } from '../projectEditController';
 import { UseSetItems, type SetAuthoring } from '../setAuthoring';
 import type { TaskSetUses } from './TaskSets';
@@ -14,7 +15,7 @@ export function taskSetUses({ sets, editor, step, setName, open }: {
 }): { edits: TrialSetEdits; uses: TaskSetUses } {
   if (!step) return { edits: { setName }, uses: { open } };
   const id = step.id;
-  const trials = step.kind === 'train' || step.kind === 'evaluate';
+  const trials = stepKinds[step.kind].sets_in_trials;
   return {
     edits: { setName, weigh: (axis) => sets.fieldWeight(id, axis), sample: (axis) => sets.fieldSampling(id, axis) },
     uses: {

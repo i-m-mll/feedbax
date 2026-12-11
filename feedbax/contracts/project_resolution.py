@@ -366,7 +366,8 @@ class PlanFiles(Protocol):
     holds now, under the authority the file readers apply."""
 
     def locate(self, name: str) -> FileRead:
-        """The file a reader reads for ``name``, a path under the project's folder."""
+        """The file a reader reads for ``name``, a path under the project's folder; asked before the reader reads it,
+        so that a change made after is one the caller learns of."""
         ...
 
     def observe(self, file: FileRead) -> FileObservation:
