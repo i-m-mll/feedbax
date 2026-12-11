@@ -80,9 +80,8 @@ class SourceCatalog:
 
     def file_digest(self, source: SourcePath) -> str | None:
         """Read through the name, so a link retargeted since it was resolved is read where it now points."""
-        if self.resolve(source) is None:
+        if self.resolve(source) is None or (path := self._named(source)) is None:
             return None
-        path = self._named(source)
         try:
             metadata = path.stat()
         except FileNotFoundError:

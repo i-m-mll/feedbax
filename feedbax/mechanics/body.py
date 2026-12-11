@@ -15,6 +15,10 @@ from jaxtyping import Array, Float, PRNGKeyArray
 import numpy as np
 
 
+HostOrDevice = Array | np.ndarray
+"""A concrete array: canonical presets are host arrays, sampled ones device arrays."""
+
+
 def canonical_floats(values: float | Sequence, shape: int | tuple[int, ...] | None = None) -> np.ndarray:
     """``values`` as a host array of JAX's default float type, filled to ``shape`` when given.
 
@@ -46,14 +50,14 @@ class BodyPreset(eqx.Module):
         tau_deact: Deactivation time constant in seconds.
     """
 
-    segment_lengths: Float[Array, " n_joints"]
-    segment_masses: Float[Array, " n_joints"]
-    joint_damping: Float[Array, " n_joints"]
-    joint_stiffness: Float[Array, " n_joints"]
-    muscle_pcsa: Float[Array, " n_muscles"]
-    muscle_optimal_fiber_length: Float[Array, " n_muscles"]
-    muscle_tendon_slack_length: Float[Array, " n_muscles"]
-    muscle_moment_arm_magnitudes: Float[Array, "n_muscles n_joints"]
+    segment_lengths: Float[HostOrDevice, " n_joints"]
+    segment_masses: Float[HostOrDevice, " n_joints"]
+    joint_damping: Float[HostOrDevice, " n_joints"]
+    joint_stiffness: Float[HostOrDevice, " n_joints"]
+    muscle_pcsa: Float[HostOrDevice, " n_muscles"]
+    muscle_optimal_fiber_length: Float[HostOrDevice, " n_muscles"]
+    muscle_tendon_slack_length: Float[HostOrDevice, " n_muscles"]
+    muscle_moment_arm_magnitudes: Float[HostOrDevice, "n_muscles n_joints"]
     tau_act: float = 0.01
     tau_deact: float = 0.04
 
@@ -65,22 +69,22 @@ class BodyPresetBounds(eqx.Module):
     defines the uniform sampling range for the corresponding BodyPreset field.
     """
 
-    segment_lengths_min: Float[Array, " n_joints"]
-    segment_lengths_max: Float[Array, " n_joints"]
-    segment_masses_min: Float[Array, " n_joints"]
-    segment_masses_max: Float[Array, " n_joints"]
-    joint_damping_min: Float[Array, " n_joints"]
-    joint_damping_max: Float[Array, " n_joints"]
-    joint_stiffness_min: Float[Array, " n_joints"]
-    joint_stiffness_max: Float[Array, " n_joints"]
-    muscle_pcsa_min: Float[Array, " n_muscles"]
-    muscle_pcsa_max: Float[Array, " n_muscles"]
-    muscle_optimal_fiber_length_min: Float[Array, " n_muscles"]
-    muscle_optimal_fiber_length_max: Float[Array, " n_muscles"]
-    muscle_tendon_slack_length_min: Float[Array, " n_muscles"]
-    muscle_tendon_slack_length_max: Float[Array, " n_muscles"]
-    muscle_moment_arm_magnitudes_min: Float[Array, "n_muscles n_joints"]
-    muscle_moment_arm_magnitudes_max: Float[Array, "n_muscles n_joints"]
+    segment_lengths_min: Float[HostOrDevice, " n_joints"]
+    segment_lengths_max: Float[HostOrDevice, " n_joints"]
+    segment_masses_min: Float[HostOrDevice, " n_joints"]
+    segment_masses_max: Float[HostOrDevice, " n_joints"]
+    joint_damping_min: Float[HostOrDevice, " n_joints"]
+    joint_damping_max: Float[HostOrDevice, " n_joints"]
+    joint_stiffness_min: Float[HostOrDevice, " n_joints"]
+    joint_stiffness_max: Float[HostOrDevice, " n_joints"]
+    muscle_pcsa_min: Float[HostOrDevice, " n_muscles"]
+    muscle_pcsa_max: Float[HostOrDevice, " n_muscles"]
+    muscle_optimal_fiber_length_min: Float[HostOrDevice, " n_muscles"]
+    muscle_optimal_fiber_length_max: Float[HostOrDevice, " n_muscles"]
+    muscle_tendon_slack_length_min: Float[HostOrDevice, " n_muscles"]
+    muscle_tendon_slack_length_max: Float[HostOrDevice, " n_muscles"]
+    muscle_moment_arm_magnitudes_min: Float[HostOrDevice, "n_muscles n_joints"]
+    muscle_moment_arm_magnitudes_max: Float[HostOrDevice, "n_muscles n_joints"]
 
 
 def default_3link_bounds() -> BodyPresetBounds:
@@ -270,7 +274,7 @@ def sample_preset(bounds: BodyPresetBounds, key: PRNGKeyArray) -> BodyPreset:
     """
     keys = jax.random.split(key, 8)
 
-    def uniform(k: PRNGKeyArray, lo: Array, hi: Array) -> Array:
+    def uniform(k: PRNGKeyArray, lo: HostOrDevice, hi: HostOrDevice) -> Array:
         return jax.random.uniform(k, lo.shape, minval=lo, maxval=hi)
 
     return BodyPreset(

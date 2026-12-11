@@ -14,7 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 from jaxtyping import Array, Bool, Float, Int
 
-from feedbax.mechanics.body import BodyPreset, canonical_floats
+from feedbax.mechanics.body import BodyPreset, HostOrDevice, canonical_floats
 
 
 _DEFAULT_6MUSCLE_2LINK_ROUTING: tuple[tuple[bool, ...], ...] = (
@@ -60,7 +60,7 @@ class MuscleAttachmentFrame(NamedTuple):
     """
 
     body: str
-    pos: Float[Array, "3"]
+    pos: Float[HostOrDevice, "3"]
 
 
 class MuscleAttachmentPath(NamedTuple):
@@ -141,7 +141,7 @@ def default_6muscle_2link_topology() -> MuscleTopology:
     )
 
 
-def default_6muscle_2link_moment_arm_magnitudes() -> Float[Array, "6 2"]:
+def default_6muscle_2link_moment_arm_magnitudes() -> Float[np.ndarray, "6 2"]:
     """Canonical unsigned 6-muscle, 2-link moment-arm magnitudes [m].
 
     Rows follow ``default_6muscle_2link_topology``.  Non-spanned joints are
@@ -151,15 +151,15 @@ def default_6muscle_2link_moment_arm_magnitudes() -> Float[Array, "6 2"]:
     return canonical_floats(_DEFAULT_6MUSCLE_2LINK_MOMENT_ARM_MAGNITUDES)
 
 
-def default_6muscle_2link_reference_lengths() -> Float[Array, "6"]:
+def default_6muscle_2link_reference_lengths() -> Float[np.ndarray, "6"]:
     """Canonical musculotendon reference lengths at zero angles [m]."""
     return canonical_floats(_DEFAULT_6MUSCLE_2LINK_REFERENCE_LENGTHS)
 
 
 def signed_moment_arm_matrix(
-    magnitudes: Array,
+    magnitudes: Array | np.ndarray,
     topology: MuscleTopology,
-) -> Float[Array, "n_muscles n_joints"]:
+) -> Float[np.ndarray, "n_muscles n_joints"]:
     """Apply topology signs and routing to unsigned moment-arm magnitudes, on the host.
 
     Args:
@@ -174,21 +174,21 @@ def signed_moment_arm_matrix(
     Raises:
         ValueError: If ``magnitudes`` does not match ``topology``.
     """
-    magnitudes = np.asarray(magnitudes)
+    host = np.asarray(magnitudes)
     expected_shape = (topology.n_muscles, topology.n_joints)
-    if magnitudes.shape != expected_shape:
+    if host.shape != expected_shape:
         raise ValueError(
             "moment arm magnitudes must match topology shape: "
-            f"{magnitudes.shape} != {expected_shape}"
+            f"{host.shape} != {expected_shape}"
         )
     return np.where(
         np.asarray(topology.routing, dtype=bool),
-        magnitudes * np.asarray(topology.sign, dtype=magnitudes.dtype),
+        host * np.asarray(topology.sign, dtype=host.dtype),
         0.0,
     )
 
 
-def default_6muscle_2link_moment_arms() -> Float[Array, "6 2"]:
+def default_6muscle_2link_moment_arms() -> Float[np.ndarray, "6 2"]:
     """Canonical signed 6-muscle, 2-link moment-arm matrix [m]."""
     return signed_moment_arm_matrix(
         default_6muscle_2link_moment_arm_magnitudes(),
@@ -204,8 +204,8 @@ def default_6muscle_2link_muscled_arm_parameters() -> dict[str, Array]:
     musculotendon reference lengths, so its normalized length model matches
     ``TwoLinkArmMuscleGeometry.default_six_muscle()`` divided by ``l0``.
     """
-    moment_arms = default_6muscle_2link_moment_arms().T
-    l0 = default_6muscle_2link_reference_lengths()
+    moment_arms = jnp.asarray(default_6muscle_2link_moment_arms().T)
+    l0 = jnp.asarray(default_6muscle_2link_reference_lengths())
     return {
         "moment_arms": moment_arms,
         "theta0": jnp.zeros_like(moment_arms),
@@ -271,9 +271,9 @@ class MuscleConfig(eqx.Module):
 
     origin_body: tuple[str, ...]
     insertion_body: tuple[str, ...]
-    origin_pos: Float[Array, "n_muscles 3"]
-    insertion_pos: Float[Array, "n_muscles 3"]
-    moment_arms: Float[Array, "n_muscles n_joints"]
+    origin_pos: Float[HostOrDevice, "n_muscles 3"]
+    insertion_pos: Float[HostOrDevice, "n_muscles 3"]
+    moment_arms: Float[HostOrDevice, "n_muscles n_joints"]
     topology: MuscleTopology
 
     @property
@@ -338,9 +338,9 @@ def default_muscle_config(
 
 
 def _attachment_geometry(
-    segment_lengths: Array,
+    segment_lengths: Array | np.ndarray,
     topology: MuscleTopology,
-) -> tuple[tuple[str, ...], tuple[str, ...], Array, Array]:
+) -> tuple[tuple[str, ...], tuple[str, ...], np.ndarray, np.ndarray]:
     """Build canonical local attachment frames for a planar muscle topology."""
     n_joints = topology.n_joints
     n_muscles = topology.n_muscles
@@ -373,7 +373,7 @@ def _attachment_geometry(
     return tuple(origin_body), tuple(insertion_body), origin_pos, insertion_pos
 
 
-def default_6muscle_2link_segment_lengths() -> Float[Array, "2"]:
+def default_6muscle_2link_segment_lengths() -> Float[HostOrDevice, "2"]:
     """Return the canonical segment lengths used by the default two-link plant."""
     from feedbax.mechanics.body import default_2link_bounds
 
