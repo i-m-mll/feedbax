@@ -281,10 +281,8 @@ def test_saved_series_settles_late_partial_and_all_gap_results(inline_host, trai
     try:
         closure_manifest.write_bytes(original + b" ")
         (corrupt,) = jobs.admit_plan(folders, new_plan, run_keys=(empty.key,), token=token("corrupt-closure")).items
-        assert corrupt.disposition == "admitted"
-        rejected = wait_until(lambda: job_row(inline_host, corrupt.job_id, "blocked"))
-        assert rejected["outcome"]["error"]["code"] == "dependency_corrupt"
-        assert rejected["delivery"] == 0
+        # A run manifest that differs from the digest its job receipt recorded is unreadable, refused at admission.
+        assert corrupt.disposition == "rejected" and "receipt cannot be read" in corrupt.reason
     finally:
         closure_manifest.write_bytes(original)
 

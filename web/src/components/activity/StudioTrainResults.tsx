@@ -172,13 +172,12 @@ function TrainMetrics({ project, revision, evaluations, mapRows, rows, row, sele
   const tracks = reads.flatMap(({ key, stage, points, receipt }, index) => {
     const result = objectives[index].data;
     if (!result || objectives[index].isError) return [];
-    const selected = points ? new Map(points.map((point) => [point.publication_cursor, point])) : null;
+    const selected = points ? new Map(points.map((point) => [point.transaction_root_sha256, point])) : null;
     const current: StudioEvaluationObjectiveSeries = selected ? {
       ...result,
       points: result.points.filter(({ checkpoint }) => {
-        const point = selected.get(checkpoint.publication_cursor);
-        return point?.status === 'scored' && point.job_id === checkpoint.job_id
-          && point.transaction_root_sha256 === checkpoint.transaction_root_sha256;
+        const point = selected.get(checkpoint.transaction_root_sha256);
+        return point?.status === 'scored' && point.job_id === checkpoint.job_id;
       }),
     } : result;
     if (receipt && result.receipt && result.receipt.manifest_sha256 !== receipt.manifest_sha256) return [];
