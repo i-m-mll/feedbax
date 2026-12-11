@@ -12,13 +12,10 @@ import time
 import pytest
 
 from feedbax.persistence.liveness import Days, plan_collection
-from feedbax.contracts.artifact_custody import ContentObjectRef, ContentRetentionTarget, ContentRootRecord
+from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.job_bindings import JobBinding
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.model_address import ModelAddress
-from feedbax.contracts.project_sweep import Sweep, model_field_path
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
-from feedbax.host.plan_history import plan_run_key
 from feedbax.jobs import JobService
 from feedbax.persistence import retirement
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, content_object_relative_path
@@ -33,7 +30,7 @@ from feedbax.persistence.store_sync import sync_store
 from feedbax.persistence.trash import Remover
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.commands import backend, command
-from tests.support.host import job_row, token, wait_until, run_rows
+from tests.support.host import run_rows
 from tests.support.project_analyze_plan import _project
 from tests.support.saved_project import save_project
 from tests.support.application_registry import application_registries, new_application_registry_bundle
@@ -55,11 +52,6 @@ class Stores:
     since: float
     until: float
     host_db: Path
-    plan: Path
-    """A Store where one of two Train rows admitted under one plan ran."""
-    plan_both: Path
-    """The same Store after the other row ran too."""
-    plan_attempts: tuple[str, str]
 
 
 def _save(folders: ProjectFolderService, name: str, project, store: Path) -> Path:
@@ -109,38 +101,9 @@ def stores(module_inline_host, tmp_path_factory) -> Stores:
     full = _copy(results, root / "full")
     (rerun,) = _run(jobs, host, folders, "p", "baseline", "rerun")
     rerun_store = _copy(results, root / "rerun")
-    plan_results = root / "plan-results"
-    wide = _project()
-    wide.steps["train"].base.inline["training_config"]["n_batches"] = 2  # type: ignore[union-attr]
-    mass = model_field_path(ModelAddress.model_validate({
-        "composites": [],
-        "element": {"kind": "field", "parent": {"kind": "component", "id": "plant"}, "path": ["fields", "mass"]},
-    }))
-    wide.steps["train"].sweep = Sweep.model_validate({"axes": {"mass": {"values": {
-        name: {"value": value, "patches": {mass: {"value": value}}} for name, value in (("nominal", 1), ("heavy", 2))
-    }}}})
-    _save(folders, "wide", wide, plan_results)
-    plan = folders.read_plan("wide", revision=None)
-    first, second = (row.key for row in plan.plan.rows if row.key.step == "train")
-    # A Store written while admissions recorded every Train row's request in a plan root.
-    plan_store = ImmutableArtifactBlobProvider(plan_results)
-    plan_ref = plan_store.store_object(canonical_json_v2_bytes({
-        "revision": plan.revision, "semantic_root": plan.semantic_root,
-        "requests": {plan_run_key(run.key.variant, run.key.step, run.key.row): run.request_id for run in plan.plan.runs},
-    }))
-    plan_store.register_root(ContentRootRecord(
-        root_id=f"studio-train-plan:{plan_ref.sha256}", root_kind="import",
-        targets=(ContentRetentionTarget(ref_kind="object", object=plan_ref),),
-    ))
-    ran = []
-    for key, stage in ((first, "plan"), (second, "plan-both")):
-        (item,) = jobs.admit_plan(folders, plan, run_keys=(key,), token=token(stage)).items
-        wait_until(lambda job=item.job_id: job_row(host, job, "succeeded"))
-        ran.append(item.job_id)
-        _copy(plan_results, root / stage)
     return Stores(
         root, empty, base_store, full, rerun_store, base_attempts, attempts, rerun, since, until,
-        host.root / "host.sqlite", root / "plan", root / "plan-both", (ran[0], ran[1]),
+        host.root / "host.sqlite",
     )
 
 
@@ -150,8 +113,8 @@ def _store(stores: Stores, stage: Path, tmp_path: Path) -> ImmutableArtifactBlob
 
 def _tree(root: Path) -> dict:
     """The Store's files and their bytes, apart from what a retirement adds and what changes with every write: the
-    journal, the retirement records, the trash, the retention index's generation and the manifest index's bytes,
-    compared by its rows. An index with nothing in it counts as no index."""
+    journal, the retirement records, the trash and the manifest index's bytes, compared by its rows. An index with
+    nothing in it counts as no index."""
     store = ImmutableArtifactBlobProvider(root)
     records = set()
     for name in (root / "refs" / "retired").glob("*") if (root / "refs" / "retired").exists() else ():
@@ -164,11 +127,7 @@ def _tree(root: Path) -> dict:
             or path.name in records
         ):
             continue
-        if relative == "retention/index.json":
-            index = json.loads(path.read_bytes())
-            index.pop("generation")
-            files[relative] = index
-        elif relative == "index/feedbax.sqlite":
+        if relative == "index/feedbax.sqlite":
             connection = sqlite3.connect(path)
             files[relative] = {
                 table: sorted(connection.execute(f"SELECT * FROM {table}"))
@@ -177,13 +136,8 @@ def _tree(root: Path) -> dict:
             connection.close()
         elif not relative.startswith("index/"):
             files[relative] = path.read_bytes()
-    empty = {
-        "retention/index.json": lambda index: not (index["roots"] or index["holds"] or index["leases"]),
-        "index/feedbax.sqlite": lambda tables: not any(tables.values()),
-    }
-    for relative, is_empty in empty.items():
-        if relative in files and is_empty(files[relative]):
-            del files[relative]
+    if "index/feedbax.sqlite" in files and not any(files["index/feedbax.sqlite"].values()):
+        del files["index/feedbax.sqlite"]
     assert store.root == root
     return files
 
@@ -201,9 +155,6 @@ def _same(left: Path, right: Path) -> None:
     missing = sorted(before.keys() - after.keys())
     changed = sorted(key for key in after.keys() & before.keys() if after[key] != before[key])
     detail = {"extra": extra, "missing": missing, "changed": changed}
-    if "retention/index.json" in changed:
-        ids = [{record["root_id"] for record in tree["retention/index.json"]["roots"]} for tree in (after, before)]
-        detail["roots"] = {"extra": sorted(ids[0] - ids[1]), "missing": sorted(ids[1] - ids[0])}
     assert not (extra or missing or changed), detail
 
 
@@ -490,7 +441,6 @@ def test_a_host_database_selects_its_jobs_against_this_store_in_the_window(store
 
 
 def test_writers_cannot_name_an_object_a_retirement_removed(stores, tmp_path):
-    from feedbax.contracts.artifact_custody import ContentRetentionTarget, ContentRootRecord
     from feedbax.contracts.effective_success import Product
     from feedbax.contracts.request_identity import encode_request
     from feedbax.contracts.request_refs import ContentRef
@@ -501,12 +451,6 @@ def test_writers_cannot_name_an_object_a_retirement_removed(stores, tmp_path):
     record = _apply(store, list(stores.base_attempts))
     gone = record.plan.objects[0]
     assert not store.object_path(gone).exists()
-    with pytest.raises((ValueError, OSError)):
-        store.register_root(ContentRootRecord(
-            root_id="late:root", root_kind="import",
-            targets=(ContentRetentionTarget(ref_kind="object", object=gone),),
-        ))
-    assert "late:root" not in {root.root_id for root in retirement._read_index(store).roots}
     committed = _index(store).attempt_refs()
     request = store_request(store, encode_request(report_request("late"), {}))
     product = Product(name="late", content=ContentRef(sha256=gone.sha256, size=gone.size_bytes))
@@ -526,15 +470,10 @@ def _state(root: Path) -> dict:
         path.relative_to(root).as_posix(): path.stat().st_size
         for path in root.rglob("*")
         if path.is_file() and path.relative_to(root).as_posix() != "journal"
-        and not path.relative_to(root).as_posix().startswith(("index/", "retention/"))
-    }
-    index = root / "retention" / "index.json"
-    parts = {
-        f"retention/index.json#{root_id['root_id']}": True
-        for root_id in (json.loads(index.read_bytes())["roots"] if index.exists() else ())
+        and not path.relative_to(root).as_posix().startswith("index/")
     }
     connection = sqlite3.connect(root / "index" / "feedbax.sqlite")
-    parts.update({f"index/feedbax.sqlite#manifests/{row}": True for (row,) in connection.execute("SELECT id FROM manifests")})
+    parts = {f"index/feedbax.sqlite#manifests/{row}": True for (row,) in connection.execute("SELECT id FROM manifests")}
     connection.close()
     return {"files": files, "parts": parts}
 
@@ -584,30 +523,31 @@ def test_the_json_listing_names_exactly_what_an_apply_removes(stores, inline_hos
     }
 
 
-def _plan_root(store: ImmutableArtifactBlobProvider):
-    (record,) = (record for record in retirement._read_index(store).roots if record.root_id.startswith("studio-train-plan:"))
-    (target,) = record.targets
-    return record.root_id, target.object, set(json.loads(store.get_object(target.object))["requests"].values())
+def test_a_record_made_while_the_store_kept_a_retention_index_still_lists(tmp_path):
+    """Caught: a record that names the retention records and import roots an earlier retirement removed fails to
+    read, so `feedbax store retired` cannot show it."""
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    record = {
+        "schema_version": "feedbax.store.retirement.v1", "retired_at": "2026-01-02T03:04:05Z", "source": "retire",
+        "reason": "old", "selectors": ["--attempt a"],
+        "plan": {
+            "attempts": [{
+                "attempt": "a", "request": None, "receipt": None, "scanned": False, "refs": [], "files": [],
+                "retention": ["light-staging:a"], "manifest_rows": [],
+            }],
+            "import_roots": ["studio-train-plan:p"], "objects": [], "damage": [],
+        },
+        "shared": [],
+    }
+    ref = store.store_object(json.dumps(record).encode())
+    assert store.compare_and_swap_ref(
+        f"retired/{ref.sha256}", expected=None,
+        replacement=StoreClosureRef(roots=(ref,)).model_dump(mode="json"),
+    )
 
+    ((name, listed),) = retirement.retirement_records(store)
+    listing = retirement.plan_listing(store, listed.plan, listed.shared)
 
-def test_a_plan_admitted_with_more_rows_than_ran_is_removed_with_the_rows_that_ran(stores, tmp_path):
-    store = _store(stores, stores.plan, tmp_path)
-    key, plan, listed = _plan_root(store)
-    assert len(listed) == 2
-    record = _apply(store, [stores.plan_attempts[0]])
-    assert key in record.plan.import_roots
-    assert not store.object_path(plan).exists()
-    assert not any(root.root_id == key for root in retirement._read_index(store).roots)
-    _check(store)
-
-
-def test_a_plan_stays_while_an_unrun_request_has_a_job_or_a_result(stores, tmp_path):
-    store = _store(stores, stores.plan, tmp_path)
-    key, plan, listed = _plan_root(store)
-    ran = _index(store).attempt_ref(stores.plan_attempts[0])
-    (unrun,) = listed - {json.loads(store.get_object(ran))["request"]["id"]}
-    queued = _retire(store, [stores.plan_attempts[0]], bindings=[JobBinding(job="queued-job", request=unrun, state="queued")])
-    assert not queued.refusals and key not in queued.plan.import_roots and plan not in queued.plan.objects
-    both = ImmutableArtifactBlobProvider(_copy(stores.plan_both, tmp_path / "both"))
-    remaining = _retire(both, [stores.plan_attempts[0]])
-    assert not remaining.refusals and key not in remaining.plan.import_roots and plan not in remaining.plan.objects
+    assert name == ref.sha256
+    assert {entry["path"] for entry in listing["attempts"][0]["removes"]} == {"retention/index.json#light-staging:a"}
+    assert {entry["path"] for entry in listing["removes"]} == {"retention/index.json#studio-train-plan:p"}

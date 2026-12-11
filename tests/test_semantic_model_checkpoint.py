@@ -102,9 +102,6 @@ def test_ten_checkpoints_share_one_graph_and_the_last_transfers_independently(tm
     last = writes[-1].latest_pointer
     portable = ImmutableArtifactBlobProvider(tmp_path / "portable")
     content = bind_method_checkpoint_content(root, last, portable, model_store=store)
-    assert not [path for path in (store.root, portable.root) if (path / "retention").exists()], (
-        "a checkpoint's publication registers no retention root"
-    )
     verify_method_checkpoint_content(portable, last, content)
     with materialize_checkpoint_content(content, portable) as materialized:
         restored = _open(materialized, last).model.restore(template)

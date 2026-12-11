@@ -11,7 +11,7 @@ again under the Store lock and commits it only if it is the plan that was review
 
 from __future__ import annotations
 
-from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import cached_property
@@ -25,9 +25,7 @@ from typing import Literal
 
 from pydantic import AwareDatetime, Field, JsonValue, ValidationError, model_validator
 
-from feedbax.contracts.artifact_custody import (
-    ContentObjectRef, ContentRetentionIndex, ContentRetentionTarget, ContentRootRecord,
-)
+from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.jobs import StudioSubmissionActor
@@ -49,7 +47,6 @@ from feedbax.persistence.artifact_custody import (
 from feedbax.persistence.committed import (
     ATTEMPT_REFS, CommittedResults, attempt_ref_name, attempt_value, run_ref_name, run_value,
 )
-from feedbax.persistence.content_retention import _read_index, _target_objects, _write_index, staging_attempt
 from feedbax.persistence.liveness import Days, DocumentRoot, Holds, Roots
 from feedbax.persistence.store_refs import read_manifest_ref, read_ref_file, store_files
 from feedbax.persistence.receipt_closure import ReceiptClosure
@@ -114,7 +111,8 @@ class AttemptRetirement(StrictModel):
     index: tuple[IndexEntry, ...] = Field(default=(), exclude_if=lambda entries: not entries)
     refs: tuple[RefEntry, ...] = ()
     files: tuple[StoreFile, ...] = ()
-    retention: tuple[str, ...] = ()
+    retention: tuple[str, ...] = Field(default=(), exclude_if=lambda keys: not keys)
+    """The retention records a retirement removed before the Store kept none; a record made then lists them."""
     manifest_rows: tuple[str, ...] = ()
 
     @property
@@ -142,7 +140,8 @@ class Release(StrictModel):
 class RetirementPlan(StrictModel):
     attempts: tuple[AttemptRetirement, ...] = ()
     releases: tuple[Release, ...] = Field(default=(), exclude_if=lambda releases: not releases)
-    import_roots: tuple[str, ...] = ()
+    import_roots: tuple[str, ...] = Field(default=(), exclude_if=lambda keys: not keys)
+    """The import roots a retirement removed before the Store kept none; a record made then lists them."""
     objects: tuple[ContentObjectRef, ...] = ()
     damage: tuple[str, ...] = ()
     unreferenced: tuple[ContentObjectRef, ...] = Field(default=(), exclude_if=lambda objects: not objects)
@@ -247,11 +246,7 @@ attempt ref is not a root, since its attempt's receipt is held only while a resu
 
 
 class _Roots(Roots):
-    """The roots as a retirement reads them, with the retention index, which still names roots of earlier Stores."""
-
-    @cached_property
-    def retention(self) -> ContentRetentionIndex:
-        return _read_index(self.store)
+    """The roots as a retirement reads them."""
 
     def unnamed(self) -> list[str]:
         """Every ref outside the families named by an attempt or a request."""
@@ -261,32 +256,6 @@ class _Roots(Roots):
     def attempt_family_refs(self) -> frozenset[str]:
         """The job, checkpoint and execution refs."""
         return frozenset(name for name in self.ref_names if name.split("/", 1)[0] in _ATTEMPT_FAMILIES)
-
-    def targets(self, targets: Iterable[ContentRetentionTarget]) -> set[str]:
-        found = set()
-        for target in targets:
-            if target.ref_kind == "tree":
-                assert target.tree is not None
-                found.update(ref.sha256 for ref in self.summaries.tree(self.store, target.tree))
-            else:
-                found.update(ref.sha256 for ref in _target_objects(self.store, target))
-        return found
-
-
-def _retention_roots(
-    index: ContentRetentionIndex, now: datetime, *, committed: Container[str],
-) -> Iterator[tuple[str, DocumentRoot]]:
-    """The records of a retention index that protect objects, each with its record id. A staging root whose attempt
-    is in ``committed`` (has a committed receipt) protects nothing: the receipt holds what it held."""
-    for record in index.roots:
-        if not record.released and staging_attempt(record.root_id) not in committed:
-            yield record.root_id, DocumentRoot(f"legacy-root:{record.root_id}", record.targets)
-    for record in index.holds:
-        if not record.released:
-            yield record.hold_id, DocumentRoot(f"legacy-hold:{record.hold_id}", record.targets)
-    for record in index.leases:
-        if not record.released and (record.expiry_disposition != "release" or record.expires_at > now):
-            yield record.lease_id, DocumentRoot(f"legacy-lease:{record.lease_id}", record.targets)
 
 
 def _remaining_refs(
@@ -317,13 +286,13 @@ class _Held:
 
 def _held(
     roots: _Roots, candidates: set[str], *, retired: frozenset[str], retired_receipts: Mapping[str, str],
-    labels: Mapping[str, str], remaining: frozenset[str], owned_refs: set[str], named_refs: Iterable[str], skipped_retention: set[str],
+    labels: Mapping[str, str], remaining: frozenset[str], owned_refs: set[str], named_refs: Iterable[str],
     owned_manifest_rows: set[str], documents: Sequence[DocumentRoot], bindings: Sequence[JobBinding],
     after: Mapping[str, frozenset[str]],
 ) -> _Held:
     """Which of ``candidates`` a root that stays holds, each found by a lookup by digest: a committed result in
     ``remaining`` (newest receipts) naming it, a receipt of a remaining attempt or a producer receipt a remaining
-    result binds, a ref outside the named families or in ``named_refs``, a retention record, a manifest row, an
+    result binds, a ref outside the named families or in ``named_refs``, a manifest row, a
     document, or a job that may still run other than a retired attempt's. A root that reaches one of
     ``retired_receipts`` (each with its attempt) is refused."""
     summaries = roots.summaries
@@ -366,12 +335,6 @@ def _held(
         held |= reached & candidates
         if used := reached & retired_receipts.keys():
             refusals.append(Refusal(f"ref:{name}", _reaches(roots, f"ref:{name}", used, retired_receipts, labels)))
-    for key, root in _retention_roots(roots.retention, datetime.now(UTC), committed=roots.results.attempt_refs()):
-        if key not in skipped_retention:
-            try:
-                held |= roots.targets(root.targets) & candidates
-            except (ValueError, OSError) as error:
-                refusals.append(Refusal(root.name, f"cannot be walked: {error}"))
     held |= _manifest_rows(roots.store, candidates, owned_manifest_rows)
     for root in documents:
         try:
@@ -436,7 +399,6 @@ class _Owned:
     request: str | None = None
     refs: list[RefEntry] = field(default_factory=list)
     files: list[StoreFile] = field(default_factory=list)
-    retention: list[str] = field(default_factory=list)
     manifest_refs: list[str] = field(default_factory=list)
     manifest_rows: list[str] = field(default_factory=list)
 
@@ -551,28 +513,6 @@ def _checkpoint_files(context: _Context, owned: _Owned) -> None:
     owned.files.extend(_store_files(root, root / "checkpoints" / owned.attempt))
 
 
-def _transactions(context: _Context, attempt: str) -> set[str]:
-    roots = context.roots
-    found = {name.split("/")[2] for name in roots.names(f"checkpoints/{attempt}")}
-    try:
-        found.update(os.listdir(roots.store.root / "checkpoints" / attempt / "transactions"))
-    except FileNotFoundError:
-        pass
-    return found
-
-
-def _retention_records(context: _Context, owned: _Owned) -> None:
-    from feedbax.persistence.content_retention import light_staging_id
-    from feedbax.persistence.canonical_evaluate import evaluation_manifest_id
-
-    keys = {light_staging_id(owned.attempt), evaluation_manifest_id(owned.attempt)}
-    for transaction in _transactions(context, owned.attempt):
-        keys.update((f"checkpoint-custody:{transaction}", f"checkpoint-model-custody:{transaction}"))
-    index = context.roots.retention
-    for records, key in ((index.roots, "root_id"), (index.holds, "hold_id"), (index.leases, "lease_id")):
-        owned.retention.extend(getattr(record, key) for record in records if getattr(record, key) in keys)
-
-
 def _manifest_ids(attempt: str) -> set[str]:
     from feedbax.persistence.canonical_evaluate import evaluation_manifest_id
 
@@ -616,14 +556,10 @@ OWNERSHIP: tuple[tuple[str, _Finder], ...] = (
     ("side runs", _side_run_refs),
     ("job, checkpoint and execution refs", _attempt_refs),
     ("checkpoint files", _checkpoint_files),
-    ("retention records", _retention_records),
     ("manifests", _manifests),
 )
 """Per namespace, how to find what an attempt owns. The attempt ref comes first: the run refs are found by its receipt.
-
-A set also owns each `studio-train-plan` import root whose plan lists a request of a retired attempt and no request
-with a remaining attempt or a live job (`_owned_plans`), since nothing a job writes points back at the plan that
-admitted it."""
+"""
 
 
 def _owned(context: _Context, attempt: str) -> _Owned:
@@ -826,11 +762,6 @@ def _plan(
         refusals.append(Refusal(f"job:{job}", "the selecting Host still has this job queued or running"))
 
     owned_refs = {entry.name for item in owned for entry in item.refs}
-    owned_retention = {key for item in owned for key in item.retention}
-    imports = {
-        record.root_id: record for record in roots.retention.roots
-        if record.root_kind == "import" and not record.released and record.root_id not in owned_retention
-    }
 
     removed: set[str] = set()
     holds = Holds(roots, {})
@@ -841,8 +772,6 @@ def _plan(
         except (ValueError, OSError) as error:
             refusals.append(Refusal(subject, f"cannot be walked: {error}"))
 
-    # The retired attempts' own records, committed or not: retiring removes them with what they hold.
-    retention = dict(_retention_roots(roots.retention, datetime.now(UTC), committed=()))
     scanned: set[str] = set()
     for item in owned:
         if item.receipt is not None:
@@ -859,14 +788,7 @@ def _plan(
             if not entry.name.startswith(("runs/", f"{ATTEMPT_REFS}/")):
                 walk(f"ref:{entry.name}", lambda e=entry: holds.ref(e.name))
         for name in item.manifest_refs:
-            walk(name, lambda name=name: roots.targets((ContentRetentionTarget(
-                ref_kind="manifest", manifest=read_manifest_ref(store, store.root / name)[1],
-            ),)))
-        for key in item.retention:
-            if (root := retention.get(key)) is not None:
-                walk(root.name, lambda root=root: roots.targets(root.targets))
-    for key in _owned_plans(roots, imports, retired, requests, {binding.request for binding in bindings}):
-        removed |= roots.targets(imports[key].targets)
+            walk(name, lambda name=name: (read_manifest_ref(store, store.root / name)[1].object.sha256,))
     phases.mark("retire candidates", objects=len(removed))
 
     remaining = frozenset(ref.sha256 for attempt, ref in index.attempt_refs().items() if attempt not in retired)
@@ -875,20 +797,11 @@ def _plan(
     held = _held(
         roots, removed, retired=retired, retired_receipts=retired_receipts, labels=labels, remaining=remaining,
         owned_refs=owned_refs, named_refs=[f"held/{request}" for request in sorted(requests)],
-        skipped_retention=owned_retention | imports.keys(),
         owned_manifest_rows={row for item in owned for row in item.manifest_rows},
         documents=documents, bindings=bindings, after={},
     )
     refusals.extend(held.refusals)
     kept = held.objects
-
-    import_roots = []
-    for key, record in sorted(imports.items()):
-        protected = roots.targets(record.targets)
-        if protected and protected <= removed - kept:
-            import_roots.append(key)
-        else:
-            kept |= protected & removed
 
     objects, shared = [], []
     for digest in sorted(removed):
@@ -906,46 +819,16 @@ def _plan(
                 receipt=item.receipt,
                 scanned=item.receipt is not None and item.receipt.sha256 in scanned,
                 refs=tuple(item.refs), files=tuple(item.files),
-                retention=tuple(sorted(item.retention)), manifest_rows=tuple(item.manifest_rows),
+                manifest_rows=tuple(item.manifest_rows),
             )
             for item in owned
         ),
-        import_roots=tuple(import_roots),
         objects=tuple(objects),
         damage=tuple(ref.sha256 for ref in objects if read_damage(store, ref.sha256) is not None),
         shared=tuple(shared),
     )
     phases.mark("retire plan", objects=len(objects))
     return Planned(plan, selection, store, tuple(refusals), labels, again)
-
-
-def _owned_plans(
-    roots: _Roots, imports: Mapping[str, ContentRootRecord], retired: frozenset[str], requests: set[str],
-    live: set[str],
-) -> Iterator[str]:
-    """The `studio-train-plan` import roots whose plan lists at least one request of a retired attempt, and no
-    request that a remaining attempt or a job that may still run has. A plan admitted with more rows than were run lists
-    requests that never ran; they keep it only while work admitted under it remains."""
-    listed: dict[str, set[str]] = {}
-    for key, record in imports.items():
-        if key.startswith("studio-train-plan:"):
-            (target,) = record.targets
-            assert target.object is not None
-            plan = set(strict_json_loads(roots.store.get_object(target.object)).get("requests", {}).values())
-            if plan & requests:
-                listed[key] = plan
-    if not listed:
-        return
-    remaining = set(live)
-    index = roots.results
-    newest = {ref.sha256 for attempt, ref in index.attempt_refs().items() if attempt not in retired}
-    remaining.update(request for _, request in roots.summaries.attempts(newest).values() if request is not None)
-    for name in roots.names("jobs"):
-        if name.removeprefix("jobs/") not in retired and (value := roots.ref(name)) is not None:
-            remaining.add(_job_request(roots.store, value))
-    for key, plan in listed.items():
-        if not plan & remaining:
-            yield key
 
 
 # Releasing kept outputs
@@ -1012,7 +895,6 @@ def _plan_release(
     held = _held(
         roots, set(outputs), retired=frozenset(), retired_receipts={}, labels={}, remaining=remaining,
         owned_refs={entry.name for release in releases for entry in release.refs}, named_refs=(),
-        skipped_retention=set(),
         owned_manifest_rows={row for release in releases for row in _manifest_ids(release.attempt)},
         documents=documents, bindings=bindings,
         after={release.attempt: frozenset(ref.sha256 for ref in release.descriptors) for release in releases},
@@ -1219,23 +1101,14 @@ def commit(
 
 
 def _remove_roots(store: ImmutableArtifactBlobProvider, record: RetirementRecord) -> None:
-    """Make each retired root absent, or restore what it superseded, and name each released result's receipt; safe to
-    repeat. The index entries of a record made before results were refs were applied when the Store was converted."""
+    """Make each retired ref absent, or restore what it superseded, and drop the retired attempts' manifest rows; safe
+    to repeat. The index entries of a record made before results were refs were applied when the Store was
+    converted."""
     plan = record.plan
     for item in (*plan.attempts, *plan.releases):
         for entry in item.refs:
             store.compare_and_swap_ref(entry.name, expected=entry.before, replacement=entry.after)
             _prune(store.root / "refs", store._ref_path(entry.name).parent)
-    removed = {key for item in plan.attempts for key in item.retention} | set(plan.import_roots)
-    if removed:
-        index = _read_index(store)
-        updated = index.model_copy(update={
-            "roots": tuple(r for r in index.roots if r.root_id not in removed),
-            "holds": tuple(r for r in index.holds if r.hold_id not in removed),
-            "leases": tuple(r for r in index.leases if r.lease_id not in removed),
-        })
-        if updated != index:
-            _write_index(store, updated.model_copy(update={"generation": index.generation + 1}))
     rows = [row for item in plan.attempts for row in item.manifest_rows]
     database = store.root / "index" / "feedbax.sqlite"
     if rows and database.exists():
@@ -1437,7 +1310,7 @@ def finish_retirement(
             retired=frozenset(item.attempt for item in record.plan.attempts), retired_receipts={}, labels={},
             remaining=frozenset(ref.sha256 for ref in roots.results.attempt_refs().values()), owned_refs=set(),
             named_refs=sorted({f"held/{item.request}" for item in record.plan.attempts if item.request}),
-            skipped_retention=set(), owned_manifest_rows=set(), documents=documents, bindings=bindings,
+            owned_manifest_rows=set(), documents=documents, bindings=bindings,
             after={},
         )
         refusals.extend(held.refusals)

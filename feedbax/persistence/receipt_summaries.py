@@ -38,7 +38,6 @@ from feedbax.home import CACHE_VARIABLE
 from feedbax.persistence.artifact_custody import (
     ImmutableArtifactBlobProvider, _read_store_document, content_object_relative_path,
 )
-from feedbax.persistence.content_retention import _target_objects
 from feedbax.persistence.evidence import RecordedFile, recorded_files
 from feedbax.persistence.store_refs import ref_files, ref_names
 from feedbax.persistence.receipt_closure import ReceiptClosure, selection_roots
@@ -463,8 +462,12 @@ class ReceiptSummaries:
                 if target.ref_kind == "tree":
                     assert target.tree is not None
                     found.extend(self.tree(store, target.tree))
+                elif target.ref_kind == "object":
+                    assert target.object is not None
+                    found.append(target.object)
                 else:
-                    found.extend(_target_objects(store, target))
+                    assert target.manifest is not None
+                    found.append(target.manifest.object)
         except (ValueError, OSError) as error:
             return RefSummary(name, error=str(error))
         objects = {item.sha256: item.size_bytes for item in found}

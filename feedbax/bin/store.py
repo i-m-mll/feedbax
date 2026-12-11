@@ -137,7 +137,6 @@ def _show_plan(planned: Planned, output: CommandOutput) -> None:
         f"Removes {len(plan.objects)} objects ({_size(sum(ref.size_bytes for ref in plan.objects))}), "
         f"{sum(len(item.files) for item in items)} files, "
         f"{sum(len(item.refs) for item in items)} refs, "
-        f"{sum(len(item.retention) for item in items) + len(plan.import_roots)} retention records, "
         f"{sum(len(item.manifest_rows) for item in items)} manifest rows"
     )
     output.write(
@@ -150,7 +149,7 @@ def _show_plan(planned: Planned, output: CommandOutput) -> None:
             restored = sum(entry.after is not None for entry in item.refs)
             detail = (
                 f"{len(item.refs)} refs{f' ({restored} restored)' if restored else ''}, "
-                f"{len(item.files)} files, {len(item.retention)} retention records"
+                f"{len(item.files)} files"
                 + (", receipt scanned for references" if item.scanned else "")
             )
         output.write(f"{item.attempt}\t{item.request or '-'}\t{detail}")

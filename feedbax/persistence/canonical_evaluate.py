@@ -66,7 +66,6 @@ from feedbax.contracts.trial_record import StudioTrialReplayResponse, TrialRepla
 from feedbax.contracts.task_document import TaskSource, PythonTaskSelection, TaskDocument
 from feedbax.persistence.evaluation_trial_records import read_linear_state_track, read_trial_layout, read_trial_record
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.content_retention import EVALUATE_ATTEMPT_PREFIX
 from feedbax.persistence.project_subject import imported_model_provenance, read_imported_model
 
 if TYPE_CHECKING:
@@ -348,9 +347,8 @@ def state_key(owner: str, symbol: str) -> str:
 
 
 def evaluation_manifest_id(job_id: str) -> str:
-    """The id of an Evaluate attempt's manifest, and of the retention root that holds its output until its receipt
-    is committed."""
-    return f"{EVALUATE_ATTEMPT_PREFIX}{job_id}"
+    """The id of an Evaluate attempt's manifest."""
+    return f"feedbax-evaluate-attempt:{job_id}"
 
 
 def live_points_metadata(binding: dict) -> list:

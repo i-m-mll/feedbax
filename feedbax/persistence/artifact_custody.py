@@ -43,10 +43,7 @@ from feedbax.contracts.artifact_custody import (
     CONTENT_OBJECT_REF_PREFIX,
     ContentManifestConflictError,
     ContentManifestRef,
-    ContentLeaseRecord,
     ContentObjectRef,
-    ContentRetentionTarget,
-    ContentRootRecord,
     ContentTree,
     ContentTreeFile,
     ContentTreeRef,
@@ -897,7 +894,7 @@ class ImmutableArtifactBlobProvider:
             _opened.add(self.root)
 
     def _exclusive_lock(self, *, create: bool = True) -> AbstractContextManager[None]:
-        """Return the one store lock shared by references and retention state."""
+        """Return the one store lock shared by refs and removals."""
         return _exclusive_store_lock(self.root, create=create)
 
     def journal(self, *names: str) -> None:
@@ -1041,30 +1038,6 @@ class ImmutableArtifactBlobProvider:
                 size = None
             if size != ref.size_bytes:
                 raise ArtifactBlobIntegrityError(f"a Store ref names an absent object: {ref.object_id}")
-
-    def register_root(self, root: ContentRootRecord) -> None:
-        """Register one explicit canonical retention root."""
-        from feedbax.persistence.content_retention import register_roots
-
-        register_roots(self, (root,))
-
-    def release_root(self, root_id: str) -> ContentRootRecord:
-        """Release one terminal non-restartable root."""
-        from feedbax.persistence.content_retention import release_root
-
-        return release_root(self, root_id)
-
-    def acquire_lease(self, lease: ContentLeaseRecord) -> ContentLeaseRecord:
-        """Acquire one exact lease under the store transaction lock."""
-        from feedbax.persistence.content_retention import acquire_lease
-
-        return acquire_lease(self, lease)
-
-    def release_lease(self, lease_id: str) -> ContentLeaseRecord:
-        """Durably release one lease; expiry is never implicit release."""
-        from feedbax.persistence.content_retention import release_lease
-
-        return release_lease(self, lease_id)
 
     def store_object(
         self,
