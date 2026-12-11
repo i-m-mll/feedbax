@@ -889,7 +889,7 @@ def joined_runs(
         rows=[row for _, _, share in shares for row in share.rows],
         window_map=StudioProjectWindowMap(**{
             name: getattr(header, name) if name in _RUNS_HEADER_ONLY else [
-                item for map in maps for item in getattr(map, name)
+                *(header.problems if name == "problems" else ()), *(item for map in maps for item in getattr(map, name)),
             ]
             for name in StudioProjectWindowMap.model_fields
         }),
@@ -2005,12 +2005,21 @@ class ProjectPlanService:
         return start
 
     def _header(self, kept: _SessionStructure, progress: PlanProgress) -> StudioPlanStructure:
+        """The revision's header, with the Problems that belong to no step as they stand now: a package Problem
+        named by a step is known once that step has compiled."""
         if kept.header is None:
             kept.header = StudioPlanStructure(
                 revision=progress.prepared.revision, rows=[],
-                window_map=plan_map(progress.prepared, steps=(), evaluation_tasks=self.jobs.registries.python_tasks),
+                window_map=plan_map(
+                    progress.prepared, steps=(), diagnostics=(), evaluation_tasks=self.jobs.registries.python_tasks,
+                ),
             )
-        return kept.header
+        latest = kept.settled if kept.settled is not None else progress.prepared
+        problems = [
+            diagnostic_refusal(problem, declaration=project_declaration_name(latest.configuration.project))
+            for problem in latest.plan.project_diagnostics
+        ]
+        return kept.header.model_copy(update={"window_map": kept.header.window_map.model_copy(update={"problems": problems})})
 
     def _drain(self, kept: _SessionStructure, check: _Check) -> None:
         """Read the steps ``check`` has queued, a batch at a time, until none is left; each batch under the number of

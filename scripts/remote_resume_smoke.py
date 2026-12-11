@@ -93,6 +93,28 @@ def held_updates(store: Path, attempt: str) -> tuple[int, ...]:
     return tuple(checkpoint.pointer.completed_updates for checkpoint in entry.checkpoints)
 
 
+def resumed_from(store: Path, attempt: str) -> int:
+    """The update of the checkpoint ``attempt``, a succeeded Resume, started from, as its receipt records it: its
+    predecessor's held entry when the Resume read it."""
+    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+    from feedbax.persistence.effective_success import SuccessView
+    from feedbax.persistence.train_job import read_named_train_job
+
+    provider = ImmutableArtifactBlobProvider(store)
+    view = SuccessView(provider)
+    ref = view.attempt_ref(attempt)
+    if ref is None:
+        raise StudioFailed(f"The Store holds no result of {attempt}.")
+    recovery = view.read_owned_success(ref).receipt.recovery
+    if recovery is None:
+        raise StudioFailed(f"{attempt} records no checkpoint it resumed from.")
+    (update,) = (
+        checkpoint.pointer.completed_updates for checkpoint in read_named_train_job(provider, recovery.run_id).checkpoints
+        if checkpoint.pointer.transaction_id == recovery.transaction_id
+    )
+    return update
+
+
 def read_checkpoints(store: Path, attempt: str) -> dict[int, Checkpoint]:
     """Every checkpoint of ``attempt`` that ``store`` holds, verified, by update."""
     from feedbax.persistence.array_container import decode_array_container
@@ -324,10 +346,15 @@ class CutResult:
     k: int | None = None
     first_sync: Check | None = None
     before: dict[int, Checkpoint] | None = None
+    second_start: int | None = None
+    """The update machine 2's Resume starts from: the first attempt's held entry when it was asked for, which a sync
+    landing after the cut can carry past ``k``."""
     k2: int | None = None
     second_sync: Check | None = None
     second_held: tuple[int, ...] | None = None
     continuation: dict[int, Checkpoint] | None = None
+    third_start: int | None = None
+    """The update This Mac's Resume started from, as its receipt records it."""
     third_held: tuple[int, ...] | None = None
     here: dict[int, Checkpoint] | None = None
     lost: list[Lost] = field(default_factory=list)
@@ -353,6 +380,7 @@ class Smoke:
     """Run with the control project's id once both windows are open, before any quote."""
     held: Callable[[Path, str], tuple[int, ...]] = held_updates
     checkpoints: Callable[[Path, str], dict[int, Checkpoint]] = read_checkpoints
+    resumed: Callable[[Path, str], int] = resumed_from
     sessions: dict[UUID, str] = field(default_factory=dict)
     """Each machine this smoke quoted for approval, with the project it was quoted for."""
     tearing_down: bool = False
@@ -549,7 +577,7 @@ class Smoke:
         result.k, result.first_sync = self._cut("cut 1", project, store, first, session, origin=0, after=2 * self.interval)
         self.studio.close(project, session)
         result.before = self.checkpoints(store, first)
-        k = result.k
+        k = result.second_start = max(self.held(store, first))
         session, second = self._acquire("machine 2", project, continues=first)
         result.k2, result.second_sync = self._cut("cut 2", project, store, second, session, origin=k, after=k + 2 * self.interval)
         self.studio.close(project, session)
@@ -560,6 +588,7 @@ class Smoke:
         until = now_ms() + int(self.timing.this_mac_seconds * 1000)
         self._wait("the resume on This Mac", lambda: self._collected(project, third, rate), until_ms=lambda: until)
         self.log(f"This Mac: the Train ran {rate.line()}.")
+        result.third_start = self.resumed(store, third)
         result.third_held = self.held(store, third)
         result.here = self.checkpoints(store, third)
 
@@ -616,25 +645,25 @@ class Smoke:
             cut.first_sync or Check.unavailable("cut 1: checkpoints held at the cut", no_cut),
             cut.second_sync or Check.unavailable("cut 2: checkpoints held at the cut", no_cut),
         ]
-        if cut.second_held is None or cut.continuation is None or cut.k is None:
+        if cut.second_held is None or cut.continuation is None or cut.second_start is None:
             checks.append(Check.unavailable("new machine: resume", no_cut))
         else:
-            new = [first_publication(cut.second_held, at=cut.k, interval=self.interval)]
+            new = [first_publication(cut.second_held, at=cut.second_start, interval=self.interval)]
             if reference is None:
                 new.append(Check.unavailable("new machine: agreement with control", no_control))
             else:
-                new += resume_checks("new machine", reference, cut.continuation, at=cut.k, interval=self.interval,
+                new += resume_checks("new machine", reference, cut.continuation, at=cut.second_start, interval=self.interval,
                                      bound=self.bounds.same_gpu, judged=agrees)
             agrees = agrees and all(check.verdict == "pass" for check in new)
             checks += new
-        if cut.third_held is None or cut.here is None or cut.k2 is None:
+        if cut.third_held is None or cut.here is None or cut.third_start is None:
             checks.append(Check.unavailable("This Mac: resume", no_cut))
             return baseline, tuple(checks)
-        checks.append(first_publication(cut.third_held, at=cut.k2, interval=self.interval))
+        checks.append(first_publication(cut.third_held, at=cut.third_start, interval=self.interval))
         if reference is None:
             checks.append(Check.unavailable("This Mac: agreement with control", no_control))
             return baseline, tuple(checks)
-        here, end, k2, bound = cut.here, max(reference), cut.k2, self.bounds.first_loss
+        here, end, k2, bound = cut.here, max(reference), cut.third_start, self.bounds.first_loss
         final = here.get(end)
         restored = cut.continuation.get(k2) if cut.continuation is not None else None
         gated = restored is not None and k2 in reference and parameter_difference(
