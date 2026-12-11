@@ -31,7 +31,6 @@ from feedbax.contracts.artifact_custody import (
 )
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.code_validity import CheckpointEvidenceRoot
 from feedbax.contracts.jobs import StudioSubmissionActor
 from feedbax.contracts.request_refs import Sha256
 from feedbax.contracts.effective_success import INDEX_REF, Success, SuccessIndex, decode_success_index
@@ -47,7 +46,6 @@ from feedbax.persistence.artifact_custody import (
     ImmutableArtifactBlobProvider, _encode_store_document, content_object_relative_path,
 )
 from feedbax.persistence.content_retention import _read_index, _target_objects, _write_index
-from feedbax.persistence.evidence import execution_evidence_objects
 from feedbax.persistence.reachability import (
     RootObservation,
     _files,
@@ -415,8 +413,6 @@ def _ref_parts(roots: _Roots, name: str, value: dict) -> tuple[frozenset[str], t
         if isinstance(root, ReceiptRoot):
             receipts.append(root.receipt)
             held.update(item.sha256 for item in root.validity_records)
-        elif isinstance(root, CheckpointEvidenceRoot):
-            held.update(item.sha256 for item in execution_evidence_objects(store, root))
         elif isinstance(root, ContentObjectRef):
             held.add(root.sha256)
         else:

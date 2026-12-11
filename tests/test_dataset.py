@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from feedbax.contracts.dataset import DatasetDescriptor, FieldDescriptor
+from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.dataset import Dataset, Variable
 
 
@@ -28,7 +29,7 @@ def test_roundtrip_distinguishes_tensor_fields_from_inline_labels(bind_json):
         schema_id="experiment.states",
     )
 
-    descriptor = DatasetDescriptor.from_json(original.descriptor.to_json())
+    descriptor = DatasetDescriptor.from_json_value(strict_json_loads(original.descriptor.to_json()))
     assert descriptor.schema_id == "experiment.states"
     assert descriptor.attrs["parameters"] == {"enabled": True}
     assert descriptor.tensor_names == {"mechanics.effector.pos"}
@@ -103,10 +104,10 @@ def test_descriptor_refuses_non_json_labels_and_inconsistent_dimensions():
             coords={"trial": Variable(np.empty(3), ("trial",))},
         )
     with pytest.raises(ValueError):
-        DatasetDescriptor.from_json(
+        DatasetDescriptor.from_json_value(strict_json_loads(
             '{"schema_version":"feedbax.dataset.v1","dimensions":{"t":2},'
             '"variables":{"phase":{"dims":["t"],"inline_values":["start"]}}}'
-        )
+        ))
 
 
 def test_projection_jit_vmap_and_grad_with_dynamic_numerical_coordinates():

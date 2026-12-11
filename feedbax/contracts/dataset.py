@@ -24,7 +24,6 @@ from feedbax.contracts.expression_values import SignalSpace
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes, validate_canonical_json_v2
 from feedbax.contracts.request_refs import ContentRef, ReferenceValue, Sha256
-from feedbax.contracts.strict_json import strict_json_loads
 
 
 DATASET_MEDIA_TYPE = "application/vnd.safetensors"
@@ -175,9 +174,6 @@ class DatasetDescriptor(StrictModel):
             raise ValueError("dataset descriptor requires a schema_version")
         return cls.model_validate(value)
 
-    @classmethod
-    def from_json(cls, payload: bytes | str) -> DatasetDescriptor:
-        return cls.from_json_value(strict_json_loads(payload))
 
 
 class DatasetProductRef(ReferenceValue):

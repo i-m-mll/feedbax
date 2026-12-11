@@ -16,10 +16,8 @@ from __future__ import annotations
 from abc import abstractmethod
 
 from equinox import Module, field
-import equinox as eqx
 import jax
 import jax.numpy as jnp
-import jax.tree as jt
 from jaxtyping import Array, Float
 
 from feedbax.mechanics.muscle_config import (
@@ -27,12 +25,6 @@ from feedbax.mechanics.muscle_config import (
     default_6muscle_2link_reference_lengths,
 )
 
-
-
-def corners_2d(bounds: Float[Array, "2 xy=2"]):
-    """Generate the corners of a rectangle from its bounds."""
-    xy = jt.map(jnp.ravel, jnp.meshgrid(*bounds.T))
-    return jnp.vstack(xy)
 
 
 # ============================================================================
@@ -126,36 +118,6 @@ class ConstantMomentArmGeometry(AbstractMuscleGeometry):
     def moment_arm(self, angles: Array) -> Array:
         """Return constant moment arms (independent of angle)."""
         return self.moment_arms
-
-
-class TwoLinkPointPath(AbstractMuscleGeometry):
-    """Fixed attachments in world, upper-link and lower-link local frames."""
-
-    upper_length: float
-    frames: tuple[int, ...] = eqx.field(static=True)
-    offsets: Array = field(converter=jnp.asarray)
-
-    def __check_init__(self) -> None:
-        if len(self.frames) < 2 or any(frame not in (0, 1, 2) for frame in self.frames):
-            raise ValueError("A two-link path requires two or more valid body frames")
-        if self.offsets.shape != (len(self.frames), 2):
-            raise ValueError("Each two-link path point requires a local XY offset")
-
-    def musculotendon_length(self, angles: Array) -> Array:
-        frames = jnp.asarray(self.frames)
-        heading = jnp.concatenate((jnp.zeros_like(angles[:1]), jnp.cumsum(angles)))
-        direction = jnp.stack((jnp.cos(heading), jnp.sin(heading)), axis=-1)
-        normal = jnp.stack((-direction[:, 1], direction[:, 0]), axis=-1)
-        origin = jnp.zeros_like(angles)
-        origins = jnp.stack((origin, origin, self.upper_length * direction[1]))
-        points = (
-            origins[frames] + self.offsets[:, :1] * direction[frames]
-            + self.offsets[:, 1:] * normal[frames]
-        )
-        return jnp.sum(jnp.linalg.norm(jnp.diff(points, axis=0), axis=-1))
-
-    def moment_arm(self, angles: Array) -> Array:
-        return -jax.grad(self.musculotendon_length)(angles)
 
 
 class PolynomialMomentArmGeometry(AbstractMuscleGeometry):

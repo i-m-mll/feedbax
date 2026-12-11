@@ -20,12 +20,6 @@ from feedbax.contracts.loaded_model import ImportedModelProvenance
 from feedbax.contracts.model_address import authored_model_field_target
 from feedbax.contracts.model_origin import ModelOrigin
 from feedbax.contracts.base import (
-    AUTHENTICATED_MANIFEST_REF_SCHEMA_ID as AUTHENTICATED_MANIFEST_REF_SCHEMA_ID,
-)
-from feedbax.contracts.base import (
-    AUTHENTICATED_MANIFEST_REF_SCHEMA_VERSION as AUTHENTICATED_MANIFEST_REF_SCHEMA_VERSION,
-)
-from feedbax.contracts.base import (
     ArrayStoreRef,
     ArtifactMigrationRecord,
     ArtifactRef,
@@ -39,9 +33,6 @@ from feedbax.contracts.base import (
     feedbax_version,
     sha256_bytes,
     utc_now,
-)
-from feedbax.contracts.base import (
-    authenticated_manifest_ref_metadata as authenticated_manifest_ref_metadata,
 )
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.artifact_custody import ContentObjectRef

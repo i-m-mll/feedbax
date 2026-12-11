@@ -6,31 +6,28 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from tests.support.object_memo import forget_read_objects
-from tests.support.store_damage import writable_store_object
-from feedbax.persistence.content_retention import _inventory_stats, _read_index
-from tests.support.store_walk import walked
 
 import pytest
 
 import feedbax.persistence.artifact_custody as custody_module
 from feedbax.contracts.artifact_custody import (
     ContentBinding,
-    ContentObjectRef,
     ContentManifestConflictError,
+    ContentObjectRef,
     ContentTree,
     ContentTreeFile,
+    ContentTreeRef,
 )
-from feedbax.persistence import (
+from feedbax.persistence.artifact_custody import (
     ArtifactBlobContainmentError,
     ArtifactBlobIntegrityError,
     ArtifactBlobReferenceError,
     ImmutableArtifactBlobProvider,
 )
-from feedbax.persistence.artifact_custody import (
-    ImmutableArtifactBlobProvider as CanonicalProvider,
-)
-
+from feedbax.persistence.content_retention import _inventory_stats, _read_index
+from tests.support.object_memo import forget_read_objects
+from tests.support.store_damage import writable_store_object
+from tests.support.store_walk import walked
 
 pytestmark = pytest.mark.feedbax_contract
 
@@ -41,15 +38,20 @@ def _artifact_path(root: Path, digest: str) -> Path:
 def test_role_free_objects_trees_and_bindings_share_one_canonical_identity(
     tmp_path: Path,
 ) -> None:
-    source = tmp_path / "source"
-    (source / "empty").mkdir(parents=True)
-    (source / "nested").mkdir()
-    (source / "nested" / "café.json").write_bytes(b'{"exact":true}\n')
-    (source / "alias.bin").write_bytes(b'{"exact":true}\n')
     provider = ImmutableArtifactBlobProvider(tmp_path / "custody")
 
-    first = provider.ingest_tree(source)
-    second = provider.ingest_tree(source)
+    def store() -> ContentTreeRef:
+        payload = provider.store_object(b'{"exact":true}\n')
+        return provider.store_tree(ContentTree(
+            directories=("empty", "nested"),
+            files=(
+                ContentTreeFile(relative_path="alias.bin", object=payload),
+                ContentTreeFile(relative_path="nested/café.json", object=payload),
+            ),
+        ))
+
+    first = store()
+    second = store()
     training = ContentBinding(binding_name="training", root_kind="manifest-store", tree=first)
     paired = ContentBinding(
         binding_name="paired_trial_bank",
@@ -132,24 +134,8 @@ def test_concurrent_content_and_manifest_writers_converge_or_conflict(tmp_path: 
         provider.bind_manifest(first.kind, first.id, second_bytes)
 
 
-def test_content_tree_rejects_links_and_portable_name_collisions(tmp_path: Path) -> None:
+def test_content_tree_rejects_portable_name_collisions(tmp_path: Path) -> None:
     provider = ImmutableArtifactBlobProvider(tmp_path / "custody")
-    symlink_root = tmp_path / "symlink"
-    symlink_root.mkdir()
-    target = tmp_path / "target"
-    target.write_bytes(b"target")
-    (symlink_root / "link").symlink_to(target)
-    with pytest.raises(ArtifactBlobContainmentError):
-        provider.ingest_tree(symlink_root)
-
-    hardlink_root = tmp_path / "hardlink"
-    hardlink_root.mkdir()
-    original = hardlink_root / "one"
-    original.write_bytes(b"same inode")
-    os.link(original, hardlink_root / "two")
-    with pytest.raises(ArtifactBlobContainmentError, match="hard link"):
-        provider.ingest_tree(hardlink_root)
-
     object_ref = provider.store_object(b"collision")
     with pytest.raises(ValueError, match="collide"):
         ContentTree(
@@ -216,8 +202,8 @@ def test_public_imports_do_not_load_web_package(tmp_path: Path) -> None:
             "-c",
             (
                 "import sys; "
-                "from feedbax.persistence import ImmutableArtifactBlobProvider; "
-                "from feedbax.persistence.artifact_custody import ArtifactBlobIntegrityError; "
+                "from feedbax.persistence.artifact_custody import "
+                "ArtifactBlobIntegrityError, ImmutableArtifactBlobProvider; "
                 "assert ImmutableArtifactBlobProvider; "
                 "assert ArtifactBlobIntegrityError; "
                 "assert not any(n == 'feedbax.web' or n.startswith('feedbax.web.') "
@@ -232,7 +218,6 @@ def test_public_imports_do_not_load_web_package(tmp_path: Path) -> None:
     )
 
     assert result.returncode == 0, result.stderr
-    assert CanonicalProvider is ImmutableArtifactBlobProvider
 
 
 @pytest.mark.parametrize(
@@ -352,7 +337,12 @@ def test_verified_publication_replaces_corrupt_canonical_blob(tmp_path: Path) ->
 
 
 def test_repair_keeps_damage_until_the_verified_object_commits(tmp_path, monkeypatch):
-    from feedbax.persistence.store_damage import KnownDamage, observe_failure, occurrence, read_damage
+    from feedbax.persistence.store_damage import (
+        KnownDamage,
+        observe_failure,
+        occurrence,
+        read_damage,
+    )
 
     store = ImmutableArtifactBlobProvider(tmp_path / "store")
     another = ImmutableArtifactBlobProvider(tmp_path / "another")

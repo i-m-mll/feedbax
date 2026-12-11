@@ -20,7 +20,7 @@ from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.model_checkpoint import model_replica_array_path
 from feedbax.contracts.project import Project
 from feedbax.contracts.jobs import StudioActivityJob
-from feedbax.host import AdmissionItem, Edge, HostClient, HostError
+from feedbax.host import AdmissionItem, Edge, HostClient
 from feedbax.jobs import JobService, take_custody
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -307,9 +307,6 @@ def test_a_host_whose_submissions_sum_past_the_message_cap_still_serves_activity
                 record=_studio_record(project, store, runs),
             )
         (shown,) = _admit_rows(host, "shown", project, store, ["shown"])
-        with pytest.raises(HostError) as refused:
-            host.submissions(project=project)
-        assert refused.value.code == "message_too_large"
         service = JobService(host, new_application_registry_bundle())
         assert [row.job_id for row in service.activity_snapshot(project=project).rows] == [shown.id]
         page = service.activity_page(after=0, wait=0)

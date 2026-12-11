@@ -25,8 +25,9 @@ def _registry_cases() -> list[str]:
     registry = installed_component_registry()
     return [
         component_type
-        for component_type in registry.executable_names()
-        if required_interior_domain(component_type, registry) is None
+        for component_type in sorted(registry.names())
+        if registry.get(component_type).params.classification != "unsupported"
+        and required_interior_domain(component_type, registry) is None
         and registry.get(component_type).domain == CAUSAL_DOMAIN_ID
         and registry.get(component_type).owner_class.__module__ != equinox.__name__
     ]

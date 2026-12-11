@@ -362,32 +362,11 @@ class ComponentRegistry:
             meta = self.declaration_record(matches[0].name).value
         return meta.name, meta.params.dump(component), meta.revision
 
-    def component_classification(self) -> dict[str, str]:
-        """Return the registry-wide parameter-contract classification."""
-
-        return {
-            name: ("subgraph" if meta.is_composite else meta.params.classification)
-            for name, meta in sorted(self._components.items())
-        }
-
     def names(self) -> List[str]:
         return list(self._components.keys())
 
-    def executable_names(self) -> List[str]:
-        return sorted(
-            name
-            for name, meta in self._components.items()
-            if meta.params.classification != "unsupported"
-        )
-
     def list_all(self) -> List[ComponentDefinition]:
         return [self._to_definition(meta) for meta in self._components.values()]
-
-    def list_by_category(self) -> Dict[str, List[ComponentDefinition]]:
-        by_category: Dict[str, List[ComponentDefinition]] = {}
-        for meta in self._components.values():
-            by_category.setdefault(meta.category, []).append(self._to_definition(meta))
-        return by_category
 
     def template_builder_issues(
         self,

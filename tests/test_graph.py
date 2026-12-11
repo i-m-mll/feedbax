@@ -326,7 +326,7 @@ def test_rollout_step_hook_drives_cyclic_streaming_and_traced_rollouts():
     assert no_hook_loss == jnp.array(0.0)
     assert hook_loss == jnp.array(16.0)
 
-    outputs, _, trace = graph.rollout_with_trace(
+    outputs, _, trace, _ = graph.rollout_with_trace_and_history(
         inputs,
         init_state_from_component(graph),
         key=jax.random.PRNGKey(0),

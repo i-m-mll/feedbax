@@ -1,12 +1,8 @@
 import equinox as eqx
 import jax.numpy as jnp
-import pytest
 from equinox.nn import StateIndex
 
-from feedbax.contracts.graph import StudioTaskBindingSpec
-from feedbax.builtins.runtime.components import Constant, Gain
-from feedbax.runtime.graph import Component, Graph, Wire
-from feedbax.runtime.task_bindings import expose_task_inputs
+from feedbax.runtime.graph import Component, Graph
 
 
 class _NodeState(eqx.Module):
@@ -59,50 +55,6 @@ def _graph() -> Graph:
         },
         output_bindings={"output": ("net", "output")},
     )
-
-
-@pytest.mark.parametrize(
-    ("wires", "input_ports", "message"),
-    [
-        (
-            (Wire("source", "output", "gain", "input"),),
-            (),
-            r"gain\.input.*task:command.*wire source\.output",
-        ),
-        ((), ("task:command->gain.input",), r"command-binding.*already declared"),
-    ],
-)
-def test_task_exposure_preserves_existing_input_authority(wires, input_ports, message) -> None:
-    graph = Graph(
-        nodes={"source": Constant(2.0), "gain": Gain(3.0)},
-        wires=wires,
-        input_ports=input_ports,
-    )
-    binding_spec = StudioTaskBindingSpec.model_validate(
-        {
-            "exposed_data": [
-                {
-                    "id": "command",
-                    "label": "Command",
-                    "kind": "derived",
-                    "path": "command",
-                    "bindable": True,
-                }
-            ],
-            "bindings": [
-                {
-                    "id": "command-binding",
-                    "source_data_id": "command",
-                    "target_node_id": "gain",
-                    "target_port": "input",
-                    "role": "model_input",
-                }
-            ],
-        }
-    )
-
-    with pytest.raises(ValueError, match=message):
-        expose_task_inputs(graph, binding_spec)
 
 
 def test_graph_get_node_attrs_returns_public_named_node_params() -> None:

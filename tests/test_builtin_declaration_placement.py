@@ -21,7 +21,7 @@ def test_concrete_declarations_live_in_builtins(tmp_path):
         from inspect import isabstract, isclass, isfunction
         from pkgutil import walk_packages
 
-        from feedbax import Component
+        from feedbax.runtime.graph import Component
         from feedbax.contracts.portable import ComponentOwner
         from feedbax.plugins.declarations import callable_declaration
         from feedbax.tasks.registry import PythonTask

@@ -612,9 +612,8 @@ class HostClient:
         *,
         id: str | None = None,
         token: str | None = None,
-        project: str | None = None,
     ) -> list[Admission]:
-        return cast(list[Admission], self._call("submissions", id=id, token=token, project=project))
+        return cast(list[Admission], self._call("submissions", id=id, token=token))
 
     def events(
         self,

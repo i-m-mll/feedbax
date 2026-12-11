@@ -38,14 +38,6 @@ class FixedPointFinder(Module):
     optimizer: optax.GradientTransformation
     enable_log: bool = True
 
-    @staticmethod
-    @eqx.filter_jit
-    def _find_and_filter_with_factory(factory, /, *args, **kwargs):
-        """Prepare optimizer callbacks within the solver's compilation."""
-        with jax.ensure_compile_time_eval():
-            optimizer = factory()
-        return FixedPointFinder(optimizer)._find_and_filter(*args, **kwargs)
-
     def _solve(
         self,
         func: Callable[[Float[Array, "state"]], Float[Array, "state"]],  # noqa: F821

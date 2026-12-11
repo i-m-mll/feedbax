@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from feedbax import phases
 from feedbax.contracts.artifact_custody import ArtifactBlobIntegrityError, ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.code_validity import AttemptProvenance, ExecutionEvidenceRef, ReceiptEvidence, SourceSnapshot
+from feedbax.contracts.code_validity import AttemptProvenance, ReceiptEvidence, SourceSnapshot
 from feedbax.contracts.dataset import REPLICATE_DIM, DatasetDescriptor, DatasetProductRef
 from feedbax.contracts.effective_success import (
     BoundMember, EvaluationSubjectValue, RequestObject, Success, TerminalTrainSubject, UncommittedReceipt,
@@ -40,7 +40,7 @@ from feedbax.contracts.request_refs import (
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, _file_state
 from feedbax.persistence.effective_success import SuccessView, run_ref_name, terminal_train_subject
 from feedbax.persistence.evidence import (
-    EvidenceSegment, execution_evidence_identity, read_evidence_segment, read_sources, segment_objects, walk_evidence,
+    EvidenceSegment, read_evidence_segment, read_sources, segment_objects, walk_evidence,
 )
 from feedbax.persistence.store_damage import (
     READ_FAILURES, checking_explicitly, damaged_digests, observe_unreadable, require_sound,
@@ -404,9 +404,9 @@ class ResultView(SuccessView):
             return ()
         return self.keep(("sources", roster.root), lambda: read_sources(self.store, roster))
 
-    def _segment(self, ref: ExecutionEvidenceRef) -> EvidenceSegment:
+    def _segment(self, ref: ContentObjectRef) -> EvidenceSegment:
         return self.keep(
-            ("segment", execution_evidence_identity(ref)),
+            ("segment", ref.sha256),
             lambda: read_evidence_segment(self.store, ref, sources=self.read_sources),
         )
 
@@ -418,8 +418,8 @@ class ResultView(SuccessView):
             raise ValueError("Receipt evidence belongs to a different attempt.")
         return segment
 
-    def read_execution_evidence(self, ref: ExecutionEvidenceRef) -> ReceiptEvidence:
-        return self.keep(("evidence", execution_evidence_identity(ref)), lambda: self._segment(ref).evidence())
+    def read_execution_evidence(self, ref: ContentObjectRef) -> ReceiptEvidence:
+        return self.keep(("evidence", ref.sha256), lambda: self._segment(ref).evidence())
 
     def read_result_evidence(self, receipt: Success) -> ReceiptEvidence | None:
         if self._receipt_segment(receipt) is None:
@@ -469,13 +469,13 @@ class ResultView(SuccessView):
         return tuple(distinct.values())
 
     def _segment_objects(
-        self, ref: ExecutionEvidenceRef,
+        self, ref: ContentObjectRef,
     ) -> tuple[EvidenceSegment, tuple[ContentObjectRef, ...]]:
         def compute() -> tuple[EvidenceSegment, tuple[ContentObjectRef, ...]]:
             segment = self._segment(ref)
             return segment, tuple(segment_objects(self.store, segment))
 
-        return self.keep(("evidence objects", execution_evidence_identity(ref)), compute)
+        return self.keep(("evidence objects", ref.sha256), compute)
 
     def owned_objects(self, ref: ContentObjectRef, receipt: Success) -> tuple[ContentObjectRef, ...]:
         return self.keep(("owned", ref.root), lambda: super(ResultView, self).owned_objects(ref, receipt))

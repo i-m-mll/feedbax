@@ -1,11 +1,9 @@
-"""Versioned path-expression contracts and evaluator.
+"""Versioned path-expression contracts.
 
 The expression algebra is deliberately small: field paths, leaf comparisons,
 boolean combinators, exact-cardinality list selection, zero-or-more list
 filtering, scalar coercion, ordered value coalescing, and a registered
-named-predicate escape hatch. Named predicates are contractually pure and
-deterministic; hosts are responsible for registering reviewed callable
-components and for mapping typed evaluator failures to host-specific statuses.
+named-predicate reference.
 
 ``Compare(op="exists")`` checks whether a payload path exists inside the bound
 expression context. It does not check whether a source file exists on disk.
@@ -23,12 +21,8 @@ bytes remain unchanged.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
-from copy import deepcopy
-import hashlib
 import json
-import math
-from typing import Annotated, Any, Literal, Protocol, TypeAlias
+from typing import Annotated, Any, Literal, TypeAlias
 
 from pydantic import Field, JsonValue, model_validator
 
@@ -56,63 +50,6 @@ CompareOp: TypeAlias = Literal[
     "has_type",
 ]
 CoerceTarget: TypeAlias = Literal["float", "int", "str", "bool"]
-
-
-class ExpressionEvaluationError(ValueError):
-    """Base class for typed path-expression evaluation failures."""
-
-
-class ExpressionItemMissing(ExpressionEvaluationError):
-    """Raised when an expression references an unbound context item."""
-
-
-class ExpressionPathMissing(ExpressionEvaluationError):
-    """Raised when a non-absence-tolerant expression path is missing."""
-
-
-class _ExpressionAbsenceMiss(ExpressionPathMissing):
-    """Internal absence-class miss that defaults and Coalesce may handle."""
-
-
-class ExpressionSelectAmbiguous(ExpressionEvaluationError):
-    """Raised when exact-cardinality list selection matches multiple entries."""
-
-
-class ExpressionTypeError(ExpressionEvaluationError):
-    """Raised when an operation receives values of incompatible types."""
-
-
-class NamedPredicateUnresolved(ExpressionEvaluationError):
-    """Raised when a named predicate cannot be resolved to a callable."""
-
-
-class NamedPredicate(Protocol):
-    """Pure named predicate callable resolved by host component registries."""
-
-    def __call__(self, ctx: "ExpressionContext", **params: Any) -> bool:
-        """Return whether ``ctx`` satisfies the predicate."""
-
-
-NamedPredicateResolver: TypeAlias = (
-    Mapping[str, NamedPredicate] | Callable[[str], NamedPredicate | None]
-)
-
-
-class ContextItem(StrictModel):
-    """Host-bound item available to expression evaluation."""
-
-    kind: str
-    payload: Any
-
-
-class ExpressionContext(StrictModel):
-    """Host-agnostic expression bindings."""
-
-    items: dict[str, ContextItem] = Field(default_factory=dict)
-    descriptors: dict[str, dict[str, Any]] = Field(
-        default_factory=dict,
-        exclude_if=lambda value: not value,
-    )
 
 
 class Compare(StrictModel):
@@ -305,156 +242,6 @@ Coalesce.model_rebuild()
 MapObjectList.model_rebuild()
 
 
-def expression_hash(expr: Expr | ValueExpr | Select | Filter) -> str:
-    """Return a stable SHA-256 digest for a path expression or value query."""
-    canonical = canonical_expression_json(expr)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
-def canonical_expression_json(expr: Expr | ValueExpr | Select | Filter) -> str:
-    """Return canonical JSON for hashing and deterministic review diffs."""
-    payload = expr.model_dump(mode="json", exclude_none=True)
-    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-
-
-def evaluate_expr(
-    expr: Expr,
-    ctx: ExpressionContext,
-    *,
-    named_predicates: NamedPredicateResolver | None = None,
-) -> bool:
-    """Evaluate a boolean expression against a host-bound context.
-
-    Args:
-        expr: Expression AST to evaluate.
-        ctx: Host-agnostic item bindings.
-        named_predicates: Optional resolver for registered, pure predicate
-            components referenced by ``NamedPredicateRef`` leaves.
-
-    Returns:
-        The deterministic boolean result.
-
-    Raises:
-        ExpressionItemMissing: A non-absence-tolerant item alias is missing.
-        ExpressionPathMissing: A non-absence-tolerant path is missing.
-        ExpressionTypeError: The operation is incompatible with operand types.
-        NamedPredicateUnresolved: A named predicate cannot be resolved.
-    """
-    _check_depth(expr)
-    if isinstance(expr, Compare):
-        return _evaluate_compare(expr, ctx)
-    if isinstance(expr, NamedPredicateRef):
-        predicate = _resolve_named_predicate(expr.predicate_id, named_predicates)
-        result = predicate(ctx, **expr.params)
-        if not isinstance(result, bool):
-            raise ExpressionTypeError(
-                f"named predicate {expr.predicate_id!r} returned {type(result).__name__}, "
-                "expected bool"
-            )
-        return result
-    if isinstance(expr, AllOf):
-        return all(
-            evaluate_expr(child, ctx, named_predicates=named_predicates) for child in expr.exprs
-        )
-    if isinstance(expr, AnyOf):
-        return any(
-            evaluate_expr(child, ctx, named_predicates=named_predicates) for child in expr.exprs
-        )
-    if isinstance(expr, Not):
-        return not evaluate_expr(expr.expr, ctx, named_predicates=named_predicates)
-    raise ExpressionTypeError(f"unsupported expression type: {type(expr).__name__}")
-
-
-def evaluate_query(
-    query: ValueExpr,
-    ctx: ExpressionContext,
-    *,
-    named_predicates: NamedPredicateResolver | None = None,
-) -> Any:
-    """Evaluate a value query against a host-bound context."""
-    if isinstance(query, ValueQuery):
-        return _evaluate_value_query(query, ctx, named_predicates=named_predicates)
-    if isinstance(query, Coalesce):
-        return _evaluate_coalesce(query, ctx, named_predicates=named_predicates)
-    if isinstance(query, MapObjectList):
-        return _evaluate_map_object_list(query, ctx, named_predicates=named_predicates)
-    raise ExpressionTypeError(f"unsupported value query type: {type(query).__name__}")
-
-
-def _evaluate_value_query(
-    query: ValueQuery,
-    ctx: ExpressionContext,
-    *,
-    named_predicates: NamedPredicateResolver | None,
-) -> Any:
-    try:
-        value = _resolve_path(ctx, query.item, query.path)
-    except ExpressionPathMissing as exc:
-        if "default" in query.model_fields_set:
-            return query.default
-        raise _ExpressionAbsenceMiss(str(exc)) from exc
-
-    if query.select is not None:
-        try:
-            value = _select_one(value, query.select, ctx, named_predicates=named_predicates)
-        except _ExpressionAbsenceMiss:
-            if "default" in query.model_fields_set:
-                return query.default
-            raise
-    if query.filter is not None:
-        value = _filter_many(value, query.filter, ctx, named_predicates=named_predicates)
-
-    if query.coerce is not None:
-        if query.filter is not None:
-            value = [_coerce(entry, query.coerce) for entry in value]
-        else:
-            value = _coerce(value, query.coerce)
-    return value
-
-
-def _evaluate_coalesce(
-    query: Coalesce,
-    ctx: ExpressionContext,
-    *,
-    named_predicates: NamedPredicateResolver | None,
-) -> Any:
-    misses: list[str] = []
-    for child in query.queries:
-        try:
-            return _evaluate_value_query(child, ctx, named_predicates=named_predicates)
-        except _ExpressionAbsenceMiss as exc:
-            misses.append(f"{child.item}:{child.path or '<root>'} ({exc})")
-    if "default" in query.model_fields_set:
-        return query.default
-    attempted = "; ".join(misses)
-    raise ExpressionPathMissing(f"Coalesce found no available query value; attempted {attempted}")
-
-
-def _evaluate_map_object_list(
-    query: MapObjectList,
-    ctx: ExpressionContext,
-    *,
-    named_predicates: NamedPredicateResolver | None,
-) -> list[JsonValue]:
-    items = _evaluate_value_query(query.items, ctx, named_predicates=named_predicates)
-    if not isinstance(items, list):
-        raise ExpressionTypeError(
-            "MapObjectList items query requires a list at the query terminus, "
-            f"got {type(items).__name__}"
-        )
-    try:
-        json.dumps(items, allow_nan=False)
-    except (TypeError, ValueError) as exc:
-        raise ExpressionTypeError("MapObjectList items query must return a JSON list") from exc
-
-    projected: list[JsonValue] = []
-    for item in items:
-        record = deepcopy(query.template)
-        _write_map_item(record, query.item_output_path, deepcopy(item))
-        projected.append(record)
-    return projected
-
-
 def _check_depth(expr: Expr | Select | Filter | ValueQuery | Coalesce | MapObjectList) -> None:
     depth = _expr_depth(expr)
     if depth > MAX_EXPR_DEPTH:
@@ -506,224 +293,6 @@ def _validate_map_output_path(template: JsonValue, path: PathRef) -> None:
         raise ValueError(f"MapObjectList item_output_path collides with template content: {path!r}")
 
 
-def _write_map_item(template: JsonValue, path: PathRef, item: JsonValue) -> None:
-    current = template
-    parts = path.split(".")
-    for part in parts[:-1]:
-        if not isinstance(current, dict) or part not in current:
-            raise ExpressionTypeError(
-                f"MapObjectList cannot write invalid item_output_path {path!r}"
-            )
-        current = current[part]
-    if not isinstance(current, dict) or parts[-1] in current:
-        raise ExpressionTypeError(f"MapObjectList cannot write colliding item_output_path {path!r}")
-    current[parts[-1]] = item
-
-
-def _evaluate_compare(expr: Compare, ctx: ExpressionContext) -> bool:
-    if expr.op == "has_type":
-        item = ctx.items.get(expr.item)
-        return item is not None and item.kind == expr.value
-    if expr.op == "exists":
-        if expr.item not in ctx.items:
-            return False
-        try:
-            _resolve_path(ctx, expr.item, expr.path)
-        except ExpressionPathMissing:
-            return False
-        return True
-
-    actual = _resolve_path(ctx, expr.item, expr.path)
-    expected = expr.value
-    try:
-        if expr.op == "eq":
-            return actual == expected
-        if expr.op == "ne":
-            return actual != expected
-        if expr.op == "approx_eq":
-            return _approx_eq(actual, expected, expr.tolerance)
-        if expr.op == "lt":
-            return actual < expected
-        if expr.op == "le":
-            return actual <= expected
-        if expr.op == "gt":
-            return actual > expected
-        if expr.op == "ge":
-            return actual >= expected
-        if expr.op == "in":
-            return actual in expected
-        if expr.op == "contains":
-            return expected in actual
-        if expr.op in {"startswith", "endswith"}:
-            if not isinstance(actual, str) or not isinstance(expected, str):
-                raise TypeError
-            return (
-                actual.startswith(expected)
-                if expr.op == "startswith"
-                else actual.endswith(expected)
-            )
-    except TypeError as exc:
-        raise ExpressionTypeError(
-            f"Compare op {expr.op!r} cannot compare {type(actual).__name__} "
-            f"with {type(expected).__name__}"
-        ) from exc
-    raise ExpressionTypeError(f"unsupported compare op: {expr.op!r}")
-
-
-def _approx_eq(actual: Any, expected: Any, tolerance: float | None) -> bool:
-    if tolerance is None:
-        raise ExpressionTypeError("approx_eq requires an explicit tolerance")
-    if tolerance < 0:
-        raise ExpressionTypeError("approx_eq tolerance must be non-negative")
-    try:
-        actual_float = float(actual)
-        expected_float = float(expected)
-    except (TypeError, ValueError) as exc:
-        raise ExpressionTypeError(
-            "approx_eq requires operands coercible to float: "
-            f"actual={type(actual).__name__}, expected={type(expected).__name__}"
-        ) from exc
-    return math.fabs(actual_float - expected_float) <= tolerance
-
-
-def _resolve_path(ctx: ExpressionContext, item_name: str, path: PathRef) -> Any:
-    try:
-        item = ctx.items[item_name]
-    except KeyError as exc:
-        raise ExpressionItemMissing(f"context item {item_name!r} is not bound") from exc
-    return _get_path(item.payload, path, item=item_name)
-
-
-def _get_path(value: Any, path: PathRef, *, item: str) -> Any:
-    if path == "":
-        return value
-    current = value
-    for part in path.split("."):
-        try:
-            if isinstance(current, dict):
-                current = current[part]
-            elif isinstance(current, (list, tuple)) and not hasattr(current, "_fields"):
-                # Positional access into a plain sequence: only a base-10 integer
-                # literal indexes it. A non-numeric segment or an out-of-range
-                # index fails closed. NamedTuples (which carry ``_fields``) keep
-                # attribute-by-name access below.
-                if not (part.isascii() and part.isdigit()):
-                    raise KeyError(part)
-                current = current[int(part)]
-            else:
-                current = getattr(current, part)
-        except (AttributeError, IndexError, KeyError, TypeError) as exc:
-            raise ExpressionPathMissing(
-                f"context item {item!r} has no path {path!r}; missing segment {part!r}"
-            ) from exc
-    return current
-
-
-def _select_one(
-    value: Any,
-    select: Select,
-    ctx: ExpressionContext,
-    *,
-    named_predicates: NamedPredicateResolver | None,
-) -> Any:
-    if not isinstance(value, list):
-        raise ExpressionTypeError(
-            f"Select requires a list at the query terminus, got {type(value).__name__}"
-        )
-
-    matches = []
-    for entry in value:
-        entry_ctx = ExpressionContext(
-            items={**ctx.items, "entry": ContextItem(kind="entry", payload=entry)}
-        )
-        if evaluate_expr(select.where, entry_ctx, named_predicates=named_predicates):
-            matches.append(entry)
-
-    if len(matches) != 1:
-        if not matches:
-            raise _ExpressionAbsenceMiss("Select expected exactly one match, found 0")
-        raise ExpressionSelectAmbiguous(f"Select expected exactly one match, found {len(matches)}")
-    return matches[0]
-
-
-def _filter_many(
-    value: Any,
-    filter_: Filter,
-    ctx: ExpressionContext,
-    *,
-    named_predicates: NamedPredicateResolver | None,
-) -> list[Any]:
-    if not isinstance(value, list):
-        raise ExpressionTypeError(
-            f"Filter requires a list at the query terminus, got {type(value).__name__}"
-        )
-
-    matches = []
-    for entry in value:
-        entry_ctx = ExpressionContext(
-            items={**ctx.items, "entry": ContextItem(kind="entry", payload=entry)}
-        )
-        if evaluate_expr(filter_.where, entry_ctx, named_predicates=named_predicates):
-            matches.append(entry)
-    return matches
-
-
-def _coerce(value: Any, coerce: Coerce) -> Any:
-    result = value
-    try:
-        if coerce.to == "float":
-            result = float(result)
-        elif coerce.to == "int":
-            result = int(result)
-        elif coerce.to == "str":
-            result = str(result)
-        elif coerce.to == "bool":
-            result = _coerce_bool(result)
-    except (TypeError, ValueError) as exc:
-        raise ExpressionTypeError(f"cannot coerce {type(value).__name__} to {coerce.to!r}") from exc
-
-    if coerce.scale is not None:
-        try:
-            result = result * coerce.scale
-        except TypeError as exc:
-            raise ExpressionTypeError(f"cannot apply scale to {type(result).__name__}") from exc
-    return result
-
-
-def _coerce_bool(value: Any) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, int) and value in {0, 1}:
-        return bool(value)
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in {"true", "1", "yes"}:
-            return True
-        if normalized in {"false", "0", "no"}:
-            return False
-    raise ValueError(f"cannot coerce {value!r} to bool")
-
-
-def _resolve_named_predicate(
-    predicate_id: str,
-    named_predicates: NamedPredicateResolver | None,
-) -> NamedPredicate:
-    if named_predicates is None:
-        raise NamedPredicateUnresolved(
-            f"named predicate {predicate_id!r} is not resolvable without a registry"
-        )
-
-    predicate: NamedPredicate | None
-    if isinstance(named_predicates, Mapping):
-        predicate = named_predicates.get(predicate_id)
-    else:
-        predicate = named_predicates(predicate_id)
-
-    if predicate is None or not callable(predicate):
-        raise NamedPredicateUnresolved(f"named predicate {predicate_id!r} is not registered")
-    return predicate
-
-
 __all__ = [
     "PATH_EXPRESSION_SCHEMA_ID",
     "PATH_EXPRESSION_SCHEMA_VERSION",
@@ -734,27 +303,13 @@ __all__ = [
     "Coalesce",
     "Compare",
     "CompareOp",
-    "ContextItem",
     "Expr",
-    "ExpressionContext",
-    "ExpressionEvaluationError",
-    "ExpressionItemMissing",
-    "ExpressionPathMissing",
-    "ExpressionSelectAmbiguous",
-    "ExpressionTypeError",
     "MapObjectList",
-    "NamedPredicate",
     "NamedPredicateRef",
-    "NamedPredicateResolver",
-    "NamedPredicateUnresolved",
     "Not",
     "PathRef",
     "Filter",
     "Select",
     "ValueExpr",
     "ValueQuery",
-    "canonical_expression_json",
-    "evaluate_expr",
-    "evaluate_query",
-    "expression_hash",
 ]

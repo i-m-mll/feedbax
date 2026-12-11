@@ -1,9 +1,8 @@
 """Resolve and verify the revision of the imported Feedbax package.
 
 Use `assert_feedbax_revision_exact` at an execution boundary with a known
-revision. Use `assert_feedbax_revision_pin` to check the ancestry of an authored
-revision pin. `check_feedbax_provenance` additionally checks the working tree,
-and `assert_feedbax_source_residence` checks the supplying checkout path.
+revision, and `resolve_feedbax_provenance` to record the revision together with
+the state of the working tree.
 
 The checkout revision is cached per package directory for the life of the
 process. The cache records which revision supplied the code already loaded into
@@ -13,28 +12,22 @@ requested because they can change independently of the loaded code.
 
 from __future__ import annotations
 
-import importlib.util
 import os
 import re
 import subprocess
-import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import feedbax
-from feedbax._real_path import real_path
 from feedbax._distribution_provenance import (
     PROVENANCE_FILENAME,
-    SCHEMA_VERSION,
     DistributionProvenanceError,
     load_and_verify_provenance,
 )
-
+from feedbax._real_path import real_path
 
 _GIT_REVISION_RE = re.compile(r"^[0-9a-f]{40}$")
-FEEDBAX_DISTRIBUTION_PROVENANCE_SCHEMA_VERSION = SCHEMA_VERSION
 
 _GIT_ENVIRONMENT = {
     "GIT_CONFIG_GLOBAL": os.devnull,
@@ -47,19 +40,6 @@ _GIT_ENVIRONMENT = {
 
 class FeedbaxRevisionError(RuntimeError):
     """The loaded Feedbax package cannot satisfy a locked revision pin."""
-
-
-class FeedbaxRevisionAncestryWarning(UserWarning):
-    """Ancestry of a locked revision pin could not be determined either way.
-
-    Raised as a warning rather than an error because the authoring-time check is
-    advisory by construction: exact, fail-closed enforcement of the revision a
-    run actually executed against lives at the launch boundary, against the
-    recorded execution revision. Callers who want the
-    undeterminable case to be fatal can promote it with
-    ``warnings.simplefilter("error", FeedbaxRevisionAncestryWarning)`` or
-    ``-W error::feedbax.revision.FeedbaxRevisionAncestryWarning``.
-    """
 
 
 def _feedbax_package_root() -> Path:
@@ -199,237 +179,6 @@ def _run_git(root: Path, args: Sequence[str]) -> subprocess.CompletedProcess[str
         return None
 
 
-def _checkout_holds_complete_history(package_root: Path) -> bool:
-    """Return whether the checkout at ``package_root`` can hold every reachable object.
-
-    A shallow clone or a partial (promisor) clone may legitimately lack objects
-    that nonetheless exist upstream, so a missing object in such a checkout
-    proves nothing. In a complete checkout the absence of an object is decisive:
-    every ancestor of ``HEAD`` is necessarily present locally.
-    """
-    shallow = _run_git(package_root, ["rev-parse", "--is-shallow-repository"])
-    if shallow is None or shallow.returncode != 0 or shallow.stdout.strip() != "false":
-        return False
-    promisor = _run_git(package_root, ["config", "--get-regexp", r"^remote\..*\.promisor$"])
-    # Exit 1 is Git's "no matching configuration key", i.e. not a partial clone.
-    if promisor is None or promisor.returncode not in (0, 1):
-        return False
-    return not (promisor.returncode == 0 and promisor.stdout.strip())
-
-
-def _pin_ancestry_state(
-    package_root: Path, locked_revision: str, loaded_revision: str
-) -> tuple[str, str | None]:
-    """Classify ``locked_revision`` against ``loaded_revision`` in ``package_root``.
-
-    Returns:
-        ``("ancestor", None)``, ``("not-ancestor", reason)``, or
-        ``("undeterminable", reason)``. The three states are kept distinct here
-        so that "the checkout cannot answer" never reaches a caller looking like
-        "the answer is no".
-    """
-    if locked_revision == loaded_revision:
-        return "ancestor", None
-    known = _run_git(package_root, ["cat-file", "-e", f"{locked_revision}^{{commit}}"])
-    if known is None:
-        return "undeterminable", "Git could not be invoked for the supplying checkout"
-    if known.returncode != 0:
-        if _checkout_holds_complete_history(package_root):
-            return (
-                "not-ancestor",
-                "the locked commit is unknown to the complete checkout that supplied "
-                "the imported package, so it is not one of its ancestors",
-            )
-        return (
-            "undeterminable",
-            "the locked commit is absent from a shallow or partial checkout, which "
-            "cannot distinguish a nonexistent commit from an unfetched one",
-        )
-    ancestry = _run_git(
-        package_root, ["merge-base", "--is-ancestor", locked_revision, loaded_revision]
-    )
-    if ancestry is None:
-        return "undeterminable", "Git could not be invoked for the supplying checkout"
-    if ancestry.returncode == 0:
-        return "ancestor", None
-    if ancestry.returncode == 1:
-        return "not-ancestor", "the locked commit is not reachable from the loaded revision"
-    detail = ancestry.stderr.strip() or f"git merge-base exited {ancestry.returncode}"
-    return "undeterminable", f"the ancestry query failed: {detail}"
-
-
-def assert_feedbax_revision_pin(locked_revision: str) -> str:
-    """Fail closed unless an authored pin is well formed and an ancestor of the install.
-
-    The pin records the revision the document was qualified against. It remains
-    valid when the installed revision descends from that commit.
-
-    Three outcomes are distinguished, and each names itself in its message:
-
-    - **malformed** — the pin is not a full lowercase Git commit. Raises.
-    - **not-an-ancestor** — the pin is a real, decidable non-ancestor, including
-      a commit unknown to a complete checkout. Raises.
-    - **undeterminable** — the installed package has no resolvable Git history
-      (a wheel or other non-checkout install), or its checkout is shallow or
-      partial and lacks the object. Warns with
-      ``FeedbaxRevisionAncestryWarning`` and passes, never silently.
-
-    Failing closed on the undeterminable case would make the check unusable
-    wherever Feedbax is not installed from a checkout, and would be a check on
-    the installation rather than on the pin; passing it silently would weaken the
-    gate invisibly. The warning is the explicit, promotable middle.
-
-    Args:
-        locked_revision: The full lowercase Git commit recorded in the document.
-
-    Returns:
-        ``locked_revision``, so a caller can assert the pin round-trips.
-
-    Raises:
-        FeedbaxRevisionError: The pin is malformed or decidably not an ancestor.
-    """
-    if not _GIT_REVISION_RE.fullmatch(locked_revision):
-        raise FeedbaxRevisionError(
-            "locked Feedbax revision pin must be a full lowercase Git commit: "
-            f"locked={locked_revision!r}"
-        )
-    try:
-        loaded_revision = resolve_feedbax_revision()
-    except FeedbaxRevisionError as exc:
-        warnings.warn(
-            "Feedbax revision pin ancestry is undeterminable: "
-            f"locked={locked_revision} loaded=<unresolved>; {exc}. The imported "
-            "package has no resolvable Git history, so the authoring-time ancestry "
-            "check cannot run; launch-time enforcement is unaffected.",
-            FeedbaxRevisionAncestryWarning,
-            stacklevel=2,
-        )
-        return locked_revision
-    state, reason = _pin_ancestry_state(_feedbax_package_root(), locked_revision, loaded_revision)
-    if state == "not-ancestor":
-        raise FeedbaxRevisionError(
-            "Feedbax revision pin is not an ancestor of the loaded revision: "
-            f"locked={locked_revision} loaded={loaded_revision}; {reason}"
-        )
-    if state == "undeterminable":
-        warnings.warn(
-            "Feedbax revision pin ancestry is undeterminable: "
-            f"locked={locked_revision} loaded={loaded_revision}; {reason}. "
-            "Launch-time enforcement is unaffected.",
-            FeedbaxRevisionAncestryWarning,
-            stacklevel=2,
-        )
-    return locked_revision
-
-
-def resolve_repo_revision_at(source_root: Path) -> str:
-    """Return the full commit currently on ``HEAD`` of the checkout at ``source_root``."""
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(source_root), "rev-parse", "--verify", "HEAD^{commit}"],
-            capture_output=True,
-            check=True,
-            env=_GIT_ENVIRONMENT,
-            text=True,
-        )
-    except (OSError, subprocess.CalledProcessError) as exc:
-        raise FeedbaxRevisionError(
-            f"cannot resolve the Git revision of the checkout at {source_root}"
-        ) from exc
-    revision = result.stdout.strip().lower()
-    if not _GIT_REVISION_RE.fullmatch(revision):
-        raise FeedbaxRevisionError(
-            f"the checkout at {source_root} did not resolve to a full lowercase Git commit"
-        )
-    return revision
-
-
-def _git_toplevel(path: Path) -> Path:
-    """Return the resolved top-level directory of the Git checkout containing ``path``."""
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
-            capture_output=True,
-            check=True,
-            env=_GIT_ENVIRONMENT,
-            text=True,
-        )
-    except (OSError, subprocess.CalledProcessError) as exc:
-        raise FeedbaxRevisionError(f"cannot resolve the Git top-level directory of {path}") from exc
-    return Path(result.stdout.strip()).resolve()
-
-
-def resolve_science_repo_import_revisions(
-    plugin_provenance: Sequence[Any],
-) -> dict[str, str]:
-    """Resolve the revision of every checkout supplying ``feedbax.plugins`` modules.
-
-    CERTIFY re-derives row payloads by importing the science-repo code published
-    through the shared ``feedbax.plugins`` entry-point group. This resolves the
-    Git checkout of each such provider — excluding the Feedbax package's own
-    checkout — to the full commit currently on its ``HEAD``, so a recertification
-    boundary can assert the imported science revision against the run's realized
-    repository snapshot before deriving any payload. An authenticated Feedbax
-    wheel owns no checkout, even when installed inside a science repository.
-
-    Returns:
-        A mapping of resolved checkout path to its ``HEAD`` commit. Providers
-        whose module source or containing checkout cannot be resolved are skipped
-        rather than guessed; the caller decides how to treat an empty result.
-    """
-    package_root = _feedbax_package_root()
-    resolve_feedbax_revision()
-    feedbax_root = (
-        package_root.parent if _resolve_checkout_revision(package_root) is not None else None
-    )
-    revisions: dict[str, str] = {}
-    for provenance in plugin_provenance:
-        module_name = provenance.source.package
-        try:
-            spec = importlib.util.find_spec(module_name)
-        except (ImportError, ValueError, AttributeError):
-            continue
-        origin = getattr(spec, "origin", None) if spec is not None else None
-        if not origin:
-            continue
-        try:
-            root = _git_toplevel(Path(origin).resolve().parent)
-        except FeedbaxRevisionError:
-            continue
-        if root == feedbax_root:
-            continue
-        revisions[str(root)] = resolve_repo_revision_at(root)
-    return revisions
-
-
-def assert_science_repo_revision_pin(
-    *,
-    primary_repo: str,
-    realized_revision: str,
-    imported_revisions: Mapping[str, str],
-) -> None:
-    """Fail closed unless every imported science checkout matches the run's snapshot.
-
-    Args:
-        primary_repo: Name of the run's primary (science) repository.
-        realized_revision: Commit the run's realized repository snapshot pinned
-            for the primary science repository.
-        imported_revisions: Mapping of each currently imported science checkout
-            path to its resolved ``HEAD`` commit.
-
-    Any divergence means CERTIFY would re-derive payloads with code the run never
-    realized, so the check raises ``FeedbaxRevisionError`` naming both revisions
-    and the offending checkout.
-    """
-    for source_path, revision in sorted(imported_revisions.items()):
-        if revision != realized_revision:
-            raise FeedbaxRevisionError(
-                "science repo revision pin mismatch for "
-                f"{primary_repo!r}: run realized {realized_revision}, but the "
-                f"imported science checkout at {source_path} is {revision}"
-            )
-
-
 @dataclass(frozen=True)
 class FeedbaxProvenance:
     """The resolved identity of the Feedbax package currently imported."""
@@ -482,82 +231,3 @@ def resolve_feedbax_provenance() -> FeedbaxProvenance:
     return FeedbaxProvenance(source_path=package_root, revision=revision, dirty=dirty)
 
 
-def check_feedbax_provenance(
-    locked_revision: str | None,
-    *,
-    override: bool = False,
-) -> FeedbaxProvenance | None:
-    """Fail closed unless the imported Feedbax package matches ``locked_revision``.
-
-    Enforces both revision match and a clean supplying working tree.
-    ``locked_revision=None`` means the caller's inputs did not supply a pin at
-    all; the check is skipped with a visible warning rather than silently
-    passing. ``override=True`` is an explicit, narrow escape hatch for an
-    operator who has already accepted the risk of a specific launch; it must
-    never be the default, and it always emits a visible warning naming what was
-    bypassed rather than bypassing silently.
-    """
-    if locked_revision is None:
-        warnings.warn(
-            "Feedbax revision pin is absent from the supplied inputs; skipping "
-            "provenance verification.",
-            stacklevel=2,
-        )
-        return None
-    if not _GIT_REVISION_RE.fullmatch(locked_revision):
-        raise FeedbaxRevisionError(
-            "locked Feedbax revision pin must be a full lowercase Git commit"
-        )
-    if override:
-        try:
-            provenance = resolve_feedbax_provenance()
-        except FeedbaxRevisionError as exc:
-            warnings.warn(
-                f"Feedbax provenance override in effect; unverifiable provenance ignored: {exc}",
-                stacklevel=2,
-            )
-            return None
-        if provenance.dirty or provenance.revision != locked_revision:
-            warnings.warn(
-                "Feedbax provenance override in effect; ignoring provenance check: "
-                f"locked={locked_revision} observed={provenance.revision} "
-                f"dirty={provenance.dirty}",
-                stacklevel=2,
-            )
-        return provenance
-    provenance = resolve_feedbax_provenance()
-    if provenance.dirty:
-        raise FeedbaxRevisionError(
-            "Feedbax provenance check failed: the checkout supplying the imported "
-            f"package has uncommitted changes: {provenance.source_path}"
-        )
-    if provenance.revision != locked_revision:
-        raise FeedbaxRevisionError(
-            f"Feedbax revision pin mismatch: locked={locked_revision} loaded={provenance.revision}"
-        )
-    return provenance
-
-
-def assert_feedbax_source_residence(expected_checkout_root: str | os.PathLike[str]) -> Path:
-    """Fail closed unless ``import feedbax`` was supplied by ``expected_checkout_root``.
-
-    This is a runtime-only operator assertion: the caller states which checkout
-    it believes it is running from, and the process refuses to continue if the
-    interpreter actually resolved ``feedbax`` somewhere else. An absolute
-    checkout path is a property of one machine and is never recorded in a
-    durable spec, so this belongs on the invocation, not on the request.
-
-    Returns:
-        The resolved checkout root that supplied the imported package.
-
-    Raises:
-        FeedbaxRevisionError: If the imported package resides elsewhere.
-    """
-    expected = Path(expected_checkout_root).expanduser().resolve()
-    observed = _feedbax_package_root().parent
-    if observed != expected:
-        raise FeedbaxRevisionError(
-            "Feedbax source residence assertion failed: expected the imported package "
-            f"to come from {expected}, but it was supplied by {observed}"
-        )
-    return observed

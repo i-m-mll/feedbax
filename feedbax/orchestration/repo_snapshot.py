@@ -13,17 +13,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from subprocess import CalledProcessError, PIPE, run as subprocess_run
-from typing import Any, Literal
+from typing import Any
 
-from pydantic import Field, model_validator
+from pydantic import Field
 
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.execution_schema import (
-    REPO_SNAPSHOT_MANIFEST_SCHEMA_ID,
-    REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION,
-    REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V1 as REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V1,
-    REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V2 as REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V2,
-)
 from feedbax.orchestration.repo_tree import RepoSnapshotError, hash_field, snapshot_tree_identity
 from feedbax._distribution_provenance import (
     PROVENANCE_PATH,
@@ -61,31 +55,6 @@ class RepoSnapshotRecord(StrictModel):
         default=None,
         pattern=r"^[0-9a-f]{64}$",
     )
-
-
-class RepoSnapshotManifest(StrictModel):
-    """Versioned transfer authority for all configured local repositories."""
-
-    schema_id: Literal["feedbax.orchestration.repo_snapshot_manifest"] = (
-        REPO_SNAPSHOT_MANIFEST_SCHEMA_ID
-    )
-    schema_version: Literal["feedbax.orchestration.repo_snapshot_manifest.v3"] = (
-        REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION
-    )
-    repos: dict[str, RepoSnapshotRecord] = Field(default_factory=dict)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _reject_unsupported_version(cls, value: Any) -> Any:
-        if isinstance(value, Mapping):
-            version = value.get("schema_version", REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION)
-            if version != REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION:
-                raise ValueError(
-                    "unsupported repo snapshot manifest schema_version "
-                    f"{version!r}; older manifests cannot prove stable working-tree "
-                    "source provenance and are intentionally not migrated"
-                )
-        return value
 
 
 @dataclass(frozen=True)

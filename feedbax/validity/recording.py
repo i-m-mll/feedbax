@@ -21,17 +21,14 @@ from packaging.utils import canonicalize_name
 
 from feedbax._real_path import real_path, within
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import (
-    AttemptProvenance, CheckpointComputation, CheckpointEvidence, CheckpointEvidenceRoot, CodeTrace,
-    ComputationUnavailable, ExecutionEvidenceRef, FileSnapshot, ObservationGeneration,
+    AttemptProvenance, CodeTrace, ComputationUnavailable, FileSnapshot,
     ReceiptEvidence, RegistryBinding, SourcePath, SourceSnapshot,
 )
-from feedbax.contracts.computation_validity import ComputationPrograms, ComputationTrace
+from feedbax.contracts.computation_validity import ComputationTrace
 from feedbax.host.source_roster import SourceRoster
 from feedbax.revision import resolve_feedbax_provenance
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.evidence import store_source_roster
 from feedbax.plugins.bootstrap import importing_declarations
 from feedbax.plugins.declarations import ResolvedDeclaration, observe_declarations
 from feedbax.validity.environment import EnvironmentMismatch, EnvironmentSnapshot, InstalledInventory, read_environment
@@ -57,13 +54,8 @@ class _Attempt:
     resolutions: dict[tuple[str, str, int], ResolvedDeclaration] = field(default_factory=dict)
     files: dict[SourcePath, str] = field(default_factory=dict)
     indeterminate_files: set[SourcePath] = field(default_factory=set)
-    prefixes: list[ExecutionEvidenceRef] = field(default_factory=list)
+    prefixes: list[ContentObjectRef] = field(default_factory=list)
     computation: ComputationSnapshot | None = None
-    generation: ContentObjectRef | None = None
-    generation_index: int = -1
-    previous_sources: dict[SourcePath, SourceSnapshot] = field(default_factory=dict)
-    previous_observations: dict = field(default_factory=dict)
-    programs: tuple[ComputationPrograms, ContentObjectRef] | None = None
 
     def observe(self, family: str, key: str, definition: ResolvedDeclaration) -> None:
         self.resolutions[family, key, id(definition.defining_object)] = definition
@@ -383,49 +375,6 @@ class WorkerRecorder:
                 ),
             )
 
-    def checkpoint(self, store: ImmutableArtifactBlobProvider, completed_updates: int) -> CheckpointEvidenceRoot:
-        with self._capture(store) as attempt:
-            sources, observations, computation, provenance = self._observe(attempt, store)
-            changes = tuple(
-                source for path, source in sources.items() if attempt.previous_sources.get(path) is not source
-            )
-            changed_observations = {
-                name: value for name, value in observations.items() if attempt.previous_observations.get(name) != value
-            }
-            generation = attempt.generation
-            next_index = attempt.generation_index
-            if generation is None or changes or changed_observations:
-                next_index += 1
-                record = ObservationGeneration(
-                    attempt=attempt.id, index=next_index,
-                    previous=generation, sources=store_source_roster(store, changes), **changed_observations,
-                )
-                generation = store.store_object(canonical_json_v2_bytes(record.model_dump(mode="json")))
-            if isinstance(computation, ComputationTrace):
-                programs = ComputationPrograms(
-                    normalization_version=computation.normalization_version,
-                    reference_platform=computation.reference_platform, driver=computation.driver,
-                    starts=computation.starts, programs=computation.programs,
-                )
-                if attempt.programs is None or attempt.programs[0] != programs:
-                    program_ref = store.store_object(canonical_json_v2_bytes(programs.model_dump(mode="json")))
-                    attempt.programs = programs, program_ref
-                proof = CheckpointComputation(
-                    programs=attempt.programs[1], completed_steps=computation.completed_steps, prefix=computation.prefix,
-                )
-            else:
-                proof = computation
-            endpoint = CheckpointEvidence(
-                attempt=attempt.id, completed_updates=completed_updates,
-                generation=generation, provenance=provenance, prefixes=tuple(attempt.prefixes), computation=proof,
-            )
-            ref = store.store_object(canonical_json_v2_bytes(endpoint.model_dump(mode="json")))
-            attempt.generation, attempt.generation_index = generation, next_index
-            attempt.previous_sources, attempt.previous_observations = sources, observations
-            return CheckpointEvidenceRoot(
-                evidence=ref, attempt=attempt.id, completed_updates=completed_updates,
-            )
-
     def _observe(self, attempt: _Attempt, store: ImmutableArtifactBlobProvider):
         self._verify_environment(attempt)
         computation = attempt.computation() if attempt.computation is not None else None
@@ -440,8 +389,7 @@ class WorkerRecorder:
                 continue
             previous = self._source_records.get(path)
             ref = previous.content if previous is not None else ContentObjectRef((source.sha256, len(source.data)))
-            if attempt.generation is None or path not in attempt.previous_sources:
-                self._archive_source(store, ref, source.data)
+            self._archive_source(store, ref, source.data)
             archived[path] = ref
         self._verify_file_reads(attempt)
         roster = self._source_paths()
@@ -585,7 +533,7 @@ def record_computation(snapshot: ComputationSnapshot) -> None:
         attempt.computation = snapshot
 
 
-def set_execution_prefix(ref: ExecutionEvidenceRef) -> None:
+def set_execution_prefix(ref: ContentObjectRef) -> None:
     if (recorder := _here()) is not None and (attempt := recorder.attempt) is not None and ref not in attempt.prefixes:
         attempt.prefixes.append(ref)
 
@@ -594,12 +542,6 @@ def snapshot_execution(store: ImmutableArtifactBlobProvider) -> ReceiptEvidence 
     if (recorder := _here()) is None or recorder.attempt is None:
         return None
     return recorder.snapshot(store)
-
-
-def checkpoint_execution_endpoint(store: ImmutableArtifactBlobProvider, completed_updates: int) -> CheckpointEvidenceRoot | None:
-    if (recorder := _here()) is None or recorder.attempt is None:
-        return None
-    return recorder.checkpoint(store, completed_updates)
 
 
 def assert_execution_unchanged() -> None:

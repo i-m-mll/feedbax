@@ -223,7 +223,7 @@ def test_external_pin_authority(tmp_path):
     folders = app.state.project_folders
     repo = tmp_path / "agent checkout"
     write_train(repo, pinned_base=Path("pinned-train.json"))
-    project_id = folders.open_selected_folder(repo).snapshot.project_id
+    project_id = folders.open_native_folder(repo)[0].snapshot.project_id
     run, = folders.read_plan(project_id, revision=None).plan.runs
     assert run.request_id == _cli_request_id(repo)
 
@@ -239,7 +239,7 @@ def test_replacement_after_grant_lookup_cannot_receive_a_write(tmp_path, monkeyp
     folders = app.state.project_folders
     repo = tmp_path / "selected"
     write_train(repo)
-    before = folders.open_selected_folder(repo).snapshot
+    before = folders.open_native_folder(repo)[0].snapshot
     transport, control, browser = desktop_clients(app)
     ticket = ticket_result(control.post("/_desktop/ticket", json={"project_id": before.project_id}))["ticket"]
     origin = {"Origin": transport.endpoint.origin}
@@ -269,7 +269,7 @@ def test_replacement_during_publish_cannot_receive_a_write(tmp_path, monkeypatch
     repo = tmp_path / "selected"
     moved = tmp_path / "moved"
     write_train(repo)
-    snapshot = folders.open_selected_folder(repo).snapshot
+    snapshot = folders.open_native_folder(repo)[0].snapshot
     rename = project_folder.rename_no_replace
 
     def replace_at_publish(source, destination, **kwargs):

@@ -30,8 +30,7 @@ from feedbax.persistence.evaluation_subject import evaluation_subject_objects, v
 from feedbax.persistence.checkpoint_publication import checkpoint_model_objects, checkpoint_series_objects
 from feedbax.persistence.metric_exclusion import exclusion_objects
 from feedbax.persistence.receipt_content import ClosureVisitors, continuation_objects, success_content_objects, tree_objects
-from feedbax.contracts.code_validity import CheckpointEvidenceRoot
-from feedbax.persistence.evidence import execution_evidence_objects, receipt_evidence_objects
+from feedbax.persistence.evidence import receipt_evidence_objects
 
 
 @dataclass(frozen=True)
@@ -228,9 +227,6 @@ class ReceiptClosure:
         for root in closure.roots:
             if isinstance(root, ReceiptRoot):
                 pending.append((root, None))
-            elif isinstance(root, CheckpointEvidenceRoot):
-                for ref in execution_evidence_objects(self.store, root):
-                    add(ref)
             elif isinstance(root, ContentObjectRef):
                 add(root)
             else:

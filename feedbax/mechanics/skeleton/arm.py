@@ -13,7 +13,6 @@ import jax
 import jax.numpy as jnp
 from jaxtyping import Array, Float, PRNGKeyArray, Scalar
 
-from feedbax.mechanics.geometry import corners_2d
 from feedbax.mechanics.skeleton import AbstractSkeleton, AbstractSkeletonState
 from feedbax.mechanics.skeleton._planar import (
     distal_state,
@@ -260,20 +259,3 @@ class TwoLinkArm(AbstractSkeleton[TwoLinkArmState]):
             ),
         )
 
-    def workspace_test(
-        self,
-        workspace: Float[Array, "bounds=2 xy=2"],
-    ) -> bool:
-        """Tests whether a rectangular workspace is reachable by the arm.
-
-        !!! Note ""
-            Assumes the arm's joint angles are not bounded.
-
-        Arguments:
-            workspace: The bounds of the workspace to test.
-        """
-        r = sum(self.l)
-        lengths = jnp.sum(corners_2d(workspace) ** 2, axis=0) ** 0.5
-        if jnp.any(lengths > r):
-            return False
-        return True

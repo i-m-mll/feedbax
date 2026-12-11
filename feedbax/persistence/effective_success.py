@@ -64,7 +64,7 @@ from feedbax.persistence.store_damage import (
 )
 
 if TYPE_CHECKING:
-    from feedbax.contracts.code_validity import ExecutionEvidenceRef, ReceiptEvidence
+    from feedbax.contracts.code_validity import ReceiptEvidence
     from feedbax.contracts.effective_success import TerminalTrainSubject
     from feedbax.plugins.declarations import DistributionSource
 
@@ -168,7 +168,7 @@ class SuccessView:
 
         return read_result_evidence(self.store, receipt)
 
-    def read_execution_evidence(self, ref: ExecutionEvidenceRef) -> ReceiptEvidence:
+    def read_execution_evidence(self, ref: ContentObjectRef) -> ReceiptEvidence:
         from feedbax.persistence.evidence import read_execution_evidence
 
         return read_execution_evidence(self.store, ref)

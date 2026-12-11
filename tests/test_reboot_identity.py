@@ -162,6 +162,6 @@ def test_a_kept_id_names_the_folder_and_its_earlier_submissions_after_a_reboot(t
         after = _Studio(paths, after_host)
         restored = after.open(project_folder=opened["folder"]["path"], folder_inode=opened["folder"]["inode"])
         assert restored["project"]["id"] == kept
-        assert [submission["token"] for submission in after_host.submissions(project=kept)] == ["before-the-reboot"]
+        assert [submission["token"] for submission in after_host.submissions(token="before-the-reboot")] == ["before-the-reboot"]
         after.close()
     assert _recorded_devices(paths, booted) == []

@@ -425,7 +425,7 @@ def test_compiled_nested_recurrent_rollout_seeds_from_parent_wire() -> None:
         return_state_history=True,
     )
     state_selector = "state_path:nested.delay.output"
-    traced, traced_state, trace = wired.rollout_with_trace(
+    traced, traced_state, trace, _ = wired.rollout_with_trace_and_history(
         inputs,
         init_state_from_component(wired),
         key=key,

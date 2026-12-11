@@ -42,12 +42,6 @@ from feedbax.contracts.expressions import (
     PATH_EXPRESSION_SCHEMA_ID,
     PATH_EXPRESSION_SCHEMA_VERSION,
 )
-from feedbax.contracts.execution_schema import (
-    REPO_SNAPSHOT_MANIFEST_SCHEMA_ID,
-    REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION,
-    REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V1,
-    REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V2,
-)
 from feedbax.contracts.domain import (
     DOMAIN_COMPILE_REPORT_SCHEMA_ID,
     DOMAIN_COMPILE_REPORT_SCHEMA_VERSION,
@@ -1085,12 +1079,6 @@ def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
             ),
         ),
         _family(
-            "RepoSnapshotManifest",
-            REPO_SNAPSHOT_MANIFEST_SCHEMA_ID,
-            REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION,
-            description="Sealed source transfer authority with generated distribution provenance.",
-        ),
-        _family(
             "EvaluationRunSpec",
             EVALUATION_RUN_SPEC_SCHEMA_ID,
             EVALUATION_RUN_SPEC_SCHEMA_VERSION,
@@ -1248,10 +1236,6 @@ def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
         "ResolvedGraph": ("1", "2", "3", "4", "5"),
         "CompilationRecord": ("1", "2", "3", "4", "5", "6"),
         "PopulationStructureSpec": ("feedbax.population_structure.v1",),
-        "RepoSnapshotManifest": (
-            REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V1,
-            REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V2,
-        ),
     }
     for kind, old_versions in rejected_old_versions.items():
         for old_version in old_versions:

@@ -118,11 +118,6 @@ CREATE INDEX IF NOT EXISTS job_event_kind ON events(job, kind, cursor);
 CREATE TABLE IF NOT EXISTS submissions (
     id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, response TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS submission_projects (
-    submission TEXT NOT NULL REFERENCES submissions(id),
-    project TEXT NOT NULL,
-    PRIMARY KEY (submission, project)
-);
 CREATE TABLE IF NOT EXISTS records (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS policy (
     slot TEXT PRIMARY KEY,
@@ -1299,9 +1294,6 @@ class Store:
             considered = set()
             pending_parents: dict[str, tuple[tuple[str, bool], ...]] = {}
             live_drivers: set[str] = set()
-            projects = set(record.get("projects", ()))
-            if record.get("project"):
-                projects.add(record["project"])
             item = None
             try:
                 self._recheck_reuses(items, record, allow_completion=allow_completion)
@@ -1564,7 +1556,6 @@ class Store:
                                 "reason": f"{input_path}: {error}",
                             })
                             continue
-                    projects.add(job["project"])
                     by_id = self.get(job["id"])
                     continues = job["continues"]
                     if (
@@ -1671,10 +1662,6 @@ class Store:
             response = {"id": uuid4().hex, "token": token, "record": record, "items": results}
             self.db.execute(
                 "INSERT INTO submissions VALUES (?,?,?)", (response["id"], token, dump(response))
-            )
-            self.db.executemany(
-                "INSERT INTO submission_projects VALUES (?,?)",
-                ((response["id"], project) for project in projects),
             )
             self._record_attempt_addresses(response)
             self._record_address_requests(response)
@@ -2020,14 +2007,10 @@ class Store:
                 (job_id, parent, publication, int(satisfied), int(completion)),
             )
 
-    def submissions(self, *, id: str | None, token: str | None, project: str | None) -> list[dict]:
+    def submissions(self, *, id: str | None, token: str | None) -> list[dict]:
         rows = self.db.execute(
-            """SELECT response FROM submissions s
-               WHERE (? IS NULL OR id=?) AND (? IS NULL OR token=?)
-                 AND (? IS NULL OR EXISTS (SELECT 1 FROM submission_projects p
-                                            WHERE p.submission=s.id AND p.project=?))
-               ORDER BY rowid""",
-            (id, id, token, token, project, project),
+            "SELECT response FROM submissions WHERE (? IS NULL OR id=?) AND (? IS NULL OR token=?) ORDER BY rowid",
+            (id, id, token, token),
         )
         return [json.loads(row[0]) for row in rows]
 

@@ -21,10 +21,8 @@ from feedbax.contracts.expression_values import (
     CallValue,
     DrawValue,
     Expression,
-    FieldTextResult,
     FieldValue,
     LiteralValue,
-    LocatedSpan,
     NameValue,
     NodePath,
     Problem,
@@ -159,11 +157,6 @@ class ParsedField[T: FieldValue]:
     value: T
     spans: Mapping[NodePath, TextSpan]
 
-    def to_record(self) -> FieldTextResult:
-        return FieldTextResult(
-            value=self.value,
-            spans=tuple(LocatedSpan(path=path, span=span) for path, span in self.spans.items()),
-        )
 
 
 @dataclass(frozen=True)

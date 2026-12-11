@@ -154,7 +154,7 @@ def test_saved_numeric_constant_uses_model_precision(tmp_path: Path, x64: bool) 
         assert isinstance(prepared, PreparedTrialExecution), prepared
         graph = prepared.executable.graph
         key = jax.random.key(0)
-        result, _, _ = graph.rollout_with_trace({}, graph.init_state(key=key), key=key, n_steps=1, trace=())
+        result, _, _, _ = graph.rollout_with_trace_and_history({}, graph.init_state(key=key), key=key, n_steps=1, trace=())
     expected = {"unit": (1, np.float64 if x64 else np.float32), "count": (2, np.int32), "flag": (True, np.bool_)}
     for name, (value, dtype) in expected.items():
         assert result[name].dtype == np.dtype(dtype)

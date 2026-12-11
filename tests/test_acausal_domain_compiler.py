@@ -286,7 +286,7 @@ def test_compiled_prescribed_motion_uses_velocity_from_each_pair() -> None:
     ).graph
     key = jax.random.PRNGKey(0)
 
-    outputs, _, _ = graph.rollout_with_trace(
+    outputs, _, _, _ = graph.rollout_with_trace_and_history(
         {"command": jnp.array([[2.0, 0.0], [2.0, -1.0], [2.0, 0.0]])},
         graph.init_state(key=key),
         key=key,
@@ -311,7 +311,7 @@ def test_compiled_prescribed_motion_rejects_invalid_rollout_input(
     state = graph.init_state(key=key)
 
     with pytest.raises(ValueError, match="motion"):
-        graph.rollout_with_trace(inputs, state, key=key, n_steps=3, trace=())
+        graph.rollout_with_trace_and_history(inputs, state, key=key, n_steps=3, trace=())
 
 
 def test_named_effort_source_requires_its_own_input() -> None:
@@ -344,7 +344,7 @@ def test_rollout_hook_can_supply_unbound_prescribed_motion() -> None:
     graph = compile_graph(GraphDocument(graph=spec), _registry()).graph
     key = jax.random.PRNGKey(0)
 
-    outputs, _, _ = graph.rollout_with_trace(
+    outputs, _, _, _ = graph.rollout_with_trace_and_history(
         {},
         graph.init_state(key=key),
         key=key,
@@ -619,7 +619,7 @@ def test_scalar_implicit_rollout_respects_authored_root_budget(
         )
         interior = _msd_interior().model_copy(update={"solver": solver})
         graph = spec_to_graph(_acausal_graph_spec(interior), registry)
-        outputs, _, _ = graph.rollout_with_trace(
+        outputs, _, _, _ = graph.rollout_with_trace_and_history(
             {"u": jnp.ones(1)}, graph.init_state(key=key), key=key, n_steps=1, trace=()
         )
         return jax.block_until_ready(outputs["pos"])
