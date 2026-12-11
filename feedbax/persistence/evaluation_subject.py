@@ -251,15 +251,13 @@ def evaluation_subject_objects(
     if not isinstance(reference, ProductRef) or reference.role != "checkpoint" or source.producer.id != reference.request_id:
         raise ValueError("Evaluate receipt names a different Train request")
     if isinstance(reference, ConditionalProduct):
-        metric_source = source.terminal_receipt if source.terminal_checkpoint is not None else source.metric_producer
-        if metric_source is None:
+        metric_source = source.terminal_receipt
+        if source.terminal_checkpoint is None or metric_source is None:
             raise ValueError("Conditional Evaluate has no final Train result evidence")
         metric_producer = read_success_object(metric_source, read)
         if metric_producer.request != source.producer or not passes_final_metric_condition(store, metric_producer, reference):
             raise ValueError("Evaluate subject's final metrics do not meet the rule")
         objects.extend((metric_source, *success_content_objects(store, metric_producer.products["metrics"][0], visitors=visitors)))
-    elif source.metric_producer is not None:
-        raise ValueError("Unconditional Evaluate has metric condition evidence")
     if visitors is not None:
         for ref in objects:
             visitors.object(ref)

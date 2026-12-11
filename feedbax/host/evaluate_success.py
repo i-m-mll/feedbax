@@ -192,8 +192,6 @@ def _publish(
             producer=producer, checkpoints=tuple(checkpoints), closure=closure,
             terminal_receipt=terminal_receipt, terminal_checkpoint=terminal_checkpoint,
             ranked_candidates=ranked_candidates,
-            metric_producer=ContentObjectRef.model_validate(binding["metric_producer"])
-            if terminal_checkpoint is None and "metric_producer" in binding else None,
         ),
     )
     bounds = {"subject": (bound,)}
