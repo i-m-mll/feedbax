@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Buffer, Mapping, Sequence
+from collections.abc import Buffer, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 import unicodedata
@@ -388,16 +388,6 @@ class ArtifactBlobProvider(Protocol):
     def release_lease(self, lease_id: str) -> ContentLeaseRecord: ...
 
     def get_tree(self, tree_ref: ContentTreeRef) -> ContentTree: ...
-
-    def publish_rooted_tree(
-        self,
-        members: Mapping[str, Path | ContentObjectRef],
-        *,
-        root_id: str,
-        root_kind: Literal["logical-ref", "run", "export", "import", "migration"],
-        nonterminal: bool = False,
-        restartable: bool = False,
-    ) -> tuple[ContentTreeRef, ContentRootRecord]: ...
 
 
 __all__ = [

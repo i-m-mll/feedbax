@@ -285,7 +285,7 @@ def test_a_float32_checkpoint_restores_into_a_64_bit_pairing(tmp_path):
         assert writer is not None
         published = writer.publish_to(
             store, (eqx.tree_at(readout, trained.graph, learned),), templates=(trained.graph,),
-            replica_ids=("0",), root_id="learned", root_kind="logical-ref",
+            replica_ids=("0",),
         )
     source = CheckpointModelSource(
         tree=published.tree, encoding=published.encoding, initial=InitialModelSource(document=model),

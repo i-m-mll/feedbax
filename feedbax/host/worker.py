@@ -334,7 +334,7 @@ def _execute(
 def _record_execution(message, recorder, log: Path, entrypoint, argv) -> int:
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.validity.environment import EnvironmentMismatch
-    from feedbax.persistence.evidence import release_staged_evidence, stage_evidence
+    from feedbax.persistence.evidence import release_staged, stage_evidence
 
     root = Path(message["store_root"])
     try:
@@ -346,7 +346,7 @@ def _record_execution(message, recorder, log: Path, entrypoint, argv) -> int:
                 try:
                     write_json(log.with_name(EVIDENCE_FILE), ref.model_dump(mode="json"))
                 except OSError:
-                    release_staged_evidence(store, message["job_id"])
+                    release_staged(store, message["job_id"])
                     raise
             return status
     except EnvironmentMismatch as error:

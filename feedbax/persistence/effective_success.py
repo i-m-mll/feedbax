@@ -619,7 +619,7 @@ class SuccessView:
         target: AttemptTarget = LOCAL_TARGET,
         execution_evidence: ContentObjectRef | None = None, excluded: ExcludedInputs | None = None,
     ) -> PublishedSuccess:
-        from feedbax.persistence.evidence import read_staged_evidence, release_staged_evidence, verify_execution_replay
+        from feedbax.persistence.evidence import read_staged_evidence, release_staged, verify_execution_replay
 
         exclusions = excluded or {}
         with self.store._exclusive_lock():
@@ -637,7 +637,7 @@ class SuccessView:
                 verify_execution_replay(published.receipt, execution_evidence)
                 self.ensure_published_run_ref(existing, published.receipt)
                 if execution_evidence is not None:
-                    release_staged_evidence(self.store, attempt)
+                    release_staged(self.store, attempt)
                 return published
             if execution_evidence is not None:
                 read_staged_evidence(self.store, attempt, execution_evidence)
@@ -693,7 +693,7 @@ class SuccessView:
             self._commit_attempts({attempt: ref})
             self._publish_run_ref(request.id, StoreClosureRef(roots=(ReceiptRoot(receipt=ref),)), previous=previous)
             if execution_evidence is not None:
-                release_staged_evidence(self.store, attempt)
+                release_staged(self.store, attempt)
         return PublishedSuccess(ref, receipt)
 
     def _move_attempt(self, attempt: str, before: ContentObjectRef, after: ContentObjectRef) -> None:

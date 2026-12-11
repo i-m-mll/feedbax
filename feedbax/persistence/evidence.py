@@ -1,8 +1,11 @@
-"""Store custody for recorded execution evidence and its immutable inputs."""
+"""Store custody for recorded execution evidence and its immutable inputs, and for what an execution stages before
+its receipt exists."""
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Hashable, Iterator, Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass
 from functools import cached_property, partial
 from typing import TYPE_CHECKING, Any
@@ -15,6 +18,7 @@ from feedbax.contracts.code_validity import (
     AttemptProvenance, CodeTrace, ReceiptEvidence, SourcePath, SourceSnapshot, StoredCodeTrace, StoredReceiptEvidence,
 )
 from feedbax.contracts.computation_validity import ComputationTrace
+from feedbax.contracts.live_evaluate import live_point_scope
 from feedbax.contracts.store_closure import StoreClosureRef, read_store_closure_ref
 
 if TYPE_CHECKING:
@@ -231,8 +235,8 @@ def _prefix_objects(
         yield from segment_objects(store, segment)
 
 
-def _staged_ref(attempt: str) -> str:
-    return f"execution/staged/{attempt}"
+def _staged_ref(scope: str) -> str:
+    return f"execution/staged/{scope}"
 
 
 def _references(
@@ -245,10 +249,6 @@ def _references(
     return tuple(unique.values())
 
 
-def _staged_value(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, evidence: StoredReceiptEvidence) -> dict:
-    return StoreClosureRef(roots=_references(store, ref, evidence)).model_dump(mode="json")
-
-
 def store_execution_evidence(store: ImmutableArtifactBlobProvider, evidence: ReceiptEvidence) -> ContentObjectRef:
     roster = store_source_roster(store, evidence.trace.sources)
     record = StoredReceiptEvidence(
@@ -256,6 +256,36 @@ def store_execution_evidence(store: ImmutableArtifactBlobProvider, evidence: Rec
         trace=StoredCodeTrace(**(dict(evidence.trace) | {"sources": roster})),
     )
     return store.store_object(canonical_json_v2_bytes(record.model_dump(mode="json")))
+
+
+def _add_roots(
+    store: ImmutableArtifactBlobProvider, name: str, roots: tuple[ContentObjectRef | ContentTreeRef, ...],
+) -> None:
+    with store._exclusive_lock():
+        expected = store.read_ref(name)
+        retained = list(read_store_closure_ref(expected).roots) if expected is not None else []
+        for root in roots:
+            if root not in retained:
+                retained.append(root)
+        replacement = StoreClosureRef(roots=tuple(retained)).model_dump(mode="json")
+        if not store.compare_and_swap_ref(name, expected=expected, replacement=replacement):
+            raise ValueError("Staged execution output moved while it was being named")
+
+
+def stage_outputs(
+    store: ImmutableArtifactBlobProvider, scope: str, *outputs: ContentObjectRef | ContentTreeRef,
+) -> None:
+    """Name what an execution stored before its receipt exists under the execution's staged ref, which holds it until
+    publication or the job's end. Call it in the locked section that stores the outputs."""
+    _add_roots(store, _staged_ref(scope), outputs)
+
+
+def staged_outputs(store: ImmutableArtifactBlobProvider, scope: str) -> tuple[object, ...]:
+    """What the execution's staged ref names, outputs and evidence alike; the caller holds the Store lock."""
+    staged = store.read_ref(_staged_ref(scope))
+    if staged is None:
+        raise StagedEvidenceMissing("The execution has nothing staged")
+    return read_store_closure_ref(staged).roots
 
 
 def stage_evidence(
@@ -266,10 +296,7 @@ def stage_evidence(
         if callable(evidence):
             evidence = evidence()
         ref = store_execution_evidence(store, evidence)
-        record = _stored_evidence(store, ref)
-        if not store.compare_and_swap_ref(_staged_ref(scope or evidence.attempt), expected=None,
-                                          replacement=_staged_value(store, ref, record)):
-            raise ValueError("This execution already has staged evidence")
+        _add_roots(store, _staged_ref(scope or evidence.attempt), _references(store, ref, _stored_evidence(store, ref)))
     return ref
 
 
@@ -277,39 +304,51 @@ def read_staged_evidence(
     store: ImmutableArtifactBlobProvider, attempt: str, ref: ContentObjectRef, *, scope: str | None = None,
 ) -> ReceiptEvidence:
     with store._exclusive_lock():
-        staged = store.read_ref(_staged_ref(scope or attempt))
-        if staged is None:
-            raise StagedEvidenceMissing("The execution has no staged evidence")
+        staged = staged_outputs(store, scope or attempt)
         evidence = _stored_evidence(store, ref)
-        if evidence.attempt != attempt or staged != _staged_value(store, ref, evidence):
-            raise ValueError("Execution evidence differs from the recorded attempt and its Store root")
+        if evidence.attempt != attempt or any(item not in staged for item in _references(store, ref, evidence)):
+            raise ValueError("Execution evidence differs from the recorded attempt and what it staged")
     return _materialize_evidence(store, evidence)
 
 
-def release_staged_evidence(
-    store: ImmutableArtifactBlobProvider, attempt: str, *, scope: str | None = None,
-) -> None:
-    _release_ref(store, _staged_ref(scope or attempt))
+def release_staged(store: ImmutableArtifactBlobProvider, scope: str) -> None:
+    """Release the execution's staged ref, at its publication or when what it staged is not wanted."""
+    _release_ref(store, _staged_ref(scope))
+
+
+def release_job_staging(store: ImmutableArtifactBlobProvider, job: str) -> None:
+    """Release every staged ref of the job: its own, its live Evaluate points' and its checkpoints' evidence. What
+    only they named is left for a collection to remove."""
+    points = live_point_scope(job, "")
+    with ExitStack() as locked:
+        try:
+            locked.enter_context(store._exclusive_lock(create=False))
+        except FileNotFoundError:
+            return  # A Store with no lock has never been written, so nothing is staged in it.
+        try:
+            entries = os.listdir(store.root / "refs" / "execution" / "staged")
+        except FileNotFoundError:
+            entries = []
+        for name in (
+            _staged_ref(job), _checkpoint_ref(job),
+            *(_staged_ref(entry) for entry in entries if entry.startswith(points)),
+        ):
+            _release_ref(store, name)
+
+
+def _checkpoint_ref(attempt: str) -> str:
+    return f"execution/checkpoints/{attempt}"
 
 
 def stage_checkpoint_evidence(
     store: ImmutableArtifactBlobProvider, attempt: str, *roots: ContentObjectRef | ContentTreeRef,
 ) -> None:
     """Retain checkpoint evidence until an authenticated durable owner takes custody."""
-    name = f"execution/checkpoints/{attempt}"
-    with store._exclusive_lock():
-        expected = store.read_ref(name)
-        retained = list(read_store_closure_ref(expected).roots) if expected is not None else []
-        for root in roots:
-            if root not in retained:
-                retained.append(root)
-        replacement = StoreClosureRef(roots=tuple(retained)).model_dump(mode="json")
-        if not store.compare_and_swap_ref(name, expected=expected, replacement=replacement):
-            raise ValueError("Staged checkpoint evidence moved during publication")
+    _add_roots(store, _checkpoint_ref(attempt), roots)
 
 
 def release_checkpoint_evidence(store: ImmutableArtifactBlobProvider, attempt: str) -> None:
-    _release_ref(store, f"execution/checkpoints/{attempt}")
+    _release_ref(store, _checkpoint_ref(attempt))
 
 
 def _release_ref(store: ImmutableArtifactBlobProvider, name: str) -> None:

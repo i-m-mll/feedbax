@@ -631,6 +631,12 @@ class Store:
             return False
         self.held.changed = True
         reused = outcome["outcome"] == "reused"
+        launch = json.loads(row["launch"])
+        if not reused and _uses_managed_store(launch):
+            from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+            from feedbax.persistence.evidence import release_job_staging
+
+            release_job_staging(ImmutableArtifactBlobProvider(launch["payload"]["manifest_root"]), row["id"])
         if not reused:
             self.deferred.discard(row["id"])
         self.append(row, "reused" if reused else "terminal", {"outcome": outcome["outcome"]}, now)

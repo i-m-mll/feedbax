@@ -200,9 +200,7 @@ def bind_method_checkpoint_content(
             for relative, ref in files.items()
         }
         members[LATEST_NAME] = provider.store_object(canonical_json_v2_bytes(pointer.model_dump(mode="json")))
-        tree, _ = provider.publish_rooted_tree(
-            members, root_id=f"{kind}:{pointer.transaction_id}", root_kind="logical-ref",
-        )
+        tree = provider.store_tree_members(members)
     return ContentBinding(binding_name=pointer.transaction_id, root_kind=kind, tree=tree)
 
 

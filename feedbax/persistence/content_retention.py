@@ -152,16 +152,6 @@ def read_active_roots(
     return provider.read_section(lambda: _active_roots(_read_index(provider), root_ids))
 
 
-def require_active_root(
-    provider: ImmutableArtifactBlobProvider, root_id: str,
-) -> ContentRootRecord:
-    """Verify one active canonical root and its retained objects without changing it."""
-    with provider._exclusive_lock():
-        (root,) = _active_roots(_read_index(provider), (root_id,))
-        _validate_targets(provider, root.targets)
-        return root
-
-
 def register_roots(
     provider: ImmutableArtifactBlobProvider,
     roots: Iterable[ContentRootRecord],

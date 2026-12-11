@@ -69,7 +69,7 @@ def test_selected_model_tree_publishes_binds_and_imports(tmp_path, monkeypatch, 
         MODEL_TREE_MANIFEST_PATH: descriptor,
         model_replica_array_path(0): source.store_object(encoded.data),
     }
-    tree, _ = source.publish_rooted_tree(members, root_id="fixture:model", root_kind="logical-ref")
+    tree = source.store_tree_members(members)
     encoding = SemanticModelEncoding(descriptor_sha256=descriptor.sha256)
     model = Product(
         name="model",
@@ -82,11 +82,7 @@ def test_selected_model_tree_publishes_binds_and_imports(tmp_path, monkeypatch, 
         descriptor=encoding.model_dump(mode="json"),
     )
     optimizer_ref = source.store_object(b"optimizer payload")
-    extra_tree, _ = source.publish_rooted_tree(
-        {**members, "optimizer": optimizer_ref},
-        root_id="fixture:extra",
-        root_kind="logical-ref",
-    )
+    extra_tree = source.store_tree_members({**members, "optimizer": optimizer_ref})
     extra_content = model.content.model_copy(
         update={"sha256": extra_tree.descriptor.sha256, "size": extra_tree.descriptor.size_bytes}
     )
