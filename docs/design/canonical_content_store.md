@@ -91,7 +91,13 @@ cannot register roots and never become authoritative content custody.
 
 Retention records are roots of the Store's reachability: the Store measure and
 check, and release and retirement planning, count what they hold. Objects leave
-a Store only through release or retirement (`feedbax store retire`).
+a Store only through a removal: a release, a retirement (`feedbax store retire`)
+or a collection (`feedbax store gc --apply`). Each writes one retirement record
+and moves what it removes to `trash/<record>/` in the Store, which holds it for
+the project's `keep_removed` period (14 days by default; `none` deletes at once).
+`feedbax store restore <record>` puts it back; a collection deletes what the
+trash has held for its period, and `feedbax store gc --empty` deletes all of it.
+A read of an object the trash holds is refused with `object_in_trash`.
 
 ## Stable handoff APIs
 

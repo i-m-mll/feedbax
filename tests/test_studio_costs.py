@@ -25,6 +25,7 @@ from typing import Any
 from fastapi.testclient import TestClient
 import pytest
 
+from feedbax.persistence.liveness import Days
 from feedbax.analysis.operations import RegisteredOperation
 from feedbax.compiler.model_document import COMPLETED
 from feedbax.compiler.model_signals import model_wire_paths
@@ -2118,7 +2119,7 @@ def _retire_in_process(store: Path, requests: list[str]) -> None:
     provider = ImmutableArtifactBlobProvider(store)
     held = [request for request in requests if SuccessView(provider).authored_ref(request) is not None]
     planned = plan_retirement(provider, select_attempts(provider, requests=held, selectors=("test",)))
-    apply_retirement(planned, planned.plan.id, reason="test", source="test")
+    apply_retirement(planned, planned.plan.id, reason="test", source="test", keep_removed=Days(14))
 
 
 def _retire_in_another_process(store: Path, requests: list[str]) -> None:

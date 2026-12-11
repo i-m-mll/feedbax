@@ -1,7 +1,7 @@
 """Retire chosen attempts from a Store written by the real writers, and leave it as it was before them."""
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -11,6 +11,7 @@ import time
 
 import pytest
 
+from feedbax.persistence.liveness import Days, plan_collection
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentRetentionTarget, ContentRootRecord
 from feedbax.contracts.job_bindings import JobBinding
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
@@ -20,7 +21,7 @@ from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.host.plan_history import plan_run_key
 from feedbax.jobs import JobService
 from feedbax.persistence import retirement
-from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, content_object_relative_path
 from feedbax.persistence.committed import CommittedResults, run_ref_name, run_value
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.receipt_summaries import scan_references
@@ -29,6 +30,7 @@ from feedbax.persistence.retirement import (
 )
 from feedbax.persistence.store_check import check_store
 from feedbax.persistence.store_sync import sync_store
+from feedbax.persistence.trash import Remover
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.commands import backend, command
 from tests.support.host import job_row, token, wait_until, run_rows
@@ -148,8 +150,8 @@ def _store(stores: Stores, stage: Path, tmp_path: Path) -> ImmutableArtifactBlob
 
 def _tree(root: Path) -> dict:
     """The Store's files and their bytes, apart from what a retirement adds and what changes with every write: the
-    journal, the retirement records, the retention index's generation and the manifest index's bytes, compared by its rows. An
-    index with nothing in it counts as no index."""
+    journal, the retirement records, the trash, the retention index's generation and the manifest index's bytes,
+    compared by its rows. An index with nothing in it counts as no index."""
     store = ImmutableArtifactBlobProvider(root)
     records = set()
     for name in (root / "refs" / "retired").glob("*") if (root / "refs" / "retired").exists() else ():
@@ -157,7 +159,10 @@ def _tree(root: Path) -> dict:
     files = {}
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root).as_posix()
-        if path.is_dir() or relative == "journal" or relative.startswith("refs/retired/") or path.name in records:
+        if (
+            path.is_dir() or relative == "journal" or relative.startswith(("refs/retired/", "trash/"))
+            or path.name in records
+        ):
             continue
         if relative == "retention/index.json":
             index = json.loads(path.read_bytes())
@@ -184,8 +189,15 @@ def _tree(root: Path) -> dict:
 
 
 def _same(left: Path, right: Path) -> None:
+    """``left`` holds what ``right`` holds, and besides only objects that a collection finds no root to hold, such as
+    the entries a Train stored before its last one."""
     after, before = _tree(left), _tree(right)
-    extra = sorted(after.keys() - before.keys())
+    unreferenced = {
+        content_object_relative_path(ref.sha256).as_posix() for ref in plan_collection(
+            ImmutableArtifactBlobProvider(left), stated=None, now=datetime.now(UTC) + timedelta(days=2),
+        ).unreferenced
+    }
+    extra = sorted(after.keys() - before.keys() - unreferenced)
     missing = sorted(before.keys() - after.keys())
     changed = sorted(key for key in after.keys() & before.keys() if after[key] != before[key])
     detail = {"extra": extra, "missing": missing, "changed": changed}
@@ -204,7 +216,7 @@ def _retire(store: ImmutableArtifactBlobProvider, attempts, **options):
 def _apply(store, attempts, **options):
     planned = _retire(store, attempts, **options)
     assert not planned.refusals, planned.refusals
-    return apply_retirement(planned, planned.plan.id, reason="test", source="test")
+    return apply_retirement(planned, planned.plan.id, reason="test", source="test", keep_removed=Days(14))
 
 
 def _check(store: ImmutableArtifactBlobProvider) -> None:
@@ -266,7 +278,7 @@ def test_a_result_retired_beside_one_it_shares_objects_with_leaves_that_one_whol
     store = _store(stores, stores.full, tmp_path)
     planned = _retire(store, list(stores.base_attempts))
     assert planned.plan.shared and planned.plan.objects
-    apply_retirement(planned, planned.plan.id, reason="test", source="test")
+    apply_retirement(planned, planned.plan.id, reason="test", source="test", keep_removed=Days(14))
     _check(store)
     train = _index(store).attempt_ref(stores.attempts["train"])
     packet = ImmutableArtifactBlobProvider(tmp_path / "packet")
@@ -380,7 +392,7 @@ def test_a_root_published_after_the_plan_stops_the_commit(stores, tmp_path):
     assert store.compare_and_swap_ref("holds/late", expected=None, replacement=hold)
     before = _tree(store.root)
     with pytest.raises(RetirementRefused, match="holds/late"):
-        apply_retirement(planned, planned.plan.id, reason="test", source="test")
+        apply_retirement(planned, planned.plan.id, reason="test", source="test", keep_removed=Days(14))
     assert _tree(store.root) == before
     assert store.compare_and_swap_ref("holds/late", expected=hold, replacement=None)
 
@@ -394,11 +406,11 @@ def test_a_root_published_after_the_plan_stops_the_commit(stores, tmp_path):
     assert store.compare_and_swap_ref("holds/late", expected=None, replacement=late)
     before = _tree(store.root)
     with pytest.raises(PlanChanged) as changed:
-        apply_retirement(planned, planned.plan.id, reason="test", source="test")
+        apply_retirement(planned, planned.plan.id, reason="test", source="test", keep_removed=Days(14))
     assert _tree(store.root) == before
     now = changed.value.planned
     assert kept in now.plan.shared and kept not in now.plan.objects
-    record = apply_retirement(now, now.plan.id, reason="test", source="test")
+    record = apply_retirement(now, now.plan.id, reason="test", source="test", keep_removed=Days(14))
     assert kept in record.shared and store.object_path(kept).exists()
     _check(store)
 
@@ -414,19 +426,19 @@ def test_an_interrupted_commit_leaves_no_reference_to_a_missing_object_and_is_fi
     with monkeypatch.context() as patch:
         if step == "objects":
             unlinked = []
-            unlink = retirement._unlink
+            remove = Remover.remove
 
-            def some(path):
+            def some(self, path):
                 if len(unlinked) == 3:
                     fail()
                 unlinked.append(path)
-                unlink(path)
+                remove(self, path)
 
-            patch.setattr(retirement, "_unlink", some)
+            patch.setattr(Remover, "remove", some)
         else:
             patch.setattr(retirement, f"_remove_{step}", fail)
         with pytest.raises(RuntimeError, match="interrupted"):
-            apply_retirement(planned, planned.plan.id, reason="test", source="test")
+            apply_retirement(planned, planned.plan.id, reason="test", source="test", keep_removed=Days(14))
     findings = check_store(store).findings
     assert [(finding.code, "interrupted" in finding.detail) for finding in findings] == [("check_incomplete", True)]
     assert "refs/retiring" in _refusals(_retire(store, [stores.attempts["render-0"]]))
@@ -561,7 +573,7 @@ def test_the_json_listing_names_exactly_what_an_apply_removes(stores, inline_hos
     }
     assert changed_files == restored
     assert set(after["files"]) - set(before["files"]) <= {
-        path for path in after["files"] if path.startswith(("refs/retired/", "artifacts/"))
+        path for path in after["files"] if path.startswith(("refs/retired/", "artifacts/", "trash/"))
     }
     removed_parts = {path for path, value in before["parts"].items() if after["parts"].get(path) != value}
     assert removed_parts == {entry["path"] for entry in entries if entry["size"] is None}

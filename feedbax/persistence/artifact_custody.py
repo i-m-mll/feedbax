@@ -1220,6 +1220,8 @@ class ImmutableArtifactBlobProvider:
             _verified.add(path, before, started, data)
             return data
         except (ObjectVerificationError, FileNotFoundError) as error:
+            if isinstance(error, FileNotFoundError):
+                self._refuse_trashed(digest)
             # A missing Store has no local observation authority.
             if (self.root / ".content-store.lock").exists():
                 observe_failure(self, ref, before, error, verifier="object read")
@@ -1267,8 +1269,21 @@ class ImmutableArtifactBlobProvider:
     @contextmanager
     def _borrow_object(self, object_ref: ContentObjectRef) -> Iterator[Path]:
         digest, size_bytes = _object_identity(object_ref)
-        with _open_blob_for_read(self._canonical_path(digest), size_bytes) as descriptor:
+        with ExitStack() as stack:
+            try:
+                descriptor = stack.enter_context(_open_blob_for_read(self._canonical_path(digest), size_bytes))
+            except FileNotFoundError:
+                self._refuse_trashed(digest)
+                raise
             yield _descriptor_path(descriptor)
+
+    def _refuse_trashed(self, digest: str) -> None:
+        """Raise `InTrash` for a read that missed an object a removal moved to the trash; return otherwise."""
+        from feedbax.persistence.trash import InTrash, trashed
+
+        relative = content_object_relative_path(digest)
+        if (record := trashed(self.root, relative)) is not None:
+            raise InTrash(record, self.root / relative)
 
     def verify_object(
         self, object_ref: ContentObjectRef, *, verifier: str = "object verification",
@@ -1287,6 +1302,8 @@ class ImmutableArtifactBlobProvider:
             _verify_blob(path, sha256=digest, size_bytes=size_bytes)
             _verified.add(path, before, started)
         except (ObjectVerificationError, FileNotFoundError) as error:
+            if isinstance(error, FileNotFoundError):
+                self._refuse_trashed(digest)
             if (self.root / ".content-store.lock").exists():
                 observe_failure(self, object_ref, before, error, verifier=verifier)
             raise

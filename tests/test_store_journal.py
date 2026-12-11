@@ -8,6 +8,7 @@ import threading
 
 import numpy as np
 
+from feedbax.persistence.liveness import Days
 from feedbax.contracts.artifact_custody import ContentRetentionTarget, ContentRootRecord
 from feedbax.contracts.effective_success import NotKeptProduct, Product
 from feedbax.contracts.request_identity import encode_request
@@ -102,9 +103,9 @@ def test_every_writer_names_what_it_changes_before_it_writes(tmp_path):
 
     selection = Selection(selectors=("test",), attempts=(), releases={request: "output"})
     released = plan_release(store, selection)
-    _journaled(store, lambda: apply_retirement(released, released.plan.id, reason="test", source="test"))
+    _journaled(store, lambda: apply_retirement(released, released.plan.id, reason="test", source="test", keep_removed=Days(14)))
     planned = plan_retirement(store, select_attempts(store, attempts=["first", "other", "rerun", "gain"], selectors=("test",)))
-    _journaled(store, lambda: apply_retirement(planned, planned.plan.id, reason="test", source="test"))
+    _journaled(store, lambda: apply_retirement(planned, planned.plan.id, reason="test", source="test", keep_removed=Days(14)))
 
 
 def test_a_reader_that_sees_a_new_name_waits_for_the_ref_it_names(tmp_path, monkeypatch):

@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from feedbax.persistence.liveness import Days
 from feedbax import _secure_fs, result_accounts
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.code_validity import AttemptProvenance, CodeTrace, ReceiptEvidence, SourcePath, SourceSnapshot
@@ -209,7 +210,7 @@ def _record_damage(reports):
 
 def _retire(reports):
     planned = plan_retirement(reports.store, select_attempts(reports.store, attempts=["other"], selectors=("test",)))
-    apply_retirement(planned, planned.plan.id, reason="test", source="test")
+    apply_retirement(planned, planned.plan.id, reason="test", source="test", keep_removed=Days(14))
 
 
 @pytest.mark.parametrize(("earlier", "change", "expected"), [

@@ -234,5 +234,5 @@ def test_a_side_run_is_a_store_root_and_retiring_its_request_removes_it(setup):
     planned = plan_retirement(store, selection)
     name = f"{side_run_scope(settled.project_id)}/{record.id}"
     assert name in {entry.name for item in planned.plan.attempts for entry in item.refs}
-    apply_retirement(planned, planned.plan.id, reason="test", source="test")
+    apply_retirement(planned, planned.plan.id, reason="test", source="test", keep_removed=Days(14))
     assert _refs(folders, project) == []

@@ -9,6 +9,7 @@ import json
 import numpy as np
 import pytest
 
+from feedbax.persistence.liveness import Days
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentRetentionTarget, ContentRootRecord
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
 from feedbax.contracts.effective_success import NotKeptProduct, Product, custody_pair
@@ -107,7 +108,7 @@ def test_retiring_a_not_kept_result_removes_its_receipt(fixture):
     selection = select_attempts(store, attempts=["reader-01", "producer-01"], selectors=("test",))
     planned = plan_retirement(store, selection)
     assert planned.refusals == ()
-    apply_retirement(planned, planned.plan.id, reason="test", source="test")
+    apply_retirement(planned, planned.plan.id, reason="test", source="test", keep_removed=Days(14))
     assert not CommittedResults(store).attempt_refs()
     assert not store.object_path(fixture.producer.ref).exists()
     assert not store.object_path(fixture.descriptor).exists()
@@ -173,7 +174,7 @@ def test_retiring_a_kept_result_removes_both_its_receipts(fixture):
     selection = select_attempts(store, attempts=["reader-01", "producer-01"], selectors=("test",))
     planned = plan_retirement(store, selection)
     assert planned.refusals == ()
-    apply_retirement(planned, planned.plan.id, reason="test", source="test")
+    apply_retirement(planned, planned.plan.id, reason="test", source="test", keep_removed=Days(14))
     assert not CommittedResults(store).attempt_refs()
     assert not store.object_path(fixture.producer.ref).exists() and not store.object_path(kept.ref).exists()
     assert check_store(store).findings == ()
@@ -217,7 +218,7 @@ def _release(store: ImmutableArtifactBlobProvider, *requests: str):
     selection = Selection(selectors=("test",), attempts=(), releases=dict.fromkeys(requests, "Lagged gain · linearisation"))
     planned = plan_release(store, selection)
     assert planned.refusals == (), planned.refusals
-    return planned, apply_retirement(planned, planned.plan.id, reason="released", source="test")
+    return planned, apply_retirement(planned, planned.plan.id, reason="released", source="test", keep_removed=Days(14))
 
 
 def _object(product: Product) -> ContentObjectRef:
@@ -302,7 +303,7 @@ def test_an_attempts_custody_receipts_form_a_chain_that_retiring_it_removes_whol
     selection = select_attempts(store, attempts=["reader-01", "producer-01"], selectors=("test",))
     planned = plan_retirement(store, selection)
     assert planned.refusals == ()
-    apply_retirement(planned, planned.plan.id, reason="test", source="test")
+    apply_retirement(planned, planned.plan.id, reason="test", source="test", keep_removed=Days(14))
     assert not CommittedResults(store).attempt_refs()
     assert not any(store.object_path(ref).exists() for ref in chain)
     assert check_store(store).findings == ()
@@ -445,7 +446,7 @@ def _counted_store(tmp_path, *, selected: int, rest: int, history: int):
         _kept_producer(store, "superseded", f"superseded-{index:02}", gain=1000.0 + index)
         retired = _kept_producer(store, f"retired-{index}", f"retired-{index:02}", gain=2000.0 + index)
         planned = plan_retirement(store, select_attempts(store, attempts=[retired.receipt.attempt], selectors=("test",)))
-        apply_retirement(planned, planned.plan.id, reason="history", source="test")
+        apply_retirement(planned, planned.plan.id, reason="history", source="test", keep_removed=Days(14))
     return store, chosen
 
 
@@ -497,7 +498,7 @@ def _counted(
         assert planned.refusals == (), planned.refusals
         counted = Counter(reads)
         reads.clear()
-        apply_retirement(planned, planned.plan.id, reason="counted", source="test")
+        apply_retirement(planned, planned.plan.id, reason="counted", source="test", keep_removed=Days(14))
         applied = Counter(reads)
         assert counted["refs listed"] == applied["refs listed"] == 0, (counted, applied)
         return counted, applied
@@ -736,7 +737,7 @@ def _matches_walk(
     planned = plan(store)
     assert planned.refusals == (), planned.refusals
     copy = ImmutableArtifactBlobProvider(shutil.copytree(store.root, tmp_path / "copy", symlinks=True))
-    record = apply_retirement(plan(copy), planned.plan.id, reason="test", source="test")
+    record = apply_retirement(plan(copy), planned.plan.id, reason="test", source="test", keep_removed=Days(14))
     reached = held(copy)
     removed = {ref.sha256 for ref in record.plan.objects}
     kept = {ref.sha256 for ref in record.shared}

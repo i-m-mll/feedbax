@@ -43,14 +43,14 @@ from feedbax.persistence.evidence import RecordedFile, recorded_files
 from feedbax.persistence.store_refs import ref_files, ref_names
 from feedbax.persistence.receipt_closure import ReceiptClosure, selection_roots
 
-SCHEMA = 4
+SCHEMA = 5
 _DIGEST = re.compile(rb"[0-9a-f]{64}")
 _OWN, _PRODUCT, _INPUT, _RELEASABLE = 0, 1, 2, 3
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS receipts (
     receipt TEXT PRIMARY KEY, size INTEGER NOT NULL, attempt TEXT, request TEXT, effective TEXT, supersedes TEXT,
-    supersedes_size INTEGER, scanned INTEGER NOT NULL
+    supersedes_size INTEGER, scanned INTEGER NOT NULL, recovery TEXT
 );
 CREATE INDEX IF NOT EXISTS receipts_by_supersedes ON receipts(supersedes);
 CREATE TABLE IF NOT EXISTS objects (
@@ -113,6 +113,8 @@ class ReceiptSummary:
     releasable: tuple[tuple[str, ContentObjectRef], ...]
     """Those of ``products`` a release can drop: the kept datasets'."""
     files: frozenset[RecordedFile] = frozenset()
+    recovery: str | None = None
+    """The Train attempt whose checkpoint this result's attempt resumed from, whose entry its lineage reads."""
 
 
 @dataclass(frozen=True)
@@ -177,6 +179,7 @@ def _summarise(
     return ReceiptSummary(
         ref, receipt.attempt, receipt.request.id, receipt.effective, receipt.supersedes, False,
         parts.own, parts.products, parts.inputs, parts.producers, parts.releasable, files,
+        None if receipt.recovery is None else receipt.recovery.run_id,
     )
 
 
@@ -269,10 +272,10 @@ class ReceiptSummaries:
             self._db.execute("BEGIN")
             for item in summaries:
                 if self._db.execute(
-                    "INSERT OR IGNORE INTO receipts VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT OR IGNORE INTO receipts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (item.receipt.sha256, item.receipt.size_bytes, item.attempt, item.request, item.effective,
                      *((None, None) if item.supersedes is None else (item.supersedes.sha256, item.supersedes.size_bytes)),
-                     int(item.scanned)),
+                     int(item.scanned), item.recovery),
                 ).rowcount == 0:
                     continue
                 self._db.executemany("INSERT OR IGNORE INTO objects VALUES (?, ?, ?, ?, ?)", [
@@ -325,9 +328,9 @@ class ReceiptSummaries:
             return held
         if (error := self.ensure(closure, (ref,)).get(ref.sha256)) is not None:
             raise ValueError(error)
-        ((size, attempt, request, effective, supersedes, superseded_size, scanned),) = self._query(
-            "SELECT size, attempt, request, effective, supersedes, supersedes_size, scanned FROM receipts WHERE receipt=?",
-            ref.sha256,
+        ((size, attempt, request, effective, supersedes, superseded_size, scanned, recovery),) = self._query(
+            "SELECT size, attempt, request, effective, supersedes, supersedes_size, scanned, recovery FROM receipts "
+            "WHERE receipt=?", ref.sha256,
         )
         parts: dict[int, dict[tuple[str, str], int]] = {_OWN: {}, _PRODUCT: {}, _INPUT: {}, _RELEASABLE: {}}
         for digest, object_size, part, output in self._query(
@@ -347,7 +350,7 @@ class ReceiptSummaries:
             ContentObjectRef((ref.sha256, size)), attempt, request, effective, superseded, bool(scanned),
             plain(_OWN), named(_PRODUCT), plain(_INPUT),
             _refs(self._query("SELECT producer, size FROM producers WHERE receipt=?", ref.sha256)),
-            named(_RELEASABLE), files,
+            named(_RELEASABLE), files, recovery,
         )
         return summary
 
@@ -380,6 +383,13 @@ class ReceiptSummaries:
         ):
             found.setdefault(superseded, set()).add(receipt)
         return found
+
+    def recoveries(self, receipts: Collection[str]) -> dict[str, str]:
+        """The attempt each of ``receipts`` that resumed a Train resumed from, by receipt."""
+        return dict(self._query(
+            "SELECT receipt, recovery FROM receipts WHERE recovery IS NOT NULL "
+            "AND receipt IN (SELECT value FROM json_each(?))", json.dumps(sorted(receipts)),
+        ))
 
     def attempts(self, receipts: Collection[str]) -> dict[str, tuple[str | None, str | None]]:
         """The attempt and request of each of ``receipts`` that has a summary."""
@@ -590,6 +600,21 @@ class ReceiptSummaries:
         return {request: datetime.fromisoformat(since) for request, since in self._query(
             "SELECT request, since FROM unstated WHERE store=?", store,
         )}
+
+    def forget(self, objects: Collection[str]) -> None:
+        """Delete the summary of each receipt among ``objects`` that no ref of any Store names, once a removal has taken
+        it out of its Store; a receipt read again is summarised again."""
+        wanted = json.dumps(sorted(objects))
+        with self._lock, self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            gone = [row[0] for row in self._db.execute(
+                "SELECT receipt FROM receipts WHERE receipt IN (SELECT value FROM json_each(?)) "
+                "AND receipt NOT IN (SELECT object FROM ref_objects WHERE receipt=1)", (wanted,),
+            )]
+            for table in ("receipts", "objects", "producers", "files", "files_made"):
+                self._db.executemany(f"DELETE FROM {table} WHERE receipt=?", [(receipt,) for receipt in gone])
+            for receipt in gone:
+                self._held.pop(receipt, None)
 
     def retired(self, records: Collection[str], read: Callable[[str], Iterable[str]]) -> frozenset[str]:
         """The attempts the retirement records ``records`` retired, reading with ``read`` only records not read

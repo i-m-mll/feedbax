@@ -162,7 +162,7 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.receipt_summaries import ReceiptSummaries
     from feedbax.application.stored_regions import StoredRegionRegistries
-    from feedbax.persistence.liveness import document_roots, job_bindings
+    from feedbax.persistence.liveness import document_roots, job_bindings, keep_removed
     from feedbax.persistence.retirement import (
         finish_retirement, plan_release, plan_retirement, select_attempts, unfinished_retirement,
     )
@@ -197,7 +197,7 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
                 store, released, documents=documents, root_errors=(*document_errors, *binding_errors),
                 bindings=bindings, summaries=summaries,
             ),
-            args, output,
+            args, output, keep_removed(text.configuration.settings),
         )
     host_jobs = ()
     if args.host_db is not None:
@@ -220,7 +220,7 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
         store, selection, documents=documents, root_errors=(*document_errors, *binding_errors), bindings=bindings,
         labels=_labels(host, text.root.name, set(selection.requests.values())), summaries=summaries,
     )
-    return _decide(planned, args, output)
+    return _decide(planned, args, output, keep_removed(text.configuration.settings))
 
 
 def _labels(host, project: str, requests: set[str]) -> dict[str, str]:
@@ -235,17 +235,27 @@ def _labels(host, project: str, requests: set[str]) -> dict[str, str]:
 
 
 def _collect(text: TextProject, args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
-    """Print the collection plan of the project's Store; refused when the Host cannot say which jobs may still run."""
+    """Print the collection plan of the project's Store, apply the plan ``--apply`` names, or empty the trash;
+    refused when the Host cannot say which jobs may still run."""
     from feedbax.application.stored_regions import StoredRegionRegistries
     from feedbax.contracts.refusal import Refused, StoreRefused
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+    from feedbax.persistence.collection import CollectionChanged, apply_collection, empty_trash, removals
     from feedbax.persistence.liveness import (
-        Days, document_roots, job_bindings, keep_superseded, plan_collection, stated_requests,
+        Days, document_roots, job_bindings, keep_removed, keep_superseded, plan_collection, stated_requests,
     )
     from feedbax.persistence.receipt_summaries import ReceiptSummaries
+    from feedbax.persistence.retirement import RetirementRefused
 
     store = ImmutableArtifactBlobProvider(text.store_path)
-    keep = keep_superseded(text.configuration.settings) if args.keep is None else Days.read(
+    if args.empty:
+        if args.apply is not None:
+            raise ValueError("--empty empties the trash; it applies no plan")
+        emptied = empty_trash(store)
+        output.write(f"Emptied {len(emptied)} removals ({_size(sum(item.size for item in emptied))}) from the trash")
+        return 0
+    settings = text.configuration.settings
+    keep = keep_superseded(settings) if args.keep is None else Days.read(
         args.keep if args.keep == "none" else int(args.keep)
     )
     bindings, errors = job_bindings(backend.state.job_service.host, store)
@@ -253,19 +263,48 @@ def _collect(text: TextProject, args: argparse.Namespace, output: CommandOutput,
         raise Refused(StoreRefused(detail="; ".join(errors)))
     folders = backend.state.project_folders
     documents, document_errors = document_roots(text.project, StoredRegionRegistries(backend.state.bootstrap_state.bundle))
-    plan = plan_collection(
-        store, stated=stated_requests(folders.saved_plan(text, publish_models=False).plan), documents=documents,
-        bindings=bindings, keep=keep, summaries=ReceiptSummaries.studio(),
-    )
-    gaps = (*plan.gaps, *(_document_gap(error) for error in document_errors))
-    if output.json:
-        print(json.dumps(_plan_json(plan, gaps), indent=2), file=output.stdout)
+    stated = stated_requests(folders.saved_plan(text, publish_models=False).plan)
+    summaries = ReceiptSummaries.studio()
+    if args.apply is not None:
+        try:
+            applied = apply_collection(
+                store, args.apply, stated=stated, documents=documents, document_errors=document_errors,
+                bindings=bindings, keep=keep, keep_removed=keep_removed(settings), summaries=summaries,
+            )
+        except CollectionChanged as changed:
+            _show_collection(changed.plan, output)
+            raise ValueError(f"The plan is now {changed.plan.id}, not {args.apply}; nothing was removed") from None
+        except RetirementRefused as refused:
+            raise ValueError(f"Nothing was removed: {refused}") from None
+        if applied.record is not None:
+            _show_record(store, applied.record, output)
+        if applied.emptied:
+            output.write(
+                f"Emptied {len(applied.emptied)} removals ({_size(sum(item.size for item in applied.emptied))}) "
+                "from the trash"
+            )
         return 0
+    plan = plan_collection(
+        store, stated=stated, documents=documents, document_errors=document_errors, bindings=bindings, keep=keep,
+        trash=removals(store), keep_removed=keep_removed(settings), summaries=summaries,
+    )
+    _show_collection(plan, output)
+    return 0
+
+
+def _show_collection(plan, output: CommandOutput) -> None:
+    if output.json:
+        print(json.dumps(_plan_json(plan), indent=2), file=output.stdout)
+        return
     output.write(f"Plan {plan.id}")
     output.write(
-        f"Frees {_size(plan.frees)}: {len(plan.due)} past results, {len(plan.unreferenced)} unreferenced objects, "
+        f"Removes {_size(plan.frees)}: {len(plan.due)} past results, {len(plan.unreferenced)} unreferenced objects, "
         f"{len(plan.leftovers)} leftovers. Keeps past results {plan.keep.days} days."
     )
+    if plan.keep_removed.days:
+        output.write(
+            f"The trash holds what is removed {plan.keep_removed.days} days; space is freed when it is emptied."
+        )
     for item in plan.due:
         output.write(f"due\t{item.request or item.attempt}\t{item.why} since {item.since.date()}\t{_size(item.size)}")
     for item in plan.waiting:
@@ -275,25 +314,20 @@ def _collect(text: TextProject, args: argparse.Namespace, output: CommandOutput,
         output.write(f"Train\t{item.request}\t{item.why} since {item.since.date()}\t{_size(item.size)}")
     for entry in plan.train_entries:
         output.write(f"Train attempt\t{entry.request}\t{entry.attempt}\t{_size(entry.size)}")
+    for removal in plan.emptied:
+        output.write(f"empties\t{removal.record[:16]}\t{_size(removal.size)}")
     if plan.young:
         output.write(
             f"Leaves {len(plan.young)} unreferenced objects ({_size(sum(ref.size_bytes for ref in plan.young))}) "
             "written in the last day"
         )
-    for gap in gaps:
+    for gap in plan.gaps:
         blocks = {"unreferenced": "blocks removing unreferenced objects", "unstated": "blocks finding unstated results",
                   "nothing": "blocks nothing"}[gap.blocks]
         output.write(f"gap\t{gap.subject}\t{gap.detail}\t{blocks}")
-    return 0
 
 
-def _document_gap(error: str):
-    from feedbax.persistence.liveness import Gap
-
-    return Gap("project", error, "unreferenced")
-
-
-def _plan_json(plan, gaps) -> dict:
+def _plan_json(plan) -> dict:
     def past(item) -> dict:
         return {
             "attempt": item.attempt, "request": item.request, "why": item.why, "since": item.since.isoformat(),
@@ -309,11 +343,17 @@ def _plan_json(plan, gaps) -> dict:
         "unreferenced": [{"object": ref.sha256, "bytes": ref.size_bytes} for ref in plan.unreferenced],
         "young": {"objects": len(plan.young), "bytes": sum(ref.size_bytes for ref in plan.young)},
         "leftovers": [{"path": item.path, "bytes": item.size} for item in plan.leftovers],
-        "gaps": [{"subject": gap.subject, "detail": gap.detail, "blocks": gap.blocks} for gap in gaps],
+        "keep_removed": plan.keep_removed.json(),
+        "emptied": [
+            {"record": item.record, "removed_at": None if item.removed_at is None else item.removed_at.isoformat(),
+             "bytes": item.size}
+            for item in plan.emptied
+        ],
+        "gaps": [{"subject": gap.subject, "detail": gap.detail, "blocks": gap.blocks} for gap in plan.gaps],
     }
 
 
-def _decide(planned: Planned, args: argparse.Namespace, output: CommandOutput) -> int:
+def _decide(planned: Planned, args: argparse.Namespace, output: CommandOutput, keep_removed) -> int:
     """Show the plan, or apply it when ``--apply`` names it."""
     from feedbax.persistence.retirement import PlanChanged, RetirementRefused, apply_retirement
 
@@ -327,6 +367,7 @@ def _decide(planned: Planned, args: argparse.Namespace, output: CommandOutput) -
     try:
         record = apply_retirement(
             planned, args.apply, reason=args.reason, source=source_digest(source_catalog(None)),
+            keep_removed=keep_removed,
         )
     except PlanChanged as changed:
         _show_plan(changed.planned, output)
@@ -383,9 +424,10 @@ def _show_record(
         }, indent=2), file=output.stdout)
         return
     subjects = f"{len(plan.releases)} releases" if plan.releases else f"{len(plan.attempts)} attempts"
+    objects = (*plan.objects, *plan.unreferenced)
     output.write(
-        f"{record.retired_at.isoformat()}\t{subjects}\t{len(plan.objects)} objects "
-        f"({_size(sum(ref.size_bytes for ref in plan.objects))})\t{record.why}"
+        f"{record.retired_at.isoformat()}\t{subjects}\t{len(objects)} objects "
+        f"({_size(sum(ref.size_bytes for ref in objects))})\t{record.why}"
         + (f"\t{name}" if name else "")
     )
 
@@ -413,6 +455,23 @@ def _retired(text: TextProject, args: argparse.Namespace, output: CommandOutput)
     return 0
 
 
+def _restore(text: TextProject, args: argparse.Namespace, output: CommandOutput) -> int:
+    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+    from feedbax.persistence.collection import restore
+
+    restored = restore(ImmutableArtifactBlobProvider(text.store_path), args.record)
+    if output.json:
+        print(json.dumps({
+            "record": restored.record, "files": list(restored.files), "refs": list(restored.refs),
+            "moved": list(restored.moved),
+        }, indent=2), file=output.stdout)
+        return 0
+    output.write(f"Restored {len(restored.files)} files and {len(restored.refs)} refs of {restored.record[:16]}")
+    for name in restored.moved:
+        output.write(f"left\trefs/{name}\tchanged since the removal")
+    return 0
+
+
 def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
     from feedbax.contracts.project_io import locate_text_project
     from feedbax.contracts.refusal import Refused, StoreRefused
@@ -429,6 +488,8 @@ def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend
             return _retire(text, args, output, backend)
         if args.store_command == "retired":
             return _retired(text, args, output)
+        if args.store_command == "restore":
+            return _restore(text, args, output)
         return _collect(text, args, output, backend)
     except ValueError as error:
         raise (family_refused(error) or Refused(StoreRefused(detail=str(error)))) from error
