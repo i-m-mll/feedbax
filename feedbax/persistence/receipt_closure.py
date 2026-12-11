@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from pydantic import ValidationError
 
-from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.effective_success import (
     BoundMember,
     Product,
@@ -54,6 +54,24 @@ def result_objects(
     return tuple(objects)
 
 
+@dataclass(frozen=True)
+class SelectionRoots:
+    """The roots of a Store closure selection by kind."""
+
+    receipts: tuple[ReceiptRoot, ...]
+    objects: tuple[ContentObjectRef, ...]
+    trees: tuple[ContentTreeRef, ...]
+
+
+def selection_roots(selection: StoreClosureRef) -> SelectionRoots:
+    roots = selection.roots
+    return SelectionRoots(
+        tuple(root for root in roots if isinstance(root, ReceiptRoot)),
+        tuple(root for root in roots if isinstance(root, ContentObjectRef)),
+        tuple(root for root in roots if isinstance(root, ContentTreeRef)),
+    )
+
+
 type _Pending = tuple[ReceiptRoot, tuple[DecodedRequest, BoundMember] | None]
 type _Ancestry = tuple[tuple[ContentObjectRef, ...], tuple[ContentObjectRef, ...], tuple[_Pending, ...]]
 """What a receipt's inputs need that the receipt owns (exclusion proofs, content inputs), what they need that a
@@ -67,14 +85,15 @@ class ReceiptParts:
     own: tuple[ContentObjectRef, ...]
     """The receipt, its request and documents, its evidence and continuation, and what its inputs need that only it
     holds."""
-    products: tuple[ContentObjectRef, ...]
-    """Its products' objects, in the receipt's own form."""
+    products: tuple[tuple[str, ContentObjectRef], ...]
+    """Its products' objects, in the receipt's own form, each with its product's name."""
     inputs: tuple[ContentObjectRef, ...]
     """What its inputs need that a producer's custody holds."""
     producers: tuple[ContentObjectRef, ...]
     """The producer receipts its inputs bound."""
-    releasable: tuple[ContentObjectRef, ...]
-    """The objects of its products that a release can drop: kept datasets, in the receipt's own form."""
+    releasable: tuple[tuple[str, ContentObjectRef], ...]
+    """The objects of its products that a release can drop, each with its product's name: kept datasets, in the
+    receipt's own form."""
 
 
 class ReceiptClosure:
@@ -222,14 +241,13 @@ class ReceiptClosure:
             if objects.setdefault(ref.sha256, ref) != ref:
                 raise ValueError(f"Conflicting object evidence: {ref.sha256}")
 
-        for root in closure.roots:
-            if isinstance(root, ReceiptRoot):
-                pending.append((root, None))
-            elif isinstance(root, ContentObjectRef):
-                add(root)
-            else:
-                for ref in tree_objects(self.store, root, visitors=visitors):
-                    add(ref)
+        named = selection_roots(closure)
+        pending.extend((root, None) for root in named.receipts)
+        for ref in named.objects:
+            add(ref)
+        for tree in named.trees:
+            for ref in tree_objects(self.store, tree, visitors=visitors):
+                add(ref)
 
         while pending:
             root, consumer = pending.pop()
@@ -372,13 +390,12 @@ class ReceiptClosure:
         own.extend(owned)
         if receipt.continuation is not None:
             own.extend(continuation_objects(receipt.continuation))
-        products = [
-            item for group in receipt.products.values() for product in group
-            for item in success_content_objects(self.store, product)
-        ]
+        products, releasable = [], []
+        for group in receipt.products.values():
+            for product in group:
+                named = [(product.name, item) for item in success_content_objects(self.store, product)]
+                products.extend(named)
+                if is_releasable(product):
+                    releasable.extend(named)
         producers = {root.receipt.sha256: root.receipt for root, _ in inputs}
-        releasable = [
-            item for group in receipt.products.values() for product in group if is_releasable(product)
-            for item in success_content_objects(self.store, product)
-        ]
         return ReceiptParts(tuple(own), tuple(products), held, tuple(producers.values()), tuple(releasable))

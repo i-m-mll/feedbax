@@ -445,21 +445,19 @@ def _counted(
     monkeypatch, store: ImmutableArtifactBlobProvider, plan, kind: str,
 ) -> tuple[Counter[str], Counter[str]]:
     """What ``plan()``, then applying the plan it returns, read: Store objects by kind (receipt, other) and ref files
-    opened. Each also stats every entry under the job, checkpoint and execution refs once, and a retirement every run
-    ref, which it finds by the receipt it names: asserted here, and left out of the counts, since that floor grows by
-    one per ref by design."""
+    opened. Neither lists a directory under ``refs/``: the record of the Store's refs says which there are."""
     import os
     from pathlib import Path
 
     from feedbax.persistence import retirement
 
     receipts = {ref.sha256 for ref in CommittedResults(store).attempt_refs().values()}
-    named = ("jobs", "checkpoints", "execution", *(("runs",) if kind == "retire" else ()))
-    families = [store.root / "refs" / family for family in named]
+    refs = store.root / "refs"
     reads: Counter[str] = Counter()
     original_object = ImmutableArtifactBlobProvider.get_object
     original_ref = retirement.read_ref_file
-    original_scandir = os.scandir
+    original_document = retirement._read_store_document
+    original = {name: getattr(os, name) for name in ("scandir", "listdir")}
 
     def get_object(self, ref):
         reads["receipt" if ref.sha256 in receipts else "object"] += 1
@@ -469,47 +467,31 @@ def _counted(
         reads["ref"] += 1
         return original_ref(*args, **kwargs)
 
-    class Entry:
-        def __init__(self, entry):
-            self._entry, self.name, self.path = entry, entry.name, entry.path
+    def read_document(path):
+        if Path(path).is_relative_to(refs):
+            reads["ref"] += 1
+        return original_document(path)
 
-        def stat(self, **kwargs):
-            reads["attempt ref stat"] += 1
-            return self._entry.stat(**kwargs)
-
-        def __getattr__(self, name):
-            return getattr(self._entry, name)
-
-    class Entries(list):
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            return None
-
-    def scandir(path):
-        if any(Path(path).is_relative_to(family) for family in families):
-            with original_scandir(path) as found:
-                return Entries(Entry(entry) for entry in found)
-        return original_scandir(path)
-
-    def floor(counted: Counter[str]) -> Counter[str]:
-        entries = sum(1 for family in families if family.exists() for _ in family.rglob("*"))
-        assert counted.pop("attempt ref stat", 0) == entries, (counted, entries)
-        return counted
+    def under_refs(name):
+        def call(path=".", *args, **kwargs):
+            if isinstance(path, (str, os.PathLike)) and Path(path).is_relative_to(refs):
+                reads["refs listed"] += 1
+            return original[name](path, *args, **kwargs)
+        return call
 
     monkeypatch.setattr(ImmutableArtifactBlobProvider, "get_object", get_object)
     monkeypatch.setattr(retirement, "read_ref_file", read_ref_file)
-    monkeypatch.setattr(retirement.os, "scandir", scandir)
+    monkeypatch.setattr(retirement, "_read_store_document", read_document)
+    for name in original:
+        monkeypatch.setattr(os, name, under_refs(name))
     try:
         planned = plan()
         assert planned.refusals == (), planned.refusals
-        counted = floor(Counter(reads))
+        counted = Counter(reads)
         reads.clear()
-        entries = sum(1 for family in families if family.exists() for _ in family.rglob("*"))
         apply_retirement(planned, planned.plan.id, reason="counted", source="test")
         applied = Counter(reads)
-        assert applied.pop("attempt ref stat", 0) == entries, (applied, entries)
+        assert counted["refs listed"] == applied["refs listed"] == 0, (counted, applied)
         return counted, applied
     finally:
         monkeypatch.undo()
@@ -536,13 +518,122 @@ def _plan_reads(tmp_path, monkeypatch, kind: str, **sizes: int) -> tuple[Counter
     return _counted(monkeypatch, store, plan, kind)
 
 
+def _sync_reads(tmp_path, monkeypatch, **sizes: int) -> tuple[Counter[str], Counter[str]]:
+    """What a sync of the record reads after one publish into a Store whose record was synced before it, then what a
+    second sync reads: ref files opened, directories under ``refs/`` listed, and receipts opened."""
+    import os
+    from pathlib import Path
+
+    from feedbax.persistence import receipt_summaries
+    from feedbax.persistence.receipt_summaries import ReceiptSummaries
+
+    store, _ = _counted_store(tmp_path, **sizes)
+    summaries = ReceiptSummaries(tmp_path / f"cache-{'-'.join(map(str, sizes.values()))}")
+    summaries.sync(store)
+    published = _kept_producer(store, "published", "published-01", gain=7.0)
+    receipts = {ref.sha256 for ref in CommittedResults(store).attempt_refs().values()}
+    refs = store.root / "refs"
+    reads: Counter[str] = Counter()
+    original_object = ImmutableArtifactBlobProvider.get_object
+    original_document = receipt_summaries._read_store_document
+    original_listings = {name: getattr(os, name) for name in ("scandir", "listdir")}
+
+    def get_object(self, ref):
+        if ref.sha256 in receipts:
+            reads["receipt"] += 1
+        return original_object(self, ref)
+
+    def read_document(path):
+        reads["ref"] += 1
+        return original_document(path)
+
+    def listing(name):
+        def call(path=".", *args, **kwargs):
+            if Path(path).is_relative_to(refs):
+                reads["refs listed"] += 1
+            return original_listings[name](path, *args, **kwargs)
+        return call
+
+    monkeypatch.setattr(ImmutableArtifactBlobProvider, "get_object", get_object)
+    monkeypatch.setattr(receipt_summaries, "_read_store_document", read_document)
+    for name in original_listings:
+        monkeypatch.setattr(os, name, listing(name))
+    try:
+        summaries.sync(store)
+        first = Counter(reads)
+        reads.clear()
+        summaries.sync(store)
+        second = Counter(reads)
+    finally:
+        monkeypatch.undo()
+    assert summaries.attempt_receipts(str(store.root))["published-01"] == published.ref
+    return first, second
+
+
+@pytest.mark.parametrize("varied", ("rest", "history"))
+def test_a_sync_after_one_publish_reads_what_the_publish_moved_and_the_next_reads_nothing(tmp_path, monkeypatch, varied):
+    """Caught: a sync of the record that lists or reads every ref of the Store, or summarises again receipts it
+    summarised before, so that its cost grows with the Store's other results or its history; or a second sync with
+    nothing new that reads anything. A publish moves its attempt ref and its run ref and names one new receipt."""
+    small = dict(selected=1, rest=1, history=1)
+    first, second = _sync_reads(tmp_path / "small", monkeypatch, **small)
+    assert first == Counter(ref=2, receipt=1) and second == Counter(), (first, second)
+    larger = _sync_reads(tmp_path / "larger", monkeypatch, **(small | {varied: 6}))
+    assert larger == (first, second), (first, second, larger)
+
+
+def test_the_record_keeps_each_file_a_result_recorded_with_its_digest_and_whether_it_was_settled(tmp_path):
+    """Caught: a file recorded both with a digest and as indeterminate kept as one of the two, a file the evidence
+    continues from left out, or a Feedbax file kept as one outside Feedbax."""
+    from datetime import timedelta
+
+    from feedbax.contracts.code_validity import (
+        AttemptProvenance, CodeTrace, FileSnapshot, ReceiptEvidence, SourcePath,
+    )
+    from feedbax.persistence.evidence import stage_evidence, store_execution_evidence
+    from feedbax.persistence.receipt_summaries import ReceiptSummaries
+
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    started = datetime(2026, 1, 1, tzinfo=UTC)
+    provenance = AttemptProvenance(
+        feedbax_commit="witness", feedbax_dirty=False, lock_sha256=None, platform="cpu",
+        started_at=started, ended_at=started + timedelta(hours=1),
+    )
+    data, settled, unread, own = (
+        SourcePath(scope="project", path="data.csv"), SourcePath(scope="project", path="settled.csv"),
+        SourcePath(scope="project", path="unread.csv"), SourcePath(scope="feedbax", path="own.py"),
+    )
+
+    def trace(files, indeterminate, prefixes=()):
+        return CodeTrace(
+            sources=(), registry=(), environment={}, indeterminate=(), files=files,
+            indeterminate_files=indeterminate, prefixes=prefixes,
+        )
+
+    earlier = store_execution_evidence(store, ReceiptEvidence(
+        attempt="report-01", provenance=provenance, trace=trace((FileSnapshot(path=settled, sha256="a" * 64),), ()),
+    ))
+    staged = stage_evidence(store, ReceiptEvidence(attempt="report-01", provenance=provenance, trace=trace(
+        (FileSnapshot(path=data, sha256="b" * 64), FileSnapshot(path=own, sha256="c" * 64)), (data, unread),
+        (earlier,),
+    )))
+    request = store_request(store, encode_request(report_request("files"), {}))
+    _, bindings = SuccessView(store).bind(request)
+    summary = document_product(store, "summary", json.dumps({"kind": "files"}).encode())
+    published = SuccessView(store).publish_bound(
+        request, attempt="report-01", bindings=bindings, execution_evidence=staged, products={"report": (summary,)},
+    )
+
+    files = ReceiptSummaries(tmp_path / "cache").get(ReceiptClosure(store), published.ref).files
+    assert files == {(data, "b" * 64, True), (unread, None, True), (settled, "a" * 64, False)}, files
+
+
 @pytest.mark.parametrize("kind", ("release", "retire"))
 @pytest.mark.parametrize("varied", ("rest", "history"))
 def test_a_plan_and_its_apply_read_only_what_the_selected_results_need(tmp_path, monkeypatch, kind, varied):
     """Caught: planning or applying the release or retirement of results reading, for each other result, ref or
-    earlier attempt or retirement of the Store, its receipt, its objects or its ref file. Its reads may grow with the
-    number of selected results only. The floor that grows with the rest: one check of each job, checkpoint and
-    execution ref's identity on disk, which `_counted` asserts."""
+    earlier attempt or retirement of the Store, its receipt, its objects or its ref file, or listing the refs, which
+    the record of the Store's refs answers. Its reads may grow with the number of selected results only."""
     small = dict(selected=1, rest=1, history=1)
     one = _plan_reads(tmp_path, monkeypatch, kind, **small)
     larger = _plan_reads(tmp_path, monkeypatch, kind, **(small | {varied: 6}))

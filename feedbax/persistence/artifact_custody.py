@@ -137,11 +137,16 @@ def _exclusive_store_lock(root: Path, *, create: bool = True) -> Iterator[None]:
 
 @contextmanager
 def _shared_store_lock(root: Path) -> Iterator[None]:
-    """Wait for the writer that holds the Store lock. A thread that holds it exclusively passes through."""
+    """Wait for the writer that holds the Store lock. A thread that holds it exclusively passes through, and a Store
+    whose lock no writer has made has no writer to wait for."""
     if str(root) in getattr(_store_lock_state, "held", {}):
         yield
         return
-    descriptor = _open_store_lock(root, create=False)
+    try:
+        descriptor = _open_store_lock(root, create=False)
+    except FileNotFoundError:
+        yield
+        return
     try:
         fcntl.flock(descriptor, fcntl.LOCK_SH)
         yield
@@ -895,6 +900,10 @@ class ImmutableArtifactBlobProvider:
         if str(self.root) not in getattr(_store_lock_state, "held", {}):
             raise ArtifactBlobContainmentError("the journal is written under the Store lock")
         store_journal.append(self.root, names)
+
+    def _shared_lock(self) -> AbstractContextManager[None]:
+        """Wait for the writer that holds the Store lock, and hold it shared: a reader's exact view of every ref."""
+        return _shared_store_lock(self.root)
 
     def changes(self, after: Cursor | None) -> Answer:
         """The names of the Store that changed after ``after``, under the feed contract; see ``store_journal``."""
