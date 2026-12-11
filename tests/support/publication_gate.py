@@ -3,7 +3,8 @@
 A venue runs its own Host, so the gate reaches its workers through the Host's environment: a ``sitecustomize``
 on ``PYTHONPATH`` wraps the worker's event writer. After a publication of update ``k`` is written, a worker
 waits while ``hold-k`` exists in the gate directory, having written its process id to ``at-k``; it raises if
-``fail-k`` exists.
+``fail-k`` exists. A subdirectory of the gate named after one venue's directory, ``<venue>/hold-k``, holds only the
+Trains of that venue, and its ``at-k`` is written there.
 """
 
 from pathlib import Path
@@ -35,8 +36,11 @@ def published(self, kind, data, *, sync=False):
     update = data["checkpoint_product"]["checkpoint"]["completed_updates"]
     if (gate / f"fail-{update}").exists():
         raise RuntimeError(f"The gate failed the Train after update {update}.")
-    hold = gate / f"hold-{update}"
-    if hold.exists():
+    holds = [gate, *(gate / part for part in self.path.parts[1:] if (gate / part).is_dir())]
+    for gate in holds:
+        hold = gate / f"hold-{update}"
+        if not hold.exists():
+            continue
         (gate / f".at-{update}").write_text(str(os.getpid()))
         (gate / f".at-{update}").rename(gate / f"at-{update}")
         deadline = monotonic() + HANG_SECONDS

@@ -41,7 +41,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 from uuid import UUID
 
 import numpy as np
@@ -361,6 +361,16 @@ class CutResult:
     """Each cut's, in order."""
 
 
+class Gate(Protocol):
+    """Holds a machine's Train after it publishes a chosen checkpoint, so that a cut follows the order of states rather
+    than how fast the Train runs. A rehearsal on loopback machines has one; a RunPod machine does not."""
+
+    def hold(self, session: UUID, update: int) -> None:
+        """Hold the Train on ``session``'s machine after it publishes ``update``; called before the machine opens."""
+
+    def release(self, session: UUID) -> None: ...
+
+
 @dataclass
 class Smoke:
     studio: Studio
@@ -381,6 +391,7 @@ class Smoke:
     held: Callable[[Path, str], tuple[int, ...]] = held_updates
     checkpoints: Callable[[Path, str], dict[int, Checkpoint]] = read_checkpoints
     resumed: Callable[[Path, str], int] = resumed_from
+    gate: Gate | None = None
     sessions: dict[UUID, str] = field(default_factory=dict)
     """Each machine this smoke quoted for approval, with the project it was quoted for."""
     tearing_down: bool = False
@@ -467,8 +478,9 @@ class Smoke:
                 return job["job_id"]
         return None
 
-    def _acquire(self, name: str, project: str, *, continues: str | None = None) -> tuple[UUID, str]:
-        """Quote and approve ``name`` until it opens and its Train appears; the session and the attempt."""
+    def _acquire(self, name: str, project: str, *, continues: str | None = None, cut: int | None = None) -> tuple[UUID, str]:
+        """Quote and approve ``name`` until it opens and its Train appears; the session and the attempt. With a gate,
+        the Train is held after it publishes ``cut``."""
         tries: list[str] = []
         for attempt in range(self.timing.tries):
             if attempt:
@@ -483,6 +495,8 @@ class Smoke:
                 self.log(f"{name}: {error}")
                 continue
             known = {job["job_id"] for job in self.studio.jobs(project)}
+            if self.gate is not None and cut is not None:
+                self.gate.hold(UUID(quote["id"]), cut)
             session = self._approve(name, project, quote, settle=attempt > 0)
             try:
                 train = self._on_machine(session, project, f"the Train on {name}", lambda: self._new_train(project, known, continues))
@@ -511,7 +525,8 @@ class Smoke:
     ) -> tuple[int, Check]:
         """End ``session`` once This Mac holds a checkpoint of ``attempt``, which starts at update ``origin``, at
         ``after`` or later, right after a poll that saw the Train's progress advance: the machine was running then,
-        and every publication before that poll was observed. Return the update the interrupted attempt is held at,
+        and every publication before that poll was observed. With a gate, the Train is held at ``after``, so holding
+        that checkpoint is enough. Return the update the interrupted attempt is held at,
         and the check that every checkpoint published ``sync_bound_seconds`` before the deletion is held."""
         sync = SyncLog()
         rate = Rate()
@@ -529,11 +544,13 @@ class Smoke:
             held = self.held(store, attempt)
             advanced = sync.observe(time.time(), progressed, held)
             reached = [update for update in held if update >= after]
-            return (max(reached), max(progressed, *held)) if reached and advanced else None
+            return (max(reached), max(progressed, *held)) if reached and (advanced or self.gate is not None) else None
 
         held, progressed = self._on_machine(session, project, f"a held checkpoint at {after} or later", ready)
         deleted = time.time()
         self.machines.end(session)
+        if self.gate is not None:
+            self.gate.release(session)
         self.log(f"{name}: ended the machine at the provider, holding {held} of {progressed} updates; the Train ran {rate.line()}.")
 
         def interrupted() -> dict | None:
@@ -573,12 +590,12 @@ class Smoke:
 
     def _cut_arm(self, project: str, store: Path) -> None:
         result = self.cut
-        session, first = self._acquire("machine 1", project)
+        session, first = self._acquire("machine 1", project, cut=2 * self.interval)
         result.k, result.first_sync = self._cut("cut 1", project, store, first, session, origin=0, after=2 * self.interval)
         self.studio.close(project, session)
         result.before = self.checkpoints(store, first)
         k = result.second_start = max(self.held(store, first))
-        session, second = self._acquire("machine 2", project, continues=first)
+        session, second = self._acquire("machine 2", project, continues=first, cut=k + 2 * self.interval)
         result.k2, result.second_sync = self._cut("cut 2", project, store, second, session, origin=k, after=k + 2 * self.interval)
         self.studio.close(project, session)
         result.second_held = self.held(store, second)
