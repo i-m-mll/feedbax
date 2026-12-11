@@ -3,7 +3,7 @@
 The reply streams what the command writes as it writes it, one JSON object per line: ``{"stream": "stdout" |
 "stderr", "text": ...}`` for each line the command writes, then ``{"exit_code": n}``. A command refused writes its
 refusals to stderr and ends with exit code 2 (`CommandOutput.refused`); anything else it raises is a defect, written
-as its ref and ending with exit code 2, its traceback in Studio's log under the ref. A reply that ends without an exit
+as its ref and ending with exit code 1, its traceback in Studio's log under the ref. A reply that ends without an exit
 code is a backend that ended before the command did.
 
 The backend entries register it, since the commands sit above the web application.

@@ -77,6 +77,15 @@ def _rejections(submission, output: CommandOutput) -> None:
         output.refused(*rejected)
 
 
+def _unconfirmed(error, output: CommandOutput) -> int:
+    from .project_commands import runs_unconfirmed
+
+    code = output.refused(*runs_unconfirmed(error).refusals)
+    if not output.json:
+        print("Pass --start-long to start them.", file=output.stderr)
+    return code
+
+
 def launch_side_run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
     from pydantic import TypeAdapter, ValidationError
 
@@ -86,7 +95,7 @@ def launch_side_run(args: argparse.Namespace, output: CommandOutput, backend: Co
     from feedbax.jobs import RunsUnconfirmed
     from feedbax.web.services.side_runs import SideRunRefused
 
-    from .project_commands import runs_unconfirmed, side_run_refused
+    from .project_commands import side_run_refused
 
     if len(args.runs) != 1:
         raise Refused(AmbiguousRun(
@@ -121,7 +130,7 @@ def launch_side_run(args: argparse.Namespace, output: CommandOutput, backend: Co
     except SideRunRefused as error:
         raise side_run_refused(error) from error
     except RunsUnconfirmed as error:
-        raise runs_unconfirmed(error) from error
+        return _unconfirmed(error, output)
     except OSError as error:
         raise file_unavailable(error, args.project_dir) from error
     backend.state.job_activity.advance()
@@ -148,8 +157,6 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput, backend: 
     from feedbax.jobs import RunsUnconfirmed
     from feedbax.web.services.project_plan import admit_run_selection
 
-    from .project_commands import runs_unconfirmed
-
     try:
         view = backend.read_project(args.project_dir, args.runs, status=output.status)
         plan = view.settled.plan
@@ -173,7 +180,7 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput, backend: 
             status=output.status,
         )
     except RunsUnconfirmed as error:
-        raise runs_unconfirmed(error) from error
+        return _unconfirmed(error, output)
     except OSError as error:
         raise file_unavailable(error, args.project_dir) from error
     backend.state.job_activity.advance()

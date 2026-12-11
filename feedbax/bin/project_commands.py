@@ -225,7 +225,8 @@ class CommandOutput:
         return 2
 
     def defect(self, ref: str) -> int:
-        """Write that the command failed in the project's backend, its traceback in Studio's log under ``ref``."""
+        """Write that the command failed in the project's backend, its traceback in Studio's log under ``ref``, and
+        return 1."""
         import json
 
         print(
@@ -233,7 +234,7 @@ class CommandOutput:
             else f"feedbax {self.command}: the command failed in the project's backend; Studio's log has {ref}.",
             file=self.stderr,
         )
-        return 2
+        return 1
 
     def diagnostic(self, problem: ProjectDiagnostic, *, declaration: str) -> None:
         from feedbax.contracts.project_resolution import diagnostic_refusal

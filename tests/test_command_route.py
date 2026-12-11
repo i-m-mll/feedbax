@@ -74,7 +74,7 @@ def test_a_command_that_raises_is_a_defect_whose_ref_the_log_has(tmp_path, route
     with caplog.at_level(logging.ERROR):
         _, stderr, end = route("result", "stop-keeping", "--json")
         _, text, plain_end = route("result", "stop-keeping")
-    assert end == plain_end == {"exit_code": 2}
+    assert end == plain_end == {"exit_code": 1}
     ref = json.loads(stderr)["defect"]
     assert stderr == json.dumps({"defect": ref}) + "\n"
     shown = re.fullmatch(r"feedbax result: .* ([0-9a-f]{8})\.\n", text)
