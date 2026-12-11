@@ -1,7 +1,7 @@
 """Side runs: a row run with changes stated at launch, recorded in the Store and never in the project."""
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from feedbax.contracts.project import Project
@@ -13,7 +13,7 @@ from feedbax.contracts.studio_project import StudioProjectPatchBatch
 from feedbax.jobs import JobService, plan_attempt_key
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.persistence.reachability import measure_store
+from feedbax.persistence.liveness import Days, plan_collection, stated_requests
 from feedbax.persistence.retirement import apply_retirement, plan_retirement, select_attempts
 from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -223,10 +223,12 @@ def test_a_side_run_is_a_store_root_and_retiring_its_request_removes_it(setup):
     ended(host, submission.items[0].job_id)
     settled = folders.read_plan(project, revision=None)
     store = ImmutableArtifactBlobProvider(settled.store_path)
-    measured = measure_store(store, now=datetime.now(UTC), keep_superseded_days=0)
-    (root,) = [root for root in measured.roots if root.name.startswith("side_run:")]
     receipt = SuccessView(store).authored(record.request_id)
-    assert root.closure.objects > 1 and receipt is not None
+    assert receipt is not None and record.request_id not in stated_requests(settled.plan)
+    collection = plan_collection(
+        store, stated=stated_requests(settled.plan), keep=Days(0), now=datetime.now(UTC) + timedelta(days=30),
+    )
+    assert receipt.receipt.attempt not in {item.attempt for item in (*collection.due, *collection.waiting, *collection.trains)}
 
     selection = select_attempts(store, requests=(record.request_id,), selectors=(record.request_id,))
     planned = plan_retirement(store, selection)

@@ -10,9 +10,10 @@ from tests.support.store_damage import writable_store_object
 
 from feedbax.contracts.artifact_custody import ArtifactBlobIntegrityError, ContentObjectRef
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.committed import CommittedResults, attempt_ref_name, run_ref_name
+from feedbax.persistence.committed import CommittedResults, attempt_ref_name
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.persistence.reachability import measure_store
+from feedbax.persistence.liveness import plan_collection
+from tests.support.store_walk import store_gaps
 from scripts.proofs.effective_binding_witness import prepare
 from tests.support.hang import HANG_SECONDS
 
@@ -81,18 +82,13 @@ def test_interruption_and_competing_publication_have_one_commit_point(tmp_path):
     assert store.get_object(case.original.receipt.request.object) == original_request
 
     cutoff = when + timedelta(days=14)
-    before_cutoff = measure_store(
-        store,
-        now=cutoff - timedelta(microseconds=1),
-        keep_superseded_days=14,
-    )
-    after_cutoff = measure_store(store, now=cutoff, keep_superseded_days=14)
-    assert not before_cutoff.gaps and not after_cutoff.gaps
-    history = f"superseded-success:{case.original.receipt.attempt}"
-    assert history in {root.name for root in before_cutoff.roots}
-    assert history not in {root.name for root in after_cutoff.roots}
-    assert f"ref:{run_ref_name(case.rule.id)}" in {root.name for root in after_cutoff.roots}
-    assert case.original.ref.sha256 not in (after_cutoff.eligible_digests or ())
+    before_cutoff = plan_collection(store, stated=None, now=cutoff - timedelta(microseconds=1))
+    after_cutoff = plan_collection(store, stated=None, now=cutoff)
+    assert not store_gaps(before_cutoff) and not store_gaps(after_cutoff)
+    original = case.original.receipt.attempt
+    assert original in {item.attempt for item in before_cutoff.waiting} - {item.attempt for item in before_cutoff.due}
+    assert original in {item.attempt for item in after_cutoff.due}
+    assert winner.receipt.attempt not in {item.attempt for item in (*after_cutoff.due, *after_cutoff.waiting)}
 
 
 def test_corrupt_receipt_bytes_are_never_read_as_the_current_result(tmp_path):

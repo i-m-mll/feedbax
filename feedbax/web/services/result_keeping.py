@@ -345,10 +345,11 @@ class ResultKeeping:
         release."""
         from feedbax.persistence.retirement import (
             PlanChanged, RetirementCommand, RetirementRefused, Selection, apply_retirement, finish_retirement,
-            plan_release, retired_attempts, unfinished_retirement,
+            plan_release, unfinished_retirement,
         )
+        from feedbax.application.stored_regions import StoredRegionRegistries
+        from feedbax.persistence.liveness import document_roots, job_bindings
         from feedbax.project_environment import source_digest
-        from feedbax.project_retention import job_bindings, project_observations
         from feedbax.validity.source import source_catalog
 
         (first, *_) = steps
@@ -365,18 +366,15 @@ class ResultKeeping:
         store = ImmutableArtifactBlobProvider(text.store_path)
         summaries = ReceiptSummaries.studio()
         bindings, binding_errors = job_bindings(self.jobs.host, store)
-        if (unfinished := unfinished_retirement(store)) is not None:
-            requests = {item.request for item in (*unfinished.plan.attempts, *unfinished.plan.releases) if item.request}
-            finish_retirement(store, observations=project_observations(
-                text, self.jobs.host, self.folders.registries, requests=requests, retired=retired_attempts(store, summaries),
-            ).roots, bindings=bindings, summaries=summaries)
-        observed = project_observations(text, self.jobs.host, self.folders.registries, requests=[item.request for item in kept.results])
+        documents, document_errors = document_roots(text.project, StoredRegionRegistries(self.folders.registries))
+        if unfinished_retirement(store) is not None:
+            finish_retirement(store, documents=documents, bindings=bindings, summaries=summaries)
         selection = Selection(
             selectors=(f"{command} {path}",), attempts=(),
             releases={item.request: item.label for item in kept.results},
         )
         planned = plan_release(
-            store, selection, observations=observed.roots, observation_errors=(*observed.errors, *binding_errors),
+            store, selection, documents=documents, root_errors=(*document_errors, *binding_errors),
             bindings=bindings, summaries=summaries,
         )
         recorded = RetirementCommand(command=command, subject=path, actor=actor, revision=text.revision)

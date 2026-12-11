@@ -14,8 +14,8 @@ restarted backend hashes no unchanged file (`feedbax.validity.occurrence.DigestT
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Iterable, Mapping
+from dataclasses import dataclass, field
 from functools import lru_cache
 from datetime import datetime
 import json
@@ -39,10 +39,10 @@ from feedbax.persistence.artifact_custody import (
 )
 from feedbax.persistence.content_retention import _target_objects
 from feedbax.persistence.evidence import RecordedFile, recorded_files
-from feedbax.persistence.reachability import ref_files, ref_names
+from feedbax.persistence.store_refs import ref_files, ref_names
 from feedbax.persistence.receipt_closure import ReceiptClosure, selection_roots
 
-SCHEMA = 3
+SCHEMA = 4
 _DIGEST = re.compile(rb"[0-9a-f]{64}")
 _OWN, _PRODUCT, _INPUT, _RELEASABLE = 0, 1, 2, 3
 
@@ -69,8 +69,11 @@ CREATE TABLE IF NOT EXISTS files_made (receipt TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS retirements (record TEXT PRIMARY KEY, attempts TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS stores (store TEXT PRIMARY KEY, instance TEXT NOT NULL, position INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS refs (
-    store TEXT NOT NULL, name TEXT NOT NULL, held INTEGER NOT NULL, accepted TEXT, error TEXT,
+    store TEXT NOT NULL, name TEXT NOT NULL, held INTEGER NOT NULL, accepted TEXT, error TEXT, gap TEXT,
     PRIMARY KEY (store, name)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS unstated (
+    store TEXT NOT NULL, request TEXT NOT NULL, since TEXT NOT NULL, PRIMARY KEY (store, request)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS ref_objects (
     store TEXT NOT NULL, name TEXT NOT NULL, object TEXT NOT NULL, size INTEGER, receipt INTEGER NOT NULL,
@@ -117,11 +120,14 @@ class RefSummary:
     attempt ref names its receipt and holds nothing."""
 
     name: str
-    objects: frozenset[str] = frozenset()
+    objects: Mapping[str, int | None] = field(default_factory=dict)
+    """Each object the ref names itself, with its size where the ref's form gives it."""
     receipts: tuple[ContentObjectRef, ...] = ()
     held: bool = True
     accepted: datetime | None = None
     error: str | None = None
+    gap: str | None = None
+    """What the liveness cannot say about this ref's form, which blocks removing unreferenced objects."""
 
 
 def format_error(error: BaseException) -> bool:
@@ -391,7 +397,7 @@ class ReceiptSummaries:
         key = str(store.root)
         with self._syncing:
             while True:
-                kept = self._cursor(key)
+                kept = self.cursor(key)
                 answer = store.changes(kept)
                 if isinstance(answer, Changed):
                     if answer.cursor == kept:
@@ -422,26 +428,29 @@ class ReceiptSummaries:
             if isinstance(value, BaseException):
                 raise value
             names = ref_names(name, value)
-            objects: set[str] = set()
+            found: list[ContentObjectRef] = []
             receipts: tuple[ContentObjectRef, ...] = ()
             if names.selection is not None:
                 roots = selection_roots(names.selection)
                 receipts = tuple(root.receipt for root in roots.receipts)
-                objects.update(item.sha256 for root in roots.receipts for item in root.validity_records)
-                objects.update(item.sha256 for item in roots.objects)
+                found.extend(item for root in roots.receipts for item in root.validity_records)
+                found.extend(roots.objects)
                 for tree in roots.trees:
-                    objects.update(item.sha256 for item in self.tree(store, tree))
+                    found.extend(self.tree(store, tree))
             for target in names.targets:
                 if target.ref_kind == "tree":
                     assert target.tree is not None
-                    objects.update(item.sha256 for item in self.tree(store, target.tree))
+                    found.extend(self.tree(store, target.tree))
                 else:
-                    objects.update(item.sha256 for item in _target_objects(store, target))
+                    found.extend(_target_objects(store, target))
         except (ValueError, OSError) as error:
             return RefSummary(name, error=str(error))
-        return RefSummary(name, frozenset(objects), receipts, names.held, names.accepted)
+        objects = {item.sha256: item.size_bytes for item in found}
+        gap = "; ".join(names.gaps) or None
+        return RefSummary(name, objects, receipts, names.held, names.accepted, gap=gap)
 
-    def _cursor(self, key: str) -> Cursor | None:
+    def cursor(self, key: str) -> Cursor | None:
+        """The journal cursor the refs of the Store kept under ``key`` were last brought up to."""
         rows = self._query("SELECT instance, position FROM stores WHERE store=?", key)
         return Cursor(*rows[0]) if rows else None
 
@@ -465,10 +474,11 @@ class ReceiptSummaries:
             for item in made:
                 accepted = None if item.accepted is None else item.accepted.isoformat()
                 self._db.execute(
-                    "INSERT INTO refs VALUES (?, ?, ?, ?, ?)", (key, item.name, int(item.held), accepted, item.error),
+                    "INSERT INTO refs VALUES (?, ?, ?, ?, ?, ?)",
+                    (key, item.name, int(item.held), accepted, item.error, item.gap),
                 )
                 self._db.executemany("INSERT OR IGNORE INTO ref_objects VALUES (?, ?, ?, ?, ?)", [
-                    *((key, item.name, digest, None, 0) for digest in item.objects),
+                    *((key, item.name, digest, size, 0) for digest, size in item.objects.items()),
                     *((key, item.name, ref.sha256, ref.size_bytes, 1) for ref in item.receipts),
                 ])
             self._db.execute("INSERT OR REPLACE INTO stores VALUES (?, ?, ?)", (key, cursor.instance, cursor.position))
@@ -480,21 +490,22 @@ class ReceiptSummaries:
 
     def ref(self, store: str, name: str) -> RefSummary | None:
         """The summary of the ref ``name`` of ``store``."""
-        rows = self._query("SELECT held, accepted, error FROM refs WHERE store=? AND name=?", store, name)
+        rows = self._query("SELECT held, accepted, error, gap FROM refs WHERE store=? AND name=?", store, name)
         if not rows:
             return None
-        ((held, accepted, error),) = rows
-        objects, receipts = set(), []
+        ((held, accepted, error, gap),) = rows
+        objects: dict[str, int | None] = {}
+        receipts = []
         for digest, size, receipt in self._query(
             "SELECT object, size, receipt FROM ref_objects WHERE store=? AND name=?", store, name,
         ):
             if receipt:
                 receipts.append(ContentObjectRef((digest, size)))
             else:
-                objects.add(digest)
+                objects[digest] = size
         return RefSummary(
-            name, frozenset(objects), tuple(receipts), bool(held),
-            None if accepted is None else datetime.fromisoformat(accepted), error,
+            name, objects, tuple(receipts), bool(held),
+            None if accepted is None else datetime.fromisoformat(accepted), error, gap,
         )
 
     def attempt_receipts(self, store: str) -> dict[str, ContentObjectRef]:
@@ -533,6 +544,40 @@ class ReceiptSummaries:
     def ref_errors(self, store: str) -> dict[str, str]:
         """Why each summarised ref of ``store`` that cannot be walked cannot be."""
         return dict(self._query("SELECT name, error FROM refs WHERE store=? AND error IS NOT NULL", store))
+
+    def ref_gaps(self, store: str) -> dict[str, str]:
+        """What the liveness cannot say about the form of each summarised ref of ``store`` that has such a gap."""
+        return dict(self._query("SELECT name, gap FROM refs WHERE store=? AND gap IS NOT NULL", store))
+
+    def accepted(self, store: str) -> dict[str, datetime]:
+        """When the result of each attempt of ``store`` with an attempt ref was first accepted, by attempt."""
+        return {name.removeprefix("attempts/"): datetime.fromisoformat(accepted) for name, accepted in self._query(
+            "SELECT name, accepted FROM refs WHERE store=? AND name >= 'attempts/' AND name < 'attempts0' "
+            "AND accepted IS NOT NULL", store,
+        )}
+
+    def note_stated(self, store: str, stated: Collection[str], now: datetime) -> None:
+        """Record which requests with a run ref in ``store`` the project no longer states: each such request not in
+        ``stated`` keeps the time it was first seen unstated, ``now`` when it is new; a request stated again, or with
+        no run ref, loses its row."""
+        wanted = json.dumps(sorted(stated))
+        with self._lock, self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            self._db.execute("""DELETE FROM unstated WHERE store=? AND (
+                request IN (SELECT value FROM json_each(?))
+                OR 'runs/' || substr(request, 1, instr(request, ':') - 1) || '/' || request
+                    NOT IN (SELECT name FROM refs WHERE store=?))""", (store, wanted, store))
+            self._db.execute("""INSERT OR IGNORE INTO unstated
+                SELECT ?, substr(name, instr(substr(name, 6), '/') + 6), ? FROM refs
+                WHERE store=? AND name >= 'runs/' AND name < 'runs0'
+                AND substr(name, instr(substr(name, 6), '/') + 6) NOT IN (SELECT value FROM json_each(?))""",
+                (store, now.isoformat(), store, wanted))
+
+    def unstated(self, store: str) -> dict[str, datetime]:
+        """Each request of ``store`` the project was last seen not to state, with when it was first seen so."""
+        return {request: datetime.fromisoformat(since) for request, since in self._query(
+            "SELECT request, since FROM unstated WHERE store=?", store,
+        )}
 
     def retired(self, records: Collection[str], read: Callable[[str], Iterable[str]]) -> frozenset[str]:
         """The attempts the retirement records ``records`` retired, reading with ``read`` only records not read

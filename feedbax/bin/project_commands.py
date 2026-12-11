@@ -390,8 +390,14 @@ def configure_store_parser(parser: argparse.ArgumentParser) -> None:
             help="List every path with its size and kind, as JSON.",
         )
 
-    gc = commands.add_parser("gc", help="Report retained and potentially collectable Store bytes.")
-    gc.add_argument("--dry-run", action="store_true", required=True)
+    gc = commands.add_parser(
+        "gc",
+        help="Show the collection plan: past results due, those not yet due, unreferenced objects and crash leftovers.",
+    )
+    gc.add_argument(
+        "--keep", metavar="DAYS", help="Keep past results this many days (or none) instead of the project's setting.",
+    )
+    json_argument(gc)
     project_argument(gc)
 
     retire = commands.add_parser(

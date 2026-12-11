@@ -13,7 +13,7 @@ from feedbax.compiler.serialization import graph_to_spec
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from tests.support.store_walk import walked
+from tests.support.store_walk import held
 from tests.support.application_registry import application_registries, installed_component_registry
 
 
@@ -130,7 +130,7 @@ def test_studio_opens_spatial_project_with_imported_asset(tmp_path, monkeypatch)
         assert saved.status_code == 201, saved.text
         content = model_artifact_provider(graph)
         assert content is not None
-        assert asset.sha256 in walked(content)
+        assert asset.sha256 in held(content)
         project = client.get(path + "/open")
         assert project.status_code == 200, project.text
         payload = project.json()["snapshot"]["project"]["documents"]["model"]["payload"]

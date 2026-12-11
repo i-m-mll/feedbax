@@ -43,7 +43,7 @@ from feedbax.desktop.machines import MACHINES_SCHEMA, Machines
 from feedbax.desktop.venue_release import RUNPOD_PLATFORM
 from feedbax.examples import load_shipped_projects
 from feedbax.planner.project_plan import compile_project, project_variants
-from feedbax.project_retention import _document_roots
+from feedbax.persistence.liveness import document_roots
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
 from feedbax.runtime.graph import Graph
 from feedbax.studio.authoring import project_train_fields
@@ -330,9 +330,8 @@ def test_documents_name_only_the_store_objects_their_payloads_pin():
         )
         for index, (schema, payload) in enumerate(_DOCUMENT_FIXTURES.items())
     }
-    errors = []
-    roots = _document_roots(Project(documents=documents), parsimony.regions, errors)
-    assert errors == []
+    roots, errors = document_roots(Project(documents=documents), parsimony.regions)
+    assert errors == ()
     loaded = next(name for name, document in documents.items() if document.schema_id == LOADED_MODEL_SCHEMA_ID)
     assert [
         (root.name, [(target.ref_kind, (target.object or target.tree.descriptor).sha256) for target in root.targets])

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict, replace
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -161,10 +161,11 @@ def _show_plan(planned: Planned, output: CommandOutput) -> None:
 def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.receipt_summaries import ReceiptSummaries
+    from feedbax.application.stored_regions import StoredRegionRegistries
+    from feedbax.persistence.liveness import document_roots, job_bindings
     from feedbax.persistence.retirement import (
-        finish_retirement, plan_release, plan_retirement, retired_attempts, select_attempts, unfinished_retirement,
+        finish_retirement, plan_release, plan_retirement, select_attempts, unfinished_retirement,
     )
-    from feedbax.project_retention import job_bindings, project_observations
 
     if (args.since or args.until) and args.host_db is None:
         raise ValueError("--since and --until select jobs of --host-db")
@@ -181,12 +182,9 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
     registries = backend.state.bootstrap_state.bundle
     summaries = ReceiptSummaries.studio()
     bindings, binding_errors = job_bindings(host, store)
-    if args.apply is not None and (unfinished := unfinished_retirement(store)) is not None:
-        requests = {item.request for item in (*unfinished.plan.attempts, *unfinished.plan.releases) if item.request}
-        observed = project_observations(
-            text, host, registries, requests=requests, retired=retired_attempts(store, summaries),
-        )
-        finished = finish_retirement(store, observations=observed.roots, bindings=bindings, summaries=summaries)
+    documents, document_errors = document_roots(text.project, StoredRegionRegistries(registries))
+    if args.apply is not None and unfinished_retirement(store) is not None:
+        finished = finish_retirement(store, documents=documents, bindings=bindings, summaries=summaries)
         if finished is not None:
             output.write(f"Finished the interrupted retirement of {len(finished.plan.attempts)} attempts")
     if args.not_kept is not None:
@@ -194,11 +192,9 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
         if isinstance(released, int):
             return released
         phases.mark("marked results", results=len(released.releases or {}))
-        observed = project_observations(text, host, registries, requests=tuple(released.releases or {}))
-        phases.mark("observations", roots=len(observed.roots))
         return _decide(
             plan_release(
-                store, released, observations=observed.roots, observation_errors=(*observed.errors, *binding_errors),
+                store, released, documents=documents, root_errors=(*document_errors, *binding_errors),
                 bindings=bindings, summaries=summaries,
             ),
             args, output,
@@ -220,20 +216,101 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
         summaries=summaries,
     )
     phases.mark("selection", attempts=len(selection.attempts))
-    observed = project_observations(
-        text, host, registries, requests=set(selection.requests.values()),
-        retired=retired_attempts(store, summaries) | set(selection.attempts),
-    )
-    phases.mark("observations", roots=len(observed.roots))
-    labels = {} if observed.snapshot is None else {
-        job["id"]: label for job in observed.snapshot["jobs"] if (label := job["data"].get("label"))
-    }
     planned = plan_retirement(
-        store, selection, observations=observed.roots,
-        observation_errors=(*observed.retirement_errors, *binding_errors), bindings=bindings,
-        labels=labels, summaries=summaries,
+        store, selection, documents=documents, root_errors=(*document_errors, *binding_errors), bindings=bindings,
+        labels=_labels(host, text.root.name, set(selection.requests.values())), summaries=summaries,
     )
     return _decide(planned, args, output)
+
+
+def _labels(host, project: str, requests: set[str]) -> dict[str, str]:
+    """The step and node of each job of ``requests`` the Host knows, by job; none when the Host does not answer."""
+    from feedbax.contracts.refusal import Refused
+
+    try:
+        snapshot = host.jobs_snapshot(project=project, start_host=False, reading=sorted(requests))
+    except Refused:
+        return {}
+    return {job["id"]: label for job in snapshot["jobs"] if (label := job["data"].get("label"))}
+
+
+def _collect(text: TextProject, args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
+    """Print the collection plan of the project's Store; refused when the Host cannot say which jobs may still run."""
+    from feedbax.application.stored_regions import StoredRegionRegistries
+    from feedbax.contracts.refusal import Refused, StoreRefused
+    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+    from feedbax.persistence.liveness import (
+        Days, document_roots, job_bindings, keep_superseded, plan_collection, stated_requests,
+    )
+    from feedbax.persistence.receipt_summaries import ReceiptSummaries
+
+    store = ImmutableArtifactBlobProvider(text.store_path)
+    keep = keep_superseded(text.configuration.settings) if args.keep is None else Days.read(
+        args.keep if args.keep == "none" else int(args.keep)
+    )
+    bindings, errors = job_bindings(backend.state.job_service.host, store)
+    if errors:
+        raise Refused(StoreRefused(detail="; ".join(errors)))
+    folders = backend.state.project_folders
+    documents, document_errors = document_roots(text.project, StoredRegionRegistries(backend.state.bootstrap_state.bundle))
+    plan = plan_collection(
+        store, stated=stated_requests(folders.saved_plan(text, publish_models=False).plan), documents=documents,
+        bindings=bindings, keep=keep, summaries=ReceiptSummaries.studio(),
+    )
+    gaps = (*plan.gaps, *(_document_gap(error) for error in document_errors))
+    if output.json:
+        print(json.dumps(_plan_json(plan, gaps), indent=2), file=output.stdout)
+        return 0
+    output.write(f"Plan {plan.id}")
+    output.write(
+        f"Frees {_size(plan.frees)}: {len(plan.due)} past results, {len(plan.unreferenced)} unreferenced objects, "
+        f"{len(plan.leftovers)} leftovers. Keeps past results {plan.keep.days} days."
+    )
+    for item in plan.due:
+        output.write(f"due\t{item.request or item.attempt}\t{item.why} since {item.since.date()}\t{_size(item.size)}")
+    for item in plan.waiting:
+        when = "read by a result not yet due" if item.read_by_waiting else f"due {item.due_at.date() if item.due_at else '-'}"
+        output.write(f"waiting\t{item.request or item.attempt}\t{item.why} since {item.since.date()}\t{when}\t{_size(item.size)}")
+    for item in plan.trains:
+        output.write(f"Train\t{item.request}\t{item.why} since {item.since.date()}\t{_size(item.size)}")
+    for entry in plan.train_entries:
+        output.write(f"Train attempt\t{entry.request}\t{entry.attempt}\t{_size(entry.size)}")
+    if plan.young:
+        output.write(
+            f"Leaves {len(plan.young)} unreferenced objects ({_size(sum(ref.size_bytes for ref in plan.young))}) "
+            "written in the last day"
+        )
+    for gap in gaps:
+        blocks = {"unreferenced": "blocks removing unreferenced objects", "unstated": "blocks finding unstated results",
+                  "nothing": "blocks nothing"}[gap.blocks]
+        output.write(f"gap\t{gap.subject}\t{gap.detail}\t{blocks}")
+    return 0
+
+
+def _document_gap(error: str):
+    from feedbax.persistence.liveness import Gap
+
+    return Gap("project", error, "unreferenced")
+
+
+def _plan_json(plan, gaps) -> dict:
+    def past(item) -> dict:
+        return {
+            "attempt": item.attempt, "request": item.request, "why": item.why, "since": item.since.isoformat(),
+            "due_at": None if item.due_at is None else item.due_at.isoformat(), "bytes": item.size,
+            **({"read_by_waiting": True} if item.read_by_waiting else {}),
+        }
+
+    return {
+        "plan": plan.id, "at": plan.at.isoformat(), "keep": plan.keep.json(), "frees": plan.frees,
+        "due": [past(item) for item in plan.due], "waiting": [past(item) for item in plan.waiting],
+        "trains": [past(item) for item in plan.trains],
+        "train_attempts": [{"attempt": entry.attempt, "request": entry.request, "bytes": entry.size} for entry in plan.train_entries],
+        "unreferenced": [{"object": ref.sha256, "bytes": ref.size_bytes} for ref in plan.unreferenced],
+        "young": {"objects": len(plan.young), "bytes": sum(ref.size_bytes for ref in plan.young)},
+        "leftovers": [{"path": item.path, "bytes": item.size} for item in plan.leftovers],
+        "gaps": [{"subject": gap.subject, "detail": gap.detail, "blocks": gap.blocks} for gap in gaps],
+    }
 
 
 def _decide(planned: Planned, args: argparse.Namespace, output: CommandOutput) -> int:
@@ -352,17 +429,8 @@ def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend
             return _retire(text, args, output, backend)
         if args.store_command == "retired":
             return _retired(text, args, output)
-
-        from feedbax.project_retention import inspect_project_retention
-
-        folders = backend.state.project_folders
-        report = inspect_project_retention(
-            text, backend.state.job_service.host, backend.state.bootstrap_state.bundle,
-            folders.saved_plan(text, publish_models=False).plan,
-        )
+        return _collect(text, args, output, backend)
     except ValueError as error:
         raise (family_refused(error) or Refused(StoreRefused(detail=str(error)))) from error
     except OSError as error:
         raise file_unavailable(error, args.project_dir) from error
-    print(json.dumps({"dry_run": True, **asdict(report)}, indent=2), file=output.stdout)
-    return 2 if report.objects.gaps else 0

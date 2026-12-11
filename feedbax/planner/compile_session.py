@@ -79,6 +79,10 @@ class CompiledPlan:
 type CompiledListener = Callable[[CompiledSteps], None]
 type AdvancedListener = Callable[[Advanced], None]
 
+type CompletedListener = Callable[[int, ProjectPlan], None]
+"""Told, on the session's thread, of each state's plan once every step is compiled and every request it completes is
+answered: the state's number and the plan."""
+
 type WorkKeeper = Callable[[_PlanWork, tuple[StepAt, ...], bool], None]
 """Told, on the session's thread, of the work after each top-level step, the steps it completed, and whether every
 step is compiled."""
@@ -225,9 +229,11 @@ class CompileSession:
 
     def __init__(
         self, *, listener: CompiledListener | None = None, background: bool = True, keep: WorkKeeper | None = None,
+        completed: CompletedListener | None = None,
     ) -> None:
         self._listener = listener
         self._keep = keep
+        self._completed = completed
         self._lock = RLock()
         """Held while a compiler of the session runs: by the session's thread for a step, by a request reading a
         definition or advancing a state."""
@@ -422,6 +428,8 @@ class CompileSession:
             state.published.update(dict.fromkeys(steps))
             state.work = work
             self._settle(state, plan)
+        if complete and self._completed is not None:
+            self._completed(state.number, plan)
 
     def _settle(self, state: CompileState, plan: ProjectPlan) -> None:
         """Answer each waiting request on ``state`` that ``plan`` completes. Called holding ``_changed``."""

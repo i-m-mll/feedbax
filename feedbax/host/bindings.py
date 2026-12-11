@@ -104,6 +104,7 @@ class _Found:
     requests: dict[str, RequestObject] = field(default_factory=dict)
     objects: dict[str, ContentObjectRef] = field(default_factory=dict)
     receipts: dict[str, ContentObjectRef] = field(default_factory=dict)
+    publications: dict[str, CheckpointPublicationSource] = field(default_factory=dict)
 
     def binding(self) -> JobBinding:
         return JobBinding(
@@ -111,6 +112,7 @@ class _Found:
             requests=tuple(self.requests[key] for key in sorted(self.requests)),
             objects=tuple(self.objects[key] for key in sorted(self.objects)),
             receipts=tuple(self.receipts[key] for key in sorted(self.receipts)),
+            publications=tuple(self.publications[key] for key in sorted(self.publications)),
         )
 
     def receipt(self, ref: ContentObjectRef | dict | list | None) -> None:
@@ -204,6 +206,7 @@ def _closure(closure: EvaluationClosure, found: _Found) -> None:
 def _publication(source: CheckpointPublicationSource, found: _Found) -> None:
     for ref in (source.transaction, source.train_binding):
         found.objects[ref.sha256] = ref
+    found.publications[source.transaction.sha256] = source
 
 
 def _excluded(excluded: ExcludedProduct, found: _Found) -> None:
