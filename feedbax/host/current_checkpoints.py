@@ -2,62 +2,81 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from functools import cached_property
 import json
 from pathlib import Path
 from sqlite3 import Row
 from typing import TYPE_CHECKING
 
-from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.effective_success import (
-    BoundMember, CheckpointSeriesValue, EvaluationSubjectValue, Product, Success, success_content_ref,
-)
+from feedbax.contracts.effective_success import BoundMember, Success
 from feedbax.contracts.jobs import JobReceipt
 from feedbax.contracts.manifest import training_run_manifest_id
 from feedbax.contracts.receipt_validity import InputDifference
-from feedbax.contracts.request_refs import BestRank, ContentRef, RequestId
-from feedbax.contracts.rollout import ResolvedRolloutMember
+from feedbax.contracts.refusal import Refusal, UpdateNotSaved
+from feedbax.contracts.request_refs import BestRank, RequestId
+from feedbax.host.protocol import LIVE_STATES
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.best_selection import completion_score, rank_train_metric, ranked_requests
+from feedbax.persistence.best_selection import rank_train_metric, ranked_requests
 from feedbax.persistence.checkpoint_selection import CheckpointSelection, is_checkpoint_producer, requested_checkpoint_selection
 from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
 from feedbax.persistence.completion import completion_checkpoint
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest, verify_method_checkpoint_content
-from feedbax.persistence.receipt_content import verify_success_content
+from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest
+from feedbax.persistence.outputs import (
+    Bound, HostFacts, HostJob, Last, Pending, Read, Updates, bound_updates, resolve, train_publications,
+)
 from feedbax.persistence.store_damage import inspect_without_recording
-from feedbax.persistence.train_job import TrainJobEntry, read_held_lineage, read_train_job_entry
 
 if TYPE_CHECKING:
     from feedbax.host.store import Store
+    from feedbax.persistence.outputs import Publications
 
 
-@dataclass(frozen=True)
-class _Producer:
-    attempt: str
-    anchor: str | None
-    tip: str | None
-    success: Success | None
-    path: tuple[str, ...]
-    held: tuple[TrainJobEntry, ...] = ()
+type _Updates = tuple[RequestId, tuple[tuple[int, str], ...]]
+"""A Train and its bound updates, each with its Model's digest, in requested order."""
 
 
 class CurrentCheckpoints:
-    """One project Store's current producer and checkpoint observations."""
+    """One project Store's current Train checkpoints, as the resolver reads them for this Host."""
 
     def __init__(self, host: Store, view: SuccessView, project: str):
         self.host = host
         self.view = view
         self.project = project
         self.root = str(view.store.root)
-        self.producers: dict[RequestId, _Producer | None] = {}
-        self.native: dict[tuple[str, str | None, CheckpointSelection | None], dict | None] = {}
-        self.entries: dict[str, TrainJobEntry | None] = {}
+        self.facts: dict[RequestId, HostFacts] = {}
+        self.anchors: dict[RequestId, tuple[str | None, str | None]] = {}
 
     @cached_property
     def store_id(self) -> str | None:
         return self.view.store.read_store_id()
+
+    def host_facts(self, request: RequestId) -> HostFacts:
+        """The Host's live job of ``request`` in this project's Store with the updates it will save, and its newest
+        attempt there."""
+        if request not in self.facts:
+            jobs, attempts = {}, {}
+            scope, identity = (
+                ("store_id=?", self.store_id) if self.store_id is not None
+                else ("store_id IS NULL AND project=?", self.project)
+            )
+            for row in self.host.db.execute(
+                f"SELECT * FROM jobs WHERE {scope} AND request=? AND state != 'reused' ORDER BY seq DESC",
+                (identity, request),
+            ):
+                if not self._belongs(row, request):
+                    continue
+                attempts.setdefault(request, row["id"])
+                if row["state"] in LIVE_STATES:
+                    payload = json.loads(row["launch"])["payload"]
+                    produces = tuple(payload.get("checkpoint_catalog", ())) if request.startswith("train:") else None
+                    jobs[request] = HostJob(row["id"], produces)
+                break
+            self.facts[request] = HostFacts(jobs=jobs, attempts=attempts)
+        return self.facts[request]
+
+    def publications(self, request: RequestId) -> Publications:
+        return train_publications(self.view, request, self.host_facts(request).attempts.get(request))
 
     def _belongs(self, row: Row, request: RequestId) -> bool:
         return (
@@ -66,236 +85,112 @@ class CurrentCheckpoints:
             and (self.store_id is not None or json.loads(row["data"]).get("manifest_root") == self.root)
         )
 
-    def _native_anchor(self, row: Row | None, request: RequestId) -> tuple[str | None, tuple[str, ...]]:
-        path = []
+    def _anchor(self, request: RequestId) -> tuple[str | None, str | None]:
+        """Admission's native anchor of a Train and its successful tip, from the Host's rows."""
+        if request in self.anchors:
+            return self.anchors[request]
+        anchor = tip = None
+        if (ref := self.view.authored_ref(request)) is not None:
+            attempt = self.view.read_receipt(ref).attempt
+            if (row := self.host.get(attempt)) is not None:
+                anchor, tip = self._native_anchor(row, request), attempt
+        elif (live := self.host._live_job(self.project, request, self.store_id)) is not None:
+            anchor = self._native_anchor(live, request)
+        else:
+            native = [
+                row["id"] for row in self.host.db.execute(
+                    "SELECT * FROM jobs WHERE project=? AND request=? AND continues IS NULL ORDER BY seq DESC",
+                    (self.project, request),
+                )
+                if row["state"] != "reused" and self._belongs(row, request)
+                and not json.loads(row["data"]).get("collected_train")
+                and is_checkpoint_producer(json.loads(row["launch"]), continues=None, manifest_root=self.root)
+            ]
+            anchor = native[0] if len(native) == 1 else None
+        self.anchors[request] = anchor, tip
+        return anchor, tip
+
+    def _native_anchor(self, row: Row | None, request: RequestId) -> str | None:
         while row is not None and self._belongs(row, request):
-            path.append(row["id"])
             if row["continues"] is None:
                 launch, data = json.loads(row["launch"]), json.loads(row["data"])
                 if is_checkpoint_producer(launch, continues=None, manifest_root=launch["payload"].get("manifest_root"),
                                           collected=data.get("collected_train", False)):
-                    return row["id"], tuple(path)
+                    return row["id"]
                 break
             row = self.host.get(row["continues"])
-        return None, tuple(path)
-
-    def _producer(self, request: RequestId) -> _Producer | None:
-        if request not in self.producers:
-            self.producers[request] = self._read_producer(request)
-        return self.producers[request]
-
-    def _read_producer(self, request: RequestId) -> _Producer | None:
-        if (ref := self.view.authored_ref(request)) is not None:
-            success = self.view.read_receipt(ref)
-            if success.request.id != request:
-                raise _SelectionUnavailable("the authored Train receipt names a different request")
-            row = self.host.get(success.attempt)
-            anchor, path = self._native_anchor(row, request) if row is not None else (None, ())
-            return _Producer(success.attempt, anchor, success.attempt, success, path or (success.attempt,))
-
-        if (live := self.host._live_job(self.project, request, self.store_id)) is not None:
-            anchor, path = self._native_anchor(live, request)
-            if anchor is not None:
-                return _Producer(live["id"], anchor, None, None, path)
-
-        native = [
-            row["id"] for row in self.host.db.execute(
-                "SELECT * FROM jobs WHERE project=? AND request=? AND continues IS NULL ORDER BY seq DESC",
-                (self.project, request),
-            )
-            if row["state"] != "reused" and self._belongs(row, request)
-            and not json.loads(row["data"]).get("collected_train")
-            and is_checkpoint_producer(json.loads(row["launch"]), continues=None, manifest_root=self.root)
-        ]
-        if native:
-            return _Producer(native[0], native[0], None, None, (native[0],)) if len(native) == 1 else None
-        if held := read_held_lineage(self.view.store, request):
-            return _Producer(held[0].attempt, None, None, None, tuple(entry.attempt for entry in held), held)
         return None
 
-    def held(self, request: RequestId) -> tuple[TrainJobEntry, ...]:
-        """The Store's held lineage, newest attempt first, when it is the request's current producer on this Host."""
-        try:
-            producer = self._producer(request)
-        except (KeyError, OSError, ValueError):
-            return ()
-        return producer.held if producer is not None else ()
-
     def native_anchor(self, request: RequestId) -> str | None:
+        """The Host row admission pins a Train's checkpoints to, until admission resolves them as the plan does."""
         try:
-            producer = self._producer(request)
+            return self._anchor(request)[0]
         except (KeyError, OSError, ValueError):
             return None
-        return producer.anchor if producer is not None else None
 
     def tip_for_anchor(self, row: Row) -> str | None:
         """Use the current successful tip only inside the explicitly chosen root."""
         request = row["request"]
         if not self._belongs(row, request):
             return None
-        producer = self._producer(request)
-        return producer.tip if producer is not None and producer.anchor == row["id"] else None
-
-    def _selection(self, producer: _Producer, selection: CheckpointSelection | None) -> dict | None:
-        if producer.anchor is None:
-            return None
-        key = producer.anchor, producer.tip, selection
-        if key not in self.native:
-            self.native[key] = self.host._completion_candidate(
-                producer.anchor, selection, tip=producer.tip, observe=selection is not None,
-            ).binding
-        return self.native[key]
+        anchor, tip = self._anchor(request)
+        return tip if anchor == row["id"] else None
 
     @inspect_without_recording()
     def compare(self, receipt: Success, launch: dict) -> InputDifference | None:
         for role, members in receipt.inputs.items():
             for bound in members:
-                source = bound.checkpoint_model or bound.checkpoint_series or bound.evaluation_subject
-                if source is None:
+                if (before := bound_updates(self.view.store, bound)) is None:
                     continue
                 try:
-                    selection = requested_checkpoint_selection(receipt.request.id, launch)
                     checkpoint = (launch["payload"].get("canonical_request") or {}).get("checkpoint")
                     if isinstance(checkpoint, dict) and checkpoint.get("kind") == "best_rank":
-                        current = self._best(BestRank.model_validate(checkpoint), bound)
-                    elif selection is not None:
-                        request = source.producer.id
-                        current = request, self._models(request, selection, bound)
-                    elif bound.checkpoint_bound or bound.evaluation_subject is None or source.terminal_receipt is None:
-                        raise _SelectionUnavailable("the receipt has no verifiable selection rule")
+                        after = self._best(BestRank.model_validate(checkpoint), bound)
+                    elif (selection := requested_checkpoint_selection(receipt.request.id, launch)) is not None:
+                        after = self._updates(before[0], selection)
+                    elif (
+                        bound.checkpoint_bound or bound.evaluation_subject is None
+                        or bound.evaluation_subject.terminal_receipt is None
+                    ):
+                        raise ValueError("the receipt has no verifiable selection rule")
                     else:
                         return None  # Terminal subjects are compared as ordinary current products.
                 except (KeyError, OSError, ValueError) as error:
                     return _input_change(role, bound, f"Current checkpoint selection is unavailable: {error}")
-                return self._compare_member(self.view.store, role, bound, current)
+                return _compare(role, bound, before, after)
         return None
 
-    @staticmethod
-    def _compare_member(
-        store: ImmutableArtifactBlobProvider, role: str, bound: BoundMember,
-        current: tuple[RequestId, tuple[tuple[int, Product], ...]],
-    ) -> InputDifference | None:
-        request, members = current
-        if bound.checkpoint_model is not None:
-            (_, model), = members
-            if (model.content, model.descriptor) == (bound.content, bound.descriptor):
-                return None
-            return _input_change(role, bound, "The selected Train checkpoint model changed.", after=model.content)
-        after = tuple((coordinate, model.content.sha256) for coordinate, model in members)
-        if (series := bound.checkpoint_series) is not None:
-            value = _series_value(store, bound)
-            before = tuple(
-                (update, model.content.sha256) for update, model in zip(value.updates, value.models, strict=True)
-            )
-            if (request, after) == (series.producer.id, before):
-                return None
-            return _input_change(role, bound, "The selected Train checkpoints or their models changed.")
-
-        subject = bound.evaluation_subject
-        assert subject is not None
-        previous = EvaluationSubjectValue.model_validate(bound.descriptor)
-        before = tuple(
-            (member.coordinate, member.model_tree)
-            for member in (previous.resolved.members if previous.resolved is not None else ())
-            if isinstance(member, ResolvedRolloutMember)
+    def _updates(self, request: RequestId, selection: CheckpointSelection) -> _Updates:
+        results = resolve(
+            Read(request, "checkpoint", Updates(selection.coordinates)), self.view, self.host_facts(request),
         )
-        if (request, after) == (subject.producer.id, before):
-            return None
-        return _input_change(role, bound, "The selected Train subject, checkpoint coverage, or model changed.")
+        bound = []
+        for update, result in zip(selection.coordinates, results, strict=True):
+            match result:
+                case Bound():
+                    bound.append((update, result.content.sha256))
+                case UpdateNotSaved() if selection.allows_gaps:
+                    pass
+                case Pending():
+                    raise ValueError(f"update {update} is not saved yet")
+                case Refusal():
+                    raise ValueError(result.text())
+        return request, tuple(bound)
 
-    def _models(
-        self, request: RequestId, selection: CheckpointSelection, bound: BoundMember,
-    ) -> tuple[tuple[int, Product], ...]:
-        producer = self._producer(request)
-        if producer is None:
-            raise _SelectionUnavailable("there is no single current Train producer")
-        if (binding := self._selection(producer, selection)) is not None:
-            return tuple(_native_model(self.view.store.root, member) for member in binding["checkpoint_selection"]["members"])
-        if producer.anchor is not None:
-            raise _SelectionUnavailable("the current Train lineage has not authenticated the requested checkpoints")
-
-        portable = self._portable_models(request, producer, selection, bound)
-        if all(update in portable for update in selection.coordinates):
-            return tuple((update, portable[update]) for update in selection.coordinates)
-        subject = bound.evaluation_subject or bound.checkpoint_series
-        if selection.allows_gaps and subject is not None and subject.closure is not None:
-            terminal = subject.closure.checkpoint.occurrence.run_id
-            if terminal == producer.attempt:
-                value = (
-                    EvaluationSubjectValue.model_validate(bound.descriptor) if bound.evaluation_subject is not None
-                    else _series_value(self.view.store, bound)
-                )
-                gaps = {gap.update for gap in value.gaps}
-                if set(selection.coordinates) <= (set(portable) | gaps):
-                    return tuple((update, portable[update]) for update in selection.coordinates if update in portable)
-        raise _SelectionUnavailable("the collected Train result lacks the requested checkpoint evidence")
-
-    def _portable_models(
-        self, request: RequestId, producer: _Producer, selection: CheckpointSelection, bound: BoundMember,
-    ) -> dict[int, Product]:
-        models = {}
-        if producer.success is not None and producer.success.continuation is not None:
-            (terminal,) = producer.success.products["checkpoint"]
-            verify_success_content(self.view.store, terminal)
-            models[producer.success.continuation.clock.completed_updates] = terminal
-        requested = set(selection.coordinates)
-        for attempt in producer.path:
-            if (retained := next((entry for entry in producer.held if entry.attempt == attempt), None)) is None:
-                row = self.host.get(attempt)
-                if row is None or not json.loads(row["data"]).get("collected_train"):
-                    continue
-                if (retained := self._entry(attempt)) is None:
-                    continue
-            if retained.request.id != request:
-                raise _SelectionUnavailable("collected Train custody names a different request")
-            for checkpoint in retained.checkpoints:
-                coordinate = checkpoint.pointer.completed_updates
-                if coordinate not in requested or coordinate in models:
-                    continue
-                manifest = verify_method_checkpoint_content(self.view.store, checkpoint.pointer, checkpoint.content)
-                models[coordinate] = model_product(manifest)
-
-        if (evidence := bound.checkpoint_model) is not None:
-            candidates = ((evidence.producer, evidence.publication),)
-        elif (subject := bound.evaluation_subject or bound.checkpoint_series) is not None:
-            candidates = tuple((subject.producer, source) for source in subject.checkpoints)
-        else:
-            candidates = ()
-        for request, source in candidates:
-            if source.occurrence.run_id in producer.path:
-                manifest, _ = read_retained_checkpoint(self.view.store, source, request)
-                product = model_product(manifest)
-                verify_success_content(self.view.store, product)
-                models.setdefault(manifest.clock.completed_updates, product)
-        return models
-
-    def _entry(self, attempt: str) -> TrainJobEntry | None:
-        if attempt not in self.entries:
-            try:
-                self.entries[attempt] = read_train_job_entry(self.view.store, attempt)
-            except FileNotFoundError:
-                self.entries[attempt] = None
-        return self.entries[attempt]
-
-    def _best(self, rule: BestRank, bound: BoundMember) -> tuple[RequestId, tuple[tuple[int, Product], ...]]:
+    def _best(self, rule: BestRank, bound: BoundMember) -> _Updates:
         subject = bound.evaluation_subject
         assert subject is not None
-        scores = {}
-        models = {}
-        retained = {item.attempt: item for item in subject.ranked_candidates}
+        retained = {item.producer.id: item for item in subject.ranked_candidates}
+        scores, models = {}, {}
         for candidate in rule.candidates:
             request = candidate.reference.request_id
-            producer = self._producer(request)
-            if producer is None:
-                raise _SelectionUnavailable(f"{request} has no single current Train producer")
-            if (binding := self._selection(producer, None)) is not None:
-                completion = binding["completion"]
-                scores[request] = completion_score(self.view.store.root, completion, rule.metric)
-                models[request] = _native_model(self.view.store.root, completion)
-                continue
-            claim = retained.get(producer.attempt)
-            if claim is None or claim.producer.id != request:
-                raise _SelectionUnavailable(f"{request} lacks current authenticated evidence for {rule.metric!r}")
+            (current,) = resolve(Read(request, "checkpoint", Last()), self.view, self.host_facts(request))
+            claim = retained.get(request)
+            if (
+                not isinstance(current, Bound) or claim is None
+                or self.view.read_receipt(current.evidence.receipt).attempt != claim.attempt  # type: ignore[union-attr]
+            ):
+                raise ValueError(f"{request} lacks current authenticated evidence for {rule.metric!r}")
             ref = claim.receipt
             scores[request] = rank_train_metric(
                 self.view.store, self.view.store.get_object(ref),
@@ -303,24 +198,19 @@ class CurrentCheckpoints:
                 claim.attempt, rule.metric,
             ).value
             manifest, _ = read_retained_checkpoint(self.view.store, claim.checkpoint, claim.producer)
-            product = model_product(manifest)
-            verify_success_content(self.view.store, product)
-            models[request] = manifest.clock.completed_updates, product
+            models[request] = manifest.clock.completed_updates, model_product(manifest).content.sha256
         _, winner = ranked_requests(rule, scores)
         return winner, (models[winner],)
-
-
-class _SelectionUnavailable(ValueError):
-    pass
 
 
 def compare_pinned_checkpoint(root: Path, receipt: Success, binding: dict) -> InputDifference | None:
     """Compare scientific values from an already authenticated Host selection."""
     if "terminal" in binding:
         return None  # Ordinary product comparison uses the pinned terminal receipt.
+    store = ImmutableArtifactBlobProvider(root)
     for role, members in receipt.inputs.items():
         for bound in members:
-            if not bound.checkpoint_bound and bound.evaluation_subject is None:
+            if (before := bound_updates(store, bound)) is None:
                 continue
             if "best_rank" in binding:
                 completion = binding["completion"]
@@ -330,21 +220,25 @@ def compare_pinned_checkpoint(root: Path, receipt: Success, binding: dict) -> In
                 publications = selection["members"]
                 source = publications[0] if publications else selection["closure"]["product"]
                 selected = source["request_id"], tuple(_native_model(root, member) for member in publications)
-            return CurrentCheckpoints._compare_member(ImmutableArtifactBlobProvider(root), role, bound, selected)
+            return _compare(role, bound, before, selected)
     raise ValueError("The retained result does not name an authenticated checkpoint input.")
 
 
-def _native_model(root: Path, publication: dict) -> tuple[int, Product]:
+def _native_model(root: Path, publication: dict) -> tuple[int, str]:
     checkpoint = completion_checkpoint(root, publication["checkpoint"])
     manifest = read_method_checkpoint_manifest(checkpoint.checkpoint_root, checkpoint.pointer)
-    return checkpoint.completed_updates, model_product(manifest)
+    return checkpoint.completed_updates, model_product(manifest).content.sha256
 
 
-def _input_change(role: str, bound: BoundMember, detail: str, *, after: ContentRef | None = None) -> InputDifference:
-    return InputDifference(role=role, member=bound.key, before=bound.content, after=after, detail=detail)
+def _compare(role: str, bound: BoundMember, before: _Updates, after: _Updates) -> InputDifference | None:
+    if before == after:
+        return None
+    if bound.checkpoint_model is not None:
+        return _input_change(role, bound, "The selected Train checkpoint model changed.")
+    if bound.checkpoint_series is not None:
+        return _input_change(role, bound, "The selected Train checkpoints or their models changed.")
+    return _input_change(role, bound, "The selected Train subject, checkpoint coverage, or model changed.")
 
 
-def _series_value(store: ImmutableArtifactBlobProvider, bound: BoundMember) -> CheckpointSeriesValue:
-    ref = success_content_ref(bound.content)
-    assert isinstance(ref, ContentObjectRef)
-    return CheckpointSeriesValue.model_validate_json(store.get_object(ref))
+def _input_change(role: str, bound: BoundMember, detail: str) -> InputDifference:
+    return InputDifference(role=role, member=bound.key, before=bound.content, after=None, detail=detail)

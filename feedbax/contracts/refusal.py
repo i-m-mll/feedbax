@@ -642,3 +642,32 @@ class ResultsUnread(Refusal, code="results_unread", text="Results unavailable", 
 
 class StatusUnavailable(Refusal, code="check_failed", text="Status unavailable", kind="unavailable"):
     """A step's check failed for another reason than the Host's."""
+
+
+class ProducerHasNoResult(Refusal, code="producer_has_no_result", text="The step this reads has no result yet."):
+    """Nothing in the Store, no job, and the producer is not in the submission."""
+
+
+class OutputNotKept(Refusal, code="output_not_kept", text="{outputs} is not kept. Keep it, or run its step again."):
+    outputs: tuple[Name, ...]
+
+
+class UpdateNotSaved(
+    Refusal, code="update_not_saved", text="Update {updates} was not saved; the nearest saved update is {nearest}.",
+):
+    updates: tuple[int, ...]
+    nearest: int
+
+
+class NoSuchOutput(Refusal, code="no_such_output", text="The step this reads makes no {output}."):
+    output: Name
+
+
+class ProducerChanged(
+    Refusal, code="producer_changed", text="The step this reads has a new result since it was reviewed.", kind="conflict",
+):
+    pass
+
+
+class OutputUnreadable(Refusal, code="output_unreadable", text="The saved {output} cannot be read."):
+    output: Name
