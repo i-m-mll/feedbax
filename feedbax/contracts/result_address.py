@@ -14,7 +14,8 @@ request of the element. ``@row`` names a row by its exact id.
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from functools import cache
 import re
 
 from pydantic import JsonValue
@@ -147,18 +148,16 @@ def authored_analysis_payload(
         return None
 
 
-@dataclass
+@dataclass(frozen=True)
 class ElementHolders:
-    """Which card holds which element, read lazily from each Analyze card's composed payload."""
+    """Which card holds which element, read lazily from each Analyze card's composed payload. Each use of a card asks
+    ``elements_of``, which keeps what it learns."""
 
     cards: tuple[str, ...]
     elements_of: Callable[[str], frozenset[str]]
-    _held: dict[str, frozenset[str]] = field(default_factory=dict)
 
     def held(self, card: str) -> frozenset[str]:
-        if card not in self._held:
-            self._held[card] = self.elements_of(card) if card in self.cards else frozenset()
-        return self._held[card]
+        return self.elements_of(card) if card in self.cards else frozenset()
 
     def holders(self, element: str) -> tuple[str, ...]:
         return tuple(card for card in self.cards if element in self.held(card))
@@ -187,7 +186,8 @@ class ElementHolders:
 def project_holders(project: Project, *, regions: StoredRegionResolver | None = None) -> ElementHolders:
     """The element holders of ``project``'s Analyze cards, composed without external readers."""
     return ElementHolders(
-        analyze_cards(project), lambda card: payload_elements(authored_analysis_payload(project, card, regions=regions)),
+        analyze_cards(project),
+        cache(lambda card: payload_elements(authored_analysis_payload(project, card, regions=regions))),
     )
 
 
