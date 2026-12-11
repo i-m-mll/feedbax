@@ -97,7 +97,6 @@ class ReceiptClosure:
         self._owned: dict[str, tuple[ContentObjectRef, ...]] = {}
         self._ancestries: dict[str, _Ancestry] = {}
         self._documents: dict[str, bytes] = {}
-        self._newest: frozenset[str] | None = None
         self._chains: dict[str, tuple[ContentObjectRef, ...]] = {}
 
     def read(self, ref: ContentObjectRef) -> bytes:
@@ -137,7 +136,7 @@ class ReceiptClosure:
         return cached[1]
 
     def receipt_for_attempt(self, attempt: str) -> tuple[ContentObjectRef, Success]:
-        if self.index is None or (ref := self.index.attempts.get(attempt)) is None:
+        if self.index is None or (ref := self.index.attempt_ref(attempt)) is None:
             raise ValueError(f"No committed receipt for attempt {attempt!r}")
         receipt = self.receipt_at(ref)
         if receipt.attempt != attempt:
@@ -149,17 +148,15 @@ class ReceiptClosure:
         superseded by the one before it as the same result in another product form (`custody_pair`)."""
         index = self.custody
         receipt = self.receipt_at(ref)
-        if index is None or index.attempts.get(receipt.attempt) != ref:
+        if index is None or index.attempt_ref(receipt.attempt) != ref:
             return ()
-        if self._newest is None:
-            self._newest = frozenset(item.sha256 for item in index.attempts.values())
         found: list[ContentObjectRef] = []
-        while (previous := receipt.supersedes) is not None and previous.sha256 not in self._newest:
+        while (previous := receipt.supersedes) is not None:
             try:
                 earlier = read_success_object(previous, self.read)
             except (ValidationError, StrictJsonError, OSError):
                 break  # A receipt in a format no custody receipt supersedes.
-            if not custody_pair(receipt, previous, earlier):
+            if index.attempt_ref(earlier.attempt) == previous or not custody_pair(receipt, previous, earlier):
                 break
             self._receipts.setdefault(previous.sha256, (previous, earlier))
             found.append(previous)
@@ -169,7 +166,7 @@ class ReceiptClosure:
     def custody_receipts(self, ref: ContentObjectRef, receipt: Success) -> tuple[ContentObjectRef, ...]:
         """The custody receipts of the attempt of the receipt at ``ref``, newest first, when ``ref`` is one of them."""
         custody = self.custody
-        if custody is None or (newest := custody.attempts.get(receipt.attempt)) is None:
+        if custody is None or (newest := custody.attempt_ref(receipt.attempt)) is None:
             return ()
         chain = self._chains.get(newest.sha256)
         if chain is None:
@@ -179,7 +176,7 @@ class ReceiptClosure:
     def held_products(self, receipt: Success) -> Products:
         """``receipt``'s products in the form its attempt's newest receipt states: what the Store holds of them."""
         custody = self.custody
-        if custody is None or (newest := custody.attempts.get(receipt.attempt)) is None:
+        if custody is None or (newest := custody.attempt_ref(receipt.attempt)) is None:
             return receipt.products
         products = self.receipt_at(newest).products
         return products if kept_form(products) == kept_form(receipt.products) else receipt.products

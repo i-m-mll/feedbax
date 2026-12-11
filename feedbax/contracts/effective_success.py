@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from datetime import datetime
 from typing import Annotated, Literal, TypeGuard
 
 from pydantic import AwareDatetime, ConfigDict, Field, JsonValue, model_validator
@@ -428,6 +429,22 @@ class SuccessIndex(ReferenceValue):
     custody receipts, each superseded by one that differs only in its products' form (`custody_pair`), stay committed
     behind it with their own supersession times; Store check reports a time that names no committed receipt."""
 
+    def authored_ref(self, request: RequestId) -> ContentObjectRef | None:
+        """The request's current receipt."""
+        return self.authored.get(request)
+
+    def attempt_ref(self, attempt: str) -> ContentObjectRef | None:
+        """The attempt's newest receipt."""
+        return self.attempts.get(attempt)
+
+    def attempt_refs(self) -> Mapping[str, ContentObjectRef]:
+        """Every attempt with its newest receipt."""
+        return self.attempts
+
+    def accepted(self, receipt: ContentObjectRef) -> datetime | None:
+        """When the receipt was accepted, where the Store records it."""
+        return self.supersession_times.get(receipt.sha256)
+
 
 def decode_success_index(value: dict[str, JsonValue] | None) -> SuccessIndex:
     if value is None:
@@ -507,7 +524,7 @@ def read_committed_success(
     """The receipt at ``ref`` when ``index`` commits it: its attempt's newest receipt, or one of that attempt's earlier
     custody receipts."""
     receipt = read_success_object(ref, read_object)
-    at = index.attempts.get(receipt.attempt)
+    at = index.attempt_ref(receipt.attempt)
     while at != ref:
         newer = None if at is None else read_success_object(at, read_object)
         if newer is None or newer.supersedes is None:

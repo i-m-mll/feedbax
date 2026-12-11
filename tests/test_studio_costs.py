@@ -2785,7 +2785,7 @@ def test_a_cold_check_of_trains_reads_none_of_their_objects_until_the_store_reco
     store = ImmutableArtifactBlobProvider(short / PAIRS / "results")
     view = SuccessView(store)
     (receipt,) = (
-        receipt for receipt in map(view.read_receipt, view._index.attempts.values()) if receipt.request.id == train
+        receipt for receipt in map(view.read_receipt, view.attempt_refs().values()) if receipt.request.id == train
     )
     (checkpoint,) = receipt.products["checkpoint"]
     damaged = success_content_objects(store, checkpoint)[-1]
@@ -2912,7 +2912,7 @@ def test_a_status_of_steps_compiles_and_reads_the_receipts_of_their_closure_what
         plan = ProjectFolderService(root, application_registries()).read_plan(PAIRS, revision=None).plan
         requests = {run.request_id for run in plan.runs if run.key.step in closure}
         view = SuccessView(ImmutableArtifactBlobProvider(store))
-        attempts = view._index.attempts.values()
+        attempts = view.attempt_refs().values()
         receipts = {ref.sha256 for ref in attempts if view.read_receipt(ref).request.id in requests}
         composed: Counter[str] = Counter()
         with TemporaryDirectory(dir=root.parent) as home, monkeypatch.context() as patch:

@@ -35,7 +35,7 @@ def _export_selection(
         raise ValueError("--member requires --product")
     with store._exclusive_lock(create=False):
         index = decode_success_index(store.read_ref(INDEX_REF))
-        if (ref := index.attempts.get(args.attempt)) is None:
+        if (ref := index.attempt_ref(args.attempt)) is None:
             from feedbax.persistence.retirement import no_committed_receipt
 
             raise ValueError(no_committed_receipt(store, args.attempt))
