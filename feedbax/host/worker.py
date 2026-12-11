@@ -9,6 +9,7 @@ import resource
 import shutil
 import socket
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -170,6 +171,7 @@ class Process:
         os.environ.clear()
         os.environ.update(self.environment)
         os.environ.update(delivery.environment())
+        tempfile.tempdir = str(delivery.scratch)
 
     def leave(self) -> None:
         sys.stdout.flush()

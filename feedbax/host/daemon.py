@@ -192,6 +192,9 @@ class Host:
         self.address = socket_path(root)
         self.deliveries = private_directory(root / logs.DELIVERIES)
         self.frames = private_directory(root / frames.DIRECTORY)
+        # A worker takes deliveries only from the Host that started it, so an earlier Host's workers need no files.
+        if (root / "workers").exists():
+            shutil.rmtree(root / "workers")
         self.worker_root = private_directory(root / "workers")
         self.cache = jax_cache.directory_for_host(root)
         self.executor = executor if executor is not None else ProcessExecutor(self.cache)
@@ -332,12 +335,24 @@ class Host:
         }
 
     def _delete_worker_files(self, job_id: str) -> None:
-        """Delete what a terminal job's workers wrote for the Host to read or for themselves: each delivery's scratch
-        and event file. Its log stays."""
-        for scratch in (self.deliveries / job_id).glob("*/scratch"):
-            shutil.rmtree(scratch)
-        for events in (self.deliveries / job_id).glob("*/events.jsonl"):
-            events.unlink()
+        """Delete everything in a terminal job's deliveries but their logs: what the Host wrote for its workers and
+        what they wrote for the Host or for themselves."""
+        job = self.deliveries / job_id
+        # A live Evaluate's points run in its producer's deliveries, so it may have none of its own.
+        if not job.exists():
+            return
+        for delivery in job.iterdir():
+            for entry in delivery.iterdir():
+                if entry.name == logs.FILE:
+                    continue
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
+            if not any(delivery.iterdir()):
+                delivery.rmdir()
+        if not any(job.iterdir()):
+            job.rmdir()
 
     def _settle_custody(self, store: Store) -> None:
         """At start, on the writer thread: delete the worker files of every terminal job and make the held outputs

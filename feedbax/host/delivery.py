@@ -28,6 +28,7 @@ class Delivery:
     event_log: Path
     stop_file: Path
     scratch: Path
+    """The job's own files, deleted when it is terminal; its temporary directory (`TMPDIR`)."""
     log: Path
     """The delivery's log, to which descriptors 1 and 2 append."""
     frame: Path
@@ -77,6 +78,7 @@ class Delivery:
             "FEEDBAX_HOST_EVENT_LOG": str(self.event_log),
             "FEEDBAX_HOST_STOP_FILE": str(self.stop_file),
             "FEEDBAX_HOST_SCRATCH": str(self.scratch),
+            "TMPDIR": str(self.scratch),
             "FEEDBAX_HOST_LOG": str(self.log),
             "FEEDBAX_HOST_FRAME": str(self.frame),
         }

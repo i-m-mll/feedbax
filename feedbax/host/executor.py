@@ -23,8 +23,9 @@ class Executor(Protocol):
     def start(self, profile: dict, directory: Path, token: str, control: socket.socket) -> int:
         """Start a worker for `profile` that serves deliveries on `control`, and return its id.
 
-        The worker owns `control` from the call on. `directory` is the worker's own, removed by the Host once the
-        worker has exited. It raises `OSError` when no worker can be started for `profile`.
+        The worker owns `control` from the call on. `directory` is the worker's own, and its temporary directory until
+        it takes a delivery; the Host removes it once the worker has exited, or when a Host starts. It raises `OSError`
+        when no worker can be started for `profile`.
         """
         ...
 
@@ -56,7 +57,9 @@ class ProcessExecutor:
     def start(self, profile: dict, directory: Path, token: str, control: socket.socket) -> int:
         profile_path = directory / "profile.json"
         env = dict(os.environ, **profile["env"])
-        env.update({TOKEN_ENV: token, "PYTHONUNBUFFERED": "1", JAX_CACHE_ENV: str(self.cache)})
+        env.update({
+            TOKEN_ENV: token, "PYTHONUNBUFFERED": "1", JAX_CACHE_ENV: str(self.cache), "TMPDIR": str(directory),
+        })
         try:
             write_json(profile_path, profile)
             with (directory / "startup.log").open("ab") as startup:
