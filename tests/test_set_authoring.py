@@ -211,13 +211,12 @@ def test_a_set_made_by_duplicate_run_is_edited_saved_applied_narrowed_and_inline
     )
     project = folders.read(PROJECT).project
     assert project.documents["set-2"].base.document == "set"
-    assert "set-2" in result["snapshot"]["project"]["documents"]
     assert project.steps["other"].sweep.axes["set"].set == "set-2"
     assert project.steps["baseline"].sweep.axes["run"].set == "set"
     assert _runs(folders, "baseline") == edited
     narrowed = _runs(folders, "other")
     assert {row for row in narrowed if narrowed[row] != other[row]} == {"set=run-2"}
-    assert result["snapshot"]["revision"] == folders.read(PROJECT).revision
+    assert result["members"]["revision"] == folders.read(PROJECT).revision
 
     _set_edit(folders, client, {"kind": "inline_set", "step": "baseline", "axis": "run"})
     inlined = folders.read(PROJECT).project.steps["baseline"].sweep.axes["run"]

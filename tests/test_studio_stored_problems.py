@@ -100,7 +100,7 @@ def _incompatible_wire(studio):
     }})
     [address] = edit["changed"]
     assert any(problem["address"] == address for problem in edit["problems"])
-    reopened = studio.reopen(edit["snapshot"], "document", "model")
+    reopened = studio.reopen(edit["members"], "document", "model")
     wire = reopened["project"]["documents"]["model"]["payload"]["interior"]["wires"][address["element"]["id"]]
     assert (wire["source"], wire["target"]) == (source, target)
 
@@ -110,7 +110,7 @@ def _duplicate_ports(studio):
         "op": "rename", "name": "Vector",
         "address": {"composites": [], "element": {"kind": "port", "end": {"owner": "inputs", "port": "scalar"}}},
     }})
-    reopened = studio.reopen(edit["snapshot"], "document", "model")
+    reopened = studio.reopen(edit["members"], "document", "model")
     ports = reopened["project"]["documents"]["model"]["payload"]["ports"]["inputs"]
     assert [(key, port["label"]) for key, port in ports.items()] == [("vector", "Vector"), ("scalar", "Vector")]
     assert {problem["address"]["element"]["end"]["port"] for problem in edit["problems"]
@@ -166,7 +166,7 @@ def _incompatible_signal_space(studio):
     [wire] = edit["changed"]
     [problem] = edit["problems"]
     assert problem["address"] == wire and "point" in problem["reason"] and "free" in problem["reason"]
-    saved = studio.reopen(edit["snapshot"], "document", document)
+    saved = studio.reopen(edit["members"], "document", document)
     persisted = saved["project"]["documents"][document]["payload"]["interior"]["wires"][wire["element"]["id"]]
     assert (persisted["source"], persisted["target"]) == (source, target)
 
@@ -202,12 +202,12 @@ def _incompatible_signal_space(studio):
         return next(port["type"] for port in view["ports"]
                     if port["address"]["element"] == {"kind": "port", "end": output})
 
-    assert output_type(grown["snapshot"]["revision"]) == {"base": "real", "shape": [2], "unit": "m/s", "space": "free"}
+    assert output_type(grown["members"]["revision"]) == {"base": "real", "shape": [2], "unit": "m/s", "space": "free"}
     current = _Studio(studio.client, studio.folders)
     rewired = current.model_edit(document, {"operation": {
         "op": "connect", "graph": _GRAPH, "source": {**source, "component": "position"}, "target": output,
     }})
-    assert output_type(rewired["snapshot"]["revision"]) == {"base": "real", "shape": [2], "unit": "m", "space": "point"}
+    assert output_type(rewired["members"]["revision"]) == {"base": "real", "shape": [2], "unit": "m", "space": "point"}
 
 
 def _invalid_model_field(studio):
@@ -216,7 +216,7 @@ def _invalid_model_field(studio):
     prepared = studio.post("/model/fields", **field, edit={"kind": "text", "text": text})
     assert any(problem["model_address"] == MASS for problem in prepared["problems"])
     edit = studio.model_edit("model", prepared["command"], files=prepared["files"])
-    reopened = studio.reopen(edit["snapshot"], "document", "model")
+    reopened = studio.reopen(edit["members"], "document", "model")
     fields = reopened["project"]["documents"]["model"]["payload"]["interior"]["components"]["plant"]["fields"]
     assert fields["mass"] == text
     view = studio.post("/model/fields", **field, revision=reopened["revision"])
@@ -280,7 +280,7 @@ def _sweep_project():
 
 def _missing_sweep_target(studio):
     edit = studio.model_edit("model", {"operation": {"op": "delete", "selection": [_PLANT]}})
-    reopened = studio.reopen(edit["snapshot"], "document", "model")
+    reopened = studio.reopen(edit["members"], "document", "model")
     assert "plant" not in reopened["project"]["documents"]["model"]["payload"]["interior"]["components"]
     assert reopened["project"]["steps"]["fee"]["sweep"]["axes"]["mass"]["path"] == _MASS_TARGET
     assert any(
@@ -328,7 +328,7 @@ def _based_project():
 def _detach_with_broken_reader(studio):
     run = studio.run("check")
     edit = studio.member(kind="detach", member="heavy")
-    reopened = studio.reopen(edit["snapshot"], "document", "heavy")
+    reopened = studio.reopen(edit["members"], "document", "heavy")
     document = reopened["project"]["documents"]["heavy"]
     assert "base" not in document and document["payload"]["interior"]["components"]["plant"]["fields"]["mass"] == 3.0
     assert reopened["project"]["steps"]["check"]["base"]["inline"]["trial_documents"]["model"] == {"document": "heavy"}

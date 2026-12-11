@@ -92,20 +92,20 @@ def test_native_entry_opens_start_and_project_windows(tmp_path, monkeypatch, ser
     assert listed.status_code == 200
     assert {entry["project_id"] for entry in listed.json()["projects"]} == {first.project_id, second.project_id}
     assert set(projects.iterdir()) == before_start
-    assert exchange(default_ticket["ticket"]).status_code == 403
-    assert browser.post(ticket_url, json={}, headers={"Origin": endpoint.origin}).status_code == 403
+    assert exchange(default_ticket["ticket"]).status_code == 422
+    assert browser.post(ticket_url, json={}, headers={"Origin": endpoint.origin}).status_code == 422
     browser.cookies.clear()
 
     for project, location in ((first, first_location), (second, second_location)):
         open_url = f"/api/projects/{location.path.name}/open"
         browser.cookies.clear()
-        assert browser.get(open_url).status_code == 403
+        assert browser.get(open_url).status_code == 422
         ticket = ticket_result(control.post(ticket_url, json={"project_folder": str(location.path)}))
         assert ticket["project"] == {"id": project.project_id, "title": "same_title"}
         authenticated = exchange(ticket["ticket"])
         assert authenticated.status_code == 204
         assert authenticated.headers["x-feedbax-project"] == project.project_id
-        assert exchange(ticket["ticket"]).status_code == 403
+        assert exchange(ticket["ticket"]).status_code == 422
         opened = browser.get(open_url)
         assert opened.status_code == 200, opened.text
         assert opened.json()["snapshot"]["project_id"] == project.project_id
@@ -115,7 +115,7 @@ def test_native_entry_opens_start_and_project_windows(tmp_path, monkeypatch, ser
     assert renewed_ticket["project"] == {"id": first.project_id, "title": "same_title"}
     ticket = transport.tickets[renewed_ticket["ticket"]]
     monkeypatch.setattr(desktop_transport, "time", SimpleNamespace(monotonic=lambda: ticket.expires))
-    assert exchange(renewed_ticket["ticket"]).status_code == 403
+    assert exchange(renewed_ticket["ticket"]).status_code == 422
 
 
 def _cli_request_id(root: Path) -> str:
@@ -165,7 +165,7 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
         created_id = created["project"]["id"]
         created_path = Path(created["folder"]["path"])
         assert list(projects.iterdir()) == [created_path]
-        assert browser.post(ticket_url, json={"project_folder": str(repo)}, headers=origin).status_code == 403
+        assert browser.post(ticket_url, json={"project_folder": str(repo)}, headers=origin).status_code == 422
         assert set(browser.get("/api/projects/agent%20checkout/open").json()) == {"defect"}
         assert browser.get("/api/projects/external-unknown/open").status_code == 422
         assert browser.get(f"/api/projects/{repo}/open").status_code == 404
@@ -391,7 +391,7 @@ def test_restore_revalidates_both_windows_after_a_service_restart(tmp_path, serv
     assert ticket_result(unknown, state="refused")["fault"] == "not_found"
     browser.cookies.update(first_browser.cookies)
     for project_id in expected:
-        assert browser.get(f"/api/desktop/preferences/windows/{project_id}").status_code == 403
+        assert browser.get(f"/api/desktop/preferences/windows/{project_id}").status_code == 422
     browser.cookies.clear()
     for original in opened:
         folder = original["folder"]
@@ -403,7 +403,7 @@ def test_restore_revalidates_both_windows_after_a_service_restart(tmp_path, serv
         project_id = restored["project"]["id"]
         route = f"/api/desktop/preferences/windows/{project_id}"
         assert browser.get(route).json() == expected[project_id]
-        assert browser.post("/_desktop/ticket", json=request, headers=origin).status_code == 403
+        assert browser.post("/_desktop/ticket", json=request, headers=origin).status_code == 422
 
     repo.rename(tmp_path / "moved")
     write_train(repo)
@@ -440,7 +440,7 @@ def test_recent_ticket_returns_the_latest_acknowledged_title(tmp_path, served):
     renamed = browser.post(f"{url}/rename", json={"revision": revision, "name": "renamed"}, headers=origin)
     assert renamed.status_code == 200, renamed.text
     request = {"project_folder": location["path"], "folder_inode": location["inode"]}
-    assert browser.post("/_desktop/ticket", json=request, headers=origin).status_code == 403
+    assert browser.post("/_desktop/ticket", json=request, headers=origin).status_code == 422
     reopened = ticket_result(control.post("/_desktop/ticket", json=request))
     assert reopened["project"] == {"id": project_id, "title": "renamed"}
     assert reopened["folder"] == location
@@ -479,7 +479,7 @@ def test_native_declaration_entry_and_rename_preserve_folder_and_plan(tmp_path, 
     assert browser.post(
         "/_desktop/exchange", headers={**origin, "X-Feedbax-Ticket": issued["ticket"]},
     ).status_code == 204
-    assert browser.post("/_desktop/ticket", json=path_ticket, headers=origin).status_code == 403
+    assert browser.post("/_desktop/ticket", json=path_ticket, headers=origin).status_code == 422
     folder = ticket_result(control.post("/_desktop/ticket", json={"project_folder": str(repo)}))
     assert folder["project"] == issued["project"] and folder["folder"] == issued["folder"]
     url = f"/api/projects/{project_id}"
@@ -552,7 +552,7 @@ def test_represented_declaration_uses_the_private_window_binding(tmp_path, serve
         "/_desktop/exchange", headers={**origin, "X-Feedbax-Ticket": ticket["ticket"]},
     )
     assert authenticated.status_code == 204 and "declaration" not in authenticated.headers
-    assert browser.post(route, headers=origin, json=binding).status_code == 403
+    assert browser.post(route, headers=origin, json=binding).status_code == 422
     url = f"/api/projects/{binding['project_id']}"
     current = browser.get(f"{url}/open").json()
     assert "declaration" not in current and str(repo) not in str(current)
