@@ -30,7 +30,8 @@ from feedbax.contracts.refusal import (
 )
 from feedbax.host.errors import defect_reply, refused_reply
 from feedbax.host import frames, jax_cache, live_evaluate, logs, memory
-from feedbax.persistence.checkpoint_selection import requested_checkpoint_selection
+from feedbax.persistence.checkpoint_selection import CheckpointSelection
+from feedbax.persistence.outputs import launch_checkpoint
 from feedbax.persistence.completion import CompletionFileError
 from feedbax.host.io import OWNER_ENV, encode, private_directory, socket_path, write_json
 from feedbax.host.executor import Executor, ProcessExecutor
@@ -694,7 +695,8 @@ class Host:
         owner = live_evaluate.choose_evaluation(self.store.db, row) if row["request"].startswith("train:") else None
         if owner is not None:
             evaluation_launch = json.loads(owner["launch"])
-            selection = requested_checkpoint_selection(owner["request"], evaluation_launch)
+            reader = launch_checkpoint(owner["request"], evaluation_launch["payload"])
+            selection = CheckpointSelection.of(reader[1]) if reader is not None else None
             assert selection is not None
             assignment = {
                 "evaluation_job_id": owner["id"],

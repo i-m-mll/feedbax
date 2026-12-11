@@ -20,7 +20,8 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import ExcludedProduct, LightOrigins, NotKeptProduct, Success, TerminalTrainSubject
 from feedbax.contracts.execution_target import attempt_target
 from feedbax.contracts.request_refs import BestRank
-from feedbax.persistence.checkpoint_selection import requested_checkpoint_selection
+from feedbax.persistence.checkpoint_selection import CheckpointSelection
+from feedbax.persistence.outputs import launch_checkpoint
 from feedbax.host.live_evaluate import PLACEMENT_EVENT
 from feedbax.contracts.refusal import Refused, RetainedAttemptElsewhere, StoreUnreadable
 from feedbax.host.protocol import LIGHT_ENTRYPOINT, MANAGED_ENTRYPOINTS
@@ -158,8 +159,9 @@ class DeferredAdmissions:
         if not self.discard(row["id"]):
             return
         launch = json.loads(row["launch"])
-        selection = requested_checkpoint_selection(row["request"], launch)
-        if row["request"].startswith("evaluate:") and selection is not None and selection.allows_gaps:
+        reader = launch_checkpoint(row["request"], launch["payload"]) if row["request"].startswith("evaluate:") else None
+        selection = CheckpointSelection.of(reader[1]) if reader is not None else None
+        if selection is not None and selection.allows_gaps:
             anchors = self.store._parents(row["id"], {}, completion=True)
             source = (
                 self.store.get(anchors[0]) if anchors

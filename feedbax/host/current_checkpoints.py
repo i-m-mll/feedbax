@@ -15,11 +15,11 @@ from feedbax.contracts.request_refs import BestRank, RequestId
 from feedbax.host.protocol import LIVE_STATES, can_resume_attempt
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.best_selection import Ranked, Waiting, rank_best
-from feedbax.persistence.checkpoint_selection import CheckpointSelection, requested_checkpoint_selection
 from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.outputs import (
-    Bound, HostFacts, HostJob, Pending, Read, Updates, bound_updates, resolve, train_publications,
+    Bound, HostFacts, HostJob, Pending, Read, Updates, bound_updates, checkpoint_read, launch_checkpoint, resolve,
+    series_gaps, train_publications,
 )
 from feedbax.persistence.store_damage import inspect_without_recording
 
@@ -106,8 +106,11 @@ class CurrentCheckpoints:
                     checkpoint = (launch["payload"].get("canonical_request") or {}).get("checkpoint")
                     if isinstance(checkpoint, dict) and checkpoint.get("kind") == "best_rank":
                         after = self._best(BestRank.model_validate(checkpoint))
-                    elif (selection := requested_checkpoint_selection(receipt.request.id, launch)) is not None:
-                        after = self._updates(before[0], selection)
+                    elif (
+                        (reader := launch_checkpoint(receipt.request.id, launch["payload"])) is not None
+                        and (read := checkpoint_read(reader[1])) is not None and isinstance(read.items, Updates)
+                    ):
+                        after = self._updates(read, gaps=series_gaps(reader[1]))
                     elif (
                         bound.checkpoint_bound or bound.evaluation_subject is None
                         or bound.evaluation_subject.terminal_receipt is None
@@ -120,22 +123,21 @@ class CurrentCheckpoints:
                 return _compare(role, bound, before, after)
         return None
 
-    def _updates(self, request: RequestId, selection: CheckpointSelection) -> _Updates:
-        results = resolve(
-            Read(request, "checkpoint", Updates(selection.coordinates)), self.view, self.host_facts(request),
-        )
+    def _updates(self, read: Read, *, gaps: bool) -> _Updates:
+        assert isinstance(read.items, Updates)
+        results = resolve(read, self.view, self.host_facts(read.producer))
         bound = []
-        for update, result in zip(selection.coordinates, results, strict=True):
+        for update, result in zip(read.items.updates, results, strict=True):
             match result:
                 case Bound():
                     bound.append((update, result.content.sha256))
-                case UpdateNotSaved() if selection.allows_gaps:
+                case UpdateNotSaved() if gaps:
                     pass
                 case Pending():
                     raise ValueError(f"update {update} is not saved yet")
                 case Refusal():
                     raise ValueError(result.text())
-        return request, tuple(bound)
+        return read.producer, tuple(bound)
 
     def _best(self, rule: BestRank) -> _Updates:
         ranking = rank_best(rule, self.view, self.host_facts)

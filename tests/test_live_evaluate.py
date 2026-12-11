@@ -305,9 +305,10 @@ def test_lost_pinned_continuation_does_not_wait_for_a_sibling(tmp_path, monkeypa
     monkeypatch.setattr(host_store, "_train_launch", lambda row: SimpleNamespace(saved_updates=(4,)))
     parent_launch = {"payload": train, "warm_entrypoint": TRAINING_ENTRYPOINT}
     resume_launch = parent_launch | {"payload": train | {"resume": checkpoint}}
-    selector = {"kind": "update_series", "updates": [4]}
+    selector = {"kind": "update_series", "rule": [{"every": 4}], "updates": [4]}
+    reference = {"request_id": f"train:{'a' * 64}", "role": "checkpoint", "select": selector}
     evaluate_launch = {
-        "payload": {"canonical_request": {"checkpoint": {"select": selector}}},
+        "payload": {"canonical_request": {"request": ["0" * 64, 1], "checkpoint": reference}},
         "warm_entrypoint": EVALUATE_ENTRYPOINT,
     }
     with store.db:
