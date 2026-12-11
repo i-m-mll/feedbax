@@ -478,26 +478,36 @@ it('advances a delayed metadata observation without discarding an edit typed dur
   editor.dispose();
 });
 
-it('takes the project a Rename replies with, and a presentation save that follows it, without reading the project', async () => {
-  const { editor, read, rename, members, current, restore } = fixture();
+it('takes the project a Rename replies with without reading it', async () => {
+  const { editor, read, rename, current } = fixture();
   await editor.rename('my-name');
   expect(rename).toHaveBeenCalledTimes(1);
   read.mockClear();
   expect(editor.getSnapshot().configuration.project).toBe('my-name');
   expect(editor.getSnapshot().saved.revision).toBe(current().revision);
-
-  const presentation = { groups: [{ name: 'Study' }] };
-  const saved = { ...current(), presentation, presentation_revision: 'f'.repeat(64) };
-  restore(saved);
-  await editor.merge(members(saved, [{ kind: 'presentation', id: 'presentation' }]));
-  expect(editor.getSnapshot().saved.presentation).toEqual(presentation);
   expect(read).not.toHaveBeenCalled();
+  editor.dispose();
+});
 
-  const later = { ...saved, revision: 'e'.repeat(64) };
-  restore(later);
-  await editor.merge(members(later, [{ kind: 'presentation', id: 'presentation' }]));
-  expect(editor.getSnapshot().saved.revision).toBe(later.revision);
-  expect(read).toHaveBeenCalledTimes(1);
+// Catches: a presentation save that ran ahead of an outside change takes the project's newer revision with only the
+// presentation's members, or reads the whole project to catch up, and hides the change from the stream.
+it('takes only the presentation of a save reply, and the revision a later change names with its own members', async () => {
+  const { editor, external, read, readMembers, members } = fixture();
+  const held = editor.getSnapshot().saved;
+  const ahead = external(task, [value(4)]);
+  const presentation = { groups: [{ name: 'Study' }] };
+  const reply = {
+    ...members({ ...ahead, presentation, presentation_revision: 'f'.repeat(64) }, [{ kind: 'presentation', id: 'presentation' }]),
+    cursor: { instance: 'service', position: 500 },
+  };
+  await editor.presentationSaved(reply);
+  expect(read).not.toHaveBeenCalled();
+  expect(editor.getSnapshot().saved).toMatchObject({ revision: held.revision, presentation, project: held.project });
+
+  editor.documentsChanged(...changeOf(held, ahead, task, 400));
+  await vi.waitFor(() => expect(editor.getSnapshot().saved.revision).toBe(ahead.revision));
+  expect(readMembers.mock.calls.map(([, body]) => body.files)).toEqual([[task]]);
+  expect(read).not.toHaveBeenCalled();
   editor.dispose();
 });
 

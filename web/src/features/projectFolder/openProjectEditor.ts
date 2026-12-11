@@ -57,7 +57,7 @@ export function bindProjectEditor(initial: StudioProjectOpened, signal?: AbortSi
         revision: (outside ?? saved).presentation_revision,
         presentation,
       }, writeSignal);
-      void editor.merge(result).catch(() => {});
+      void editor.presentationSaved(result).catch(() => {});
       return result;
     },
   };
