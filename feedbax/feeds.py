@@ -18,6 +18,7 @@ from itertools import count, islice
 from threading import Condition, Event, Lock, Thread, current_thread
 from time import monotonic
 from types import MappingProxyType
+from weakref import WeakMethod
 
 _log = logging.getLogger(__name__)
 
@@ -70,6 +71,17 @@ class Appended:
     appends: tuple[Append, ...]
     cursor: Cursor
 type ChangesCall = Callable[[Cursor | None, float], Answer]
+
+
+def weakly[**P](method: Callable[P, None]) -> Callable[P, None]:
+    """``method``, called while its object is alive: a subscription through it does not keep its subscriber alive."""
+    held = WeakMethod(method)
+
+    def call(*args: P.args, **kwargs: P.kwargs) -> None:
+        if (alive := held()) is not None:
+            alive(*args, **kwargs)
+
+    return call
 
 
 class Journal:

@@ -23,8 +23,8 @@ from typing import TYPE_CHECKING, cast
 import weakref
 
 from feedbax.contracts.code_validity import SourcePath
-from feedbax.feeds import Answer, Changed, Follower
-from feedbax.file_feed import FileFeed, FileStamp, process_files
+from feedbax.feeds import Answer, Changed, Follower, weakly
+from feedbax.file_feed import FileFeed, FileHandle, FileStamp, process_files
 from feedbax.validity.source import SourceCatalog, SourceFile
 
 if TYPE_CHECKING:
@@ -92,7 +92,7 @@ class KeptValidity:
     """One backend's validity values, shared by its checks, admissions, status reads and shown runs.
 
     ``files`` is the file feed the values' files are verified by, which this keeper follows and closes; by default
-    the process's own, which is never closed."""
+    the process's own, which is never closed. The keeper holds a file on the feed while a kept value reads it."""
 
     def __init__(self, files: FileFeed | None = None) -> None:
         self._lock = Lock()
@@ -105,32 +105,27 @@ class KeptValidity:
         self._subscribers: dict[int, Callable[[Dropped], None]] = {}
         self._numbers = count()
         self._given = files
-        self._files: FileFeed | None = None
+        self._files: FileHandle | None = None
         self._following = ExitStack()
 
     @property
-    def files(self) -> FileFeed:
-        """The file feed, followed from the first call on."""
+    def files(self) -> FileHandle:
+        """The keeper's handle on the file feed, followed from the first call on."""
         if (files := self._files) is not None:
             return files
         with self._lock:
             if self._files is None:
                 if self._given is None:
-                    files, follower = process_files()
+                    feed, follower = process_files()
                 else:
-                    files = self._given
+                    feed = self._given
                     follower = self._following.enter_context(Follower(
-                        files.changes, files.journal.cursor, name="kept-validity-files",
+                        feed.changes, feed.journal.cursor, name="kept-validity-files",
                     ))
-                told = weakref.WeakMethod(self._told)
-
-                def tell(answer: Answer) -> None:
-                    if (method := told()) is not None:
-                        method(answer)
-
-                self._following.enter_context(follower.subscribed(tell))
+                self._following.enter_context(follower.subscribed(weakly(self._told)))
+                handle = self._following.enter_context(feed.handle())
                 weakref.finalize(self, self._following.close)
-                self._files = files
+                self._files = handle
             return self._files
 
     def close(self) -> None:
@@ -162,11 +157,12 @@ class KeptValidity:
         as when an exact read here appended the change after reading it again."""
         if isinstance(answer, Changed):
             with self._lock:
-                dropped = self._forget(
+                dropped, released = self._forget(
                     name for name in answer.names
                     if name not in answer.values or name not in self._stamps
                     or self._stamps[name] != answer.values[name]
                 )
+                self._release(released)
             self._tell(dropped)
         else:
             with self._lock:
@@ -177,20 +173,45 @@ class KeptValidity:
         """Stat ``names`` and drop the values that read one whose stamp has changed; whether any was dropped."""
         stamps, _ = self.files.read(names)
         with self._lock:
-            dropped = self._forget(
+            dropped, released = self._forget(
                 name for name, stamp in stamps.items() if name in self._stamps and self._stamps[name] != stamp
             )
+            self._release(released)
         self._tell(dropped)
         return bool(dropped)
 
-    def _forget(self, names: Iterable[str]) -> dict[Path, set[RequestId]]:
+    def _forget(self, names: Iterable[str]) -> tuple[dict[Path, set[RequestId]], list[str]]:
+        """Drop the values that read ``names``: by root, the requests dropped, and the files no kept value reads now."""
         dropped: dict[Path, set[RequestId]] = {}
+        released: list[str] = []
         for name in names:
             self._stamps.pop(name, None)
-            for key in self._readers.pop(name, ()):
+            for key in tuple(self._readers.get(name, ())):
                 if (kept := self._entries.pop(key, None)) is not None:
                     dropped.setdefault(kept.root, set()).add(kept.request)
-        return dropped
+                    released += self._unread(key, kept.names)
+        return dropped, released
+
+    def _unread(self, key: Hashable, names: Iterable[str]) -> list[str]:
+        """Stop counting the value at ``key`` among the readers of ``names``; those no value reads now."""
+        released = []
+        for name in names:
+            readers = self._readers.get(name)
+            if readers is None:
+                continue
+            readers.discard(key)
+            if not readers:
+                del self._readers[name]
+                self._stamps.pop(name, None)
+                released.append(name)
+        return released
+
+    def _release(self, names: list[str]) -> None:
+        """Let the feed stop watching ``names``, which no kept value reads; under the keeper's lock, so that no value
+        reads one again meanwhile."""
+        if names:
+            assert self._files is not None, "A kept value read its files through the keeper's handle."
+            self._files.release(names)
 
     def _tell(self, dropped: Mapping[Path, set[RequestId]]) -> None:
         if not dropped:
@@ -228,15 +249,15 @@ class KeptValidity:
         stamps, _ = self.files.read(names) if names else ({}, None)
         kept = _Kept(value, stamp.value, read, names, environment, root, request)
         with self._lock:
-            dropped = self._forget(
+            dropped, released = self._forget(
                 name for name, found in stamps.items() if name in self._stamps and self._stamps[name] != found
             )
             if (previous := self._entries.get(key)) is not None:
-                for name in previous.names:
-                    self._readers.get(name, set()).discard(key)
+                released += self._unread(key, previous.names)
             self._entries[key] = kept
             self._stamps.update(stamps)
             for name in names:
                 self._readers.setdefault(name, set()).add(key)
+            self._release([name for name in released if name not in names])
         self._tell(dropped)
         return value

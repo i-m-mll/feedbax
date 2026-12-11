@@ -21,7 +21,8 @@ def changing(*paths: Path) -> Iterator[None]:
         return list({name for path in each for name in (str(path), str(path.parent.resolve() / path.name))})
 
     before = names()
-    files.read(before)
-    yield
-    _, cursor = files.read(set(before) | set(names()))
+    with files.handle() as handle:
+        handle.read(before)
+        yield
+        _, cursor = handle.read(set(before) | set(names()))
     assert follower.delivered(cursor, HANG_SECONDS)

@@ -364,7 +364,7 @@ class _StoreFeed:
             lambda answer: self._wake.set() if not isinstance(answer, Changed) or journal in answer.names else None,
         ))
         self._following.enter_context(store_journal.appended(store.root, self._wake.set))
-        files.read([journal])
+        self._following.enter_context(files.handle()).read([journal])
         follower = Follower(self._changes, store.changes(None).cursor, name="store-feed")
         self._following.enter_context(follower.subscribed(self._told))
         follower.start()

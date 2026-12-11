@@ -15,8 +15,6 @@ from feedbax.feeds import Follower
 from feedbax import file_feed
 from feedbax.file_feed import FileFeed
 
-from feedbax.project_files import process_digests
-
 # A reader of the process's file source, imported so that its name for it is replaced.
 import feedbax.validity.kept  # noqa: F401, E402
 
@@ -41,7 +39,7 @@ def _silent_process_files() -> tuple[FileFeed, Follower]:
 
 
 def silent_feed() -> FileFeed:
-    return FileFeed(watcher=lambda directories: _Silent())
+    return FileFeed(watcher=lambda directory, recursive: _Silent())
 
 
 @contextmanager
@@ -55,10 +53,7 @@ def silent_backend_files(monkeypatch: pytest.MonkeyPatch) -> Iterator[FileFeed]:
             if getattr(module, "process_files", None) is _process_files:
                 monkeypatch.setattr(module, "process_files", _silent_process_files)
         _silent.append((feed, follower))
-        # The process's digests follow the source they were made over, so those made in the block are not kept.
-        process_digests.cache_clear()
         try:
             yield feed
         finally:
             _silent.pop()
-            process_digests.cache_clear()

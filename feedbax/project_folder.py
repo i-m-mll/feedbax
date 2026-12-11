@@ -23,7 +23,7 @@ from threading import Lock, RLock
 from types import MappingProxyType
 from typing import Literal, Protocol, TYPE_CHECKING
 from uuid import uuid4
-from weakref import WeakMethod, WeakSet, finalize
+from weakref import WeakSet, finalize
 
 from pydantic import Field, JsonValue, TypeAdapter, ValidationError
 
@@ -84,8 +84,8 @@ from feedbax.contracts.project_io import (
     text_project_of,
     text_project_settings_edit,
 )
-from feedbax.feeds import Answer, Cursor, Follower, Journal, ReadAgain
-from feedbax.file_feed import FileFeed, process_files
+from feedbax.feeds import Answer, Cursor, Follower, Journal, ReadAgain, weakly
+from feedbax.file_feed import FileFeed, FileHandle, process_files
 from feedbax.contracts.jobs import StudioCursor
 from feedbax.planner.compile_session import Advanced, CompiledSteps, CompileSession, CompileState, SessionClosed, StepAt
 from feedbax.planner.kept_compile import KeptCompiles, KeptProject
@@ -96,7 +96,7 @@ from feedbax.planner.project_plan import (
 from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic, ResolutionCode, compose_document
 from feedbax.plugins.declarations import declaration_package
 from feedbax.project_environment import CompileCode, PackageAvailability
-from feedbax.project_files import ProjectFiles
+from feedbax.project_files import NewsPosition, ProjectFiles
 from feedbax.contracts.project_sweep import (
     DEFAULT_SWEEP_ROW, GeneratedAxis, NamedAxis, Row, Sweep, model_field_path, model_field_target,
 )
@@ -643,7 +643,7 @@ class _SavedState:
     state: CompileState
     text: TextProject
     settle: _Settle
-    position: int
+    position: NewsPosition
     """Where the file feed's news stood when the state was made."""
 
 
@@ -1522,17 +1522,6 @@ class _HeldFile:
     member: TextProjectMember | ProjectReadError | None
 
 
-def _weakly[T](method: Callable[[T], None]) -> Callable[[T], None]:
-    """``method``, called while its object is alive: the process's file source does not keep a folder reader alive."""
-    held = WeakMethod(method)
-
-    def call(value: T) -> None:
-        if (alive := held()) is not None:
-            alive(value)
-
-    return call
-
-
 def _held_name(relative: str) -> bool:
     """Whether the folder's state holds the file at ``relative``: the declaration, the presentation, or a family's."""
     family, slash, file = relative.partition("/")
@@ -1606,8 +1595,10 @@ class _FolderState:
     A named file is read, validated and hashed alone, and replaces its entry; the project and its revision are made
     again from the entries. The documents based on each document are kept with the project."""
 
-    def __init__(self, location: ProjectFolderLocation) -> None:
+    def __init__(self, location: ProjectFolderLocation, source: FileHandle) -> None:
         self.location = location
+        self.source = source
+        """The state's hold on the file source, with the folder as its root."""
         self.lock = RLock()
         self.files: dict[str, _HeldFile] = {}
         self.text: TextProject | ProjectReadError | None = None
@@ -1778,6 +1769,14 @@ class ProjectFolder:
         """Close every compile session the service started, and start none after: each stops between steps, and its
         thread has ended when this returns. The folders read are no longer followed."""
         self._following.close()
+        with self._states_lock:
+            states = list(self._states.values())
+            self._states.clear()
+            self._followed.clear()
+        for state in states:
+            state.source.close()
+        with self._plan_memos_lock:
+            self._plan_memos.cache_clear()
         self._sessions.close()
         if self._kept is not None:
             self._kept.flush()
@@ -1831,27 +1830,30 @@ class ProjectFolder:
         In this order the state holds them before the source's followers hear of them, so they find nothing new."""
         root = str(location.path)
         relatives = [os.path.relpath(name, root) for name in written]
-        change = self._advance(self._state(location), [
+        state = self._state(location)
+        change = self._advance(state, [
             relative for relative in relatives if _held_name(relative) or relative == STUDIO_PATCH_JOURNAL_FILENAME
         ])
-        self._files()[0].wrote(written)
+        state.source.wrote(written)
         return change
 
     def _state(self, location: ProjectFolderLocation) -> _FolderState:
         """The folder's state, read whole and followed from now on when it has none."""
         with self._states_lock:
-            state = self._states.get(location.path)
-            if state is not None and state.location == location:
-                return state
-            state = self._states[location.path] = _FolderState(location)
+            previous = self._states.get(location.path)
+            if previous is not None and previous.location == location:
+                return previous
+            state = self._states[location.path] = _FolderState(location, self._files()[0].handle(str(location.path)))
             if not self._followed:
-                self._following.enter_context(self._files()[1].subscribed(_weakly(self._files_changed)))
+                self._following.enter_context(self._files()[1].subscribed(weakly(self._files_changed)))
                 finalize(self, self._following.close)
             for family in _FOLLOWED_FOLDERS:
                 self._followed[str(location.path / family) if family else str(location.path)] = (
                     state, f"{family}/" if family else "",
                 )
-        self._files()[0].follow(str(location.path / family) if family else str(location.path) for family in _FOLLOWED_FOLDERS)
+        if previous is not None:
+            previous.source.close()
+        state.source.follow(str(location.path / family) if family else str(location.path) for family in _FOLLOWED_FOLDERS)
         self._advance(state, None)
         return state
 
@@ -2379,9 +2381,11 @@ class ProjectFolder:
         with self._texts_lock:
             self._authored_files.discard(location.path)
         with self._states_lock:
-            self._states.pop(location.path, None)
+            state = self._states.pop(location.path, None)
             for family in _FOLLOWED_FOLDERS:
                 self._followed.pop(str(location.path / family) if family else str(location.path), None)
+        if state is not None:
+            state.source.close()
 
     def rename(self, project_id: str, body: StudioProjectRename) -> StudioProjectMembers:
         """Rename the project's declaration and return the members of the files that changed, with the project's new
