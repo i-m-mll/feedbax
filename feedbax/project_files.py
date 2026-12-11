@@ -4,7 +4,8 @@ A recorded read names a file the way a receipt does, by scope and path under the
 absolute path under none; the file feed names it by its absolute path. The process keeps one digest per file a compile
 read, from the first time it is asked until the process's file feed names the file: a digest asked for again in
 between is answered without reading the file, and one asked for after reads the file's stamp from the feed, which
-watches it from then on, and hashes it once per change. A file the project's readers may not read (outside their
+watches it from then on, and hashes it once per change, or not at all when Studio's cache folder holds the digest of
+its path and stamp from an earlier process. A file the project's readers may not read (outside their
 authority, or in the Store) is observed as such, as the readers refuse it.
 """
 
@@ -22,15 +23,17 @@ from feedbax.contracts.code_validity import SourcePath
 from feedbax.contracts.project_resolution import FileFailure, FileObservation, FileRead
 from feedbax.feeds import Answer, Changed
 from feedbax.file_feed import FileFeed, process_files
-from feedbax.validity.occurrence import stamped_sha256
+from feedbax.persistence.receipt_summaries import ReceiptSummaries
+from feedbax.validity.occurrence import DigestTable, stamped_sha256
 from feedbax.validity.source import source_catalog
 
 
 class FileDigests:
     """Each file's digest, kept from the time it is first asked for until the file feed names the file."""
 
-    def __init__(self, files: FileFeed) -> None:
+    def __init__(self, files: FileFeed, table: DigestTable | None = None) -> None:
         self._files = files
+        self._table = table
         self._lock = Lock()
         self._digests: dict[str, FileObservation] = {}
         self._changed: dict[str, int] = {}
@@ -73,7 +76,7 @@ class FileDigests:
                 return self._digests[name]
             before = self._position
         self._files.read((name,))
-        observed = _observe(name)
+        observed = _observe(name, self._table)
         with self._lock:
             if self._everything <= before and self._changed.get(name, 0) <= before:
                 self._digests[name] = observed
@@ -84,7 +87,7 @@ class FileDigests:
 def process_digests() -> FileDigests:
     """The process's file digests, which follow its file feed."""
     files, follower = process_files()
-    digests = FileDigests(files)
+    digests = FileDigests(files, ReceiptSummaries.studio())
     _subscriptions.enter_context(follower.subscribed(digests.told))
     return digests
 
@@ -93,11 +96,11 @@ _subscriptions = ExitStack()
 """The subscriptions held for the process's life."""
 
 
-def _observe(name: str) -> FileObservation:
+def _observe(name: str, table: DigestTable | None) -> FileObservation:
     path = Path(name)
     try:
         info = path.stat()
-        return stamped_sha256(path, info) if stat.S_ISREG(info.st_mode) else FileFailure.UNREADABLE
+        return stamped_sha256(path, info, table) if stat.S_ISREG(info.st_mode) else FileFailure.UNREADABLE
     except (FileNotFoundError, NotADirectoryError):
         return FileFailure.ABSENT
     except OSError:
