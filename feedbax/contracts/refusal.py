@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import re
+import secrets
 from collections.abc import Mapping
 from types import NoneType, UnionType
 from typing import Annotated, Any, ClassVar, Literal, Self, Union, get_args, get_origin
@@ -242,6 +243,13 @@ def _printed(kind: SlotKind, value: Any) -> str:
             return str(int(value)) if isinstance(value, float) and value.is_integer() else str(value)
         case _:
             return str(value)
+
+
+def defect_ref(error: BaseException, during: str) -> str:
+    """A new ref for ``error``, a defect: its traceback is logged under the ref, which is all its reader is told."""
+    ref = secrets.token_hex(4)
+    _log.error("Defect %s during %s", ref, during, exc_info=error)
+    return ref
 
 
 class Refused(Exception):
@@ -673,20 +681,6 @@ class JobConflicted(Refusal, code="job_conflict", text="{detail}", kind="conflic
 class RuleRefused(Refusal, code="rule_refused", text="{detail}"):
     """A step's rule that cannot be applied."""
 
-    detail: ServerText
-
-
-class HostUnavailable(Refusal, code="host_unavailable", text="{detail}", kind="unavailable"):
-    """The Host did not answer, or answers another protocol."""
-
-    host_code: Key
-    detail: ServerText
-
-
-class HostRefused(Refusal, code="host_refused", text="{detail}", kind="conflict"):
-    """The Host refused the call."""
-
-    host_code: Key
     detail: ServerText
 
 
@@ -1145,3 +1139,205 @@ class AdmittedByEarlierRelease(
     Refusal, code="admitted_by_earlier_release", text="An earlier release admitted this run and cannot start it; run it again.",
 ):
     """A run still queued when the Host was upgraded, whose launch is of a form this release does not start."""
+
+
+# The Host's refusals: what its calls answer with, and what its client raises when the Host does not answer.
+
+
+class AdmissionChanged(Refusal, code="admission_changed", text="{detail}", kind="conflict"):
+    """What an admission was decided on changed before the Host admitted it; deciding again may admit it."""
+
+    detail: ServerText
+
+
+class RunAlreadyResumed(Refusal, code="run_already_resumed", text="This run has already been resumed.", kind="conflict"):
+    pass
+
+
+class AttemptAlreadyRunning(
+    Refusal, code="attempt_already_running", text="Another attempt of this run is already running.", kind="conflict",
+):
+    pass
+
+
+class CollectedAttemptUnreadable(Refusal, code="collected_attempt_unreadable", text="{detail}"):
+    """The collected Train attempt a recovery names cannot be read as that run's."""
+
+    detail: ServerText
+
+
+class StoreUnreadable(Refusal, code="store_unreadable", text="{detail}", kind="unavailable"):
+    """A file of the project's Store that the Host reads for the call could not be read."""
+
+    detail: ServerText
+
+
+class CheckpointUnreadable(Refusal, code="checkpoint_unreadable", text="{detail}"):
+    """The selected Train checkpoint cannot be authenticated on its attempt's lineage."""
+
+    detail: ServerText
+
+
+class RetainedAttemptElsewhere(
+    Refusal, code="retained_attempt_elsewhere",
+    text="The reused result was made on another computer, which keeps its checkpoints; run its row again to read them here.",
+):
+    """A reader tied to one attempt asked for the attempt a reused result retains, which has no row on this Host."""
+
+
+class CollectionDiffers(
+    Refusal, code="collection_conflict",
+    text="The results collected from the remote machine differ from the ones it recorded.", kind="conflict",
+):
+    pass
+
+
+class VenueExpired(Refusal, code="session_expired", text="The remote machine's rental has ended."):
+    pass
+
+
+class VenueInitialized(Refusal, code="session_initialized", text="The remote machine is already set up.", kind="conflict"):
+    pass
+
+
+class VenueUninitialized(Refusal, code="session_uninitialized", text="The remote machine is not set up."):
+    pass
+
+
+class VenueFenceUnreadable(
+    Refusal, code="session_unavailable", text="The remote machine's record of its controller cannot be read.",
+    kind="unavailable",
+):
+    pass
+
+
+class VenueFenced(
+    Refusal, code="session_fenced", text="Another Studio controls the remote machine now.", kind="conflict",
+):
+    pass
+
+
+class VenueClosing(Refusal, code="session_closing", text="The remote machine is closing.", kind="conflict"):
+    pass
+
+
+class VenueNotClosing(Refusal, code="session_not_closing", text="The remote machine is not closing."):
+    pass
+
+
+class VenueBusy(
+    Refusal, code="session_busy", text="The remote machine still has live runs or results not yet collected.",
+    kind="conflict",
+):
+    pass
+
+
+class RuntimeStopping(Refusal, code="shutting_down", text="This Studio installation is stopping.", kind="unavailable"):
+    pass
+
+
+class RuntimeOwnedElsewhere(
+    Refusal, code="runtime_owner", text="Another Studio release owns this installation's runs.", kind="conflict",
+):
+    pass
+
+
+class AcceleratorUnavailable(
+    Refusal, code="runtime_unavailable", text="The computer's accelerator is unavailable: {detail}", kind="unavailable",
+):
+    detail: ServerText
+
+
+class RootHeld(Refusal, code="root_held", text="Another Feedbax process already runs here.", kind="conflict"):
+    pass
+
+
+class ProtocolVersionDiffers(
+    Refusal, code="protocol_version", text="The running run service is from another Studio release.",
+    kind="unavailable",
+):
+    expected: int
+
+
+class RunRecordNewer(
+    Refusal, code="host_database_unknown",
+    text="Studio's record of runs is at version {version}, and this release reads version {expected}; a newer release wrote it.",
+):
+    version: int
+    expected: int
+
+
+class RunRecordUnconvertible(
+    Refusal, code="host_database_unconvertible",
+    text="Converting Studio's record of runs to version {version} failed: {detail}",
+):
+    version: int
+    detail: ServerText
+
+
+class RunRecordUnconverted(
+    Refusal, code="host_database_unconverted",
+    text="Studio's record of runs is at version {version}; the run service converts it to version {expected} when it next starts.",
+    kind="unavailable",
+):
+    version: int
+    expected: int
+
+
+class RunRecordDiskFull(
+    Refusal, code="host_disk_full", text="The disk that holds Studio's record of runs is full.", kind="unavailable",
+):
+    pass
+
+
+class MessageTooLarge(Refusal, code="message_too_large", text="This is too large to send to the run service."):
+    pass
+
+
+class HostDidNotStart(Refusal, code="host_did_not_start", text="Studio's run service did not start.", kind="unavailable"):
+    """Its cause is in the log beside the Host's database."""
+
+
+class HostDisconnected(
+    Refusal, code="host_disconnected", text="Studio's run service did not answer.", kind="unavailable",
+):
+    """No answer came: the Host was absent, or the connection ended. The transport's error is the exception's cause."""
+
+
+class HostUnanswered(
+    Refusal, code="host_unanswered",
+    text="Studio's run service stopped answering; what it was asked may have been done.", kind="unavailable",
+):
+    """The call may have reached the Host, and its answer did not arrive."""
+
+
+class HostClientClosed(
+    Refusal, code="host_client_closed", text="Studio closed its connection to the run service.", kind="unavailable",
+):
+    pass
+
+
+class OutcomeUnknown(
+    Refusal, code="outcome_unknown",
+    text="The run service stopped answering while starting runs, so whether they started is unknown. Starting them again is safe.",
+    kind="unavailable",
+):
+    pass
+
+
+class HostDidNotStop(
+    Refusal, code="host_did_not_stop", text="Studio's run service did not stop within {seconds} seconds.",
+    kind="unavailable",
+):
+    seconds: int | float
+
+
+class HostSourceDiffers(
+    Refusal, code="source_differs", text="The running run service uses other Feedbax source than Studio.",
+    kind="conflict",
+):
+    pid: int
+    loaded: Key
+    loaded_sha256: Key
+    package: Key
+    sha256: Key

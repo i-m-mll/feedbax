@@ -32,14 +32,14 @@ def _hold_admission(gate: Path) -> None:
 
 
 def _fail_checks(fault: Path) -> None:
-    from feedbax.host import HostError
+    from feedbax.contracts.refusal import HostDidNotStart, Refused
     from feedbax.web.services.project_plan import ProjectPlanService
 
     check = ProjectPlanService._check_steps
 
     def failing(self, *args, **kwargs):
         if fault.exists():
-            raise HostError("unavailable", "The fixture's Host is unavailable.")
+            raise Refused(HostDidNotStart())
         return check(self, *args, **kwargs)
 
     ProjectPlanService._check_steps = failing

@@ -308,7 +308,7 @@ def test_warming_after_restart_keeps_one_idle_worker_for_the_next_train(
 )
 def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_path, monkeypatch, private_hosts):
     from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
-    from feedbax.host import HostError
+    from feedbax.contracts.refusal import Refused
     from feedbax.host.process import process_group_member_pids
     from feedbax.jobs import JobService
     from tests.support.application_registry import new_application_registry_bundle
@@ -355,8 +355,9 @@ def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_pat
             assert result["status"] == "ready_to_stop", result
             assert not host.address.exists()
             assert process_group_member_pids(before["worker_pid"]) == ((), None)
-            with pytest.raises(HostError, match="No such file"):
+            with pytest.raises(Refused) as absent:
                 jobs.host.ping()
+            assert isinstance(absent.value.__cause__, FileNotFoundError)
             assert not host.address.exists()
         assert host.retire_runtime(runtime, str(release), "interrupt") == {"status": "absent"}
         assert host.ping()["pid"] != owner

@@ -16,9 +16,11 @@ from pathlib import Path
 import sqlite3
 import time
 
-from feedbax.contracts.refusal import AdmittedByEarlierRelease
+from feedbax.contracts.refusal import (
+    AdmittedByEarlierRelease, Refused, RunRecordNewer, RunRecordUnconvertible, RunRecordUnconverted,
+)
 from feedbax.host import frames, logs
-from feedbax.host.protocol import MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, HostError
+from feedbax.host.protocol import MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 
 
@@ -738,11 +740,8 @@ def _version(db: sqlite3.Connection) -> int:
     return db.execute("PRAGMA user_version").fetchone()[0]
 
 
-def _unknown(version: int) -> HostError:
-    return HostError(
-        "host_database_unknown",
-        f"The Host database is at version {version}, and this release reads version {VERSION}; a newer release wrote it.",
-    )
+def _unknown(version: int) -> Refused:
+    return Refused(RunRecordNewer(version=version, expected=VERSION))
 
 
 def prepare(db: sqlite3.Connection, schema: str) -> None:
@@ -766,10 +765,7 @@ def prepare(db: sqlite3.Connection, schema: str) -> None:
                 STEPS[number - 1](db)
                 db.execute(f"PRAGMA user_version={number}")
         except Exception as error:  # noqa: BLE001 -- a step reads what an earlier release stored
-            raise HostError(
-                "host_database_unconvertible",
-                f"Converting the Host database to version {number} failed: {error}",
-            ) from error
+            raise Refused(RunRecordUnconvertible(version=number, detail=str(error))) from error
 
 
 def require_current(db: sqlite3.Connection) -> None:
@@ -778,7 +774,4 @@ def require_current(db: sqlite3.Connection) -> None:
     if version > VERSION:
         raise _unknown(version)
     if version < VERSION:
-        raise HostError(
-            "host_database_unconverted",
-            f"The Host database is at version {version}; the Host converts it to version {VERSION} when it next starts.",
-        )
+        raise Refused(RunRecordUnconverted(version=version, expected=VERSION))

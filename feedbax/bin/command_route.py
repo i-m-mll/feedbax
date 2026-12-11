@@ -20,8 +20,7 @@ from typing import TYPE_CHECKING, Literal
 from feedbax.bin.client import COMMAND_ROUTE
 from feedbax.bin.project_commands import CommandOutput, run_project_command, wants_json
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.refusal import Place, Refused, ValueNotValid
-from feedbax.web.boundary import defect_ref
+from feedbax.contracts.refusal import Place, Refused, ValueNotValid, defect_ref
 
 if TYPE_CHECKING:
     from fastapi import FastAPI

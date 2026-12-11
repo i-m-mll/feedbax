@@ -13,7 +13,6 @@ from feedbax.contracts.studio_loaded_model import (
     StudioLoadedModelImportQuery, StudioLoadedModelImportResult, StudioLoadedModelUnreadableArchive,
 )
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
-from feedbax.host.protocol import HostError
 from feedbax.jobs import plan_attempt_key
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
@@ -119,15 +118,16 @@ def export_loaded_model(
             tree = success_content_ref(model.content)
             assert isinstance(tree, ContentTreeRef)
             return _archive_bytes(store, tree, SemanticModelEncoding.model_validate(model.descriptor))
+    at = Place(variant=key.variant, step=key.step, row=key.row)
     try:
         checkpoint = plans.jobs.host.checkpoint_for_export(
             job_id=body.job_id, project=view.settled.project_id,
             manifest_root=str(view.settled.store_path), update=body.completed_updates,
         )
-    except HostError as error:
-        raise ProjectFolderInvalid(str(error)) from error
+    except Refused as refused:
+        raise Refused(*(refusal.within(at) for refusal in refused.refusals)) from refused
     if checkpoint is None:
-        raise Refused(CheckpointUnavailable(at=Place(variant=key.variant, step=key.step, row=key.row)))
+        raise Refused(CheckpointUnavailable(at=at))
     published = PublishedTrainingCheckpoint.model_validate(checkpoint)
     manifest = read_method_checkpoint_manifest(published.checkpoint_root, published.pointer)
     store = ImmutableArtifactBlobProvider(view.settled.store_path)

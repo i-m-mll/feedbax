@@ -10,7 +10,7 @@ from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.execution_target import LOCAL_TARGET, CloseWhenIdle, SessionTarget, SessionTargetProfile
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import RunKey
-from feedbax.host import HostError
+from feedbax.host import HostDefect
 from feedbax.orchestration.session import KeepOpen, SessionRequest
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -91,7 +91,7 @@ def test_target_catalog_and_default_saved_submission_share_one_contract(tmp_path
 
         service = client.app.state.job_service
         remote = SessionTarget(kind="session", profile="demo", driver=provider.target, session_id=uuid4())
-        with pytest.raises(HostError, match="authenticated Host session"):
+        with pytest.raises(HostDefect):
             service.admit_plan(folders, before, run_keys=(key,), token=token("wrong-host"), placement=remote)
 
         def finished():

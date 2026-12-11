@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from feedbax.contracts.refusal import Refused
 from feedbax.builtins.figure_templates import SpeedByTrial, SpeedByTrialSettings
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.code_validity import SourcePath
@@ -29,7 +30,7 @@ from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.studio_figure import FigureProduct
 from feedbax.jobs import JobService, plan_attempt_key
 from feedbax.examples import load_shipped_projects
-from feedbax.host import AdmissionItem, HostError
+from feedbax.host import AdmissionItem
 from feedbax.host.light_worker import replay_light
 from feedbax.host.light_jobs import dataset_member
 from feedbax.host.store import Store
@@ -1086,12 +1087,12 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         assert bound.evaluation_subject.terminal_receipt == view.authored_ref(request_ids[0])
 
     assert ImmutableArtifactBlobProvider(root).store_id.encode() != store_id
-    with pytest.raises(HostError) as error:
+    with pytest.raises(Refused) as error:
         inline_host.checkpoint_for_export(
             job_id=by_kind["train"]["id"], project=project_id, manifest_root=str(root),
             update=by_kind["train"]["progress"]["completed"],
         )
-    assert error.value.code == "checkpoint_unavailable"
+    assert error.value.refusals[0].code == "checkpoint_unreadable"
 
 
 def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(inline_host, tmp_path, monkeypatch):

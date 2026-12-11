@@ -26,7 +26,6 @@ from feedbax.contracts.jobs import (
     RunPodMachineOffers, RunPodNoAccount,
 )
 from feedbax.desktop.control import CONTROL_ROUTE, _LocalConnection
-from feedbax.host import HostError
 from feedbax.contracts.refusal import AnyRefusal, Refused
 from feedbax.host.logs import LogPart
 from feedbax.host.protocol import JsonObject
@@ -38,7 +37,7 @@ from feedbax.web.families import family_refused
 from feedbax.web.services.remote_runs import RemoteRunsOwner
 
 ROUTE = CONTROL_ROUTE + "/remote-runs"
-_Fault = Literal["refused", "host"]
+_Fault = Literal["refused"]
 
 
 class _Quote(StrictModel):
@@ -98,9 +97,7 @@ _REFUSALS = TypeAdapter(list[AnyRefusal])
 
 
 def _fault(error: Exception) -> dict:
-    """The control socket's reply to a command that failed: the refusals it stated, or a Host's error."""
-    if isinstance(error, HostError):
-        return {"fault": "host", "detail": f"{error.code}\n{error}"}
+    """The control socket's reply to a command that was refused: the refusals it stated."""
     refused = error if isinstance(error, Refused) else family_refused(error)
     assert refused is not None
     return {"fault": "refused", "refusals": _REFUSALS.dump_python(list(refused.refusals), mode="json")}
@@ -112,7 +109,7 @@ def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Ca
     def answer(command: Callable[[], Any]) -> Any:
         try:
             return command()
-        except (Refused, JobConflict, SessionError, HostError) as error:
+        except (Refused, JobConflict, SessionError) as error:
             return JSONResponse(_fault(error), status_code=409)
 
     @app.get(ROUTE + "/state", include_in_schema=False)
@@ -209,7 +206,6 @@ def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Ca
 
 _RAISE: dict[_Fault, Callable[[dict], Exception]] = {
     "refused": lambda reply: Refused(*_REFUSALS.validate_python(reply["refusals"])),
-    "host": lambda reply: HostError(*reply["detail"].split("\n", 1)),
 }
 _STOPPED = TypeAdapter(list[StudioJobStopItem])
 _ACCOUNT = TypeAdapter(RunPodAccount | None)

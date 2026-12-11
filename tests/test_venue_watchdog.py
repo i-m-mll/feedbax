@@ -12,7 +12,8 @@ from pathlib import Path
 import psutil
 import pytest
 
-from feedbax.host import HostClient, HostError
+from feedbax.contracts.refusal import Refused
+from feedbax.host import HostClient
 from feedbax.host import watchdog
 from feedbax.host.protocol import SessionAccess
 from feedbax.host.session import initialize_session
@@ -72,8 +73,8 @@ def start_venue(bootstrap: Path, *, ends_at_ms: int):
             pid, stream_id = result["pid"], result["stream_id"]
             assert type(pid) is int and isinstance(stream_id, str)
             return pid, stream_id
-        except HostError as error:
-            assert error.code == "disconnected"
+        except Refused as error:
+            assert error.refusals[0].code in ("host_disconnected", "host_unanswered")
             return None
 
     return client, ping, calls, confirmation

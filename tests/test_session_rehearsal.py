@@ -16,11 +16,12 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from feedbax.contracts.refusal import Refused
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.execution_target import SessionTargetProfile
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import ProjectConfiguration, dump_text_project
-from feedbax.host import HostClient, HostError
+from feedbax.host import HostClient
 from feedbax.host.session import initialize_session
 from feedbax.jobs import held_activity
 from feedbax.orchestration.session import KeepOpen, ProviderResource, SessionError, SessionRealization
@@ -294,9 +295,9 @@ def test_session_rehearses_saved_train_and_evaluate_after_controller_exit(host, 
                 "token": "elsewhere", "target": profile.id,
             })
             assert response.status_code == 409, response.text
-        with pytest.raises(HostError) as busy:
+        with pytest.raises(Refused) as busy:
             driver.close(request.id)
-        assert busy.value.code == "session_busy"
+        assert busy.value.refusals[0].code == "session_busy"
 
         reconnected.poll()
         attempts = reconnected.host.jobs_snapshot(include_launch=True)["jobs"]
@@ -337,12 +338,12 @@ def test_session_rehearses_saved_train_and_evaluate_after_controller_exit(host, 
 
         adopted = _driver(tmp_path / "new-controller", provider)
         assert adopted.adopt(request, authorization, adoption_token=adoption).epoch == state.epoch + 1
-        with pytest.raises(HostError) as stale:
+        with pytest.raises(Refused) as stale:
             reconnected.host.stop((train_id,), "force")
-        assert stale.value.code == "session_fenced"
-        with pytest.raises(HostError) as stale:
+        assert stale.value.refusals[0].code == "session_fenced"
+        with pytest.raises(Refused) as stale:
             driver.close(request.id)
-        assert stale.value.code == "session_fenced"
+        assert stale.value.refusals[0].code == "session_fenced"
         assert set(provider.inventory()) == {state.venue, secret, other, foreign}
 
         make_client = provider.client

@@ -5,7 +5,6 @@ import json
 import re
 import sqlite3
 import time
-import traceback
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -20,7 +19,10 @@ from feedbax.contracts.effective_success import (
     EmptyInputExclusion, ExcludedProduct, HeldTrainSubject, LightOrigins, MetricExclusion, RequestObject,
     TerminalTrainSubject, excluded_inputs,
 )
-from feedbax.contracts.refusal import ProducerEndedWithout, ProducerHasNoResult, Refusal, UpdateNotSaved
+from feedbax.contracts.refusal import (
+    AdmissionChanged, AttemptAlreadyRunning, CheckpointUnavailable, CheckpointUnreadable, CollectedAttemptUnreadable,
+    ProducerEndedWithout, ProducerHasNoResult, Refusal, Refused, RunAlreadyResumed, StoreUnreadable, UpdateNotSaved,
+)
 from feedbax.contracts.execution_target import SessionTarget, attempt_target
 from feedbax.contracts.live_evaluate import LIVE_EVALUATE_POINT
 from feedbax.contracts.request_refs import (
@@ -37,11 +39,11 @@ from feedbax.persistence.completion import (
     CompletionFileError, completion_checkpoint,
     verify_completion_files,
 )
-from feedbax.host.deferred_reuse import DeferredAdmissions, RetainedAttemptElsewhere
+from feedbax.host.deferred_reuse import DeferredAdmissions
 from feedbax.host.held_outputs import DISMISSED_PREFIX, HELD_DIRECTORY, HeldOutputs, held_state
 from feedbax.persistence.artifact_custody import content_object_relative_path
 from feedbax.host import memory
-from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostCursor, HostError, can_resume_attempt
+from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostCursor, MalformedCall, can_resume_attempt
 from feedbax.host.records import TerminalReuse
 from feedbax.persistence.store_damage import inspect_without_recording
 
@@ -321,16 +323,16 @@ def bound_input(payload: dict, ignored: frozenset[str] | set[str] = _ATTEMPT_POL
 
 
 def _admission_failure(item: dict | None) -> str:
-    """What a client is told when admitting ``item`` met a defect in the Host; its traceback is in the Host's log."""
+    """The note an admission's failure carries to the Host's log: the item it was admitting."""
     job = item.get("job") if isinstance(item, dict) else None
     label = job.get("data", {}).get("label") if isinstance(job, dict) else None
     name = f"{label!r}" if isinstance(label, str) else "a run"
-    return f"The Host failed to admit {name}; host.log has the cause."
+    return f"While admitting {name}."
 
 
 def require_text(value, field: str) -> str:
     if not isinstance(value, str) or not value:
-        raise HostError("invalid_request", f"{field} must be a nonempty string.")
+        raise MalformedCall(f"{field} must be a nonempty string.")
     return value
 
 
@@ -453,7 +455,7 @@ class Store:
             not isinstance(cursor, dict) or cursor.keys() != {"instance", "position"}
             or not isinstance(cursor["instance"], str) or type(cursor["position"]) is not int or cursor["position"] < 0
         ):
-            raise HostError("invalid_request", "A Host cursor is an instance and a nonnegative position.")
+            raise MalformedCall("A Host cursor is an instance and a nonnegative position.")
         if cursor["instance"] != self.instance or cursor["position"] > self.head():
             return None
         return cursor["position"]
@@ -1098,33 +1100,32 @@ class Store:
 
     def _validate_job(self, job: dict) -> None:
         if not JOB_ID.fullmatch(require_text(job.get("id"), "job id")):
-            raise HostError("invalid_request", "Job id is not safe for a host path.")
+            raise MalformedCall("Job id is not safe for a host path.")
         require_text(job.get("project"), "project")
         require_text(job.get("request"), "request")
         if job.get("slot") not in ("light", "compute"):
-            raise HostError("invalid_request", "Invalid slot.")
+            raise MalformedCall("Invalid slot.")
         launch = job["launch"]
         argv = launch["argv"]
         if not argv or not all(isinstance(arg, str) and "\0" not in arg for arg in argv):
-            raise HostError(
-                "invalid_request", "Launch argv must have a command and valid arguments."
+            raise MalformedCall("Launch argv must have a command and valid arguments."
             )
         if not Path(argv[0]).is_absolute():
-            raise HostError("invalid_request", "Launch command must be an absolute path.")
+            raise MalformedCall("Launch command must be an absolute path.")
         for key, value in launch["env"].items():
             if not key or "=" in key or "\0" in key or not isinstance(value, str) or "\0" in value:
-                raise HostError("invalid_request", "Invalid launch environment variable.")
+                raise MalformedCall("Invalid launch environment variable.")
         if launch["warm_entrypoint"] and ":" not in launch["warm_entrypoint"]:
-            raise HostError("invalid_request", "Warm entrypoint must be module:function.")
+            raise MalformedCall("Warm entrypoint must be module:function.")
         if (source_root := launch.get("project_root")) is not None and (
             not isinstance(source_root, str) or not Path(source_root).is_absolute() or "\0" in source_root
         ):
-            raise HostError("invalid_request", "Managed project root must be an absolute path.")
+            raise MalformedCall("Managed project root must be an absolute path.")
         if launch["warm_entrypoint"] == LIGHT_ENTRYPOINT and (
             job["continues"] is not None
             or any(edge["publication"] is not None for edge in job["edges"])
         ):
-            raise HostError("invalid_request", "Managed light jobs require singleton launches and terminal edges.")
+            raise MalformedCall("Managed light jobs require singleton launches and terminal edges.")
 
     def admit(
         self, token: str, items: list[dict], record: dict, *, allow_completion: bool = False,
@@ -1143,7 +1144,7 @@ class Store:
                 if isinstance(target, SessionTarget) and target.realization is None:
                     raise ValueError("Venue admission requires realized execution target evidence.")
         except (TypeError, ValueError) as error:
-            raise HostError("invalid_request", str(error)) from error
+            raise MalformedCall(str(error)) from error
         with self.db:
             previous = self.db.execute(
                 "SELECT response FROM submissions WHERE token=?", (token,)
@@ -1151,7 +1152,7 @@ class Store:
             if previous:
                 saved = json.loads(previous[0])
                 if attempt_target(saved["record"].get("target")) != target:
-                    raise HostError("invalid_request", "Submission token belongs to a different execution target.")
+                    raise MalformedCall("Submission token belongs to a different execution target.")
                 return saved
             results, aliases, inserted = [], {}, []
             ranked: dict[str, dict] = {}
@@ -1167,8 +1168,7 @@ class Store:
                     if job is None:
                         disposition = item["disposition"]
                         if disposition not in ("reused", "rejected"):
-                            raise HostError(
-                                "invalid_request", "Admission item needs a job or disposition."
+                            raise MalformedCall("Admission item needs a job or disposition."
                             )
                         results.append(
                             {
@@ -1185,14 +1185,14 @@ class Store:
                         if store_id is None and _uses_managed_store(job["launch"]):
                             raise ValueError("The bound Store has no identity.")
                     except (OSError, ValueError) as error:
-                        raise HostError("invalid_request", str(error)) from error
+                        raise Refused(StoreUnreadable(detail=str(error))) from error
                     job["store_id"] = store_id
                     deferred_reuse = item.get("deferred_reuse")
                     force_execution = item.get("force_execution", False)
                     if type(force_execution) is not bool or (force_execution and deferred_reuse is not None):
-                        raise HostError("invalid_request", "Invalid deferred admission policy.")
+                        raise MalformedCall("Invalid deferred admission policy.")
                     if job["data"].get("target") != submitted_target:
-                        raise HostError("invalid_request", "Job execution target differs from its submission.")
+                        raise MalformedCall("Job execution target differs from its submission.")
                     job["data"].pop("placement", None)
                     job["data"].pop("placement_detail", None)
                     payload = job["launch"]["payload"]
@@ -1212,28 +1212,28 @@ class Store:
                     evaluate = job["request"].startswith("evaluate:") and canonical_request is not None
                     input_path = "/inputs/subject" if evaluate else "/inputs/checkpoint"
                     if canonical_request is not None and not isinstance(canonical_request, dict):
-                        raise HostError("invalid_request", "Invalid canonical request binding.")
+                        raise MalformedCall("Invalid canonical request binding.")
                     if canonical_request is not None and (
                         payload.get("project_id"), payload.get("request_id")
                     ) != (job["project"], job["request"]):
-                        raise HostError("invalid_request", "Canonical launch identity differs from its job.")
+                        raise MalformedCall("Canonical launch identity differs from its job.")
                     for edge in job["edges"]:
                         completion = edge.get("authenticated_completion", False)
                         if type(completion) is not bool or (
                             completion and (edge["publication"] is not None or not allow_completion)
                         ):
-                            raise HostError("invalid_request", "Invalid authenticated completion edge.")
+                            raise MalformedCall("Invalid authenticated completion edge.")
                     try:
                         selected = requested_checkpoint_selection(job["request"], job["launch"])
                     except (OSError, ValueError, KeyError, TypeError) as exc:
-                        raise HostError("invalid_request", str(exc)) from exc
+                        raise Refused(StoreUnreadable(detail=str(exc))) from exc
                     checkpoint = canonical_request.get("checkpoint") if canonical_request is not None else None
                     if light:
                         if selected is not None and selected.producer_request is not None:
                             checkpoint = {"request_id": selected.producer_request}
                             input_path = f"/inputs/{selected.role}"
                         elif any(edge.get("authenticated_completion") for edge in job["edges"]):
-                            raise HostError("invalid_request", "Managed operations require an authored exact checkpoint edge.")
+                            raise MalformedCall("Managed operations require an authored exact checkpoint edge.")
                     checkpoint_parents = None
                     condition = None
                     best = isinstance(checkpoint, dict) and checkpoint.get("kind") == "best_rank"
@@ -1385,7 +1385,7 @@ class Store:
                             continue
                     elif best:
                         if not evaluate or job["continues"] is not None:
-                            raise HostError("invalid_request", f"{input_path}: Best requires an Evaluate subject.")
+                            raise MalformedCall(f"{input_path}: Best requires an Evaluate subject.")
                         if not self._best_edges_admitted(job, checkpoint, aliases):
                             results.append({
                                 "run_key": run_key, "job_id": None, "disposition": "rejected",
@@ -1395,7 +1395,7 @@ class Store:
                     elif evaluate and (
                         checkpoint is None or job["continues"] is not None or len(job["edges"]) != 1
                     ):
-                        raise HostError("invalid_request", f"{input_path}: Evaluate requires a Train subject.")
+                        raise MalformedCall(f"{input_path}: Evaluate requires a Train subject.")
                     source = None
                     if (
                         terminal is None and held is None and not admitted and start is None and not best
@@ -1404,7 +1404,7 @@ class Store:
                     ):
                         edges = [edge for edge in job["edges"] if edge.get("authenticated_completion")]
                         if len(edges) != 1 or not isinstance(checkpoint, dict):
-                            raise HostError("invalid_request", f"{input_path}: requires one authenticated checkpoint edge.")
+                            raise MalformedCall(f"{input_path}: requires one authenticated checkpoint edge.")
                         parent_id = edges[0]["job_id"]
                         checkpoint_parent = aliases.get(parent_id, parent_id)
                         checkpoint_parents = frozenset({checkpoint_parent})
@@ -1422,7 +1422,7 @@ class Store:
                             or (store_id is None and source_payload.get("manifest_root") != payload.get("manifest_root"))
                             or source_payload.get("canonical_request") is None
                         ):
-                            raise HostError("invalid_request", f"{input_path}: checkpoint edge differs from its canonical input.")
+                            raise MalformedCall(f"{input_path}: checkpoint edge differs from its canonical input.")
                         if selected is not None and selected.requires_catalog:
                             try:
                                 saved = set(_train_launch(source).saved_updates)
@@ -1458,7 +1458,7 @@ class Store:
                         and continues == record.get("continues")
                     ):
                         if self.continuation(attempt=continues) is not None:
-                            raise HostError("invalid_resume", "This run already has a continuation.")
+                            raise Refused(RunAlreadyResumed())
                     live = self._live_job(job["project"], job["request"], store_id)
                     matching = by_id if by_id is not None else live
                     different_target = matching is not None and (
@@ -1476,16 +1476,12 @@ class Store:
                             (by_id["project"], by_id["request"]) != (job["project"], job["request"])
                             or not self._shares_scope(by_id, job["project"], store_id)
                         ):
-                            raise HostError(
-                                "job_id_conflict", "Job id already names a different request."
-                            )
+                            raise MalformedCall("Job id already names a different request.")
                         if different_target or different_light_parents or _canonical_binding_conflicts(job["launch"], by_id["launch"], evaluate=evaluate) or (
                             checkpoint_parents is not None
                             and frozenset(self._parents(by_id["id"], pending_parents, completion=True)) != checkpoint_parents
                         ):
-                            raise HostError(
-                                "job_id_conflict", "Job id already names a different canonical binding."
-                            )
+                            raise MalformedCall("Job id already names a different canonical binding.")
                         job_id, disposition = by_id["id"], "admitted"
                     elif live is not None:
                         if different_target or different_light_parents or _canonical_binding_conflicts(
@@ -1508,9 +1504,7 @@ class Store:
                             })
                             continue
                         if job["continues"] is not None and live["continues"] != job["continues"]:
-                            raise HostError(
-                                "invalid_resume", "Another attempt of this request is already running."
-                            )
+                            raise Refused(AttemptAlreadyRunning())
                         job_id, disposition = live["id"], "attached"
                         if force_execution:
                             self.deferred.execute(self.get(job_id), occupied=live_drivers)
@@ -1544,11 +1538,9 @@ class Store:
                             "reason": None,
                         }
                     )
-            except HostError:
-                raise
             except Exception as error:
-                traceback.print_exc()
-                raise HostError("admission_failed", _admission_failure(item)) from error
+                error.add_note(_admission_failure(item))
+                raise
             for job in inserted:
                 self._bind_edges(job, aliases)
             for job_id, binding in ranked.items():
@@ -1589,7 +1581,7 @@ class Store:
         """
         reused = [item for item in items if item["job"] is None and item["disposition"] == "reused"]
         if any(item.get("terminal_reuse") is not None for item in reused) and not allow_completion:
-            raise HostError("invalid_request", "Terminal Evaluate reuse requires authenticated admission.")
+            raise MalformedCall("Terminal Evaluate reuse requires authenticated admission.")
         checked = [item for item in reused if item.get("checked_through") is not None]
         if not checked:
             return
@@ -1600,7 +1592,7 @@ class Store:
             view = self._success_view(root)
             store_id = view.store.read_store_id()
         except (OSError, ValueError) as error:
-            raise HostError("admission_changed", str(error)) from error
+            raise Refused(AdmissionChanged(detail=str(error))) from error
         changed = {cursor: self._requests_changed_after(cursor, project, store_id) for cursor in cursors}
         for item in checked:
             run = record.get("runs", {}).get(item["run_key"], {})
@@ -1613,11 +1605,11 @@ class Store:
                     else None
                 )
             except (KeyError, TypeError, ValueError) as error:
-                raise HostError("admission_changed", str(error)) from error
+                raise Refused(AdmissionChanged(detail=str(error))) from error
             if view.authored_ref(request) != ref:
-                raise HostError("admission_changed", "The current Store receipt changed.")
+                raise Refused(AdmissionChanged(detail="The current Store receipt changed."))
             if view.attempt_ref(attempt) != ref:
-                raise HostError("admission_changed", "The Store receipt differs from its admitted run.")
+                raise Refused(AdmissionChanged(detail="The Store receipt differs from its admitted run."))
             requests = changed[self._admission_position(item["checked_through"])]
             if requests and self._reads_any(requests, request, attempt, terminal):
                 self._recheck_reuse(view, root, store_id, project, request, ref, terminal, item["checked_through"])
@@ -1651,7 +1643,7 @@ class Store:
             if receipt.request.id != request:
                 raise ValueError("The Store receipt differs from its admitted run.")
         except (OSError, TypeError, ValueError, KeyError) as error:
-            raise HostError("admission_changed", str(error)) from error
+            raise Refused(AdmissionChanged(detail=str(error))) from error
         if terminal is not None:
             self._recheck_terminal_reuse(receipt, project, view, root, terminal)
         row = self.get(receipt.attempt)
@@ -1664,7 +1656,7 @@ class Store:
 
             difference = CurrentCheckpoints(self, view, project).compare(receipt, json.loads(row["launch"]))
             if difference is not None:
-                raise HostError("admission_changed", difference.detail)
+                raise Refused(AdmissionChanged(detail=difference.detail))
         self._require_admission_current({"project": project, "request": request, "store_id": store_id}, cursor)
 
     def _recheck_terminal_reuse(self, receipt, project: str, view, root: str, expected: TerminalReuse) -> None:
@@ -1684,13 +1676,13 @@ class Store:
             if not EvaluationSubjectValue.model_validate(bound.descriptor).matches_terminal_model(pin.model.content):
                 raise ValueError("The reused Evaluate binds a different Train model.")
         except (OSError, ValueError, KeyError, TypeError) as error:
-            raise HostError("admission_changed", str(error)) from error
+            raise Refused(AdmissionChanged(detail=str(error))) from error
 
     def _admission_position(self, checked_through: HostCursor) -> int:
         """The position an admission was decided at; a cursor the Host cannot answer from changed the decision."""
         position = self.position(checked_through)
         if position is None:
-            raise HostError("admission_changed", "The Host's event stream is not the one the admission read.")
+            raise Refused(AdmissionChanged(detail="The Host's event stream is not the one the admission read."))
         return position
 
     def _require_admission_current(self, job: dict | sqlite3.Row, checked_through: HostCursor | None) -> None:
@@ -1705,9 +1697,7 @@ class Store:
             (job["store_id"], job["project"], checked_through, job["request"]),
         ).fetchone()
         if settled:
-            raise HostError(
-                "admission_changed", f"Request {job['request']} succeeded during admission."
-            )
+            raise Refused(AdmissionChanged(detail=f"Request {job['request']} succeeded during admission."))
 
     def _parents(
         self, job_id: str, pending: Mapping[str, tuple[tuple[str, bool], ...]], *, completion: bool = False,
@@ -1731,13 +1721,13 @@ class Store:
         try:
             rule = BestRank.model_validate(checkpoint)
         except ValueError as error:
-            raise HostError("invalid_request", f"{path}: invalid Best subject: {error}") from error
+            raise MalformedCall(f"{path}: invalid Best subject: {error}") from error
         expected = {candidate.reference.request_id for candidate in rule.candidates}
         root = job["launch"]["payload"].get("manifest_root")
         if not isinstance(root, str) or not Path(root).is_absolute():
-            raise HostError("invalid_request", f"{path}: Best requires an explicit project store.")
+            raise MalformedCall(f"{path}: Best requires an explicit project store.")
         if any(not edge.get("authenticated_completion") for edge in job["edges"]):
-            raise HostError("invalid_request", f"{path}: a Best candidate's edge must be authenticated.")
+            raise MalformedCall(f"{path}: a Best candidate's edge must be authenticated.")
         admitted = True
         for edge in job["edges"]:
             parent = self.get(aliases.get(edge["job_id"], edge["job_id"]))
@@ -1745,7 +1735,7 @@ class Store:
                 admitted = False
                 continue
             if not self._shares_scope(parent, job["project"], job["store_id"]) or parent["request"] not in expected:
-                raise HostError("invalid_request", f"{path}: Best candidate edge differs from its canonical input.")
+                raise MalformedCall(f"{path}: Best candidate edge differs from its canonical input.")
             expected.remove(parent["request"])
         return admitted
 
@@ -1788,13 +1778,13 @@ class Store:
             from feedbax.persistence.train_job import read_train_job
 
             if continues not in (None, collected) or job["launch"]["warm_entrypoint"] != TRAINING_ENTRYPOINT:
-                raise HostError("invalid_resume", "Collected recovery must name the continued Train attempt.")
+                raise MalformedCall("Collected recovery must name the continued Train attempt.")
             try:
                 recovery = read_train_job(self._success_view(payload["manifest_root"]).store, collected)
                 if recovery.request.id != job["request"]:
                     raise ValueError("Collected recovery differs from the original Train request")
             except (OSError, ValueError, KeyError, TypeError) as error:
-                raise HostError("invalid_resume", str(error)) from error
+                raise Refused(CollectedAttemptUnreadable(detail=str(error))) from error
         if continues is not None:
             source = self.get(continues)
             if (
@@ -1802,9 +1792,7 @@ class Store:
                 or source["state"] not in TERMINAL_STATES
                 or (source["project"], source["request"]) != (job["project"], job["request"])
             ):
-                raise HostError(
-                    "invalid_resume", "The earlier job must be settled at the same request."
-                )
+                raise MalformedCall("The earlier job must be settled at the same request.")
             self.db.execute("UPDATE jobs SET continues=? WHERE id=?", (continues, job_id))
             if "run_key" in job["data"]:
                 self.append(source, "continued", {})
@@ -1842,7 +1830,7 @@ class Store:
                     ),
                 )
             except (ValueError, KeyError, TypeError, OSError) as error:
-                raise HostError("invalid_request", str(error)) from error
+                raise Refused(StoreUnreadable(detail=str(error))) from error
         for edge in job["edges"]:
             parent = aliases.get(edge["job_id"], edge["job_id"])
             publication = edge["publication"] or ""
@@ -1850,9 +1838,7 @@ class Store:
             source = self.get(parent)
             if completion:
                 if source is None or not self._shares_scope(source, job["project"], job["store_id"]):
-                    raise HostError(
-                        "invalid_request",
-                        "Completion requires an admitted producer in the same Store.",
+                    raise MalformedCall("Completion requires an admitted producer in the same Store.",
                     )
                 satisfied = False
             elif publication:
@@ -1875,17 +1861,15 @@ class Store:
                 (parent, job_id),
             ).fetchone()
             if cycle:
-                raise HostError("dependency_cycle", f"Job {job_id} has a cyclic dependency.")
+                raise MalformedCall(f"Job {job_id} has a cyclic dependency.")
             existing = self.db.execute(
                 "SELECT authenticated_completion FROM edges WHERE job=? AND parent=? AND publication=?",
                 (job_id, parent, publication),
             ).fetchone()
             if continues is not None and completion and existing is None:
-                raise HostError(
-                    "invalid_resume", "A continuation cannot add new completion inputs."
-                )
+                raise MalformedCall("A continuation cannot add new completion inputs.")
             if existing is not None and bool(existing[0]) != completion:
-                raise HostError("invalid_request", "Conflicting dependencies on the same producer.")
+                raise MalformedCall("Conflicting dependencies on the same producer.")
             self.db.execute(
                 """INSERT OR IGNORE INTO edges(job, parent, publication, satisfied, authenticated_completion)
                    VALUES (?,?,?,?,?)""",
@@ -2127,7 +2111,7 @@ class Store:
         addressed = None
         if attempt_addresses is not None:
             if (project := filters.get("project")) is None:
-                raise HostError("invalid_request", "Attempt addresses require one project.")
+                raise MalformedCall("Attempt addresses require one project.")
             addressed = self._attempt_addresses(project, *attempt_addresses)
         read = None
         if reading is not None:
@@ -2143,7 +2127,7 @@ class Store:
         if held_store is not None:
             snapshot["held"] = held_state(self.db, held_store)
         if checkpoint_objective_root is not None and not filters.get("job_id"):
-            raise HostError("invalid_request", "A checkpoint objective read needs one Evaluate attempt.")
+            raise MalformedCall("A checkpoint objective read needs one Evaluate attempt.")
         root = checkpoint_objective_root or checkpoint_progress_root
         if root is not None and filters.get("include_launch"):
             for job in snapshot["jobs"]:
@@ -2156,7 +2140,7 @@ class Store:
         if checkpoint_admission is not None:
             project = filters.get("project")
             if project is None:
-                raise HostError("invalid_request", "Checkpoint admission requires one project.")
+                raise MalformedCall("Checkpoint admission requires one project.")
             differences, producers, held, retained = self._project_checkpoints(
                 snapshot["jobs"], project, *checkpoint_admission,
                 include_producers=bool(filters.get("include_launch")),
@@ -2452,7 +2436,7 @@ class Store:
         release rule. Naming it again changes nothing."""
         row = self.get(job)
         if row is None or row["state"] != "succeeded":
-            raise HostError("invalid_request", f"Job {job} has no success to keep.")
+            raise MalformedCall(f"Job {job} has no success to keep.")
         outcome = json.loads(row["outcome"])
         ref = ContentObjectRef.model_validate(receipt)
         root = json.loads(row["launch"])["payload"]["manifest_root"]
@@ -2467,7 +2451,7 @@ class Store:
         except ValueError:
             earlier = None
         if kept.attempt != job or view.attempt_ref(job) != ref or earlier is None or earlier.attempt != job:
-            raise HostError("invalid_request", f"Receipt {ref.sha256} does not keep the success of job {job}.")
+            raise MalformedCall(f"Receipt {ref.sha256} does not keep the success of job {job}.")
         success = {"store_success": ref.model_dump(mode="json")}
         with self.db:
             self.db.execute(
@@ -2493,14 +2477,14 @@ class Store:
         with self.db:
             row = self.get(job_id)
             if row is not None and json.loads(row["launch"])["warm_entrypoint"] == LIGHT_ENTRYPOINT:
-                raise HostError("invalid_request", "Managed light edges require the exact producer to succeed.")
+                raise MalformedCall("Managed light edges require the exact producer to succeed.")
             updated = self.db.execute(
                 """UPDATE edges SET satisfied=1 WHERE job=? AND parent=? AND publication=?
                    AND NOT authenticated_completion""",
                 (job_id, edge["job_id"], edge["publication"] or ""),
             )
             if not updated.rowcount:
-                raise HostError("unknown_edge", f"Job {job_id} has no such dependency.")
+                raise MalformedCall(f"Job {job_id} has no such dependency.")
 
     def policy(self, *, compute: int | None = None, light: int | None = None) -> dict[str, int]:
         with self.db:
@@ -2508,7 +2492,7 @@ class Store:
                 if value is None:
                     continue
                 if type(value) is not int or not 1 <= value <= 64:
-                    raise HostError("invalid_request", "Slot capacity must be from 1 to 64.")
+                    raise MalformedCall("Slot capacity must be from 1 to 64.")
                 self.db.execute("UPDATE policy SET capacity=? WHERE slot=?", (value, slot))
         return dict(self.db.execute("SELECT slot, capacity FROM policy"))
 
@@ -2516,7 +2500,7 @@ class Store:
         """The bytes runs on this Host may use, after setting them to `limit` or, with `default`, back to the
         default; with the default and the machine's memory."""
         if limit is not None and (type(limit) is not int or limit <= 0 or default):
-            raise HostError("invalid_request", "Memory for runs must be a positive number of bytes.")
+            raise MalformedCall("Memory for runs must be a positive number of bytes.")
         with self.db:
             if default:
                 self.db.execute("DELETE FROM memory_limit")
@@ -2553,7 +2537,7 @@ class Store:
 
     def stop(self, job_ids: list[str], mode: str, *, service: bool = False) -> list[dict]:
         if mode not in ("checkpoint", "force") and not (service and mode == "interrupt"):
-            raise HostError("invalid_request", "Unknown stop mode.")
+            raise MalformedCall("Unknown stop mode.")
         strength = {None: 0, "checkpoint": 1, "interrupt": 2, "force": 3}
         results = []
         with self.db:
@@ -2701,12 +2685,12 @@ class Store:
         try:
             self._require_completion_store(attempt, manifest_root)
         except CompletionFileError as error:
-            raise HostError("checkpoint_unavailable", str(error)) from error
+            raise Refused(CheckpointUnreadable(detail=str(error))) from error
         path = [attempt]
         while path[-1]["continues"] is not None:
             ancestor = self.get(path[-1]["continues"])
             if ancestor is None or (ancestor["project"], ancestor["request"]) != (project, attempt["request"]):
-                raise HostError("checkpoint_unavailable", "The selected Train lineage is incomplete.")
+                raise Refused(CheckpointUnavailable())
             path.append(ancestor)
         read = self._completion_candidate(
             path[-1]["id"], CheckpointSelection(coordinates, requires_catalog=False), tip=job_id, observe=True,
@@ -2715,7 +2699,7 @@ class Store:
             checkpoint = read.binding["checkpoint_selection"]["members"][0]["checkpoint"]
             return completion_checkpoint(Path(manifest_root), checkpoint).model_dump(mode="json")
         if read.rejections:
-            raise HostError("checkpoint_unavailable", read.rejections[-1].message)
+            raise Refused(CheckpointUnreadable(detail=read.rejections[-1].message))
         return None
 
     def _series_closure(self, attempt: sqlite3.Row, path: tuple[sqlite3.Row, ...]) -> dict | None:
@@ -2753,8 +2737,9 @@ class Store:
                 current = None if current == anchor else row["continues"]
             if lineage[-1]["id"] != anchor:
                 raise ValueError("The Train attempt does not continue the selected anchor")
-        except RetainedAttemptElsewhere as error:
-            return _CompletionCandidate(None, {"code": error.code, "message": str(error)}, [])
+        except Refused as refused:
+            (refusal,) = refused.refusals
+            return _CompletionCandidate(None, {"code": refusal.code, "message": refusal.text()}, [])
         except (KeyError, OSError, ValueError) as error:
             return _CompletionCandidate(None, {"code": "dependency_corrupt", "message": str(error)}, [])
         lineage.reverse()
@@ -2926,7 +2911,7 @@ class Store:
                 qualification.train_request != producer["request"]
                 or qualification.evaluate_request != job["request"]
             ):
-                raise HostError("invalid_request", "Validation qualification differs from the admitted requests.")
+                raise MalformedCall("Validation qualification differs from the admitted requests.")
             if qualification.runtime != validation_runtime(source):
                 qualification = None
         placement = place_validation(

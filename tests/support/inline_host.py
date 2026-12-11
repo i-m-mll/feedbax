@@ -29,7 +29,8 @@ import sys
 import threading
 import time
 
-from feedbax.host import HostClient, HostError
+from feedbax.contracts.refusal import Refused
+from feedbax.host import HostClient
 from feedbax.host.daemon import Host
 from feedbax.host.delivery import Delivery, current_delivery, delivering
 from feedbax.host.executor import Executor
@@ -241,8 +242,8 @@ class InlineHost:
             try:
                 client.ping()
                 return
-            except HostError as error:
-                if error.code != "disconnected":
+            except Refused as error:
+                if error.refusals[0].code not in ("host_disconnected", "host_unanswered"):
                     return
                 if not self.running() or time.monotonic() >= deadline:
                     raise
@@ -301,8 +302,8 @@ def inline_host_at(root: Path, *, executor: Callable[[], Executor] | None = Inli
         if served.running():
             try:
                 rows = client.jobs()
-            except HostError as error:
-                if error.code not in ("session_fenced", "session_closing"):
+            except Refused as error:
+                if error.refusals[0].code not in ("session_fenced", "session_closing"):
                     raise
                 rows = []
             live = [job["id"] for job in rows if job["outcome"] is None]

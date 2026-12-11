@@ -27,7 +27,7 @@ from feedbax.contracts.refusal import (
 )
 from feedbax.desktop.control import Endpoint, bind_studio, call_control, call_ticket
 from feedbax.desktop.release import AppPaths, ServiceRuntime
-from feedbax.host import HostClient, HostError, require_matching_host
+from feedbax.host import HostClient, require_matching_host
 from feedbax.host.python import python_argv
 from feedbax.host.source import host_source
 from feedbax.process_state import IDLE_SECONDS
@@ -259,7 +259,7 @@ class Backends:
                     raise Refused(ServiceStopping())
                 try:
                     matching.result()
-                except HostError as error:
+                except Refused as error:
                     _LOG.warning("Project Host check failed: %s", error)
                     raise Refused(RunningServiceDiffers()) from error
             with timed("the backend's ticket"):

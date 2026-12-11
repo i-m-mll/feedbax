@@ -16,12 +16,13 @@ import sys
 
 import pytest
 
+from feedbax.contracts.refusal import Refused
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import Product
 from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.request_refs import ContentRef
 from feedbax.contracts.request_specs import AnalysisRequestSpec
-from feedbax.host.protocol import HostCursor, HostError, Job, Launch
+from feedbax.host.protocol import HostCursor, Job, Launch
 from feedbax.host.records import AdmissionItem, TerminalReuse
 from feedbax.host.store import Store
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -168,9 +169,9 @@ def test_an_event_on_one_results_request_or_producer_rechecks_that_result_alone(
             admitted = saved.admit(cursor)
             assert {item["disposition"] for item in admitted["items"]} == {"reused"}
         else:
-            with pytest.raises(HostError) as refused:
+            with pytest.raises(Refused) as refused:
                 saved.admit(cursor, **terminal)
-            assert refused.value.code == "admission_changed"
+            assert refused.value.refusals[0].code == "admission_changed"
     assert reads.keys() - {"refs"} == {saved.receipt("run-1")}
     with _reads(saved.blobs, monkeypatch) as reads:
         saved.admit(saved.cursor(), **terminal)
@@ -182,9 +183,9 @@ def test_a_reused_result_whose_receipt_was_replaced_is_refused(tmp_path):
     cursor = saved.cursor()
     replaced = {key: dict(run) for key, run in saved.runs.items()}
     replaced["run-2"]["reused_receipt"] = saved.runs["run-3"]["reused_receipt"]
-    with pytest.raises(HostError) as refused:
+    with pytest.raises(Refused) as refused:
         saved.admit(cursor, replaced)
-    assert refused.value.code == "admission_changed"
+    assert refused.value.refusals[0].code == "admission_changed"
     succeeded = saved.runs["run-1"]
     saved.queue("other", "analyze:other")
     with saved.host.db:
@@ -193,9 +194,9 @@ def test_a_reused_result_whose_receipt_was_replaced_is_refused(tmp_path):
     saved.queue("same", succeeded["request_id"])
     with saved.host.db:
         saved.host.finished(saved.host.get("same"), {"outcome": "succeeded"})
-    with pytest.raises(HostError) as refused:
+    with pytest.raises(Refused) as refused:
         saved.admit(cursor)
-    assert refused.value.code == "admission_changed"
+    assert refused.value.refusals[0].code == "admission_changed"
 
 
 def test_an_imported_packet_changes_no_result_that_a_reuse_could_have_read(tmp_path):

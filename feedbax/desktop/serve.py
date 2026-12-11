@@ -75,7 +75,7 @@ def working(host: HostClient, remote_runs: RemoteRunsOwner | None, folders: Iter
     """Whether a job needs this backend: a live remote session, or a live job at the home's Host of a project it has
     opened. The Host is asked in the background, so that the question neither keeps it alive nor starts it; a Host
     that does not answer runs no job."""
-    from feedbax.host import HostError
+    from feedbax.contracts.refusal import HostDisconnected, HostUnanswered, Refused
     from feedbax.host.protocol import LIVE_STATES
 
     if remote_runs is not None and remote_runs.live_sessions():
@@ -85,8 +85,8 @@ def working(host: HostClient, remote_runs: RemoteRunsOwner | None, folders: Iter
         return False
     try:
         jobs = host.jobs_snapshot(states=LIVE_STATES, start_host=False, background=True)["jobs"]
-    except HostError as error:
-        if error.code == "disconnected":
+    except Refused as refused:
+        if isinstance(refused.refusals[0], (HostDisconnected, HostUnanswered)):
             return False
         raise
     return any(job["project"] in projects for job in jobs)

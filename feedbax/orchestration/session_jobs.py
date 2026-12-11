@@ -25,7 +25,7 @@ from feedbax.contracts.request_refs import RequestId
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.host.plan_history import plan_run_key
 from feedbax.host import logs as host_logs
-from feedbax.host.protocol import LIVE_STATES, EventPage, HostCursor, HostError, StopMode
+from feedbax.host.protocol import LIVE_STATES, EventPage, HostCursor, StopMode
 from feedbax.host.records import JobsSnapshot
 from feedbax.jobs import JobConflict, JobService, attempt_evidence, resumed_run, take_custody
 from feedbax.orchestration.session import (
@@ -455,7 +455,7 @@ class ApprovedSessionRuns:
                     try:
                         session = self._attach(self.driver, session_id)
                         recovered = session._recover_submission(identity, delegated)
-                    except (HostError, OSError, SessionError, Refused):
+                    except (OSError, SessionError, Refused):
                         if any(resource.kind == "venue" and (
                             resource == record.venue or resource.intent == launch.intent
                         ) for resource in self.driver.inventory()):

@@ -179,7 +179,8 @@ if DIRECTORY:
                     request = {}
                 value = reply.get("value") if isinstance(reply, dict) else None
                 if isinstance(reply, dict) and isinstance(reply.get("error"), dict):
-                    error = reply["error"].get("code")
+                    failure = reply["error"]
+                    error = failure.get("defect") or ",".join(r.get("code", "") for r in failure.get("refusals", ()))
                 states = None
                 if isinstance(value, list):
                     states = [[v.get("id"), v.get("state")] for v in value if isinstance(v, dict) and "state" in v]

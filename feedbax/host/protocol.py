@@ -38,7 +38,7 @@ TRAINING_ENTRYPOINT = "feedbax.host.training_worker:main"
 EVALUATE_ENTRYPOINT = "feedbax.host.evaluate_worker:main"
 MANAGED_ENTRYPOINTS = frozenset({LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, EVALUATE_ENTRYPOINT})
 
-VERSION = 1
+VERSION = 2
 # The exit status of a Host process that found another Host holding its root.
 ROOT_HELD_EXIT = 75
 MAX_RPC_BYTES = 32 * 1024 * 1024
@@ -52,10 +52,16 @@ def can_resume_attempt(state: str, checkpoint: object, delivery: int) -> bool:
     )
 
 
-class HostError(RuntimeError):
-    def __init__(self, code: str, message: str):
-        super().__init__(message)
-        self.code = code
+class MalformedCall(Exception):
+    """A call the Host's protocol does not allow. It is its caller's defect, which the Host answers with a ref."""
+
+
+class HostDefect(Exception):
+    """The Host failed on a call: its answer is the ref under which the Host logged the cause."""
+
+    def __init__(self, ref: str):
+        super().__init__(f"The Host failed; host.log has defect {ref}.")
+        self.ref = ref
 
 
 @dataclass(frozen=True, slots=True)

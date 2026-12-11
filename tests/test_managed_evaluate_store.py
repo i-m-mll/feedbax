@@ -16,7 +16,7 @@ from feedbax.contracts.project import Project
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.contracts.store_check import CheckResult
 from feedbax.cli import main as cli_main
-from feedbax.host import HostError
+from feedbax.contracts.refusal import Refused
 from feedbax.jobs import JobService
 from feedbax.persistence.array_container import ArrayContainerError, ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -143,8 +143,8 @@ def test_accepted_saved_evaluate_recovers_committed_store_attempt(private_host, 
         def recovered():
             try:
                 return job_row(inline_host, attempt, "failed" if damage else "succeeded")
-            except HostError as error:
-                if error.code != "disconnected":
+            except Refused as error:
+                if error.refusals[0].code not in ("host_disconnected", "host_unanswered"):
                     raise
                 return None
 

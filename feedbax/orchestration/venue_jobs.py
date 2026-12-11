@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 
 from pydantic import TypeAdapter, ValidationError
 
-from feedbax.contracts.refusal import Refused
+from feedbax.contracts.refusal import Refused, SessionRefused
 from feedbax.project_files import ProjectFiles
 from feedbax._atomic import sync_parent_directories, write_bytes_atomic
 from feedbax._secure_fs import directory_open_flags, rename_no_replace
@@ -35,7 +35,8 @@ from feedbax.contracts.strict_json import strict_json_loads, strict_model_valida
 from feedbax.contracts.worker_environment import FORWARDED_KEYS
 from feedbax.host.client import HostClient
 from feedbax.host.io import private_directory
-from feedbax.host.protocol import HostError, SessionAccess
+from feedbax.host.errors import defect_reply, failure, refused_reply
+from feedbax.host.protocol import SessionAccess
 from feedbax.jobs import JobService
 from feedbax.planner.compile_session import StepAt
 from feedbax.project_environment import WorkerRuntime
@@ -97,10 +98,7 @@ class VenueJobs:
         call = _Admission(delegation=request, token=token, access=access, placement=placement)
         reply = strict_json_loads(self.connection.run(argv, call.model_dump_json().encode()))
         if "error" in reply:
-            error = reply["error"]
-            if error["code"] == "invalid_admission":
-                raise SessionError(error["message"])
-            raise HostError(error["code"], error["message"])
+            raise failure(reply["error"])
         return StudioJobSubmission.model_validate(reply["value"])
 
 
@@ -212,12 +210,14 @@ def main() -> None:
         call = strict_model_validate_json(_Admission, sys.stdin.buffer.read())
         result = _serve(args, call)
         reply = {"value": result.model_dump(mode="json")}
-    except HostError as error:
-        reply = {"error": {"code": error.code, "message": str(error)}}
+    except Refused as refused:
+        reply = refused_reply(refused)
     except ValidationError:
-        reply = {"error": {"code": "invalid_admission", "message": "Invalid venue admission request."}}
-    except (SessionError, Refused, OSError, ValueError) as error:
-        reply = {"error": {"code": "invalid_admission", "message": str(error)}}
+        reply = refused_reply(Refused(SessionRefused(detail="Invalid venue admission request.")))
+    except (SessionError, OSError, ValueError) as error:
+        reply = refused_reply(Refused(SessionRefused(detail=str(error))))
+    except Exception as error:
+        reply = defect_reply(error, "a venue admission")
     print(json.dumps(reply))
 
 

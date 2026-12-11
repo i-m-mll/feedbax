@@ -21,8 +21,9 @@ from pathlib import Path
 import psutil
 import pytest
 
+from feedbax.contracts.refusal import Refused
 from feedbax.contracts.jobs import StudioActivityJob
-from feedbax.host import AdmissionItem, Edge, HostClient, HostError, Job, Launch
+from feedbax.host import AdmissionItem, Edge, HostClient, HostDefect, Job, Launch
 from tests.support import minimal_worker
 from tests.support.application_registry import new_application_registry_bundle
 from tests.support.hang import HANG_SECONDS
@@ -190,9 +191,9 @@ def test_warm_entrypoint_reports_checkpoint_stop_and_typed_error(local_host, tmp
     independent = Job("independent", "project", "request", minimal_worker.launch(tmp_path))
     admit(local_host, "rerun", independent)
     wait_until(lambda: job_row(local_host, independent.id, "running"))
-    with pytest.raises(HostError) as refusal:
+    with pytest.raises(Refused) as refusal:
         admit(local_host, "resume", continued)
-    assert refusal.value.code == "invalid_resume"
+    assert refusal.value.refusals[0].code == "attempt_already_running"
     local_host.stop([independent.id], "checkpoint")
     wait_until(lambda: job_row(local_host, independent.id, "stopped"))
     admit(local_host, "resume", continued)
@@ -335,23 +336,24 @@ def test_host_that_dies_committing_a_terminal_commits_it_on_the_next_host(local_
 def test_admission_of_cyclic_dependencies_leaves_no_partial_jobs(local_host):
     a = run_job("a", "", edges=(Edge("b"),))
     b = run_job("b", "", edges=(Edge("a"),))
-    with pytest.raises(HostError, match="cyclic dependency"):
+    with pytest.raises(HostDefect):
         admit(local_host, "cycle", a, b)
     assert local_host.jobs() == []
     assert local_host.submissions(token="cycle") == []
     assert local_host.events(stream_start(local_host))["events"] == []
 
 
-def test_an_operation_that_cannot_read_its_store_answers_with_the_file_error(local_host, tmp_path, caplog):
+def test_an_operation_that_cannot_read_its_store_answers_with_a_defect_whose_cause_is_logged(local_host, tmp_path, caplog):
     """Caught: the Host closing the connection unanswered and unlogged when an operation met a file error, which a
     client reported as "host socket closed before a complete message" and as a Studio that is not running."""
     blocking = tmp_path / "blocking"
     blocking.write_text("")
-    with pytest.raises(HostError) as raised:
+    with pytest.raises(HostDefect) as raised:
         local_host.output_facts(project="p", manifest_root=str(blocking / "results"), requests=["train:t"])
-    assert raised.value.code == "io_failed"
-    assert str(blocking) in str(raised.value)
-    assert any(record.exc_info and record.name == "feedbax.host" for record in caplog.records)
+    assert any(
+        record.exc_info and raised.value.ref in record.getMessage() and str(blocking) in str(record.exc_info[1])
+        for record in caplog.records
+    )
     assert local_host.ping()["pid"] == os.getpid()
 
 
@@ -366,9 +368,9 @@ def test_admit_rechecks_success_after_service_snapshot(local_host):
         AdmissionItem("unrelated", unrelated),
         AdmissionItem("followup", followup, checked_through=initial_cursor),
     ]
-    with pytest.raises(HostError) as changed:
+    with pytest.raises(Refused) as changed:
         local_host.admit("followup", items, record={})
-    assert changed.value.code == "admission_changed"
+    assert changed.value.refusals[0].code == "admission_changed"
     assert job_row(local_host, "unrelated") is None
     assert local_host.submissions(token="followup") == []
     # Explicit rerun is independent of the service's previously observed success.
@@ -399,9 +401,9 @@ def test_sigterm_ends_the_host_without_waiting_for_a_warm_or_a_long_poll(tmp_pat
 
     def waiting():
         # A reply would mean the Host served the poll to its end before exiting.
-        with pytest.raises(HostError) as ended:
+        with pytest.raises(Refused) as ended:
             HostClient(client.root, interpreter=Path(sys.executable)).events(stream_start(client), wait=30)
-        assert ended.value.code == "disconnected"
+        assert ended.value.refusals[0].code in ("host_disconnected", "host_unanswered")
 
     def connections():
         return len(psutil.Process(pid).net_connections(kind="unix"))
@@ -491,11 +493,11 @@ def test_shutdown_raises_for_a_host_that_does_not_answer(tmp_path):
             listener.listen()
             with ThreadPoolExecutor(1) as pool:
                 pool.submit(lambda: listener.accept()[0].close())
-                with pytest.raises(HostError) as unanswered:
+                with pytest.raises(Refused) as unanswered:
                     HostClient(client.root, interpreter=Path(sys.executable)).shutdown()
         finally:
             client.address.unlink()
-    assert unanswered.value.code == "disconnected"
+    assert unanswered.value.refusals[0].code in ("host_disconnected", "host_unanswered")
 
 
 def test_shutdown_of_a_host_already_exiting_waits_for_it_to_exit(tmp_path):
@@ -742,6 +744,17 @@ def test_a_slow_admission_delays_only_the_writes_after_it(tmp_path, monkeypatch)
     assert _run_host(tmp_path, probe) == ("admit", ([], None), True, True, {})
 
 
+def test_a_malformed_call_is_a_defect_with_a_ref_and_its_cause_in_the_log(tmp_path, caplog):
+    """Caught: a call the protocol does not allow answered as a refusal carrying the exception's own text."""
+
+    async def probe(host, task):
+        return await asyncio.to_thread(_request, host, "events", after=None, projects=[], limit=0, wait=0)
+
+    (ref,) = _run_host(tmp_path, probe)["error"].values()
+    (logged,) = [record for record in caplog.records if ref in record.getMessage()]
+    assert "Invalid event limit" in str(logged.exc_info[1])
+
+
 def test_a_read_that_writes_fails(tmp_path, monkeypatch):
     from feedbax.host.store import Store
 
@@ -753,9 +766,9 @@ def test_a_read_that_writes_fails(tmp_path, monkeypatch):
 
     async def probe(host, task):
         failed = await asyncio.to_thread(_request, host, "submissions", id=None, token=None)
-        return failed["error"]["code"], await asyncio.to_thread(_request, host, "record_get", key="written")
+        return set(failed["error"]), await asyncio.to_thread(_request, host, "record_get", key="written")
 
-    assert _run_host(tmp_path, probe) == ("host_failed", {"value": None})
+    assert _run_host(tmp_path, probe) == ({"defect"}, {"value": None})
 
 
 def test_shutdown_ends_a_connection_accepted_before_its_handler_ran(tmp_path):

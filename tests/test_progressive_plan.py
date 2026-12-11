@@ -14,9 +14,10 @@ from urllib.parse import urlencode
 from fastapi.testclient import TestClient
 import pytest
 
+from feedbax.contracts.refusal import HostDidNotStart, HostDisconnected, Refused
 from feedbax import project_folder
 from feedbax.contracts.jobs import StudioPlanCheckFailed, StudioPlanStepChecked, StudioPlanStructure
-from feedbax.host import HostClient, HostError
+from feedbax.host import HostClient
 from feedbax.contracts.project import Project
 from feedbax.planner import collection
 from feedbax.planner.collection import collect_less_often
@@ -152,7 +153,7 @@ def test_a_check_waiting_on_the_host_does_not_hold_the_application_open(tmp_path
             return read(self, *args, **kwargs)
         waiting.set()
         assert closed.wait(HANG_SECONDS)
-        raise HostError("disconnected", "The Host client closed.")
+        raise Refused(HostDisconnected())
 
     def closing(self) -> None:
         closed.set()
@@ -178,7 +179,7 @@ def test_a_failed_check_names_its_steps_and_the_next_request_checks_them_again(t
     check = ProjectPlanService._check_steps
 
     def unavailable(*_args, **_kwargs):
-        raise HostError("unavailable", "The Host is not running.")
+        raise Refused(HostDidNotStart())
 
     monkeypatch.setattr(ProjectPlanService, "_check_steps", unavailable)
     with TestClient(open_in_place(tmp_path, folder)) as client:
@@ -195,7 +196,7 @@ def test_a_failed_check_names_its_steps_and_the_next_request_checks_them_again(t
                     assert not isinstance(event, StudioPlanStepChecked)
                     if isinstance(event, StudioPlanCheckFailed):
                         failed |= {(step.variant, step.step_id): event.code for step in event.steps}
-        assert set(failed.values()) == {"unavailable"} and "step_checks" not in runs
+        assert set(failed.values()) == {"host_did_not_start"} and "step_checks" not in runs
         monkeypatch.setattr(ProjectPlanService, "_check_steps", check)
         with subscribed_steps(client.app.state.project_folders.step_events, [project], arrived.set) as events:
             again = answered(client.get(f"{url}/train-runs", params={"revision": revision}))
@@ -334,7 +335,7 @@ def test_a_window_receives_a_compiles_plan_events_while_the_host_is_refused(tmp_
     saved_project(SMALL, folder)
 
     def unavailable(*_args, **_kwargs):
-        raise HostError("unavailable", "The Host is not running.")
+        raise Refused(HostDidNotStart())
 
     monkeypatch.setattr(ProjectPlanService, "_check_steps", unavailable)
     with TestClient(open_in_place(tmp_path, folder)) as client:
@@ -357,5 +358,5 @@ def test_a_window_receives_a_compiles_plan_events_while_the_host_is_refused(tmp_
         (frame.data["step"]["variant"], frame.data["step"]["step_id"]) for frame in frames if frame.event == "plan_step"
     }
     assert len(compiled) == SMALL
-    assert {frame.data["code"] for frame in frames if frame.event == "plan_check_failed"} == {"unavailable"}
+    assert {frame.data["code"] for frame in frames if frame.event == "plan_check_failed"} == {"host_did_not_start"}
     assert not [thread for thread in threading.enumerate() if thread.name == "studio-job-activity"]
