@@ -19,6 +19,7 @@ from feedbax.contracts.loaded_model import ImportedModelProvenance
 from feedbax.contracts.receipt_validity import ReceiptValidity, VersionNotice
 from feedbax.contracts.project import StepKind
 from feedbax.contracts.request_refs import RequestKind
+from feedbax.contracts.studio_api import TrainingTrajectoryPayload
 from feedbax.contracts.train_guard import GuardViolation
 from feedbax.contracts.model_origin import ModelOrigin, ModelProductKey
 from feedbax.contracts.project_inputs import NonemptyText, ProjectName, SelectedAxisValueProblem, StepReference, SubsetTerms
@@ -1390,6 +1391,21 @@ class StudioTrainMetricHistory(StrictModel):
     def _intervals(self) -> StudioTrainMetricHistory:
         validate_cross_field_refinements("StudioTrainMetricHistory", self)
         return self
+
+
+class StudioJobFrame(StrictModel):
+    """A Train attempt's latest frame: the trajectory of one sampled trial at an update. `job_id` made it: the attempt
+    asked for, or the nearest attempt it continues that has a frame."""
+
+    job_id: str
+    completed_updates: int = Field(ge=0)
+    trajectory: TrainingTrajectoryPayload
+
+
+class StudioRunFrame(StrictModel):
+    """The frame a run's scene shows; none before its lineage's first."""
+
+    frame: StudioJobFrame | None
 
 
 class StudioEventWatermark(StrictModel):

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from feedbax._secure_fs import directory_operation
-from feedbax.host import memory, progress
+from feedbax.host import frames, memory, progress
 from feedbax.host.delivery import current_delivery
 
 if TYPE_CHECKING:
@@ -797,6 +797,7 @@ def _run(
         if resume is not None and launch.collected_resume is None:
             events.checkpoint = resume
         frame_rollout = _FrameRollout(execution, observation_key)
+        frame_path = current_delivery().frame
         events.phase("running")
         evaluate_checkpoint = None
         if current_delivery().live_evaluate is not None:
@@ -892,9 +893,10 @@ def _run(
             if completed == last_frame or completed == start_boundary:
                 return
             retained = frame_rollout(replica_value(state.model, 0), completed)
-            events.append("frame", {"completed_updates": completed, "trajectory": {
+            frames.write(frame_path, completed, {
                 "n_steps": execution.task.n_steps, "outputs": {name: value.tolist() for name, value in retained.items()},
-            }})
+            })
+            events.append("frame", {"completed_updates": completed})
             last_frame = completed
 
         delta = MetricDelta(

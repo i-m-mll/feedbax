@@ -259,6 +259,11 @@ export function fetchTrainMetricHistory(project: string, jobId: string, interval
   return readContract(`/api/jobs/${encodeURIComponent(jobId)}/training-metrics?${query}`, 'StudioTrainMetricHistory', { signal });
 }
 
+/** A Train attempt's latest frame, or that of the nearest attempt it continues; none before the first. */
+export function fetchStudioJobFrame(jobId: string, signal?: AbortSignal) {
+  return readContract(`/api/jobs/${encodeURIComponent(jobId)}/frame`, 'StudioRunFrame', { signal });
+}
+
 export function fetchStudioJobs(signal?: AbortSignal) {
   return readContract('/api/jobs', 'StudioJobSnapshot', { signal });
 }

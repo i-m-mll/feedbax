@@ -11,6 +11,7 @@ import {
 import { skipToken, useQueries, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import {
   acknowledgeStudioJob,
+  fetchStudioJobFrame,
   fetchStudioJobHistory,
   fetchStudioJobs,
   fetchTrainMetricHistory,
@@ -18,7 +19,9 @@ import {
   stopStudioJobs,
   warmStudioWorkers,
 } from '@/api/jobs';
-import type { StudioActivityJob, StudioJobEvent, StudioJobSnapshot, StudioTrainMetricHistory } from '@/generated/studioContracts';
+import type {
+  StudioActivityJob, StudioJobEvent, StudioJobSnapshot, StudioRunFrame, StudioTrainMetricHistory,
+} from '@/generated/studioContracts';
 import { studioFormat, studioName, studioRunStatus, studioStep } from '@/components/activity/studioVocabulary';
 import type { StudioJobCommand, StudioJobMessage, StudioJobPort } from '@/jobs/studioJobConnection';
 import { openJobPort } from '@/jobs/studioJobStream';
@@ -26,6 +29,8 @@ import { serviceDidNotRespond, serviceResponded, streamChanged } from '@/api/con
 
 const jobsKey = ['studio-jobs'] as const;
 const historyKey = (projectId: string | null) => ['studio-job-history', projectId] as const;
+const framesKey = ['studio-job-frame'] as const;
+const frameKey = (jobId: string) => [...framesKey, jobId] as const;
 const eventSource = (venue: StudioJobEvent['venue']) => venue
   ? JSON.stringify([venue.session_id, venue.stream_id]) : 'local';
 
@@ -92,6 +97,7 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
 
     function apply(event: StudioJobEvent) {
       const { activity, unreadable } = event;
+      if (event.kind === 'frame' && !event.venue) void cache.invalidateQueries({ queryKey: frameKey(event.job_id), exact: true });
       if ((activity || unreadable) && ownsSnapshot && !event.venue) {
         cache.setQueryData<StudioJobSnapshot>(jobsKey, (snapshot) => {
           if (!snapshot || event.cursor <= snapshot.cursor) return snapshot;
@@ -136,6 +142,8 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
         }) : await fetchStudioJobs(boundary.signal);
         if (current !== generation) return;
         through = snapshot.cursor;
+        // A frame notice may have been missed while the stream was away.
+        void cache.invalidateQueries({ queryKey: framesKey });
         announcedThrough = through;
         announce(snapshot.jobs, initialSnapshot);
         initialSnapshot = false;
@@ -320,6 +328,15 @@ export function useStudioUnreadableJobs() {
 
 export function useStudioJobHistory(projectId: string | null) {
   return useQuery<StudioJobEvent[]>({ queryKey: historyKey(projectId), queryFn: skipToken });
+}
+
+/** The latest frame of a Train attempt's lineage, read again on the attempt's `frame` notice. */
+export function useStudioJobFrame(jobId: string) {
+  return useQuery<StudioRunFrame>({
+    queryKey: frameKey(jobId),
+    queryFn: ({ signal }) => fetchStudioJobFrame(jobId, signal),
+    staleTime: Infinity,
+  });
 }
 
 /** The intervals a completed Train's retained metric history is read in: the resolution its chart draws. */
