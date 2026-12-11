@@ -103,11 +103,11 @@ class CurrentCheckpoints:
                 if (before := bound_updates(self.view.store, bound)) is None:
                     continue
                 try:
-                    checkpoint = (launch["payload"].get("canonical_request") or {}).get("checkpoint")
-                    if isinstance(checkpoint, dict) and checkpoint.get("kind") == "best_rank":
-                        after = self._best(BestRank.model_validate(checkpoint))
+                    reader = launch_checkpoint(receipt.request.id, launch["payload"])
+                    if reader is not None and isinstance(reader[1], BestRank):
+                        after = self._best(reader[1])
                     elif (
-                        (reader := launch_checkpoint(receipt.request.id, launch["payload"])) is not None
+                        reader is not None
                         and (read := checkpoint_read(reader[1])) is not None and isinstance(read.items, Updates)
                     ):
                         after = self._updates(read, gaps=series_gaps(reader[1]))

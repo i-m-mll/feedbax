@@ -98,15 +98,15 @@ def test_split_and_merge_keep_a_broken_analyze_input_and_the_readable_operations
 
     moved = _command(client, {"kind": "split", "member": "analyze", "elements": ["profile"]})
     card = moved["member"]
-    assert moved["snapshot"]["project"]["steps"][card]["inputs"]["missing_role"] == [
+    assert _snapshot(client)["project"]["steps"][card]["inputs"]["missing_role"] == [
         {"step": "missing_evaluate"},
     ]
     assert any(placed(item, "step") == card and placed(item, "path") == "inputs.missing_role" for item in moved["problems"])
     merged = _command(client, {"kind": "merge", "member": "analyze", "others": [card]})
-    assert merged["snapshot"]["project"]["steps"]["analyze"]["inputs"]["missing_role"] == [
+    assert _snapshot(client)["project"]["steps"]["analyze"]["inputs"]["missing_role"] == [
         {"step": "missing_evaluate"},
     ]
-    revision = merged["snapshot"]["revision"]
+    revision = merged["members"]["revision"]
     response = client.post(f"{URL}/authoring/analyze", json={
         "revision": revision,
         "key": {"variant": "default", "step": "analyze", "row": "default"},

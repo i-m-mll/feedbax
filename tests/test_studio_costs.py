@@ -1809,6 +1809,14 @@ class _Machines:
             version=0, catalog_version=0, catalog=ExecutionTargets(default="local", targets=()),
             machines=[], queued=[], openings=[], cursors=[], held=[],
         )
+        self.venue_events: list = []
+
+    def venue_history(self, stream, *, after: int, through: int, projects):
+        from feedbax.contracts.jobs import StudioJobEventHistory
+
+        return StudioJobEventHistory(
+            cursor=through, events=[event for event in self.venue_events if event.project_id in projects],
+        )
 
     def state(self, after: int | None = None):
         return None if after == self.document.version else self.document
@@ -1882,6 +1890,44 @@ def test_a_machines_change_reads_only_the_statuses_of_the_request_it_changed_wha
             remote.refresh()
             wait_until(lambda: reads and _drained(client))
             assert {request for requests, _ in reads for request in requests} == {run.request_id}, name
+
+
+def test_a_venue_event_reads_the_statuses_of_its_requests_holders_and_readers_and_no_other_whatever_the_project(
+    tmp_path, monkeypatch, inline_host,
+):
+    """Caught: a venue's event for a shown request leaves the statuses of the steps that hold or read it as they were
+    until a window reads its whole plan; or it reads statuses of requests whose steps neither hold nor read it, in
+    proportion to the rest of the project. Varies the rest of the project."""
+    from uuid import uuid4
+
+    from feedbax.contracts.jobs import StudioJobEvent, StudioVenueCursor
+    from tests.support.checked_runs import requested_train_runs
+
+    for name, steps in {"small": SMALL, "rest of the project": LARGE}.items():
+        machines = _Machines()
+        with _status_reads(monkeypatch, inline_host) as reads, studio(tmp_path / name.replace(" ", "-"), steps, machines) as (
+            client, _, revision,
+        ):
+            project = client.get(URL).json()["project_id"]
+            assert client.get("/api/jobs", params={"project": project}).status_code == 200
+            requested_train_runs(client, project, revision)
+            wait_until(lambda: _drained(client))
+            plan = client.app.state.project_folders.read_plan(project, revision=revision).plan
+            (run,) = (run for run in plan.runs if run.key.step == "evaluate-0")
+            closure = [at for at in plan.steps if ("default", "evaluate-0") in plan.closure(at)]
+            expected = {run.request_id for run in plan.runs_of(closure)} | {
+                node.request_id for node in plan.light_requests_of(closure).values()
+            }
+            machines.venue_events = [StudioJobEvent(
+                cursor=1, job_id="venue-job", project_id=project, request_id=run.request_id, kind="terminal", data={},
+            )]
+            remote = client.app.state.remote_runs
+            remote.refresh()
+            reads.clear()
+            machines.move(cursors=[StudioVenueCursor(session_id=uuid4(), stream_id="stream", cursor=1)])
+            remote.refresh()
+            wait_until(lambda: expected <= {request for requests, _ in reads for request in requests} and _drained(client))
+            assert {request for requests, _ in reads for request in requests} == expected, name
 
 
 @contextmanager

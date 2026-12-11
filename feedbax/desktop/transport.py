@@ -539,11 +539,11 @@ class DesktopTransport:
         if scope["type"] == "websocket":
             await send({"type": "websocket.close", "code": 1013})
         else:
-            await refused_response(Refused(WindowMustReconnect()), status=503, headers=_BROWSER_HEADERS)(scope, receive, send)
+            await refused_response(Refused(WindowMustReconnect()), headers=_BROWSER_HEADERS)(scope, receive, send)
 
     @staticmethod
     async def _deny(scope, receive, send) -> None:
         if scope["type"] == "websocket":
             await send({"type": "websocket.close", "code": 1008})
         else:
-            await refused_response(Refused(DesktopUnauthorised()), status=403, headers=_BROWSER_HEADERS)(scope, receive, send)
+            await refused_response(Refused(DesktopUnauthorised()), headers=_BROWSER_HEADERS)(scope, receive, send)

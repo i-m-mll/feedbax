@@ -28,7 +28,7 @@ from feedbax.contracts.refusal import (
     NoSuchOutput, OutputUnreadable, ProducerChanged, ProducerHasNoResult, Refusal, UpdateNotSaved,
 )
 from feedbax.contracts.request_refs import (
-    ContentRef, LastMember, Name, ProductRef, RequestId, UpdateSeriesMember, is_synthesized_model_product,
+    BestRank, ContentRef, LastMember, Name, ProductRef, RequestId, UpdateSeriesMember, is_synthesized_model_product,
 )
 from feedbax.contracts.rollout import ResolvedRolloutMember
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -346,14 +346,15 @@ def checkpoint_read(reference: object) -> Read | None:
     return None
 
 
-def launch_checkpoint(request: RequestId, payload: Mapping[str, Any]) -> tuple[Name, ProductRef] | None:
+def launch_checkpoint(request: RequestId, payload: Mapping[str, Any]) -> tuple[Name, ProductRef | BestRank] | None:
     """The input role and reference by which a reader's launch names a Train's checkpoints: an Evaluate's subject from
-    its typed binding, an Analyze's exact checkpoint input from its stored request; None for any other."""
+    its typed binding, of whatever type, an Analyze's exact checkpoint input from its stored request; None for any
+    other."""
     if request.startswith("evaluate:") and payload.get("canonical_request") is not None:
         from feedbax.persistence.canonical_evaluate import EvaluationRequestBinding
 
         reference = EvaluationRequestBinding.model_validate(payload["canonical_request"]).checkpoint
-        return ("subject", reference) if isinstance(reference, ProductRef) else None
+        return ("subject", reference) if reference is not None else None
     if request.startswith("analyze:") and "request" in payload:
         from feedbax.contracts.effective_success import exact_model_checkpoint_input
         from feedbax.persistence.stored_request import read_stored_request

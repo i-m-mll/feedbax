@@ -30,13 +30,11 @@ def kind_of(refusals: Sequence[Refusal]) -> RefusalKind:
     return next(kind for kind in _PRECEDENCE if any(refusal.kind == kind for refusal in refusals))
 
 
-def refused_response(
-    refused: Refused, *, status: int | None = None, headers: Mapping[str, str] | None = None,
-) -> JSONResponse:
-    """``refused`` as its body, with the status of its kind unless the caller states one."""
+def refused_response(refused: Refused, *, headers: Mapping[str, str] | None = None) -> JSONResponse:
+    """``refused`` as its body, with the status of its kind."""
     return JSONResponse(
         {"refusals": [refusal.model_dump(mode="json") for refusal in refused.refusals]},
-        status_code=STATUS[kind_of(refused.refusals)] if status is None else status, headers=_NO_STORE | (headers or {}),
+        status_code=STATUS[kind_of(refused.refusals)], headers=_NO_STORE | (headers or {}),
     )
 
 

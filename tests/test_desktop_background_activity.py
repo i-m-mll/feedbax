@@ -104,8 +104,8 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
         assert control.post("/_desktop/ticket", json={"activity": True, "project_id": "reach"}).status_code == 422
         exchange(browser, {"project_id": "reach"})
         denied = browser.get(ACTIVITY, headers=origin)
-        assert denied.status_code == 403 and [item["code"] for item in denied.json()["refusals"]] == ["desktop_unauthorised"]
-        assert browser.post(f"{ACTIVITY}/stop", headers=origin, json={"mode": "force"}).status_code == 403
+        assert denied.status_code == 422 and [item["code"] for item in denied.json()["refusals"]] == ["desktop_unauthorised"]
+        assert browser.post(f"{ACTIVITY}/stop", headers=origin, json={"mode": "force"}).status_code == 422
 
         hold = tmp_path / "release"
         gate = run_job("unrelated", held_until_released(hold))

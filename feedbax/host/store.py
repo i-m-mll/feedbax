@@ -1264,7 +1264,7 @@ class Store:
                             raise MalformedCall("Managed operations require an authored exact checkpoint edge.")
                     checkpoint_parents = None
                     condition = None
-                    best = isinstance(checkpoint, dict) and checkpoint.get("kind") == "best_rank"
+                    best = reader is not None and isinstance(reader[1], BestRank)
                     start = canonical_request.get("start") if canonical_request is not None and not evaluate else None
                     job["data"].pop("checkpoint_source", None)
                     if job["continues"] is not None and (continued := self.get(job["continues"])) is not None and (
@@ -3162,17 +3162,18 @@ class Store:
                     continue
                 anchor = edge["parent"]
                 launch = json.loads(job["launch"])
-                checkpoint = (launch["payload"].get("canonical_request") or {}).get("checkpoint")
-                if isinstance(checkpoint, dict) and checkpoint.get("kind") == "best_rank":
+                evaluate = job["request"].startswith("evaluate:")
+                reader = launch_checkpoint(job["request"], launch["payload"]) if evaluate else None
+                if reader is not None and isinstance(reader[1], BestRank):
                     if job["id"] not in best_processed:
                         self._resolve_best(job, launch["payload"])
                         best_processed.add(job["id"])
                     continue
-                if not job["request"].startswith("evaluate:") or json.loads(job["data"]).get("placement") != "live":
+                if not evaluate or json.loads(job["data"]).get("placement") != "live":
                     self._resolve_checkpoint_edge(job, anchor, launch["payload"])
                     continue
                 try:
-                    selection = CheckpointSelection.of(launch_checkpoint(job["request"], launch["payload"])[1])
+                    selection = CheckpointSelection.of(reader[1])
                 except (CompletionFileError, OSError, KeyError, TypeError, ValueError) as error:
                     self.finished(job, {
                         "outcome": "blocked",
@@ -3295,10 +3296,10 @@ class Store:
 
                 try:
                     store = self._success_view(payload["manifest_root"]).store
-                    subject = request["checkpoint"]
+                    reader = launch_checkpoint(row["request"], payload)
                     producer = (
-                        exact_evaluation_subject(BestRank.model_validate(subject), binding, store=store).request_id
-                        if subject.get("kind") == "best_rank" else subject["request_id"]
+                        exact_evaluation_subject(reader[1], binding, store=store).request_id
+                        if reader is not None and isinstance(reader[1], BestRank) else request["checkpoint"]["request_id"]
                     )
                     read_terminal_train_subject(store, TerminalTrainSubject.model_validate(binding["terminal"]), producer)
                 except (OSError, TypeError, ValueError, KeyError) as error:

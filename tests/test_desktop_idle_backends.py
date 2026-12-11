@@ -132,7 +132,7 @@ def test_each_holder_alone_keeps_a_backend_and_with_none_it_ends_and_refuses_pag
         job[0] = False
         assert backend.end_unused() == {"ended": True}
         ended = backend.browser.get("/api/ping")
-        assert ended.status_code == 503 and [item["code"] for item in ended.json()["refusals"]] == ["window_must_reconnect"]
+        assert ended.status_code == 409 and [item["code"] for item in ended.json()["refusals"]] == ["window_must_reconnect"]
 
 
 def _project(sources: Path, name: str) -> ProjectFolderLocation:

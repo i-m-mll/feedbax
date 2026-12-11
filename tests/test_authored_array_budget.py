@@ -75,7 +75,7 @@ def test_model_edit_accepts_256_scalars_and_refuses_289_at_the_matrix_field(stud
     saved = model.read_bytes()
     assert json.loads(saved)["payload"]["interior"]["components"]["plant"]["fields"]["A"] == _matrix(16, 0.5)
 
-    refused = edit(accepted["snapshot"], _matrix(17))
+    refused = edit(client.get(_URL).json(), _matrix(17))
     (refusal,) = refused["refusals"]
     assert (refusal["code"], refusal["at"]["part"]["member"]) == ("model_edit_refused", address)
     _budget_problem(refusal["detail"], "documents/model.json", "/payload/interior/components/plant/fields/A")
