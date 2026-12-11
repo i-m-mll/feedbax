@@ -1343,9 +1343,11 @@ class StudioTrainMetricSeries(StrictModel):
 
 class StudioTrainMetricHistory(StrictModel):
     """Checkpoint-bounded intervals of a successful Train attempt's retained metrics, its declared metrics in the
-    order Studio shows them."""
+    order Studio shows them. ``attempt_start`` is the update the attempt started from; the history begins at its
+    segment's start, before that update when the attempt resumed an earlier one."""
 
     job_id: str
+    attempt_start: int = Field(ge=0)
     start_exclusive: int = Field(ge=0)
     ends: list[int] = Field(min_length=1)
     metrics: list[StudioTrainMetricSeries]

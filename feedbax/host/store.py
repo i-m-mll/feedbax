@@ -760,6 +760,12 @@ class Store:
             if self.get(job_id)["train_entry_error"] is not None:
                 self._advance_train_entry(row)
             self.finished(row, outcome)
+            if "store_success" in outcome and self._is_managed_launch(row, TRAINING_ENTRYPOINT):
+                # The receipt's metric history holds what these rows copied, up to its last update.
+                self.db.execute(
+                    "DELETE FROM events WHERE job=? AND kind='progress' AND json_extract(data, '$.completed') <= ?",
+                    (job_id, outcome["completion"]["checkpoint"]["completed_updates"]),
+                )
             return
         self.append(row, kind, data)
 

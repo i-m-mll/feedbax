@@ -6886,6 +6886,7 @@ export type StudioTrainCheckpointSource = {
 
 export type StudioTrainMetricHistory = {
   "job_id": string;
+  "attempt_start": number;
   "start_exclusive": number;
   "ends": Array<number>;
   "metrics": Array<StudioTrainMetricSeries>;
@@ -19458,6 +19459,7 @@ export const StudioTrainCheckpointSourceSchema: z.ZodType<StudioTrainCheckpointS
 export const StudioTrainMetricHistorySchema: z.ZodType<StudioTrainMetricHistory> = z.lazy(() =>
   z.object({
     "job_id": z.string(),
+    "attempt_start": z.number().int().safe().min(0),
     "start_exclusive": z.number().int().safe().min(0),
     "ends": z.array(z.number().int().safe()).min(1),
     "metrics": z.array(StudioTrainMetricSeriesSchema),

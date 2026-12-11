@@ -509,6 +509,17 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(inline_host
     assert bound["data"] == child_running["edges"][0]["binding"]
     resumed_checkpoint = _checkpoint(child_done)
     assert child_success.receipt.recovery.transaction_id == child_checkpoint.transaction_id
+    # Caught: a resumed attempt's chart starting where its history does, or where its deleted progress rows did.
+    for attempt, start in (
+        (prefix_resume.job_id, stopped_prefix["outcome"]["checkpoint"]["completed_updates"]),
+        (resumed.job_id, child_checkpoint.clock.completed_updates),
+    ):
+        history = jobs.read_train_metric_history(store=reviewed.store_path, job_id=attempt, intervals=256)
+        assert (history["start_exclusive"], history["attempt_start"]) == (0, start)
+        assert not [
+            event for event in inline_host.events(stream_start(inline_host), projects=(project,))["events"]
+            if event["job_id"] == attempt and event["kind"] == "progress"
+        ]
     gate.undo()
     uninterrupted = jobs.admit_plan(folders, reviewed, run_keys=(child,), token=token("control"))
     (control_item,) = uninterrupted.items
