@@ -81,7 +81,7 @@ from feedbax.web.api.projects import _project_response
 from feedbax.web.services.job_activity import HostEvent, JobActivity, studio_cursor
 from feedbax.web.services.plan_step_events import PlanStepEvent
 from feedbax.web.services.project_plan import (
-    ProjectPlanService, admit_run_selection, saved_resumed_run, saved_step_guards,
+    ProjectPlanService, admit_run_selection, saved_step_guards,
 )
 from feedbax.web.services.remote_runs import ProjectRemoteRuns
 from feedbax.web.services.result_keeping import ResultKeeping, kept_results
@@ -545,7 +545,7 @@ def resume_job(project_id: ProjectName, job_id: str, body: StudioJobResumeReques
     remote = request.app.state.remote_runs
     folders = request.app.state.project_folders
     key = RunKey(body.run.variant, body.run.step, body.run.row)
-    run = saved_resumed_run(folders, project_id, key)
+    run = request.app.state.side_runs.resumed_run(project_id, key, job_id)
     guards = saved_step_guards(folders)(run.project, key.step)
     resumed = (
         remote.resume(_jobs(request), run, job_id, body.token, until=body.until, guards=guards) if remote is not None

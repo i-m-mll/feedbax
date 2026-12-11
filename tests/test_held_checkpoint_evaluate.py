@@ -14,6 +14,7 @@ from uuid import uuid4
 import numpy as np
 import pytest
 
+from feedbax.contracts.refusal import UpdateNotSaved
 from feedbax.contracts.execution_target import SessionTargetProfile
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import dump_text_project
@@ -141,8 +142,10 @@ def test_evaluate_reads_a_held_checkpoint_of_a_collected_train(private_host, tmp
         service = ProjectPlanService(folders, local_jobs)
         settled = service.read(project, revision=local.revision)
         assert settled.evaluations[by_step["held"].key].can_run
+        # Update 4 is still to come, but from a Train with no job here to wait on: refused as update_not_saved.
         unheld = launch(local_jobs, local, "unheld", "local-unheld")
-        assert unheld.disposition == "admitted", unheld.reason  # update 4 is still to come from the stopped Train
+        assert unheld.disposition == "rejected" and unheld.reason is not None
+        assert unheld.reason.endswith(UpdateNotSaved.template.format(updates=4, nearest=3)), unheld.reason
 
         train_request = by_step["train"].request_id
         database = Store(private_host.root / "host.sqlite")
@@ -181,6 +184,8 @@ def test_evaluate_reads_a_held_checkpoint_of_a_collected_train(private_host, tmp
         resumed = resume(local_jobs, local, train.job_id, token("local-resume"), guards=no_guards)
         terminal(private_host, resumed.job_id, "succeeded")
         assert settled_state(service, project, local, by_step["held"]) == "current"
+        unheld = launch(local_jobs, local, "unheld", "local-unheld-resumed")
+        assert unheld.disposition == "admitted", unheld.reason
         terminal(private_host, unheld.job_id, "succeeded")
 
 

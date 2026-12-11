@@ -25,13 +25,13 @@ from feedbax.contracts.step_kinds import STEP_KINDS
 from feedbax.contracts.store_closure import StoreClosureRef, read_store_closure_ref
 from feedbax.contracts.studio_project import StudioProjectPatchBatch
 from feedbax.host.plan_history import plan_run_key
-from feedbax.jobs import JobService, SideRunAdmission
+from feedbax.jobs import JobConflict, JobService, ResumedRun, SideRunAdmission, resumed_run
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.planner.project_plan import PlannedRun, ProjectPlan
 from feedbax.project_folder import PlanEdit, SettledProjectPlan
 from feedbax.studio.selection import StoredEdit
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
-from feedbax.web.services.project_plan import admit_run_selection, read_settled_project_plan
+from feedbax.web.services.project_plan import admit_run_selection, read_settled_project_plan, saved_resumed_run
 from feedbax.web.services.set_authoring import copied_runs
 from feedbax.web.services.trial_scope import preview_stored
 
@@ -201,6 +201,23 @@ class SideRuns:
         if created and all(item.disposition == "rejected" for item in own):
             self._remove(store, name)
         return submission
+
+    def resumed_run(self, project_id: str, key: RunKey, job_id: str) -> ResumedRun:
+        """The run a Resume of attempt ``job_id`` of row ``key`` continues as: when the attempt's job here is a side
+        run's, that side run compiled from its edit of the project as saved now; else the saved row."""
+        project = self.folders.project_id(project_id)
+        rows = [row for row in self.jobs.host.jobs(job_id=job_id) if row["project"] == project]
+        record_id = rows[0]["data"].get("side_run") if rows else None
+        if record_id is None:
+            return saved_resumed_run(self.folders, project_id, key)
+        record = self.record(project_id, str(record_id))
+        if (key.step, key.row) != (record.step, record.row):
+            raise JobConflict("The run has changed since this attempt; run it again.")
+        launch = self._prepare(project_id, key, record.patches, note=record.note, revision=None)
+        return resumed_run(
+            launch.edited, launch.admission.row, address=side_run_address(record.step, record.id), side_run=record.id,
+            revision=launch.settled.revision,
+        )
 
     def records(self, project_id: str, step: str | None = None) -> list[SideRunRecord]:
         """The project's side runs, of ``step`` when it is given. Reads the records and compiles nothing."""

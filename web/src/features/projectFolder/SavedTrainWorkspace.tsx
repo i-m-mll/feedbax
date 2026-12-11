@@ -1122,7 +1122,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     hold: sideRunStep && variant !== null ? runHold([plans.stepCheck(variant, sideRunStep.id)]) : undefined,
     run: selectedOne.length === 1 ? selectedOne[0] : undefined,
     confirmLong: (runs, start) => setLongConfirmation({ runs, start }),
-    stop, resume: (job) => actions.resume(job), refresh: actions.refresh,
+    stop, resume: (job, sideRun) => actions.resume({ ...job, run_key: JSON.stringify([variants[0], sideRun.step, sideRun.row]) }), refresh: actions.refresh,
     describe: (patches) => exceptionPatchTexts(patches, {}, trainLabels, trainClasses, (id) => labelOf(saved.project.steps, id)),
     openResults: () => {
       setWindowState((current) => showProjectWindowView(current, 'results'));

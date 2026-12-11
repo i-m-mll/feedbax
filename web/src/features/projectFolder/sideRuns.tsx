@@ -212,7 +212,8 @@ export interface SideRunInputs {
   /** Asks to start upstream Trains, by run ID, then calls `start` with those confirmed. */
   confirmLong(runs: readonly string[], start: (confirmed: readonly string[]) => void): void;
   stop(jobIds: string[], mode: 'checkpoint' | 'force'): void;
-  resume(job: StudioActivityJob): Promise<unknown>;
+  /** Resumes `job`, an attempt of `sideRun`, naming the row the side run was launched from. */
+  resume(job: StudioActivityJob, sideRun: StudioSideRun): Promise<unknown>;
   refresh(): void;
   /** Writes a side run's changes as the exceptions list writes them. */
   describe(patches: Readonly<Record<string, PatchValue>>): readonly string[];
@@ -359,7 +360,7 @@ export function useSideRuns(inputs: SideRunInputs) {
           { enabled: allowed, instance })];
       }),
       ...job && jobAllowsCommand(job, 'resume') ? [bindStudioCommand('resume', () => {
-        void perform(async () => { await inputs.resume(job); }, refuse(line.sideRun.id));
+        void perform(async () => { await inputs.resume(job, line.sideRun); }, refuse(line.sideRun.id));
       }, { instance })] : [],
       bindStudioCommand('openRun', inputs.openResults, { enabled: line.attempts.length > 0, instance }),
     ];

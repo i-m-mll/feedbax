@@ -608,6 +608,7 @@ def test_a_resume_compiles_its_runs_step_and_the_steps_it_reads_whatever_the_res
     (revisions saved and read before the one resumed at). The Resume is refused once its run is read; what it compiled
     by then is all a Resume compiles, since `JobService.resume` is given the run and reads no plan.
     """
+    from feedbax.host.client import HostClient
     from feedbax.jobs import JobConflict, JobService
     from feedbax.planner.compile_session import CompileSession
     from tests.support.compile_projects import BRANCHES, branching
@@ -621,6 +622,8 @@ def test_a_resume_compiles_its_runs_step_and_the_steps_it_reads_whatever_the_res
         raise JobConflict("Counted.")
 
     monkeypatch.setattr(JobService, "resume", refused)
+    # The attempt has no job here, so it is the saved row's, not a side run's.
+    monkeypatch.setattr(HostClient, "jobs", lambda self, **query: [])
     compiled = {}
     for rest, revisions in (("chain", 1), ("branching", 1), ("chain", 3)):
         root = tmp_path / f"{rest}-{revisions}" / "projects"
