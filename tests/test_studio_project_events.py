@@ -57,8 +57,8 @@ class _Rechecks:
     def __init__(self) -> None:
         self.calls = []
 
-    def recheck(self, project_id, requests, *, readers):
-        self.calls.append((project_id, dict(requests), readers))
+    def recheck(self, project_id, requests, *, readers, admits=False):
+        self.calls.append((project_id, set(requests), readers, admits))
 
 
 def _app(journal: Journal, plans=None):
@@ -138,44 +138,21 @@ def test_an_open_stream_is_told_to_read_again_when_the_journal_forgets():
     assert [frame.event for frame in frames] == ["heartbeat", "read_again"]
 
 
-def test_plan_changes_follow_subscribed_jobs():
-    """Caught: a window is not told to read its plan again for a job event that can change it, or is told for one
-    that cannot, or that belongs to another project."""
-    journal = Journal("backend", 64)
-    opened = journal.cursor
-    _job_event(journal, 1, kind="terminal")
-    _job_event(journal, 2, kind="terminal", project="other")
-    last = _job_event(journal, 3, kind="log")
-    frames = asyncio.run(frames_until(
-        _app(journal), f"after={_id(opened)}&folder=training-project&project=training-project",
-        lambda frames: ("heartbeat", _id(last)) in _jobs_from(frames),
-    ))
-    assert [frame.data for frame in frames if frame.event == "project_plan_changed"] == [
-        {"project_id": "training-project"},
-    ]
-
-
-def test_a_running_jobs_reports_check_its_steps_again_and_tell_no_window_to_read_its_plan():
-    """Caught: a job's progress, phase or publication makes a window read its whole plan again, or does not check
-    again the steps it changes: those that hold its request, and for a publication the steps that read them."""
+def test_a_jobs_events_tell_no_window_to_read_its_plan_and_leave_its_checks_to_the_plan_service():
+    """Caught: a job's event makes a window read its whole plan again, or each connection that sends it checks steps
+    again, which the plan service already does once from the journal."""
     journal = Journal("backend", 64)
     plans = _Rechecks()
     opened = journal.cursor
-    _job_event(journal, 2, kind="progress")
-    _job_event(journal, 3, kind="progress")
-    _job_event(journal, 4, kind="phase")
-    _job_event(journal, 5, kind="publication")
-    last = _job_event(journal, 6, project="other", kind="progress")
+    for position, kind in enumerate(("queued", "progress", "phase", "publication", "terminal"), start=2):
+        _job_event(journal, position, kind=kind)
+    last = _job_event(journal, 9, project="other", kind="terminal")
     frames = asyncio.run(frames_until(
         _app(journal, plans), f"after={_id(opened)}&folder=training-project&project=training-project",
-        # The stream checks steps again after it has sent the events that ask it to.
-        lambda frames: ("heartbeat", _id(last)) in _jobs_from(frames) and len(plans.calls) >= 2,
+        lambda frames: ("heartbeat", _id(last)) in _jobs_from(frames),
     ))
     assert not [frame for frame in frames if frame.event == "project_plan_changed"]
-    assert plans.calls == [
-        ("training-project", {"request": Cursor("host", 4)}, False),
-        ("training-project", {"request": Cursor("host", 5)}, True),
-    ]
+    assert plans.calls == []
 
 
 def test_a_published_step_reaches_the_windows_of_its_folder_with_an_id():

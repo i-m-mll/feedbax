@@ -300,6 +300,18 @@ class _StoreAccounts:
             for name in names:
                 self._readers.setdefault(name, set()).add(status)
 
+    def reuse(self, statuses: Iterable[RequestId], request: int) -> frozenset[RequestId]:
+        """Note that the view of ``request`` uses the statuses of ``statuses`` as last read, so that what they read
+        is kept as read by them; the ones whose reads are no longer held."""
+        unheld = set()
+        with self._lock:
+            for status in statuses:
+                if (held := self._statuses.get(status)) is None:
+                    unheld.add(status)
+                else:
+                    self._statuses[status] = max(request, held[0]), held[1]
+        return frozenset(unheld)
+
     def _unread(self, status: RequestId) -> None:
         _, names = self._statuses.pop(status)
         for name in names:
@@ -488,6 +500,11 @@ class ResultView(SuccessView):
         with self.store.status() as names:
             yield
         self._accounts.read_by(request, names, self._request)
+
+    def reuse_statuses(self, requests: Iterable[RequestId]) -> frozenset[RequestId]:
+        """Use the statuses of ``requests`` as some earlier view read them, so that a change to what they read still
+        names them; the ones whose reads this Store's accounts no longer hold, which must be read again."""
+        return self._accounts.reuse(requests, self._request)
 
     def keep[T](self, key: Hashable, compute: Callable[[], T]) -> T:
         """Return a function of Store content, computed again if the journal has named anything it read.

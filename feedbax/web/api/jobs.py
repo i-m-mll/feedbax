@@ -81,7 +81,7 @@ from feedbax.web.api.projects import _project_response
 from feedbax.web.services.job_activity import HostEvent, JobActivity, studio_cursor
 from feedbax.web.services.plan_step_events import PlanStepEvent
 from feedbax.web.services.project_plan import (
-    ProjectPlanService, admit_run_selection, saved_step_guards,
+    JobEventRechecks, admit_run_selection, saved_step_guards,
 )
 from feedbax.web.services.remote_runs import ProjectRemoteRuns
 from feedbax.web.services.result_keeping import ResultKeeping, kept_results
@@ -102,34 +102,6 @@ MAX_JOB_LOG_WAIT = 30.0
 """The longest a log read waits for the log to grow, in seconds; each waiting read holds a request thread."""
 _JOURNAL_WAIT = 5.0
 _VENUE_WAIT = 0.75
-_PLAN_JOB_EVENTS = frozenset({
-    "activity", "queued", "assigned", "accepted", "stopping", "blocked", "terminal", "reused",
-})
-"""The job events after which a project's whole plan is checked again."""
-_RUN_JOB_EVENTS = frozenset({"phase", "progress"})
-"""The job events after which the steps that hold their request are checked again."""
-_READ_JOB_EVENTS = frozenset({"publication"})
-"""The job events after which the steps that hold their request, and the steps that read those, are checked again."""
-
-
-class _Rechecks:
-    """The requests a page of job events changed, by project, and whether their readers are checked too."""
-
-    def __init__(self) -> None:
-        self.runs: dict[tuple[str, bool], dict[str, Cursor | None]] = {}
-
-    def add(self, project: str, request: str, kind: str, cursor: Cursor | None) -> None:
-        """Note one event; ``cursor`` is its place in the Host's stream, None for an event of another source."""
-        if kind in _RUN_JOB_EVENTS or kind in _READ_JOB_EVENTS:
-            changed = self.runs.setdefault((project, kind in _READ_JOB_EVENTS), {})
-            earlier = changed.get(request)
-            changed[request] = cursor if cursor is None or earlier is None else max(earlier, cursor, key=lambda held: held.position)
-
-    def run(self, plans: ProjectPlanService) -> None:
-        for (project, readers), requests in self.runs.items():
-            plans.recheck(project, requests, readers=readers)
-
-
 def _jobs(request: Request) -> JobService:
     return request.app.state.job_service
 
@@ -730,7 +702,7 @@ async def job_events(
                 return
             wait = _JOURNAL_WAIT if remote is None else _VENUE_WAIT
             changed_plans: set[str] = set()
-            rechecks = _Rechecks()
+            rechecks = JobEventRechecks()
             sent = cursor
             for append in answer.appends:
                 for value in append.values.values():
@@ -740,14 +712,6 @@ async def job_events(
                         for event in stream_events((value.entry,), projects=projects, machine=machine):
                             yield f"id: {_frame_id(append.cursor)}\ndata: {event.model_dump_json()}\n\n"
                             sent = append.cursor
-                            if event.project_id in folders:
-                                if event.kind in _PLAN_JOB_EVENTS:
-                                    changed_plans.add(event.project_id)
-                                else:
-                                    rechecks.add(
-                                        event.project_id, event.request_id, event.kind,
-                                        Cursor(value.host.instance, event.cursor),
-                                    )
                     elif isinstance(value, StudioProjectDocumentsChanged | StudioProjectReadAgain):
                         if value.project_id in folders:
                             yield folder_event(value, append.cursor)
@@ -776,10 +740,7 @@ async def job_events(
                     for event in history.events:
                         yield f"event: venue_event\ndata: {event.model_dump_json()}\n\n"
                         if event.project_id in folders:
-                            if event.kind in _PLAN_JOB_EVENTS:
-                                changed_plans.add(event.project_id)
-                            else:
-                                rechecks.add(event.project_id, event.request_id, event.kind, None)
+                            rechecks.add(event.project_id, event.request_id, event.kind)
             if rechecks.runs:
                 await run_in_threadpool(rechecks.run, request.app.state.project_plan)
             for changed in sorted(changed_plans):

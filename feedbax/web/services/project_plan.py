@@ -22,7 +22,7 @@ from pydantic import JsonValue
 from pydantic_core import to_json
 
 from feedbax.contracts.base import StrictModel, diagnostic_detail
-from feedbax.feeds import Cursor
+from feedbax.feeds import Journal, ReadAgain
 from feedbax.analysis.report_document import PLOTLY_SCRIPT_NAME, REPORT_HTML_NAME, report_content_security_policy
 from feedbax.execution.trial_resolution import evaluation_conditions
 from feedbax.contracts._request_codec import same_typed_value
@@ -191,6 +191,7 @@ from feedbax.jobs import (
     active_plan_attempt,
     plan_attempt_key,
     saved_request_status,
+    stream_events,
 )
 from feedbax.orchestration.session_jobs import ApprovedRowStatus
 from feedbax.project_folder import KEPT_COMPILE_SESSIONS, PlanProgress, SavedProjectPlans
@@ -207,6 +208,8 @@ from feedbax.project_model_selection import trial_document_slots
 from feedbax.tasks.registry import PythonTaskRegistry
 from feedbax.web.services.axis_values import gather_axes
 from feedbax.web.services.set_authoring import trial_set_choices
+from feedbax.web.services.job_activity import HostEvent, JobActivity
+from feedbax.web.services.kept_statuses import KeptStatuses
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService, SettledProjectPlan
 from feedbax.project_members import figure_role_names
 
@@ -698,6 +701,23 @@ def joined_structure(
     )
 
 
+def _rows_of(
+    plan: ProjectPlan, steps: Collection[StepAt], *, requests: Collection[RequestId] | None, also: Iterable[RequestId],
+) -> tuple[set[RequestId], set[str]]:
+    """The requests and addresses of the rows of ``steps``, or of those rows that hold one of ``requests``, with the
+    requests ``also``."""
+    found, addresses = set(also), set()
+    rows = chain(
+        ((run.key, run.request_id) for run in plan.runs_of(steps)),
+        ((key, node.request_id) for key, node in plan.light_requests_of(steps).items()),
+    )
+    for key, request in rows:
+        if requests is None or request in requests:
+            found.add(request)
+            addresses.add(plan_attempt_key(key))
+    return found, addresses
+
+
 def _addresses(steps: Iterable[StepAt]) -> list[StudioPlanStepAddress]:
     return [StudioPlanStepAddress(variant=variant, step_id=step) for variant, step in steps]
 
@@ -730,6 +750,8 @@ class _Check:
     """What the checks have read so far."""
     first: ResultView | None = None
     automatic: AutomaticRuns = AutomaticRuns()
+    admitting: set[StepAt] = field(default_factory=set)
+    """Steps queued by a recheck that admits the automatic runs of the steps it reads."""
 
 
 @dataclass(frozen=True)
@@ -740,6 +762,41 @@ class _Batch:
     whole: int
     admits: bool
     checked: ProjectPlanRead | None
+    scope: frozenset[StepAt] = frozenset()
+    """The steps of the batch whose automatic runs it admits by itself, outside a whole check."""
+
+
+_RUN_JOB_EVENTS = frozenset({"phase", "progress"})
+"""The job events after which the steps that hold their request are checked again."""
+_READ_JOB_EVENTS = frozenset({"publication"})
+"""The job events after which the steps that hold their request, and the steps that read those, are checked again."""
+_LIFECYCLE_JOB_EVENTS = frozenset({
+    "activity", "queued", "assigned", "accepted", "stopping", "blocked", "terminal", "reused",
+})
+"""The job events after which the steps that hold their request and the steps that read those are checked again, and
+the automatic runs of those steps admitted."""
+
+
+class JobEventRechecks:
+    """The requests a page of job events changed, by project, with what their recheck covers."""
+
+    def __init__(self) -> None:
+        self.runs: dict[tuple[str, bool, bool], set[RequestId]] = {}
+
+    def add(self, project: str, request: RequestId, kind: str) -> None:
+        if kind in _RUN_JOB_EVENTS:
+            scope = False, False
+        elif kind in _READ_JOB_EVENTS:
+            scope = True, False
+        elif kind in _LIFECYCLE_JOB_EVENTS:
+            scope = True, True
+        else:
+            return
+        self.runs.setdefault((project, *scope), set()).add(request)
+
+    def run(self, plans: ProjectPlanService) -> None:
+        for (project, readers, admits), requests in self.runs.items():
+            plans.recheck(project, requests, readers=readers, admits=admits)
 
 
 @dataclass
@@ -1549,24 +1606,89 @@ class ProjectPlanService:
         self, folders: ProjectFolderService, jobs: JobService,
         remote_attempts: Callable[[SettledProjectPlan], Sequence[StudioActivityJob]] | None = None,
         remote_openings: Callable[[SettledProjectPlan], Mapping[RunKey, ApprovedRowStatus]] | None = None,
+        activity: JobActivity | None = None,
     ) -> None:
+        """With ``activity``, the checks keep each request's status until a name drops it, and follow the host's
+        events in the backend's journal to drop and check again what they name; without, every check reads anew."""
         self.folders = folders
         self.jobs = jobs
         self._remote_attempts = remote_attempts
         self._remote_openings = remote_openings
+        self._activity = activity
         self._structures: OrderedDict[int, _SessionStructure] = OrderedDict()
         self._structures_lock = Lock()
         self._closing = Event()
         self._checks: set[Thread] = set()
         self._checks_lock = Lock()
-        self._rechecked: dict[tuple[RequestId, bool], Cursor] = {}
-        """By request, and whether its readers were checked too, the cursor of the latest Host event rechecked."""
         self._shown: dict[str, _SessionStructure] = {}
         """By project, the session whose statuses were asked for last: the saved revision's, as a window shows it."""
+        self._statuses: dict[tuple[str, Path], KeptStatuses] = {}
+        """By project and Store, the statuses its checks keep."""
         folders.on_steps_compiled(self._steps_compiled, self._states_advanced)
         self._followed = ExitStack()
         self._followed.enter_context(jobs.kept_validity.subscribed(self._files_changed))
         self._stores_followed: set[Path] = set()
+        if activity is not None:
+            self._follow_host_events(activity.journal)
+
+    def _follow_host_events(self, journal: Journal) -> None:
+        """Check again, from the backend's journal, the steps whose requests the host's events name, on one thread."""
+        woken = Event()
+        cursor = journal.cursor
+
+        def follow() -> None:
+            nonlocal cursor
+            while True:
+                woken.wait()
+                woken.clear()
+                if self._closing.is_set():
+                    return
+                answer = journal.appends(cursor, 0)
+                cursor = answer.cursor
+                if isinstance(answer, ReadAgain):
+                    self._read_again(None)
+                    continue
+                rechecks = JobEventRechecks()
+                for append in answer.appends:
+                    for value in append.values.values():
+                        if isinstance(value, HostEvent):
+                            for event in stream_events((value.entry,), projects=(), machine=False):
+                                rechecks.add(event.project_id, event.request_id, event.kind)
+                rechecks.run(self)
+
+        def stop() -> None:
+            woken.set()
+            thread.join()
+
+        thread = Thread(target=follow, name="plan-host-events", daemon=True)
+        self._followed.enter_context(journal.subscribed(woken.set))
+        thread.start()
+        self._followed.callback(stop)
+
+    def _kept_statuses(self, settled: SettledProjectPlan) -> KeptStatuses | None:
+        """The statuses a check of ``settled`` keeps, once every host event is heard of; None before then."""
+        if self._activity is None or not self._activity.following():
+            return None
+        with self._structures_lock:
+            return self._statuses.setdefault((settled.project_id, settled.store_path), KeptStatuses())
+
+    def _read_again(self, store: Path | None) -> None:
+        """Drop the kept statuses of ``store``, or of every Store, and check again every shown step of its projects."""
+        with self._structures_lock:
+            for (_, root), statuses in self._statuses.items():
+                if store is None or root == store:
+                    statuses.drop_all()
+            shown = [
+                kept for kept in self._shown.values()
+                if kept.settled is not None and (store is None or kept.settled.store_path == store)
+            ]
+        for kept in shown:
+            with kept.lock:
+                if (check := kept.check) is None or not kept.steps:
+                    continue
+                start = self._queue(check, kept.steps)
+            if start:
+                self._start_drain(kept, check)
 
     def _follow_store(self, store: Path) -> None:
         """Follow the Store of a shown revision, from the first such revision on."""
@@ -1583,16 +1705,11 @@ class ProjectPlanService:
                 (project, kept) for project, kept in self._shown.items()
                 if kept.settled is not None and kept.settled.store_path == store
             ]
+        if requests is None:
+            self._read_again(store)
+            return
         for project, kept in shown:
-            if requests is not None:
-                self.recheck(project, dict.fromkeys(requests), readers=True)
-                continue
-            with kept.lock:
-                if (check := kept.check) is None or not kept.steps:
-                    continue
-                start = self._queue(check, kept.steps)
-            if start:
-                self._start_drain(kept, check)
+            self.recheck(project, requests, readers=True)
 
     def _files_changed(self, dropped: Mapping[Path, frozenset[RequestId]]) -> None:
         """Check again the shown steps whose results' kept statuses a changed file dropped, and the steps that read
@@ -1603,7 +1720,7 @@ class ProjectPlanService:
             ]
         for project, root in shown:
             if requests := dropped.get(root):
-                self.recheck(project, dict.fromkeys(requests), readers=True)
+                self.recheck(project, requests, readers=True)
 
     def stop(self) -> None:
         """Start no check or batch from now on. A batch that fails from now on, as one whose Host client has closed
@@ -1718,6 +1835,7 @@ class ProjectPlanService:
             check.anew, check.admits, check.whole = True, True, check.whole + 1
             check.first, check.automatic = None, AutomaticRuns()
             start = self._queue(check, kept.published)
+            number = check.number
             shares, failed, pending = [], [], []
             for at in progress.order:
                 share, failure = kept.checked.get(at), kept.failed.get(at)
@@ -1732,37 +1850,37 @@ class ProjectPlanService:
         if start:
             self._start_drain(kept, check)
         return joined_runs(
-            progress.prepared.revision, header.window_map, shares, failed, pending, check.number, progress.order,
+            progress.prepared.revision, header.window_map, shares, failed, pending, number, progress.order,
         )
 
-    def recheck(self, project_id: str, requests: Mapping[RequestId, Cursor | None], *, readers: bool) -> None:
-        """Check again, in the revision of ``project_id`` whose statuses were asked for last, the compiled steps that
-        hold one of ``requests`` and, with ``readers``, the steps that read those, transitively.
-
-        Each request names the cursor of the latest Host event that changed it, or None for an event of another
-        source. A request whose event at that cursor was already given here for the same ``readers`` is passed over,
-        so the connections that all see one event check its steps once.
-        """
+    def recheck(
+        self, project_id: str, requests: Collection[RequestId], *, readers: bool, admits: bool = False,
+    ) -> None:
+        """Drop the kept statuses of ``requests`` and check again, in the revision of ``project_id`` whose statuses
+        were asked for last, the compiled steps that hold one of them; with ``readers``, also the steps that read
+        those, transitively, whose statuses are dropped too. With ``admits``, the check admits the automatic runs of
+        the steps it checks again."""
         with self._structures_lock:
-            fresh = set()
-            for request, cursor in requests.items():
-                done = self._rechecked.get((request, readers))
-                if cursor is None or done is None or done.instance != cursor.instance or done.position < cursor.position:
-                    fresh.add(request)
-                    if cursor is not None:
-                        self._rechecked[request, readers] = cursor
             kept = self._shown.get(project_id)
-        if not fresh or kept is None:
+        if kept is None:
             return
         with kept.lock:
             settled, check = kept.settled, kept.check
-            if check is None or settled is None:
+            if settled is None:
                 return
-            steps = settled.plan.holding_steps(fresh)
+            steps = settled.plan.holding_steps(requests)
             if readers:
                 steps = settled.plan.reading_steps(steps)
+            with self._structures_lock:
+                statuses = self._statuses.get((project_id, settled.store_path))
+            if statuses is not None:
+                statuses.drop(*_rows_of(settled.plan, steps, requests=None if readers else requests, also=requests))
             steps = [at for at in steps if at in kept.steps]
-            if not steps or set(steps) <= set(check.queue):
+            if check is None or not steps:
+                return
+            if admits:
+                check.admitting.update(steps)
+            if set(steps) <= set(check.queue):
                 return
             start = self._queue(check, steps)
         if start:
@@ -1799,13 +1917,15 @@ class ProjectPlanService:
                     check.draining = False
                     return
                 number, whole, admits = check.number, check.whole, check.admits
+                scope = frozenset(check.admitting.intersection(batch))
+                check.admitting -= scope
                 checked = None if check.anew else check.read
                 check.anew = False
                 settled = kept.settled
                 planned = {at: kept.steps[at].window_map for at in batch}
             assert settled is not None
             try:
-                self._check_steps(kept, check, settled, planned, _Batch(number, whole, admits, checked))
+                self._check_steps(kept, check, settled, planned, _Batch(number, whole, admits, checked, scope))
             except Exception as error:
                 if self._closing.is_set():
                     check.draining = False
@@ -1837,9 +1957,10 @@ class ProjectPlanService:
         view = read_settled_project_plan(
             settled, self.jobs, remote_attempts=remote,
             openings=openings, reads=reads, steps=batch, checked=batch_of.checked,
+            statuses=self._kept_statuses(settled),
         )
         automatic = AutomaticRuns()
-        if reads.validity is not None and batch_of.admits:
+        if reads.validity is not None and (batch_of.admits or batch_of.scope):
             requests = {
                 node.request_id
                 for node in chain(settled.plan.runs_of(batch), settled.plan.light_requests_of(batch).values())
@@ -1847,7 +1968,9 @@ class ProjectPlanService:
             own = replace(view.jobs, by_request=MappingProxyType({
                 request: attempts for request, attempts in view.jobs.by_request.items() if request in requests
             }))
-            automatic = self.jobs.choose_automatic_runs(settled, own, reads, steps=batch)
+            automatic = self.jobs.choose_automatic_runs(
+                settled, own, reads, steps=batch if batch_of.admits else batch_of.scope,
+            )
         evaluation_tasks = self.jobs.registries.python_tasks
         shares = {
             at: view.response(include_window_map=True, evaluation_tasks=evaluation_tasks, steps={at}, planned=map)
@@ -1859,6 +1982,7 @@ class ProjectPlanService:
             for at, share in shares.items():
                 kept.checked[at] = number, share
             whole = False
+            scoped = AutomaticRuns()
             if batch_of.whole == check.whole and check.admits:
                 if check.first is None:
                     check.first = reads.view
@@ -1868,11 +1992,17 @@ class ProjectPlanService:
                 )
                 if whole:
                     check.admits = False
+            elif batch_of.scope:
+                scoped = replace(automatic, keys=tuple(
+                    key for key in automatic.keys if (key.variant, key.step) in batch_of.scope
+                ))
         for (variant, step), share in shares.items():
             self.folders.step_events.publish(StudioPlanStepChecked(
                 project_id=check.project_id, revision=settled.revision,
                 step=StudioPlanStepAddress(variant=variant, step_id=step), check=number, runs=share,
             ))
+        if scoped.keys:
+            self.jobs.admit_automatic(self.folders, settled, scoped)
         if whole:
             self.jobs.admit_automatic(self.folders, settled, check.automatic)
             assert check.first is not None
@@ -2594,11 +2724,13 @@ def read_settled_project_plan(
     remote_attempts: Sequence[StudioActivityJob] = (),
     openings: Mapping[RunKey, ApprovedRowStatus] | None = None, reads: StoreReads | None = None,
     steps: Collection[StepAt] | None = None, checked: ProjectPlanRead | None = None,
+    statuses: KeptStatuses | None = None,
 ) -> ProjectPlanRead:
     """Join one saved Plan to the verified Host evidence used by Studio.
 
     With ``steps``, reads only the requests of those steps, and adds them to ``checked``, a read of the steps they
-    read, which ``settled`` also holds; without, reads every step.
+    read, which ``settled`` also holds; without, reads every step. With ``statuses``, a request kept there is not read,
+    and what is read is kept there.
     """
     assert checked is None or steps is not None
     reads = reads or reader.open_store(settled.store_path, settled.project_root, settled.plan)
@@ -2606,11 +2738,22 @@ def read_settled_project_plan(
     light = settled.plan.light_requests_of(steps)
     runs = settled.plan.runs_of(steps)
     requests = {run.request_id for run in runs} | {node.request_id for node in light.values()}
+    addresses: dict[RequestId, set[str]] = {}
+    for key, request in chain(((run.key, run.request_id) for run in runs), ((key, node.request_id) for key, node in light.items())):
+        addresses.setdefault(request, set()).add(plan_attempt_key(key))
+    began = statuses.begin() if statuses is not None else 0
+    kept = statuses.kept(requests, addresses, view.reuse_statuses) if statuses is not None else None
+    asked = kept.missing if kept is not None else frozenset(requests)
+    asked_addresses = {address for request in asked for address in addresses[request]}
     jobs = reader.read_plan_attempts(
-        project=settled.project_id, store=settled.store_path, requests=requests,
-        addresses={plan_attempt_key(run.key) for run in runs} | {plan_attempt_key(key) for key in light},
+        project=settled.project_id, store=settled.store_path, requests=asked, addresses=asked_addresses,
         project_root=settled.project_root, reads=reads,
-    )
+    ) if asked or kept is None else None
+    if statuses is not None and jobs is not None:
+        statuses.keep(began, jobs, asked, asked_addresses)
+    if kept is not None:
+        jobs = kept.attempts if jobs is None else kept.attempts.joined(jobs)
+    assert jobs is not None
     if remote_attempts:
         by_request = dict(jobs.by_request)
         for observed in remote_attempts:
