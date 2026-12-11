@@ -1,7 +1,6 @@
 """Ordinary folder inputs and read-only custody evidence for the mounted Train test."""
 
 from copy import deepcopy
-import json
 import os
 from pathlib import Path
 import sys
@@ -16,7 +15,6 @@ from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.desktop.release import AppPaths
 from feedbax.examples import load_shipped_projects
 from feedbax.host import HostClient
-from feedbax.host.plan_history import plan_run_key
 from feedbax.host.job_completion import verify_bound_training_completion
 from feedbax.jobs import JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -28,6 +26,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.browser_seed_actions import FileSeed, HomeSeed, NonSeed, print_action
+from tests.support.host import stream_start
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.saved_project import save_project
 
@@ -280,18 +279,8 @@ def observe(
         stopped_attempt, stopped_checkpoint.pointer.manifest_sha256,
     )
 
-    ref = view.jobs.plan_ref
-    assert ref is not None
-    admitted_plan = json.loads(store.get_object(ContentObjectRef.model_validate(ref["plan"])))
-    assert admitted_plan == {
-        "revision": revision,
-        "semantic_root": view.settled.semantic_root,
-        "requests": {
-            plan_run_key(key.variant, key.step, key.row): row.request_id for key, row in rows.items()
-        },
-    }
     terminal_loss = last_train_loss(
-        host.events(projects=(project,), limit=1024)["events"], successor_attempt,
+        host.events(stream_start(host), projects=(project,), limit=1024)["events"], successor_attempt,
     )
     return {
         "project": project, "revision": revision, "semantic_root": view.settled.semantic_root,
@@ -307,7 +296,6 @@ def observe(
             "resumed_from": stopped["checkpoint"]["completed_updates"],
             "terminal_loss": terminal_loss,
         },
-        "admitted_plan": admitted_plan,
         "checkpoint_input": checkpoint.reference.model_dump(mode="json"),
     }
 
@@ -325,7 +313,7 @@ def observe_swept(home: Path, project: str, successors: list[str]):
     paths = AppPaths.resolve(instance_root=home)
     host = HostClient(paths.host, interpreter=None)
     jobs = {job["id"]: job for job in host.jobs_snapshot(project=project, start_host=False)["jobs"]}
-    events = host.events(projects=(project,), limit=1024)["events"]
+    events = host.events(stream_start(host), projects=(project,), limit=1024)["events"]
     root = ProjectFolderService(paths.web / "projects", application_registries()).read_plan(project, revision=None).store_path
     result = {}
     for attempt in successors:
@@ -390,10 +378,6 @@ def observe_history(home: Path, project: str, revision: str):
         output[role] = result.model_dump(mode="json")
         assert job["continues"] is None and result.progress is not None
         assert completion["checkpoint"]["completed_updates"] == result.progress.completed
-    ref = view.jobs.plan_ref
-    assert ref is not None
-    store = ImmutableArtifactBlobProvider(view.settled.store_path)
-    output["admitted_plan"] = json.loads(store.get_object(ContentObjectRef.model_validate(ref["plan"])))
     return output
 
 

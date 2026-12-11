@@ -177,7 +177,7 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(inline_ho
         imported = expect(client.post(f"{path}/loaded-models/import", params={
             "revision": revision, "name": "fitted", "model": model_name,
         }, content=output.content, headers={"Content-Type": "application/octet-stream"}), 201)
-        revision = imported["snapshot"]["revision"]
+        revision = imported["members"]["revision"]
         edit = expect(client.post(f"{path}/authoring/train/train/start", json={
             "revision": revision, "source": inputs["subject"],
         }))

@@ -451,8 +451,10 @@ test('authors selected saved Evaluate Model and Task inputs and repairs a refuse
   await expect(stepField).toBeEditable();
   await expect(stepField).toHaveValue('0.03 s');
   await expect.poll(selectedProblem).toMatchObject({
-    path: '/step_seconds', detail: 'This Model field changes the trained graph interface or clock',
-    place: { part: 'model', document: 'point-mass', member: { element: { kind: 'field', path: ['step_seconds'] } } },
+    detail: 'This Model field changes the trained graph interface or clock',
+    at: {
+      part: { part: 'model', document: 'point-mass', member: { element: { kind: 'field', path: ['step_seconds'] } } },
+    },
   });
   await tab(page, 'runs').click();
   await expect(runsTable(page).getByText(studioRunStatus('cannot_run'), { exact: true })).toBeVisible();

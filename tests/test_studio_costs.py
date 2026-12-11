@@ -17,6 +17,7 @@ import os
 import pickle
 import re
 import sys
+import threading
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -706,6 +707,10 @@ def test_the_compile_sessions_alive_stay_within_the_memos_bound_however_many_rev
         edited.steps["alone"].label = f"Alone {number}"
         save_project(tmp_path / project, edited)
         folders.read_plan(project, revision=folders.read(project).revision)
+    # A cancelled session's thread holds it until the step it is compiling ends.
+    for thread in threading.enumerate():
+        if thread.name == "compile-session":
+            thread.join(HANG_SECONDS)
     gc.collect()
     assert sum(isinstance(item, CompileSession) for item in gc.get_objects()) <= _SAVED_PLAN_CACHE_SIZE
 

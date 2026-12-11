@@ -74,7 +74,7 @@ def test_loaded_evaluate_model_view_uses_current_authored_labels(tmp_path):
             client, project, b64decode(hold_campaign_archive()), name=HOLD_CAMPAIGN_LOADED, model=model_key,
         ), 201)
         loaded = _loaded(imported, name=HOLD_CAMPAIGN_LOADED)
-        before = folders.read_plan(project, revision=imported["snapshot"]["revision"]).plan
+        before = folders.read_plan(project, revision=imported["members"]["revision"]).plan
         (request_id,) = [row.request_id for row in before.runs if row.key.step == run["step"]]
         pin = tmp_path / project / "models" / f"{loaded.model_revision.sha256}.model.json"
         pinned = pin.read_bytes()
@@ -187,8 +187,12 @@ def test_same_name_load_reuses_pins_and_repairs_missing_assets_at_the_checked_re
         seed(folders, "original")
         imported = expect(load(client, "original", archive), 201)
         loaded = _loaded(imported)
-        revision = imported["snapshot"]["revision"]
-        assert load(client, "original", archive, revision=revision).json() == imported
+        revision = imported["members"]["revision"]
+
+        def stored():
+            return LoadedModelDocument.model_validate(folders.read("original").project.documents["portable"].payload)
+        again = expect(load(client, "original", archive, revision=revision), 201)
+        assert (again["document"], again["members"]["revision"], again["members"]["documents"]) == ("portable", revision, {})
         other = _loaded(expect(load(client, "original", archive, name="equal"), 201), "equal")
         assert other.lower() == loaded.lower()
         assert other.archive is None and other.archive_path("equal") != loaded.archive_path("portable")
@@ -199,8 +203,8 @@ def test_same_name_load_reuses_pins_and_repairs_missing_assets_at_the_checked_re
         projection = next((root / "models").glob("*.model.json"))
         projection.unlink()
         rmtree(root / "results")
-        restored = expect(load(client, "original", archive, revision=current), 201)
-        assert _loaded(restored) == loaded and projection.read_bytes() == encode_imported_model_document(complete_model_fields(model.with_keyed_root_ports(), components))
+        expect(load(client, "original", archive, revision=current), 201)
+        assert stored() == loaded and projection.read_bytes() == encode_imported_model_document(complete_model_fields(model.with_keyed_root_ports(), components))
 
         authored = deepcopy(folders.read("original").project)
         authored.documents["point-mass"].payload["step_seconds"] = "0.02 s"
@@ -217,8 +221,8 @@ def test_same_name_load_reuses_pins_and_repairs_missing_assets_at_the_checked_re
         asset.unlink()
         rmtree(store.root)
         repaired = expect(load(client, "original", archive, revision=latest), 201)
-        assert repaired["snapshot"]["revision"] == latest
-        assert _loaded(repaired) == loaded and asset.read_bytes() == archive
+        assert repaired["members"]["revision"] == latest
+        assert stored() == loaded and asset.read_bytes() == archive
         assert store.get_object(loaded.lower().model) == encode_imported_model_document(complete_model_fields(model.with_keyed_root_ports(), components))
         assert len(read_active_roots(store, (_root_id(loaded),))) == 1
 
