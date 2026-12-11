@@ -932,9 +932,13 @@ async def job_events(
     ) -> AsyncIterator[str]:
         ready = False
         while True:
-            for revision in await run_in_threadpool(watch.changed):
+            changes = await run_in_threadpool(watch.changed)
+            for revision in changes.revisions:
                 yield f"event: project_revision\ndata: {revision.model_dump_json()}\n\n"
                 observed.add(revision.project_id)
+            # The window reads its plan again, and that read states why the folder cannot be read.
+            for folder in changes.unreadable:
+                yield _plan_changed_event(folder)
             if not ready:
                 ready = True
                 yield "event: folders_ready\ndata: {}\n\n"

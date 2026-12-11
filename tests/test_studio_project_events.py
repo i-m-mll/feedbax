@@ -16,7 +16,7 @@ from feedbax.host import HostError
 from feedbax.web.api import jobs
 from feedbax.web.services.job_activity import FollowerStopped
 from feedbax.web.services.plan_step_events import PlanStepEvents
-from feedbax.web.services.project_folder import ProjectFolderNotFound
+from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderNotFound
 from tests.support.event_stream import frames_of, frames_until
 from tests.support.hang import HANG_SECONDS
 
@@ -169,6 +169,35 @@ def test_folder_revisions_do_not_advance_the_job_cursor(monkeypatch):
     )
     assert [after for after, *_ in job_events.calls][:4] == [9, 10, 13, 14]
     assert all(projects == ("training-project",) and machine for _, projects, _, machine in job_events.calls)
+
+
+def test_a_folder_that_can_no_longer_be_read_has_its_window_read_its_plan_again(monkeypatch):
+    """Caught: a watched folder whose files stop parsing is dropped from the observation without a word, so its window
+    keeps showing the last revision and never reads the plan whose refusal says why."""
+    monkeypatch.setattr(jobs, "_FOLDER_OBSERVATION_INTERVAL", 0.01)
+
+    class Breaking(_FolderObservations):
+        broken = False
+        observed = 0
+
+        def fingerprint(self, project_id):
+            if project_id == "edited":
+                self.observed += 1
+                self.write("edited", revision=f"{self.observed:064x}")
+            elif self.broken:
+                raise ProjectFolderInvalid("steps/train.json is not JSON")
+            return super().fingerprint(project_id)
+
+    # Another folder, edited at every observation, keeps frames arriving whether or not the broken one is reported.
+    folders = Breaking({"first": _revision("first"), "edited": _revision("edited")})
+    job_events = _JobEvents(idle=True)
+
+    def until(frames):
+        folders.broken = any(frame.event == "project_revision" for frame in frames)
+        return any(frame.event == "project_plan_changed" for frame in frames) or folders.observed > 20
+
+    frames = asyncio.run(frames_until(_app(job_events, folders), "folder=first&folder=edited", job_events.closing(until)))
+    assert [frame.data for frame in frames if frame.event == "project_plan_changed"] == [{"project_id": "first"}]
 
 
 def test_unsubscribed_job_stream_keeps_its_wait_and_rejects_path_queries():

@@ -57,6 +57,7 @@ from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.project_io import (
     ProjectConfiguration,
     dump_text_project,
+    PROJECT_DECLARATION_SUFFIX,
     ProjectReadError,
     STUDIO_PATCH_JOURNAL_FILENAME,
     STUDIO_PRESENTATION_FILENAME,
@@ -131,6 +132,7 @@ from feedbax.contracts.studio_project import (
     StudioProjectDocument,
     StudioProjectList,
     StudioProjectListEntry,
+    StudioUnreadableProject,
     StudioProjectCreateFiles,
     StudioProjectPatch,
     StudioProjectPatchBatch,
@@ -1611,22 +1613,36 @@ class ProjectFolder:
             if entry is not None:
                 projects.setdefault(entry.project_id, entry)
         return StudioProjectList(
-            projects=sorted(projects.values(), key=lambda project: (project.name, project.project_id)),
+            projects=sorted(projects.values(), key=lambda project: (
+                (False, project.name) if isinstance(project, StudioProjectListEntry) else (True, project.folder),
+                project.project_id,
+            )),
             open_folder=open_folder,
         )
 
-    def _list_entry(self, folder: Path, place: Literal["home", "opened"]) -> StudioProjectListEntry | None:
+    def _list_entry(
+        self, folder: Path, place: Literal["home", "opened"],
+    ) -> StudioProjectListEntry | StudioUnreadableProject | None:
+        """The folder's entry, or None when it is not a project folder: a home folder holding no declaration, or a
+        folder that is no longer a directory."""
         try:
             if not folder.is_dir() or folder.is_symlink():
                 return None
+            if place == "home" and not any(child.name.endswith(PROJECT_DECLARATION_SUFFIX) for child in folder.iterdir()):
+                return None
             location = ProjectFolderLocation.selected(folder)
+        except OSError:
+            return None
+        try:
             text = self._load(location.path)
             stamps = (text_file_stamp(location.path / name, location.path) for name in text.files)
             modified_ns = max(mtime_ns for _, _, _, _, mtime_ns, _ in stamps)
             if ProjectFolderLocation.selected(folder) != location:
                 return None
         except (OSError, ProjectFolderInvalid, ProjectReadError):
-            return None
+            return StudioUnreadableProject(
+                project_id=location.project_id, folder=str(location.path), place=place, unreadable=True,
+            )
         return StudioProjectListEntry(
             project_id=location.project_id, name=text.configuration.project,
             folder=str(location.path), step_count=len(text.project.steps),

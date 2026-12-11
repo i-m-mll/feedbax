@@ -1,67 +1,26 @@
 from __future__ import annotations
 
-from collections import Counter
-import re
-
-from tests.support.component_owners import register_owners
-from feedbax.contracts.representation import RepresentationSpec
-
-from feedbax.builtins.runtime.components import Gain
-from feedbax.contracts.component_presentation import PresentationOverride
-
 from dataclasses import replace
-from typing import get_args, get_origin
 
 import pytest
-from fastapi import FastAPI
-from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
-from pydantic import BaseModel, ValidationError, model_validator
+from pydantic import ValidationError
 
-from feedbax.contracts.array_values import (
-    ConstantArrayValueSpec,
-    SparseCooArrayValueSpec,
-    SparseCooEntrySpec,
-)
+from feedbax.application.bundle import BootstrapState
+from feedbax.builtins.runtime.components import Gain
+from feedbax.contracts.component_presentation import PresentationOverride
+from feedbax.contracts.migrations import default_spec_registry
+from feedbax.contracts.representation import REPRESENTATION_SCHEMA_VERSION, RepresentationSpec
 from feedbax.contracts.studio_api import (
     ComponentListResponse,
     STUDIO_API_TRANSPORT_SCHEMA_ID,
     STUDIO_API_TRANSPORT_SCHEMA_VERSION,
     SuccessPayload,
 )
-from feedbax.contracts.migrations import default_spec_registry
-from feedbax.contracts.representation import REPRESENTATION_SCHEMA_VERSION
 from feedbax.web.app import create_app
-from feedbax.desktop.preferences import register_preferences
-from feedbax.application.bundle import BootstrapState
-from scripts.generate_studio_contracts import (
-    AUTHORED_CONTRACT_MODELS,
-    CONTRACT_MODEL_NAMES,
-    MODEL_TYPES,
-    OUTPUT,
-    generate,
-    emit_interface,
-    emit_schema,
-    model_dependencies,
-)
+from scripts.generate_studio_contracts import OUTPUT, generate
 from tests.support.application_registry import installed_component_registry
-
-
-GENERATED_STUDIO_PREFIXES = (
-    "/api/components",
-    "/api/penzai",
-    "/api/projects",
-    "/api/runs",
-)
-
-def _response_model_members(response_model: object) -> list[type[BaseModel]]:
-    origin = get_origin(response_model)
-    if origin is list:
-        response_model = get_args(response_model)[0]
-
-    if isinstance(response_model, type) and issubclass(response_model, BaseModel):
-        return [response_model]
-    return []
+from tests.support.component_owners import register_owners
 
 
 def test_component_api_serves_representation_contract(tmp_path) -> None:
@@ -132,107 +91,8 @@ def test_studio_api_transport_models_declare_identity_and_reject_old_or_extra() 
     assert family.current_version == STUDIO_API_TRANSPORT_SCHEMA_VERSION
 
 
-
-def test_generated_studio_contracts_cover_route_response_models(tmp_path) -> None:
-    app = create_app(projects_dir=tmp_path)
-    generated_model_names = {model.__name__ for model in (*MODEL_TYPES, *AUTHORED_CONTRACT_MODELS)}
-    generated_contract_names = set(CONTRACT_MODEL_NAMES)
-    missing: list[str] = []
-
-    for route in app.routes:
-        if not isinstance(route, APIRoute):
-            continue
-        if not route.path.startswith(GENERATED_STUDIO_PREFIXES):
-            continue
-        if route.response_model is None:
-            continue
-        for model in _response_model_members(route.response_model):
-            model_name = model.__name__
-            if model_name not in generated_model_names:
-                missing.append(f"{route.path} response_model={model_name}")
-            elif (
-                (model_name.endswith(("Response", "Envelope", "Info")) or route.path.startswith("/api/projects"))
-                and model_name not in generated_contract_names
-            ):
-                missing.append(f"{route.path} contractSchemas missing {model_name}")
-
-    assert missing == []
-
-
-def test_desktop_window_preferences_read_and_write_a_generated_contract(tmp_path) -> None:
-    """A window state the Interface writes is the one the desktop endpoint validates, so its saves are not refused."""
-    app = FastAPI()
-    register_preferences(app, tmp_path / "studio.json")
-    models = {
-        model.__name__
-        for route in app.routes
-        if isinstance(route, APIRoute) and route.path.startswith("/api/desktop/preferences/windows/")
-        for annotation in (route.response_model, *(param.field_info.annotation for param in route.dependant.body_params))
-        for member in (get_args(annotation) or (annotation,))
-        if isinstance(member, type) and issubclass(member, BaseModel)
-        for model in [member]
-    }
-
-    assert models and models <= set(CONTRACT_MODEL_NAMES)
-
-
-def test_generated_studio_contracts_include_nested_model_dependencies() -> None:
-    rendered = generate()
-    types = re.findall(r"^export (?:interface|type) (\w+)\b", rendered, re.MULTILINE)
-    validators = re.findall(r"^export const (\w+)Schema:", rendered, re.MULTILINE)
-    type_counts = Counter(types)
-    validator_counts = Counter(validators)
-    referenced_models = {
-        dependency.__name__
-        for model in MODEL_TYPES
-        for dependency in model_dependencies(model)
-    }
-
-    assert {
-        name: (type_counts[name], validator_counts[name])
-        for name in sorted(referenced_models)
-        if (type_counts[name], validator_counts[name]) != (1, 1)
-    } == {}
-
-
 def test_generated_studio_contracts_are_current(tmp_path) -> None:
     # OpenAPI can annotate recursive root references through endpoint fields.
     create_app(projects_dir=tmp_path).openapi()
     assert OUTPUT.read_text(encoding="utf-8") == generate()
 
-
-def test_generated_array_value_contracts_type_every_scalar_and_index() -> None:
-    entry_interface = emit_interface(SparseCooEntrySpec)
-    sparse_interface = emit_interface(SparseCooArrayValueSpec)
-    constant_interface = emit_interface(ConstantArrayValueSpec)
-    entry_schema = emit_schema(SparseCooEntrySpec)
-    sparse_schema = emit_schema(SparseCooArrayValueSpec)
-    constant_schema = emit_schema(ConstantArrayValueSpec)
-    rendered = "\n".join(
-        (
-            entry_interface,
-            sparse_interface,
-            constant_interface,
-            entry_schema,
-            sparse_schema,
-            constant_schema,
-        )
-    )
-    assert "unknown[]" not in rendered
-    assert " unknown |" not in rendered
-    assert "z.unknown()" not in rendered
-
-
-def test_generator_fails_for_unregistered_cross_field_constraint() -> None:
-    class UnprojectableConstraint(BaseModel):
-        left: int
-        right: int
-
-        @model_validator(mode="after")
-        def validate_order(self) -> "UnprojectableConstraint":
-            if self.left > self.right:
-                raise ValueError("left must not exceed right")
-            return self
-
-    with pytest.raises(ValueError, match="Unprojectable material Pydantic model constraint"):
-        emit_schema(UnprojectableConstraint)

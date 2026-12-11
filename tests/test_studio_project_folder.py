@@ -1119,7 +1119,10 @@ def test_list_projects_reads_authored_folders_without_opening_or_creating_them(t
     response = client.get("/api/projects")
     assert response.status_code == 200, response.text
     assert response.headers["Cache-Control"] == "no-store"
-    listed, = response.json()["projects"]
+    listed, unreadable = response.json()["projects"]
+    assert {key: unreadable[key] for key in ("folder", "place", "unreadable")} == {
+        "folder": str(invalid.resolve()), "place": "home", "unreadable": True,
+    }
     assert listed["name"] == "current-project-name"
     assert listed["folder"] == str(folder.resolve())
     assert listed["step_count"] == 0
@@ -1134,7 +1137,7 @@ def test_list_projects_reads_authored_folders_without_opening_or_creating_them(t
         "files": [{"kind": "step", "id": "train", "step": {"label": "Step", "kind": "train", "base": {"inline": {}}}}],
     })
     assert response.status_code == 201, response.text
-    edited, = client.get("/api/projects").json()["projects"]
+    edited, _ = client.get("/api/projects").json()["projects"]
     assert edited["step_count"] == 1
     assert edited == {**listed, "modified": edited["modified"], "step_count": 1}
     assert datetime.fromisoformat(edited["modified"]) > datetime.fromisoformat(listed["modified"])

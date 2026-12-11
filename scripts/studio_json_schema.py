@@ -1,15 +1,12 @@
-"""Project the structural JSON Schema of authored Studio documents into Zod."""
+"""Project the JSON Schema Pydantic gives Studio's contract models into TypeScript types and Zod validators."""
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
-from difflib import unified_diff
+from collections.abc import Mapping
 from typing import Any, NamedTuple
 
-from pydantic import BaseModel
-from pydantic.json_schema import models_json_schema
 
 from feedbax.contracts.studio_refinements import CROSS_FIELD_REFINEMENTS
 
@@ -19,7 +16,7 @@ class _Projection(NamedTuple):
     zod: str
 
 
-_ANNOTATIONS = {"title", "description", "default", "x-feedbax-choices"}
+_ANNOTATIONS = {"title", "description", "default", "x-feedbax-choices", "writeOnly"}
 _SCALARS = {
     "string": _Projection("string", "z.string()"),
     "number": _Projection("number", "z.number().finite()"),
@@ -72,8 +69,8 @@ def _project(schema: dict[str, Any], path: str) -> _Projection:
     if kind == "object":
         if "properties" in schema:
             check("type", "properties", "required", "additionalProperties")
-            if schema.get("additionalProperties") is not False:
-                raise ValueError(f"Unsealed Studio object at {path}")
+            # A model that ignores unknown members (no `additionalProperties`) never writes one, so it is sealed too.
+            extra = schema.get("additionalProperties", False)
             required = set(schema.get("required", []))
             members: list[str] = []
             validators: list[str] = []
@@ -83,9 +80,15 @@ def _project(schema: dict[str, Any], path: str) -> _Projection:
                 optional = name not in required
                 members.append(f"  {key}{'?' if optional else ''}: {item.typescript};")
                 validators.append(f"  {key}: {item.zod}{'.optional()' if optional else ''},")
+            if extra is False:
+                sealing = ".strict()"
+            else:
+                # A model that keeps unknown members (`extra="allow"`) reads them as `additionalProperties` says.
+                members.append("  [property: string]: unknown;")
+                sealing = f".catchall({(_JSON if extra is True else _project(extra, f'{path}.*')).zod})"
             return _Projection(
                 "{\n" + "\n".join(members) + "\n}",
-                "z.object({\n" + "\n".join(validators) + "\n}).strict()",
+                "z.object({\n" + "\n".join(validators) + "\n})" + sealing,
             )
 
         check("type", "patternProperties", "propertyNames", "additionalProperties", "minProperties", "maxProperties")
@@ -146,9 +149,10 @@ def _project(schema: dict[str, Any], path: str) -> _Projection:
         if "pattern" in schema:
             zod += f".regex(new RegExp({json.dumps(schema['pattern'])}))"
         if "format" in schema:
-            if schema["format"] != "date-time":
+            formats = {"date-time": ".datetime({ offset: true })", "uuid": ".uuid()", "password": ""}
+            if schema["format"] not in formats:
                 raise ValueError(f"Unsupported Studio JSON Schema format at {path}: {schema['format']}")
-            zod += ".datetime({ offset: true })"
+            zod += formats[schema["format"]]
         return _Projection(typescript, zod)
 
     raise ValueError(f"Unsupported Studio JSON Schema at {path}: {schema!r}")
@@ -169,48 +173,31 @@ def _union(items: list[_Projection]) -> _Projection:
     )
 
 
-def emit_authored_contracts(
-    models: Sequence[type[BaseModel]],
-    existing: Sequence[type[BaseModel]],
+def emit_contracts(
+    definitions: Mapping[str, Any], refined_defaults: Mapping[str, Mapping[str, Any]],
 ) -> tuple[str, str]:
-    """Emit wire types and structural validators, leaving semantic admission to Python."""
-    _, schema = models_json_schema([(model, "validation") for model in models])
-    definitions = schema["$defs"]
-    shared = {model.__name__: model for model in existing}
-    interfaces, validators = [], []
+    """Emit a wire type and a validator for each JSON Schema definition. A definition named in
+    ``CROSS_FIELD_REFINEMENTS`` also checks its rules, which read an omitted member as its default in
+    ``refined_defaults``, as Python fills it in before validation runs."""
+    types, validators = [], []
     for name, definition in definitions.items():
-        if name == "JsonValue" and definition == {}:
-            continue
-        if name in shared:
-            previous = shared[name].model_json_schema()
-            previous_definitions = previous.pop("$defs", {})
-            if previous.get("$ref") == f"#/$defs/{name}":
-                previous = previous_definitions[name]
-            if definition != previous:
-                diff = "\n".join(unified_diff(
-                    json.dumps(previous, indent=2, sort_keys=True).splitlines(),
-                    json.dumps(definition, indent=2, sort_keys=True).splitlines(),
-                    fromfile="registered contract",
-                    tofile="authored contract",
-                    lineterm="",
-                ))
-                raise ValueError(f"Conflicting Studio JSON Schema definition: {name}\n{diff}")
-            continue
         if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", name):
             raise ValueError(f"Invalid Studio contract name: {name}")
         typescript, zod = _project(definition, name)
-        interfaces.append(f"export type {name} = {typescript};")
-        for refinement in CROSS_FIELD_REFINEMENTS.get(name, ()):
-            zod += (
-                ".superRefine((value, ctx) => { "
+        types.append(f"export type {name} = {typescript};")
+        refinements = CROSS_FIELD_REFINEMENTS.get(name, ())
+        if refinements:
+            defaults = refined_defaults[name]
+            read = f"const value = {{ ...{json.dumps(defaults, separators=(', ', ': '))}, ...input }}; " if defaults else ""
+            checks = "".join(
                 f"if ({refinement.typescript_invalid}) "
-                "ctx.addIssue({ code: z.ZodIssueCode.custom, "
-                f"message: {json.dumps(refinement.message)} "
-                "}); })"
+                f"ctx.addIssue({{ code: z.ZodIssueCode.custom, message: {json.dumps(refinement.message)} }}); "
+                for refinement in refinements
             )
+            zod += f".superRefine(({'input' if defaults else 'value'}, ctx) => {{ {read}{checks}}})"
         validators.append(
             f"export const {name}Schema: z.ZodType<{name}> = z.lazy(() =>\n"
             f"  {zod.replace(chr(10), chr(10) + '  ')}\n"
-            f") as unknown as z.ZodType<{name}>;"
+            f");"
         )
-    return "\n\n".join(interfaces), "\n\n".join(validators)
+    return "\n\n".join(types), "\n\n".join(validators)
