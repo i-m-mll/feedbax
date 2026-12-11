@@ -19,7 +19,7 @@ from feedbax.examples import load_shipped_examples
 from feedbax.host import HostClient, jax_cache
 from feedbax.host.client import default_root
 from feedbax.host.io import private_directory
-from feedbax.jobs import DEFAULT_AUTOMATIC_RUN, AutomaticRun, JobService, SessionSubmission
+from feedbax.jobs import DEFAULT_AUTOMATIC_RUN, AutomaticRun, JobService
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.planner.compile_session import answering
 from feedbax.application.composition import compose_application
@@ -89,7 +89,6 @@ def create_app(
     desktop_release: Path | None = None,
     projects_dir: Path | None = None,
     targets: TargetRegistry | None = None,
-    submit_session: SessionSubmission | None = None,
     remote_runs: RemoteRunsOwner | None = None,
     automatic_run: AutomaticRun = DEFAULT_AUTOMATIC_RUN,
     quick_duration: timedelta = QUICK_RECEIPT_DURATION,
@@ -121,7 +120,7 @@ def create_app(
         )
         app.state.job_service = JobService(
             host if host is not None else HostClient(interpreter=Path(sys.executable), owner=os.getpid()), app.state.bootstrap_state.bundle,
-            targets=targets, submit_session=submit_session,
+            targets=targets,
             automatic_run=automatic_run, quick_duration=quick_duration,
         )
         app.state.job_activity = JobActivity(app.state.job_service)
@@ -138,7 +137,7 @@ def create_app(
             app.state.desktop_jobs = StudioJobLifecycle(app.state.job_service, desktop_release, remote_runs)
         maintenance = () if remote is None else (
             asyncio.create_task(_maintain_remote_runs(
-                partial(remote.advance_openings, app.state.project_folders), "Could not advance approved machines.",
+                remote.advance_openings, "Could not advance approved machines.",
                 remote.refresh_seconds,
             )),
             asyncio.create_task(_maintain_remote_runs(

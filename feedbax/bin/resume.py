@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import argparse
-import sys
-from collections.abc import Sequence
 from uuid import uuid4
 
-from .project_commands import CommandBackend, CommandOutput, invoke
+from .project_commands import CommandBackend, CommandOutput
 
 
 def resume_saved_project(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
@@ -59,11 +57,3 @@ def resume_saved_project(args: argparse.Namespace, output: CommandOutput, backen
             output.write(f"{address} resumed {resumed.job_id}")
     backend.state.job_activity.advance()
     return int(refused)
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    return invoke("resume", list(sys.argv[1:] if argv is None else argv))
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

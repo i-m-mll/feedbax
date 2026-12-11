@@ -31,8 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def engine_command_names() -> tuple[str, ...]:
-    managed = tuple(name for name, command in project_commands.PROJECT_COMMANDS.items() if not command.delegated)
-    return (*managed, *_STANDALONE_COMMANDS)
+    return (*project_commands.PROJECT_COMMANDS, *_STANDALONE_COMMANDS)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

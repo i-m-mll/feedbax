@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Buffer, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 import unicodedata
@@ -275,7 +275,7 @@ class ContentHoldRecord(StrictModel):
 
 
 class ContentLeaseRecord(StrictModel):
-    """Explicit renewable lease with an authored expiry disposition."""
+    """Explicit lease with an authored expiry disposition."""
 
     schema_id: Literal[CONTENT_LEASE_RECORD_SCHEMA_ID] = CONTENT_LEASE_RECORD_SCHEMA_ID
     schema_version: Literal[CONTENT_LEASE_RECORD_SCHEMA_VERSION] = (
@@ -361,7 +361,7 @@ class ArtifactBlobProvider(Protocol):
     def root(self) -> Path: ...
 
 
-    def store_object(self, data: bytes) -> ContentObjectRef: ...
+    def store_object(self, data: Buffer | Sequence[Buffer]) -> ContentObjectRef: ...
 
     def get_object(
         self,
@@ -385,16 +385,7 @@ class ArtifactBlobProvider(Protocol):
 
     def acquire_lease(self, lease: ContentLeaseRecord) -> ContentLeaseRecord: ...
 
-    def renew_lease(self, lease_id: str, *, expires_at: datetime) -> ContentLeaseRecord: ...
-
     def release_lease(self, lease_id: str) -> ContentLeaseRecord: ...
-
-    def schedule_lease_release(
-        self,
-        lease_id: str,
-        *,
-        expires_at: datetime,
-    ) -> ContentLeaseRecord: ...
 
     def get_tree(self, tree_ref: ContentTreeRef) -> ContentTree: ...
 

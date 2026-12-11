@@ -14,7 +14,7 @@ from hashlib import sha256
 from pathlib import Path
 from threading import Lock
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
 from feedbax import phases
@@ -31,8 +31,8 @@ from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.worker_environment import FORWARDED_KEYS
 from feedbax.contracts.code_validity import AttemptProvenance
 from feedbax.contracts.execution_target import (
-    LOCAL_RUN_KINDS, LOCAL_TARGET, LOCAL_TARGET_ID, AttemptTarget, ExecutionTargets,
-    SessionTarget, SessionTargetProfile, TargetRunKind, attempt_target,
+    LOCAL_TARGET, AttemptTarget, ExecutionTargets,
+    SessionTarget, TargetRunKind, attempt_target,
 )
 from feedbax.contracts.intent_diff import first_request_change
 from feedbax.contracts.jobs import (
@@ -92,7 +92,6 @@ from feedbax.host.live_evaluate import DELEGATION_EVENT
 from feedbax.host.plan_history import plan_run_key
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, ReusePolicy, can_resume_attempt
 from feedbax.host.records import DeferredReuse, HeldState, JobsSnapshot, TerminalReuse
-from feedbax.orchestration.session import SessionError
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -125,7 +124,7 @@ if TYPE_CHECKING:
     from feedbax.component_registry import ComponentRegistry
     from feedbax.persistence.canonical_evaluate import EvaluationResult
     from feedbax.planner.compile_session import StepAt
-    from feedbax.project_folder import PlanEdit, ProjectFolder, SavedProjectPlans, SettledProjectPlan
+    from feedbax.project_folder import PlanEdit, SavedProjectPlans, SettledProjectPlan
 
 
 type AutomaticRun = Literal["all", "no_train", "off"]
@@ -702,13 +701,6 @@ def _checkpoint_differences(snapshot: JobsSnapshot, attempt: str) -> tuple[Input
     return (InputDifference.model_validate(difference),) if difference is not None else ()
 
 
-class SessionSubmission(Protocol):
-    def __call__(
-        self, profile: SessionTargetProfile, folders: ProjectFolder, reviewed: SettledProjectPlan, *,
-        run_keys: Sequence[RunKey], token: str, again: Collection[RunKey],
-    ) -> StudioJobSubmission: ...
-
-
 class JobService(PlanJobReader):
     """Bind authored requests to immutable worker launches over the durable host."""
 
@@ -719,7 +711,6 @@ class JobService(PlanJobReader):
         *,
         live_validation_qualifications: Sequence[ValidationQualification] = (),
         targets: TargetRegistry | None = None,
-        submit_session: SessionSubmission | None = None,
         automatic_run: AutomaticRun = DEFAULT_AUTOMATIC_RUN,
         quick_duration: timedelta = QUICK_RECEIPT_DURATION,
         long_duration: timedelta = LONG_RECEIPT_DURATION,
@@ -732,7 +723,6 @@ class JobService(PlanJobReader):
         self._long_duration = long_duration
         self.registries = registries
         self.targets = targets if targets is not None else TargetRegistry()
-        self._submit_session = submit_session
         self._live_validation_qualifications = {
             (entry.train_request, entry.evaluate_request): entry for entry in live_validation_qualifications
         }
@@ -770,37 +760,7 @@ class JobService(PlanJobReader):
         self._accepting = True
 
     def execution_targets(self, kinds: Sequence[TargetRunKind] = ()) -> ExecutionTargets:
-        return self.targets.catalog(kinds=kinds, session_submission=self._submit_session is not None)
-
-    def submit_plan(
-        self, folders: ProjectFolder, reviewed: SettledProjectPlan, *,
-        run_keys: Sequence[RunKey], token: str, target: str = LOCAL_TARGET_ID, again: Collection[RunKey] = (),
-    ) -> StudioJobSubmission:
-        if target == LOCAL_TARGET_ID:
-            return self.admit_plan(folders, reviewed, run_keys=run_keys, token=token, again=again)
-        selected = set(run_keys)
-        kinds: dict[RunKey, TargetRunKind] = {
-            row.key: cast(TargetRunKind, row.kind) for row in reviewed.plan.rows
-            if row.key in selected and row.kind in LOCAL_RUN_KINDS
-        }
-        if not selected or kinds.keys() != selected:
-            raise JobConflict("Target submission requires selected runnable saved rows.")
-        try:
-            profile = self.targets.require_session(target, kinds=kinds.values())
-        except SessionError as error:
-            raise JobConflict(str(error)) from error
-        if self._submit_session is None:
-            raise JobConflict("Session submission is not configured.")
-        submission = self._submit_session(
-            profile, folders, reviewed, run_keys=run_keys, token=token, again=again,
-        )
-        match submission.target:
-            case SessionTarget(profile=selected_profile, driver=driver) if (
-                selected_profile, driver
-            ) == (profile.id, profile.driver):
-                return submission
-            case _:
-                raise JobConflict("The session submission returned a different execution target.")
+        return self.targets.catalog(kinds=kinds, session_submission=False)
 
     def admit_plan(
         self,

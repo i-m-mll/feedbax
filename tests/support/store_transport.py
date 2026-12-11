@@ -90,12 +90,17 @@ if "--server" in argv and "--sender" not in argv and fault.exists():
     sys.exit(74)
 os.execvp(argv[0], argv)
 """)
-    connection = SSHStoreConnection(
-        "local-venue", ssh_argv=(sys.executable, str(ssh), str(trace), str(disconnect), str(pace), str(download_gate or "-")),
-    )
     return LoopbackStore(
-        endpoint=RemoteStore(PurePosixPath(root), connection, python=sys.executable),
+        endpoint=RemoteStore(PurePosixPath(root), loopback_connection(directory, download_gate=download_gate), python=sys.executable),
         trace=trace,
         disconnect=disconnect,
         pace=pace,
     )
+
+
+def loopback_connection(directory: Path, *, download_gate: Path | None = None) -> SSHStoreConnection:
+    """The connection of the loopback transport ``loopback_store`` wrote into ``directory``, from any process."""
+    return SSHStoreConnection("local-venue", ssh_argv=(
+        sys.executable, str(directory / "ssh.py"), str(directory / "trace"), str(directory / "disconnect"),
+        str(directory / "pace"), str(download_gate or "-"),
+    ))

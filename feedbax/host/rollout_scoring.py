@@ -39,16 +39,6 @@ class RolloutScorer:
     def __post_init__(self) -> None:
         trial_indices(self.trials, self.execution.task.condition_ids)
 
-    def evaluate(self, graph: Graph, *, capture_state: Callable | None = None) -> TrialEvaluation:
-        from feedbax.mapped_call import prepare
-
-        kernel = self.kernel(capture_state=capture_state)
-        prepared = prepare(kernel.call((graph,)))
-        ran = prepared.run(prepared.need)
-        assert isinstance(ran, Ran)
-        (evaluation,) = kernel.evaluations(ran, 1)
-        return evaluation
-
     def kernel(self, *, capture_state: Callable | None) -> RolloutKernel:
         return RolloutKernel(self, capture_state)
 

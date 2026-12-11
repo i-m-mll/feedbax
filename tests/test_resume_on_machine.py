@@ -3,7 +3,6 @@
 from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
-import secrets
 import sys
 import time
 from uuid import uuid4
@@ -31,7 +30,7 @@ from feedbax.web.services.project_plan import ProjectPlanService
 from feedbax.web.services.remote_runs import ProjectRemoteRuns, StudioRemoteRuns, StudioVenue, StudioVenueQuote
 from tests.support.host import private_host as host_fixture, wait_until
 from tests.support.publication_gate import publication_gate
-from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, evidence, verify_authorization
+from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, evidence, open_approved, verify_authorization
 from tests.support.store_transport import loopback_store
 from tests.support.canonical_train_admission import saved_chain
 from tests.support.application_registry import application_registries, new_application_registry_bundle
@@ -70,7 +69,7 @@ def test_a_lost_train_resumes_on_a_second_machine(host, tmp_path, monkeypatch):
 
     def venue_jobs(driver, session_id):
         directory = provider.directory(driver.record(session_id).venue)
-        return SessionJobs(driver, session_id, venue_jobs=VenueJobs(
+        return SessionJobs(driver, session_id, VenueJobs(
             transport, python=sys.executable, cwd=Path.cwd(), host_root=directory / "host",
             projects_root=directory / "projects", stores_root=directory / "stores",
         ))
@@ -98,14 +97,17 @@ def test_a_lost_train_resumes_on_a_second_machine(host, tmp_path, monkeypatch):
         def observe():
             remote.observe(folders, local_jobs)
 
-        first = TargetRegistry((profile,), (provider,)).session_request(
-            profile.id, session_id=uuid4(), environment=ENVIRONMENT,
-        )
-        opened = driver.open(
-            first, _authorization(first, expires_at_ms=time.time_ns() // 1_000_000 + 600_000),
-            adoption_token=secrets.token_urlsafe(),
-        )
-        session = venue_jobs(driver, first.id)
+        def machine(run_keys):
+            opening = TargetRegistry((profile,), (provider,)).session_request(
+                profile.id, session_id=uuid4(), environment=ENVIRONMENT,
+            )
+            authorization = _authorization(opening, expires_at_ms=time.time_ns() // 1_000_000 + 600_000)
+            _, submission = open_approved(
+                driver, venue_jobs, folders, folders.read_plan(project, revision=None), run_keys,
+                request=opening, authorization=authorization,
+            )
+            return driver.record(opening.id), submission.items
+
         # The control is the same project run whole on this Mac in a Store of its own, so the cut's request has no
         # result here before its continuation comes home.
         control_folders = ProjectFolderService(tmp_path / "control-projects", application_registries())
@@ -121,12 +123,13 @@ def test_a_lost_train_resumes_on_a_second_machine(host, tmp_path, monkeypatch):
             ContentObjectRef.model_validate(control_row["outcome"]["store_success"]),
         ).receipt
 
-        (producer,) = session.delegate(folders, reviewed, run_keys=(prefix,), token="producer").items
-        wait_until(lambda: observe() or [row["state"] for row in host.jobs(job_id=producer.job_id)] == ["succeeded"])
+        # The prefix trains here: a Train collected from a machine keeps no checkpoint a second machine could start from.
+        (producer,) = local_jobs.admit_plan(folders, reviewed, run_keys=(prefix,), token="producer").items
+        wait_until(lambda: [row["state"] for row in host.jobs(job_id=producer.job_id)] == ["succeeded"])
 
         # The cut Train is held after its second checkpoint, which reaches this Mac; then the machine is lost.
         (gate / "hold-32").touch()
-        (cut_item,) = session.delegate(folders, reviewed, run_keys=(child,), token="cut").items
+        opened, (cut_item,) = machine((child,))
         cut = cut_item.job_id
         wait_until(lambda: (gate / "at-32").exists())
         wait_until(lambda: observe() or (
@@ -159,7 +162,7 @@ def test_a_lost_train_resumes_on_a_second_machine(host, tmp_path, monkeypatch):
         assert again.status_code == 409, again.text
 
         def continuation():
-            owner.advance_openings(folders)
+            owner.advance_openings()
             observe()
             rows = [row for row in host.jobs(project=project) if row["continues"] == cut]
             return rows if rows and rows[0]["state"] == "succeeded" else None

@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import stat
 from collections.abc import Iterable, Iterator
-from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -13,7 +12,6 @@ from typing import TYPE_CHECKING
 from feedbax.contracts.artifact_custody import (
     ArtifactBlobCustodyError,
     ArtifactBlobIntegrityError,
-    ContentHoldRecord,
     ContentLeaseRecord,
     ContentObjectRef,
     ContentRetentionIndex,
@@ -135,8 +133,6 @@ def _validate_targets(
 
 
 def _active_roots(index: ContentRetentionIndex, root_ids: tuple[str, ...]) -> tuple[ContentRootRecord, ...]:
-    if index.pending_gc is not None:
-        raise ContentRetentionError("recover the pending GC generation before verifying roots")
     wanted = set(root_ids)
     active = {
         root.root_id: root for root in index.roots
@@ -180,8 +176,6 @@ def register_roots(
             )
     with provider._exclusive_lock():
         index = _read_index(provider)
-        if index.pending_gc is not None:
-            raise ContentRetentionError("recover the pending GC generation before changing roots")
         known = {item.root_id: item for item in index.roots}
         added = {}
         for root in roots:
@@ -200,36 +194,10 @@ def register_roots(
             }))
 
 
-def set_run_state(
-    provider: ImmutableArtifactBlobProvider,
-    root_id: str,
-    *,
-    nonterminal: bool,
-    restartable: bool,
-) -> ContentRootRecord:
-    """Update explicit run liveness without deriving it from elapsed time."""
-    with provider._exclusive_lock():
-        index = _read_index(provider)
-        if index.pending_gc is not None:
-            raise ContentRetentionError("recover the pending GC generation before changing roots")
-        current = next((item for item in index.roots if item.root_id == root_id), None)
-        if current is None or current.root_kind != "run" or current.released:
-            raise ContentRetentionError(f"active run root is unavailable: {root_id}")
-        updated_record = current.model_copy(
-            update={"nonterminal": nonterminal, "restartable": restartable}
-        )
-        updated = _replace_record(index, "roots", updated_record, "root_id")
-        if updated != index:
-            _write_index(provider, updated)
-        return updated_record
-
-
 def release_root(provider: ImmutableArtifactBlobProvider, root_id: str) -> ContentRootRecord:
     """Explicitly release a terminal, non-restartable root."""
     with provider._exclusive_lock():
         index = _read_index(provider)
-        if index.pending_gc is not None:
-            raise ContentRetentionError("recover the pending GC generation before changing roots")
         current = next((item for item in index.roots if item.root_id == root_id), None)
         if current is None:
             raise ContentRetentionError(f"root is unavailable: {root_id}")
@@ -242,36 +210,6 @@ def release_root(provider: ImmutableArtifactBlobProvider, root_id: str) -> Conte
         return released
 
 
-def place_hold(
-    provider: ImmutableArtifactBlobProvider,
-    hold: ContentHoldRecord,
-) -> ContentHoldRecord:
-    """Place one explicit scientific or owner hold."""
-    if hold.released:
-        raise ContentRetentionError("new holds must be active")
-    if hold.domain != "canonical":
-        raise ContentRetentionError("remote attempt caches cannot become authoritative holds")
-    with provider._exclusive_lock():
-        index = _read_index(provider)
-        if index.pending_gc is not None:
-            raise ContentRetentionError("recover the pending GC generation before changing holds")
-        _validate_targets(provider, hold.targets)
-        existing = next((item for item in index.holds if item.hold_id == hold.hold_id), None)
-        if existing is not None and existing != hold:
-            raise ContentRetentionError(
-                f"hold ID already has different exact content: {hold.hold_id}"
-            )
-        updated = _replace_record(index, "holds", hold, "hold_id")
-        if updated != index:
-            _write_index(provider, updated)
-        return hold
-
-
-def release_hold(provider: ImmutableArtifactBlobProvider, hold_id: str) -> ContentHoldRecord:
-    """Release one exact hold idempotently."""
-    return _release_record(provider, "holds", "hold_id", hold_id)
-
-
 def acquire_lease(
     provider: ImmutableArtifactBlobProvider,
     lease: ContentLeaseRecord,
@@ -281,10 +219,6 @@ def acquire_lease(
         raise ContentRetentionError("new leases must be active")
     with provider._exclusive_lock():
         index = _read_index(provider)
-        if index.pending_gc is not None:
-            raise ContentRetentionError(
-                "recover the pending GC generation before acquiring a lease"
-            )
         _validate_targets(provider, lease.targets)
         existing = next((item for item in index.leases if item.lease_id == lease.lease_id), None)
         if existing is not None and existing != lease:
@@ -310,91 +244,15 @@ def acquire_lease(
         return lease
 
 
-def renew_lease(
-    provider: ImmutableArtifactBlobProvider,
-    lease_id: str,
-    *,
-    expires_at: datetime,
-) -> ContentLeaseRecord:
-    """Renew one active lease; callers choose the timestamp and cadence."""
-    if expires_at.tzinfo is None or expires_at.utcoffset() is None:
-        raise ContentRetentionError("lease expiry must be timezone-aware")
-    with provider._exclusive_lock():
-        index = _read_index(provider)
-        if index.pending_gc is not None:
-            raise ContentRetentionError("recover the pending GC generation before renewing a lease")
-        current = next((item for item in index.leases if item.lease_id == lease_id), None)
-        if current is None or current.released:
-            raise ContentRetentionError(f"active lease is unavailable: {lease_id}")
-        renewed = current.model_copy(update={"expires_at": expires_at.astimezone(timezone.utc)})
-        updated = _replace_record(index, "leases", renewed, "lease_id")
-        if updated != index:
-            _write_index(provider, updated)
-        return renewed
-
-
-def schedule_lease_release(
-    provider: ImmutableArtifactBlobProvider,
-    lease_id: str,
-    *,
-    expires_at: datetime,
-) -> ContentLeaseRecord:
-    """Atomically turn one blocking in-flight lease into a bounded grace lease."""
-    if expires_at.tzinfo is None or expires_at.utcoffset() is None:
-        raise ContentRetentionError("lease expiry must be timezone-aware")
-    with provider._exclusive_lock():
-        index = _read_index(provider)
-        if index.pending_gc is not None:
-            raise ContentRetentionError(
-                "recover the pending GC generation before scheduling a lease release"
-            )
-        current = next((item for item in index.leases if item.lease_id == lease_id), None)
-        if current is None or current.released:
-            raise ContentRetentionError(f"active lease is unavailable: {lease_id}")
-        if current.expiry_disposition == "release":
-            return current
-        scheduled = current.model_copy(
-            update={
-                "expires_at": expires_at.astimezone(timezone.utc),
-                "expiry_disposition": "release",
-            }
-        )
-        updated = _replace_record(index, "leases", scheduled, "lease_id")
-        if updated != index:
-            _write_index(provider, updated)
-        return scheduled
-
-
 def release_lease(provider: ImmutableArtifactBlobProvider, lease_id: str) -> ContentLeaseRecord:
     """Durably release one lease; expiry alone never releases it."""
-    return _release_record(provider, "leases", "lease_id", lease_id)
-
-
-def release_owned_lease(
-    provider: ImmutableArtifactBlobProvider, lease_id: str, *, owner: str
-) -> ContentLeaseRecord | None:
-    """Release only a lease belonging to the given owner, if one exists."""
-    return _release_record(provider, "leases", "lease_id", lease_id, owner=owner)
-
-
-def _release_record(provider, field: str, key: str, record_id: str, *, owner: str | None = None):
     with provider._exclusive_lock():
         index = _read_index(provider)
-        if index.pending_gc is not None:
-            raise ContentRetentionError(
-                "recover the pending GC generation before releasing custody"
-            )
-        current = next(
-            (item for item in getattr(index, field) if getattr(item, key) == record_id), None
-        )
+        current = next((item for item in index.leases if item.lease_id == lease_id), None)
         if current is None:
-            if owner is not None:
-                return None
-            raise ContentRetentionError(f"retention record is unavailable: {record_id}")
-        if owner is not None and current.owner != owner:
-            raise ContentRetentionError(f"lease has a different owner: {record_id}")
+            raise ContentRetentionError(f"retention record is unavailable: {lease_id}")
         released = current.model_copy(update={"released": True})
-        updated = _replace_record(index, field, released, key)
+        updated = _replace_record(index, "leases", released, "lease_id")
         if updated != index:
             _write_index(provider, updated)
         return released
@@ -444,15 +302,9 @@ def _inventory(provider: ImmutableArtifactBlobProvider) -> tuple[dict[str, int],
 __all__ = [
     "ContentRetentionError",
     "acquire_lease",
-    "place_hold",
     "register_roots",
-    "release_hold",
     "release_lease",
-    "release_owned_lease",
     "release_root",
-    "renew_lease",
-    "schedule_lease_release",
-    "set_run_state",
 ]
 
 

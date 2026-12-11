@@ -15,8 +15,6 @@ if TYPE_CHECKING:
     from pydantic import BaseModel
     from starlette.datastructures import State
 
-    from feedbax.host import HostClient
-
     from feedbax.contracts.jobs import StudioProjectWindowMapProblem
     from feedbax.contracts.model_address import ModelAddress
     from feedbax.contracts.project_resolution import ProjectDiagnostic
@@ -36,7 +34,8 @@ class ProjectCommand:
     summary: str
     configure: str = "configure_parser"
     execute: str = "run"
-    delegated: bool = False
+    intermixed: bool = False
+    """Selectors and options may alternate on the command line."""
     backend: bool = False
     """The command runs in the project's backend: this module configures its parser, so that a client parses its
     arguments without importing ``module``, and ``execute`` takes the backend's state."""
@@ -51,11 +50,11 @@ PROJECT_COMMANDS = {
     ),
     "run": ProjectCommand(
         "run", "Submit saved project rows for local admission and print their dispositions.",
-        configure="configure_run_parser", execute="run_saved_project", delegated=True, backend=True,
+        configure="configure_run_parser", execute="run_saved_project", intermixed=True, backend=True,
     ),
     "resume": ProjectCommand(
         "resume", "Resume the latest attempt of saved Train rows and print the attempts it starts.",
-        configure="configure_resume_parser", execute="resume_saved_project", delegated=True, backend=True,
+        configure="configure_resume_parser", execute="resume_saved_project", intermixed=True, backend=True,
     ),
     "side-run": ProjectCommand(
         "side_run", "List, promote or dismiss the side runs of a project.",
@@ -230,35 +229,6 @@ def add_home_argument(parser: argparse.ArgumentParser) -> None:
         "--home", type=Path,
         help="Address the Studio of this home (default: the home FEEDBAX_HOME names, else the installed Studio).",
     )
-
-
-def studio_host(home: Path | None, *, start: bool) -> HostClient:
-    """A client of the Host the command addresses; it may start that Host only when ``start`` and the home is not
-    the installed Studio's, whose service alone starts its Host."""
-    from feedbax.desktop.release import addressed_home
-    from feedbax.host import HostClient
-
-    addressed = addressed_home(home)
-    return HostClient(
-        addressed.paths.host, interpreter=Path(sys.executable) if start and not addressed.installed else None,
-    )
-
-
-def not_running(host: HostClient) -> str:
-    return f"Studio is not running at {host.root}; --home names another home."
-
-
-def reached(host: HostClient) -> HostClient:
-    """``host``, once its Host answers, starting it if the client may."""
-    from feedbax.host import HostError
-
-    try:
-        host.ping()
-    except HostError as error:
-        if error.code == "disconnected":
-            raise HostError("studio_not_running", not_running(host)) from error
-        raise
-    return host
 
 
 class UsageError(ValueError):
@@ -483,13 +453,12 @@ def _module(command: ProjectCommand):
 
 def register_engine_commands(subparsers) -> None:
     for name, command in PROJECT_COMMANDS.items():
-        if not command.delegated:
-            parser = subparsers.add_parser(
-                name, prog=f"feedbax {name}", help=command.summary,
-                allow_abbrev=False, epilog=EXIT_CODES,
-                formatter_class=argparse.RawDescriptionHelpFormatter,
-            )
-            _configure(parser, command)
+        parser = subparsers.add_parser(
+            name, prog=f"feedbax {name}", help=command.summary,
+            allow_abbrev=False, epilog=EXIT_CODES,
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+        )
+        _configure(parser, command)
 
 
 def _parse(
@@ -503,7 +472,7 @@ def _parse(
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     _configure(parser, command)
-    parse = parser.parse_known_intermixed_args if command.delegated else parser.parse_known_args
+    parse = parser.parse_known_intermixed_args if command.intermixed else parser.parse_known_args
     try:
         args, extras = parse(argv)
     except (argparse.ArgumentError, UsageError) as error:

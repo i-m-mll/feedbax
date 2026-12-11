@@ -2230,8 +2230,7 @@ feedbax/
 │   └── WEB_UI_SPEC.md          # This document
 │
 └── scripts/
-    ├── dev.sh                  # Start frontend + backend
-    └── build.sh                # Production build
+    └── dev.sh                  # Start frontend + backend
 ```
 
 ### 14.2 Configuration Files

@@ -42,6 +42,7 @@ from feedbax.training.methods import TrainingMethodRegistry, TrainingState, regi
 from tests.support.application_registry import application_registries
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_stored_train_payload, managed_train_project
 from tests.support.model_input_defaults import _model
+from tests.support.rollout_evaluation import evaluate_trials
 
 
 @pytest.mark.parametrize(("driven", "expected"), [(False, 4.0), (True, 6.25)])
@@ -344,8 +345,8 @@ def test_placed_evaluate_uses_its_tasks_binding_of_a_defaulted_input(driven_port
 
     def trace(paired, graph):
         plant = graph.nodes["plant"].state_index
-        observed = paired.execution.evaluate(
-            graph, paired.objective, TaskParameters(), key=jax.random.key(params.seed), trial_ids=run.evaluation_trials[:1],
+        observed = evaluate_trials(
+            paired.execution, paired.objective, graph, seed=params.seed, trial_ids=run.evaluation_trials[:1],
             capture_state=lambda state, _: {"position": state.get(plant).effector.pos},
         )
         return observed.history["position"]

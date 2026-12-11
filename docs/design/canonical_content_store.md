@@ -25,7 +25,6 @@ binding name, root kind, or execution role.
 | Manifest packet | `feedbax.spec.manifest_packet.v2` | packet v1 migrates offline; runtime rejects it |
 | Retention root | `feedbax.spec.content_root_record.v1` | v0 and unknown reject |
 | Explicit lease | `feedbax.spec.content_lease_record.v2` | Records written before compact references reject |
-| Scientific/owner hold | `feedbax.spec.content_hold_record.v1` | v0 and unknown reject |
 | Retention index | `feedbax.spec.content_retention_index.v2` | Records written before compact references reject |
 
 Tree identity is the SHA-256 of canonical `feedbax.spec.content_tree.v1` descriptor
@@ -80,16 +79,15 @@ Retention is part of the same `ImmutableArtifactBlobProvider` authority and the
 same object namespace. Callers explicitly register canonical logical, run,
 export, import, or migration roots. A tree root retains its descriptor and every
 object in its validated tree closure. Nonterminal or restartable run roots
-cannot be released. Scientific and owner holds are separate named records and
-also require explicit release. A light job's or an Evaluate's staging root holds
+cannot be released. A light job's or an Evaluate's staging root holds
 its attempt's outputs only until the attempt's receipt is committed; from then
 the receipt holds them, and the root is released when the receipt is published.
 
-`acquire_lease`, `renew_lease`, and `release_lease` serialize with other Store
+`acquire_lease` and `release_lease` serialize with other Store
 writes through the store lock. An elapsed lease that has not been explicitly
 released still holds its objects and is reported as a gap in the retention
 evidence. Remote attempt caches may hold leases through this same contract, but
-cannot register roots or holds and never become authoritative content custody.
+cannot register roots and never become authoritative content custody.
 
 Retention records are roots of the Store's reachability: the Store measure and
 check, and release and retirement planning, count what they hold. Objects leave
@@ -100,8 +98,8 @@ a Store only through release or retirement (`feedbax store retire`).
 Projection and RunPod work may depend on `ContentBinding`, `ContentTreeRef`,
 `ContentObjectRef`, `ImmutableArtifactBlobProvider.get_tree`, `get_object`, and
 `resolve_manifest`. It must not build another CAS or search another root.
-Orchestration may additionally depend on the provider's `acquire_lease`,
-`renew_lease`, and `release_lease` methods. Root and hold methods are
+Orchestration may additionally depend on the provider's `acquire_lease`
+and `release_lease` methods. Root methods are
 store-administration surfaces; timing stays caller policy.
 
 ## Execution projection

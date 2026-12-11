@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import argparse
-import sys
 from collections.abc import Sequence
 from uuid import uuid4
 
-from .project_commands import CommandBackend, CommandOutput, invoke
+from .project_commands import CommandBackend, CommandOutput
 
 
 def select_runs(plan, selectors: Sequence[str], output: CommandOutput) -> tuple[list, set[str]] | int:
@@ -200,11 +199,3 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput, backend: 
     else:
         _submitted(submission, output)
     return int(bool(problems) or any(item.disposition == "rejected" for item in submission.items))
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    return invoke("run", list(sys.argv[1:] if argv is None else argv))
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

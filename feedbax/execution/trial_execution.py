@@ -11,13 +11,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from feedbax.objectives.document import ObjectiveExecutor, ObjectiveResult, TermTrace, TrialValues, reduce_trials
+from feedbax.objectives.document import ObjectiveExecutor, ObjectiveResult, TermTrace, TrialValues
 from feedbax.runtime._graph_key_schedule import (
     derive_key,
     derive_named_keys,
     map_trial_samples,
     sample_training_trials,
-    validation_trial_keys,
 )
 from feedbax.runtime._rollout import scan_rollout, select_step_inputs
 from feedbax.runtime.graph import Graph, GraphTraceRequest, signal_leaf_value
@@ -312,39 +311,6 @@ class TrialExecution:
         scored = self.score(graph, objective, trials, run_key=run_key, trial_keys=keys)
         assert scored.objective is not None
         return scored.objective
-
-    def validation(
-        self,
-        graph: Graph,
-        objective: ObjectiveExecutor,
-        parameters: TaskParameters,
-        *,
-        key: jax.Array,
-        capture_state: Callable | None = None,
-    ) -> TrialEvaluation:
-        trials = self.task.validation(parameters, key)
-        epochs = trials.prepared.epochs if isinstance(trials, PendingTrial) else trials.epochs
-        ids = self.task.condition_ids if isinstance(self.task, DocumentTask) else ()
-        keys = validation_trial_keys(key, epochs.starts.shape[0], ids=ids)
-        return self.score(
-            graph, objective, trials, run_key=key, trial_keys=keys, capture_state=capture_state
-        )
-
-    def evaluate(
-        self, graph: Graph, objective: ObjectiveExecutor | None, parameters: TaskParameters, *,
-        key: jax.Array, trial_ids: tuple[str, ...], capture_state: Callable | None = None,
-        observed_points: Mapping[str, tuple[NodePath, ...]] | None = None,
-    ) -> TrialEvaluation:
-        """Evaluate's trials in one batch: each trial as `evaluate_trial`, then the Objective over all of them."""
-        rows = evaluation_trials(self.task, key=key, trial_ids=trial_ids)
-        evaluated = map_trial_samples(
-            lambda row: self.evaluate_trial(
-                graph, objective, parameters, key=key, trial=row, capture_state=capture_state,
-                observed_points=observed_points,
-            ),
-            rows, rows.key,
-        )
-        return evaluated.evaluation(None if objective is None else reduce_trials(evaluated.values, len(trial_ids)))
 
     def evaluate_trial(
         self, graph: Graph, objective: ObjectiveExecutor | None, parameters: TaskParameters, *,

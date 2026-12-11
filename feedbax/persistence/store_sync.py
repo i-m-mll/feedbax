@@ -237,12 +237,13 @@ def _transfer[T](
     Yields the inventory, ``check``'s answer under the admission lock, and how many objects were transferred.
     The objects are read, verified and installed without either Store's lock, since a Store's objects are
     immutable; admission takes the destination's lock, asks ``check`` again, and moves the refs. A download from
-    another machine asks ``check`` first, so that a refused selection fetches nothing, and sends its bytes to
-    ``.incoming``.
+    another machine also sends its bytes to ``.incoming``. Either asks ``check`` before copying, so that a refused
+    selection copies nothing.
     """
     _open_destination(source, destination)
     if not isinstance(source, RemoteStore):
         inventory = source.read_section(partial(_inventory, source, selection))
+        destination.read_section(partial(check, inventory), create=True)
         transferred = sum(destination._clone_object_from(source, ref) for ref in inventory.objects)
         with _locked_store(destination, create=True):
             yield inventory, check(inventory), transferred
@@ -280,29 +281,60 @@ def _receive(
     """Adopt completed staged files, returning only objects still needed."""
     missing = []
     for ref in inventory.objects:
-        staged = _incoming_path(store, ref)
-        if store._reuse_object(ref, store._replacement_validator(ref)):
-            with store._exclusive_lock():
-                store._settle_install(ref)
-            _remove_incoming(staged)
+        if _adopt(store, ref, prepare=prepare):
             if verified is not None:
                 verified(ref)
-            continue
+        else:
+            missing.append(ref)
+    return tuple(missing)
+
+
+def _adopt(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, *, prepare: bool) -> bool:
+    """Install ``ref`` from its staged file unless it is installed already; False when nothing is staged.
+
+    Concurrent transfers share ``.incoming`` without the Store lock: another may install the same object and
+    remove its staged file, or download it again over the staged path, while this one reads it. Either is seen
+    as the staged file changing or vanishing; the object is then installed, or the path holds a new file to read.
+    """
+    staged = _incoming_path(store, ref)
+    while True:
+        if _installed(store, ref):
+            _remove_incoming(staged)
+            return True
+        opened = _file_identity(staged)
         try:
             store._store_file(staged, sha256=ref.sha256, size_bytes=ref.size_bytes)
-        except FileNotFoundError:
+        except (FileNotFoundError, ArtifactBlobIntegrityError) as error:
+            if _installed(store, ref):
+                _remove_incoming(staged)
+                return True
+            if (current := _file_identity(staged)) is not None and current != opened:
+                continue
+            if isinstance(error, ArtifactBlobIntegrityError):
+                _remove_incoming(staged)
+                raise
             if not prepare:
                 raise
             close_directory_chain(_open_directory(staged.parent, create=True, mode=0o700))
-            missing.append(ref)
-        except ArtifactBlobIntegrityError:
-            _remove_incoming(staged)
-            raise
-        else:
-            _remove_incoming(staged)
-            if verified is not None:
-                verified(ref)
-    return tuple(missing)
+            return False
+        _remove_incoming(staged)
+        return True
+
+
+def _installed(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef) -> bool:
+    if not store._reuse_object(ref, store._replacement_validator(ref)):
+        return False
+    with store._exclusive_lock():
+        store._settle_install(ref)
+    return True
+
+
+def _file_identity(path: Path) -> tuple[int, int] | None:
+    try:
+        found = os.stat(path, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    return found.st_dev, found.st_ino
 
 
 def _remove_incoming(staged: Path) -> None:

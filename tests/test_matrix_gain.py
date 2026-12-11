@@ -12,9 +12,9 @@ from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_t
 from feedbax.host.model_checkpoint import ModelParameterLayout
 from feedbax.linear import Linearization, linearize
 from feedbax.runtime.raw_state import bind_raw_state
-from feedbax.tasks.document import TaskParameters
 from tests.support.application_registry import application_registries
 from tests.support.linearize import _trial
+from tests.support.rollout_evaluation import evaluate_trials
 
 
 def _compile(gain, steps=3):
@@ -129,8 +129,8 @@ def test_evaluate_rolls_out_matrix_gain_without_recording_a_clock(gain):
     assert isinstance(built, PreparedTrialExecution), built
     graph = built.executable.graph
     layout = bind_raw_state(graph, built.executable.resolved.graph)
-    evaluated = built.execution.evaluate(
-        graph, None, TaskParameters(), key=jax.random.key(1), trial_ids=("one",), capture_state=layout.capture,
+    evaluated = evaluate_trials(
+        built.execution, None, graph, seed=1, trial_ids=("0",), capture_state=layout.capture,
     )
     assert evaluated.history == {}
 

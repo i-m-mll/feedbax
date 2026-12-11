@@ -14,10 +14,9 @@ import time
 import unicodedata
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable, Hashable, Mapping
+from collections.abc import Buffer, Callable, Hashable, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass
-from datetime import datetime
 from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterator, Literal
@@ -45,7 +44,6 @@ from feedbax.contracts.artifact_custody import (
     CONTENT_OBJECT_REF_PREFIX,
     ContentManifestConflictError,
     ContentManifestRef,
-    ContentHoldRecord,
     ContentLeaseRecord,
     ContentObjectRef,
     ContentRetentionTarget,
@@ -192,7 +190,7 @@ class _VerifiedObjects:
     ) -> None:
         self._entries_limit = entries
         self._kept_limit = kept_bytes
-        self._kept_object = kept_object
+        self.kept_object = kept_object
         self._lock = threading.Lock()
         self._entries: OrderedDict[Path, tuple[tuple[int, ...], bytes | None]] = OrderedDict()
         self._kept = 0
@@ -216,7 +214,7 @@ class _VerifiedObjects:
     def add(self, path: Path, state: tuple[int, ...] | None, started_ns: int, data: bytes | None = None) -> None:
         if state is None or state[_CTIME] >= started_ns:
             return
-        if data is not None and len(data) > self._kept_object:
+        if data is not None and len(data) > self.kept_object:
             data = None
         with self._lock:
             if (previous := self._entries.pop(path, None)) is not None:
@@ -280,7 +278,7 @@ _recheck_directory_chain = partial(
 )
 
 
-def _write_file_descriptor(file_descriptor: int, data: bytes) -> None:
+def _write_file_descriptor(file_descriptor: int, data: Buffer) -> None:
     remaining = memoryview(data)
     while remaining:
         written = os.write(file_descriptor, remaining)
@@ -392,6 +390,14 @@ def _write_staged_file(parent: int, name: str, *, write_payload: Callable[[int],
         raise
 
 
+def _verified_clone(parent: int, name: str, *, source: int, identity: tuple[str, int]) -> int:
+    descriptor = _clone_staged_file(parent, name, source=source)
+    if _stream_file_descriptor(descriptor) != identity:
+        os.close(descriptor)
+        raise ArtifactBlobIntegrityError(f"cloned blob failed verification: {name}")
+    return descriptor
+
+
 def _clone_staged_file(parent: int, name: str, *, source: int) -> int:
     if sys.platform == "darwin":
         import ctypes
@@ -450,8 +456,6 @@ def _stage_blob(
                 validate(_descriptor_path(temporary_descriptor))
             _remove_write_permissions(temporary_descriptor, os.fstat(temporary_descriptor))
             os.fsync(temporary_descriptor)
-            if _stream_file_descriptor(temporary_descriptor) != expected_identity:
-                raise ArtifactBlobIntegrityError(f"staged blob failed verification: {destination}")
             try:
                 _publish_materialized_file_no_replace(
                     temporary_name,
@@ -469,7 +473,11 @@ def _stage_blob(
                 context=f"canonical blob {destination}",
                 dir_fd=parent_descriptor,
             )
-            stored_identity = _stream_file_descriptor(final_descriptor)
+            staged = os.fstat(temporary_descriptor)
+            stored_identity = (
+                expected_identity if installed and (before.st_dev, before.st_ino) == (staged.st_dev, staged.st_ino)
+                else _stream_file_descriptor(final_descriptor)
+            )
             after = os.fstat(final_descriptor)
             path_stat = os.stat(destination.name, dir_fd=parent_descriptor, follow_symlinks=False)
             if _file_state(before) != _file_state(after) or _file_state(path_stat) != _file_state(after):
@@ -527,17 +535,37 @@ def _stage_blob(
                     os.close(staging_descriptor)
 
 
+def _payload_identity(chunks: Sequence[memoryview]) -> tuple[str, int]:
+    digest = hashlib.sha256()
+    for chunk in chunks:
+        digest.update(chunk)
+    return digest.hexdigest(), sum(chunk.nbytes for chunk in chunks)
+
+
+def _payload_chunks(data: Buffer | Sequence[Buffer]) -> tuple[memoryview, ...]:
+    if isinstance(data, Buffer):
+        return (memoryview(data).cast("B"),)
+    return tuple(memoryview(chunk).cast("B") for chunk in data)
+
+
 def _stage_blob_bytes(
-    data: bytes,
+    data: Buffer | Sequence[Buffer],
     destination: Path,
     *,
     identity: tuple[str, int] | None = None,
     validate: Callable[[Path], None] | None = None,
     on_corrupt: Callable[[Exception], None] | None = None,
 ) -> os.stat_result:
+    """Write bytes already hashed in memory; the staged file is not read back."""
+    chunks = _payload_chunks(data)
     if identity is None:
-        identity = hashlib.sha256(data).hexdigest(), len(data)
-    writer = partial(_write_staged_file, write_payload=partial(_write_file_descriptor, data=data))
+        identity = _payload_identity(chunks)
+
+    def write_payload(descriptor: int) -> None:
+        for chunk in chunks:
+            _write_file_descriptor(descriptor, chunk)
+
+    writer = partial(_write_staged_file, write_payload=write_payload)
     return _stage_blob(destination, identity, writer, validate=validate, on_corrupt=on_corrupt)
 
 
@@ -963,40 +991,11 @@ class ImmutableArtifactBlobProvider:
 
         register_roots(self, (root,))
 
-    def set_run_state(
-        self,
-        root_id: str,
-        *,
-        nonterminal: bool,
-        restartable: bool,
-    ) -> ContentRootRecord:
-        """Record whether a run root remains nonterminal or restartable."""
-        from feedbax.persistence.content_retention import set_run_state
-
-        return set_run_state(
-            self,
-            root_id,
-            nonterminal=nonterminal,
-            restartable=restartable,
-        )
-
     def release_root(self, root_id: str) -> ContentRootRecord:
         """Release one terminal non-restartable root."""
         from feedbax.persistence.content_retention import release_root
 
         return release_root(self, root_id)
-
-    def place_hold(self, hold: ContentHoldRecord) -> ContentHoldRecord:
-        """Place one explicit scientific or owner hold."""
-        from feedbax.persistence.content_retention import place_hold
-
-        return place_hold(self, hold)
-
-    def release_hold(self, hold_id: str) -> ContentHoldRecord:
-        """Release one explicit hold."""
-        from feedbax.persistence.content_retention import release_hold
-
-        return release_hold(self, hold_id)
 
     def acquire_lease(self, lease: ContentLeaseRecord) -> ContentLeaseRecord:
         """Acquire one exact lease under the store transaction lock."""
@@ -1004,46 +1003,26 @@ class ImmutableArtifactBlobProvider:
 
         return acquire_lease(self, lease)
 
-    def renew_lease(self, lease_id: str, *, expires_at: datetime) -> ContentLeaseRecord:
-        """Renew one exact active lease using a caller-selected expiry."""
-        from feedbax.persistence.content_retention import renew_lease
-
-        return renew_lease(self, lease_id, expires_at=expires_at)
-
     def release_lease(self, lease_id: str) -> ContentLeaseRecord:
         """Durably release one lease; expiry is never implicit release."""
         from feedbax.persistence.content_retention import release_lease
 
         return release_lease(self, lease_id)
 
-    def release_owned_lease(self, lease_id: str, *, owner: str) -> ContentLeaseRecord | None:
-        """Release an owner's exact lease if it was acquired."""
-        from feedbax.persistence.content_retention import release_owned_lease
-
-        return release_owned_lease(self, lease_id, owner=owner)
-
-    def schedule_lease_release(
-        self,
-        lease_id: str,
-        *,
-        expires_at: datetime,
-    ) -> ContentLeaseRecord:
-        """Convert one in-flight lease to bounded automatic-release semantics."""
-        from feedbax.persistence.content_retention import schedule_lease_release
-
-        return schedule_lease_release(self, lease_id, expires_at=expires_at)
-
     def store_object(
         self,
-        data: bytes,
+        data: Buffer | Sequence[Buffer],
         *,
         expected: ContentObjectRef | None = None,
         validate: Callable[[Path], None] | None = None,
     ) -> ContentObjectRef:
-        """Check the supplied identity and staged contents before publication."""
-        if not isinstance(data, bytes):
-            raise TypeError("content object data must be bytes")
-        identity = hashlib.sha256(data).hexdigest(), len(data)
+        """Store the object whose bytes are ``data``, or its chunks in order, hashing them once in memory.
+
+        The bytes are written and not read back: the installed file is the one written, and this process enters it
+        as verified. Only an occupant already at the object's path is read, to verify it.
+        """
+        chunks = _payload_chunks(data)
+        identity = _payload_identity(chunks)
         if expected is not None and identity != _object_identity(expected):
             raise ArtifactBlobIntegrityError(f"content bytes do not match {expected.object_id}")
         digest, _ = identity
@@ -1052,10 +1031,14 @@ class ImmutableArtifactBlobProvider:
         with self._exclusive_lock():
             self._validate_store_target(destination)
             ref = _content_ref(*identity)
-            _stage_blob_bytes(
-                data, destination, identity=identity,
+            installed = _stage_blob_bytes(
+                chunks, destination, identity=identity,
                 validate=self._replacement_validator(ref, validate),
                 on_corrupt=partial(self._record_publication_damage, ref),
+            )
+            _verified.add(
+                destination, _file_state(installed), time.time_ns(),
+                chunks[0].tobytes() if len(chunks) == 1 and identity[1] <= _verified.kept_object else None,
             )
             self._settle_install(ref)
             return ref
@@ -1282,7 +1265,7 @@ class ImmutableArtifactBlobProvider:
         self._validate_store_target(target)
         with self._exclusive_lock(), _open_blob_for_read(source.object_path(object_ref), size_bytes) as descriptor:
             _stage_blob(
-                target, (digest, size_bytes), partial(_clone_staged_file, source=descriptor),
+                target, (digest, size_bytes), partial(_verified_clone, source=descriptor, identity=(digest, size_bytes)),
                 on_corrupt=partial(self._record_publication_damage, object_ref),
                 validate=validate,
             )

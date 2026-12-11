@@ -91,7 +91,7 @@ def test_a_deferred_stop_waits_for_a_session_being_opened(private_host, tmp_path
     _register_stop(app, server, ScriptedWindows())
     host = private_host.ping()["pid"]
     with TestClient(app):
-        remote.observe(app.state.project_folders, app.state.job_service)
+        remote.observe(app.state.job_service)
         state = remote.state()
         assert state is not None
         assert [machine.session.state for machine in state.machines] == ["off", "off"], "both machines read as off"

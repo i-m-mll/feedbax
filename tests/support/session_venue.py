@@ -22,9 +22,14 @@ from feedbax.host.io import TOKEN_ENV, socket_path, write_json
 from feedbax.host.process import verify
 from feedbax.host.protocol import SessionAccess
 from feedbax.host.session import initialize_session
+from feedbax.contracts.jobs import StudioJobSubmission
 from feedbax.orchestration.session import (
-    ProviderMachineObservation, ProviderResource, SessionError, SessionLaunch, SessionRealization, SessionRequest,
+    ProviderMachineObservation, ProviderResource, SessionAuthorization, SessionDriver, SessionError, SessionLaunch,
+    SessionRealization, SessionRequest,
 )
+from feedbax.orchestration.session_jobs import ApprovedSessionRuns, SessionJobs, freeze_saved_delegation
+from feedbax.orchestration.venue_jobs import VenueJobs
+from feedbax.persistence.store_sync import SSHStoreConnection
 from tests.support.hang import HANG_SECONDS
 
 
@@ -39,6 +44,37 @@ def verify_authorization(authorization, key):
     fields = authorization.model_dump(mode="json", exclude={"evidence"})
     if not hmac.compare_digest(authorization.evidence, evidence(fields, key)):
         raise SessionError("Invalid test issuer authentication.")
+
+
+def open_approved(
+    driver: SessionDriver, attach, folders, reviewed, run_keys, *,
+    request: SessionRequest, authorization: SessionAuthorization, continues=(), until: int | None = None,
+) -> tuple[SessionJobs, StudioJobSubmission]:
+    """Open a machine for ``run_keys`` of ``reviewed`` and deliver them, as Studio does once a quote is approved.
+
+    ``attach(driver, session_id)`` gives the open session's jobs; it returns them with the delivery.
+    """
+    openings = ApprovedSessionRuns(driver, attach)
+    openings.stage(
+        freeze_saved_delegation(folders, reviewed, run_keys, environment=None, continues=continues, until=until),
+        request=request, authorization=authorization, hourly_microusd=driver.provider.hourly_microusd(request),
+    )
+    submission = openings.resume(request.id)
+    assert submission is not None
+    return attach(driver, request.id), submission
+
+
+def venue_attach(provider: LocalVenueProvider, connection: SSHStoreConnection, *, jobs=VenueJobs, **venue):
+    """Attach to an open session's jobs on ``provider``'s venue over ``connection``; ``venue`` adds to its VenueJobs."""
+
+    def attach(driver: SessionDriver, session_id) -> SessionJobs:
+        directory = provider.directory(driver.record(session_id).venue)
+        return SessionJobs(driver, session_id, jobs(connection, **{
+            "python": sys.executable, "cwd": Path.cwd(), "host_root": directory / "host",
+            "projects_root": directory / "projects", "stores_root": directory / "stores",
+        } | venue))
+
+    return attach
 
 
 class LocalVenueProvider:

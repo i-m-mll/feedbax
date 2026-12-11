@@ -324,7 +324,7 @@ class MetricDelta:
                 self.descriptions[path].record() if path in self.descriptions else list(path) for path in self._blocks[0]
             ],
         )
-        container = store.store_object(encoded.data)
+        container = store.store_object(encoded.chunks)
         node = TrainMetricPrefix(
             start_exclusive=self.start, end_inclusive=completed, container=container,
             descriptor_sha256=encoded.descriptor_sha256, previous=self.previous,

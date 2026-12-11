@@ -26,7 +26,6 @@ from feedbax.persistence.effective_success import SuccessView
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from feedbax.runtime.raw_state import StateLayoutError, bind_raw_state
 from feedbax.persistence.canonical_evaluate import RAW_STATES_SCHEMA, STATES_SCHEMA, evaluation_manifest_id, state_key
-from feedbax.tasks.document import TaskParameters
 from feedbax.host import evaluate_worker
 from feedbax.host.method_checkpoint import read_method_checkpoint
 from feedbax.runtime._graph_key_schedule import model_initialization_key
@@ -40,6 +39,7 @@ from tests.support.store_damage import writable_store_object
 from tests.support.host import no_guards
 from tests.support.canonical_evaluate_admission import managed_evaluation_definition
 from tests.support.saved_project import save_project
+from tests.support.rollout_evaluation import evaluate_trials
 
 
 def test_managed_plan_resolves_task_owned_trial_ids():
@@ -228,9 +228,8 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     assert not eqx.tree_equal(cell(restored), cell(fresh.executable.graph))
     layout = bind_raw_state(restored, fresh.executable.resolved.graph)
     trial_ids = documents.task_source.condition_ids
-    reference = fresh.execution.evaluate(
-        restored, fresh.objective, TaskParameters(), key=jax.random.PRNGKey(731),
-        trial_ids=trial_ids, capture_state=layout.capture,
+    reference = evaluate_trials(
+        fresh.execution, fresh.objective, restored, seed=731, trial_ids=trial_ids, capture_state=layout.capture,
     )
     root = plan.store_path
     store = ImmutableArtifactBlobProvider(root)
@@ -326,9 +325,8 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     np.testing.assert_allclose(hidden, reference.history[carry][0, :3], atol=1e-7)
     cohort = {trial.id: trial for trial in documents.task_source.validation_trials}
     selected_trials = (trial_ids[1], trial_ids[0])
-    subset = fresh.execution.evaluate(
-        restored, fresh.objective, TaskParameters(), key=jax.random.PRNGKey(731),
-        trial_ids=selected_trials, capture_state=layout.capture,
+    subset = evaluate_trials(
+        fresh.execution, fresh.objective, restored, seed=731, trial_ids=selected_trials, capture_state=layout.capture,
     )
     np.testing.assert_allclose(subset.history[position], np.asarray(reference.history[position])[[1, 0]], atol=1e-7)
     for index, condition in enumerate(selected_trials):
