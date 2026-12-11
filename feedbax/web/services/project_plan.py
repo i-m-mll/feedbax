@@ -170,7 +170,7 @@ from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.dataset import Dataset
 from feedbax.persistence.dataset import open_stored_dataset, read_descriptor_object
 from feedbax.host.job_completion import read_stored_training_binding
-from feedbax.host.held_outputs import HELD_DIRECTORY
+from feedbax.host.held_outputs import HELD_DIRECTORY, RELEASED
 from feedbax.host.light_jobs import dataset_member
 from feedbax.contracts.train_guard import Guard
 from feedbax import phases
@@ -777,8 +777,9 @@ class _Batch:
 
 _RUN_JOB_EVENTS = frozenset({"phase", "progress"})
 """The job events after which the steps that hold their request are checked again."""
-_READ_JOB_EVENTS = frozenset({"publication"})
-"""The job events after which the steps that hold their request, and the steps that read those, are checked again."""
+_READ_JOB_EVENTS = frozenset({"publication", RELEASED})
+"""The job events after which the steps that hold their request, and the steps that read those, are checked again:
+a result published, and a held output released."""
 _LIFECYCLE_JOB_EVENTS = frozenset({
     "activity", "queued", "assigned", "accepted", "stopping", "blocked", "terminal", "reused",
 })

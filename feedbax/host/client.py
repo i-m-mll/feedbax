@@ -525,13 +525,12 @@ class HostClient:
         return snapshot
 
     def touched_requests(
-        self, *, project: str, after: HostCursor, live_store_id: str | None = None, held_store: str | None = None,
+        self, *, project: str, after: HostCursor, live_store_id: str | None = None,
     ) -> TouchedRequests | ReadAgainPage:
-        """``held_store`` adds what the Host holds (`feedbax.host.held_outputs.held_state`) for that Store id."""
+        """The requests an event after ``after`` touched (`feedbax.host.store.Store.touched_requests`)."""
         return cast(TouchedRequests | ReadAgainPage, self._call(
             "touched_requests", start_host=False, project=project, after=after,
             **({"live_store_id": live_store_id} if live_store_id is not None else {}),
-            **({"held_store": held_store} if held_store is not None else {}),
         ))
 
     def output_facts(self, *, project: str, manifest_root: str, requests: Sequence[str]) -> JsonObject:

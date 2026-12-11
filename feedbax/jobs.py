@@ -402,11 +402,11 @@ class PlanJobAttempts:
     retained_checkpoints: Mapping[RequestId, tuple[int, ...]] = field(default_factory=dict)
     by_address: Mapping[str, tuple[PlanJobAttempt, ...]] = field(default_factory=dict)
     held: Mapping[RequestId, int] = field(default_factory=dict)
-    """The size of each output the Host holds for the Store, by producer request."""
+    """The size of each output the Host holds for the Store, by producer request, for the requests this evidence read."""
 
     def joined(self, later: PlanJobAttempts) -> PlanJobAttempts:
         """This evidence of some requests with ``later``'s of others: where both name one, ``later``'s. What the Host
-        holds is ``later``'s, the newer read."""
+        holds for a request is told by the read whose history of it is taken."""
         return PlanJobAttempts(
             MappingProxyType({**self.by_request, **later.by_request}),
             self.host_answered and later.host_answered,
@@ -415,7 +415,10 @@ class PlanJobAttempts:
             MappingProxyType({**self.finished_checkpoints, **later.finished_checkpoints}),
             MappingProxyType({**self.retained_checkpoints, **later.retained_checkpoints}),
             MappingProxyType({**self.by_address, **later.by_address}),
-            later.held if later.host_answered else self.held,
+            MappingProxyType({
+                **{request: size for request, size in self.held.items() if request not in later.by_request},
+                **later.held,
+            }) if later.host_answered else self.held,
         )
 
 
@@ -1943,7 +1946,10 @@ class JobService(PlanJobReader):
             raise runs_unconfirmed(tuple(needs_confirmation))
         decided = _within_volumes(
             decided, current.store_path, self.host.root,
-            held=snapshot.get("held", _NOTHING_HELD), size=_light_sizes(snapshot, history, view),
+            held=lambda: self.host.jobs_snapshot(
+                project=record["project"], start_host=False, requests=(), held_store=store_id,
+            ).get("held", _NOTHING_HELD),
+            size=_light_sizes(snapshot, history, view),
         )
         phases.mark(f"admission {attempt + 1} reuse", items=len(decided))
         chosen = [
@@ -2776,16 +2782,16 @@ def _light_sizes(
 
 def _within_volumes(
     decided: list[AdmissionItem | _Candidate], store: Path, host_root: Path, *,
-    held: HeldState = _NOTHING_HELD, size: Callable[[_Candidate], int] = lambda candidate: 0,
+    held: Callable[[], HeldState] = lambda: _NOTHING_HELD, size: Callable[[_Candidate], int] = lambda candidate: 0,
 ) -> list[AdmissionItem | _Candidate]:
     """``decided`` with every Evaluate that starts and every light run of a step the volumes cannot take refused, and
     every run that waits on one.
 
     Each volume has one running figure of free bytes for the submission. The Evaluates that start draw on the Store's
     first, in plan order, each at the size its plan states. Then each step's light runs, at their estimated ``size``:
-    its kept runs on the Store's volume, and its runs not kept on the Host root's, as do the bytes the Host ``held``
-    now; each may execute, so their sum bounds the peak of what the Host holds. The worker checks each output's exact
-    size before writing it."""
+    its kept runs on the Store's volume, and its runs not kept on the Host root's, as do the bytes the Host holds now,
+    which ``held`` reads when there are light runs; each may execute, so their sum bounds the peak of what the Host
+    holds. The worker checks each output's exact size before writing it."""
     space = _VolumeSpace()
 
     def step(candidate: AdmissionItem | _Candidate) -> tuple[str, str] | None:
@@ -2802,15 +2808,16 @@ def _within_volumes(
         if (key := step(candidate)) is not None:
             assert isinstance(candidate, _Candidate)
             steps.setdefault(key, [0, 0])[0 if candidate.keep else 1] += size(candidate)
+    held_now = held() if steps else _NOTHING_HELD
     if steps:
-        space.draw(host_root, held["bytes"])
-    scratch = held["bytes"]
+        space.draw(host_root, held_now["bytes"])
+    scratch = held_now["bytes"]
     refused = {}
     for key, (kept, not_kept) in steps.items():
         if not space.take((store, kept), (host_root, not_kept)):
             refused[key] = _too_large_light(
                 kept, max(space.free(store), 0), scratch + not_kept, space.free(host_root) + scratch,
-                held["failed_bytes"],
+                held_now["failed_bytes"],
             )
             continue
         scratch += not_kept

@@ -70,7 +70,6 @@ class HeldState(TypedDict):
 class TouchedRequests(TypedDict):
     cursor: HostCursor
     requests: list[str]
-    held: NotRequired[HeldState]
 
 
 class JobsSnapshot(TypedDict):

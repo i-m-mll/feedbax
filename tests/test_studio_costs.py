@@ -1329,12 +1329,18 @@ def test_a_plan_read_of_results_not_kept_calls_the_host_and_opens_objects_as_one
 
 
 @pytest.mark.parametrize("kept", [True, False])
+@pytest.mark.parametrize(("twin", "steps"), [
+    (False, ("baseline", "analyze")),
+    (True, ("baseline", "analyze")),
+    (True, ("baseline", "analyze", "twin-baseline", "twin")),
+], ids=["small", "larger project", "more light runs"])
 def test_a_light_submission_calls_the_host_as_often_as_before_outputs_could_be_not_kept(
-    kept, inline_host, tmp_path, monkeypatch,
+    kept, twin, steps, inline_host, tmp_path, monkeypatch,
 ):
     """Caught: admitting light runs, or counting their outputs against the volumes, reading the Host again, at a cost
-    that follows the project's job history. The counts are those develop made at 94d2cc6f4, before stage 1 of 7d36171
-    was merged into it, for the same submissions of a kept producer."""
+    that follows the project's job history, its size or the light runs submitted. The counts are those develop made at
+    94d2cc6f4, before stage 1 of 7d36171 was merged into it, for the same submissions of a kept producer, with one
+    call more: the admission reads the bytes the Host holds, which no event of the project names."""
     from feedbax.host.client import HostClient
     from tests.support.host import token
     from tests.support.held_outputs import _session
@@ -1347,23 +1353,23 @@ def test_a_light_submission_calls_the_host_as_often_as_before_outputs_could_be_n
         return call(self, op, **request)
 
     monkeypatch.setattr(HostClient, "_call", counted)
-    with _session(tmp_path, inline_host, monkeypatch, producer_kept=kept) as session:
+    with _session(tmp_path, inline_host, monkeypatch, producer_kept=kept, twin=twin) as session:
         revision = session.client.get(f"/api/projects/{session.project}").json()["revision"]
         whole_train_runs(session.client, session.project, revision)
         counts = []
-        for name, steps, again in (("first", ("baseline", "analyze"), False), ("again", ("analyze",), True)):
+        for name, submitted, again in ((("first", steps, False), ("again", ("analyze",), True))):
             revision = session.client.get(f"/api/projects/{session.project}").json()["revision"]
             calls.clear()
             response = session.client.post(f"/api/projects/{session.project}/train-runs", json={
                 "revision": revision, "token": token(f"{session.project}-{kept}-{name}"), "again": again,
-                "run_keys": [{"variant": "default", "step": step, "row": "default"} for step in steps],
+                "run_keys": [{"variant": "default", "step": step, "row": "default"} for step in submitted],
             })
             assert response.status_code == 202, response.text
             counts.append(dict(calls))
             session.settle(response.json())
     assert counts == [
-        {"touched_requests": 2, "submissions": 1, "admit": 1, "warm": 1},
-        {"jobs_snapshot": 1, "touched_requests": 1, "submissions": 1, "admit": 1, "warm": 1},
+        {"touched_requests": 2, "submissions": 1, "jobs_snapshot": 1, "admit": 1, "warm": 1},
+        {"jobs_snapshot": 2, "touched_requests": 1, "submissions": 1, "admit": 1, "warm": 1},
     ], counts
 
 
