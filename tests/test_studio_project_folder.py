@@ -1283,7 +1283,8 @@ def test_rename_changes_only_the_declaration_and_checks_authored_revision(study,
         f"{_URL}/rename", json={"revision": current["revision"], "name": "renamed"}
     ).json() == renamed
     reopened = serve(root.parent)
-    assert reopened.get(f"{_URL}/open").json() == renamed
+    opened = reopened.get(f"{_URL}/open").json()
+    assert {key: opened[key] for key in ("configuration", "snapshot")} == renamed
     assert reopened.get("/api/projects/renamed/open").status_code == 404
 
 

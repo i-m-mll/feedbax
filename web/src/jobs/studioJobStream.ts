@@ -48,9 +48,9 @@ type Broadcast =
   | { type: 'event'; event: StudioJobEvent; frame: StudioCursor | null }
   | { type: 'machines-changed' }
   | { type: 'project-plan-changed'; change: StudioProjectPlanChanged }
-  | { type: 'plan-step'; compiled: StudioPlanStepCompiled }
-  | { type: 'plan-step-checked'; checked: StudioPlanStepChecked }
-  | { type: 'plan-check-failed'; failed: StudioPlanCheckFailed }
+  | { type: 'plan-step'; compiled: StudioPlanStepCompiled; frame: StudioCursor | null }
+  | { type: 'plan-step-checked'; checked: StudioPlanStepChecked; frame: StudioCursor | null }
+  | { type: 'plan-check-failed'; failed: StudioPlanCheckFailed; frame: StudioCursor | null }
   | { type: 'folder-revision'; revision: StudioProjectRevision }
   | { type: 'seen'; jobId: string };
 
@@ -220,6 +220,7 @@ class JobStreamHub {
       case 'read-again':
         this.cursor = null;
         this.toJobs({ type: 'read-again' });
+        this.toFolders({ type: 'read-again' });
         break;
       case 'event':
         if (message.frame) this.cursor = message.frame;
@@ -378,14 +379,14 @@ class JobStreamHub {
     stream.addEventListener('project_plan_changed', read((data) => {
       this.publish({ type: 'project-plan-changed', change: StudioProjectPlanChangedSchema.parse(data) });
     }));
-    stream.addEventListener('plan_step', read((data) => {
-      this.publish({ type: 'plan-step', compiled: StudioPlanStepCompiledSchema.parse(data) });
+    stream.addEventListener('plan_step', read((data, frame) => {
+      this.publish({ type: 'plan-step', compiled: StudioPlanStepCompiledSchema.parse(data), frame });
     }));
-    stream.addEventListener('plan_step_checked', read((data) => {
-      this.publish({ type: 'plan-step-checked', checked: StudioPlanStepCheckedSchema.parse(data) });
+    stream.addEventListener('plan_step_checked', read((data, frame) => {
+      this.publish({ type: 'plan-step-checked', checked: StudioPlanStepCheckedSchema.parse(data), frame });
     }));
-    stream.addEventListener('plan_check_failed', read((data) => {
-      this.publish({ type: 'plan-check-failed', failed: StudioPlanCheckFailedSchema.parse(data) });
+    stream.addEventListener('plan_check_failed', read((data, frame) => {
+      this.publish({ type: 'plan-check-failed', failed: StudioPlanCheckFailedSchema.parse(data), frame });
     }));
     stream.addEventListener('machines_changed', () => {
       if (this.source === stream) this.publish({ type: 'machines-changed' });

@@ -23,7 +23,7 @@ from feedbax.planner.collection import collect_less_often
 from feedbax.jobs import JobService
 from feedbax.web.api import projects as project_routes
 from feedbax.web.services.project_plan import ProjectPlanService
-from tests.support.event_stream import frames_until, opened_at
+from tests.support.event_stream import frames_until
 from tests.support.checked_runs import requested_train_runs, sent_event, with_step_event
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
@@ -354,8 +354,10 @@ def test_a_window_receives_a_compiles_plan_events_while_the_host_is_refused(tmp_
             }
             return len(failed) == SMALL
 
-        # No read of the jobs, which starts the Host, is made.
-        frames = asyncio.run(frames_until(client.app, f"{opened_at(client.app)}&{urlencode({'folder': project})}", until))
+        # The window opens its stream at its project read's cursor; no read of the jobs, which starts the Host, is made.
+        cursor = answered(client.get(f"{url}/open"))["cursor"]
+        after = f"{cursor['instance']}:{cursor['position']}"
+        frames = asyncio.run(frames_until(client.app, urlencode({"after": after, "folder": project}), until))
     compiled = {
         (frame.data["step"]["variant"], frame.data["step"]["step_id"]) for frame in frames if frame.event == "plan_step"
     }

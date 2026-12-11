@@ -31,14 +31,14 @@ function projectPath(id: string) {
   return `${projectsPath}/${encodeURIComponent(id)}`;
 }
 
-async function readFolder<K extends 'StudioProjectSnapshot' | 'StudioProjectDocument'>(
+async function readFolder<K extends 'StudioProjectSnapshot' | 'StudioProjectDocument' | 'StudioProjectOpened'>(
   contract: K, id: string | undefined, path: string, options: RequestInit,
 ): Promise<ContractTypeMap[K]> {
   try {
     const response = await requestJson(path, { ...options, cache: 'no-store' });
-    const actualId = contract === 'StudioProjectDocument'
-      ? parseContract('StudioProjectDocument', response).snapshot.project_id
-      : parseContract('StudioProjectSnapshot', response).project_id;
+    const actualId = contract === 'StudioProjectSnapshot'
+      ? parseContract('StudioProjectSnapshot', response).project_id
+      : parseContract(contract as 'StudioProjectDocument' | 'StudioProjectOpened', response).snapshot.project_id;
     if (id !== undefined && actualId !== id) throw new Error('Response project ID does not match the folder');
     // Keep authored JSON as received. Zod's reconstructed records can discard own keys such as "__proto__".
     return response as ContractTypeMap[K];
@@ -103,11 +103,11 @@ export function createProjectFolder(body: StudioProjectNew, signal?: AbortSignal
 }
 
 export function openProjectFolder(id: string, signal?: AbortSignal) {
-  return readFolder('StudioProjectDocument', undefined, `${projectPath(id)}/open`, { signal });
+  return readFolder('StudioProjectOpened', undefined, `${projectPath(id)}/open`, { signal });
 }
 
 export function readProjectFolder(id: string, signal?: AbortSignal) {
-  return readFolder('StudioProjectDocument', id, `${projectPath(id)}/open`, { signal });
+  return readFolder('StudioProjectOpened', id, `${projectPath(id)}/open`, { signal });
 }
 
 export function renameProjectFolder(id: string, body: StudioProjectRename, signal?: AbortSignal) {

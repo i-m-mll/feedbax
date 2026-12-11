@@ -197,6 +197,7 @@ it('tells every window to read again on read_again, and opens again only at a ne
   const training = first.attach({ type: 'subscribe', projectId: 'training' });
   const second = await windowOf();
   const reach = second.attach({ type: 'subscribe', projectId: 'reach' });
+  const folder = second.attach({ type: 'subscribe-folder', folderId: 'reach' });
   training.send({ type: 'read', cursor: at(3) });
   await settle();
   const [stream] = open();
@@ -205,7 +206,7 @@ it('tells every window to read again on read_again, and opens again only at a ne
   await settle();
   expect(stream.closed).toBe(true);
   expect(open()).toHaveLength(0);
-  for (const window of [training, reach]) expect(window.received).toContainEqual({ type: 'read-again' });
+  for (const window of [training, reach, folder]) expect(window.received).toContainEqual({ type: 'read-again' });
 
   reach.send({ type: 'read', cursor: at(1, 'restarted') });
   await settle();

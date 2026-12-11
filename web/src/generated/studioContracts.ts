@@ -4968,6 +4968,12 @@ export type StudioProjectNew = {
   "example"?: string | null;
 };
 
+export type StudioProjectOpened = {
+  "configuration": ProjectConfiguration;
+  "snapshot": StudioProjectSnapshot;
+  "cursor": StudioCursor;
+};
+
 export type StudioProjectPatch = {
   "address": AuthoredFileAddress;
   "patches": Array<ProjectValueEdit>;
@@ -14382,6 +14388,14 @@ export const StudioProjectNewSchema: z.ZodType<StudioProjectNew> = z.lazy(() =>
   }).strict()
 );
 
+export const StudioProjectOpenedSchema: z.ZodType<StudioProjectOpened> = z.lazy(() =>
+  z.object({
+    "configuration": ProjectConfigurationSchema,
+    "snapshot": StudioProjectSnapshotSchema,
+    "cursor": StudioCursorSchema,
+  }).strict()
+);
+
 export const StudioProjectPatchSchema: z.ZodType<StudioProjectPatch> = z.lazy(() =>
   z.object({
     "address": AuthoredFileAddressSchema,
@@ -18018,6 +18032,7 @@ export interface ContractTypeMap {
   StudioProjectListEntry: StudioProjectListEntry;
   StudioProjectMemberNames: StudioProjectMemberNames;
   StudioProjectNew: StudioProjectNew;
+  StudioProjectOpened: StudioProjectOpened;
   StudioProjectPatch: StudioProjectPatch;
   StudioProjectPatchBatch: StudioProjectPatchBatch;
   StudioProjectPlanChanged: StudioProjectPlanChanged;
@@ -19133,6 +19148,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioProjectListEntry: StudioProjectListEntrySchema,
   StudioProjectMemberNames: StudioProjectMemberNamesSchema,
   StudioProjectNew: StudioProjectNewSchema,
+  StudioProjectOpened: StudioProjectOpenedSchema,
   StudioProjectPatch: StudioProjectPatchSchema,
   StudioProjectPatchBatch: StudioProjectPatchBatchSchema,
   StudioProjectPlanChanged: StudioProjectPlanChangedSchema,

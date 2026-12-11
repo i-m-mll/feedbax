@@ -21,9 +21,9 @@ export type StudioJobMessage =
   | { type: 'seen'; jobId: string }
   | { type: 'folder-connected' }
   | { type: 'project-plan-changed'; change: StudioProjectPlanChanged }
-  | { type: 'plan-step'; compiled: StudioPlanStepCompiled }
-  | { type: 'plan-step-checked'; checked: StudioPlanStepChecked }
-  | { type: 'plan-check-failed'; failed: StudioPlanCheckFailed }
+  | { type: 'plan-step'; compiled: StudioPlanStepCompiled; frame: StudioCursor | null }
+  | { type: 'plan-step-checked'; checked: StudioPlanStepChecked; frame: StudioCursor | null }
+  | { type: 'plan-check-failed'; failed: StudioPlanCheckFailed; frame: StudioCursor | null }
   | { type: 'folder-revision'; revision: StudioProjectRevision };
 
 /** A subscriber's end of the window's job stream, shaped like a MessagePort. */
