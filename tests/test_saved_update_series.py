@@ -99,6 +99,7 @@ def test_evaluate_series_reads_current_family_label_without_renaming_the_request
 
     from feedbax.contracts.jobs import JobReceipt, StudioEvaluationCheckpoint, StudioEvaluationObjectiveSeries
     from feedbax.persistence.canonical_evaluate import EvaluationResult
+    from feedbax.validity.kept import KeptValidity
 
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
     raw = definition([{"at": 2}])
@@ -106,6 +107,7 @@ def test_evaluate_series_reads_current_family_label_without_renaming_the_request
     family["over"] = {"k": "0..1"}
     jobs = Mock(spec=JobService)
     jobs.registries = new_application_registry_bundle()
+    jobs.kept_validity = KeptValidity()
     result = Mock(spec=EvaluationResult)
     jobs.read_evaluation_objective_attempt.return_value = result
     service = ProjectPlanService(folders, jobs)

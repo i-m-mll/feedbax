@@ -474,14 +474,14 @@ class PlanJobReader:
         self._evaluation_components = components
         self._validity_registries = registries
         self._result_locks: dict[Path, Lock] = {}
-        self._kept_validity = KeptValidity()
+        self.kept_validity = KeptValidity()
         self._host_evidence = KeptHostEvidence()
 
     def _validity_observer(self, root: Path) -> ProjectValidity:
         from feedbax.validity.project_admission import RequestValidity
 
         assert self._validity_registries is not None
-        return RequestValidity(root, self._validity_registries, self._kept_validity)
+        return RequestValidity(root, self._validity_registries, self.kept_validity)
 
     def evaluation_parameters(
         self, plan: ProjectPlan, decoded: DecodedRequest,
@@ -2530,7 +2530,7 @@ class JobService(PlanJobReader):
         published = PublishedSuccess(ref, retained)
         result = observer.inspect(
             view, published, origins=origins,
-            checkpoint_differences=_checkpoint_differences(snapshot, retained.attempt),
+            checkpoint_differences=_checkpoint_differences(snapshot, retained.attempt), exact=True,
         )
         match reuse_disposition(
             result, policy, quick=lambda: is_quick(retained, self._quick_duration, view),
