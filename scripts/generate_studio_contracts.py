@@ -40,6 +40,7 @@ from feedbax.contracts.expression_values import FieldTextResult
 from feedbax.contracts.objective_document import StoredObjectiveDocument
 from feedbax.contracts.project import LoadedModelDocument
 from feedbax.contracts.project_storage import stored_project_value
+from feedbax.contracts.refusal import RefusalKind, SlotKind, declared_refusals
 from feedbax.contracts.report_document import ReportDocument
 from feedbax.contracts.result_keeping import StudioResultKeepingRefusal
 from feedbax.contracts.set_document import SetDocument
@@ -74,8 +75,8 @@ NONE_TYPE = type(None)
 HAND_WRITTEN = frozenset({"JsonValue"})
 
 # What the page reads that no route of the served app declares: records sent on the event stream or as a refusal's
-# body, authored documents the page reads from files, the rules process's records, and the specs the refinement
-# helpers below name.
+# body, every declared refusal, authored documents the page reads from files, the rules process's records, and the
+# specs the refinement helpers below name.
 ROOT_MODELS: tuple[type[BaseModel], ...] = (
     StudioEventReset, StudioEventWatermark, StudioPlanCheckFailed, StudioPlanStepChecked, StudioProjectPlanChanged,
     StudioProjectRevision, StudioTrainMetricInterval, TrainingTrajectoryPayload, StudioFieldView, TrialRecord,
@@ -83,7 +84,7 @@ ROOT_MODELS: tuple[type[BaseModel], ...] = (
     AnalysisDocument, SetDocument, SetInterventionKey, ReportDocument, LoadedModelDocument, FigureProduct,
     TableContent, TableProduct, FieldTextResult, FunctionInfo,
     StudioTrialStructureRequest, StudioTrialStructureDraw, StudioValidationMembersRequest, StudioValidationMembers,
-    SparseCooArrayValueSpec, ConstantArrayValueSpec, StudioValueSpec,
+    SparseCooArrayValueSpec, ConstantArrayValueSpec, StudioValueSpec, *declared_refusals().values(),
 )
 
 
@@ -176,6 +177,30 @@ def _json_defaults(model: type[BaseModel]) -> dict[str, Any]:
             if isinstance(default, (list, tuple)) else default.value if isinstance(default, Enum) else default
         )
     return json.loads(json.dumps(defaults, default=str))
+
+
+def _refusal_texts() -> str:
+    """The union of declared refusals, and each code's kind, text and parameter kinds, as the page formats them."""
+    refusals = declared_refusals()
+    texts = {
+        code: {"kind": record.kind, "template": record.template, "slots": dict(record.slots)}
+        for code, record in refusals.items()
+    }
+    def literals(alias: TypeAliasType) -> str:
+        return " | ".join(json.dumps(value) for value in get_args(alias.__value__))
+
+    return (
+        f"export type RefusalKind = {literals(RefusalKind)};\n"
+        f"export type RefusalSlot = {literals(SlotKind)};\n"
+        "export interface RefusalText {\n"
+        "  readonly kind: RefusalKind;\n"
+        "  readonly template: string;\n"
+        "  readonly slots: { readonly [parameter: string]: RefusalSlot };\n"
+        "}\n\n"
+        f"export type Refusal = {' | '.join(record.__name__ for record in refusals.values())};\n\n"
+        f"export const refusalTexts = {json.dumps(texts, indent=2, ensure_ascii=False)} as const satisfies "
+        "Record<Refusal['code'], RefusalText>;\n"
+    )
 
 
 def served_app() -> FastAPI:
@@ -301,6 +326,7 @@ def generate() -> str:
         f"export const blankStoredTask = {json.dumps(stored_project_value(BLANK_STORED_TASK), indent=2)} as const satisfies StoredTaskDocument;\n"
         f"export const blankStoredObjective = {json.dumps(stored_project_value(blank_stored_objective), indent=2)} as const satisfies StoredObjectiveDocument;\n\n"
         f"{_document_schema_ids()}\n"
+        f"{_refusal_texts()}\n"
         f"export const gpuComputeSlots = {GPU_COMPUTE_SLOTS};\n\n"
         f"export const projectWindowViews = {json.dumps(get_args(ProjectWindowView.__value__))} as const;\n\n"
         f"export const firstTrainTask: Document = {json.dumps(first_train_task(StoredRegionRegistries(load_application().bundle)).model_dump(mode='json', by_alias=True), indent=2)};\n\n"

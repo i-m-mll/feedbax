@@ -1,6 +1,7 @@
 import { relative, resolve } from 'node:path';
 import ts from 'typescript';
 import vocabulary from '../src/components/activity/vocabulary.json';
+import { refusalTexts } from '../src/generated/studioContracts';
 
 const web = resolve(import.meta.dir, '..');
 const src = resolve(web, 'src');
@@ -39,6 +40,7 @@ for (const group of Object.values(vocabulary.status)) {
   for (const [id, value] of Object.entries(group)) verifyEntry(id, value);
 }
 for (const [id, value] of Object.entries(vocabulary.format)) verifyEntry(id, value);
+for (const [code, { template }] of Object.entries(refusalTexts)) verifyEntry(`Refusal ${code}`, template);
 
 const names = new Map<string, readonly number[]>([
   ['studioName', [0]], ['studioAccessibleName', [0]], ['studioFieldLabel', [0]],
