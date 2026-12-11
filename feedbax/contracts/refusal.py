@@ -95,9 +95,10 @@ class Place(StrictModel):
         if self.path is not None:
             pieces.append(self.path)
         if self.part is not None:
-            members = self.part.model_dump(mode="json", exclude={"part"}, exclude_none=True)
+            members = (getattr(self.part, name) for name in type(self.part).model_fields if name != "part")
+            named = (member.to_text() if hasattr(member, "to_text") else str(member) for member in members if member is not None)
             pointer = f":{self.document_pointer}" if self.document_pointer else ""
-            pieces.append("/".join((self.part.part, *(str(value) for value in members.values()))) + pointer)
+            pieces.append("/".join((self.part.part, *named)) + pointer)
         if self.file is not None or self.pointer is not None:
             pieces.append(f"{self.file or ''}{self.pointer or ''}")
         if self.span is not None:
