@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { dismissSideRun, fetchSideRuns, launchSideRun, promoteSideRun, rerunSideRun, sideRunRefusal } from '@/api/jobs';
-import { readProjectFolder } from '@/api/projectFolders';
 import { StudioRunProgress, StudioRunCompleted, StudioRunStatus } from '@/components/activity/StudioRunStatus';
 import { studioAccessibleName, studioName, studioProblemDetail, studioReason } from '@/components/activity/studioVocabulary';
 import { Button } from '@/components/ui/Button';
@@ -324,9 +323,9 @@ export function useSideRuns(inputs: SideRunInputs) {
   function promote(line: SideRunLine) {
     const { id, step: stepId } = line.sideRun;
     void perform(async () => {
-      const promoted = await editor.publishingCommand(studioAccessibleName('promoteSideRun', line.text), async (_, signal) => {
-        const outcome = await promoteSideRun(project, id, signal);
-        return { outcome, snapshot: (await readProjectFolder(project, signal)).snapshot };
+      const promoted = await editor.publishingCommand(studioAccessibleName('promoteSideRun', line.text), async (before, signal) => {
+        const outcome = await promoteSideRun(project, id, before.revision, signal);
+        return { outcome, members: outcome.members };
       });
       void refreshListing();
       inputs.select(selectRun(state, { stepId, runId: savedRunId(promoted.run) }));

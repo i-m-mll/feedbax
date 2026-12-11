@@ -1,6 +1,6 @@
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
 import type {
-  StudioJobSubmission, StudioProjectDocument, StudioProjectSnapshot,
+  StudioJobSubmission, StudioProjectMembers, StudioProjectSnapshot,
   StudioSavedTrainKey, StudioSavedTrainRuns,
 } from '../../../src/generated/studioContracts';
 import { authorLearningRateSweep, chooseSweepValue, mapStep, runName, shownRunLabel, mapCard } from './canonicalTrain';
@@ -156,7 +156,7 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
     const response = await saved;
     expect(response.status(), await response.text()).toBe(201);
     await expect(mapStep(page, id)).toHaveAttribute('aria-pressed', 'true');
-    return (await response.json() as StudioProjectDocument).snapshot;
+    return await response.json() as StudioProjectMembers;
   }
 
   async function runSelected(keys: StudioSavedTrainKey[], done: StudioSavedTrainKey[] = []) {

@@ -19,7 +19,7 @@ async function applied(edit: ReturnType<typeof post>) {
   const { result } = await response.json() as ModelEditResponse;
   expect(result.status).toBe('applied');
   if (result.status !== 'applied') throw new Error(`The Model edit was ${result.status}`);
-  return payloadOf(result.snapshot, 'model', modelDocumentSchemaId);
+  return payloadOf(result.members, 'model', modelDocumentSchemaId);
 }
 
 /** A handle grows while a wire is dragged, so the pointer goes to its centre rather than waiting for it to settle. */

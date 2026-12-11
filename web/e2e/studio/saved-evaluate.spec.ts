@@ -1,7 +1,7 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import { type APIRequestContext, type Page, type TestInfo } from '@playwright/test';
 import type {
-  StudioEvaluationObjectiveSeries, StudioJobSubmission, StudioLoadedModelImportResult, StudioProjectDocument, StudioProjectSnapshot, StudioSavedEvaluationRow,
+  StudioEvaluationObjectiveSeries, StudioJobSubmission, StudioLoadedModelImportResult, StudioProjectMembers, StudioProjectSnapshot, StudioSavedEvaluationRow,
   StudioSavedTrainRuns,
   StudioStoppedCheckpoint,
 } from '../../src/generated/studioContracts';
@@ -837,7 +837,7 @@ test('authors and replays Evaluate from the selected stopped Train checkpoint', 
   await chooseStepKind(page, 'Evaluate');
   const created = await creating;
   expect(created.status(), await created.text()).toBe(201);
-  const { snapshot: saved } = await created.json() as StudioProjectDocument;
+  const saved = await created.json() as StudioProjectMembers;
   expect((await mappedStep(request, projectPath, saved.revision, 'evaluate')).inputs.find(({ id }) => id === 'subject'))
     .toMatchObject({ source_step_id: 'train', checkpoint: { at } });
   await expect(windowInspector(page)).toContainText(label);
@@ -1021,18 +1021,18 @@ test('saved document Evaluate replays authenticated trials and checkpoints in th
 test('a second Loaded Model added to an Evaluate subject gives one run per document', { tag: '@slow' }, async ({ page, request }) => {
   const { snapshot: seeded, projectPath } = await seedManagedProject(request, await trainFixture('hold-campaign-files'));
   const archive = Buffer.from(await trainFixture('hold-campaign-archive') as string, 'base64');
-  let snapshot = seeded;
+  let revision = seeded.revision;
   for (const [name, label] of [['loaded-controllers', 'Loaded controllers'], ['other-controllers', 'Other controllers']]) {
     const loaded = await request.post(`${projectPath}/loaded-models/import`, {
-      params: { revision: snapshot.revision, name, model: 'campaign-point-mass', label },
+      params: { revision, name, model: 'campaign-point-mass', label },
       headers: { 'content-type': 'application/octet-stream' }, data: archive,
     });
     expect(loaded.status(), await loaded.text()).toBe(201);
     const result = await loaded.json() as StudioLoadedModelImportResult;
     if (result.status !== 'imported') throw new Error(`The archive did not load: ${JSON.stringify(result)}`);
-    snapshot = result.snapshot;
+    revision = result.members.revision;
   }
-  snapshot = (await appendManagedFiles(request, snapshot, await trainFixture('loaded-check-files'))).snapshot;
+  const { snapshot } = await appendManagedFiles(request, { project_id: seeded.project_id, revision }, await trainFixture('loaded-check-files'));
   const planned = async () => {
     const map = (await trainPlan(request, projectPath)).window_map!;
     const runs = map.rows.filter(({ key }) => key.step === 'loaded-check');

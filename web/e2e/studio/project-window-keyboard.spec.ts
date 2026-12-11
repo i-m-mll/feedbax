@@ -1,6 +1,6 @@
 import { expect, jobTimeout, test } from './fixtures/studio';
 import { type Page } from '@playwright/test';
-import { modelDocumentSchemaId, objectiveDocumentSchemaId, taskDocumentSchemaId, firstTrainTask, type StudioTrainAuthoring, type StudioActivityJob, type StudioJobSubmission, type StudioProjectDocument, type StudioProjectSnapshot, type StudioSavedTrainKey, type StudioSavedTrainRuns, type StoredTaskDocument } from '../../src/generated/studioContracts';
+import { modelDocumentSchemaId, objectiveDocumentSchemaId, taskDocumentSchemaId, firstTrainTask, type StudioTrainAuthoring, type StudioActivityJob, type StudioJobSubmission, type StudioProjectMembers, type StudioProjectSnapshot, type StudioSavedTrainKey, type StudioSavedTrainRuns, type StoredTaskDocument } from '../../src/generated/studioContracts';
 import { replayOf } from './fixtures/replay';
 import { drawnRunLabel, fixture, mapStep, runName, runProjectFixture, seedManagedProject, sweepLabel, mapCard, stepTrials } from './fixtures/canonicalTrain';
 import { runPythonProcess } from './fixtures/python';
@@ -44,7 +44,7 @@ test('an empty saved project starts its first Train by pointer', async ({ page, 
   await train.click();
   const created = await creation;
   expect(created.ok(), await created.text()).toBe(true);
-  const { snapshot: saved } = await created.json() as StudioProjectDocument;
+  const saved = await readSaved(request, projectPath);
   expect(stepKeys(saved)).toEqual(['train']);
   expect(await stepDocuments(request, projectPath, saved.revision, 'train')).toMatchObject({
     model: 'model', task: 'simple-reaches', objective: 'objective', training_config: 'training',
@@ -225,7 +225,7 @@ test('authors, checkpoint-resumes and evaluates a subset from one fresh managed 
   await chooseStepKind(page, 'Evaluate', true);
   const createdEvaluate = await creating;
   expect(createdEvaluate.status(), await createdEvaluate.text()).toBe(201);
-  const { snapshot: evaluated }: StudioProjectDocument = await createdEvaluate.json();
+  const evaluated: StudioProjectMembers = await createdEvaluate.json();
   expect((await mappedStep(request, projectPath, evaluated.revision, 'evaluate')).inputs)
     .toEqual([expect.objectContaining({ id: 'subject', source_step_id: 'train' })]);
   const subject = windowInspector(page).getByRole('list', { name: studioName('subject'), exact: true });
@@ -461,7 +461,7 @@ test('the keyboard authors, runs and stops a strict checkpoint continuation and 
   await page.keyboard.press('Enter');
   const created = await create;
   expect(created.status(), await created.text()).toBe(201);
-  const { snapshot: authored } = await created.json() as StudioProjectDocument;
+  const authored = await created.json() as StudioProjectMembers;
   const child = 'train-2';
   const plan = await trainPlan(request, projectPath, authored.revision);
   const selected = plan.window_map!.rows.filter(({ key }) => key.step === 'train' && sourceKeys.some(({ row }) => row === key.row));

@@ -68,7 +68,7 @@ test('connects the saved Model task signal from the keyboard', async ({ page, re
   const { result } = await applied.json() as ModelEditResponse;
   expect(applied.ok(), JSON.stringify(result)).toBe(true);
   if (result.status !== 'applied') throw new Error(JSON.stringify(result));
-  const saved = storedPayload(result.snapshot, modelId, modelDocumentSchemaId);
+  const saved = storedPayload(result.members, modelId, modelDocumentSchemaId);
   // The new input takes the name of the Task signal it reads.
   const taskPort = keyLabelled(saved.ports.inputs, 'target position');
   expect(taskPort).toBeDefined();
@@ -99,7 +99,7 @@ test('a wire drawn to an occupied input of another type replaces its wire, keepi
     response.request().method() === 'POST' && new URL(response.url()).pathname === `${projectPath}/model/${operation}`);
   const storedDrive = (response: ModelEditResponse) => {
     if (response.result.status !== 'applied') throw new Error(JSON.stringify(response.result));
-    const snapshot = response.result.snapshot;
+    const snapshot = response.result.members;
     const saved = storedPayload(snapshot, modelId, modelDocumentSchemaId);
     const key = Object.keys(snapshot.presentation?.documents?.[modelId]?.waypoints ?? {})
       .find((address) => address.includes('command'));

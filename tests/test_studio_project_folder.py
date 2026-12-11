@@ -135,7 +135,10 @@ def _edit_mass(client: TestClient, url: str, snapshot, value: float):
     assert response.status_code == 200, response.text
     result = response.json()["result"]
     assert result["status"] == "applied", result
-    return result["snapshot"]
+    current = client.get(url).json()
+    assert result["members"]["revision"] == current["revision"]
+    assert result["members"]["presentation_revision"] == current["presentation_revision"]
+    return current
 
 
 def _settings(root: Path):
@@ -160,17 +163,19 @@ def _folder_state(root: Path):
     }
 
 
+def _semantic_root(client, snapshot):
+    return client.app.state.project_folders.read_plan(
+        snapshot["project_id"], revision=snapshot["revision"], steps=(),
+    ).semantic_root
+
+
 def _read_plan(client, root, snapshot, *source_runs):
     before = _folder_state(root)
     result = client.app.state.project_folders.read_plan(
         snapshot["project_id"], revision=snapshot["revision"], source_runs=source_runs
     )
     assert _folder_state(root) == before
-    assert (result.project_id, result.revision, result.semantic_root) == (
-        snapshot["project_id"],
-        snapshot["revision"],
-        snapshot["semantic_root"],
-    )
+    assert (result.project_id, result.revision) == (snapshot["project_id"], snapshot["revision"])
     assert result.configuration.store == "results"
     return result.plan
 
@@ -202,7 +207,7 @@ def test_plan_reads_an_incomplete_named_train_at_each_settled_revision(tmp_path)
                 f"{url}/files", json={"revision": snapshot["revision"], "files": [entry]}
             )
             assert response.status_code == 201, response.text
-            snapshot = response.json()["snapshot"]
+            snapshot = snapshot | {"revision": response.json()["revision"]}
         response = client.patch(
             url,
             json={
@@ -286,7 +291,7 @@ def test_train_authoring_keeps_composed_steps_and_incompatible_documents_intact(
         },
     )
     assert response.status_code == 201, response.text
-    revision = response.json()["snapshot"]["revision"]
+    revision = response.json()["revision"]
     original = _folder_state(root)
     url = f"{_URL}/authoring/train/train"
     projection = client.post(url, json={"revision": revision})
@@ -808,7 +813,7 @@ def test_in_flight_plan_keeps_the_revision_it_loaded(study, monkeypatch):
             release.set()
         old = previous.result(timeout=HANG_SECONDS)
 
-    assert (old.revision, old.semantic_root) == (opened["revision"], opened["semantic_root"])
+    assert old.revision == opened["revision"]
     assert (
         old.plan.selected_definitions[selected].payload["trial_documents"]["model"]["interior"]["components"]["plant"]["fields"]["mass"]
         == 1.5
@@ -1052,7 +1057,8 @@ def test_incremental_plan_matches_fresh_compilation_and_skips_unchanged_work(tmp
     })
     assert response.status_code == 200, response.text
     assert response.json()["result"]["status"] == "applied", response.text
-    snapshot = response.json()["result"]["snapshot"]
+    snapshot = _read(client)
+    assert response.json()["result"]["members"]["revision"] == snapshot["revision"]
     document_edit, counts = check(first)
     # Independent alone reads the document, so its row is resolved and encoded; the new revision's plan has no
     # definitions, so first's is resolved again.
@@ -1252,7 +1258,9 @@ def test_rename_changes_only_the_declaration_and_checks_authored_revision(study,
         "presentation": presentation,
     })
     assert response.status_code == 200, response.text
-    saved = response.json()
+    saved = client.get(f"{_URL}/open").json()["snapshot"]
+    assert response.json()["revision"] == saved["revision"]
+    assert response.json()["presentation_revision"] == saved["presentation_revision"]
     store = root / "results"
     store.mkdir()
     (store / "retained").write_bytes(b"existing store contents")
@@ -1319,7 +1327,7 @@ def test_create_named_file_uses_project_cas_and_never_replaces_an_entry(tmp_path
     train = {"kind": "step", "id": "train", "step": {"label": "Step", "kind": "train", "base": {"inline": {}}}}
     response = client.post(url, json={"revision": created["revision"], "files": [train]})
     assert response.status_code == 201, response.text
-    step_revision = response.json()["snapshot"]
+    step_revision = response.json()
     root = projects / document["configuration"]["project"]
     step_file = root / "steps/train.json"
     assert json.loads(step_file.read_bytes()) == train["step"]
@@ -1335,19 +1343,23 @@ def test_create_named_file_uses_project_cas_and_never_replaces_an_entry(tmp_path
 
     response = client.post(url, json={"revision": step_revision["revision"], "files": [task]})
     assert response.status_code == 201, response.text
-    document = response.json()
-    assert document["snapshot"]["presentation_revision"] == created["presentation_revision"]
-    duplicate = client.post(url, json={"revision": document["snapshot"]["revision"], "files": [train]})
+    members = response.json()
+    assert members["presentation_revision"] == created["presentation_revision"]
+    duplicate = client.post(url, json={"revision": members["revision"], "files": [train]})
     assert duplicate.status_code == 422
     assert [refusal["code"] for refusal in duplicate.json()["refusals"]] == ["authored_file_exists"]
     assert json.loads(step_file.read_bytes()) == train["step"]
     duplicate_batch = client.post(url, json={
-        "revision": document["snapshot"]["revision"], "files": [task | {"id": "new-task"}, train],
+        "revision": members["revision"], "files": [task | {"id": "new-task"}, train],
     })
     assert duplicate_batch.status_code == 422
     assert not (root / "documents/new-task.json").exists()
+    written = client.get(f"/api/projects/{project_id}/open").json()
+    assert written["snapshot"]["revision"] == members["revision"]
     reopened = serve(projects).get(f"/api/projects/{project_id}/open").json()
-    assert {key: reopened[key] for key in ("configuration", "snapshot")} == document
+    assert {key: reopened[key] for key in ("configuration", "snapshot")} == {
+        key: written[key] for key in ("configuration", "snapshot")
+    }
 
 
 def test_rename_and_patch_from_one_revision_have_one_winner(study):
@@ -1374,7 +1386,6 @@ def test_rename_and_patch_from_one_revision_have_one_winner(study):
     if renamed.is_success:
         assert {key: opened[key] for key in ("configuration", "snapshot")} == renamed.json()
         assert patched.json()["refusals"][0]["current"] == opened["snapshot"]["revision"]
-        assert opened["snapshot"]["semantic_root"] == original["semantic_root"]
     else:
         assert opened["snapshot"]["revision"] == patched.json()["revision"]
         assert renamed.json()["refusals"][0]["current"] == opened["snapshot"]["revision"]
@@ -1391,7 +1402,6 @@ def test_named_document_edit_reopens_and_presentation_leaves_authored_identity(s
     authored_file.chmod(0o644)
     saved = _edit_mass(client, _URL, before, 3)
     assert saved["revision"] != before["revision"]
-    assert saved["semantic_root"] != before["semantic_root"]
     current_files = {entry["address"]["id"]: entry["revision"] for entry in saved["file_revisions"]}
     assert current_files["fit"] == file_revisions["fit"]
     assert current_files[_MODEL] != file_revisions[_MODEL]
@@ -1424,10 +1434,12 @@ def test_named_document_edit_reopens_and_presentation_leaves_authored_identity(s
     assert placed["presentation"]["steps"] == presentation["steps"]
     assert placed["presentation_revision"] != saved["presentation_revision"]
     assert placed["revision"] == saved["revision"]
-    assert placed["semantic_root"] == saved["semantic_root"]
     assert authored_file.read_bytes() == authored_bytes
     assert compile_project(load_text_project(root).project, application_registries()) == plan_before
-    assert _read(serve(root.parent)) == placed
+    assert _read(serve(root.parent)) == _read(client)
+    assert placed["revision"] == _read(client)["revision"]
+    assert placed["presentation"] == _read(client)["presentation"]
+    assert placed["presentation_revision"] == _read(client)["presentation_revision"]
 
     presentation_bytes = (root / "presentation.json").read_bytes()
     invalid = client.put(
@@ -1501,12 +1513,14 @@ def test_competing_writers_from_one_revision_have_one_winner(study, serve):
 def test_external_revision_and_invalid_batch_preserve_external_bytes(study):
     root, client = study
     baseline = _read(client)
+    baseline_root = _semantic_root(client, baseline)
     path = root / "documents/settings.json"
     with changing(path):
         path.write_bytes(path.read_bytes() + b"\n")
     reformatted = _read(client)
     assert reformatted["revision"] != baseline["revision"]
-    assert reformatted["semantic_root"] == baseline["semantic_root"]
+    reformatted_root = _semantic_root(client, reformatted)
+    assert reformatted_root == baseline_root
     assert _patch(client, baseline["revision"], 3).status_code == 409
 
     body = json.loads(path.read_bytes())
@@ -1517,7 +1531,7 @@ def test_external_revision_and_invalid_batch_preserve_external_bytes(study):
     assert _settings(root) == 9
     assert _patch(client, reformatted["revision"], 3).status_code == 409
     latest = _read(client)
-    assert latest["semantic_root"] != reformatted["semantic_root"]
+    assert _semantic_root(client, latest) != reformatted_root
     response = client.patch(
         _URL,
         json={

@@ -18,6 +18,7 @@ from feedbax.contracts.project import Sha256
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.project_sweep import PatchValue, SweepTarget
 from feedbax.contracts.request_refs import RequestId
+from feedbax.contracts.studio_project import StudioProjectMembers
 
 SIDE_RUN_SCHEMA = "feedbax.side_run.v1"
 SIDE_RUN_REFS = "side-runs"
@@ -108,7 +109,8 @@ class StudioSideRunLaunched(StrictModel):
 
 
 class StudioSideRunPromoted(StrictModel):
-    revision: Sha256
+    members: StudioProjectMembers
+    """What the save of the copy changed."""
     run: StudioSavedTrainKey
     """The copy of the run that Promote made."""
     kept: bool

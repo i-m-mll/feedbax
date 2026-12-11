@@ -946,9 +946,9 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
    * After an edit that made a document based on the shown one for the shown step, the view stays where it was in it.
    * Answers the document the view now shows.
    */
-  function follow(applied: { status: string; created?: readonly string[]; snapshot?: { project: { documents?: Record<string, unknown> | null } } }) {
+  function follow(applied: { status: string; created?: readonly string[]; members?: { documents: Record<string, unknown> } }) {
     if (!model || applied.status !== 'applied') return model?.id;
-    const documents = applied.snapshot?.project.documents;
+    const documents = applied.members?.documents;
     const next = applied.created?.find((name) => {
       const document = documents?.[name];
       return !!document && typeof document === 'object' && 'base' in document &&

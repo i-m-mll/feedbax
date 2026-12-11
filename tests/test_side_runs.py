@@ -46,9 +46,9 @@ def setup(inline_host, tmp_path, monkeypatch):
     registries = application_registries()
     folders = ProjectFolderService(tmp_path / "projects", registries)
     snapshot = folders.new("sides").snapshot
-    snapshot = folders.create_files(snapshot.project_id, StudioProjectCreateFiles.model_validate({
+    folders.create_files(snapshot.project_id, StudioProjectCreateFiles.model_validate({
         "revision": snapshot.revision, "files": [{"kind": "step", "id": "train", "step": _train_step()}],
-    })).snapshot
+    }))
     jobs = JobService(inline_host, registries)
     return inline_host, folders, jobs, SideRuns(folders, jobs), snapshot.project_id
 
@@ -133,7 +133,7 @@ def test_a_side_run_changes_nothing_in_the_project_and_promotes_to_a_copy_with_i
 
     promoted = side_runs.promote(project, record.id[:10])
     assert not promoted.kept and _refs(folders, project) == []
-    plan = folders.read_plan(project, revision=promoted.revision).plan
+    plan = folders.read_plan(project, revision=promoted.members.revision).plan
     row = plan.row(RunKey(promoted.run.variant, promoted.run.step, promoted.run.row))
     assert row.request_id == record.request_id
     view = SuccessView(ImmutableArtifactBlobProvider(settled.store_path))
@@ -187,7 +187,7 @@ def test_a_changed_step_keeps_the_side_run_on_promote_and_refuses_its_rerun(setu
     assert changed.value.refusals[0].code == "step_changed"
     promoted = side_runs.promote(project, record.id)
     assert promoted.kept and _refs(folders, project) == [record.id]
-    row = folders.read_plan(project, revision=promoted.revision).plan.row(
+    row = folders.read_plan(project, revision=promoted.members.revision).plan.row(
         RunKey(promoted.run.variant, promoted.run.step, promoted.run.row),
     )
     assert row.request_id != record.request_id

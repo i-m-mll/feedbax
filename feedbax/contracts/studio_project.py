@@ -119,7 +119,6 @@ class StudioProjectSnapshot(StudioProjectRevision):
     project: Project
     variant_names: dict[str, StudioProjectMemberNames]
     """Effective names keyed by expanded project variant."""
-    semantic_root: Sha256
     presentation: PresentationDocument | None
     presentation_error: Literal["unreadable_presentation"] | None = None
     file_revisions: list[StudioAuthoredFileRevision]
@@ -166,7 +165,6 @@ class StudioProjectMembers(StudioProjectRevision):
     cursor: StudioCursor
     files: list[AuthoredFileAddress]
     """The authored files named: what the save wrote and what changed before it, or what the window asked for."""
-    semantic_root: Sha256
     documents: dict[ProjectName, Document | None]
     """Each named document, None when it was removed."""
     steps: dict[ProjectName, Step | None]
@@ -411,7 +409,7 @@ class StudioMemberCommand(StrictModel):
 
 class StudioMemberCommandResult(StrictModel):
     member: ProjectName
-    snapshot: StudioProjectSnapshot
+    members: StudioProjectMembers
     problems: list[AnyRefusal] = Field(default_factory=list)
 
 

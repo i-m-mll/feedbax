@@ -1,7 +1,7 @@
 import { expect, isolatedTest, test, type Studio, jobTimeout } from './fixtures/studio';
 import { type APIRequestContext, type Locator, type Page, type TestInfo } from '@playwright/test';
 import {
-  analysisDocumentSchemaId, type StudioJobSnapshot, type StudioJobSubmission, type StudioProjectDocument, type StudioProjectSnapshot,
+  analysisDocumentSchemaId, type StudioJobSnapshot, type StudioJobSubmission, type StudioProjectDocument, type StudioProjectMembers,
   type StudioProjectWindowMap, type StudioSavedLightResult, type StudioSavedTrainKey, type StudioSavedTrainRuns,
 } from '../../src/generated/studioContracts';
 import { authorEvaluateConditions } from './fixtures/authorEvaluateConditions';
@@ -82,7 +82,10 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
     const response = await saving;
     expect(response.ok(), await response.text()).toBe(true);
     await editsSaved(page);
-    return await response.json() as StudioProjectSnapshot;
+    const { revision } = await response.json() as StudioProjectMembers;
+    const saved = await snapshot();
+    expect(saved.revision).toBe(revision);
+    return saved;
   }
   async function attempts() {
     const response = await request.get('/api/jobs', { params: { project } });
@@ -539,7 +542,7 @@ test('authors a paired Analyze and shared successors from the primary variant', 
     const created = await creation;
     expect(created.status(), await created.text()).toBe(201);
     await expect(mapStep(page, id)).toHaveAttribute('aria-pressed', 'true');
-    return (await created.json() as StudioProjectDocument).snapshot;
+    return await created.json() as StudioProjectMembers;
   }
 
   await page.goto('/?project=' + encodeURIComponent(project), { waitUntil: 'domcontentloaded', timeout: jobTimeout });
@@ -576,7 +579,7 @@ test('authors a paired Analyze and shared successors from the primary variant', 
   await chooseStepKind(page, 'Analyze', true);
   const created = await creating;
   expect(created.status(), await created.text()).toBe(201);
-  const { snapshot: paired } = await created.json() as StudioProjectDocument;
+  const paired = await readSaved(request, path);
   await expect(page.getByRole('tabpanel', { name: studioName('analysis'), exact: true })).toBeVisible();
   expect((await mappedStep(request, path, paired.revision, 'analyze', 'base')).inputs)
     .toEqual([expect.objectContaining({ source_step_id: 'conditions' })]);
@@ -610,7 +613,9 @@ test('authors a paired Analyze and shared successors from the primary variant', 
   await applyTo(page).getByRole('menuitem', { name: 'Whole Step', exact: true }).click();
   const saved = await saving;
   expect(saved.ok(), await saved.text()).toBe(true);
-  const edited = await saved.json() as StudioProjectSnapshot;
+  const reply = await saved.json() as StudioProjectMembers;
+  const edited = await snapshot();
+  expect(edited.revision).toBe(reply.revision);
   expect((await mappedStep(request, path, edited.revision, childId, 'base')).inputs)
     .toEqual([expect.objectContaining({ source_step_id: 'train' })]);
   expect(String(await trainField(request, path, childId, 'Batches'))).toBe('4');

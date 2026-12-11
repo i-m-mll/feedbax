@@ -62,7 +62,7 @@ async function holdCampaign(request: APIRequestContext) {
   expect(loaded.status(), await loaded.text()).toBe(201);
   const result = await loaded.json() as StudioLoadedModelImportResult;
   if (result.status !== 'imported') throw new Error(`The archive did not load: ${JSON.stringify(result)}`);
-  return appendManagedFiles(request, result.snapshot, await fixture('loaded-check-files'));
+  return appendManagedFiles(request, result.members, await fixture('loaded-check-files'));
 }
 
 // Catches a view that fails to render a Set entry family, a lowered Set member, a trial family, an Objective family, a

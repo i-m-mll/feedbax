@@ -48,7 +48,7 @@ test('a Shift-drag box selects the cards it covers', async ({ page, request }) =
 
 type Applied = Extract<ModelEditResponse['result'], { status: 'applied' }>;
 const components = (result: ModelEditResponse['result']) =>
-  Object.keys(payloadOf((result as Applied).snapshot, 'point-mass', modelDocumentSchemaId).interior.components ?? {}).sort();
+  Object.keys(payloadOf((result as Applied).members, 'point-mass', modelDocumentSchemaId).interior.components ?? {}).sort();
 
 test('Delete removes the wired cards Duplicate just made', async ({ page, request }) => {
   const { model, errors, edit, saved } = await openModel(page, request);

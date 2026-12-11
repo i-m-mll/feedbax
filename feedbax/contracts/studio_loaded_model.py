@@ -9,7 +9,7 @@ from feedbax.contracts.model_origin import ModelProductKey
 from feedbax.contracts.loaded_model import ModelFitReport
 from feedbax.contracts.project_inputs import NonemptyText, ProjectName
 from feedbax.contracts.request_refs import BatchCoordinate, Name, Sha256
-from feedbax.contracts.studio_project import StudioProjectSnapshot
+from feedbax.contracts.studio_project import StudioProjectMembers
 
 
 class StudioLoadedModelImportQuery(StrictModel):
@@ -29,7 +29,7 @@ class StudioLoadedModelExportRequest(StrictModel):
 class StudioLoadedModelImported(StrictModel):
     status: Literal["imported"]
     document: ProjectName
-    snapshot: StudioProjectSnapshot
+    members: StudioProjectMembers
 
 
 class StudioLoadedModelDoesNotFit(StrictModel):
