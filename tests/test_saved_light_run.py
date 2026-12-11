@@ -666,7 +666,7 @@ def test_a_late_host_refusal_prunes_only_descendants(inline_host, tmp_path, monk
 
             for item in raw:
                 # The production snapshot predates this Store's events. The only new matching rows are live.
-                item["checked_through"] = 0
+                item["checked_through"] = {"instance": store.instance, "position": 0}
             result = store.admit(token, raw, record, allow_completion=True)
             expected_refused = {name(step) for step in (cut, *downstream)}
             results = {item["run_key"]: item for item in result["items"]}

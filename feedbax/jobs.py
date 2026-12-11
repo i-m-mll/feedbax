@@ -88,10 +88,11 @@ from feedbax.contracts.request_specs import DocumentTrainingRequestSpec, Evaluat
 from feedbax.contracts.train_guard import NO_ATTEMPT_POLICY, Guard, GuardViolation, TrainAttempt
 from feedbax.contracts.rollout import RolloutParameters
 from feedbax.contracts.validation_placement import ValidationPlacement
+from feedbax.feeds import Cursor, ReadAgain
 from feedbax.host import Admission, AdmissionItem, Edge, HostClient, HostError, Job, Launch
 from feedbax.host.live_evaluate import DELEGATION_EVENT
 from feedbax.host.plan_history import plan_run_key
-from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, ReusePolicy, can_resume_attempt
+from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, HostCursor, ReusePolicy, can_resume_attempt
 from feedbax.host.records import DeferredReuse, HeldState, JobsSnapshot, TerminalReuse
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.contracts.artifact_custody import ContentObjectRef
@@ -188,17 +189,24 @@ class ActivityEntry:
 
 @dataclass(frozen=True, slots=True)
 class ActivitySnapshot:
-    cursor: int
-    oldest_cursor: int
+    cursor: Cursor
     rows: tuple[StudioActivityJob | InvalidJobRecord, ...]
 
 
 @dataclass(frozen=True, slots=True)
 class ActivityPage:
-    head: int
-    cursor: int
-    oldest_cursor: int
+    cursor: Cursor
+    requests: frozenset[str]
+    """The requests of every event the page read, shown or not: the names of the Host's change."""
     entries: tuple[ActivityEntry, ...]
+
+
+def host_cursor(cursor: HostCursor) -> Cursor:
+    return Cursor(cursor["instance"], cursor["position"])
+
+
+def wire_cursor(cursor: Cursor | None) -> HostCursor | None:
+    return None if cursor is None else {"instance": cursor.instance, "position": cursor.position}
 
 
 def stream_events(
@@ -392,9 +400,8 @@ class PlanJobAttempt:
 
 @dataclass(frozen=True)
 class PlanJobAttempts:
-    """Attempt evidence at one Host cursor, keyed by canonical request ID."""
+    """Attempt evidence, keyed by canonical request ID."""
 
-    cursor: int
     by_request: Mapping[RequestId, tuple[PlanJobAttempt, ...]]
     host_answered: bool
     """Whether a Host answered; without one, only results the Store holds are known."""
@@ -411,7 +418,7 @@ class PlanJobAttempts:
         """This evidence of some requests with ``later``'s of others: where both name one, ``later``'s. What the Host
         holds is ``later``'s, the newer read."""
         return PlanJobAttempts(
-            later.cursor, MappingProxyType({**self.by_request, **later.by_request}),
+            MappingProxyType({**self.by_request, **later.by_request}),
             self.host_answered and later.host_answered,
             self.checkpoint_producers | later.checkpoint_producers,
             MappingProxyType({**self.checkpoint_catalogs, **later.checkpoint_catalogs}),
@@ -522,7 +529,7 @@ class PlanJobReader:
             if not host_absent(error):
                 raise
             host_answered = False
-            snapshot = JobsSnapshot(cursor=0, oldest_cursor=0, jobs=[])
+            snapshot = cast(JobsSnapshot, {"jobs": []})
         phases.mark("results host", jobs=len(snapshot["jobs"]))
         asked = set(requests)
         wanted = set(requests)
@@ -651,7 +658,6 @@ class PlanJobReader:
             ]
             history.append(current)
         return PlanJobAttempts(
-            snapshot["cursor"],
             MappingProxyType({request: tuple(rows) for request, rows in attempts.items()}),
             host_answered,
             frozenset(catalogs),
@@ -2003,8 +2009,8 @@ class JobService(PlanJobReader):
         return StudioJobSnapshot(
             jobs=list(self._activity_rows(snapshot["jobs"]).values()),
             unreadable=[],
-            cursor=snapshot["cursor"],
-            oldest_cursor=snapshot["oldest_cursor"],
+            cursor=snapshot["cursor"]["position"],
+            oldest_cursor=0,
             sessions=[StudioLocalSession()],
         )
 
@@ -2012,7 +2018,7 @@ class JobService(PlanJobReader):
         """Read every Studio row, keeping each invalid record as its own failure."""
         snapshot = self.host.jobs_snapshot(project=project)
         return ActivitySnapshot(
-            cursor=snapshot["cursor"], oldest_cursor=snapshot["oldest_cursor"],
+            cursor=host_cursor(snapshot["cursor"]),
             rows=tuple(self._activity_results(snapshot["jobs"]).values()),
         )
 
@@ -2060,11 +2066,14 @@ class JobService(PlanJobReader):
         self.host.record_put(_seen_key(job.job_id), {"seen": True})
         return job.model_copy(update={"seen": True})
 
-    def background_activity(self, after: int | None) -> tuple[int | None, list[str], tuple[str, str, str, JobStatus] | None]:
+    def background_activity(
+        self, after: Cursor | None,
+    ) -> tuple[Cursor | None, list[str], tuple[str, str, str, JobStatus] | None]:
         """Read active attempts and new terminal Activity rows without starting the Host or counting as its use.
 
         Reads the live jobs, the events after `after`, and the rows of the terminal events among them, so its work
-        follows those and not the Host's finished jobs or history."""
+        follows those and not the Host's finished jobs or history. A cursor the Host cannot answer from is answered
+        with the current one and no row."""
         try:
             snapshot = self.host.jobs_snapshot(states=sorted(_LIVE_STATES), start_host=False, background=True)
         except HostError as error:
@@ -2072,12 +2081,14 @@ class JobService(PlanJobReader):
                 return after, [], None
             raise
         active = [row["id"] for row in snapshot["jobs"] if _is_studio_job(row)]
-        cursor = snapshot["cursor"]
-        if after is None or after >= cursor:
+        cursor = host_cursor(snapshot["cursor"])
+        if after is None or after == cursor:
             return cursor, active, None
-        page = self.host.events(after=after, start_host=False, background=True)
+        page = self.host.events(wire_cursor(after), start_host=False, background=True)
+        if "read_again" in page:
+            return cursor, active, None
         events = [
-            event for event in page["events"] if event["cursor"] <= cursor and event["kind"] == "terminal"
+            event for event in page["events"] if event["cursor"] <= cursor.position and event["kind"] == "terminal"
         ]
         ended = {event["job_id"] for event in events}
         terminal = {
@@ -2097,8 +2108,11 @@ class JobService(PlanJobReader):
                 ),
             )
             if status in {JobStatus.SUCCEEDED, JobStatus.FAILED}:
-                return event["cursor"], active, (row["id"], row["project"], row["data"]["label"], status)
-        return min(cursor, page["cursor"]), active, None
+                return (
+                    Cursor(cursor.instance, event["cursor"]), active,
+                    (row["id"], row["project"], row["data"]["label"], status),
+                )
+        return Cursor(cursor.instance, min(cursor.position, page["cursor"]["position"])), active, None
 
     def stop(self, job_ids: Sequence[str], mode: StopMode) -> list[StudioJobStopItem]:
         ids = tuple(dict.fromkeys(job_ids))
@@ -2335,9 +2349,14 @@ class JobService(PlanJobReader):
         self.host.record_put(_seen_key(job_id), {"seen": True})
         return self._activity_rows(rows)[job_id]
 
-    def activity_page(self, *, after: int, projects: tuple[str, ...] = (), wait: float) -> ActivityPage:
-        """Read one host event page with the Activity row each job's last activity event leaves."""
-        page = self.host.events(after=after, projects=projects, wait=wait)
+    def activity_page(
+        self, *, after: Cursor | None, projects: tuple[str, ...] = (), wait: float,
+    ) -> ActivityPage | ReadAgain:
+        """Read one host event page with the Activity row each job's last activity event leaves, or ``ReadAgain``
+        when the Host cannot say what changed after ``after``."""
+        page = self.host.events(wire_cursor(after), projects=projects, wait=wait)
+        if "read_again" in page:
+            return ReadAgain(host_cursor(page["cursor"]))
         visible, rows = self._visible_events(page["events"], activity=True)
         activity_events = {
             event["job_id"]: event["cursor"]
@@ -2347,7 +2366,7 @@ class JobService(PlanJobReader):
         }
         activity = self._activity_results([rows[job_id] for job_id in activity_events])
         return ActivityPage(
-            head=page["head"], cursor=page["cursor"], oldest_cursor=page["oldest_cursor"],
+            cursor=host_cursor(page["cursor"]), requests=frozenset(event["request"] for event in page["events"]),
             entries=tuple(
                 ActivityEntry(
                     event,
@@ -2360,26 +2379,32 @@ class JobService(PlanJobReader):
     def events(
         self,
         *,
-        after: int,
+        after: Cursor,
         projects: tuple[str, ...],
         wait: float,
         machine: bool,
-    ) -> tuple[int, StudioJobEventHistory]:
+    ) -> StudioJobEventHistory | ReadAgain:
         page = self.activity_page(after=after, projects=() if machine else projects, wait=wait)
-        return page.head, StudioJobEventHistory(
-            cursor=page.cursor,
-            oldest_cursor=page.oldest_cursor,
+        if isinstance(page, ReadAgain):
+            return page
+        return StudioJobEventHistory(
+            cursor=page.cursor.position,
+            oldest_cursor=0,
             events=stream_events(page.entries, projects=projects, machine=machine),
         )
 
-    def event_history(self, *, after: int, project: str, through: int) -> StudioJobEventHistory:
-        page = self.host.events(after=after, projects=(project,), wait=0)
+    def event_history(self, *, after: Cursor, project: str, through: int) -> StudioJobEventHistory:
+        """One project's events after ``after`` and up to position ``through``. Raises ``HostError`` when the Host
+        cannot answer from ``after``."""
+        page = self.host.events(wire_cursor(after), projects=(project,), wait=0)
+        if "read_again" in page:
+            raise HostError("history_replaced", "The Host's event history is not the one this cursor was read from.")
         visible, _ = self._visible_events(
             [event for event in page["events"] if event["cursor"] <= through]
         )
         return StudioJobEventHistory(
-            cursor=min(through, page["cursor"]),
-            oldest_cursor=page["oldest_cursor"],
+            cursor=min(through, page["cursor"]["position"]),
+            oldest_cursor=0,
             events=[_project_event(event) for event in visible],
         )
 

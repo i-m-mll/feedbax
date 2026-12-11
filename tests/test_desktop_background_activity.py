@@ -128,16 +128,16 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
         assert any(job["job_id"] == completed for job in jobs)
         finished = wait_until(lambda: job_row(host, completed, "succeeded"))
         assert finished["progress"]["completed"] == 160
-        terminal = control.get(ACTIVITY, params={"after": initial_cursor}).json()
+        terminal = control.get(ACTIVITY, params={"after": json.dumps(initial_cursor)}).json()
         while terminal["terminal"] is None:
-            assert terminal["cursor"] > initial_cursor
+            assert terminal["cursor"]["position"] > initial_cursor["position"]
             initial_cursor = terminal["cursor"]
-            terminal = control.get(ACTIVITY, params={"after": initial_cursor}).json()
+            terminal = control.get(ACTIVITY, params={"after": json.dumps(initial_cursor)}).json()
         assert terminal["count"] == 0
         assert terminal["terminal"] == {
             "id": completed, "project": finished["project"], "name": "Train", "status": "succeeded",
         }
-        assert control.get(ACTIVITY, params={"after": terminal["cursor"]}).json()["terminal"] is None
+        assert control.get(ACTIVITY, params={"after": json.dumps(terminal["cursor"])}).json()["terminal"] is None
         assert control.get(ACTIVITY).json()["terminal"] is None
 
         stopping = launch(reopened, "long")
@@ -164,11 +164,11 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
 
         failed_probe = admit_probe("failed", "raise RuntimeError('failed')")
         wait_until(lambda: job_row(host, failed_probe.id, "failed"))
-        observed = control.get(ACTIVITY, params={"after": terminal["cursor"]}).json()
+        observed = control.get(ACTIVITY, params={"after": json.dumps(terminal["cursor"])}).json()
         while observed["terminal"] is None:
-            assert observed["cursor"] > terminal["cursor"]
+            assert observed["cursor"]["position"] > terminal["cursor"]["position"]
             terminal = observed
-            observed = control.get(ACTIVITY, params={"after": terminal["cursor"]}).json()
+            observed = control.get(ACTIVITY, params={"after": json.dumps(terminal["cursor"])}).json()
         assert observed["terminal"]["id"] == failed_probe.id
         assert observed["terminal"]["status"] == "failed"
 
@@ -349,7 +349,7 @@ def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_pat
             ).model
             assert model is not None
             model.provider.verify_object(model.replicas[0].arrays)
-            before_cursor = host.events()["head"]
+            before_cursor = host.events(None)["cursor"]
             result = asyncio.run(app.state.desktop_jobs.stop("interrupt", timeout_seconds=8))
             assert result["status"] == "ready_to_stop", result
             assert not host.address.exists()

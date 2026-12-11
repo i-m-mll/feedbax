@@ -7,7 +7,7 @@ from feedbax.contracts.project import Project
 from feedbax.host import memory
 from feedbax.jobs import JobService
 from feedbax.web.services.project_folder import ProjectFolderService
-from tests.support.host import job_row, token, wait_until
+from tests.support.host import job_row, token, wait_until, stream_start
 from tests.support.saved_project import save_project
 from tests.support.saved_update_series import definition
 from tests.support.application_registry import application_registries, new_application_registry_bundle
@@ -34,7 +34,7 @@ def _train(host, tmp_path, monkeypatch, *, batch_size: int):
 
 
 def _events(host, job_id, kind):
-    return [event["data"] for event in host.events(0)["events"] if event["job_id"] == job_id and event["kind"] == kind]
+    return [event["data"] for event in host.events(stream_start(host))["events"] if event["job_id"] == job_id and event["kind"] == kind]
 
 
 def test_a_trains_prediction_is_within_a_tenth_of_its_measured_peak(local_host, tmp_path, monkeypatch):

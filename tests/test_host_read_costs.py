@@ -16,12 +16,13 @@ import sqlite3
 
 import pytest
 
+from feedbax.feeds import Cursor
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.model_checkpoint import model_replica_array_path
 from feedbax.contracts.project import Project
 from feedbax.contracts.jobs import StudioActivityJob
 from feedbax.host import AdmissionItem, Edge, HostClient
-from feedbax.jobs import JobService, take_custody
+from feedbax.jobs import JobService, host_cursor, take_custody
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.method_checkpoint import verify_method_checkpoint_content
@@ -240,7 +241,7 @@ def _activity_reads(tmp_path: Path, *, shown: int, others: int, history: int) ->
         gate = inline_job("gate", held_until_released(release), project=project)
         host.admit(token("gate"), [AdmissionItem(gate.id, gate)], record={})
         wait_until(lambda: host.jobs(job_id=gate.id)[0]["state"] == "running")
-        after = host.events(wait=0)["head"]
+        after = host_cursor(host.events(None)["cursor"])
         _admit_rows(host, "shown", project, store, [f"shown-{index}" for index in range(shown)], waiting_on=gate.id)
         replies: Counter[str] = Counter()
         call = host._call
@@ -310,7 +311,7 @@ def test_a_host_whose_submissions_sum_past_the_message_cap_still_serves_activity
         (shown,) = _admit_rows(host, "shown", project, store, ["shown"])
         service = JobService(host, new_application_registry_bundle())
         assert [row.job_id for row in service.activity_snapshot(project=project).rows] == [shown.id]
-        page = service.activity_page(after=0, wait=0)
+        page = service.activity_page(after=Cursor(host.ping()["stream_id"], 0), wait=0)
         assert {entry.activity.job_id for entry in page.entries if entry.activity is not None} == {shown.id}
 
 

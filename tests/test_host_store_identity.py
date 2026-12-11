@@ -93,7 +93,7 @@ def test_upgrade_keeps_existing_activity_and_fences_preexisting_live_collisions(
 
     host = Store(db_path)
     with closing(host.db):
-        assert [event["job_id"] for event in host.events(0, [second.project], 10)["events"]] == [second.id]
+        assert [event["job_id"] for event in host.events({"instance": host.instance, "position": 0}, [second.project], 10)["events"]] == [second.id]
         observed = host.jobs_snapshot(
             project="folder-c", request=REQUEST, job_id=None, include_launch=False, live_store_id=store_id,
         )

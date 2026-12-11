@@ -13,6 +13,7 @@ import time
 import pytest
 
 from tests.support.application_registry import new_application_registry_bundle
+from feedbax.feeds import Cursor
 from feedbax.host import HostClient, HostError
 from feedbax.host.store import Store
 from feedbax.jobs import JobService, JobStatus
@@ -46,7 +47,7 @@ class _CountedHost:
         arguments = dict(project=None, request=None, job_id=None, include_launch=False) | filters
         return self._read(lambda store: store.jobs_snapshot(job_ids=list(job_ids), **arguments))
 
-    def events(self, *, after: int, start_host: bool, background: bool = False) -> dict:
+    def events(self, after: dict, *, start_host: bool, background: bool = False) -> dict:
         assert not start_host
         return self._read(lambda store: store.events(after=after, projects=[], limit=256))
 
@@ -74,10 +75,10 @@ def _add(database: Path, state: str, *, count: int, studio: bool = True, events:
     return ids
 
 
-def _cursor(database: Path) -> int:
+def _cursor(database: Path) -> Cursor:
     store = Store(database)
     try:
-        return store.db.execute("SELECT coalesce(max(cursor), 0) FROM events").fetchone()[0]
+        return Cursor(store.instance, store.head())
     finally:
         store.db.close()
 
@@ -99,7 +100,7 @@ def _counted(root: Path, *, live: int, finished: int, history: int) -> tuple[int
     assert sorted(active) == sorted(running)
     assert terminal == (failed, "probe", "Train", JobStatus.FAILED)
     assert cursor == _cursor(database)
-    return host.steps, (cursor - after, terminal[3])
+    return host.steps, (cursor.position - after.position, terminal[3])
 
 
 def test_the_activity_read_follows_live_jobs_and_new_events_not_the_hosts_history(tmp_path):

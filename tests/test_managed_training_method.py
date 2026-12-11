@@ -28,7 +28,7 @@ from tests.support.application_registry import application_registries
 from tests.support.hang import HANG_SECONDS
 from tests.support.installed_package import install_test_package
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
-from tests.support.host import job_row, wait_until
+from tests.support.host import job_row, wait_until, stream_start
 from tests.support.host import no_guards
 from tests.support.saved_project import save_project
 
@@ -239,7 +239,7 @@ def test_external_adversarial_method_resumes_and_supplies_its_model(request, tmp
     assert narrow.dtype == np.dtype("float32")
     np.testing.assert_array_equal(narrow, prices.astype("bfloat16").astype(np.float32))
 
-    events = local.events(projects=(local_plan.project_id,))["events"]
+    events = local.events(stream_start(local), projects=(local_plan.project_id,))["events"]
     live = [
         event
         for event in events
