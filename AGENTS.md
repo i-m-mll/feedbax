@@ -46,11 +46,11 @@ Never edit a receipt, a trace or a source list in the Store. A result leaves a S
 
 ## Tests
 
-Tests are grouped by what they exercise. An in-process test has no mark. A test that starts a real Host, job worker, Studio server or other fresh process, or reads the real clock, has `real_process`, with one sentence saying what must really happen. A test of the built wheel or an installed dependency has `distribution`. The Studio browser tests are in `web/`.
+Tests are grouped by what they exercise. An in-process test has no mark. A test that starts a real Host, job worker, Studio server or other fresh process has `real_process`, with one sentence saying what must really happen. A test that compares a measured time with a budget has `timed`; these run one at a time after the other groups, and each budget states its measured floor. A test of the built wheel or an installed dependency has `distribution`. The Studio browser tests are in `web/`.
 
 - While editing, run the tests you are working against: `make test T=<files or tests>`.
-- `make test` runs the in-process tests and the real-process tests your branch changed. Run it once before a merge request.
-- After every merge, the develop run runs both groups whole on develop. When it fails it files an urgent issue naming the merge; that merge's session repairs or reverts it before other work.
+- `make test` runs the in-process tests and the real-process and timed tests your branch changed. Run it once before a merge request.
+- After every merge, the develop run runs every group whole on develop. It keeps one urgent issue open for each cause of failure and closes it when the tests pass again. It tells the session that answers for the merge's request, which repairs or reverts the merge before other work; when no session can be told, it starts one.
 - `make test-release` runs everything, including the `distribution` tests and the Studio browser tests. Run it for a release.
 
 ## Studio interface
