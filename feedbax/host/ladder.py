@@ -406,7 +406,45 @@ def _step_1(db: sqlite3.Connection) -> None:
     run_script(db, _STEP_1_INDEXES)
 
 
-STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (_step_1,)
+def _step_2(db: sqlite3.Connection) -> None:
+    """Keep when each job was submitted and ended as columns, filled with what `Store.jobs` computed from the job's
+    events: its first `queued` event, else the venue's time on a collected attempt's terminal event, else that
+    event's time; and, for an ended job, its terminal event's time or the venue's, for an attempt with no `queued`
+    event."""
+    if "submitted_at_ms" in _columns(db, "jobs"):
+        return
+    run_script(db, """
+ALTER TABLE jobs ADD COLUMN submitted_at_ms INTEGER;
+ALTER TABLE jobs ADD COLUMN ended_at_ms INTEGER;
+CREATE INDEX IF NOT EXISTS jobs_by_end ON jobs(ended_at_ms);
+""")
+    db.execute(f"""
+        UPDATE jobs SET submitted_at_ms=x.submitted, ended_at_ms=x.ended FROM (
+            SELECT jobs.id AS id,
+                   coalesce(
+                       CAST(queued.time * 1000 AS INTEGER),
+                       json_extract(terminal.data, '$.venue_times.submitted_at_ms'),
+                       CAST(terminal.time * 1000 AS INTEGER)
+                   ) AS submitted,
+                   coalesce(
+                       CASE WHEN queued.cursor IS NULL
+                           THEN json_extract(terminal.data, '$.venue_times.ended_at_ms') END,
+                       CAST(terminal.time * 1000 AS INTEGER)
+                   ) AS ended
+            FROM jobs
+            LEFT JOIN events queued ON queued.cursor = (
+                SELECT cursor FROM events WHERE job=jobs.id AND kind='queued' ORDER BY cursor LIMIT 1
+            )
+            LEFT JOIN events terminal ON jobs.state IN {_TERMINAL} AND terminal.cursor = (
+                SELECT cursor FROM events WHERE job=jobs.id
+                AND kind=CASE WHEN jobs.state='reused' THEN 'reused' ELSE 'terminal' END
+                ORDER BY cursor LIMIT 1
+            )
+        ) AS x WHERE jobs.id=x.id
+    """)
+
+
+STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (_step_1, _step_2)
 """Step `n` carries a database from version `n - 1` to version `n`."""
 
 VERSION = len(STEPS)
