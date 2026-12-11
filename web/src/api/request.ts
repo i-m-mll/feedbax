@@ -96,6 +96,9 @@ function placeLabel(named: Place | string) {
   return typeof named === 'string' ? '' : named.step ?? '';
 }
 
+/** What `refusals` say together, each in its declared text. */
+export const refusalMessage = (refusals: readonly Refusal[]) => refusals.map((refusal) => refusalText(refusal, placeLabel)).join(' ');
+
 /** The error of a failed response: its refusals, as their text says them, or its defect's ref. */
 export async function failedResponse(path: string, response: Response, method: string | undefined): Promise<ApiRequestError> {
   let body: ErrorBody;
@@ -106,7 +109,7 @@ export async function failedResponse(path: string, response: Response, method: s
       cause: error, status: response.status, method,
     });
   }
-  const refused = body.refusals?.map((refusal) => refusalText(refusal, placeLabel)).join(' ');
+  const refused = body.refusals && refusalMessage(body.refusals);
   return new ApiRequestError('http', path, refused || `Request failed with status ${response.status}`, {
     status: response.status, ...body, method,
   });

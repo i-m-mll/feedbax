@@ -780,11 +780,23 @@ class StudioPlanStepCheck(StudioPlanStepAddress):
     """The check this step's statuses came from. A later check has a higher number, within one backend process."""
 
 
-class StudioPlanStepFailure(StudioPlanStepAddress):
+class StudioCheckFailure(StrictModel):
+    """Why a check failed, in the form every boundary sends: the refusals it met, or the ref of the defect it hit."""
+
+    refusals: list[AnyRefusal] | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+    defect: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The ref under which the backend logged the defect."""
+
+    @model_validator(mode="after")
+    def _one_cause(self) -> "StudioCheckFailure":
+        if (self.refusals is None) == (self.defect is None):
+            raise ValueError("A failed check states its refusals or its defect, and not both")
+        return self
+
+
+class StudioPlanStepFailure(StudioPlanStepAddress, StudioCheckFailure):
     check: int = Field(ge=1)
     """The check that failed."""
-    code: str
-    """A Host error code the `train-runs` route gives, or `check_failed`."""
 
 
 class StudioSavedTrainRuns(StrictModel):
@@ -822,17 +834,13 @@ class StudioPlanStepChecked(StrictModel):
     runs: StudioSavedTrainRuns
 
 
-class StudioPlanCheckFailed(StrictModel):
-    """A check of some of a revision's steps failed, sent on the event connection in place of their shares.
-
-    ``code`` is the code of the refusal the check met, or `check_failed` for any other failure.
-    """
+class StudioPlanCheckFailed(StudioCheckFailure):
+    """A check of some of a revision's steps failed, sent on the event connection in place of their shares."""
 
     project_id: ProjectName
     revision: str
     check: int = Field(ge=1)
     steps: list[StudioPlanStepAddress] = Field(min_length=1)
-    code: str
 
 
 class StudioSavedMachineQuoteRequest(StrictModel):

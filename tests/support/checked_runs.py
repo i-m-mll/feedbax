@@ -131,7 +131,7 @@ def _settled(runs: dict) -> dict:
 
 def with_step_event(runs: dict, event: dict) -> dict:
     """``runs`` with a `plan_step_checked` or `plan_check_failed` event merged in."""
-    return with_check_failed(runs, event) if "code" in event else with_step_checked(runs, event)
+    return with_check_failed(runs, event) if "steps" in event else with_step_checked(runs, event)
 
 
 def with_check_failed(runs: dict, event: dict) -> dict:
@@ -146,7 +146,8 @@ def with_check_failed(runs: dict, event: dict) -> dict:
         if _held(runs, step) >= event["check"]:
             continue
         runs = _without(runs, step)
-        runs["failed"] = [*runs.get("failed", []), {**address, "check": event["check"], "code": event["code"]}]
+        cause = {name: event[name] for name in ("refusals", "defect") if name in event}
+        runs["failed"] = [*runs.get("failed", []), {**address, "check": event["check"], **cause}]
     return _settled(runs)
 
 
