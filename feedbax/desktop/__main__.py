@@ -260,8 +260,11 @@ async def _serve(
             "runtime": runtime,
         }
 
-    backends = Backends(paths, service, remote_runs=paths.service_socket if remote_runs is not None else None)
     windows = ScriptedWindows()
+    backends = Backends(
+        paths, service, remote_runs=paths.service_socket if remote_runs is not None else None,
+        holds_window=windows.holds,
+    )
     transport.register_ticket_route(
         lambda: server.should_exit,
         rebind_arrangement=register_preferences(app, paths.settings / "studio.json"),

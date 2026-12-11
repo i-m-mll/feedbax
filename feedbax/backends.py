@@ -130,6 +130,15 @@ class BackendSupervisor[Backend: _ManagedBackend]:
                 self._active[root] = start()
             return self._active[root]
 
+    def discard(self, root: Path | None, backend: Backend) -> bool:
+        """Stop keeping ``backend`` for ``root``, so that the next ``serve`` starts another; False when it is not the
+        one kept."""
+        with self._lock:
+            if self._active.get(root) is not backend:
+                return False
+            del self._active[root]
+            return True
+
     def active(self) -> tuple[Backend, ...]:
         with self._lock:
             return tuple(self._active.values())

@@ -37,6 +37,7 @@ from feedbax.host.protocol import (
 from feedbax.host.session import SessionFence
 from feedbax.host.source import host_source
 from feedbax.host.store import TERMINAL, Store, StorePublicationPending
+from feedbax.process_state import IDLE_SECONDS
 
 _log = logging.getLogger("feedbax.host")
 
@@ -46,9 +47,6 @@ POLL_SECONDS = 0.20
 TERM_GRACE = 2
 SHUTDOWN_MODES = ("defer", "checkpoint", "force", "interrupt")
 RESERVE_BYTES = 2 * 1024 * 1024
-# Long enough to keep warm workers for a run started minutes after the last, short enough that an unused Host's
-# workers do not hold memory for hours.
-IDLE_EXIT_SECONDS = 600.0
 SLOW_OPERATION_SECONDS = 1.0
 _WAITING_OPERATIONS = {"events", "shutdown"}
 # Threads that answer reads, each with its own read-only connection.
@@ -156,7 +154,7 @@ class Host:
         root: Path,
         *,
         required_expiry_ms: int | None = None,
-        idle_exit_seconds: float = IDLE_EXIT_SECONDS,
+        idle_exit_seconds: float = IDLE_SECONDS,
         executor: Executor | None = None,
     ):
         self.root = private_directory(root)
