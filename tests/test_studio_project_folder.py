@@ -801,17 +801,19 @@ def test_in_flight_plan_keeps_the_revision_it_loaded(study, monkeypatch):
         return open_compiler(project, *args, **kwargs)
 
     monkeypatch.setattr(project_folder, "open_compiler", pause_old_compile)
-    with ThreadPoolExecutor(max_workers=1) as pool:
+    with ThreadPoolExecutor(max_workers=2) as pool:
         previous = pool.submit(
             service.read_plan, "reach", revision=opened["revision"], source_runs=(selected,)
         )
         try:
             assert entered.wait(HANG_SECONDS)
             changed = _edit_mass(client, _URL, opened, 4)
-            current = _read_plan(client, root, changed, selected)
+            # The project's one compile thread reads the newer revision once the older one's documents are read.
+            reading = pool.submit(_read_plan, client, root, changed, selected)
         finally:
             release.set()
         old = previous.result(timeout=HANG_SECONDS)
+        current = reading.result(timeout=HANG_SECONDS)
 
     assert old.revision == opened["revision"]
     assert (
@@ -883,16 +885,19 @@ def test_in_place_plan_reuses_both_read_modes_and_checks_external_pins(tmp_path,
     external.write_bytes(pinned)
     snapshot = folders.open_native_folder(root)[0].snapshot
 
+    # A compile state is opened, or advanced from an earlier one, once per distinct input it reads.
     compiles = 0
-    original = project_folder.open_compiler
 
-    @wraps(original)
-    def counted(*args, **kwargs):
-        nonlocal compiles
-        compiles += 1
-        return original(*args, **kwargs)
+    def counted(original):
+        @wraps(original)
+        def made(*args, **kwargs):
+            nonlocal compiles
+            compiles += 1
+            return original(*args, **kwargs)
+        return made
 
-    monkeypatch.setattr(project_folder, "open_compiler", counted)
+    monkeypatch.setattr(project_folder, "open_compiler", counted(project_folder.open_compiler))
+    monkeypatch.setattr(project_folder, "advance", counted(project_folder.advance))
     run = RunKey("default", "train", "default")
     modes = [frozenset({run}), frozenset()]
     if not source_first:
@@ -1060,13 +1065,11 @@ def test_incremental_plan_matches_fresh_compilation_and_skips_unchanged_work(tmp
     snapshot = _read(client)
     assert response.json()["result"]["members"]["revision"] == snapshot["revision"]
     document_edit, counts = check(first)
-    # Independent alone reads the document, so its row is resolved and encoded; the new revision's plan has no
-    # definitions, so first's is resolved again.
-    assert counts["encode_request"] == 1 and counts["resolve"] == 2
-    assert {
-        run.key for run, old in zip(document_edit.runs, inlined.runs, strict=True)
-        if run.request_id != old.request_id
-    } == {independent}
+    # Independent alone reads the document, so its row is resolved and encoded; fit read nothing the edit changed, so
+    # the new revision carries first's definition with fit's part.
+    assert counts["encode_request"] == 1 and counts["resolve"] == 1
+    inlined_ids = {run.key: run.request_id for run in inlined.runs}
+    assert {run.key for run in document_edit.runs if run.request_id != inlined_ids[run.key]} == {independent}
 
     fit = load_text_project(root).project.steps["fit"].model_dump(mode="json", exclude_unset=True)
     values = fit["sweep"]["axes"]["seed"]["values"]

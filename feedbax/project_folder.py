@@ -5,7 +5,6 @@ from __future__ import annotations
 from base64 import b64decode, b64encode
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from itertools import chain
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -88,11 +87,11 @@ from feedbax.contracts.project_io import (
 from feedbax.feeds import Answer, Cursor, Follower, Journal, ReadAgain
 from feedbax.file_feed import FileFeed, process_files
 from feedbax.contracts.jobs import StudioCursor
-from feedbax.planner.compile_session import CompiledSteps, CompileSession, SessionClosed, StepAt
+from feedbax.planner.compile_session import Advanced, CompiledSteps, CompileSession, CompileState, SessionClosed, StepAt
 from feedbax.planner.kept_compile import KeptCompiles, KeptProject
 from feedbax.planner.project_plan import (
-    ProjectPlan, ProjectPlanMemo, RunKey, _Compiler, _PlanWork, compile_project, compiler_authority,
-    open_compiler, project_variants,
+    CompileShared, ProjectChanges, ProjectPlan, ProjectPlanMemo, RunKey, _Compiler, _PlanWork, advance,
+    compile_project, compiler_authority, open_compiler, project_variants,
 )
 from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic, ResolutionCode, compose_document
 from feedbax.plugins.declarations import declaration_package
@@ -640,45 +639,20 @@ class _AuthoredFileHistory:
 
 
 @dataclass(frozen=True)
-class _SavedSession:
-    session: CompileSession
-    authority: tuple[object, ...]
-    ticket: int
-    files: ProjectFiles
+class _SavedState:
+    state: CompileState
+    text: TextProject
+    settle: _Settle
     position: int
-    """Where the file feed's news stood when the session started."""
-
-    def unchanged(self, readers: BaseReaders, steps: Collection[StepAt] | None) -> bool:
-        """Whether no file the session's compile read has changed since it started, and each Store read of
-        ``steps`` and the steps they read, or of every step without ``steps``, reads the same now."""
-        plan = self.session.published()
-        if plan is None:
-            return True
-        prepared = plan.edges.prepared
-        parts = plan.parts.values() if steps is None else (
-            plan.parts[at] for at in {at for step in steps if step in plan.parts for at in plan.closure(step)}
-            if at in plan.parts
-        )
-        files = (file for part in plan.parts.values() for file in part.reads.files)
-        if self.files.changed_since(self.position, chain((read for read in prepared if not isinstance(read, tuple)), files)):
-            return False
-        store = {read: value for read, value in prepared.items() if isinstance(read, tuple)}
-        for part in parts:
-            store.update(part.reads.store)
-        inputs = readers.inputs()
-        for (kind, key), value in store.items():
-            try:
-                now: object = inputs[kind](key)
-            except (OSError, ValueError) as error:
-                now = type(error), str(error)
-            if now != value:
-                return False
-        return True
+    """Where the file feed's news stood when the state was made."""
 
 
 type SettledStepsListener = Callable[[SettledProjectPlan, CompiledSteps], None]
 """Told, on a session's thread, of the steps each top-level step compiled: the revision's plan once they had, and
 their Problems."""
+
+type AdvancedListener = Callable[[SettledProjectPlan, Advanced], None]
+"""Told of each state advanced from another: the revision's plan of the steps it carried."""
 
 
 class CompileSessions:
@@ -706,101 +680,173 @@ class CompileSessions:
 
 
 class SavedPlanMemo(ProjectPlanMemo):
-    """The compile sessions of a project's recent revisions, most recent last.
+    """A project's one compile session, and the states of its recent revisions, most recent last.
 
-    A new session cancels the background compiles of the others and starts from the latest work, the session's or an
-    edit preview's.
+    A revision asked for is the state that has it while nothing it read has changed since. Otherwise it is advanced
+    from the latest state: from the files that differ between the two revisions, the files the file feed has named since
+    that state was made, and the Store reads of the steps asked for that read differently now.
     """
 
     def __init__(
         self, listener: SettledStepsListener | None = None, started: CompileSessions | None = None,
-        kept: KeptProject | None = None,
+        kept: KeptProject | None = None, advanced: AdvancedListener | None = None,
     ) -> None:
         super().__init__()
         self.kept = kept
-        """The project's work kept on disk, which a session starts from when this process has none."""
+        """The project's work kept on disk, which a state opened from nothing starts from when this process has none."""
         self.lock = Lock()
         self.started = CompileSessions() if started is None else started
         """The sessions the memo starts, which closing the application closes."""
         self.listener = listener
-        self.sessions: OrderedDict[tuple[object, ...], _SavedSession] = OrderedDict()
+        self.advanced = advanced
+        self.states: OrderedDict[tuple[object, ...], _SavedState] = OrderedDict()
+        self._settles: dict[int, _Settle] = {}
+        self._session: CompileSession | None = None
+        self._shared = CompileShared()
 
     def _begin(self, authority: tuple[object, ...]) -> tuple[int, _PlanWork | None]:
         ticket, work = super()._begin(authority)
-        return ticket, self._latest_work(authority) or work
+        latest = next(reversed(self.states.values()), None)
+        newer = latest.state.current_work() if latest is not None and latest.settle.authority == authority else None
+        return ticket, newer or work
 
-    def _latest_work(self, authority: tuple[object, ...]) -> _PlanWork | None:
-        """The latest session's work, when it is newer than the work an edit preview published."""
-        latest = next(reversed(self.sessions.values()), None)
-        if latest is not None and latest.authority == authority and latest.ticket > self._published:
-            return latest.session.work()
-        return None
+    def _told(self, compiled: CompiledSteps) -> None:
+        settle = self._settles.get(compiled.session)
+        if settle is not None and self.listener is not None:
+            self.listener(settle(compiled.plan, compiled.computed), compiled)
 
-    def session(
-        self, stamp: tuple[object, ...], readers: BaseReaders, files: ProjectFiles,
-        start: Callable[[Callable[[], _PlanWork | None]], CompileSession], authority: tuple[object, ...],
-        steps: Collection[StepAt] | None = None,
-    ) -> CompileSession:
-        """The session for ``stamp`` while no file it read has changed and the Store reads of ``steps`` read the same,
-        else a new one, which starts from the work of the session before it or of the latest preview and computes
-        only the entries whose reads changed."""
+    def session(self) -> CompileSession:
+        """The project's compile session, started once."""
+        if self._session is None:
+            self._session = CompileSession(
+                listener=self._told, keep=self.kept.keep if self.kept is not None else None,
+            )
+            self.started.add(self._session)
+        return self._session
+
+    def state(
+        self, stamp: tuple[object, ...], settle: _Settle, files: ProjectFiles, open: Callable[[], _Compiler],
+        steps: Collection[StepAt] | None,
+    ) -> CompileState:
+        """The compile state of ``settle``'s revision, under ``stamp``: kept while nothing it read has changed, else
+        advanced from the latest state of the same readers, else opened from ``open``."""
+        text, readers = settle.text, settle.readers
         with self.lock:
-            saved = self.sessions.get(stamp)
-            if saved is not None and not saved.session.failed and saved.unchanged(readers, steps):
-                self.sessions.move_to_end(stamp)
-                return saved.session
-            for other in self.sessions.values():
-                other.session.cancel()
-            predecessor = next(reversed(self.sessions.values()), None)
-            if predecessor is not None and (predecessor.authority != authority or predecessor.ticket < self._published):
-                predecessor = None
-            ticket, work = ProjectPlanMemo._begin(self, authority)
-
-            def previous() -> _PlanWork | None:
-                return (predecessor.session.work() if predecessor is not None else None) or work
-
+            session = self.session()
             position = files.position
-            session = start(previous)
-            self.started.add(session)
-            self.sessions.pop(stamp, None)
-            self.sessions[stamp] = _SavedSession(session, authority, ticket, files, position)
-            if len(self.sessions) > _SAVED_PLAN_CACHE_SIZE:
-                self.sessions.popitem(last=False)
-            return session
+            saved = self.states.get(stamp)
+            if saved is not None and not saved.state.failed and saved.state.published_plan() is None:
+                # Its documents are being read now.
+                self.states.move_to_end(stamp)
+                return saved.state
+            if saved is not None and not saved.state.failed:
+                changes = _changes(saved, None, files, readers, steps)
+                if changes is None:
+                    self.states.move_to_end(stamp)
+                    return saved.state
+                base = saved
+            else:
+                base = next((
+                    held for held in reversed(self.states.values())
+                    if held.settle.key == settle.key and not held.state.failed
+                    and held.state.published_plan() is not None
+                ), None)
+                changes = _changes(base, text, files, readers, steps) if base is not None else None
+            if base is not None and changes is not None:
+                compiler_readers = readers
+
+                def make(compiler: _Compiler) -> _Compiler:
+                    return advance(compiler, text.project, changes, compiler_readers)
+
+                def told(advanced: Advanced) -> None:
+                    self._settles[advanced.session] = settle
+                    if self.advanced is not None:
+                        self.advanced(settle(advanced.plan), advanced)
+
+                state = session.advance(base.state, make, told)
+            else:
+                state = session.open(open, lambda number: self._settles.__setitem__(number, settle))
+            self.states.pop(stamp, None)
+            self.states[stamp] = _SavedState(state, text, settle, position)
+            while len(self.states) > _SAVED_PLAN_CACHE_SIZE:
+                _, dropped = self.states.popitem(last=False)
+                self._settles.pop(dropped.state.number, None)
+            return state
 
 
-def package_problems(plan: ProjectPlan, packages: PackageAvailability, folder: Path) -> ProjectPlan:
-    """Report each unavailable package once, as a project Problem that the rows needing it point at.
-
-    A row that needs the package carries no detail of its own: why the package is unavailable is said once, on the
-    project's Problem. The copy shares every part whose Problems name no unavailable package.
-    """
-    if not any(part.names_declarations for part in plan.parts.values()) and not any(
-        diagnostic.missing_key is not None for diagnostic in plan.project_diagnostics
-    ):
-        return plan
-    reasons: dict[str, str] = {}
-    parts = {
-        at: replace(part, diagnostics=found) for at, part in plan.parts.items()
-        if part.names_declarations and (found := _needing_packages(part.diagnostics, packages, folder, reasons))
-        is not part.diagnostics
+def _changes(
+    base: _SavedState, text: TextProject | None, files: ProjectFiles, readers: BaseReaders,
+    steps: Collection[StepAt] | None,
+) -> ProjectChanges | None:
+    """What changed since ``base`` was made, to ``text`` (or to ``base``'s own revision, without it): its files, the
+    files the file feed has named since, and the Store reads of ``steps`` and the steps they read, or of every step;
+    None when nothing did."""
+    authored: set[tuple[str, str]] = set()
+    members = False
+    if text is not None and text.revision != base.text.revision:
+        before, after = base.text.file_revisions, text.file_revisions
+        members = before.keys() != after.keys()
+        for relative in before.keys() | after.keys():
+            if before.get(relative) != after.get(relative) and _held_name(relative):
+                address = _address(relative)
+                if address.kind != "presentation":
+                    authored.add((address.kind, address.id))
+    named = files.changed_after(base.position)
+    if named is not None:
+        # The project's own files are read through its revisions, compared above.
+        root = str(base.text.root) + os.sep
+        named = frozenset(
+            name for name in named if not (name.startswith(root) and _held_name(name.removeprefix(root)))
+        )
+    plan = base.state.published_plan()
+    compiler = base.state.compiler
+    assert plan is not None and compiler is not None
+    asked = plan.parts if steps is None else {
+        at for step in steps if step in plan.parts for at in plan.closure(step) if at in plan.parts
     }
-    project = _needing_packages(plan.project_diagnostics, packages, folder, reasons)
-    if not reasons:
-        return plan
-    return replace(
-        plan, parts=MappingProxyType({**plan.parts, **parts}),
-        project_diagnostics=(*_unavailable_packages(reasons), *project),
+    inputs = readers.inputs()
+
+    def differs(read: tuple[str, object], value: object) -> bool:
+        kind, key = read
+        try:
+            now: object = inputs[kind](key)
+        except (OSError, ValueError) as error:
+            now = type(error), str(error)
+        return now != value
+
+    prepared = any(
+        differs(read, value) for read, value in compiler.prepared_reads.items() if isinstance(read, tuple)
+    )
+    store = frozenset(
+        at for at in asked if any(
+            differs(read, value) for read, value in plan.parts[at].reads.store.items()
+            if read not in compiler.prepared_reads
+        )
+    )
+    if not authored and not members and named is not None and not named and not prepared and not store:
+        return None
+    return ProjectChanges(
+        frozenset(authored), members, None if named is None else frozenset(files.file(name) for name in named),
+        store, prepared,
     )
 
 
-def package_diagnostics(
-    found: tuple[ProjectDiagnostic, ...], packages: PackageAvailability, folder: Path,
-) -> tuple[ProjectDiagnostic, ...]:
-    """``found`` with each unavailable package reported once, first, and the Problems that need it pointing at it."""
-    reasons: dict[str, str] = {}
-    diagnostics = _needing_packages(found, packages, folder, reasons)
-    return (*_unavailable_packages(reasons), *diagnostics) if reasons else found
+class _PackageProblems:
+    """Each declaration of a package the process cannot use, reported once for the project at ``folder``."""
+
+    def __init__(self, packages: PackageAvailability, folder: Path) -> None:
+        self._packages = packages
+        self._folder = folder
+
+    def needing(self, found: tuple[ProjectDiagnostic, ...]) -> tuple[ProjectDiagnostic, ...]:
+        return _needing_packages(found, self._packages, self._folder, {})
+
+    def unavailable(self, packages: Iterable[str]) -> tuple[ProjectDiagnostic, ...]:
+        reasons = {
+            package: reason for package in packages
+            if (reason := self._packages.unavailable(package, self._folder)) is not None
+        }
+        return tuple(_unavailable_packages(reasons))
 
 
 def _needing_packages(
@@ -827,6 +873,11 @@ def _unavailable_packages(reasons: Mapping[str, str]) -> Iterator[ProjectDiagnos
     )
 
 
+def package_problems(packages: PackageAvailability | None, folder: Path) -> _PackageProblems | None:
+    """How a compile of the project at ``folder`` reports the packages unavailable to this process."""
+    return _PackageProblems(packages, folder) if packages is not None else None
+
+
 def compile_saved_project(
     text: TextProject, registries: ApplicationRegistryBundle, *, project_id: str, store: Path, readers: BaseReaders,
     source_runs: Iterable[RunKey] | None = (), memo: SavedPlanMemo | None = None,
@@ -841,14 +892,17 @@ def compile_saved_project(
     ``packages``, each declaration of an unavailable package is reported once for the project. Unless
     ``publish_models``, nothing is written; a later read that reuses the compile publishes its Loaded Models.
     """
-    settle, session = _saved_session(
+    settle, state = _saved_state(
         text, registries, project_id=project_id, store=store, readers=readers, memo=memo, packages=packages,
         publish_models=publish_models, steps=steps,
     )
     wanted = None if source_runs is None else frozenset(source_runs)
-    if session is None:
-        return settle(compile_project(text.project, registries, source_runs=wanted or (), readers=settle.readers))
-    compiled = session.plan(steps)
+    if state is None:
+        return settle(compile_project(
+            text.project, registries, source_runs=wanted or (), readers=settle.readers,
+            packages=package_problems(packages, text.root),
+        ))
+    compiled = state.plan(steps)
     plan = compiled.plan
     computed = compiled.computed(plan.parts if steps is None else {at for step in steps for at in plan.closure(step)})
     return settle(plan if wanted is None else plan.with_definitions(wanted), computed)
@@ -859,63 +913,56 @@ def saved_plan_progress(
     memo: SavedPlanMemo, packages: PackageAvailability | None = None,
 ) -> PlanProgress:
     """At once: the revision's plan before any step, and its steps in compile order. Starts its compile."""
-    settle, session = _saved_session(
+    settle, state = _saved_state(
         text, registries, project_id=project_id, store=store, readers=readers, memo=memo, packages=packages,
         publish_models=False,
     )
-    assert session is not None
-    prepared, order = session.progress()
-    return PlanProgress(settle(prepared), order, session.number)
+    assert state is not None
+    prepared, order = state.progress()
+    return PlanProgress(settle(prepared), order, state.number)
 
 
 @dataclass(frozen=True)
 class PlanProgress:
-    """A revision's compile as it starts: the plan before any step, every step in compile order, and the session."""
+    """A revision's compile as it starts: the plan before any step, every step in compile order, and its state."""
 
     prepared: SettledProjectPlan
     order: tuple[StepAt, ...]
     session: int
+    """The number of the revision's compile state."""
 
 
 class _Settle:
     """Binds a plan of one saved revision to the revision."""
 
     def __init__(
-        self, text: TextProject, project_id: str, store: Path, readers: BaseReaders,
-        packages: PackageAvailability | None,
+        self, text: TextProject, project_id: str, store: Path, readers: BaseReaders, key: tuple[object, ...],
+        authority: tuple[object, ...],
     ) -> None:
         self.text = text
         self.project_id = project_id
         self.store = store
         self.readers = readers
-        self.packages = packages
+        self.key = key
+        """What a compile state's readers depend on beside the revision: a state advances only from one of the same."""
+        self.authority = authority
         self.regroup_refused = regroup_refused(text.project)
 
     def __call__(self, plan: ProjectPlan, computed: Mapping[StepAt, int] = MappingProxyType({})) -> SettledProjectPlan:
         text = self.text
-        if self.packages is not None:
-            plan = package_problems(plan, self.packages, text.root)
         return SettledProjectPlan(
             self.project_id, text.revision, text.configuration, self.store, plan, self.readers,
             text.root, self.regroup_refused, text.project, computed,
         )
 
-    def steps(self, compiled: CompiledSteps) -> tuple[SettledProjectPlan, CompiledSteps]:
-        diagnostics = compiled.diagnostics
-        if self.packages is not None:
-            diagnostics = {
-                at: package_diagnostics(found, self.packages, self.text.root) for at, found in diagnostics.items()
-            }
-        return self(compiled.plan, compiled.computed), replace(compiled, diagnostics=diagnostics)
 
-
-def _saved_session(
+def _saved_state(
     text: TextProject, registries: ApplicationRegistryBundle, *, project_id: str, store: Path, readers: BaseReaders,
     memo: SavedPlanMemo | None = None, packages: PackageAvailability | None = None, publish_models: bool = True,
     steps: Collection[StepAt] | None = None,
-) -> tuple[_Settle, CompileSession | None]:
-    """How to bind a plan to the revision, and the revision's compile session unless its readers read per run; the
-    session's Store reads of ``steps``, or of every step, are verified."""
+) -> tuple[_Settle, CompileState | None]:
+    """How to bind a plan to the revision, and the revision's compile state unless its readers read per run; the
+    state's Store reads of ``steps``, or of every step, are verified."""
     files = readers.files or ProjectFiles(text.root, text.store_path, authority=text.root)
     assert isinstance(files, ProjectFiles), "A saved project's compile follows its files through the file feed."
     readers = replace(
@@ -923,36 +970,26 @@ def _saved_session(
         imported_model=portable_model_reader(text.root, store, registries.components, publish=publish_models),
         files=files,
     )
-    settle = _Settle(text, project_id, store, readers, packages)
+    authority = compiler_authority(registries)
+    key = (
+        project_id, text.root, store, authority, readers.external is not None, readers.figure_external is not None,
+    )
+    settle = _Settle(text, project_id, store, readers, key, authority)
     if readers.run is not None:
         return settle, None
-    authority = compiler_authority(registries)
-    stamp = (
-        project_id, text.revision, text.root, store, authority,
-        readers.external is not None, readers.figure_external is not None,
-    )
     memo = memo if memo is not None else SavedPlanMemo()
-    listener = memo.listener
     kept = memo.kept
+    problems = package_problems(packages, text.root)
 
-    def told(compiled: CompiledSteps) -> None:
-        assert listener is not None
-        listener(*settle.steps(compiled))
+    def open() -> _Compiler:
+        work = memo._begin(authority)[1]
+        if kept is not None:
+            kept.bind(text.root, registries)
+            if work is None:
+                work = kept.read()
+        return open_compiler(text.project, readers, registries, work, shared=memo._shared, packages=problems)
 
-    def start(previous: Callable[[], _PlanWork | None]) -> CompileSession:
-        def open() -> _Compiler:
-            work = previous()
-            if kept is not None:
-                kept.bind(text.root, registries)
-                if work is None:
-                    work = kept.read()
-            return open_compiler(text.project, readers, registries, work)
-
-        return CompileSession(
-            open, listener=told if listener is not None else None, keep=kept.keep if kept is not None else None,
-        )
-
-    return settle, memo.session(stamp, readers, files, start, authority, steps)
+    return settle, memo.state((*key, text.revision), settle, files, open, steps)
 
 
 def _may_read_figure_pin(project: Project, regions: StoredRegionResolver) -> bool:
@@ -1699,11 +1736,13 @@ class ProjectFolder:
         self.regions = StoredRegionRegistries(registries)
         self._load_examples = load_examples
         self._step_listeners: list[SettledStepsListener] = []
+        self._advanced_listeners: list[AdvancedListener] = []
         self._sessions = CompileSessions()
         self._plan_memos = lru_cache(maxsize=_PLAN_MEMOS)(
             lambda project_id: SavedPlanMemo(
                 self._steps_compiled, self._sessions,
                 self._kept.project(project_id) if self._kept is not None else None,
+                self._states_advanced,
             ),
         )
         self._plan_memos_lock = Lock()
@@ -1713,13 +1752,20 @@ class ProjectFolder:
         self._known_locations: dict[str, ProjectFolderLocation] = {}
         self._known_locations_lock = Lock()
 
-    def on_steps_compiled(self, listener: SettledStepsListener) -> None:
-        """Tell ``listener`` of each step a compile session completes, on the session's thread."""
+    def on_steps_compiled(self, listener: SettledStepsListener, advanced: AdvancedListener | None = None) -> None:
+        """Tell ``listener`` of each step a compile session completes, on the session's thread, and ``advanced`` of
+        each compile state advanced from another, with the steps it carried."""
         self._step_listeners.append(listener)
+        if advanced is not None:
+            self._advanced_listeners.append(advanced)
 
     def _steps_compiled(self, settled: SettledProjectPlan, compiled: CompiledSteps) -> None:
         for listener in self._step_listeners:
             listener(settled, compiled)
+
+    def _states_advanced(self, settled: SettledProjectPlan, advanced: Advanced) -> None:
+        for listener in self._advanced_listeners:
+            listener(settled, advanced)
 
     def close(self) -> None:
         """Close every compile session the service started, and start none after: each stops between steps, and its
@@ -2283,9 +2329,8 @@ class ProjectFolder:
         plan = compile_project(
             edit.apply(text.project, saved.plan), self.registries, readers=saved.readers,
             memo=self.plan_memo(location.project_id), steps=edit.steps,
+            packages=package_problems(self.packages, text.root),
         )
-        if self.packages is not None:
-            plan = package_problems(plan, self.packages, text.root)
         return replace(saved, plan=plan)
 
     def project_examples(self) -> Mapping[str, ShippedExample]:

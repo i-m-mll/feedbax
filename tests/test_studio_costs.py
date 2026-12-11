@@ -2367,9 +2367,9 @@ def test_a_changed_external_file_compiles_only_the_steps_that_read_it_and_a_warm
 
     assert reading < computed()
     plan = folders.read_plan("pins", revision=None).plan
-    assert {step for _, step in plan.edges.files[SourcePath(scope="project", path="inputs/changed.json")]} == reading
-    assert {step for _, step in plan.edges.authored["default", "document", "changed-figure"]} == reading
-    assert {step for _, step in plan.edges.authored["default", "step", "analyze-0"]} == reading
+    assert {step for _, step in plan.file_readers(SourcePath(scope="project", path="inputs/changed.json"))} == reading
+    assert {step for _, step in plan.authored_readers("default", "document", "changed-figure")} == reading
+    assert {step for _, step in plan.authored_readers("default", "step", "analyze-0")} == reading
 
     reads = Counter()
     for target in (TextProjectExternalInputs, FileFeed):
@@ -3693,3 +3693,240 @@ def test_the_notices_of_shown_runs_parse_and_compare_each_changed_source_once_wh
         assert set(changed) <= noticed, (changed, noticed)
         assert len(parsed) == 2 * len(changed) and set(parsed.values()) == {1}, parsed
         assert set(compared.values()) == {1}, compared
+
+
+def _edited_analyses(steps: int, edited: int, *, wide: bool = False, variants: int = 0) -> Project:
+    """`swept_project(steps, 2)` with the first ``edited`` groups' velocity Analyzes reading the Analysis document
+    `edited-analysis`; with ``wide``, a Report `summary` of the velocity Analyze of every group; with ``variants``, a
+    project sweep whose row ``i`` patches the seed of `train-i`."""
+    from tests.support.populated_project import swept_project
+
+    raw = swept_project(steps, 2).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    raw["documents"]["edited-analysis"] = {
+        "schema": raw["documents"]["velocity-analysis"]["schema"], "label": "Edited analysis",
+        "base": {"document": "velocity-analysis"},
+        "differences": {"/operations/summarize/params/bounds_scale": {"value": 1.5}},
+    }
+    for group in range(edited):
+        raw["steps"][f"velocity-analysis-{group}"]["base"] = {"document": "edited-analysis"}
+    groups = steps // 5
+    if wide:
+        raw["documents"]["summary-report"] = {
+            "schema": "feedbax.report_document.v1", "label": "Summary", "payload": {
+                "schema_version": "feedbax.report_document.v1", "title": "Summary", "completeness": "complete",
+                "blocks": [{"figure": f"velocity_{group}", "caption": f"Group {group}"} for group in range(groups)],
+            },
+        }
+        raw["steps"]["summary"] = {
+            "kind": "report", "label": "Summary", "base": {"document": "summary-report"},
+            "inputs": {f"velocity_{group}": {
+                "step": f"velocity-analysis-{group}", "element": "profile", "product": "figure",
+            } for group in range(groups)},
+            "sweep": {"axes": {f"shown_{group}": {"input": f"velocity_{group}"} for group in range(groups)}},
+        }
+    if variants:
+        raw["sweep"] = {"rows": {f"r{row}": {"patches": {
+            f"steps.train-{row}.base.inline.seed": {"value": 100 + row},
+        }} for row in range(variants)}}
+    return Project.model_validate(raw)
+
+
+@contextmanager
+def _compile_reads(monkeypatch) -> Iterator[dict[str, Any]]:
+    """Count, on every thread, the plan parts read (by object), the steps composed, the entries read from the
+    reverse edges, the variant rows applied and expanded, and the steps whose kept work is read from disk."""
+    from feedbax.planner import project_plan
+    from feedbax.planner.kept_compile import _KeptGroups
+    from feedbax.planner.project_plan import PlanPart
+
+    counts: dict[str, Any] = {
+        "parts": set(), "part_reads": 0, "edges": 0, "rows": Counter(), "expanded": 0, "kept": set(),
+        "composed": Counter(),
+    }
+    lock = threading.Lock()
+    read = PlanPart.__getattribute__
+
+    def part_read(self, name):
+        with lock:
+            counts["parts"].add(id(self))
+            counts["part_reads"] += 1
+        return read(self, name)
+
+    def edge(function):
+        def counted(*args):
+            for at in function(*args):
+                counts["edges"] += 1
+                yield at
+            counts["edges"] += 1
+        return counted
+
+    apply_row, expand = project_plan._Compiler.apply_row, project_plan._Compiler.expand_variants
+    compile_step = project_plan._Compiler.compile_step
+
+    def compiled(self, variant, name, *args, **kwargs):
+        counts["composed"][name] += 1
+        return compile_step(self, variant, name, *args, **kwargs)
+
+    def applied(self, row):
+        counts["rows"][row.id] += 1
+        return apply_row(self, row)
+
+    def expanded(self, *args, **kwargs):
+        counts["expanded"] += 1
+        return expand(self, *args, **kwargs)
+
+    get = _KeptGroups.get
+
+    def kept(self, at, default=None):
+        if at not in self:
+            counts["kept"].add(at)
+        return get(self, at, default)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(PlanPart, "__getattribute__", part_read)
+        for name in ("_step_readers", "_authored_readers", "_file_readers"):
+            patch.setattr(project_plan, name, edge(getattr(project_plan, name)))
+        patch.setattr(project_plan._Compiler, "apply_row", applied)
+        patch.setattr(project_plan._Compiler, "expand_variants", expanded)
+        patch.setattr(project_plan._Compiler, "compile_step", compiled)
+        patch.setattr(_KeptGroups, "get", kept)
+        yield counts
+
+
+def _saved_change(
+    root: Path, project: Project, revisions: int, change: Callable[[Project], None], asked: set[tuple[str, str]],
+    monkeypatch, *, admit: bool = False,
+) -> tuple[dict[str, Any], set[tuple[str, str]], dict[tuple[str, str], int]]:
+    """Save ``project``, compile it whole, then save and compile whole ``revisions`` edits of the label of its last
+    Report, then save ``change``: what the first compile of the changed revision asking for ``asked`` reads, and, with
+    ``admit``, the admission of the first run of each asked step; the steps whose parts were read, and each asked
+    step's (and each step it reads) entries computed."""
+    from feedbax.jobs import JobService
+    from feedbax.web.services.project_plan import admit_run_selection
+
+    class Admitted(Exception):
+        pass
+
+    def admitted(self, token, folders, decide, **_):
+        decide()
+        raise Admitted
+
+    monkeypatch.setenv(WEB_DATA_VARIABLE, str(root / "home"))
+    save_project(root / NAME, project)
+    last = max((name for name in project.steps if name.startswith("report-")), key=lambda name: int(name[7:]))
+    with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
+        opened = client.get(URL).json()
+        project_id = opened["project_id"]
+        folders = client.app.state.project_folders
+        folders.read_plan(project_id, revision=opened["revision"])
+        for revision in range(revisions):
+            project.steps[last].label = f"Report, edit {revision}"
+            save_project(root / NAME, project)
+            folders.read_plan(project_id, revision=folders.read(project_id).revision)
+        before = folders.read_plan(project_id, revision=folders.read(project_id).revision).plan
+        change(project)
+        save_project(root / NAME, project)
+        revision = folders.read(project_id).revision
+        with _compile_reads(monkeypatch) as counts:
+            settled = folders.read_plan(project_id, revision=revision, steps=asked)
+            if admit:
+                targets = [next(iter(settled.plan.runs_of({at}))).key for at in sorted(asked)]
+                trains = [run.key for run in settled.plan.runs_of({
+                    source for at in asked for source in settled.plan.closure(at) if source[1].startswith("train-")
+                })]
+                read = client.app.state.project_plan.read(project_id, revision=revision, steps=asked)
+                with monkeypatch.context() as patch, pytest.raises(Admitted):
+                    patch.setattr(JobService, "_retry", lambda *_, **__: None)
+                    patch.setattr(JobService, "_admit_decided", admitted)
+                    admit_run_selection(
+                        read, targets, folders, client.app.state.job_service, token="change", named=targets,
+                        confirmed=trains,
+                    )
+        whole = folders.read_plan(project_id, revision=revision).plan
+    parts = {id(part): at for plan in (before, whole) for at, part in plan.parts.items()}
+    read_steps = {parts[part] for part in counts["parts"] if part in parts}
+    return counts, read_steps, dict(settled.computed)
+
+
+def _first_group(groups: int = 1) -> set[tuple[str, str]]:
+    """The steps of the first ``groups`` groups that the velocity Report of each reads, and those Reports."""
+    return {("default", f"{kind}-{group}") for group in range(groups)
+            for kind in ("train", "evaluate", "velocity-analysis", "report")}
+
+
+def _bounds(project: Project) -> None:
+    document = project.documents["edited-analysis"]
+    project.documents["edited-analysis"] = type(document).model_validate(
+        document.model_dump(mode="json", by_alias=True, exclude_unset=True)
+        | {"differences": {"/operations/summarize/params/bounds_scale": {"value": 2.5}}},
+    )
+
+
+@pytest.mark.parametrize(("steps", "revisions", "edited"), [(10, 0, 1), (30, 0, 1), (10, 3, 1), (10, 0, 2)])
+def test_a_saved_document_compiles_and_admits_only_its_readers_and_the_rows_admitted(
+    tmp_path, monkeypatch, steps, revisions, edited,
+):
+    """Caught: a save compiles the project again, or its first compile or admission reads, compiles or looks up the
+    parts or edges of steps that neither read what changed nor are asked for, so a save costs the size of the project
+    or of its history."""
+    counts, read, computed = _saved_change(
+        tmp_path, _edited_analyses(steps, edited), revisions, _bounds,
+        {("default", f"report-{group}") for group in range(edited)}, monkeypatch, admit=True,
+    )
+    changed = {f"{kind}-{group}" for group in range(edited) for kind in ("velocity-analysis", "report")}
+    assert set(counts["composed"]) == changed, counts["composed"]
+    assert read <= _first_group(edited), read - _first_group(edited)
+    assert {at for at, entries in computed.items() if entries} == {("default", step) for step in changed}, computed
+    assert counts["edges"] <= 12 * edited, counts["edges"]
+    assert not counts["expanded"] and not counts["kept"]
+
+
+def test_a_saved_documents_reads_do_not_grow_with_the_project_or_its_history(tmp_path, monkeypatch):
+    """Caught: the parts read or edges looked up by a save's first compile and admission grow with the steps the save
+    did not change, or with the revisions before it."""
+    measured = {
+        (steps, revisions): _saved_change(
+            tmp_path / f"{steps}-{revisions}", _edited_analyses(steps, 1), revisions, _bounds,
+            {("default", "report-0")}, monkeypatch, admit=True,
+        )[0]
+        for steps, revisions in ((10, 0), (30, 0), (10, 3))
+    }
+    reads = {key: counts["part_reads"] for key, counts in measured.items()}
+    edges = {key: counts["edges"] for key, counts in measured.items()}
+    assert max(reads.values()) <= 1.05 * min(reads.values()), reads
+    assert len(set(edges.values())) == 1, edges
+
+
+@pytest.mark.parametrize("steps", [10, 30])
+def test_a_save_read_by_one_analyze_of_a_wide_report_compiles_that_analyze_its_reader_and_the_report(
+    tmp_path, monkeypatch, steps,
+):
+    """Caught: a Report that reads every Analyze makes a save of one Analyze's document compile, visit or read from
+    kept work the other Analyzes."""
+    counts, read, _ = _saved_change(
+        tmp_path, _edited_analyses(steps, 1, wide=True), 0, _bounds, {("default", "summary")}, monkeypatch,
+    )
+    assert set(counts["composed"]) == {"velocity-analysis-0", "report-0", "summary"}, counts["composed"]
+    groups = steps // 5
+    closure = {("default", "summary")} | {
+        ("default", f"{kind}-{group}") for group in range(groups) for kind in ("train", "evaluate", "velocity-analysis")
+    }
+    # The Report's compile reads the part of each Analyze it reads; it reads no other step's.
+    assert read <= closure | {("default", "report-0")}, read - closure
+    assert not counts["kept"], counts["kept"]
+
+
+@pytest.mark.parametrize(("steps", "rows"), [(10, 1), (10, 2), (20, 4)])
+def test_a_save_applies_again_only_the_variant_rows_that_read_what_it_changed(tmp_path, monkeypatch, steps, rows):
+    """Caught: a save of a document or step expands the project's variants again, or applies the patches of a row
+    that read nothing the save changed."""
+    project = _edited_analyses(steps, 1, variants=rows)
+    unread, _, _ = _saved_change(tmp_path / "document", project.model_copy(deep=True), 0, _bounds,
+                                 {("r0", "report-0")}, monkeypatch)
+    assert not unread["expanded"] and not unread["rows"], (unread["expanded"], unread["rows"])
+
+    def seed(project: Project) -> None:
+        project.steps["train-0"].label = "Train 0, renamed"
+
+    named, _, _ = _saved_change(tmp_path / "step", project, 0, seed, {("r0", "report-0")}, monkeypatch)
+    assert not named["expanded"] and dict(named["rows"]) == {"r0": 1}, (named["expanded"], named["rows"])

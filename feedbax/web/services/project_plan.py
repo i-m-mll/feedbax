@@ -135,7 +135,7 @@ from feedbax.planner.project_plan import (
     RunProblem,
     authored_request_change, common_train_metrics, planned_input_groups,
 )
-from feedbax.planner.compile_session import CompiledSteps, StepAt
+from feedbax.planner.compile_session import Advanced, CompiledSteps, StepAt
 from feedbax.planner.figure_names import dataset_view_names
 from feedbax.planner.plan_requests import run_key
 from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts, trial_labels
@@ -1557,7 +1557,7 @@ class ProjectPlanService:
         """By request, and whether its readers were checked too, the cursor of the latest Host event rechecked."""
         self._shown: dict[str, _SessionStructure] = {}
         """By project, the session whose statuses were asked for last: the saved revision's, as a window shows it."""
-        folders.on_steps_compiled(self._steps_compiled)
+        folders.on_steps_compiled(self._steps_compiled, self._states_advanced)
         self._files_followed = ExitStack()
         self._files_followed.enter_context(jobs.kept_validity.subscribed(self._files_changed))
 
@@ -1611,6 +1611,31 @@ class ProjectPlanService:
                 if len(self._structures) > KEPT_COMPILE_SESSIONS:
                     self._structures.popitem(last=False)
             return kept
+
+    def _states_advanced(self, settled: SettledProjectPlan, advanced: Advanced) -> None:
+        """Give the advanced compile state the shares and statuses of the steps it carried: its base's, and a share
+        made now for a carried step whose base has none kept."""
+        with self._structures_lock:
+            base = self._structures.get(advanced.base)
+        steps: dict[StepAt, StudioPlanStructure] = {}
+        checked: dict[StepAt, tuple[int, StudioSavedTrainRuns]] = {}
+        failed: dict[StepAt, tuple[int, str]] = {}
+        if base is not None:
+            with base.lock:
+                steps = {at: share for at, share in base.steps.items() if at in advanced.carried}
+                checked = {at: share for at, share in base.checked.items() if at in advanced.carried}
+                failed = {at: failure for at, failure in base.failed.items() if at in advanced.carried}
+        for at in advanced.carried - steps.keys():
+            steps[at] = plan_step_structure(
+                settled, at, settled.plan.parts[at].diagnostics, evaluation_tasks=self.jobs.registries.python_tasks,
+            )
+        kept = self._session_structure(advanced.session)
+        with kept.lock:
+            kept.settled = settled
+            kept.steps.update(steps)
+            kept.checked.update(checked)
+            kept.failed.update(failed)
+            kept.published.extend(at for at in settled.plan.parts if at in advanced.carried)
 
     def _steps_compiled(self, settled: SettledProjectPlan, compiled: CompiledSteps) -> None:
         """Keep each compiled step's share of the plan structure, send it to the event connections, and give the
@@ -1833,8 +1858,9 @@ class ProjectPlanService:
         checked = None if steps is None else admission_steps(settled.plan, steps)
         runs = sum(
             isinstance(row, PlannedAnalyzeRun | PlannedRun)
-            and (checked is None or (row.key.variant, row.key.step) in checked)
-            for row in settled.plan.rows
+            for row in (settled.plan.rows if checked is None else (
+                row for at in checked if at in settled.plan.parts for row in settled.plan.parts[at].rows
+            ))
         )
         status(f"Checking {counted(runs, 'run')}")
         remote = self._remote_attempts(settled) if self._remote_attempts is not None else ()
