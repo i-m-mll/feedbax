@@ -211,12 +211,12 @@ class ReceiptSummaries:
         self._held: dict[str, ReceiptSummary] = {}
 
     def _forget_gone_stores(self) -> None:
-        """Delete the ref rows of each Store whose folder is gone."""
+        """Delete the ref and unstated rows of each Store whose folder is gone."""
         gone = [(store,) for (store,) in self._db.execute("SELECT store FROM stores") if not Path(store).is_dir()]
         if gone:
             with self._db:
                 self._db.execute("BEGIN IMMEDIATE")
-                for table in ("ref_objects", "refs", "stores"):
+                for table in ("ref_objects", "refs", "unstated", "stores"):
                     self._db.executemany(f"DELETE FROM {table} WHERE store=?", gone)
 
     @classmethod
