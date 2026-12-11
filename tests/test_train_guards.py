@@ -162,6 +162,7 @@ def test_a_guard_holds_at_every_update_of_its_range_for_every_replicate():
 
 def test_a_launch_with_another_until_or_guards_attaches_to_the_live_attempt(inline_host, tmp_path):
     from tests.support.inline_host import deliveries_held
+    from tests.support.project_files import changing
 
     jobs = JobService(inline_host, application_registries())
     folders = _folders(tmp_path, "live")
@@ -169,7 +170,8 @@ def test_a_launch_with_another_until_or_guards_attaches_to_the_live_attempt(inli
     with deliveries_held():
         (live,) = jobs.admit_plan(folders, reviewed, run_keys=(_TRAIN,), token=token("first"), until=6).items
         step = reviewed.project_root / "steps" / "train.json"
-        step.write_text(json.dumps(json.loads(step.read_text()) | {"guards": [{"holds": "finite(train_loss)"}]}))
+        with changing(step):
+            step.write_text(json.dumps(json.loads(step.read_text()) | {"guards": [{"holds": "finite(train_loss)"}]}))
         guarded = folders.read_plan(reviewed.project_id, revision=None)
         assert guarded.plan.steps["default", "train"].guards
         (again,) = jobs.admit_plan(folders, guarded, run_keys=(_TRAIN,), token=token("second")).items

@@ -14,6 +14,7 @@ from feedbax.planner.project_plan import RunKey
 from feedbax.web.app import create_app
 from tests.support.host import token, wait_until
 from tests.support.managed_train_fixture import managed_stored_train_payload
+from tests.support.project_files import changing
 from tests.support.saved_project import save_project
 
 ROWS = ("first", "second")
@@ -60,7 +61,8 @@ def _previous(service, key: RunKey) -> tuple[str, str] | None:
 def test_an_edited_row_shows_its_earlier_requests_result_as_previous(inline_host, tmp_path, monkeypatch):
     """Caught: a row edited from one request to another loses the earlier request's saved result."""
     with _trained(inline_host, tmp_path, monkeypatch) as (service, root, request, job):
-        _write(root, 1)
+        with changing(root):
+            _write(root, 1)
         assert _previous(service, RunKey("first", "fit", "default")) == (request, job)
 
 
@@ -73,14 +75,17 @@ def test_a_result_reused_from_another_row_is_previous_at_this_row(inline_host, t
             service.folders, settled, run_keys=(second,), token=token("second"),
         ).items
         assert item.disposition == "reused", item
-        _write(root, 1)
+        with changing(root):
+            _write(root, 1)
         assert _previous(service, second) == (request, job)
 
 
 def test_a_row_removed_and_restored_shows_its_previous_result(inline_host, tmp_path, monkeypatch):
     """Caught: a row that leaves the plan and returns with a new definition loses its saved result."""
     with _trained(inline_host, tmp_path, monkeypatch) as (service, root, request, job):
-        _write(root, 0, rows=("second",))
+        with changing(root):
+            _write(root, 0, rows=("second",))
         assert RunKey("first", "fit", "default") not in service.read("reach", revision=None).history
-        _write(root, 1)
+        with changing(root):
+            _write(root, 1)
         assert _previous(service, RunKey("first", "fit", "default")) == (request, job)

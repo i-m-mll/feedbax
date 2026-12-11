@@ -20,8 +20,9 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.set_authoring import set_edit
 from feedbax.contracts.refusal import Refused
 from feedbax.web.services.side_runs import SideRuns, side_run_address
-from tests.support.host import ended, job_row, token
+from tests.support.host import ended, token
 from tests.support.managed_train_fixture import managed_stored_train_payload
+from tests.support.inline_host import deliveries_held
 from tests.support.project_files import changing
 from tests.support.application_registry import application_registries
 
@@ -171,12 +172,12 @@ def test_a_launch_reuses_a_result_is_refused_as_a_row_and_dismiss_keeps_the_resu
 
 def test_a_changed_step_keeps_the_side_run_on_promote_and_refuses_its_rerun(setup):
     host, folders, jobs, side_runs, project = setup
-    record, submission = side_runs.launch(project, _SLOW, _CHANGE, token=token("launch"))
-    live = submission.items[0].job_id
-    with pytest.raises(Refused) as refused:
-        side_runs.dismiss(project, record.id)
-    assert refused.value.refusals[0].code == "side_run_live" or job_row(host, live)["outcome"] is not None
-    ended(host, live)
+    with deliveries_held():
+        record, submission = side_runs.launch(project, _SLOW, _CHANGE, token=token("launch"))
+        with pytest.raises(Refused) as refused:
+            side_runs.dismiss(project, record.id)
+    assert refused.value.refusals[0].code == "side_run_live"
+    ended(host, submission.items[0].job_id)
 
     settled = folders.read_plan(project, revision=None)
     step = settled.project_root / "steps" / "train.json"
