@@ -283,6 +283,42 @@ def test_the_first_figure_read_opens_only_that_figures_result_at_either_size(tmp
     assert others == {SMALL: 0, LARGE: 0} and opens[SMALL] == opens[LARGE], (others, opens)
 
 
+@pytest.mark.parametrize("file", ("report.html", "plotly.min.js"))
+def test_a_report_file_compiles_nothing_and_opens_each_object_once_whatever_the_rest_and_history(
+    file, tmp_path, monkeypatch,
+):
+    """Caught: a Report's page or script waits for the plan to compile, or for saved results other than its own.
+
+    Varies the rest of the project (the Report asked for is always `report-0`) and its history (revisions saved and
+    read before the one the file is served at).
+    """
+    from tests.support.populated_project import populated_project
+
+    opens = {}
+    for steps, revisions in ((SMALL, 1), (LARGE, 1), (SMALL, 10)):
+        root = tmp_path / f"{steps}-{revisions}"
+        with studio(root, steps) as (client, store, revision):
+            project, seen = populated_project(steps), {revision}
+            for number in range(1, revisions):
+                project.steps["train-0"].label = f"Train 0, saved {number}"
+                save_project(root / NAME, project)
+                revision = client.get(URL).json()["revision"]
+                _plan(client, revision)
+                seen.add(revision)
+            assert len(seen) == revisions
+            window = _plan(client, revision)
+            (report,) = (
+                row["light"]["result"]["products"]["report"] for row in window["rows"]
+                if row["key"]["step"] == "report-0"
+            )
+            with _compiled() as work, _opened(store, monkeypatch) as opened:
+                response = client.get(report.replace("report.html", file))
+            assert response.status_code == 200 and response.content, response.text
+            assert dict(work) == {} and set(opened.values()) == {1}, (work, opened)
+            opens[steps, revisions] = opened.total()
+    assert len(set(opens.values())) == 1, opens
+
+
 _MODEL_WORK = (
     "feedbax.component_registry.registry:ComponentRegistry.resolve_component_spec",
     "feedbax.compiler.model_document:_lower_model_document",
