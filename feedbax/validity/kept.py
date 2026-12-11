@@ -42,7 +42,6 @@ class _RecordingSources(SourceCatalog):
     def __init__(self, catalog: SourceCatalog, root: Path, read: dict[_File, _Digest]):
         self.roots = catalog.roots
         self._files = catalog._files
-        self._digests = catalog._digests
         self._catalog = catalog
         self._root = root
         self.read_files = read

@@ -123,7 +123,7 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
         }
 
     monkeypatch.setattr(backends, "project_environment", resolve)
-    monkeypatch.setattr(backends, "require_matching_host", lambda host: None)
+    monkeypatch.setattr(backends, "require_matching_host", lambda host, expected: None)
     monkeypatch.setattr(backends, "BackendProcess", Process)
     monkeypatch.setattr(backends, "call_control", represented)
     monkeypatch.setattr(backends, "call_ticket", respond)
@@ -205,7 +205,7 @@ def test_a_ticket_waits_for_a_starting_backend_until_it_exits_and_then_names_its
     monkeypatch.setattr(backends, "project_environment", lambda project, **_: UvProject(
         environment_root(project), Path(sys.executable), tmp_path / "feedbax", {"package": "", "sha256": "current"},
     ))
-    monkeypatch.setattr(backends, "require_matching_host", lambda host: None)
+    monkeypatch.setattr(backends, "require_matching_host", lambda host, expected: None)
     monkeypatch.setattr(backends, "BackendProcess", Process)
     monkeypatch.setattr(backends, "call_ticket", calling)
     supervisor = Backends(paths, release)
@@ -265,7 +265,7 @@ def test_opening_streams_before_backend_ready_and_syncs_only_after_an_edit(tmp_p
         def close(self):
             pass
 
-    def check_host(_host):
+    def check_host(_host, _expected):
         assert host_ready.wait(HANG_SECONDS)
 
     source = host_source()
