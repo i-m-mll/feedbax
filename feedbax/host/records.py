@@ -57,11 +57,18 @@ class Admission(TypedDict):
     items: list[AdmissionResult]
 
 
-class HeldState(TypedDict):
-    """What a Host holds of the outputs Stores do not keep (`feedbax.host.held_outputs.held_state`)."""
+class HeldRequests(TypedDict):
+    """What a Host holds for one Store of the outputs Stores do not keep: a request's entry changes only with an event
+    of that request."""
 
     requests: dict[str, int]
     """The size of each output held for one Store, by producer request."""
+
+
+class HeldState(HeldRequests):
+    """What a Host holds of the outputs Stores do not keep (`feedbax.host.held_outputs.held_state`): its own reply,
+    with the totals over every Store, which change with no event of a request."""
+
     bytes: int
     failed_bytes: int
     """The bytes of held objects that no live job reads: held for runs that ended without success."""
@@ -72,7 +79,9 @@ class TouchedRequests(TypedDict):
     requests: list[str]
 
 
-class JobsSnapshot(TypedDict):
+class JobsEvidence(TypedDict):
+    """The Host evidence of jobs and requests, as of a cursor."""
+
     cursor: HostCursor
     jobs: list[JsonObject]
     requests: NotRequired[list[str]]
@@ -85,4 +94,16 @@ class JobsSnapshot(TypedDict):
     """The checkpoint coordinates each finished Train producer published, by request."""
     retained_checkpoints: NotRequired[dict[str, list[int]]]
     """Published coordinates of Train lineages that closed without success, by request."""
+
+
+class JobsSnapshot(JobsEvidence):
+    """The Host's reply to a read of jobs."""
+
     held: NotRequired[HeldState]
+    """With ``held_store``, what the Host holds now."""
+
+
+class KeptEvidence(JobsEvidence):
+    """What kept Host evidence returns: the entries of the Store's held outputs, and no totals."""
+
+    held: NotRequired[HeldRequests]

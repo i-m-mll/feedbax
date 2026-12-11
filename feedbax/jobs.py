@@ -91,7 +91,7 @@ from feedbax.host import Admission, AdmissionItem, Edge, HostClient, Job, Launch
 from feedbax.host.live_evaluate import DELEGATION_EVENT
 from feedbax.host.plan_history import plan_run_key
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, HostCursor, ReusePolicy, can_resume_attempt
-from feedbax.host.records import DeferredReuse, HeldState, JobsSnapshot, TerminalReuse
+from feedbax.host.records import DeferredReuse, HeldState, JobsEvidence, KeptEvidence, TerminalReuse
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.evidence import EvidenceSegment
@@ -522,7 +522,7 @@ class PlanJobReader:
             if not host_absent(error):
                 raise
             host_answered = False
-            snapshot = cast(JobsSnapshot, {"jobs": []})
+            snapshot = cast(KeptEvidence, {"jobs": []})
         phases.mark("results host", jobs=len(snapshot["jobs"]))
         asked = set(requests)
         wanted = set(requests)
@@ -706,7 +706,7 @@ def _results_read(
     return read, previous
 
 
-def _checkpoint_differences(snapshot: JobsSnapshot, attempt: str) -> tuple[InputDifference, ...]:
+def _checkpoint_differences(snapshot: JobsEvidence, attempt: str) -> tuple[InputDifference, ...]:
     difference = snapshot.get("checkpoint_differences", {}).get(attempt)
     return (InputDifference.model_validate(difference),) if difference is not None else ()
 
@@ -1736,7 +1736,7 @@ class JobService(PlanJobReader):
 
         def evidence(
             store_id: str | None = store_id, attempt: int = attempt,
-        ) -> tuple[JobsSnapshot, dict[str, list[dict[str, Any]]], dict[str, dict[str, Any]]]:
+        ) -> tuple[KeptEvidence, dict[str, list[dict[str, Any]]], dict[str, dict[str, Any]]]:
             """The Host's evidence of the requested runs, by request and by job."""
             snapshot = self._host_evidence.read(
                 self.host, project=record["project"], root=record["command"]["store"], store_id=store_id,
@@ -2415,7 +2415,7 @@ class JobService(PlanJobReader):
 
     def _reusable(
         self, candidate: _Candidate, jobs: Sequence[dict[str, Any]], *, view: ResultView, observer: ProjectValidity,
-        attempts: Mapping[str, dict[str, Any]], snapshot: JobsSnapshot, policy: ReusePolicy,
+        attempts: Mapping[str, dict[str, Any]], snapshot: JobsEvidence, policy: ReusePolicy,
         reused_parents: Mapping[str, PublishedSuccess], terminal: TerminalTrainSubject | None = None,
         requires_terminal: bool = False,
     ) -> PublishedSuccess | DeferredReuse | str:
@@ -2752,7 +2752,7 @@ _NOTHING_HELD: HeldState = {"requests": {}, "bytes": 0, "failed_bytes": 0}
 
 
 def _light_sizes(
-    snapshot: JobsSnapshot, history: Mapping[str, Sequence[dict[str, Any]]], view: ResultView,
+    snapshot: JobsEvidence, history: Mapping[str, Sequence[dict[str, Any]]], view: ResultView,
 ) -> Callable[[_Candidate], int]:
     """A light run's estimated size: that in its request's last receipt, else in its run's previous result, both from
     the admission's own Host read; a run never made counts nothing."""
