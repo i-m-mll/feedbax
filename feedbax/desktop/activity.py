@@ -6,13 +6,13 @@ import asyncio
 import json
 import time
 
-from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException
+from fastapi import APIRouter, Depends, FastAPI, Header
 from pydantic import PositiveInt, TypeAdapter, ValidationError
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.desktop.control import CONTROL_ROUTE
-from feedbax.host import HostError
+from feedbax.contracts.refusal import ActivityReleaseDiffers, Refused
 from feedbax.feeds import Cursor
 from feedbax.host.protocol import HostCursor, StopMode
 from feedbax.jobs import host_cursor, wire_cursor
@@ -48,7 +48,7 @@ def register_activity(app: FastAPI, release: str) -> None:
 
     def check_release(x_feedbax_release: str | None = Header(None)) -> None:
         if x_feedbax_release != release:
-            raise HTTPException(409, "Studio background Activity belongs to a different release")
+            raise Refused(ActivityReleaseDiffers())
 
     router = APIRouter(prefix=prefix, dependencies=[Depends(check_release)], include_in_schema=False)
 
@@ -59,12 +59,9 @@ def register_activity(app: FastAPI, release: str) -> None:
     async def read(after: str | None = None):
         """``after`` is the JSON of a cursor this route returned, which the menu bar keeps without reading."""
         sent = None if after is None else json.loads(after)
-        try:
-            cursor, active, terminal = await asyncio.to_thread(
-                app.state.job_service.background_activity, _cursor(sent),
-            )
-        except HostError as error:
-            raise HTTPException(503, str(error)) from error
+        cursor, active, terminal = await asyncio.to_thread(
+            app.state.job_service.background_activity, _cursor(sent),
+        )
         window = current_gui()
         notice = None
         if terminal is not None:
@@ -81,11 +78,8 @@ def register_activity(app: FastAPI, release: str) -> None:
     @router.post("/stop")
     async def stop(body: _StopAll):
         jobs = app.state.job_service
-        try:
-            _, active, _ = await asyncio.to_thread(jobs.background_activity, None)
-            return await asyncio.to_thread(jobs.stop, active, body.mode) if active else []
-        except HostError as error:
-            raise HTTPException(503, str(error)) from error
+        _, active, _ = await asyncio.to_thread(jobs.background_activity, None)
+        return await asyncio.to_thread(jobs.stop, active, body.mode) if active else []
 
     @router.post("/open")
     async def open_activity():

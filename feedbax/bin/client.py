@@ -20,7 +20,7 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
     import httpx
 
     from feedbax.desktop.connection import SessionRefused, open_window
-    from feedbax.desktop.control import TicketFault, TicketRefused
+    from feedbax.contracts.refusal import Refused, ServiceStopping
     from feedbax.desktop.release import SERVICE_PROTOCOL, addressed_home
     from feedbax.desktop.service import ServiceFailed, StudioNotRunning, await_install, service_at
 
@@ -70,8 +70,8 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
         while True:
             try:
                 return send()
-            except TicketRefused as refused:
-                if refused.fault != TicketFault.STOPPING:
+            except Refused as refused:
+                if not any(isinstance(item, ServiceStopping) for item in refused.refusals):
                     raise
             except (FileNotFoundError, ConnectionRefusedError):
                 pass
@@ -81,7 +81,7 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
 
     try:
         response = settled()
-    except (StudioNotRunning, ServiceFailed, TicketRefused, TimeoutError, SessionRefused, httpx.HTTPError, OSError) as error:
+    except (StudioNotRunning, ServiceFailed, Refused, TimeoutError, SessionRefused, httpx.HTTPError, OSError) as error:
         response = error
     if isinstance(response, int) and not isinstance(response, _Protocol):
         return response
@@ -94,7 +94,7 @@ def _refusal(answer: BaseException | _Protocol | str, states: list[str]):
     """Why the command has no exit code from the project's backend: what reaching it raised, the protocol of a Service
     that is not this command's, or what the backend answered in its place."""
     from feedbax.contracts import refusal
-    from feedbax.desktop.control import TicketRefused
+    from feedbax.contracts.refusal import Refused
     from feedbax.desktop.release import SERVICE_PROTOCOL
     from feedbax.desktop.service import ServiceFailed, StudioNotRunning
 
@@ -103,8 +103,8 @@ def _refusal(answer: BaseException | _Protocol | str, states: list[str]):
             return refusal.StudioNotRunning(detail=str(answer))
         case ServiceFailed():
             return refusal.ServiceFailed(detail=str(answer))
-        case TicketRefused():
-            return refusal.ProjectTicketRefused(fault=answer.fault, detail=str(answer))
+        case Refused():
+            return answer.refusals[0]
         case TimeoutError() if states:
             return refusal.TicketWaiting(state=states[-1], seconds=_TICKET_SECONDS)
         case BaseException():

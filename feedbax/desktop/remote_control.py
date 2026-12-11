@@ -33,10 +33,11 @@ from feedbax.jobs import JobConflict, JobService
 from feedbax.orchestration.session import SessionError
 from feedbax.orchestration.session_jobs import Delegation
 
+from feedbax.web.families import family_refused
 from feedbax.web.services.remote_runs import RemoteRunsOwner
 
 ROUTE = CONTROL_ROUTE + "/remote-runs"
-_Fault = Literal["conflict", "refused", "session", "host"]
+_Fault = Literal["refused", "host"]
 
 
 class _Quote(StrictModel):
@@ -87,17 +88,13 @@ class _History(StrictModel):
 _REFUSALS = TypeAdapter(list[AnyRefusal])
 
 
-def _fault(error: Exception) -> tuple[_Fault, str] | None:
-    match error:
-        case Refused():
-            return "refused", _REFUSALS.dump_json(list(error.refusals)).decode()
-        case JobConflict():
-            return "conflict", str(error)
-        case SessionError():
-            return "session", str(error)
-        case HostError():
-            return "host", f"{error.code}\n{error}"
-    return None
+def _fault(error: Exception) -> dict:
+    """The control socket's reply to a command that failed: the refusals it stated, or a Host's error."""
+    if isinstance(error, HostError):
+        return {"fault": "host", "detail": f"{error.code}\n{error}"}
+    refused = error if isinstance(error, Refused) else family_refused(error)
+    assert refused is not None
+    return {"fault": "refused", "refusals": _REFUSALS.dump_python(list(refused.refusals), mode="json")}
 
 
 def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Callable[[], JobService]) -> None:
@@ -107,9 +104,7 @@ def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Ca
         try:
             return command()
         except (Refused, JobConflict, SessionError, HostError) as error:
-            fault = _fault(error)
-            assert fault is not None
-            return JSONResponse({"fault": fault[0], "detail": fault[1]}, status_code=409)
+            return JSONResponse(_fault(error), status_code=409)
 
     @app.get(ROUTE + "/state", include_in_schema=False)
     def state(after: int | None = None):
@@ -197,11 +192,9 @@ def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Ca
         ))
 
 
-_RAISE: dict[_Fault, Callable[[str], Exception]] = {
-    "refused": lambda detail: Refused(*_REFUSALS.validate_json(detail)),
-    "conflict": JobConflict,
-    "session": SessionError,
-    "host": lambda detail: HostError(*detail.split("\n", 1)),
+_RAISE: dict[_Fault, Callable[[dict], Exception]] = {
+    "refused": lambda reply: Refused(*_REFUSALS.validate_python(reply["refusals"])),
+    "host": lambda reply: HostError(*reply["detail"].split("\n", 1)),
 }
 _STOPPED = TypeAdapter(list[StudioJobStopItem])
 _ACCOUNT = TypeAdapter(RunPodAccount | None)
@@ -240,7 +233,7 @@ class RemoteRunsClient:
             return None
         reply = json.loads(data)
         if response.status == 409 and isinstance(reply, dict) and reply.get("fault") in _RAISE:
-            raise _RAISE[reply["fault"]](reply["detail"])
+            raise _RAISE[reply["fault"]](reply)
         if response.status in (400, 422):
             print(f"Studio's machines could not read {action}: {reply}", file=sys.stderr, flush=True)
             raise SessionError("Studio's machines could not read this project's request.")

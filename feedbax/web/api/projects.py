@@ -9,7 +9,7 @@ from fastapi import APIRouter, BackgroundTasks, Body, Query, Request, Response
 
 from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.expression_site import ExpressionPartSite
-from feedbax.contracts.refusal import ProjectFileUnavailable, Refused, ReplayRefused, TrialViewUnavailable
+from feedbax.contracts.refusal import ProjectFileUnavailable, ProjectInvalid, Refused, ReplayRefused, TrialViewUnavailable
 from feedbax.contracts.model_edit import (
     EvaluateModelRequest, EvaluateModelState,
     ModelAttachmentDefaults, ModelAttachmentDefaultsRequest,
@@ -342,7 +342,6 @@ def read_scene_geometry(
     project_id: ProjectName, body: StudioSceneGeometryRequest, request: Request, response: Response,
 ) -> StudioSceneGeometryResponse:
     from feedbax.contracts.studio_scene import ScenePlannedRequest, SceneRecordedRequest
-    from feedbax.jobs import JobConflict
     from feedbax.planner.project_plan import RunKey
     from feedbax.studio.scene_geometry import planned_scene_pose, prepare_scene_geometry
     from feedbax.web.services.trial_authoring import read_run_trial_sample
@@ -372,8 +371,8 @@ def read_scene_geometry(
                 snapshot.project, body.document_id, body.draw, bundle,
                 planned=planned, retained=retained,
             )
-        except (ValueError, JobConflict) as error:
-            raise ProjectFolderInvalid(diagnostic_detail(error)) from error
+        except ValueError as error:
+            raise Refused(ProjectInvalid(detail=diagnostic_detail(error))) from error
         return StudioSceneGeometryResponse(
             project_id=project_id, revision=body.revision, document_id=body.document_id, drawn=drawn,
         )
