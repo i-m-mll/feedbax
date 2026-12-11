@@ -200,8 +200,8 @@ test('an Evaluate step pointed at a Model document unrelated to its subject\'s c
   await page.keyboard.press('Escape');
   await expect(picker).toHaveText(created);
   const key = documentLabelled(await saved(), created);
-  await expect.poll(async () => (await runs()).window_map?.problems.filter(({ step }) => step === 'check')
-    .map(({ place }) => place)).toEqual([expect.objectContaining({ document: key })]);
+  await expect.poll(async () => (await runs()).window_map?.problems.filter(({ at }) => at?.step === 'check')
+    .map(({ at }) => at?.part)).toEqual([expect.objectContaining({ document: key })]);
   expect((await runs()).window_map?.rows.find(({ key }) => key.step === 'check')?.status).toBe('cannot_run');
   await page.getByRole('button', { name: /^Problems \d+$/ }).click();
   await expect(page.getByRole('listitem').filter({ hasText: 'Shares no document with Point mass.' })).toContainText(studioName('checkAccount'));

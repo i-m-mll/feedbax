@@ -57,6 +57,7 @@ from tests.support.python_task import REACHING_TASK, reaching_python_task  # noq
 from tests.support import project_parsimony as parsimony
 from tests.support.project_parsimony import _meaning, read, verify_essential_keys, verify_parsimony
 from tests.support.saved_project import save_project
+from tests.support.refusals import placed
 
 _SHA = "d" * 64
 _OBJECT = {"sha256": _SHA, "size_bytes": 42}
@@ -302,9 +303,9 @@ def test_train_refuses_invalid_rule_and_scalar_edits_and_locates_seeded_values(t
             seeded_revision = client.get(route).json()["revision"]
             plan = whole_train_runs(client, "sequence-fixture", seeded_revision)["window_map"]
             assert not plan["requests"]
-            problem, = (problem for problem in plan["problems"] if problem["step"] == "train")
-            assert problem["place"]["part"] == "method"
-            assert problem["place"]["setting"] == f"prices.{field}"
+            problem, = (problem for problem in plan["problems"] if placed(problem, "step") == "train")
+            assert placed(problem, "part")["part"] == "method"
+            assert placed(problem, "part")["setting"] == f"prices.{field}"
 
 
 @pytest.mark.usefixtures("reaching_python_task")

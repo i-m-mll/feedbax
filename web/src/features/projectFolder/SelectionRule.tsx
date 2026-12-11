@@ -114,7 +114,7 @@ export function SelectionRule({ scope, source, terms, planned, ranked = true, ba
   /** A choice of several clauses draws each on its own line, its problem there; a choice of one reads as its rule. */
   const lines = clauses.length > 1 ? clauses.map((clause, index) => ({
     text: clauseText(clause),
-    ...offered?.clause_index === index && problem && { problem: { reason: problem.reason, offers } },
+    ...offered?.clause === index && problem && { problem: { reason: problem.reason, offers } },
     remove: () => onCommit({ ...terms, clauses: clauses.filter((_, at) => at !== index) }),
   })) : undefined;
   const shownProblem: RuleFieldProblem | undefined = picked?.size && !pickedWrites

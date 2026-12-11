@@ -62,6 +62,7 @@ from tests.support.studio_costs import absent_host  # noqa: F401 -- autouse pyte
 from tests.support.saved_project import save_project
 from feedbax.application.stored_regions import StoredRegionRegistries
 from tests.support.application_registry import application_registries
+from tests.support.refusals import placed
 
 LARGE = 2 * SMALL
 """The larger size compared: a cost that grows with the project doubles between the two."""
@@ -171,7 +172,7 @@ def test_a_repeated_plan_read_decodes_no_request_of_an_evaluate(tmp_path, monkey
         revision = client.get(URL).json()["revision"]
         first = _plan(client, revision)
         assert len(first["evaluations"]) == 4
-        assert ("refused", "/evaluation_type") in {(problem["step"], problem["path"]) for problem in first["problems"]}
+        assert ("refused", "/evaluation_type") in {(placed(problem, "step"), placed(problem, "path")) for problem in first["problems"]}
         with _compiled() as work:
             assert _plan(client, revision) == first
     assert dict(work) == {}
@@ -202,7 +203,7 @@ def test_a_results_check_of_evaluate_rows_decodes_no_request(tmp_path, monkeypat
     with TestClient(create_app(projects_dir=root.parent, automatic_run="off")) as client:
         plan = _plan(client, client.get(URL).json()["revision"])
     assert len(plan["evaluations"]) == 4 and not decoded, decoded
-    problems = [(problem["step"], problem["path"]) for problem in plan["problems"] if problem["step"] == "refused"]
+    problems = [(placed(problem, "step"), placed(problem, "path")) for problem in plan["problems"] if placed(problem, "step") == "refused"]
     assert problems == [("refused", "/evaluation_type")], problems
 
 
@@ -1975,7 +1976,7 @@ def _within_step(item: dict, name: str, at: tuple[str, str]) -> bool:
     if name == "edges":
         return (item["to_key"]["variant"], item["to_key"]["step"]) == at
     if name == "problems":
-        return (item.get("variant"), item.get("step")) == at
+        return (placed(item, "variant"), placed(item, "step")) == at
     return (item["key"]["variant"], item["key"]["step"]) == at
 
 

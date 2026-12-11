@@ -37,7 +37,8 @@ from feedbax.contracts.authored_arrays import AuthoredArrayBudgetError, check_au
 from feedbax.contracts.base import StrictModel, diagnostic_detail, sha256_bytes
 from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, is_figure_document_pin
 from feedbax.contracts.matrix_core import apply_value_patch_in_place
-from feedbax.contracts.jobs import StudioProjectWindowMapProblem
+from feedbax.contracts.project_resolution import diagnostic_refusal
+from feedbax.contracts.refusal import InvalidSweep, Place, Refusal
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.contracts.artifact_custody import ArtifactBlobCustodyError
 from feedbax.contracts.model_address import ModelAddress
@@ -197,7 +198,7 @@ def _validate_model_presentation(presentation: PresentationDocument, project: Pr
 def _model_sweep_changes(
     project: Project, document: str, before, after, moves: dict[str, ModelAddress],
     *, before_payload: dict[str, JsonValue], after_payload: dict[str, JsonValue], functions, read_plan,
-) -> tuple[list[StudioProjectFilePatch], list[StudioProjectWindowMapProblem]]:
+) -> tuple[list[StudioProjectFilePatch], list[Refusal]]:
     """Track moved fields and report removed targets on their authored sweep patches."""
     from feedbax.contracts.project import base_chain
     from feedbax.contracts.set_document import readable_step_model
@@ -248,11 +249,10 @@ def _model_sweep_changes(
 
     def mark_missing(address: ModelAddress, at: tuple[str, ...], step: str | None) -> None:
         path = pointer(at)
-        problems.append(StudioProjectWindowMapProblem(
-            code="invalid_sweep", path=path, detail=f"The Model field {address.label()} no longer exists.",
-            step=step, variant=None, row=None, place=None, authored_path=path,
-            address=f"steps/{step}.json" if step else None, document_path=pointer(address.stored_path()),
-        ))
+        problems.append(InvalidSweep(detail=f"The Model field {address.label()} no longer exists.", at=Place(
+            step=step, path=path, document_pointer=pointer(address.stored_path()),
+            file=f"steps/{step}.json" if step else None, pointer=path,
+        )))
 
     def patches_at(item: dict, path: tuple[str, ...], step: str | None) -> list[SetProjectValue]:
         patches = item.get("patches", {})
@@ -262,11 +262,9 @@ def _model_sweep_changes(
             moved = target(key, at, step)
             if moved != key and moved in patches:
                 authored = pointer(at)
-                problems.append(StudioProjectWindowMapProblem(
-                    code="invalid_sweep", path=authored, detail="The moved field already has an authored sweep patch.",
-                    step=step, variant=None, row=None, place=None, authored_path=authored,
-                    address=f"steps/{step}.json" if step else None,
-                ))
+                problems.append(InvalidSweep(detail="The moved field already has an authored sweep patch.", at=Place(
+                    step=step, path=authored, file=f"steps/{step}.json" if step else None, pointer=authored,
+                )))
                 moved = key
             changed[moved] = value
         if changed == patches:
@@ -1387,7 +1385,7 @@ class AppliedModelEdit:
     change: ModelEditChange | None
     created: tuple[str, ...] = ()
     problems: tuple[ModelGraphProblem, ...] = ()
-    sweep_problems: tuple[StudioProjectWindowMapProblem, ...] = ()
+    sweep_problems: tuple[Refusal, ...] = ()
 
 
 class ProjectFolder:
@@ -1565,7 +1563,7 @@ class ProjectFolder:
             if isinstance(document, BasedDocument):
                 entry = compose_document(documents.get, name, regions=self.regions)
                 if isinstance(entry, ProjectDiagnostic):
-                    problems.append(StudioProjectWindowMapProblem.from_diagnostic(
+                    problems.append(diagnostic_refusal(
                         replace(entry, authored_file=f"documents/{entry.document or name}.json"),
                         declaration=text.declaration,
                     ))
@@ -2231,7 +2229,7 @@ class ProjectFolder:
             _publish_patch(folder, pending, guard)
             saved = self._load(root)
             problems = [
-                StudioProjectWindowMapProblem.from_diagnostic(item, declaration=saved.declaration)
+                diagnostic_refusal(item, declaration=saved.declaration)
                 for item in self._compile(folder.location, saved).plan.diagnostics
             ] if command.kind != "rename" else []
             return StudioMemberCommandResult(

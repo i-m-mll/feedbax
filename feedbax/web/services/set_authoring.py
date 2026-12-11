@@ -11,7 +11,7 @@ from typing import Any
 from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.expression_storage import lower_expression
-from feedbax.contracts.jobs import StudioProjectWindowMapProblem
+from feedbax.contracts.project_resolution import diagnostic_refusal
 from feedbax.contracts.project import Project, RootDocument, RunBase, StepBase, member_name, step_set_fields
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCode
@@ -208,7 +208,7 @@ def set_edit(folders, project_id: str, body: StudioSetEditRequest) -> StudioSetE
                 diagnoses.append(_sweep_problem(error, step=step))
     return StudioSetEdit(
         revision=body.revision, files=result.files, created=list(result.created), selected=selected, entry=added,
-        problems=[StudioProjectWindowMapProblem.from_diagnostic(problem, declaration="") for problem in diagnoses],
+        problems=[diagnostic_refusal(problem, declaration="") for problem in diagnoses],
     )
 
 

@@ -15,9 +15,8 @@ if TYPE_CHECKING:
     from pydantic import BaseModel
     from starlette.datastructures import State
 
-    from feedbax.contracts.jobs import StudioProjectWindowMapProblem
-    from feedbax.contracts.model_address import ModelAddress
     from feedbax.contracts.project_resolution import ProjectDiagnostic
+    from feedbax.contracts.refusal import Refusal
     from feedbax.web.services.project_plan import ProjectPlanRead
 
 EXIT_CODES = (
@@ -177,13 +176,13 @@ class CommandOutput:
 
     def error(self, code: str, detail: str, *, path: str, address: str, text: str | None = None) -> None:
         if self.json:
-            from feedbax.contracts.jobs import StudioProjectWindowMapProblem
+            import json
 
-            problem = StudioProjectWindowMapProblem(
-                code=code, path=path, address=address, detail=detail,
-                variant=None, step=None, row=None, place=None,
-            )
-            print(problem.model_dump_json(exclude_unset=True), file=self.stderr)
+            problem = {
+                "code": code, "path": path, "detail": detail, "variant": None, "step": None, "row": None, "place": None,
+                "address": address,
+            }
+            print(json.dumps(problem, separators=(",", ":")), file=self.stderr)
         else:
             print(text or f"feedbax {self.command}: {detail}", file=self.stderr)
 
@@ -205,33 +204,13 @@ class CommandOutput:
         self.error(code, detail or str(error), path=str(path), address=address)
 
     def diagnostic(self, problem: ProjectDiagnostic, *, declaration: str) -> None:
-        from feedbax.contracts.jobs import StudioProjectWindowMapProblem
+        from feedbax.contracts.project_resolution import diagnostic_refusal
 
-        projected = StudioProjectWindowMapProblem.from_diagnostic(problem, declaration=declaration)
-        self._problem(projected, problem.document, problem.model_address)
+        self.row_problem(diagnostic_refusal(problem, declaration=declaration))
 
-    def row_problem(self, problem: StudioProjectWindowMapProblem, *, run: str) -> None:
-        """Write a Problem that keeps a row from running, with the address of its run."""
-        place = problem.place
-        self._problem(problem, getattr(place, "document", None), getattr(place, "member", None), run=run)
-
-    def _problem(
-        self, problem: StudioProjectWindowMapProblem, document: str | None, member: ModelAddress | None,
-        *, run: str | None = None,
-    ) -> None:
-        if self.json:
-            print(problem.model_dump_json(exclude_unset=True), file=self.stderr)
-            return
-        layer = f" ({problem.layer})" if problem.layer else ""
-        stored_path = f":{problem.authored_path}" if problem.authored_path else ""
-        document_path = f":{problem.document_path}" if problem.document_path else ""
-        held = f" [documents/{document}.json{document_path}]" if document else ""
-        address = f" model={member.to_text()}" if member else ""
-        on = f" run={run}" if run else ""
-        print(
-            f"{problem.address}{stored_path}{layer}{held} {problem.path}{address}{on} [{problem.code}]: {problem.detail}",
-            file=self.stderr,
-        )
+    def row_problem(self, problem: Refusal) -> None:
+        """Write a Problem: its line, or its record with ``--json``."""
+        print(problem.model_dump_json() if self.json else problem.line(), file=self.stderr)
 
 
 def add_home_argument(parser: argparse.ArgumentParser) -> None:

@@ -12,6 +12,7 @@ import { shownError } from '@/api/shownErrors';
 import { StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
 import {
   evaluateOrigin, studioAccessibleName, studioFormat, studioFormatParts, studioName, studioReason, type StudioNameId,
+  studioProblemDetail,
 } from '@/components/activity/studioVocabulary';
 import { FieldProblem } from '@/components/ui/FieldProblem';
 import { HelpText } from '@/help/HelpText';
@@ -463,7 +464,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
    * It lands on the Model picker, and the view shows the read document.
    */
   const refused = evaluate && isRefusal(attachments.error) ? shownError(attachments.error)
-    : evaluate && attachments.data && !attachments.data.resolved_model ? attachments.data.problems?.[0]?.detail : undefined;
+    : evaluate && attachments.data && !attachments.data.resolved_model ? attachments.data.problems?.[0] && studioProblemDetail(attachments.data.problems[0]) : undefined;
   /** A selected value's Model is the one its runs read; what it removes from the document is drawn as a ghost. */
   const shownModel = evaluate && !refused ? effectiveModel : valueRuns && projection.data?.resolved_model || model?.value;
   const drawnModel = useMemo(() => shownModel && withRemoved(shownModel, removed), [shownModel, removed]);

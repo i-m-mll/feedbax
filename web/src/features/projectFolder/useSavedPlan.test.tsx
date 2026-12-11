@@ -338,7 +338,7 @@ function reading(revision: string, run: string, second: boolean): StudioPlanStru
     rows: [{ key: key('first'), name: run, label: null, coordinates: {} },
       ...second ? [{ key: { variant: 'base', step: 'second', row: 'r' }, name: 'second-r', label: null, coordinates: {} }] : []],
     problems: second ? [{
-      code: 'blocked_input', path: '', detail: '', variant: 'base', step: 'second', row: null, place: null, blocked_by: key('first'),
+      code: 'blocked_input', detail: '', at: { variant: 'base', step: 'second' }, blocked_by: key('first'),
     }] : [],
   }, ...!second && { pending: [{ variant: 'base', step_id: 'second' }] } };
 }
@@ -475,7 +475,7 @@ async function openChecked() {
       project_id: 'reach', revision: hex(1), steps: [{ variant: 'base', step_id: step }], check, code,
     })),
     /** The steps with a Problem of a failed check. */
-    unchecked: () => result.current.shown?.window_map?.problems.filter(({ code }) => code === 'check_failed').map(({ step }) => step),
+    unchecked: () => result.current.shown?.window_map?.problems.filter(({ code }) => code === 'check_failed').map(({ at }) => at?.step),
     /** Each step's run as drawn: its checked status, or the status it was last seen with. */
     statuses: () => Object.fromEntries(drawnPlanView(result.current.drawn, null).steps
       .map(({ id, runs: [run] }) => [id, run.state ? { state: run.state } : { seen: run.seen?.status }])),

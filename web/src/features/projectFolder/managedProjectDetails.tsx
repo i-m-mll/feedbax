@@ -20,7 +20,7 @@ import { bindStudioCommand, type StudioCommand } from '@/features/projectWindow/
 import {
   DocumentReferenceSchema, StoredModelDocumentSchema,
   type EvaluateModelRequest, type StoredModelDocument, type StudioStepTrials, type StudioTrialName,
-  type StudioProjectWindowMapProblem, type ModelAddress, type TrialRecord,
+  type Refusal, type ModelAddress, type TrialRecord,
   type StudioSavedEvaluationReplayRequest, type StudioTrialAuthoring, type TrialMean, type TrialMeanOptions, type TrialMeanSelection,
 } from '@/generated/studioContracts';
 import type { EvaluationRow } from './shownPlan';
@@ -38,6 +38,7 @@ import { modelDocumentSchemaId } from '@/generated/studioContracts';
 import { elementKey, isModelAddress, selectedElement, type ElementAddress, type ElementSelectionStore } from '@/features/projectWindow/elementSelection';
 import { useStore } from 'zustand';
 import { shownReplicate, usePlayhead, type PlayheadStore, type TrialClock, type TrialShowing } from '@/components/timeline/trialClock';
+import { problemPackage, studioProblemDetail } from '@/components/activity/studioVocabulary';
 
 type DetailName = 'model' | 'scene';
 /** A step kind whose product is a model it determines from its authored Model. */
@@ -108,7 +109,7 @@ interface DetailInputs {
   readonly evaluateScope?: EvaluateModelRequest['scope'];
   /** The stored Model the step's Model and Scene show, `useStoredModel`. */
   readonly stored: StoredModel | undefined;
-  readonly modelProblems?: readonly StudioProjectWindowMapProblem[];
+  readonly modelProblems?: readonly Refusal[];
   readonly drawerSections: DrawerSections;
   readonly openModelProblems?: (element: ModelAddress, opener: HTMLElement) => void;
   readonly sourceNaming: SourceNaming;
@@ -126,17 +127,17 @@ const noPose: StateValues = {};
  * The text of a Scene diagnostic: for a build failure that refers to a Problem of the Model `document`, the reason Studio
  * shows for that Problem; otherwise the diagnostic's message.
  */
-function sceneReason(problems: readonly StudioProjectWindowMapProblem[] | undefined, document: string | undefined): SceneReason {
+function sceneReason(problems: readonly Refusal[] | undefined, document: string | undefined): SceneReason {
   return (diagnostic) => {
     if (diagnostic.kind === 'state_not_retained') return diagnostic.message;
     const { cause } = diagnostic;
     if (cause.kind === 'message') return cause.message;
     const at = addressKey(cause.address);
     const problem = problems?.find((item) => {
-      const member = placeMember(item.place);
+      const member = placeMember(item.at?.part ?? null);
       return !!member && member.document === document && addressKey(member.address) === at && (cause.code == null || item.code === cause.code);
     });
-    return problem?.detail;
+    return problem && studioProblemDetail(problem);
   };
 }
 
@@ -440,11 +441,12 @@ export function useManagedProjectDetails(input: DetailInputs): Record<DetailName
     evaluate: input.step?.kind === 'evaluate' && input.namedRun && input.evaluateScope
       ? { step: input.step.id, run: input.namedRun, scope: input.evaluateScope } : undefined,
     problem: revealedMember && revealedMember.document === storedId
-      ? { address: revealedMember.address, reason: reveal!.problem?.detail ?? reveal!.reason } : undefined,
+      ? { address: revealedMember.address, reason: reveal!.problem ? studioProblemDetail(reveal!.problem) : reveal!.reason } : undefined,
     problems: input.modelProblems?.flatMap((item) => {
-      const member = placeMember(item.place);
+      const member = placeMember(item.at?.part ?? null);
+      const name = problemPackage(item);
       return member && member.document === storedId
-        ? [{ address: member.address, reason: item.detail, ...item.package != null && { package: item.package } }] : [];
+        ? [{ address: member.address, reason: studioProblemDetail(item), ...name !== undefined && { package: name } }] : [];
     }),
     path: input.modelPath && input.modelPath.document === storedId ? input.modelPath.path : rootModelPath,
     setPath: (path, document = storedId) => { if (document) input.setModelPath(document, path); },

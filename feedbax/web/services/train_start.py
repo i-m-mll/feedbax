@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Any
 
-from feedbax.contracts.jobs import StudioProjectWindowMapProblem
+from feedbax.contracts.project_resolution import diagnostic_refusal
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.contracts.project import Project, RemoveProjectValue, SetProjectValue, Step, member_name
 from feedbax.contracts.project_inputs import LoadedModelReference, StepReference
@@ -146,7 +146,7 @@ def prepare_train_start(
 
     def problem(diagnostic: ProjectDiagnostic) -> StudioTrainStartEdit:
         return StudioTrainStartEdit(
-            revision=snapshot.revision, files=[], problems=[StudioProjectWindowMapProblem.from_diagnostic(
+            revision=snapshot.revision, files=[], problems=[diagnostic_refusal(
                 diagnostic, declaration=project_declaration_name(project_id),
             )],
         )

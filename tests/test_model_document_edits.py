@@ -19,6 +19,7 @@ from feedbax.web.services.project_plan import row_problems
 from tests.support.application_registry import application_regions, application_registries, installed_component_registry
 from tests.support.evaluate_documents import MASS, TASK, _based, _data, _model, with_mass, with_push
 from tests.support.model_document_edits import PLANT, _Project, URL
+from tests.support.refusals import placed
 
 _MASS_TEXT = model_field_path(ModelAddress.model_validate(MASS))
 _START_EDIT = {"op": "replace", "path": "/variables/start/value", "value": "[U(-0.5, 0.5), U(-0.3, 0.45)]"}
@@ -579,10 +580,10 @@ def test_invalid_swept_field_edits_the_active_member_and_marks_its_axis(tmp_path
         assert reopened.documents["model"].payload == original
         after = project.plan()
         (problem,) = row_problems(after)
-        assert problem.path == "sweep.axes.hidden-size.values.value-1"
-        assert problem.address == "steps/fee.json" and problem.row == active.row
-        assert problem.authored_path.startswith("/sweep/axes/hidden-size/values/value-1/")
-        assert problem.place.member == address
+        assert problem.at.path == "sweep.axes.hidden-size.values.value-1"
+        assert problem.at.file == "steps/fee.json" and problem.at.row == active.row
+        assert problem.at.pointer.startswith("/sweep/axes/hidden-size/values/value-1/")
+        assert problem.at.part.member == address
         assert {run.key: run.request_id for run in before.runs if run.key.step == "fee" and run.key != active} == {
             run.key: run.request_id for run in after.runs if run.key.step == "fee" and run.key != active
         }
@@ -596,7 +597,7 @@ def test_removing_a_swept_model_field_keeps_other_fields_readable(tmp_path):
         before = project.snapshot()["revision"]
         result = project.edit({"op": "delete", "selection": [PLANT]})
         assert result["snapshot"]["revision"] != before
-        assert result["sweep_problems"][0]["authored_path"] == "/sweep/axes/mass/path"
+        assert placed(result["sweep_problems"][0], "pointer") == "/sweep/axes/mass/path"
         assert "plant" not in project.composed("model")["interior"]["components"]
         assert project.project().steps["fee"].sweep.axes["mass"].path == _MASS_TEXT
         assert any(problem.authored_path and problem.authored_path.startswith("/sweep/axes/mass")

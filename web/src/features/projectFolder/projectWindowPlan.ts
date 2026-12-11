@@ -4,7 +4,7 @@ import {
   runResultState, type PlanEvaluationRecord, type PlanResultView, type PlanRunView, type PlanStepView, type PlanSweepValueView, type PlanSweepView, type PlanView,
 } from '@/features/pipeline/planView';
 import type {
-  AxisSelectionClause, Project, SelectedAxisValue, StudioProjectWindowMapAxis, StudioProjectWindowMapProblem, StudioSavedLightResult,
+  AxisSelectionClause, Project, SelectedAxisValue, StudioProjectWindowMapAxis, Refusal, StudioSavedLightResult,
   StudioBestRankGroup, StudioBoundBestSubject, StudioPlanSubset, StudioProjectSnapshot,
   StudioSavedTrainRuns, SubsetTerms,
 } from '@/generated/studioContracts';
@@ -300,10 +300,10 @@ export function drawnAxes(axes: readonly StepAxis[], runs: readonly PlanRunView[
 /** The Problems the plan reports at a step's authored sweep axis or anything in it, such as its Set or a value's target. */
 export function axisProblems(
   map: ShownPlan['window_map'], step: string, axis: string, variant: string | null,
-): StudioProjectWindowMapProblem[] {
+): Refusal[] {
   const at = `sweep.axes.${axis}`;
-  return map?.problems.filter((problem) => problem.step === step && (problem.variant === null || problem.variant === variant) &&
-    (problem.path === at || problem.path.startsWith(at + '.'))) ?? [];
+  return map?.problems.filter(({ at: { step: own, variant: scope, path } = {} }) => own === step &&
+    (scope == null || scope === variant) && (path === at || !!path?.startsWith(at + '.'))) ?? [];
 }
 
 /** The axis naming the Train step that made each run's model, for an Evaluate step whose subject gathers several. */
@@ -442,9 +442,9 @@ export function projectWindowPlan(
       : row.reason ?? undefined;
     const evaluation = evaluations.get(id);
     const results = resultsOf(id);
-    const rowProblems = map?.problems.filter((problem) => problem.step === row.key.step &&
-      (problem.variant === null || problem.variant === row.key.variant) && (problem.row == null || problem.row === row.key.row));
-    const blocking = rowProblems?.find(({ code, blocked_by }) => code === 'blocked_input' && blocked_by)?.blocked_by;
+    const rowProblems = map?.problems.filter(({ at = {} }) => at.step === row.key.step &&
+      (at.variant == null || at.variant === row.key.variant) && (at.row == null || at.row === row.key.row));
+    const blocking = rowProblems?.flatMap((problem) => problem.code === 'blocked_input' ? [problem.blocked_by] : [])[0];
     /** A run's own problems; the run it waits on is its link, `blockedBy`. */
     const problems = rowProblems?.filter(({ code }) => code !== 'blocked_input');
     addRun(row.key.step, {

@@ -10,6 +10,7 @@ from tests.support.host import wait_until
 from tests.support.saved_project import save_project
 from tests.support.saved_light_run import saved_light_definition
 from tests.support.application_registry import application_registries
+from tests.support.refusals import placed
 
 
 def test_a_problem_on_one_step_refuses_only_that_step(inline_host, tmp_path, monkeypatch):
@@ -34,7 +35,7 @@ def test_a_problem_on_one_step_refuses_only_that_step(inline_host, tmp_path, mon
     code, out, err = command_on(inline_host, projects, "run", projects / "partial", "--start-long", "--json")
     assert code == 1
     problems = [json.loads(line) for line in err.splitlines()]
-    assert {(problem["step"], problem["path"]) for problem in problems} == {("unbound", "seed")}
+    assert {(placed(problem, "step"), placed(problem, "path")) for problem in problems} == {("unbound", "seed")}
     items = json.loads(out)["items"]
     assert {json.loads(item["run_key"])[1]: item["disposition"] for item in items} == {
         "train": "admitted", "bound": "admitted",
@@ -47,4 +48,4 @@ def test_a_problem_on_one_step_refuses_only_that_step(inline_host, tmp_path, mon
 
     code, _, err = command_on(inline_host, projects, "run", projects / "partial", "unbound", "--json")
     assert code == 2
-    assert [json.loads(line)["step"] for line in err.splitlines()] == ["unbound"]
+    assert [placed(json.loads(line), "step") for line in err.splitlines()] == ["unbound"]

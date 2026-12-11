@@ -13,7 +13,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.runtime._graph_key_schedule import model_initialization_key
 from feedbax.contracts.graph import GraphSpec
 from feedbax.contracts.manifest import OverridePatch
-from feedbax.contracts.jobs import StudioProjectWindowMapProblem
+from feedbax.contracts.project_resolution import diagnostic_refusal
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.contracts.request_identity import decode_request, restore_request
@@ -173,10 +173,10 @@ def test_saved_raw_graph_edit_refuses_at_its_exact_author(tmp_path, scope, site,
     saved = target.read_bytes()
     settled = folders.read_plan("raw", revision=None)
     (problem,) = settled.plan.diagnostics
-    published = StudioProjectWindowMapProblem.from_diagnostic(problem, declaration="raw.feedbax")
+    published = diagnostic_refusal(problem, declaration="raw.feedbax")
     assert published.code == "authored_graph_variation"
-    assert published.path == f"/params/variation/{site.replace('~', '~0')}/path"
-    assert (published.address, published.authored_path) == ("steps/baseline.json", stored_path)
+    assert published.at.path == f"/params/variation/{site.replace('~', '~0')}/path"
+    assert (published.at.file, published.at.pointer) == ("steps/baseline.json", stored_path)
     assert {run.kind for run in settled.plan.runs} == {"train"}
     (key,) = (row.key for row in settled.plan.rows if row.kind == "evaluate")
     selected = folders.read_plan("raw", revision=settled.revision, source_runs=(key,)).plan

@@ -8,7 +8,7 @@ import type {
 import type { ComposedTrialRecords, TrialReplay } from '../../src/api/jobs';
 import { replayOf } from './fixtures/replay';
 import { savedRunId } from '../../src/features/projectFolder/projectWindowPlan';
-import { studioBytes, studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
+import { studioBytes, studioName, studioProblemDetail, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 import { authorEvaluateConditions } from './fixtures/authorEvaluateConditions';
 import { command, mapName } from './fixtures/members';
 import { appendManagedFiles, fixture as trainFixture } from './fixtures/canonicalTrain';
@@ -239,7 +239,7 @@ async function runSavedEvaluation(page: Page, request: APIRequestContext, info: 
   const initialPlan = (await plan()).window_map!;
   const [initial] = initialPlan.evaluations!.filter(({ key }) => key.step === 'baseline');
   expect(initial).toMatchObject({ can_run: false, status: 'waiting', reason: 'Waiting for Train.' });
-  expect(initialPlan.problems.filter(({ step }) => step === 'baseline')).toEqual([]);
+  expect(initialPlan.problems.filter(({ at }) => at?.step === 'baseline')).toEqual([]);
   await expect(page.getByRole('button', { name: studioName('stop'), exact: true })).toBeDisabled();
   // A card accepts a new step whatever its runs' status.
   await expect(command(mapCard(page, 'baseline'), 'newStep')).toBeEnabled();
@@ -383,22 +383,22 @@ test('authors selected saved Evaluate Model and Task inputs and repairs a refuse
   const unselected = row(before, unselectedKey);
   const graphPath = '/params/variation/raw-mass/path';
   const authoredPath = '/sweep/exceptions/raw-control/patches/params.variation/value/raw-mass/path';
-  const invalidGraph = (view: StudioSavedTrainRuns) => view.window_map?.problems.find(({ code, step, row }) =>
-    code === 'authored_graph_variation' && step === selectedKey.step && row === selectedKey.row);
+  const invalidGraph = (view: StudioSavedTrainRuns) => view.window_map?.problems.find(({ code, at }) =>
+    code === 'authored_graph_variation' && at?.step === selectedKey.step && at.row === selectedKey.row);
   const storedControl = (state: StudioProjectSnapshot) =>
     storedValue(state, { kind: 'step', id: 'conditions' }, '/sweep/exceptions/raw-control/patches/params.variation');
   const problem = invalidGraph(before);
-  expect(problem).toMatchObject({ path: graphPath, address: 'steps/conditions.json', authored_path: authoredPath });
+  expect(problem?.at).toMatchObject({ path: graphPath, file: 'steps/conditions.json', pointer: authoredPath });
   expect(row(before, selectedKey)).toBeUndefined();
   expect(sibling?.can_run).toBe(true);
   await chooseStep(page, 'conditions');
   await chooseRow();
   await expect(runsTable(page).getByText(studioRunStatus('cannot_run'), { exact: true })).toBeVisible();
-  await expect(inspector).toContainText(`Model · ${problem!.detail}`);
+  await expect(inspector).toContainText(`Model · ${studioProblemDetail(problem!)}`);
   const revealVariation = async () => {
     await page.getByRole('button', { name: /^Problems\b/ }).click();
     await page.getByRole('dialog', { name: studioName('problems') }).getByRole('button')
-      .filter({ hasText: problem!.detail }).click();
+      .filter({ hasText: studioProblemDetail(problem!) }).click();
   };
   await revealVariation();
   await expect(model).toBeVisible();
@@ -421,7 +421,7 @@ test('authors selected saved Evaluate Model and Task inputs and repairs a refuse
   expect(row(repaired, unselectedKey)).toEqual(unselected);
   await model.focus();
   await saveEdit(() => page.keyboard.press('Meta+Z'));
-  await expect.poll(async () => invalidGraph(await plan())?.path).toBe(graphPath);
+  await expect.poll(async () => invalidGraph(await plan())?.at?.path).toBe(graphPath);
   expect(storedControl(await saved())).toEqual(storedControl(snapshot));
   await model.focus();
   await saveEdit(() => page.keyboard.press('Meta+Shift+Z'));
@@ -439,8 +439,8 @@ test('authors selected saved Evaluate Model and Task inputs and repairs a refuse
   expect(row(changed, siblingKey)).toEqual(sibling);
   expect(row(changed, unselectedKey)).toEqual(unselected);
   expect(row(changed, selectedKey)?.request_id).not.toBe(original?.request_id);
-  const selectedProblem = async () => (await plan()).window_map?.problems.find(({ step, row }) =>
-    step === selectedKey.step && row === selectedKey.row);
+  const selectedProblem = async () => (await plan()).window_map?.problems.find(({ at }) =>
+    at?.step === selectedKey.step && at.row === selectedKey.row);
   await tab(page, 'model').click();
   await model.locator('[data-id="plant"] header').click();
   await expect(mass).toHaveValue('2');
@@ -529,7 +529,7 @@ test('authors checkpoint rules and replays covered updates from Results', { tag:
     await updates.fill('2, 2');
     await updates.press('Enter');
   });
-  expect((await plan(held.revision)).window_map?.problems.some(({ step }) => step === 'evaluate')).toBe(true);
+  expect((await plan(held.revision)).window_map?.problems.some(({ at }) => at?.step === 'evaluate')).toBe(true);
   await expect(updates).toHaveAttribute('aria-invalid', 'true');
   await expect(updates).toHaveAccessibleDescription(/\S/);
   await expect(checkpoint.getByRole('img', { name: studioName('problem'), exact: true })).toBeVisible();

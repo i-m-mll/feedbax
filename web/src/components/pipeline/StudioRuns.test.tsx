@@ -153,8 +153,8 @@ it("lists a current result's version notice without putting the run out of date"
 it("titles the inspector by step and kind, then by the chosen run's values, and reveals a run's problem from its row", () => {
   const reveal = vi.fn();
   const problem = {
-    code: "cannot_run", path: "/trial_documents/objective/terms", detail: "Objective has no enabled terms.",
-    variant: "default", step: "train", row: "b", place: { part: "objective", document: "objective" },
+    code: "objective_has_no_enabled_terms",
+    at: { variant: "default", step: "train", row: "b", path: "/trial_documents/objective/terms", part: { part: "objective", document: "objective" } },
   } as const;
   const rows = (runIds: string[]) => ({ ...selectStep(emptyPipelineSelection, "train"), selection: { kind: "rows" as const, stepId: "train", runIds } });
   const step = { ...train, runs: train.runs.map((run) => run.id === "b" ? { ...run, problems: [problem] } : run) };
@@ -168,7 +168,7 @@ it("titles the inspector by step and kind, then by the chosen run's values, and 
   rerender(inspect(step, rows(["b"])));
   expect(inspector.getByRole("heading").textContent).toBe("Train arm · Rate 0.003 · Seed 1");
   fireEvent.click(inspector.getByRole("button", { name: /^Objective · Objective has no enabled terms/ }));
-  expect(reveal).toHaveBeenCalledWith(step.runs[1], expect.objectContaining({ place: problem.place, problem }));
+  expect(reveal).toHaveBeenCalledWith(step.runs[1], expect.objectContaining({ place: problem.at.part, problem }));
   const change = { path: "payload.seed", place: { part: "step", field: "seed" }, before: 0, after: 1 } as const;
   const stale = { ...train, runs: train.runs.map((run) => run.id === "b" ? { ...run, status: "stale" as const, change } : run) };
   rerender(inspect(stale, rows(["b"])));

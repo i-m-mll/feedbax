@@ -11,12 +11,12 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Mapping
-from types import UnionType
+from types import NoneType, UnionType
 from typing import Annotated, Any, ClassVar, Literal, Self, Union, get_args, get_origin
 
-from pydantic import ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, GetCoreSchemaHandler, SerializationInfo, ValidationError
 from pydantic.json_schema import GetJsonSchemaHandler, JsonSchemaValue
-from pydantic_core import CoreSchema
+from pydantic_core import CoreSchema, core_schema
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.expression_values import TextSpan
@@ -30,7 +30,7 @@ type RefusalKind = Literal["refused", "conflict", "unavailable"]
 """``refused``: the request is wrong or cannot be done. ``conflict``: the project changed underneath it.
 ``unavailable``: something it needs did not answer, and retrying may work."""
 
-type SlotKind = Literal["number", "literal", "authored", "name", "place", "run", "server"]
+type SlotKind = Literal["number", "literal", "authored", "name", "key", "place", "run", "record", "server"]
 
 
 class _Slot:
@@ -42,8 +42,16 @@ Authored = Annotated[str, _Slot("authored")]
 """Text the user wrote, shown quoted."""
 Name = Annotated[str, _Slot("name")]
 """A label the server already holds, shown as it is."""
+Key = Annotated[str, _Slot("key")]
+"""An identifier a program reads (a document, a job, a project, a revision, a package). ``feedbax`` prints it; the page
+draws it only through its caller's label."""
 ServerText = Annotated[str, _Slot("server")]
 """A sentence still written where the refusal is raised: the mark of a code not yet converted."""
+
+
+def absent() -> Any:
+    """The default of an optional parameter: None, and omitted from the record when it is."""
+    return Field(default=None, exclude_if=_omitted)
 
 
 def _omitted(value: object) -> bool:
@@ -61,7 +69,11 @@ class Place(StrictModel):
     variant: str | None = Field(default=None, exclude_if=_omitted)
     step: str | None = Field(default=None, exclude_if=_omitted)
     row: str | None = Field(default=None, exclude_if=_omitted)
+    path: str | None = Field(default=None, exclude_if=_omitted)
+    """The path in the row's request or its definition, as a JSON pointer or a dotted path."""
     part: StudioPlace | None = Field(default=None, exclude_if=_omitted)
+    document_pointer: str | None = Field(default=None, exclude_if=_omitted)
+    """The pointer inside the document that ``part`` names."""
     file: str | None = Field(default=None, exclude_if=_omitted)
     pointer: str | None = Field(default=None, exclude_if=_omitted)
     span: TextSpan | None = Field(default=None, exclude_if=_omitted)
@@ -72,16 +84,20 @@ class Place(StrictModel):
         return Place.model_validate(outer.model_dump(exclude_none=True) | known) if known else outer
 
     def key(self) -> str:
-        """The place as ``feedbax`` prints it: ``step@row [variant]``, the part, ``file/pointer``, ``[start:end]``."""
+        """The place as ``feedbax`` prints it: ``step@row [variant]``, the path, ``part:pointer`` in its document,
+        ``file/pointer``, ``[start:end]``."""
         pieces = []
         if self.step is not None:
             run = self.step if self.row is None else f"{self.step}@{self.row}"
             pieces.append(run if self.variant is None else f"{run} [{self.variant}]")
         elif self.variant is not None:
             pieces.append(f"[{self.variant}]")
+        if self.path is not None:
+            pieces.append(self.path)
         if self.part is not None:
             members = self.part.model_dump(mode="json", exclude={"part"}, exclude_none=True)
-            pieces.append("/".join((self.part.part, *(str(value) for value in members.values()))))
+            pointer = f":{self.document_pointer}" if self.document_pointer else ""
+            pieces.append("/".join((self.part.part, *(str(value) for value in members.values()))) + pointer)
         if self.file is not None or self.pointer is not None:
             pieces.append(f"{self.file or ''}{self.pointer or ''}")
         if self.span is not None:
@@ -96,6 +112,8 @@ _DECLARED: dict[str, type[Refusal]] = {}
 
 
 def _slot_kind(annotation: Any, metadata: list[Any]) -> SlotKind | None:
+    if get_origin(annotation) is Annotated:
+        return _slot_kind(get_args(annotation)[0], [*annotation.__metadata__, *metadata])
     marks = [mark.kind for mark in metadata if isinstance(mark, _Slot)]
     if marks:
         return marks[0] if annotation is str else None
@@ -107,20 +125,26 @@ def _slot_kind(annotation: Any, metadata: list[Any]) -> SlotKind | None:
         return "place"
     if annotation is ModelProductKey:
         return "run"
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel) and not issubclass(annotation, Refusal):
+        return "record"
     return None
 
 
-def _parameter_kind(annotation: Any, metadata: list[Any]) -> SlotKind | None:
-    """The kind of a parameter, or of each item when it is a list; None for a type a parameter may not have."""
+def _parameter_kind(annotation: Any, metadata: list[Any]) -> tuple[SlotKind, bool] | None:
+    """The kind of a parameter, or of each item when it is a list, and whether it is optional; None for a type a
+    parameter may not have."""
+    if get_origin(annotation) in (Union, UnionType) and NoneType in (arguments := get_args(annotation)):
+        present = [argument for argument in arguments if argument is not NoneType]
+        inner = _parameter_kind(present[0], metadata) if len(present) == 1 else None
+        return (inner[0], True) if inner is not None and not inner[1] else None
     if get_origin(annotation) is tuple:
         arguments = get_args(annotation)
         if len(arguments) != 2 or arguments[1] is not Ellipsis:
             return None
-        item = arguments[0]
-        if get_origin(item) is Annotated:
-            return _slot_kind(get_args(item)[0], list(item.__metadata__))
-        return _slot_kind(item, [])
-    return _slot_kind(annotation, metadata)
+        kind = _slot_kind(arguments[0], [])
+    else:
+        kind = _slot_kind(annotation, metadata)
+    return (kind, False) if kind is not None else None
 
 
 class Refusal(StrictModel):
@@ -150,16 +174,21 @@ class Refusal(StrictModel):
         super().__pydantic_init_subclass__(**kwargs)
         code = cls.model_fields["code"].default
         slots: dict[str, SlotKind] = {}
+        unnamed: set[str] = set()
         for name, field in cls.model_fields.items():
             if name in ("code", "at"):
                 continue
-            slot = _parameter_kind(field.annotation, field.metadata)
-            if slot is None:
+            parameter = _parameter_kind(field.annotation, field.metadata)
+            if parameter is None:
                 raise TypeError(f"Refusal {code!r} parameter {name!r} has a type a parameter may not have")
-            slots[name] = slot
+            slots[name], optional = parameter
+            if optional or slots[name] == "record":
+                unnamed.add(name)
         for slot in _SLOT.findall(cls.template):
             if not _SLOT_NAME.fullmatch(slot) or slot not in slots:
                 raise TypeError(f"Refusal {code!r} text names {{{slot}}}, which is not one of its parameters")
+            if slot in unnamed:
+                raise TypeError(f"Refusal {code!r} text names {{{slot}}}, an optional or record parameter")
         cls.slots = slots
         _DECLARED[code] = cls
 
@@ -167,7 +196,14 @@ class Refusal(StrictModel):
     def __get_pydantic_json_schema__(cls, core_schema: CoreSchema, handler: GetJsonSchemaHandler) -> JsonSchemaValue:
         schema = handler(core_schema)
         definition = handler.resolve_ref_schema(schema)
-        if "code" in definition.get("properties", {}):
+        if cls is Refusal:
+            codes = {code: _referenced(record, handler) for code, record in _DECLARED.items()}
+            definition.clear()
+            definition.update({
+                "oneOf": list(codes.values()),
+                "discriminator": {"propertyName": "code", "mapping": {code: ref["$ref"] for code, ref in codes.items()}},
+            })
+        elif "code" in definition.get("properties", {}):
             definition["required"] = ["code", *(name for name in definition.get("required", ()) if name != "code")]
         return schema
 
@@ -191,6 +227,8 @@ def _printed(kind: SlotKind, value: Any) -> str:
     match kind:
         case "authored":
             return f"“{value}”"
+        case "record":
+            raise TypeError("A refusal's text does not name a record parameter")
         case "place":
             return value.key()
         case "run":
@@ -212,6 +250,48 @@ class Refused(Exception):
 
     def __str__(self) -> str:
         return "\n".join(refusal.line() for refusal in self.refusals)
+
+
+def _referenced(model: type[BaseModel], handler: GetJsonSchemaHandler) -> JsonSchemaValue:
+    """A reference to ``model``'s definition, which the schema being generated gains."""
+    schema = model.__pydantic_core_schema__
+    definitions = []
+    if schema["type"] == "definitions":
+        definitions, schema = list(schema["definitions"]), schema["schema"]
+    return handler(core_schema.definitions_schema(
+        core_schema.definition_reference_schema(schema["ref"]), [*definitions, schema],
+    ))
+
+
+def _read_refusal(value: object) -> Refusal:
+    if isinstance(value, Refusal):
+        return value
+    if not isinstance(value, Mapping) or not isinstance(code := value.get("code"), str) or code not in _DECLARED:
+        raise ValueError("not a declared refusal")
+    return _DECLARED[code].model_validate(value)
+
+
+def _dump_refusal(refusal: Refusal, info: SerializationInfo) -> object:
+    return refusal.model_dump(mode=info.mode, by_alias=bool(info.by_alias))
+
+
+class _Declared:
+    """A field that holds any refusal: it serializes the record's own class, reads one back by its code, and
+    generates as the union of declared codes."""
+
+    @classmethod
+    def __get_pydantic_core_schema__(cls, source: Any, handler: GetCoreSchemaHandler) -> CoreSchema:
+        return core_schema.no_info_plain_validator_function(
+            _read_refusal, serialization=core_schema.plain_serializer_function_ser_schema(_dump_refusal, info_arg=True),
+        )
+
+    @classmethod
+    def __get_pydantic_json_schema__(cls, schema: CoreSchema, handler: GetJsonSchemaHandler) -> JsonSchemaValue:
+        return _referenced(Refusal, handler)
+
+
+AnyRefusal = Annotated[Refusal, _Declared]
+"""A field holding any declared refusal."""
 
 
 class ValueMissing(Refusal, code="value_missing", text="A value is needed here."):
@@ -320,3 +400,245 @@ def invalid_values(error: ValidationError, at: Place = _NOWHERE) -> tuple[Refusa
 def declared_refusals() -> Mapping[str, type[Refusal]]:
     """Each declared code's record class."""
     return _DECLARED
+
+
+class MissingStep(Refusal, code="missing_step", text="{detail}"):
+    detail: ServerText
+    missing_subject: Key | None = absent()
+
+
+class StepCycle(Refusal, code="step_cycle", text="{detail}"):
+    detail: ServerText
+
+
+class MissingDocument(Refusal, code="missing_document", text="{detail}"):
+    detail: ServerText
+    missing_subject: Key | None = absent()
+
+
+class DocumentCycle(Refusal, code="document_cycle", text="{detail}"):
+    detail: ServerText
+
+
+class BadPointer(Refusal, code="bad_pointer", text="{detail}"):
+    detail: ServerText
+
+
+class BadReference(Refusal, code="bad_reference", text="{detail}"):
+    detail: ServerText
+    missing_subject: Key | None = absent()
+
+
+class MissingAuthority(Refusal, code="missing_authority", text="{detail}"):
+    detail: ServerText
+
+
+class BadExternalContent(Refusal, code="bad_external_content", text="{detail}"):
+    detail: ServerText
+
+
+class InvalidPayload(Refusal, code="invalid_payload", text="{detail}"):
+    detail: ServerText
+
+
+class AuthoredGraphVariation(Refusal, code="authored_graph_variation", text="{detail}"):
+    detail: ServerText
+
+
+class InvalidDelta(Refusal, code="invalid_delta", text="{detail}"):
+    detail: ServerText
+
+
+class InvalidSweep(Refusal, code="invalid_sweep", text="{detail}"):
+    detail: ServerText
+
+
+class UnknownRow(Refusal, code="unknown_row", text="{detail}"):
+    detail: ServerText
+    missing_subject: Key | None = absent()
+
+
+class UnboundRequired(Refusal, code="unbound_required", text="{detail}"):
+    detail: ServerText
+
+
+class UnknownSchema(Refusal, code="unknown_schema", text="{detail}"):
+    detail: ServerText
+
+
+class InvalidDocument(Refusal, code="invalid_document", text="{detail}"):
+    detail: ServerText
+
+
+class UnsupportedPlan(Refusal, code="unsupported_plan", text="{detail}"):
+    detail: ServerText
+
+
+class ModelsDiffer(Refusal, code="models_differ", text="{detail}"):
+    """An Evaluate uses a Set while the members of its subject read different Models."""
+
+    detail: ServerText
+
+
+class BlockedInput(Refusal, code="blocked_input", text="{detail}"):
+    detail: ServerText
+    blocked_by: ModelProductKey
+    """The producer row that cannot run."""
+
+
+class MissingPackage(Refusal, code="missing_package", text="{detail}"):
+    """A row names a declaration of a package this process does not have; ``package_unavailable`` says why."""
+
+    detail: ServerText
+    package: Name
+
+
+class PackageUnavailable(Refusal, code="package_unavailable", text="{detail}"):
+    """The project-level Problem of one unavailable package, which its ``missing_package`` rows point at."""
+
+    detail: ServerText
+    package: Name
+
+
+class ExpressionParse(Refusal, code="expression_parse", text="{detail}"):
+    detail: ServerText
+
+
+class ExpressionUnknownName(Refusal, code="expression_unknown_name", text="{detail}"):
+    detail: ServerText
+
+
+class ExpressionDuplicateName(Refusal, code="expression_duplicate_name", text="{detail}"):
+    detail: ServerText
+
+
+class ExpressionUnknownFunction(Refusal, code="expression_unknown_function", text="{detail}"):
+    detail: ServerText
+
+
+class ExpressionPluginMissing(Refusal, code="expression_plugin_missing", text="{detail}"):
+    detail: ServerText
+
+
+class ExpressionArity(Refusal, code="expression_arity", text="{detail}"):
+    detail: ServerText
+
+
+class ExpressionTypeMismatch(Refusal, code="expression_type_mismatch", text="{detail}"):
+    detail: ServerText
+
+
+class ExpressionUnitMismatch(Refusal, code="expression_unit_mismatch", text="{detail}"):
+    detail: ServerText
+
+
+class ExpressionLevelTooFine(Refusal, code="expression_level_too_fine", text="{detail}"):
+    detail: ServerText
+
+
+class ExpressionOutOfScope(Refusal, code="expression_out_of_scope", text="{detail}"):
+    detail: ServerText
+
+
+class ExpressionCycle(Refusal, code="expression_cycle", text="{detail}"):
+    detail: ServerText
+
+
+class ExpressionUnboundedLength(Refusal, code="expression_unbounded_length", text="{detail}"):
+    detail: ServerText
+
+
+class ExpressionLengthBudget(Refusal, code="expression_length_budget", text="{detail}"):
+    detail: ServerText
+
+
+class ExpressionMissingLimit(Refusal, code="expression_missing_limit", text="{detail}"):
+    detail: ServerText
+
+
+class ExpressionListCount(Refusal, code="expression_list_count", text="{detail}"):
+    detail: ServerText
+
+
+class ExpressionStructure(Refusal, code="expression_structure", text="{detail}"):
+    detail: ServerText
+
+
+class CannotRunRequest(Refusal, code="cannot_run", text="{detail}"):
+    """A row's request that its checks refuse, with the sentence of the check."""
+
+    detail: ServerText
+
+
+class CheckpointMisfit(Refusal, code="checkpoint_misfit", text="{detail}"):
+    """A checkpoint whose Model does not fit the row's Model, with the sentence of the fit."""
+
+    detail: ServerText
+
+
+class SetFieldInvalid(Refusal, code="set_field_invalid", text="{detail}"):
+    """A Set used in trials that does not fit the row's Task, with the sentence of the fit."""
+
+    detail: ServerText
+
+
+class ModelOwnerUnsupported(Refusal, code="model_owner_unsupported", text="{detail}"):
+    """A part of the Model with no declared checkpoint or Evaluate layout, with the sentence of the check."""
+
+    detail: ServerText
+
+
+class UndeclaredMetric(Refusal, code="undeclared_metric", text="{detail}"):
+    """A metric the Train method reported that it does not declare, with the worker's sentence."""
+
+    detail: ServerText
+
+
+class CheckpointReplicatesDiffer(Refusal, code="checkpoint_replicates_differ", text="The checkpoint has {replicates} replicates."):
+    replicates: int
+
+
+class CheckpointMethodNeeded(Refusal, code="checkpoint_method_needed", text="Carrying state needs the checkpoint's method, {method}."):
+    method: Name
+
+
+class CheckpointStateMismatch(
+    Refusal, code="checkpoint_state_mismatch",
+    text="Carrying training state needs a Model with the checkpoint's learned values and no others.",
+):
+    pass
+
+
+class ModelHasNoComponents(Refusal, code="model_has_no_components", text="Model has no components."):
+    pass
+
+
+class ObjectiveHasNoEnabledTerms(Refusal, code="objective_has_no_enabled_terms", text="Objective has no enabled terms."):
+    pass
+
+
+class SetNeedsTask(Refusal, code="set_needs_task", text="A Set field needs a Task document."):
+    pass
+
+
+class InputNotKept(Refusal, code="input_not_kept", text="{step} does not keep {output}. Keep it to read it here."):
+    """An input of a Train or Evaluate that reads an Analyze output not kept, which only a light job can read."""
+
+    step: Name
+    output: Name
+
+
+class NotReproducible(
+    Refusal, code="not_reproducible",
+    text="Running {operation} again with the same code and environment made a different {output}.",
+):
+    operation: Name
+    output: Name
+
+
+class ResultsUnread(Refusal, code="results_unread", text="Results unavailable", kind="unavailable"):
+    """The project's plan has no results because reading them failed."""
+
+
+class StatusUnavailable(Refusal, code="check_failed", text="Status unavailable", kind="unavailable"):
+    """A step's check failed for another reason than the Host's."""

@@ -197,9 +197,9 @@ export function useManagedReport({
   }
 
   /** The step's problems about block `index`, or about no block when `index` is undefined. */
-  const blockProblems = (index?: number) => (projection?.window_map?.problems ?? []).filter((problem) =>
-    problem.step === stepId && (problem.variant === null || problem.variant === variant) &&
-    (index === undefined ? !/^payload\.blocks\.\d+\./.test(problem.path) : problem.path.startsWith(`payload.blocks.${index}.`)));
+  const blockProblems = (index?: number) => (projection?.window_map?.problems ?? []).filter(({ at: { step, variant: scope, path = '' } = {} }) =>
+    step === stepId && (scope == null || scope === variant) &&
+    (index === undefined ? !/^payload\.blocks\.\d+\./.test(path ?? '') : !!path?.startsWith(`payload.blocks.${index}.`)));
 
   function save(name: string, at: Place, patches: StudioProjectFilePatch['patches'], nextInputs?: typeof inputs) {
     if (!editable || !stepId || !document) return false;
@@ -333,7 +333,7 @@ export function useManagedReport({
       {planned.status === 'failed' && planned.reason
         && <span className="block text-shell-muted">{planned.reason}</span>}
     </p>}
-    {planned && blockProblems().filter((problem) => problem.row == null || problem.row === planned.key.row)
+    {planned && blockProblems().filter(({ at }) => at?.row == null || at.row === planned.key.row)
       .map((problem, index) => <ProblemRow key={index} problem={problem} />)}
     {planned?.light?.changed && <ChangeRow change={planned.light.changed} />}
     {previewUrl && <SavedReportResult key={retained.job_id} url={previewUrl} />}

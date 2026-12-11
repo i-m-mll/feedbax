@@ -79,7 +79,7 @@ test('a Train step started at update 500 of another plans a continuation from th
   await enter(inspector.getByRole('textbox', { name: studioName('update'), exact: true }), '500');
   expect((await saving).ok()).toBe(true);
   const planned = await trainPlan(request, projectPath);
-  expect(planned.window_map!.problems.filter(({ step }) => step === 'train-2')).toEqual([]);
+  expect(planned.window_map!.problems.filter(({ at }) => at?.step === 'train-2')).toEqual([]);
   expect(planned.window_map!.steps.find(({ step_id }) => step_id === 'train-2')!.inputs)
     .toEqual([expect.objectContaining({ source_step_id: 'train', checkpoint: { at: 500 } })]);
   expect(await requestOf()).not.toEqual(last);

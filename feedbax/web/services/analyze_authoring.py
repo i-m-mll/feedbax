@@ -11,7 +11,7 @@ from feedbax.compiler.model_ports import ModelRegistryPorts
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA, AnalysisDocument, DatasetSource, FigureElement, OperationDataset, StepInput, TableElement
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.figure_document import FigureDocument, FigureTemplateRef, StoredFigureDocument, StoredSpanLayer, VariableBinding, validate_figure_bindings
-from feedbax.contracts.jobs import StudioProjectWindowMapProblem
+from feedbax.contracts.project_resolution import diagnostic_refusal
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.contracts.member_stack import MEMBER
 from feedbax.contracts.model_document import ModelDocument
@@ -803,7 +803,7 @@ def analyze_authoring(
         files=stored.files,
         created=list(stored.created),
         problems=[
-            StudioProjectWindowMapProblem.from_diagnostic(
+            diagnostic_refusal(
                 problem, declaration=project_declaration_name(settled.configuration.project),
             ) for problem in problems
         ],

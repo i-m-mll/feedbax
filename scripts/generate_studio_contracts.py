@@ -40,7 +40,7 @@ from feedbax.contracts.expression_values import FieldTextResult
 from feedbax.contracts.objective_document import StoredObjectiveDocument
 from feedbax.contracts.project import LoadedModelDocument
 from feedbax.contracts.project_storage import stored_project_value
-from feedbax.contracts.refusal import RefusalKind, SlotKind, declared_refusals
+from feedbax.contracts.refusal import Refusal, RefusalKind, SlotKind, declared_refusals
 from feedbax.contracts.report_document import ReportDocument
 from feedbax.contracts.result_keeping import StudioResultKeepingRefusal
 from feedbax.contracts.set_document import SetDocument
@@ -83,7 +83,7 @@ ROOT_MODELS: tuple[type[BaseModel], ...] = (
     AnalysisDocument, SetDocument, SetInterventionKey, ReportDocument, LoadedModelDocument, FigureProduct,
     TableContent, TableProduct, FieldTextResult, FunctionInfo,
     StudioTrialStructureRequest, StudioTrialStructureDraw, StudioValidationMembersRequest, StudioValidationMembers,
-    SparseCooArrayValueSpec, ConstantArrayValueSpec, StudioValueSpec, *declared_refusals().values(),
+    SparseCooArrayValueSpec, ConstantArrayValueSpec, StudioValueSpec, Refusal, *declared_refusals().values(),
 )
 
 
@@ -179,7 +179,7 @@ def _json_defaults(model: type[BaseModel]) -> dict[str, Any]:
 
 
 def _refusal_texts() -> str:
-    """The union of declared refusals, and each code's kind, text and parameter kinds, as the page formats them."""
+    """Each declared code's kind, text and parameter kinds, as the page formats them."""
     refusals = declared_refusals()
     texts = {
         code: {"kind": record.kind, "template": record.template, "slots": dict(record.slots)}
@@ -196,7 +196,6 @@ def _refusal_texts() -> str:
         "  readonly template: string;\n"
         "  readonly slots: { readonly [parameter: string]: RefusalSlot };\n"
         "}\n\n"
-        f"export type Refusal = {' | '.join(record.__name__ for record in refusals.values())};\n\n"
         f"export const refusalTexts = {json.dumps(texts, indent=2, ensure_ascii=False)} as const satisfies "
         "Record<Refusal['code'], RefusalText>;\n"
     )

@@ -283,8 +283,7 @@ def write_row_problems(output: CommandOutput, plan: ProjectPlan, variants: tuple
     from feedbax.web.services.project_plan import row_problems
 
     for problem in row_problems(plan, variants):
-        assert problem.variant is not None and problem.step is not None and problem.row is not None
-        output.row_problem(problem, run=_address(RunKey(problem.variant, problem.step, problem.row), plan))
+        output.row_problem(problem)
 
 
 def _plan(args: argparse.Namespace, output: CommandOutput, registries: ApplicationRegistryBundle) -> int:
@@ -413,7 +412,7 @@ def run_status(args: argparse.Namespace, output: CommandOutput, backend: Command
         print(f"feedbax status: no Host answers at {jobs.host.root}. Only results in the Store are shown.", file=output.stderr)
     named_problems: dict[tuple[str | None, str | None, str | None], list[str]] = defaultdict(list)
     for problem in view.window_map(variants=variants).problems:
-        named_problems[problem.variant, problem.step, problem.row].append(problem.detail)
+        named_problems[problem.at.variant, problem.at.step, problem.at.row].append(problem.text())
     output.write("ADDRESS\tROW\tSTATE\tREASON")
     selected: set[ResultTarget] = set()
     for row in view.status_rows():

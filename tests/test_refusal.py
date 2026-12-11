@@ -45,3 +45,28 @@ def test_validation_failures_are_refusals_at_their_places() -> None:
         ValueMissing(at=at.model_copy(update={"pointer": "/settings/seed"})),
     )
     assert all(refusal.line().startswith("train@r0 steps/train.json/settings/") for refusal in refusals)
+
+
+SERVER_TEXT_CODES = frozenset({
+    "authored_graph_variation", "bad_external_content", "bad_pointer", "bad_reference", "blocked_input", "cannot_run",
+    "checkpoint_misfit", "document_cycle", "expression_arity", "expression_cycle", "expression_duplicate_name",
+    "expression_length_budget", "expression_level_too_fine", "expression_list_count", "expression_missing_limit",
+    "expression_out_of_scope", "expression_parse", "expression_plugin_missing", "expression_structure",
+    "expression_type_mismatch", "expression_unbounded_length", "expression_unit_mismatch",
+    "expression_unknown_function", "expression_unknown_name", "invalid_delta", "invalid_document", "invalid_payload",
+    "invalid_sweep", "missing_authority", "missing_document", "missing_package", "missing_step",
+    "model_owner_unsupported", "models_differ", "package_unavailable", "set_field_invalid", "step_cycle",
+    "unbound_required", "undeclared_metric", "unknown_row", "unknown_schema", "unsupported_plan",
+})
+"""The codes whose text is still a sentence the server wrote. A code leaves this list when its sentence becomes
+parameters; no code joins it."""
+
+
+def test_no_new_code_states_its_problem_in_server_text() -> None:
+    import feedbax.contracts.jobs  # noqa: F401 -- declares the refusals its records carry
+    import feedbax.contracts.project_resolution  # noqa: F401
+    from feedbax.contracts.refusal import declared_refusals
+
+    server = {code for code, record in declared_refusals().items() if "server" in record.slots.values()}
+    assert server <= SERVER_TEXT_CODES, sorted(server - SERVER_TEXT_CODES)
+    assert SERVER_TEXT_CODES <= declared_refusals().keys(), sorted(SERVER_TEXT_CODES - declared_refusals().keys())
