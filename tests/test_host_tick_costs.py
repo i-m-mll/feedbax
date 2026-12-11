@@ -131,7 +131,7 @@ def test_an_idle_tick_reads_no_waiting_edge_and_an_event_reads_only_its_producer
     """A tick reads a waiting edge again only after an event of a job of its producer's request: one where nothing
     happened costs the same however many edges wait and jobs have ended, and one after an unrelated event reads none."""
     read: list[tuple[str, str]] = []
-    monkeypatch.setattr(Store, "_resolve_evaluate_edge", lambda self, job, parent, payload: read.append((job["id"], parent)))
+    monkeypatch.setattr(Store, "_resolve_checkpoint_edge", lambda self, job, parent, payload: read.append((job["id"], parent)))
     small = _waiting_on_completion(tmp_path / "small.sqlite3", terminal=50, waiting=50)
     large = _waiting_on_completion(tmp_path / "large.sqlite3", **{"terminal": 50, "waiting": 50} | {grown: 2000})
 

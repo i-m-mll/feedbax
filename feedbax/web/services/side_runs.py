@@ -8,16 +8,20 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
 from feedbax.contracts.jobs import JobStatus, StudioJobSubmission, StudioSubmissionActor
 from feedbax.contracts.project import Project
+from feedbax.contracts.refusal import (
+    Place, Refusal, Refused, SideRunIsARow, SideRunKind, SideRunLive, SideRunPath, StepChanged, UnknownRun, UnknownSideRun,
+)
 from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.project_resolution import RunKey
 from feedbax.contracts.project_sweep import PatchValue
 from feedbax.contracts.side_run import (
     SIDE_RUN_SCHEMA, SideRunRecord, StudioSideRun, StudioSideRunPromoted, path_problem, side_run_scope,
 )
+from feedbax.contracts.step_kinds import STEP_KINDS
 from feedbax.contracts.store_closure import StoreClosureRef, read_store_closure_ref
 from feedbax.contracts.studio_project import StudioProjectPatchBatch
 from feedbax.host.plan_history import plan_run_key
@@ -31,13 +35,6 @@ from feedbax.web.services.project_plan import admit_run_selection, read_settled_
 from feedbax.web.services.set_authoring import copied_runs
 from feedbax.web.services.trial_scope import preview_stored
 
-type RefusalCode = Literal[
-    "unknown_run", "side_run_kind", "side_run_path", "side_run_is_a_row", "step_changed", "side_run_live",
-    "unknown_side_run",
-]
-
-SIDE_RUN_KINDS = frozenset({"train", "evaluate"})
-"""The kinds of step Duplicate Run copies a run of. An Analyze, Render or Report is cheap and is edited in place."""
 
 
 def side_run_address(step: str, record: str) -> str:
@@ -45,14 +42,9 @@ def side_run_address(step: str, record: str) -> str:
     return plan_run_key("~", step, f"~{record}")
 
 
-class SideRunRefused(Exception):
-    """A side run cannot be launched or changed, for a reason stated on ``path``."""
-
-    def __init__(self, code: RefusalCode, path: str, detail: str) -> None:
-        super().__init__(detail)
-        self.code = code
-        self.path = path
-        self.detail = detail
+def _refused(record: type[Refusal], path: str, detail: str) -> Refused:
+    """A side run that cannot be launched or changed, for a reason stated on ``path``."""
+    return Refused(record(detail=detail, at=Place(path=path)))
 
 
 def stated_patches(patches: Mapping[str, PatchValue]) -> dict[str, Any]:
@@ -70,7 +62,7 @@ def side_run_edit(
     try:
         stored, _, copies = copied_runs(project, plan, key, (row,), patches=stated_patches(patches), regions=regions)
     except ProjectFolderInvalid as error:
-        raise SideRunRefused("unknown_run", f"/runs/{step}@{row}", str(error)) from error
+        raise _refused(UnknownRun, f"/runs/{step}@{row}", str(error)) from error
     return stored, RunKey(key.variant, step, copies[row])
 
 
@@ -128,7 +120,7 @@ class SideRuns:
         key = RunKey(settled.plan.variants[0], record.step, record.row)
         launch = self._prepare(project_id, key, record.patches, note=record.note, revision=None)
         if launch.record.request_id != record.request_id:
-            raise SideRunRefused("step_changed", f"/side-runs/{record.id}", "The step changed since this was launched.")
+            raise _refused(StepChanged, f"/side-runs/{record.id}", "The step changed since this was launched.")
         launch = _Launch(launch.settled, launch.edited, launch.admission, record)
         return record, self._admit(launch, key, token=token, until=until, confirmed=confirmed, actor=actor, again=True)
 
@@ -140,15 +132,15 @@ class SideRuns:
         path = f"/runs/{key.step}@{key.row}"
         for stated in patches:
             if (problem := path_problem(stated)) is not None:
-                raise SideRunRefused("side_run_path", stated, problem)
+                raise _refused(SideRunPath, stated, problem)
         settled = self.folders.read_plan(project_id, revision=revision, steps={at})
         planned = settled.plan.steps.get(at)
         if planned is None or settled.plan.row(key) is None:
-            raise SideRunRefused("unknown_run", path, "No saved run matches the selection.")
-        if planned.kind not in SIDE_RUN_KINDS:
-            raise SideRunRefused("side_run_kind", path, "Only a run of a Train or an Evaluate step runs with changes.")
+            raise _refused(UnknownRun, path, "No saved run matches the selection.")
+        if not STEP_KINDS[planned.kind].side_runs:
+            raise _refused(SideRunKind, path, "Only a run of a Train or an Evaluate step runs with changes.")
         if key.variant != settled.plan.variants[0]:
-            raise SideRunRefused("unknown_run", path, "A run with changes is made in the default variant.")
+            raise _refused(UnknownRun, path, "A run with changes is made in the default variant.")
         project = self.folders.read_authored_snapshot(project_id, revision=settled.revision).project
         _, copy = side_run_edit(project, settled.plan, key.step, key.row, patches, regions=self.folders.regions)
         edit = _plan_edit(key.variant, key.step, key.row, patches, self.folders.regions)
@@ -161,16 +153,16 @@ class SideRuns:
         if problem is None and row is not None and row.problems:
             problem = row.problems[0].path, row.problems[0].detail
         if problem is not None:
-            raise SideRunRefused("side_run_path", _stated_path(problem[0], problem[1], patches), problem[1])
+            raise _refused(SideRunPath, _stated_path(problem[0], problem[1], patches), problem[1])
         if not isinstance(row, PlannedRun):
-            raise SideRunRefused("side_run_path", path, "The changes leave this run nothing to run.")
+            raise _refused(SideRunPath, path, "The changes leave this run nothing to run.")
         same = next((
             other for other in edited.plan.runs
             if other.key != copy and (other.key.variant, other.key.step) == at and other.request_id == row.request_id
         ), None)
         if same is not None:
-            raise SideRunRefused(
-                "side_run_is_a_row", f"/runs/{same.key.step}@{same.key.row}",
+            raise _refused(
+                SideRunIsARow, f"/runs/{same.key.step}@{same.key.row}",
                 f"These changes give the request of {same.name}, a run the step already has.",
             )
         record = SideRunRecord(
@@ -231,7 +223,7 @@ class SideRuns:
         record = self._read(store, f"{scope}/{names[0]}") if len(names) == 1 else None
         if record is None:
             detail = "matches more than one side run" if len(names) > 1 else "names no side run of this project"
-            raise SideRunRefused("unknown_side_run", f"/side-runs/{record_id}", f"{record_id} {detail}.")
+            raise _refused(UnknownSideRun, f"/side-runs/{record_id}", f"{record_id} {detail}.")
         return record
 
     def listing(self, project_id: str, step: str | None = None) -> list[StudioSideRun]:
@@ -273,8 +265,8 @@ class SideRuns:
         variant = settled.plan.variants[0]
         settled = self.folders.read_plan(project_id, revision=text.revision, steps={(variant, record.step)})
         if settled.plan.row(RunKey(variant, record.step, record.row)) is None:
-            raise SideRunRefused(
-                "unknown_run", f"/side-runs/{record.id}", "The run this was launched from is no longer in the step.",
+            raise _refused(
+                UnknownRun, f"/side-runs/{record.id}", "The run this was launched from is no longer in the step.",
             )
         stored, copy = side_run_edit(
             text.project, settled.plan, record.step, record.row, record.patches, regions=self.folders.regions,
@@ -302,7 +294,7 @@ class SideRuns:
             addresses={side_run_address(record.step, record.id)}, project_root=text.root,
         )
         if any(attempt.status in _LIVE for rows in attempts.by_address.values() for attempt in rows):
-            raise SideRunRefused("side_run_live", f"/side-runs/{record.id}", "Stop the side run first.")
+            raise _refused(SideRunLive, f"/side-runs/{record.id}", "Stop the side run first.")
         self._remove(store, f"{scope}/{record.id}")
 
     def _store(self, project_id: str) -> tuple[ImmutableArtifactBlobProvider, str]:

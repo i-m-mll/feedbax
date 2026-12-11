@@ -223,7 +223,7 @@ def test_reads_return_while_another_process_holds_the_store_lock(tmp_path):
     """Caught: every reader queued behind a collection that held the lock across a 60 s download."""
     from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
     from feedbax.persistence.effective_success import SuccessView, run_ref_name, terminal_train_subject
-    from feedbax.persistence.train_job import read_held_lineage, read_train_job
+    from feedbax.persistence.train_job import held_train_attempt, read_train_job
 
     store = ImmutableArtifactBlobProvider(tmp_path)
     run = "train:" + "a" * 64
@@ -238,7 +238,7 @@ def test_reads_return_while_another_process_holds_the_store_lock(tmp_path):
         assert terminal_train_subject(store, run, read=lambda found, _run, _product: found) == receipt
         with pytest.raises(FileNotFoundError, match="No collected checkpoint"):
             read_train_job(store, "attempt")
-        assert read_held_lineage(store, "train:" + "b" * 64) == ()
+        assert held_train_attempt(store, "train:" + "b" * 64) is None
 
     with lock_held_elsewhere(store), ThreadPoolExecutor(max_workers=1) as executor:
         executor.submit(reads).result(timeout=HANG_SECONDS)

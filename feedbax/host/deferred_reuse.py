@@ -150,7 +150,7 @@ class DeferredAdmissions:
             placement = self.store._place_evaluation(job, source, selection, occupied if occupied is not None else set())
             data.update(placement=placement["location"], placement_detail=placement)
             self.db.execute("UPDATE jobs SET data=? WHERE id=?", (json.dumps(data), row["id"]))
-            self.store.append(row, PLACEMENT_EVENT, placement)
+            self.store.append(row, PLACEMENT_EVENT, {})
 
     @inspect_without_recording()
     def settle(self) -> None:

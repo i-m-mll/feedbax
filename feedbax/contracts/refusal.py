@@ -128,6 +128,10 @@ def _slot_kind(annotation: Any, metadata: list[Any]) -> SlotKind | None:
         return "run"
     if isinstance(annotation, type) and issubclass(annotation, BaseModel) and not issubclass(annotation, Refusal):
         return "record"
+    if get_origin(annotation) in (Union, UnionType) and all(
+        _slot_kind(member, []) == "record" for member in get_args(annotation)
+    ):
+        return "record"
     return None
 
 
@@ -701,6 +705,18 @@ class RevisionChanged(
 
 class RunsUnconfirmed(Refusal, code="runs_unconfirmed", text="Confirm the long runs {runs} to start them."):
     runs: tuple[ModelProductKey, ...]
+
+
+class TrialViewUnavailable(
+    Refusal, code="trial_view_unavailable", text="The trial view changed; read it again.", kind="conflict",
+):
+    """The trial authoring view a menu was asked of is no longer held."""
+
+
+class ModelEditRefusal(Refusal, code="model_edit_refused", text="{detail}"):
+    """A Model edit that cannot be applied; ``at.part`` is the Model and the element refused."""
+
+    detail: ServerText
 
 
 # A side run that cannot be launched or changed; ``at.path`` is what was refused.

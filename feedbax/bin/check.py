@@ -53,7 +53,7 @@ def run(args: argparse.Namespace, output: CommandOutput) -> int:
     from feedbax.contracts.project_io import locate_text_project, read_text_project_snapshot
     from feedbax.contracts.store_check import AttemptScope, CheckResult, ProjectScope, StoreScope
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-    from feedbax.contracts.refusal import Refused, RevisionChanged, StoreCheckRefused
+    from feedbax.contracts.refusal import Refused, StoreCheckRefused
     from feedbax.persistence.store_check import check_store, recorded_damage
     from feedbax.web.families import family_refused
 
@@ -75,14 +75,12 @@ def run(args: argparse.Namespace, output: CommandOutput) -> int:
         raise (family_refused(error) or Refused(StoreCheckRefused(detail=str(error)))) from error
 
     if args.fix_declaration:
-        from feedbax.project_folder import ProjectRevisionConflict, resave_project_declaration
+        from feedbax.project_folder import resave_project_declaration
 
         try:
             updated = resave_project_declaration(project)
         except OSError as error:
             raise file_unavailable(error, project.root / project.declaration) from error
-        except ProjectRevisionConflict as error:
-            raise Refused(RevisionChanged(current=error.current, resource=error.resource)) from error
         if updated is not project:
             output.write(f"Re-saved {project.declaration}")
         project = updated

@@ -11,9 +11,10 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 from feedbax.contracts.execution_target import HostRuntime
+from feedbax.host import logs
 from feedbax.host.io import OWNER_ENV, decode_line, encode, private_directory, socket_path
 from feedbax.host.protocol import (
     HANG_SECONDS,
@@ -41,9 +42,6 @@ from feedbax.host.python import python_argv
 from feedbax.host.records import Admission, AdmissionItem, JobsSnapshot, TouchedRequests
 from feedbax.host.source import HostSource
 from feedbax.home import HOST_ROOT_VARIABLE, home_directory
-
-if TYPE_CHECKING:
-    from feedbax.persistence.outputs import HostFacts
 
 
 def default_root() -> Path:
@@ -418,7 +416,7 @@ class HostClient:
             if any(edge.authenticated_completion for edge in job.edges):
                 return True
             request = job.launch.payload.get("canonical_request")
-            return job.launch.payload.get("held") is not None or (
+            return bool(job.launch.payload.get("checkpoints")) or (
                 isinstance(request, dict) and (request.get("terminal") is not None or request.get("held") is not None)
             )
 
@@ -546,23 +544,12 @@ class HostClient:
             manifest_root=manifest_root, request=request,
         ))
 
-    def train_facts(
-        self, *, project: str, manifest_root: str, requests: Sequence[str],
-    ) -> tuple["HostFacts", frozenset[str]]:
-        """What the Host says of each Train request in a project's Store, for the resolver, and the requests whose
-        newest attempt can resume."""
-        from feedbax.persistence.outputs import HostFacts, HostJob
-
-        answer = cast(dict[str, dict], self._call(
-            "train_facts", project=project, manifest_root=manifest_root, requests=list(requests),
+    def output_facts(self, *, project: str, manifest_root: str, requests: Sequence[str]) -> JsonObject:
+        """What the Host says of each of ``requests`` (`feedbax.persistence.outputs.HostFacts`, as JSON): its live job
+        and the updates it will save, and its newest attempt."""
+        return cast(JsonObject, self._call(
+            "output_facts", project=project, manifest_root=manifest_root, requests=list(requests),
         ))
-        return HostFacts(
-            jobs={
-                request: HostJob(fact["job"]["id"], None if (produces := fact["job"]["produces"]) is None else tuple(produces))
-                for request, fact in answer.items() if fact["job"] is not None
-            },
-            attempts={request: fact["attempt"] for request, fact in answer.items() if fact["attempt"] is not None},
-        ), frozenset(request for request, fact in answer.items() if fact["resumable"])
 
     def stopped_checkpoint(self, job_id: str, *, project: str, manifest_root: str) -> int | None:
         return cast(int | None, self._call(
@@ -573,6 +560,13 @@ class HostClient:
         """The latest frame of a Train attempt or of the nearest attempt it continues: `job_id` (the attempt that made
         it), `completed_updates` and `trajectory`. None when none has one."""
         return cast(JsonObject | None, self._call("job_frame", job_id=job_id))
+
+    def job_log(self, job_id: str, *, start: int | None = None, limit: int = logs.LIMIT, wait: float = 0) -> logs.LogPart:
+        """At most `limit` bytes of a job's log over its deliveries, as `{text, start, end}` byte offsets: with no
+        `start` its last lines, else from `start`, waiting up to `wait` seconds for it to grow past `start`."""
+        return cast(logs.LogPart, self._call(
+            "job_log", job_id=job_id, start=start, limit=limit, wait=wait, timeout=wait + HANG_SECONDS,
+        ))
 
     def checkpoint_for_export(self, *, job_id: str, project: str, manifest_root: str, update: int) -> JsonObject | None:
         return cast(JsonObject | None, self._call(

@@ -12,6 +12,7 @@ from feedbax.contracts.identity import content_key
 from feedbax.contracts.base import StrictModel, diagnostic_detail
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.contracts.member_family import FamilyProblem, StoredNamedFamilyMember, expand_members
+from feedbax.contracts.step_kinds import STEP_KINDS
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.project import (
     DifferenceNotApplied, Document, EditDifferences, LoadedModelDocument, Payload, Project, RemoveDocumentValue,
@@ -389,7 +390,7 @@ def trial_model_path(payload: Payload) -> tuple[str, ...]:
 
 def sets_offered(project: Project, step: str) -> tuple[str, ...]:
     """The Sets that fit a Train, Evaluate or Synthesize step: every change of every entry applies to its Model."""
-    if project.steps[step].kind not in ("train", "evaluate", "synthesize"):
+    if not STEP_KINDS[project.steps[step].kind].sets_across_runs:
         return ()
     model = readable_step_model(project, step)
     offered = []

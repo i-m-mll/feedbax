@@ -34,15 +34,14 @@ import { useSetProjectionOn } from './set/SetView';
 import type { DrawerSections } from '@/features/projectWindow/DrawerForms';
 import type { ConfirmRunRemoval } from './runRemoval';
 import type { AskStore } from './storeChoice';
-import { modelDocumentSchemaId } from '@/generated/studioContracts';
+import { modelDocumentSchemaId, stepKinds, type StepKind } from '@/generated/studioContracts';
 import { elementKey, isModelAddress, selectedElement, type ElementAddress, type ElementSelectionStore } from '@/features/projectWindow/elementSelection';
 import { useStore } from 'zustand';
 import { shownReplicate, usePlayhead, type PlayheadStore, type TrialClock, type TrialShowing } from '@/components/timeline/trialClock';
 import { problemPackage, studioProblemDetail } from '@/components/activity/studioVocabulary';
 
 type DetailName = 'model' | 'scene';
-/** A step kind whose product is a model it determines from its authored Model. */
-const producesModel = (kind: string | undefined) => kind === 'train' || kind === 'synthesize';
+const producesModel = (kind: StepKind | undefined) => !!kind && stepKinds[kind].produces_model;
 
 export type StoredModel = { id: string; value: StoredModelDocument };
 

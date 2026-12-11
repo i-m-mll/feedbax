@@ -29,9 +29,9 @@ import { ValueField } from '@/components/values/ValueField';
 import type { PlanStepView } from '@/features/pipeline/planView';
 import { Drawer, DrawerSection, type DrawerSections } from '@/features/projectWindow/DrawerForms';
 import type { ProjectWindowViewRegion } from '@/features/projectWindow/ProjectWindow';
-import type {
-  AuthoredExpressionValue, Project, StoredVariable, StudioSetChange, StudioSetMember, StudioSetVariable, StudioSetView,
-  StudioSavedTrainKey, StudioSetViewEntry, StudioTrialReset,
+import {
+  stepKinds, type AuthoredExpressionValue, type Project, type StoredVariable, type StudioSetChange, type StudioSetMember,
+  type StudioSetVariable, type StudioSetView, type StudioSavedTrainKey, type StudioSetViewEntry, type StudioTrialReset,
 } from '@/generated/studioContracts';
 import { StudioName, studioLabel } from '@/help/StudioName';
 import { FamilyCount } from '../FamilyOver';
@@ -166,7 +166,7 @@ function SetHeader({ model }: { model: SetViewModel }) {
   const uses = stepSetUses(step).filter(({ set }) => set === shown.set);
   const edits = setEdits(model);
   const settle = (made: Made) => { void made.then(setRefusal); };
-  const trials = step.kind === 'train' || step.kind === 'evaluate';
+  const trials = stepKinds[step.kind].sets_in_trials;
   return <span className="flex min-w-0 items-center gap-2">
     <InlineEdit value={label} editing={renaming} onEditingChange={setRenaming} aria-label={studioAccessibleName('rename', label)}
       className="min-w-0 font-medium"

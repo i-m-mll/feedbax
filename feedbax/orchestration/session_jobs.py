@@ -24,7 +24,8 @@ from feedbax.contracts.request_refs import RequestId
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.host.client import HostClient
 from feedbax.host.plan_history import plan_run_key
-from feedbax.host.protocol import LIVE_STATES, Event, EventPage, HostError, StopMode
+from feedbax.host import logs as host_logs
+from feedbax.host.protocol import LIVE_STATES, EventPage, HostCursor, HostError, StopMode
 from feedbax.host.records import JobsSnapshot
 from feedbax.jobs import JobConflict, JobService, attempt_evidence, take_custody
 from feedbax.orchestration.session import (
@@ -607,28 +608,41 @@ class SessionJobs:
         return 0, None
 
     def poll(self, *, limit: int = 256, wait: float = 0) -> EventPage:
-        """Mirror a bounded batch and its high-water mark in one commit."""
+        """Mirror a bounded batch and its high-water mark in one commit, with the latest frame of each job that has a
+        `frame` notice in the batch and the new part of the log of each job live or with a notice in it."""
         observed = self._observation()
         stream = self._check_stream(observed)
-        before = {"instance": stream, "position": observed[1] if observed is not None else 0}
+        before: HostCursor = {"instance": stream, "position": observed[1] if observed is not None else 0}
         page = self.host.events(before, limit=limit, wait=wait)
         if "read_again" in page:
             raise SessionError("The venue Host event stream no longer matches the saved cursor.")
         snapshot = self.host.jobs_snapshot(include_launch=True)
-        self._record_observation(observed, stream, page["cursor"]["position"], snapshot, page["events"])
+        noticed = {event["job_id"] for event in page["events"]}
+        framed = {event["job_id"] for event in page["events"] if event["kind"] == "frame"}
+        live = {str(row["id"]) for row in snapshot["jobs"] if row["state"] in LIVE_STATES}
+        frames = {job: frame for job in sorted(framed) if (frame := self.host.job_frame(job)) is not None}
+        ends = self.history.log_ends(self.session_id)
+        logs = {job: self._log_after(job, ends.get(job)) for job in sorted(noticed | live)}
+        self.history.record(
+            self.session_id, observed, stream, page["cursor"]["position"], snapshot, page["events"],
+            frames=frames, logs=logs,
+        )
         return page
+
+    def _log_after(self, job: str, end: int | None) -> host_logs.LogPart:
+        """The part of ``job``'s log after ``end``; its last lines when none is kept, or when more was printed
+        since ``end`` than one read returns."""
+        if end is not None:
+            part = self.host.job_log(job, start=end)
+            if part["end"] - part["start"] < host_logs.LIMIT - 3:
+                return part
+        return self.host.job_log(job)
 
     def _check_stream(self, observed: tuple[str, int, JobsSnapshot] | None) -> str:
         stream = self.host.ping().get("stream_id")
         if not isinstance(stream, str) or (observed is not None and observed[0] != stream):
             raise SessionError("The venue Host no longer matches the saved event stream.")
         return stream
-
-    def _record_observation(
-        self, observed: tuple[str, int, JobsSnapshot] | None, stream: str, cursor: int,
-        snapshot: JobsSnapshot, events: Sequence[Event],
-    ) -> None:
-        self.history.record(self.session_id, observed, stream, cursor, snapshot, events)
 
     def collect_delegated(
         self, *, project: str, store: Path, pending: Mapping[str, str],

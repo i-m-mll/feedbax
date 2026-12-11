@@ -19,7 +19,7 @@ from feedbax.host.job_completion import verify_bound_training_completion
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.canonical_train import StoredTrainBinding
 from feedbax.web.app import create_app
-from feedbax.web.services.project_folder import ProjectRevisionConflict
+from feedbax.contracts.refusal import Refused
 from tests.support.application_registry import application_regions
 from tests.support.checked_runs import whole_train_runs
 from tests.support.host import admit, run_job, token, wait_until, stream_start
@@ -381,7 +381,7 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(inline_host,
             "patches": [{"op": "replace", "path": "/base/inline/seed", "value": authored["seed"] + 2}],
         })
         assert edit.status_code == 200, edit.text
-        with pytest.raises(ProjectRevisionConflict):
+        with pytest.raises(Refused, match="changed before this edit"):
             read()
         updated = service.read("reach", revision=edit.json()["revision"], source_runs=selection)
         assert updated.settled.revision == edit.json()["revision"]

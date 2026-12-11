@@ -278,48 +278,31 @@ def hold_train_job(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry) -
         name = _held_ref(entry.request.id)
         current = store.read_ref(name)
         if current is not None:
-            lineage = read_held_lineage(store, entry.request.id)
+            lineage = train_lineage(store, entry.request.id, held_train_attempt(store, entry.request.id))
             if entry.attempt in (held.attempt for held in lineage[1:]):
                 return
         if not store.compare_and_swap_ref(name, expected=current, replacement=closure):
             raise ValueError(f"Held Train progress changed during collection: {name}")
 
 
-def _closure_entry(store: ImmutableArtifactBlobProvider, raw: dict) -> TrainJobEntry:
-    closure = read_store_closure_ref(raw)
-    entry = TrainJobEntry.model_validate_json(store.get_object(_entry_ref(closure, None)))
-    return _read_entry(store, closure, entry.attempt, expected=None)
-
-
-def read_held_lineage(store: ImmutableArtifactBlobProvider, request: str) -> tuple[TrainJobEntry, ...]:
-    """The newest collected attempt's entry for a Train request, then the held entries of the attempts it continues.
-
-    Empty when nothing is held. The cost follows the length of the lineage, not the Store.
-    """
+def train_lineage(store: ImmutableArtifactBlobProvider, request: str, attempt: str | None) -> tuple[TrainJobEntry, ...]:
+    """The entries of ``attempt`` and of each attempt it continues, newest first, as far as the Store holds them."""
     from feedbax.persistence.canonical_train import StoredTrainBinding
 
-    def section() -> tuple[dict[str, dict | None], list[TrainJobEntry]]:
-        refs = {_held_ref(request): (raw := store.read_ref(_held_ref(request)))}
-        if raw is None:
-            return refs, []
-        lineage = [_closure_entry(store, raw)]
-        while (prior := StoredTrainBinding.model_validate_json(
-            store.get_object(lineage[-1].binding),
-        ).collected_resume) is not None:
-            refs[_job_ref(prior)] = raw = store.read_ref(_job_ref(prior))
-            if raw is None:
-                break
-            lineage.append(_closure_entry(store, raw))
-        return refs, lineage
-
-    while True:
-        refs, lineage = store.read_section(section)
-        if all(store.read_ref(name) == value for name, value in refs.items()):
+    lineage = []
+    while attempt is not None:
+        try:
+            entry = read_named_train_job(store, attempt)
+        except FileNotFoundError:
             break
-    if any(entry.request.id != request for entry in lineage):
-        raise ValueError("Held Train progress names a different request")
+        if entry.request.id != request:
+            raise ValueError("A Train attempt's entry names a different request")
+        binding = StoredTrainBinding.model_validate_json(store.get_object(entry.binding))
+        if binding.request_id != request:
+            raise ValueError("A Train attempt's binding names a different request")
+        lineage.append(entry)
+        attempt = binding.collected_resume or (binding.resume.run_id if binding.resume is not None else None)
     return tuple(lineage)
-
 
 def _entry_ref(closure: StoreClosureRef, expected: ContentObjectRef | None) -> ContentObjectRef:
     ref = closure.roots[0]

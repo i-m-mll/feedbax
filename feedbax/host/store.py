@@ -24,7 +24,9 @@ from feedbax.contracts.refusal import ProducerEndedWithout, ProducerHasNoResult,
 from feedbax.contracts.execution_target import SessionTarget, attempt_target
 from feedbax.contracts.live_evaluate import LIVE_EVALUATE_POINT
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
-from feedbax.contracts.request_refs import BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, is_synthesized_model_product
+from feedbax.contracts.request_refs import (
+    BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, UpdateSeriesMember, is_synthesized_model_product,
+)
 from feedbax.contracts.validation_placement import ValidationPlacement
 from feedbax.host import ladder, live_evaluate
 from feedbax.persistence.best_selection import BestMetricUnavailable, completion_score, ranked_requests
@@ -46,7 +48,6 @@ from feedbax.persistence.store_damage import inspect_without_recording
 
 if TYPE_CHECKING:
     from feedbax.persistence.effective_success import SuccessView
-    from feedbax.persistence.outputs import HostFacts
     from feedbax.persistence.train_job import TrainJobCheckpoint, TrainJobEntry
 
 
@@ -89,8 +90,6 @@ CREATE TABLE jobs (
     worker_pid INTEGER,
     worker_token TEXT,
     event_offset INTEGER NOT NULL DEFAULT 0,
-    stdout_offset INTEGER NOT NULL DEFAULT 0,
-    stderr_offset INTEGER NOT NULL DEFAULT 0,
     unsatisfied_edges INTEGER NOT NULL DEFAULT 0,
     store_id TEXT,
     preexisting_collision INTEGER NOT NULL DEFAULT 0,
@@ -143,7 +142,7 @@ CREATE TABLE events (
     time REAL NOT NULL
 );
 CREATE INDEX project_event_cursor ON events(project, cursor);
-CREATE INDEX job_event_kind ON events(job, kind, cursor);
+CREATE INDEX job_event_cursor ON events(job, cursor);
 CREATE TABLE submissions (
     id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, response TEXT NOT NULL
 );
@@ -594,7 +593,7 @@ class Store:
         reused = outcome["outcome"] == "reused"
         if not reused:
             self.deferred.discard(row["id"])
-        self.append(row, "reused" if reused else "terminal", outcome, now)
+        self.append(row, "reused" if reused else "terminal", {"outcome": outcome["outcome"]}, now)
         if outcome["outcome"] in {"succeeded", "reused"}:
             self.db.execute(
                 "UPDATE edges SET satisfied=1 WHERE parent=? AND publication='' AND NOT authenticated_completion",
@@ -631,6 +630,7 @@ class Store:
                 "UPDATE jobs SET binding_sha256=? WHERE id=? AND binding_sha256 IS NULL", (digest, job_id),
             ).rowcount and self.db.execute("SELECT binding_sha256 FROM jobs WHERE id=?", (job_id,)).fetchone()[0] != digest:
                 raise ValueError("The job reported a second, different binding.")
+            data = {}
         elif kind == "publication":
             if self.get(job_id)["state"] in TERMINAL_STATES:
                 return
@@ -645,7 +645,7 @@ class Store:
             if custody is not None and (product is None or custody.get("pointer") != product["checkpoint"]):
                 raise ValueError("Checkpoint custody differs from its published checkpoint")
             self.db.execute(
-                "INSERT INTO publications VALUES (?,?,?,?)", (job_id, key, self.append(row, kind, data), dump(data)),
+                "INSERT INTO publications VALUES (?,?,?,?)", (job_id, key, self.append(row, kind, {"key": key}), dump(data)),
             )
             self.db.execute(
                 "UPDATE edges SET satisfied=1 WHERE parent=? AND publication=?", (job_id, key)
@@ -969,7 +969,7 @@ class Store:
             )
             recorded = self.get(job["id"])
             assert recorded is not None
-            self.append(recorded, "terminal", outcome)
+            self.append(recorded, "terminal", {"outcome": outcome["outcome"]})
 
     def _is_managed_launch(self, row: sqlite3.Row, entrypoint: str) -> bool:
         launch = json.loads(row["launch"])
@@ -1361,7 +1361,8 @@ class Store:
                     best = isinstance(checkpoint, dict) and checkpoint.get("kind") == "best_rank"
                     start = canonical_request.get("start") if canonical_request is not None and not evaluate else None
                     terminal = canonical_request.get("terminal") if evaluate else None
-                    held = canonical_request.get("held") if evaluate else payload.get("held") if light else None
+                    held = canonical_request.get("held") if evaluate else None
+                    admitted = payload.get("checkpoints") if light else None
                     initial = canonical_request.get("initial_model") if evaluate else None
                     synthesized = canonical_request.get("model") if evaluate else None
                     if synthesized is not None:
@@ -1442,22 +1443,33 @@ class Store:
                                 "reason": f"{input_path}: {error}",
                             })
                             continue
-                    elif held is not None:
+                    elif held is not None or admitted:
+                        from feedbax.contracts.effective_success import BoundMember, HeldTrainSubject
                         from feedbax.persistence.checkpoint_publication import read_retained_checkpoint
 
                         try:
-                            pin = HeldTrainSubject.model_validate(held)
+                            if held is not None:
+                                pin = HeldTrainSubject.model_validate(held)
+                                producer, publications = pin.producer, pin.checkpoints
+                            else:
+                                sources = [BoundMember.model_validate(item).checkpoint_model for item in admitted]
+                                if any(source is None or source.producer != sources[0].producer for source in sources):
+                                    raise ValueError("Admitted Train checkpoints name no single Train.")
+                                producer = sources[0].producer
+                                publications = tuple(source.publication for source in sources)
+                            updates = tuple(publication.pointer.completed_updates for publication in publications)
                             if (
                                 not allow_completion or job["continues"] is not None
                                 or any(edge.get("authenticated_completion") for edge in job["edges"])
                                 or (evaluate and job["edges"])
-                                or selected is None or pin.producer.id != checkpoint.get("request_id")
-                                or not _held_selects(pin, selected)
+                                or selected is None or producer.id != checkpoint.get("request_id")
+                                or updates != tuple(update for update in selected.coordinates if update in updates)
+                                or (updates != selected.coordinates and (held is not None or not payload.get("closure")))
                             ):
                                 raise ValueError("Held Train checkpoints are pinned without a checkpoint edge.")
                             store = self._success_view(payload["manifest_root"]).store
-                            for publication in pin.checkpoints:
-                                read_retained_checkpoint(store, publication, pin.producer)
+                            for publication in publications:
+                                read_retained_checkpoint(store, publication, producer)
                         except (OSError, TypeError, ValueError, KeyError) as error:
                             results.append({
                                 "run_key": run_key, "job_id": None, "disposition": "rejected",
@@ -1497,7 +1509,8 @@ class Store:
                         raise HostError("invalid_request", f"{input_path}: Evaluate requires a Train subject.")
                     source = None
                     if (
-                        terminal is None and held is None and start is None and not best and checkpoint is not None
+                        terminal is None and held is None and not admitted and start is None and not best
+                        and checkpoint is not None
                         and job["continues"] is None
                     ):
                         edges = [edge for edge in job["edges"] if edge.get("authenticated_completion")]
@@ -1625,7 +1638,7 @@ class Store:
                             for edge in job["edges"]
                         )
                         if placement is not None:
-                            self.append(row, live_evaluate.PLACEMENT_EVENT, placement)
+                            self.append(row, live_evaluate.PLACEMENT_EVENT, {})
                     aliases[job["id"]] = job_id
                     results.append(
                         {
@@ -2143,24 +2156,13 @@ class Store:
         return CurrentCheckpoints(self, self._success_view(manifest_root), project).native_anchor(request)
 
     @inspect_without_recording()
-    def train_facts(self, *, project: str, manifest_root: str, requests: list[str]) -> dict:
-        """What this Host says of each Train request in a project's Store: its live job with the updates it will save,
-        its newest attempt, live or ended, and whether that attempt can resume."""
+    def output_facts(self, *, project: str, manifest_root: str, requests: list[str]) -> dict:
+        """What this Host says of each of ``requests`` in the Store at ``manifest_root``, in `HostFacts`' JSON form."""
         from feedbax.host.current_checkpoints import CurrentCheckpoints
+        from feedbax.persistence.outputs import HostFacts
 
         selection = CurrentCheckpoints(self, self._success_view(manifest_root), project)
-        facts = {}
-        for request in requests:
-            known = selection.host_facts(request)
-            job = known.jobs.get(request)
-            facts[request] = {
-                "job": None if job is None else {
-                    "id": job.id, "produces": None if job.produces is None else list(job.produces),
-                },
-                "attempt": known.attempts.get(request),
-                "resumable": self._resumable(request, known),
-            }
-        return facts
+        return HostFacts.merged(selection.host_facts(request) for request in requests).json()
 
     @inspect_without_recording()
     def _project_checkpoints(
@@ -2554,7 +2556,7 @@ class Store:
                 "UPDATE jobs SET outcome=? WHERE id=?",
                 (dump(outcome | success | {"receipt": outcome["receipt"] | {"manifest_sha256": ref.sha256}}), job),
             )
-            self.append(row, "kept", success)
+            self.append(row, "kept", {})
             self.held.end_hold(row["store_id"], row["request"])
 
     def record_put(self, key: str, value: dict) -> None:
@@ -3047,7 +3049,7 @@ class Store:
             self.evaluation_error(producer, str(error))
             return
         self.db.execute("INSERT INTO evaluation_points VALUES (?,?,?)", (owner["id"], cursor, dump(data)))
-        self.append(owner, LIVE_EVALUATE_POINT, data | {"publication_cursor": cursor})
+        self.append(owner, LIVE_EVALUATE_POINT, {})
 
     def evaluation_error(self, producer: sqlite3.Row, message: str) -> None:
         owner = live_evaluate.assigned_evaluation(self.db, producer, producer["delivery"])
@@ -3148,35 +3150,54 @@ class Store:
         )
         self.append(job, "dependency_bound", binding)
 
-    def _resolve_evaluate_edge(self, job: sqlite3.Row, parent: str, payload: dict) -> None:
-        """Bind an Evaluate's waiting edge through the resolver: the publications of the updates it reads, or its
-        Train's terminal Model; keep waiting while a job of the Train will publish them; else end the Evaluate with
-        the refusal, as `producer_ended_without` when the job it waited on has ended."""
+    def _resolve_checkpoint_edge(self, job: sqlite3.Row, parent: str, payload: dict) -> None:
+        """Bind a reader's waiting edge on a Train through the resolver: an Evaluate's to the publications of the
+        updates it reads or its Train's terminal Model, an Analyze's to its input members. Keep waiting while the
+        Train's lineage can still publish what it reads; else end the reader with the refusal, as
+        `producer_ended_without` when the job it waited on has ended."""
+        from feedbax.contracts.effective_success import exact_model_checkpoint_input
         from feedbax.host.current_checkpoints import CurrentCheckpoints
         from feedbax.persistence.canonical_evaluate import EvaluationRequestBinding
         from feedbax.persistence.outputs import (
-            Bound, Pending, Updates, can_still_publish, checkpoint_pin, checkpoint_read, resolve, series_gaps,
+            Bound, Pending, Read, Updates, can_still_publish, checkpoint_members, checkpoint_pin, checkpoint_read,
+            resolve, series_gaps,
         )
 
+        evaluate = job["request"].startswith("evaluate:")
+        path = "/inputs/subject"
         try:
-            reference = EvaluationRequestBinding.model_validate(payload["canonical_request"]).checkpoint
-            read = checkpoint_read(reference)
-            if read is None:
-                raise ValueError("The Evaluate's waiting input names no Train checkpoint")
             view = self._success_view(payload["manifest_root"])
+            if evaluate:
+                reference = EvaluationRequestBinding.model_validate(payload["canonical_request"]).checkpoint
+                read = checkpoint_read(reference)
+                if read is None:
+                    raise ValueError("The Evaluate's waiting input names no Train checkpoint")
+            else:
+                exact = exact_model_checkpoint_input(view.read_request(RequestObject.model_validate(payload["request"])))
+                if exact is None:
+                    raise ValueError("The Analyze's waiting input names no Train checkpoint")
+                role, member, reference = exact
+                path = f"/inputs/{role}"
+                read = Read(reference.request_id, "checkpoint", Updates(
+                    reference.select.updates if isinstance(reference.select, UpdateSeriesMember)
+                    else (reference.select.batch,)
+                ))
             facts = CurrentCheckpoints(self, view, job["project"]).host_facts(read.producer)
             results = resolve(read, view, facts)
-            pin = checkpoint_pin(read, results, view, gaps=series_gaps(reference))
+            pin = (
+                checkpoint_pin(read, results, view, gaps=series_gaps(reference)) if evaluate
+                else checkpoint_members(
+                    read, results, member.key, view, facts, series=isinstance(reference.select, UpdateSeriesMember),
+                )
+            )
         except (OSError, KeyError, TypeError, ValueError) as error:
             self.finished(job, {"outcome": "blocked", "error": {
-                "code": "dependency_corrupt", "message": str(error), "path": "/inputs/subject",
+                "code": "dependency_corrupt", "message": str(error), "path": path,
             }})
             return
         if isinstance(pin, Pending):
             return
-        if isinstance(pin, UpdateNotSaved | ProducerHasNoResult) and can_still_publish(
-            read, results, view, facts, resumable=self._resumable(read.producer, facts),
-        ):
+        if isinstance(pin, UpdateNotSaved | ProducerHasNoResult) and can_still_publish(read, results, view, facts):
             return
         if isinstance(pin, Refusal):
             producer = self.get(parent)
@@ -3188,31 +3209,28 @@ class Store:
                     )
                     if not isinstance(result, Bound)
                 ))
-            self.finished(job, {"outcome": "blocked", "error": {
-                "code": pin.code, "message": pin.text(), "path": "/inputs/subject",
-            }})
+            self.finished(job, {"outcome": "blocked", "error": {"code": pin.code, "message": pin.text(), "path": path}})
             return
         if isinstance(reference, ConditionalProduct):
             assert isinstance(pin, TerminalTrainSubject)
             if not self._passes_condition(job, payload, reference, pin):
                 return
-        binding = {"held": pin.model_dump(mode="json")} if isinstance(pin, HeldTrainSubject) else {
-            "terminal": pin.model_dump(mode="json"),
-        }
+        match pin:
+            case HeldTrainSubject():
+                binding = {"held": pin.model_dump(mode="json")}
+            case TerminalTrainSubject():
+                binding = {"terminal": pin.model_dump(mode="json")}
+            case (members, closure):
+                binding = {
+                    "checkpoints": [item.model_dump(mode="json") for item in members],
+                    "closure": closure.model_dump(mode="json") if closure is not None else None,
+                }
         self.db.execute(
             """UPDATE edges SET satisfied=1, binding=?
                WHERE job=? AND parent=? AND authenticated_completion AND NOT satisfied""",
             (dump(binding), job["id"], parent),
         )
         self.append(job, "dependency_bound", binding)
-
-    def _resumable(self, request: str, facts: "HostFacts") -> bool:
-        """Whether the newest attempt of the Train ``request`` stopped or was interrupted with a checkpoint to resume
-        from, so its lineage can still publish."""
-        newest = self.get(facts.attempts[request]) if request in facts.attempts else None
-        return newest is not None and newest["state"] in ("stopped", "interrupted") and can_resume_attempt(
-            newest["state"], newest["checkpoint"], newest["delivery"],
-        )
 
     def _passes_condition(
         self, job: sqlite3.Row, payload: dict, reference: ConditionalProduct, pin: TerminalTrainSubject,
@@ -3290,8 +3308,10 @@ class Store:
                         )
                         best_processed.add(job["id"])
                     continue
-                if job["request"].startswith("evaluate:") and json.loads(job["data"]).get("placement") != "live":
-                    self._resolve_evaluate_edge(job, anchor, launch["payload"])
+                if job["request"].startswith("analyze:") or (
+                    job["request"].startswith("evaluate:") and json.loads(job["data"]).get("placement") != "live"
+                ):
+                    self._resolve_checkpoint_edge(job, anchor, launch["payload"])
                     continue
                 try:
                     selection = requested_checkpoint_selection(job["request"], launch)
@@ -3375,15 +3395,23 @@ class Store:
                         raise ValueError("The producer's final metrics do not meet the rule.")
                 except (OSError, TypeError, KeyError, ValueError) as error:
                     raise CompletionFileError(str(error)) from error
-            if "held" in binding:
+            if "held" in binding or "checkpoints" in binding:
+                from feedbax.contracts.effective_success import BoundMember
                 from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
                 from feedbax.persistence.receipt_content import verify_success_content
 
                 try:
-                    pin = HeldTrainSubject.model_validate(binding["held"])
+                    if "held" in binding:
+                        pin = HeldTrainSubject.model_validate(binding["held"])
+                        sources = [(publication, pin.producer) for publication in pin.checkpoints]
+                    else:
+                        evidence = [BoundMember.model_validate(item).checkpoint_model for item in binding["checkpoints"]]
+                        if None in evidence:
+                            raise ValueError("A checkpoint member has no publication")
+                        sources = [(item.publication, item.producer) for item in evidence]
                     store = self._success_view(payload["manifest_root"]).store
-                    for publication in pin.checkpoints:
-                        manifest, _ = read_retained_checkpoint(store, publication, pin.producer)
+                    for publication, producer in sources:
+                        manifest, _ = read_retained_checkpoint(store, publication, producer)
                         verify_success_content(store, model_product(manifest))
                 except (OSError, TypeError, ValueError, KeyError) as error:
                     raise CompletionFileError(str(error)) from error
@@ -3449,12 +3477,3 @@ class Store:
         return self.db.execute(
             f"SELECT * FROM jobs WHERE state IN {ACTIVE} ORDER BY seq"
         ).fetchall()
-
-
-def _held_selects(pin: HeldTrainSubject, selected: CheckpointSelection) -> bool:
-    """Whether held checkpoints are the updates a selection reads, in its order: every one, or for a selection that
-    allows gaps, some of them."""
-    held = tuple(publication.pointer.completed_updates for publication in pin.checkpoints)
-    if not selected.allows_gaps:
-        return held == selected.coordinates
-    return held == tuple(update for update in selected.coordinates if update in set(held))

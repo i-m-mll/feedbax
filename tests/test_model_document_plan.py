@@ -1552,8 +1552,7 @@ def test_an_evaluate_attachment_for_selected_runs_changes_only_their_request(tmp
             "document": "reach-model", "step": "baseline",
             "command": {"operation": {"op": "set_attachment", "difference": difference}},
         } | selection)
-        assert reply.status_code == 200, reply.text
-        return reply.json()["result"]
+        return reply.json()["result"] if reply.status_code == 200 else reply.json()
 
     def requests():
         return {run.key: run.request_id for run in folders.read_plan("nested", revision=None).plan.runs}
@@ -1563,7 +1562,7 @@ def test_an_evaluate_attachment_for_selected_runs_changes_only_their_request(tmp
         address = attachment_address(owner, "condition")
         missing = edit(client, {"op": "add", "after": None, "address": address | {
             "composites": ["wrapper", "controller", "missing"]}, "attachment": attachment})
-        assert missing["status"] == "refused"
+        assert missing["refusals"][0]["code"] == "model_edit_refused", missing
         added = edit(client, {"op": "add", "after": None, "address": address, "attachment": attachment})
         assert added["status"] == "applied", added
         result = requests()

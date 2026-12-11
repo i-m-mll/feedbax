@@ -1,15 +1,16 @@
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useState, type ReactNode } from 'react';
 import {
-  holdResults, keepHeldResults, ReadByStep, recomputeResults, removeKeptResults, resultKeepEdit,
+  holdResults, keepHeldResults, recomputeResults, removeKeptResults, resultKeepEdit,
 } from '@/api/resultKeeping';
+import { ApiRequestError } from '@/api/request';
 import { studioBytes, studioFormat, studioName, studioReason } from '@/components/activity/studioVocabulary';
 import { Button } from '@/components/ui/Button';
 import { Checkbox } from '@/components/ui/Checkbox';
 import { Dialog } from '@/components/ui/Dialog';
 import { FieldRow } from '@/components/ui/FieldRow';
 import type {
-  StudioJobSubmission, StudioKeptResults, StudioPlanElement, StudioPlanStep, StudioSavedLightResult, StudioSavedTrainKey,
+  ReadByHeavyStep, StudioJobSubmission, StudioKeptResults, StudioPlanElement, StudioPlanStep, StudioSavedLightResult, StudioSavedTrainKey,
 } from '@/generated/studioContracts';
 import { StudioName } from '@/help/StudioName';
 import { bindStudioCommand, commandTip, type StudioCommand } from '@/features/projectWindow/studioCommands';
@@ -71,7 +72,9 @@ export async function storeKeep(editor: ProjectEditController, { step, element, 
   const edit = await resultKeepEdit(project, {
     revision, step, element: element ?? null, keep, chosen_steps: [...chosen ?? []],
   }).catch((cause: unknown) => {
-    throw cause instanceof ReadByStep ? new Error(studioReason('readBy', stepLabel(cause.reader))) : cause;
+    const reader = cause instanceof ApiRequestError
+      ? cause.refusals.find((refusal): refusal is ReadByHeavyStep => refusal.code === 'read_by_heavy_step')?.reader.step : undefined;
+    throw reader ? new Error(studioReason('readBy', stepLabel(reader))) : cause;
   });
   const choice = !keep && edit.kept ? await ask(edit.kept) : 'leave';
   if (choice === 'cancel') return;

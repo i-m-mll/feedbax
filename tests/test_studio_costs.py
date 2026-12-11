@@ -1433,7 +1433,8 @@ def _recorded_files(
     client: TestClient, monkeypatch, *, others: int,
 ) -> Iterator[tuple[str, Path, Callable[[], set[tuple[str, str]]], Any]]:
     """The populated project's saved results, as if the run of `evaluate-0` had read the data file `data/recorded.bin`
-    and every other run with a result `others` other data files; with the project's id, the recorded file, the steps
+    and every other run with a result `others` other data files; with the project's id, the recorded file by the name
+    its readers give it, the steps
     whose shares the event connection received since the last call, and the plan. Its runs read no data file, so
     their traces are given the files as they are read."""
     from hashlib import sha256
@@ -1473,7 +1474,7 @@ def _recorded_files(
                 (event.step.variant, event.step.step_id) for event in events() if isinstance(event, StudioPlanStepChecked)
             }
 
-        yield project, (root / "data" / "recorded.bin").resolve(), checked, folder.plan
+        yield project, root / "data" / "recorded.bin", checked, folder.plan
 
 
 def _evaluate_state(client: TestClient, project: str, revision: str) -> str:
@@ -1504,7 +1505,7 @@ def test_a_changed_data_file_checks_again_only_the_rows_that_read_it_and_a_warm_
     }
     for name, (steps, others, checks) in variants.items():
         root = tmp_path / name.replace(" ", "-")
-        with studio(root, steps) as (client, _, revision), _recorded_files(
+        with silent_backend_files(monkeypatch), studio(root, steps) as (client, _, revision), _recorded_files(
             client, monkeypatch, others=others,
         ) as (project, recorded, checked, plan):
             for _ in range(checks):
@@ -2200,7 +2201,7 @@ def test_a_changed_external_file_compiles_only_the_steps_that_read_it_and_a_warm
     from feedbax.contracts.project_io import TextProjectExternalInputs
     from feedbax.file_feed import FileFeed
     from tests.support.project_analyze_plan import _operations
-    from tests.support.project_files import changed
+    from tests.support.project_files import changing
 
     projects = tmp_path / "projects"
     file = _figure_pins(projects, steps, readers, others)
@@ -2230,11 +2231,11 @@ def test_a_changed_external_file_compiles_only_the_steps_that_read_it_and_a_warm
     folders.read_plan("pins", revision=None)
     assert reads == Counter()
 
-    file.write_bytes(file.read_bytes())
-    changed(file)
+    with changing(file):
+        file.write_bytes(file.read_bytes())
     assert computed() == set()
-    file.write_bytes(b"{}")
-    changed(file)
+    with changing(file):
+        file.write_bytes(b"{}")
     assert computed() == reading
     folders.close()
     (kept,) = cache.glob("*/*")
@@ -2467,17 +2468,19 @@ def test_a_run_compiles_and_checks_its_steps_and_what_they_read(run, route, tmp_
         view = ResultView(store)
         receipts = {ref.sha256 for ref in decode_success_index(ImmutableArtifactBlobProvider(store).read_ref(INDEX_REF)).attempts.values()}
         composed: Counter[str] = Counter()
-        with _compiled(composed), _opened(store, monkeypatch) as opened, pytest.raises(Admitted):
+        with _compiled(composed), _opened(store, monkeypatch) as opened:
             if route == "command":
-                run_project_command(
-                    client.app.state, ["run", ".", *selectors, "--start-long"], cwd=tmp_path / NAME, environment={},
-                    stdout=io.StringIO(), stderr=io.StringIO(),
-                )
+                with pytest.raises(Admitted):
+                    run_project_command(
+                        client.app.state, ["run", ".", *selectors, "--start-long"], cwd=tmp_path / NAME,
+                        environment={}, stdout=io.StringIO(), stderr=io.StringIO(),
+                    )
             else:
                 rows = [_row(step) for step in selectors]
-                client.post(f"/api/projects/{project}/train-runs", json={
+                # The window is answered with the defect that admission raised.
+                assert set(client.post(f"/api/projects/{project}/train-runs", json={
                     "revision": revision, "run_keys": rows, "confirmed": rows, "token": "run", "target": "local",
-                })
+                }).json()) == {"defect"}
         settled = client.app.state.project_folders.read_plan(project, revision=revision)
     every = {row.key.step for row in settled.plan.rows}
     assert composed.keys() == locked == (every if closure is None else closure), (composed, locked)

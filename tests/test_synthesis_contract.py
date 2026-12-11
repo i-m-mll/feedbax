@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.request_identity import decode_request, encode_request
+from feedbax.contracts.step_kinds import STEP_KINDS
 from feedbax.contracts.request_specs import SynthesisRequestSpec, TrialDocuments
 from feedbax.contracts.synthesis import SynthesisStepPayload
 from feedbax.web.app import create_app
@@ -19,7 +20,7 @@ def test_served_catalog_offers_synthesis_beside_training_as_a_model_producer(tmp
     method = methods["feedbax.constant_parameters"]
     assert method["settings_schema"]["properties"]["value"]["default"] == 0
     for role in (
-        catalog["step_inputs"]["train"]["checkpoint"], catalog["step_inputs"]["evaluate"]["subject"],
+        STEP_KINDS["train"].inputs["checkpoint"].model_dump(), STEP_KINDS["evaluate"].inputs["subject"].model_dump(),
         catalog["analyze_inputs"]["model"],
     ):
         assert {producer["kind"]: producer["product"] for producer in role["producers"]} == {

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
@@ -23,8 +23,8 @@ from feedbax.contracts.dataset_readers import DatasetInputNames
 from feedbax.contracts.effective_success import (
     Bindings,
     BoundMember,
+    EvaluationClosure,
     ExcludedProduct,
-    HeldTrainSubject,
     LightOrigins,
     NotKeptProduct,
     Products,
@@ -99,8 +99,11 @@ class LightDelivery(StrictModel):
     """The admitted operation or synthesis method; a Figure or Report delivery has none."""
     input_names: dict[str, DatasetInputNames] = Field(default_factory=dict, exclude_if=lambda value: not value)
     """Current printed names by dataset role, for reader diagnostics."""
-    held: HeldTrainSubject | None = Field(default=None, exclude_if=lambda value: value is None)
-    """The exact checkpoint input, pinned from a Train's progress held in the Store."""
+    checkpoints: tuple[BoundMember, ...] = Field(default=(), exclude_if=lambda value: not value)
+    """The exact checkpoint input's saved updates in requested order, bound by admission through the outputs resolver;
+    empty when the input waits on an edge, or the request has none."""
+    closure: EvaluationClosure | None = Field(default=None, exclude_if=lambda value: value is None)
+    """For a series with updates its Train did not save, the evidence that its lineage will not publish them."""
     keep: bool = Field(default=True, exclude_if=lambda keep: keep)
     """False when the Analyze output is not kept: the worker writes it to its scratch and the Host holds it."""
 
@@ -115,6 +118,23 @@ class LightDelivery(StrictModel):
 class LightCompletionBindings(StrictModel):
     bindings: tuple[dict, ...]
     origins: LightOrigins
+
+
+def bound_checkpoints(
+    delivery: LightDelivery, bindings: Sequence[Mapping[str, object]],
+) -> tuple[tuple[BoundMember, ...], EvaluationClosure | None]:
+    """The exact checkpoint input's members and closure: admission's, or else those the Host bound to the input's
+    waiting edge."""
+    if not bindings:
+        return delivery.checkpoints, delivery.closure
+    if delivery.checkpoints or len(bindings) != 1:
+        raise ValueError("Analyze requires one exact checkpoint binding")
+    (binding,) = bindings
+    closure = binding["closure"]
+    return (
+        tuple(BoundMember.model_validate(item) for item in binding["checkpoints"]),
+        EvaluationClosure.model_validate(closure) if closure is not None else None,
+    )
 
 
 _PRODUCTS = TypeAdapter(Products)
@@ -542,9 +562,9 @@ def publish_light_success(
         ordered = tuple(result[name][0] for name in order)
         if any(isinstance(product, NotKeptProduct) for product in ordered) == delivery.keep:
             raise ValueError("The products' custody differs from the delivery's keep setting.")
+        checkpoints, closure = bound_checkpoints(delivery, checkpoint_bindings)
         with bind_managed_inputs(
-            view, delivery.request, origins=exact_origins, checkpoint_bindings=checkpoint_bindings,
-            held=delivery.held,
+            view, delivery.request, origins=exact_origins, checkpoints=checkpoints, closure=closure,
         ) as (_, bindings, excluded):
             if view.attempt_ref(job_id) is None:
                 (root,) = read_active_roots(store, (root_id,))

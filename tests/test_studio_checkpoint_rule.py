@@ -4,6 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from feedbax.contracts.project import Project
+from feedbax.contracts.refusal import Refused
 from feedbax.contracts.project_inputs import StepReference
 from feedbax.contracts.expression_values import UnresolvedValue
 from feedbax.contracts.project_sweep import SUBJECT_CHECKPOINT
@@ -12,7 +13,7 @@ from feedbax.contracts.studio_checkpoint_rule import StudioCheckpointRuleRequest
 from feedbax.web.app import create_app
 from feedbax.web.services.checkpoint_rule import prepare_checkpoint_rule_edit
 from feedbax.web.services.project_folder import (
-    ProjectFolderInvalid, ProjectFolderService, ProjectRevisionConflict, preview_authored_files,
+    ProjectFolderInvalid, ProjectFolderService, preview_authored_files,
 )
 from tests.support.checked_runs import whole_train_runs
 from tests.support.saved_project import save_project
@@ -189,7 +190,7 @@ def test_checkpoint_rule_sweep_keeps_subject_fanout_and_replans_horizons(tmp_pat
         (key.variant, key.step, key.row) for key, run in axis_rows.items()
         if key.step == "baseline" and run.coordinates["replicate"].value_id == "test"
     }
-    with pytest.raises(ProjectRevisionConflict):
+    with pytest.raises(Refused, match="changed before this edit"):
         prepare(after_row, test_row, change | {"rule": "last"}, option.id)
     assert plan().revision == after_row.revision
     chosen = prepare(after_row, test_row, change, option.id)

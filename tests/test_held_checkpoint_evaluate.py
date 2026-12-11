@@ -200,6 +200,7 @@ def test_analyze_reads_a_held_checkpoint_of_a_collected_train(probe, tmp_path):
     probe.document("read-model", "read_weight")
     probe.analyze("held", "read-model", {"at": 2})
     probe.analyze("unheld", "read-model", {"at": 4})
+    probe.analyze("series", "read-model", [{"at": 2}, {"at": 4}])
     reviewed = probe.save()
     by_step = {row.key.step: row for row in reviewed.plan.rows}
     source = ImmutableArtifactBlobProvider(reviewed.store_path)
@@ -264,6 +265,17 @@ def test_analyze_reads_a_held_checkpoint_of_a_collected_train(probe, tmp_path):
         resumed = probe.jobs.resume(train.job_id, token("local-resume"), guards=no_guards)
         terminal(probe.host, resumed.job_id, "succeeded")
         assert held_state() == "current"
+
+        # 8f821c4: update 4, which only the continuation here published, is read through the collected attempt it
+        # resumed, alone and in a series with update 2.
+        for step, weights in (("unheld", [5.0]), ("series", [3.0, 5.0])):
+            item = launch(probe.jobs, local, step, f"local-{step}-after-resume")
+            assert item.disposition == "admitted", item.reason
+            row = terminal(probe.host, item.job_id, "succeeded")
+            receipt = SuccessView(store).read_success(ContentObjectRef.model_validate(row["outcome"]["store_success"])).receipt
+            (product,) = receipt.products["weight"]
+            with open_stored_dataset(store, dataset_member(product)) as data:
+                assert np.asarray(data.data("weight")).ravel().tolist() == pytest.approx(weights)
 
 
 @pytest.mark.real_process("Analyze steps read a collected Train that was resumed to success on another Host.")
@@ -496,8 +508,9 @@ def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machin
     from feedbax.persistence.train_job import (
         held_train_job_ref,
         hold_train_job,
-        read_held_lineage,
+        held_train_attempt,
         read_train_job,
+        train_lineage,
     )
     from feedbax.web.app import create_app
     from feedbax.web.services.project_plan import run_refusals, run_selection
@@ -564,7 +577,7 @@ def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machin
         assert checkpoint["pointer"]["run_id"] == lost.job_id, "update 2 is the lost attempt's checkpoint"
 
         hold_train_job(store, read_train_job(store, lost.job_id))
-        lineage = read_held_lineage(store, by_step["train"].request_id)
+        lineage = train_lineage(store, by_step["train"].request_id, held_train_attempt(store, by_step["train"].request_id))
         assert [entry.attempt for entry in lineage] == [resumed, lost.job_id], "the late entry does not displace its continuation"
 
         validity = service.read("continued", revision=plan.revision).evaluations[by_step["held"].key].result.validity

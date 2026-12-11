@@ -28,7 +28,7 @@ from feedbax.analysis.report_document import PLOTLY_SCRIPT_NAME, REPORT_HTML_NAM
 from feedbax.execution.trial_resolution import evaluation_conditions
 from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.artifact_custody import ContentTreeRef
-from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor
+from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor, ResultNotKept
 from feedbax.contracts.effective_success import (
     NotKeptProduct, ReceiptProduct, Success, read_effective_request, success_content_ref,
 )
@@ -140,7 +140,7 @@ from feedbax.planner.figure_names import dataset_view_names
 from feedbax.planner.plan_requests import run_key
 from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts, trial_labels
 from feedbax.contracts.project_resolution import ProjectDiagnostic, diagnostic_refusal
-from feedbax.contracts.refusal import CannotRunRequest, NotReproducible, Place, Refusal, UndeclaredMetric
+from feedbax.contracts.refusal import CannotRunRequest, NotReproducible, Place, Refusal, Refused, UndeclaredMetric
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.result_address import parse_labels
 from feedbax.contracts.project_sweep import (
@@ -249,15 +249,6 @@ class PlanStatusRow:
     def flattened(self) -> Iterator[PlanStatusRow]:
         yield self
         yield from self.requests
-
-
-class ResultNotKept(Exception):
-    """A values read found an output the Store did not keep and the Host no longer holds; ``descriptor`` is its
-    shape."""
-
-    def __init__(self, descriptor: DatasetDescriptor) -> None:
-        super().__init__("The Store did not keep this output.")
-        self.descriptor = descriptor
 
 
 @dataclass(frozen=True)
@@ -2148,7 +2139,7 @@ class ProjectPlanService:
         self, project: str, revision: str, job_id: str, role: str,
     ) -> Iterator[tuple[Dataset, DatasetDescriptor]]:
         """The product's values, from the Store, or from the Host's custody when the Store did not keep it; an output
-        the Host no longer holds for this Store is `ResultNotKept`."""
+        the Host no longer holds for this Store is refused as `result_not_kept`."""
         saved, product = self._operation_product(project, revision, job_id, role)
         store = saved.store
         if isinstance(product, NotKeptProduct):
@@ -2159,7 +2150,7 @@ class ProjectPlanService:
                 project=settled.project_id, store=settled.store_path, requests={request},
             ).held
             if request not in held:
-                raise ResultNotKept(self.operation_dataset(project, revision, job_id, role))
+                raise Refused(ResultNotKept(descriptor=self.operation_dataset(project, revision, job_id, role)))
             store = ImmutableArtifactBlobProvider(self.jobs.host.root / HELD_DIRECTORY)
         try:
             with open_stored_dataset(store, dataset_member(product)) as dataset:
@@ -2167,7 +2158,7 @@ class ProjectPlanService:
         except FileNotFoundError as error:
             if not isinstance(product, NotKeptProduct):
                 raise JobConflict("The saved operation product could not be authenticated.") from error
-            raise ResultNotKept(self.operation_dataset(project, revision, job_id, role)) from error
+            raise Refused(ResultNotKept(descriptor=self.operation_dataset(project, revision, job_id, role))) from error
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise JobConflict("The saved operation product could not be authenticated.") from error
 

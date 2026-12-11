@@ -10,7 +10,7 @@ import type {
   ModelUndoRequest,
   NamedFileCreation,
   PresentationDocument,
-  StudioAuthoredFileRevisionsUnavailable,
+  FileRevisionUnavailable,
   StudioAuthoredFiles,
   StudioAuthoredFilesRead,
   StudioMemberCommand,
@@ -43,7 +43,7 @@ export interface ProjectEditTransport {
   read: (id: string, signal?: AbortSignal) => Promise<StudioProjectDocument>;
   readFiles: (
     id: string, body: StudioAuthoredFilesRead, signal?: AbortSignal,
-  ) => Promise<StudioAuthoredFiles | StudioAuthoredFileRevisionsUnavailable>;
+  ) => Promise<StudioAuthoredFiles | FileRevisionUnavailable>;
   write: (id: string, body: StudioProjectPatch | StudioProjectPatchBatch, signal?: AbortSignal) => Promise<StudioProjectSnapshot>;
   replay: (id: string, body: StudioProjectReplay, signal?: AbortSignal) => Promise<StudioProjectSnapshot>;
   rename: (id: string, body: StudioProjectRename, signal?: AbortSignal) => Promise<StudioProjectDocument>;
@@ -242,7 +242,7 @@ function authoredFileContent(project: AuthoredProject, { kind, id }: ReplayFile[
   return JSON.stringify(file);
 }
 
-type ReadFiles = (body: StudioAuthoredFilesRead) => Promise<StudioAuthoredFiles | StudioAuthoredFileRevisionsUnavailable>;
+type ReadFiles = (body: StudioAuthoredFilesRead) => Promise<StudioAuthoredFiles | FileRevisionUnavailable>;
 
 /** A file revision an Undo entry restores: the revision whose bytes are read, and the one a replay expects to find. */
 interface ChangedSide {

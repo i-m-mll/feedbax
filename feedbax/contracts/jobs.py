@@ -853,11 +853,6 @@ class StudioSavedTrainRunRequest(StudioSavedMachineQuoteRequest):
     """Run Again: run ``run_keys`` even if their results are current."""
 
 
-class StudioRunRefusal(StrictModel):
-    code: Literal["runs_unconfirmed"]
-    run_keys: list[StudioSavedTrainKey]
-
-
 class StudioMachineQuoteRow(StrictModel):
     key: StudioSavedTrainKey
     label: str
@@ -1375,6 +1370,14 @@ class StudioRunFrame(StrictModel):
     """The frame a run's scene shows; none before its lineage's first."""
 
     frame: StudioJobFrame | None
+
+
+class StudioJobLog(StrictModel):
+    """Part of a job's log over its deliveries: `text` from byte offset `start` to `end`."""
+
+    text: str
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
 
 
 class StudioEventWatermark(StrictModel):

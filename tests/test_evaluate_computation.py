@@ -672,7 +672,7 @@ def test_an_evaluate_reports_its_fraction_from_inside_the_rollout_and_a_blocked_
         log.touch()
         delivery = Delivery(
             job_id="job", input=tmp_path / "input", event_log=log, stop_file=tmp_path / "stop", scratch=tmp_path,
-            stdout=tmp_path / "out", stderr=tmp_path / "err", frame=tmp_path / "frame.json",
+            log=tmp_path / "log", frame=tmp_path / "frame.json",
         )
         with delivering(delivery):
             _ran(kernel.call((prepared.graph,)), limit)

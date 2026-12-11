@@ -1,29 +1,10 @@
-import { ApiRequestError, asApiRequestError, requestJson, requestResponse, sentBody } from '@/api/request';
+import { asApiRequestError, requestJson, requestResponse, sentBody } from '@/api/request';
 import {
-  parseContract, StudioResultKeepingRefusalSchema, type ContractName, type ContractTypeMap, type StudioResultKeepHeldRequest,
+  parseContract, type ContractName, type ContractTypeMap, type StudioResultKeepHeldRequest,
   type StudioRemoveKeptRequest, type StudioResultKeepRequest, type StudioResultRecomputeRequest,
 } from '@/generated/studioContracts';
 
 const keepingPath = (project: string, route: string) => `/api/projects/${encodeURIComponent(project)}/result-keeping/${route}`;
-
-/** Stop Keeping Result refused because the Train or Evaluate step `reader` reads the output. */
-export class ReadByStep extends Error {
-  readonly reader: string;
-
-  constructor(reader: string, detail: string) {
-    super(detail);
-    this.name = 'ReadByStep';
-    this.reader = reader;
-  }
-}
-
-/** Remove Kept Result refused: the results changed since the edit named them, or a live job reads one of them. */
-export class ReleaseRefused extends Error {
-  constructor(detail: string) {
-    super(detail);
-    this.name = 'ReleaseRefused';
-  }
-}
 
 async function post<K extends ContractName, S extends ContractName>(
   path: string, answer: K, sent: { contract: S; body: ContractTypeMap[S] },
@@ -31,11 +12,6 @@ async function post<K extends ContractName, S extends ContractName>(
   try {
     return parseContract(answer, await requestJson(path, { method: 'POST', cache: 'no-store', body: sentBody(sent.contract, sent.body, path) }));
   } catch (error) {
-    const refusal = error instanceof ApiRequestError && error.status === 409
-      ? StudioResultKeepingRefusalSchema.safeParse(error.detail) : undefined;
-    const reader = refusal?.success && refusal.data.code === 'read_by_heavy_step' ? refusal.data.reader ?? undefined : undefined;
-    if (reader && refusal?.success) throw new ReadByStep(reader, refusal.data.detail);
-    if (refusal?.success && refusal.data.code === 'release_refused') throw new ReleaseRefused(refusal.data.detail);
     throw asApiRequestError(error, path);
   }
 }
