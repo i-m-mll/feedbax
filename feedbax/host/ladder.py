@@ -412,19 +412,17 @@ def _step_1(db: sqlite3.Connection) -> None:
 
 
 def _frame_files(db: sqlite3.Connection) -> None:
-    """Keep each job's last frame as the file of its current delivery, and reduce every `frame` event to its notice.
-    The earlier frames, which nothing showed, are dropped."""
+    """Keep each job's last frame as its file in the Host's frames folder, and reduce every `frame` event to its
+    notice. The earlier frames, which nothing showed, are dropped."""
     (database,) = [row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main"]
-    deliveries = Path(database).parent / frames.DELIVERIES
+    directory = Path(database).parent / frames.DIRECTORY
+    directory.mkdir(mode=0o700, exist_ok=True)
     kept = 0
-    for job, delivery, data in db.execute(
-        """SELECT events.job, jobs.delivery, events.data FROM events JOIN jobs ON jobs.id=events.job
-           WHERE events.cursor IN (SELECT max(cursor) FROM events WHERE kind='frame' GROUP BY job)"""
+    for job, data in db.execute(
+        "SELECT job, data FROM events WHERE cursor IN (SELECT max(cursor) FROM events WHERE kind='frame' GROUP BY job)"
     ):
         frame = json.loads(data)
-        directory = deliveries / job / str(delivery)
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        frames.write(directory / frames.FILE, frame["completed_updates"], frame["trajectory"])
+        frames.write(frames.path(directory, job), frame["completed_updates"], frame["trajectory"])
         kept += 1
     reduced = db.execute(
         """UPDATE events SET data=json_object('completed_updates', json_extract(data, '$.completed_updates'))

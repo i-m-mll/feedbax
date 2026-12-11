@@ -180,7 +180,8 @@ class Host:
                 self.lock.close()
                 raise HostError("session_expired", "A watchdog cannot start an expired venue Host.")
         self.address = socket_path(root)
-        self.deliveries = private_directory(root / frames.DELIVERIES)
+        self.deliveries = private_directory(root / "deliveries")
+        self.frames = private_directory(root / frames.DIRECTORY)
         self.worker_root = private_directory(root / "workers")
         self.cache = jax_cache.directory_for_host(root)
         self.executor = executor if executor is not None else ProcessExecutor(self.cache)
@@ -316,7 +317,7 @@ class Host:
             "input": directory / "input.json",
             "stdout": directory / "stdout",
             "stderr": directory / "stderr",
-            "frame": directory / frames.FILE,
+            "frame": frames.path(self.frames, row["id"]),
             "scratch": directory / "scratch",
             "stop_file": directory / "stop",
         }
@@ -1158,7 +1159,7 @@ class Host:
         if op in WRITES:
             return await self._write(op, _WRITERS[op](self, message, fence))
         if op == "job_frame":
-            return await self._read(lambda store: frames.latest(store.db, self.deliveries, **message))
+            return await self._read(lambda store: frames.latest(store.db, self.frames, **message))
         if op in _READS:
             return await self._read(lambda store: getattr(store, op)(**message))
         match op:

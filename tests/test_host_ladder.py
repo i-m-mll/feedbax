@@ -84,16 +84,15 @@ def test_a_database_written_before_the_ladder_reads_as_it_did_and_has_the_schema
         ).binding["checkpoint_selection"]["members"]
         assert members == answers["checkpoint_members"]
         assert {job: host.completion_bindings(job) for job in answers["completion_bindings"]} == answers["completion_bindings"]
-        deliveries = database.parent / frames.DELIVERIES
+        directory = database.parent / frames.DIRECTORY
         producer, resumed = answers["producer"], answers["resumed"]
         assert set(last_frames) == {producer, resumed}
         for job in (producer, resumed):
-            assert frames.latest(host.db, deliveries, job) == {"job_id": job, **last_frames[job]}
-        assert frames.latest(host.db, deliveries, answers["ordinary"]) is None
+            assert frames.latest(host.db, directory, job) == {"job_id": job, **last_frames[job]}
+        assert frames.latest(host.db, directory, answers["ordinary"]) is None
         assert not host.db.execute("SELECT 1 FROM events WHERE kind='frame' AND data LIKE '%trajectory%'").fetchall()
-        (resumed_frame,) = (deliveries / resumed).glob(f"*/{frames.FILE}")
-        resumed_frame.unlink()
-        assert frames.latest(host.db, deliveries, resumed) == {"job_id": producer, **last_frames[producer]}
+        frames.path(directory, resumed).unlink()
+        assert frames.latest(host.db, directory, resumed) == {"job_id": producer, **last_frames[producer]}
         converted = _schema(host.db)
     new = Store(tmp_path / "new.sqlite")
     with closing(new.db):
