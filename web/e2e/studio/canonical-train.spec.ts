@@ -18,7 +18,7 @@ import { pick } from './fixtures/controls';
 import { mappedStep, storedStep, submittedFor, trainPlan } from './fixtures/stored';
 import { detailsDrawer, palette, readSaved, runsPanel, windowInspector } from './fixtures/page';
 import { pointedIntervals, metricPlot } from './fixtures/metricPlot';
-import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
+import { refusalText, studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 
 /** What the `observe` fixture reads of a resumed successor's attempts. */
 type Observed = {
@@ -95,8 +95,9 @@ test('Mounted saved Train runs a canonical successor through Jobs', { tag: '@job
   await runButton.click();
   const conflict = await stale;
   expect(conflict.status()).toBe(409);
-  expect(await conflict.json()).toMatchObject({ refusals: [{ code: 'revision_changed', resource: 'project', current: edited!.revision }] });
-  await expect(page.getByText('Project changed before this edit.', { exact: true }).first()).toBeVisible();
+  const { refusals } = await conflict.json();
+  expect(refusals).toMatchObject([{ code: 'revision_changed', resource: 'project', current: edited!.revision }]);
+  await expect(page.getByText(refusalText(refusals[0], () => ''), { exact: true }).first()).toBeVisible();
   const staleJobs = await request.get(`/api/jobs?project=${id}`);
   expect(staleJobs.ok(), await staleJobs.text()).toBe(true);
   expect((await staleJobs.json() as StudioJobSnapshot).jobs).toEqual([]);
