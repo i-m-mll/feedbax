@@ -497,7 +497,25 @@ def _step_3(db: sqlite3.Connection) -> None:
     run_script(db, _FACTS)
 
 
+_STEP_4 = """
+CREATE TABLE session_stream_before AS SELECT * FROM session_stream;
+DROP TABLE session_stream;
+CREATE TABLE session_stream (
+    singleton INTEGER PRIMARY KEY CHECK (singleton=1), session_id TEXT, id TEXT NOT NULL
+);
+INSERT INTO session_stream SELECT singleton, session_id, id FROM session_stream_before;
+DROP TABLE session_stream_before;
+INSERT OR IGNORE INTO session_stream VALUES (1, NULL, lower(hex(randomblob(16))));
+"""
+
+
 def _step_4(db: sqlite3.Connection) -> None:
+    """Give every database a stream id, the instance of its event cursors; a venue's database already has one,
+    bound to its session."""
+    run_script(db, _STEP_4)
+
+
+def _step_5(db: sqlite3.Connection) -> None:
     """Keep each job's last frame as its file in the Host's frames folder, and reduce every `frame` event to its
     notice. The earlier frames, which nothing showed, are dropped."""
     (database,) = [row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main"]
@@ -517,7 +535,7 @@ def _step_4(db: sqlite3.Connection) -> None:
     _log.info("Host database: kept %d frames as files and dropped %d earlier ones.", kept, reduced - kept)
 
 
-STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (_step_1, _step_2, _step_3, _step_4)
+STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (_step_1, _step_2, _step_3, _step_4, _step_5)
 """Step `n` carries a database from version `n - 1` to version `n`."""
 
 VERSION = len(STEPS)

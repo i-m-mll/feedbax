@@ -610,12 +610,12 @@ class SessionJobs:
         """Mirror a bounded batch and its high-water mark in one commit."""
         observed = self._observation()
         stream = self._check_stream(observed)
-        before = observed[1] if observed is not None else 0
+        before = {"instance": stream, "position": observed[1] if observed is not None else 0}
         page = self.host.events(before, limit=limit, wait=wait)
-        if before < page["oldest_cursor"] or not before <= page["cursor"] <= page["head"]:
+        if "read_again" in page:
             raise SessionError("The venue Host event stream no longer matches the saved cursor.")
         snapshot = self.host.jobs_snapshot(include_launch=True)
-        self._record_observation(observed, stream, page["cursor"], snapshot, page["events"])
+        self._record_observation(observed, stream, page["cursor"]["position"], snapshot, page["events"])
         return page
 
     def _check_stream(self, observed: tuple[str, int, JobsSnapshot] | None) -> str:

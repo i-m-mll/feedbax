@@ -23,6 +23,8 @@ from feedbax.host.protocol import (
     WRITES,
     Edge,
     EventPage,
+    HostCursor,
+    ReadAgainPage,
     ShutdownMode,
     Job,
     HostError,
@@ -533,10 +535,10 @@ class HostClient:
         return snapshot
 
     def touched_requests(
-        self, *, project: str, after: int, live_store_id: str | None = None, held_store: str | None = None,
-    ) -> TouchedRequests:
+        self, *, project: str, after: HostCursor, live_store_id: str | None = None, held_store: str | None = None,
+    ) -> TouchedRequests | ReadAgainPage:
         """``held_store`` adds what the Host holds (`feedbax.host.held_outputs.held_state`) for that Store id."""
-        return cast(TouchedRequests, self._call(
+        return cast(TouchedRequests | ReadAgainPage, self._call(
             "touched_requests", start_host=False, project=project, after=after,
             **({"live_store_id": live_store_id} if live_store_id is not None else {}),
             **({"held_store": held_store} if held_store is not None else {}),
@@ -621,16 +623,18 @@ class HostClient:
 
     def events(
         self,
-        after: int = 0,
+        after: HostCursor | None,
         *,
         projects: Sequence[str] = (),
         limit: int = 256,
         wait: float = 0,
         start_host: bool = True,
         background: bool = False,
-    ) -> EventPage:
+    ) -> EventPage | ReadAgainPage:
+        """The events after ``after``, or ``read_again`` with the head when the Host cannot answer from it: it is
+        None, of another Host database, or ahead of the head."""
         return cast(
-            EventPage,
+            EventPage | ReadAgainPage,
             self._call(
                 "events",
                 start_host=start_host,

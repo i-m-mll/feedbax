@@ -498,7 +498,7 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
     assert {name: (saved / name).read_bytes() for name in approved_files} == approved_files
     first = session.poll(limit=1)
     second = reconnected.poll(limit=1)
-    assert second["events"][0]["cursor"] > first["cursor"]
+    assert second["events"][0]["cursor"] > first["cursor"]["position"]
     assert openings.resume(request.id) == submitted
     train_id, evaluate_id = (item.job_id for item in submitted.items)
     venue_rows = reconnected.host.jobs_snapshot(include_launch=True)["jobs"]

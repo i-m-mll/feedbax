@@ -81,7 +81,7 @@ def test_an_opened_folder_has_a_stable_or_separate_origin_and_is_listed_until_re
     nested = _project(other / "nested")
     runtime = Runtime(Path(sys.executable), other, {ENVIRONMENT_VARIABLE: str(other)})
     (other / "pyproject.toml").touch()
-    monkeypatch.setattr("scripts.studio_dev.backend_runtime", lambda path: runtime if path.is_relative_to(other) else STUDIO_RUNTIME)
+    monkeypatch.setattr("scripts.studio_dev.backend_runtime", lambda path, _paths: runtime if path.is_relative_to(other) else STUDIO_RUNTIME)
     starts = []
 
     def start(root, _runtime, _ports):

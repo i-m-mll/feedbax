@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from functools import cache, cached_property
 from itertools import chain, count
@@ -12,6 +12,7 @@ import logging
 from math import isfinite, prod
 import json
 from mimetypes import guess_type
+from pathlib import Path
 from threading import Event, Lock, Thread, current_thread
 from types import MappingProxyType
 from typing import Any, NotRequired, TypedDict
@@ -22,6 +23,7 @@ from pydantic import JsonValue
 from pydantic_core import to_json
 
 from feedbax.contracts.base import StrictModel, diagnostic_detail
+from feedbax.feeds import Cursor
 from feedbax.analysis.report_document import PLOTLY_SCRIPT_NAME, REPORT_HTML_NAME, report_content_security_policy
 from feedbax.execution.trial_resolution import evaluation_conditions
 from feedbax.contracts._request_codec import same_typed_value
@@ -399,7 +401,7 @@ class ProjectPlanRead:
 
     @classmethod
     def without_history(cls, settled: SettledProjectPlan) -> ProjectPlanRead:
-        jobs = PlanJobAttempts(0, {}, host_answered=False)
+        jobs = PlanJobAttempts({}, host_answered=False)
         return cls(
             settled, jobs, {}, _train_history(settled, jobs, ResultView(settled.store_path)), EvaluationRows({}), (), {},
         )
@@ -1561,11 +1563,24 @@ class ProjectPlanService:
         self._closing = Event()
         self._checks: set[Thread] = set()
         self._checks_lock = Lock()
-        self._rechecked: dict[tuple[RequestId, bool], int] = {}
+        self._rechecked: dict[tuple[RequestId, bool], Cursor] = {}
         """By request, and whether its readers were checked too, the cursor of the latest Host event rechecked."""
         self._shown: dict[str, _SessionStructure] = {}
         """By project, the session whose statuses were asked for last: the saved revision's, as a window shows it."""
         folders.on_steps_compiled(self._steps_compiled)
+        self._files_followed = ExitStack()
+        self._files_followed.enter_context(jobs.kept_validity.subscribed(self._files_changed))
+
+    def _files_changed(self, dropped: Mapping[Path, frozenset[RequestId]]) -> None:
+        """Check again the shown steps whose results' kept statuses a changed file dropped, and the steps that read
+        those."""
+        with self._structures_lock:
+            shown = [
+                (project, kept.settled.project_root) for project, kept in self._shown.items() if kept.settled is not None
+            ]
+        for project, root in shown:
+            if requests := dropped.get(root):
+                self.recheck(project, dict.fromkeys(requests), readers=True)
 
     def stop(self) -> None:
         """Start no check or batch from now on. A batch that fails from now on, as one whose Host client has closed
@@ -1576,6 +1591,7 @@ class ProjectPlanService:
         """Stop every check between batches, and wait for its thread to end. Close the Host client between `stop` and
         this, so that a batch waiting on the Host ends."""
         self._closing.set()
+        self._files_followed.close()
         with self._checks_lock:
             threads = tuple(self._checks)
         for thread in threads:
@@ -1669,7 +1685,7 @@ class ProjectPlanService:
             progress.prepared.revision, header.window_map, shares, failed, pending, check.number, progress.order,
         )
 
-    def recheck(self, project_id: str, requests: Mapping[RequestId, int | None], *, readers: bool) -> None:
+    def recheck(self, project_id: str, requests: Mapping[RequestId, Cursor | None], *, readers: bool) -> None:
         """Check again, in the revision of ``project_id`` whose statuses were asked for last, the compiled steps that
         hold one of ``requests`` and, with ``readers``, the steps that read those, transitively.
 
@@ -1680,7 +1696,8 @@ class ProjectPlanService:
         with self._structures_lock:
             fresh = set()
             for request, cursor in requests.items():
-                if cursor is None or self._rechecked.get((request, readers), 0) < cursor:
+                done = self._rechecked.get((request, readers))
+                if cursor is None or done is None or done.instance != cursor.instance or done.position < cursor.position:
                     fresh.add(request)
                     if cursor is not None:
                         self._rechecked[request, readers] = cursor

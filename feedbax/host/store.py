@@ -39,7 +39,7 @@ from feedbax.host.deferred_reuse import DeferredAdmissions
 from feedbax.host.held_outputs import DISMISSED_PREFIX, HELD_DIRECTORY, HeldOutputs, held_state
 from feedbax.persistence.artifact_custody import content_object_relative_path
 from feedbax.host import memory
-from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostError, can_resume_attempt
+from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostCursor, HostError, can_resume_attempt
 from feedbax.host.records import TerminalReuse
 from feedbax.persistence.store_damage import inspect_without_recording
 
@@ -225,8 +225,9 @@ CREATE TABLE viewer_holds (
     PRIMARY KEY (store_id, request)
 );
 CREATE TABLE session_stream (
-    singleton INTEGER PRIMARY KEY CHECK (singleton=1), session_id TEXT NOT NULL, id TEXT NOT NULL
+    singleton INTEGER PRIMARY KEY CHECK (singleton=1), session_id TEXT, id TEXT NOT NULL
 );
+INSERT INTO session_stream VALUES (1, NULL, lower(hex(randomblob(16))));
 """
 """The Host database at `ladder.VERSION`, which a new database is created from."""
 
@@ -391,6 +392,7 @@ class Store:
         self.deferred = DeferredAdmissions(self)
         self.held = HeldOutputs(self.db, path.parent / HELD_DIRECTORY)
         self.scratch = scratch
+        self.instance = self.stream_id()
         self.event_head = self.head()
 
     @classmethod
@@ -403,11 +405,36 @@ class Store:
         store.db = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, isolation_level=None)
         store.db.row_factory = sqlite3.Row
         store.deferred = DeferredAdmissions(store)
+        store.instance = store.stream_id()
         store.event_head = 0
         return store
 
+    def stream_id(self) -> str:
+        """The id of this database's event stream: the instance of every cursor this Host gives."""
+        return self.db.execute("SELECT id FROM session_stream").fetchone()[0]
+
     def head(self) -> int:
         return self.db.execute("SELECT coalesce(max(cursor), 0) FROM events").fetchone()[0]
+
+    def cursor(self) -> HostCursor:
+        return {"instance": self.instance, "position": self.event_head}
+
+    def position(self, cursor: object) -> int | None:
+        """The position of ``cursor`` in this stream, or None when there is none, or it is of another database or
+        ahead of the head, so that the Host cannot say what changed after it."""
+        if cursor is None:
+            return None
+        if (
+            not isinstance(cursor, dict) or cursor.keys() != {"instance", "position"}
+            or not isinstance(cursor["instance"], str) or type(cursor["position"]) is not int or cursor["position"] < 0
+        ):
+            raise HostError("invalid_request", "A Host cursor is an instance and a nonnegative position.")
+        if cursor["instance"] != self.instance or cursor["position"] > self.head():
+            return None
+        return cursor["position"]
+
+    def read_again(self) -> dict:
+        return {"read_again": True, "cursor": self.cursor()}
 
     @contextmanager
     def reading(self) -> Iterator[None]:
@@ -1641,9 +1668,7 @@ class Store:
         checked = [item for item in reused if item.get("checked_through") is not None]
         if not checked:
             return
-        cursors = {item["checked_through"] for item in checked}
-        if any(type(cursor) is not int or cursor < 0 for cursor in cursors):
-            raise HostError("invalid_request", "Admission cursor must be a nonnegative integer.")
+        cursors = {self._admission_position(item["checked_through"]) for item in checked}
         root = require_text((record.get("command") or {}).get("store"), "store")
         project = require_text(record.get("project"), "project")
         try:
@@ -1668,7 +1693,7 @@ class Store:
                 raise HostError("admission_changed", "The current Store receipt changed.")
             if view.attempt_ref(attempt) != ref:
                 raise HostError("admission_changed", "The Store receipt differs from its admitted run.")
-            requests = changed[item["checked_through"]]
+            requests = changed[self._admission_position(item["checked_through"])]
             if requests and self._reads_any(requests, request, attempt, terminal):
                 self._recheck_reuse(view, root, store_id, project, request, ref, terminal, item["checked_through"])
 
@@ -1696,7 +1721,7 @@ class Store:
 
     def _recheck_reuse(
         self, view, root: str, store_id: str | None, project: str, request: str, ref: ContentObjectRef,
-        terminal: TerminalReuse | None, cursor: int,
+        terminal: TerminalReuse | None, cursor: HostCursor,
     ) -> None:
         try:
             receipt = view.read_receipt(ref)
@@ -1746,11 +1771,17 @@ class Store:
         except (OSError, ValueError, KeyError, TypeError) as error:
             raise HostError("admission_changed", str(error)) from error
 
-    def _require_admission_current(self, job: dict | sqlite3.Row, checked_through: int | None) -> None:
+    def _admission_position(self, checked_through: HostCursor) -> int:
+        """The position an admission was decided at; a cursor the Host cannot answer from changed the decision."""
+        position = self.position(checked_through)
+        if position is None:
+            raise HostError("admission_changed", "The Host's event stream is not the one the admission read.")
+        return position
+
+    def _require_admission_current(self, job: dict | sqlite3.Row, checked_through: HostCursor | None) -> None:
         if checked_through is None:
             return
-        if type(checked_through) is not int or checked_through < 0:
-            raise HostError("invalid_request", "Admission cursor must be a nonnegative integer.")
+        checked_through = self._admission_position(checked_through)
         settled = self.db.execute(
             """SELECT 1 FROM events e JOIN jobs j ON j.id=e.job
                WHERE (j.store_id=? OR (j.store_id IS NULL AND e.project=?))
@@ -2057,7 +2088,12 @@ class Store:
             result.append(view)
         return result
 
-    def events(self, after: int, projects: list[str], limit: int) -> dict:
+    def events(self, after: HostCursor, projects: list[str], limit: int) -> dict:
+        """The events after ``after`` of ``projects`` (all with none), at most ``limit`` and about 8 MiB of them, with
+        the cursor the page reaches; or ``read_again`` for a cursor this stream cannot answer from."""
+        position = self.position(after)
+        if position is None:
+            return self.read_again()
         project_filter = (
             "AND e.project IN (" + ",".join("?" * len(projects)) + ")" if projects else ""
         )
@@ -2065,18 +2101,20 @@ class Store:
             f"""SELECT e.cursor, e.job AS job_id, e.project, j.request, e.kind, e.data, e.time
                 FROM events e JOIN jobs j ON j.id=e.job
                 WHERE cursor>? {project_filter} ORDER BY cursor LIMIT ?""",
-            (after, *projects, limit + 1),
+            (position, *projects, limit + 1),
         )
         events, remaining = [], 8 * 1024 * 1024
         for row in rows:
             remaining -= len(row["data"].encode())
             if len(events) == limit or (remaining < 0 and events):
-                cursor = events[-1]["cursor"]
+                reached = events[-1]["cursor"]
                 break
             events.append({**row, "data": json.loads(row["data"])})
         else:
-            cursor = max(after, self.event_head)
-        return {"events": events, "cursor": cursor, "head": self.event_head, "oldest_cursor": 0}
+            reached = self.event_head
+        return {
+            "events": events, "cursor": {"instance": self.instance, "position": reached}, "head": self.cursor(),
+        }
 
     @inspect_without_recording()
     def checkpoint_producer(self, *, project: str, manifest_root: str, request: str) -> str | None:
@@ -2213,7 +2251,7 @@ class Store:
             jobs = self.jobs(**filters)
         else:
             jobs, read = self._jobs_of_requests(requests, attempt_addresses, addressed, standing_root, filters)
-        snapshot = {"cursor": self.event_head, "oldest_cursor": 0, "jobs": jobs}
+        snapshot = {"cursor": self.cursor(), "jobs": jobs}
         if read is not None:
             snapshot["requests"] = sorted(read)
         if held_store is not None:
@@ -2335,23 +2373,25 @@ class Store:
         }
 
     def touched_requests(
-        self, *, project: str, after: int, live_store_id: str | None = None, held_store: str | None = None,
+        self, *, project: str, after: HostCursor, live_store_id: str | None = None, held_store: str | None = None,
     ) -> dict:
-        """The requests an event after ``after`` can have changed the evidence of, and the cursor this read is at.
+        """The requests an event after ``after`` can have changed the evidence of, and the cursor this read is at;
+        or ``read_again`` for a cursor this stream cannot answer from.
 
         These are the requests of this project's or Store's jobs with such an event, and the requests whose jobs
         have an edge to one of those requests' jobs, whose producer rows and checkpoints the event can change.
         ``held_store`` adds what the Host holds for that Store id, which changes without an event."""
-        if type(after) is not int or after < 0:
-            raise HostError("invalid_request", "The cursor must be a nonnegative integer.")
-        changed = self._requests_changed_after(after, project, live_store_id)
+        position = self.position(after)
+        if position is None:
+            return self.read_again()
+        changed = self._requests_changed_after(position, project, live_store_id)
         readers = {row[0] for row in self.db.execute(
             """SELECT DISTINCT child.request FROM jobs parent
                JOIN edges e ON e.parent=parent.id JOIN jobs child ON child.id=e.job
                WHERE parent.request IN (SELECT value FROM json_each(?))""",
             (dump(sorted(changed)),),
         )} if changed else set()
-        touched = {"cursor": self.event_head, "requests": sorted(changed | readers)}
+        touched = {"cursor": self.cursor(), "requests": sorted(changed | readers)}
         if held_store is not None:
             touched["held"] = held_state(self.db, held_store)
         return touched

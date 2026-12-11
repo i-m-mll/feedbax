@@ -113,7 +113,7 @@ def test_status_by_card_element_and_by_element_agree(tmp_path, monkeypatch, caps
     save_project(root, project, name=PROJECT)
     (root / "steps/analyze.json").rename(root / "steps/summary.json")
     monkeypatch.setattr(
-        HostClient, "jobs_snapshot", lambda self, **_: {"cursor": 0, "oldest_cursor": 0, "jobs": []},
+        HostClient, "jobs_snapshot", lambda self, **_: {"cursor": {"instance": "one", "position": 0}, "jobs": []},
     )
     monkeypatch.setenv("FEEDBAX_HOME", str(tmp_path / "home"))
     state = backend_at(tmp_path)

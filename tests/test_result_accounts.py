@@ -120,7 +120,7 @@ class _SavedReports:
         """A new backend's reader, which has kept nothing."""
         result_accounts._store_accounts.cache_clear()
         inline_host = SimpleNamespace(
-            jobs_snapshot=lambda **_: JobsSnapshot(cursor=1, oldest_cursor=0, jobs=self.jobs),
+            jobs_snapshot=lambda **_: JobsSnapshot(cursor={"instance": "one", "position": 1}, jobs=self.jobs),
             touched_requests=lambda **_: {"cursor": 1, "requests": []},
         )
         self.reader = PlanJobReader(inline_host, registries=new_application_registry_bundle())
@@ -171,6 +171,7 @@ def test_results_that_share_a_prefix_read_it_once_and_a_second_read_opens_no_obj
 
 def _edit_source(reports):
     reports.source.write_text("def used(): return 2\n")
+    reports.reader.kept_validity.files.read([str(reports.source)])
 
 
 def _change_lock(reports):
@@ -204,7 +205,7 @@ def test_a_process_that_has_read_before_replies_like_a_new_one_after_a_change(re
     before = reports.shown()
 
     change(reports)
-    warm = reports.shown()
+    warm = wait_until(lambda: (shown := reports.shown()) != before and shown)
     reports.backend()
     assert warm == reports.shown()
     assert warm != before
@@ -282,9 +283,16 @@ def test_a_change_observes_again_only_the_results_that_read_it(tmp_path, monkeyp
     shown result that read the changed file keeps its earlier notice."""
     reports = _results(tmp_path, asked=6, others=0, history=0)
     reports.shown()
-    (reports.project / "other.py").write_text("def other(): return 2\n")
-    with _assessed(monkeypatch) as edited:
-        changed = reports.shown()
+    other = reports.project / "other.py"
+    other.write_text("def other(): return 2\n")
+    reports.reader.kept_validity.files.read([str(other)])
+
+    def observed():
+        with _assessed(monkeypatch) as counted:
+            shown = reports.shown()
+        return counted["observe_notice"] and (counted, shown)
+
+    edited, changed = wait_until(observed)
     assert (edited["observe_files"], edited["observe_notice"]) == (0, 3), edited
     noticed = {
         attempt.job_id for attempts, notices in changed.values() for attempt, notice in zip(attempts, notices)

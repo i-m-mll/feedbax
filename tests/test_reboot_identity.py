@@ -101,7 +101,7 @@ def _recorded_devices(paths: AppPaths, booted: Boot, *records: Path) -> list[str
     return found
 
 
-def test_a_project_keeps_its_id_window_and_compile_through_a_reboot(tmp_path, monkeypatch):
+def test_a_project_keeps_its_id_window_and_compile_through_a_reboot(tmp_path, tmp_path_factory, monkeypatch):
     """Caught: a saved window refused as moved after a reboot, because the folder's recorded identity and the id
     derived from it held the volume's device number, which macOS assigns at each boot."""
     booted = boot(monkeypatch, tmp_path)
@@ -112,7 +112,7 @@ def test_a_project_keeps_its_id_window_and_compile_through_a_reboot(tmp_path, mo
     calls = tmp_path / "calls"
     uv = _fake_uv(tmp_path / "bin", _interpreter(environment.parent / ".venv"), calls=calls) / "uv"
     assert not isinstance(
-        project_environment(environment, uv=str(uv), feedbax=STUDIO, preparing=lambda: None), EnvironmentFailure,
+        project_environment(environment, uv=str(uv), feedbax=STUDIO, store=tmp_path_factory.mktemp("bytecode"), preparing=lambda: None), EnvironmentFailure,
     )
 
     before = _Studio(paths)

@@ -928,7 +928,7 @@ class StudioRemoteRuns:
                     state.get("idle_since_ms"), provider, cutoff,
                 ))
                 # Finished jobs are collected once their terminal events are replayed; live Trains from any pass.
-                collectable = (state["pending"] if page["cursor"] >= page["head"] else {}) | _advanced_entries(
+                collectable = (state["pending"] if page["cursor"]["position"] >= page["head"]["position"] else {}) | _advanced_entries(
                     snapshot["jobs"], session.history.custody(session_id),
                 )
                 for project, store in stores.items():

@@ -153,11 +153,11 @@ def test_silent_runpod_ssh_stall_expires_and_replays_the_same_stream(tmp_path, m
             wait_until(lambda: job_row(jobs.host, worker.id, "succeeded"))
             reattached = attach(driver, request.id)
             page = reattached.poll()
-            assert page["events"] and page["cursor"] > before[1]
+            assert page["events"] and page["cursor"]["position"] > before[1]
             assert all(event["cursor"] > before[1] and event["job_id"] == worker.id for event in page["events"])
-            assert reattached.history.cursors()[request.id] == (before[0], page["cursor"])
+            assert reattached.history.cursors()[request.id] == (before[0], page["cursor"]["position"])
             _, replayed = reattached.history.events(
-                request.id, before[0], after=before[1], through=page["cursor"], projects=[worker.project],
+                request.id, before[0], after=before[1], through=page["cursor"]["position"], projects=[worker.project],
             )
             assert list(replayed) == page["events"]
             assert reattached.poll()["events"] == []

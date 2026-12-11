@@ -73,7 +73,7 @@ def test_a_mapped_element_is_one_entry_in_each_projection_and_addresses_select_i
     probe_operations, tmp_path, monkeypatch, backend_at,
 ):
     monkeypatch.setattr(
-        HostClient, "jobs_snapshot", lambda self, **_: {"cursor": 0, "oldest_cursor": 0, "jobs": []},
+        HostClient, "jobs_snapshot", lambda self, **_: {"cursor": {"instance": "one", "position": 0}, "jobs": []},
     )
     monkeypatch.setenv("FEEDBAX_HOME", str(tmp_path / "home"))
     folders = ProjectFolderService(tmp_path / "projects", application_registries(operations=probe_operations))
@@ -109,7 +109,7 @@ def test_a_mapped_element_is_one_entry_in_each_projection_and_addresses_select_i
 
 def test_a_ranked_list_row_is_printed_and_selected_by_its_rank_key(tmp_path, monkeypatch, backend_at):
     monkeypatch.setattr(
-        HostClient, "jobs_snapshot", lambda self, **_: {"cursor": 0, "oldest_cursor": 0, "jobs": []},
+        HostClient, "jobs_snapshot", lambda self, **_: {"cursor": {"instance": "one", "position": 0}, "jobs": []},
     )
     monkeypatch.setenv("FEEDBAX_HOME", str(tmp_path / "home"))
     folders = ProjectFolderService(tmp_path / "projects", application_registries())

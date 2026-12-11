@@ -117,8 +117,24 @@ class Job:
     data: JsonObject = field(default_factory=dict)
 
 
+class HostCursor(TypedDict):
+    """A place in one Host database's event stream: ``instance`` is the database's stream id, ``position`` an event
+    cursor in it (`feedbax.feeds.Cursor` on the wire)."""
+
+    instance: str
+    position: int
+
+
+class ReadAgainPage(TypedDict):
+    """The Host cannot say what changed since the asked cursor: it is of another database, or ahead of the head."""
+
+    read_again: Literal[True]
+    cursor: HostCursor
+
+
 class Event(TypedDict):
     cursor: int
+    """The event's position in its database's stream."""
     job_id: str
     project: str
     request: str
@@ -128,7 +144,6 @@ class Event(TypedDict):
 
 
 class EventPage(TypedDict):
-    cursor: int
+    cursor: HostCursor
     events: list[Event]
-    head: int
-    oldest_cursor: int
+    head: HostCursor

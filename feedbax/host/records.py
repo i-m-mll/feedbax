@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 from pydantic import TypeAdapter
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.host.protocol import Disposition, Job, JsonObject, ReusePolicy
+from feedbax.host.protocol import Disposition, HostCursor, Job, JsonObject, ReusePolicy
 
 if TYPE_CHECKING:
     from feedbax.contracts.effective_success import TerminalTrainSubject
@@ -34,7 +34,7 @@ class AdmissionItem:
     job: Job | None = None
     disposition: Literal["reused", "rejected"] | None = None
     reason: JsonObject | str | None = None
-    checked_through: int | None = None
+    checked_through: HostCursor | None = None
     terminal_reuse: TerminalReuse | None = None
     deferred_reuse: DeferredReuse | None = None
     force_execution: bool = False
@@ -71,14 +71,13 @@ class HeldState(TypedDict):
 
 
 class TouchedRequests(TypedDict):
-    cursor: int
+    cursor: HostCursor
     requests: list[str]
     held: NotRequired[HeldState]
 
 
 class JobsSnapshot(TypedDict):
-    cursor: int
-    oldest_cursor: int
+    cursor: HostCursor
     jobs: list[JsonObject]
     requests: NotRequired[list[str]]
     """With a read of named requests, the requests whose jobs it holds in full."""
