@@ -46,7 +46,10 @@ def test_shared_fixture_matches_the_route_bytes_and_roundtrips_float32(tmp_path)
 
     def read(*, store, job_id, intervals):
         nonlocal arrays
-        arrays = metric_interval_history(ImmutableArtifactBlobProvider(store), history, job_id=job_id, intervals=intervals, labels=labels)
+        arrays = metric_interval_history(
+            ImmutableArtifactBlobProvider(store), history,
+            job_id=job_id, attempt_start=segments[0]["start_exclusive"], intervals=intervals, labels=labels,
+        )
         return arrays
 
     app = FastAPI()
@@ -81,7 +84,7 @@ def test_shared_fixture_matches_the_route_bytes_and_roundtrips_float32(tmp_path)
 def test_interval_count_is_independent_of_saved_update_count(tmp_path, updates):
     store = ImmutableArtifactBlobProvider(tmp_path)
     history = _store_history(store, [(updates, {"loss": np.zeros((updates, 1), dtype=np.float32)})])
-    reply = metric_interval_history(store, history, job_id="train", intervals=10, labels=((("loss",), "Loss"),))
+    reply = metric_interval_history(store, history, job_id="train", attempt_start=0, intervals=10, labels=((("loss",), "Loss"),))
     assert len(reply["ends"]) == 10 and reply["ends"][-1] == updates
 
 
@@ -94,7 +97,7 @@ def test_checkpoint_cuts_are_exact_at_every_resolution(tmp_path):
     ])
     for intervals, ends in [(1, [4, 8, 9]), (3, [4, 8, 9]), (7, [2, 4, 6, 8, 9])]:
         history_view = metric_interval_history(
-            store, history, job_id="cut", intervals=intervals, labels=((("ordinary",), "Ordinary"),),
+            store, history, job_id="cut", attempt_start=0, intervals=intervals, labels=((("ordinary",), "Ordinary"),),
         )
         assert history_view["ends"] == ends
         (metric,) = history_view["metrics"]

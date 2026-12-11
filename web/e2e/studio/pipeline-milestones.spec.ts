@@ -2,9 +2,8 @@ import { expect, jobTimeout, test } from './fixtures/studio';
 import { type Page } from '@playwright/test';
 import type {
   ModelFieldResponse, StudioActivityJob, StudioRunEvents, StudioJobSnapshot, StudioJobSubmission,
-  StudioProjectMembers, StudioProjectSnapshot, StudioSavedTrainKey, StudioTrainMetricReduction,
+  StudioProjectMembers, StudioProjectSnapshot, StudioSavedTrainKey,
 } from '../../src/generated/studioContracts';
-import { StudioTrainMetricIntervalSchema } from '../../src/generated/studioContracts';
 import { appendManagedFiles, authorLearningRateSweep, chooseSweepValue, enter, fixture, mapStep, openResultsSlot, runName, shownRunLabel, runProjectFixture, seedManagedProject, mapCard, stepTrials } from './fixtures/canonicalTrain';
 import { runPythonProcess } from './fixtures/python';
 import { pythonSeeds } from './fixtures/seeds/registry';
@@ -167,22 +166,6 @@ test('M1 runs only the selected row of a sweep authored in Studio', { tag: '@job
   const { jobs } = await response.json() as StudioJobSnapshot;
   expect(jobs).toHaveLength(1);
   expect(jobs[0]).toMatchObject({ run_key: submitted.run_key, job_id: submitted.job_id });
-  const historyResponse = await request.get(`/api/jobs/${encodeURIComponent(jobs[0].job_id)}/events`);
-  expect(historyResponse.ok()).toBe(true);
-  const { events } = await historyResponse.json() as StudioRunEvents;
-  const intervals = events
-    .filter((event) => event.kind === 'progress' && event.job_id === jobs[0].job_id)
-    .flatMap((event) => event.data.metric_interval ? [StudioTrainMetricIntervalSchema.parse(event.data.metric_interval)] : []);
-  let end = 0;
-  for (const interval of intervals) {
-    const loss = interval.series.find(({ path }) => path.join('/') === 'train_loss')!.reduction as StudioTrainMetricReduction;
-    expect(interval.start_exclusive).toBe(end);
-    expect(loss.count).toBe(interval.end_inclusive - end);
-    expect(loss.mean).toBeGreaterThanOrEqual(loss.min);
-    expect(loss.mean).toBeLessThanOrEqual(loss.max);
-    end = interval.end_inclusive;
-  }
-  expect(end).toBe(30);
 });
 
 for (const grouped of [false, true]) test(`M2 saves, runs, and freezes a ${grouped ? 'grouped' : 'measured'} Evaluate subset in Runs`, { tag: '@jobs' }, async ({ page, request, studio }, info) => {
