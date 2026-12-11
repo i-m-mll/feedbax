@@ -31,7 +31,6 @@ from feedbax.compiler.model_signals import model_wire_paths
 from feedbax.contracts._request_codec import encode
 from feedbax.contracts.request_specs import TrialDocuments
 from feedbax.contracts.model_document import ModelDocument
-from feedbax.contracts.effective_success import INDEX_REF, decode_success_index
 from feedbax.contracts.expression_check import CHECKED
 from feedbax.contracts.expression_text import _parsed_stored_text, parse_stored_expression
 from feedbax.contracts.project import Project
@@ -43,6 +42,7 @@ from feedbax.execution.trial_resolution import PAIRS
 from feedbax.expression_compile import COMPILED
 from feedbax.home import WEB_DATA_VARIABLE
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.effective_success import SuccessView
 from feedbax.planner.compile_counts import UNDIGESTED, Derivation, Target, counting, distinct_arguments
 from feedbax.planner.project_analyze import lower_analyze
 from feedbax.planner.project_plan import ProjectPlan, compile_project
@@ -275,7 +275,7 @@ def test_the_first_figure_read_opens_only_that_figures_result_at_either_size(tmp
         job = url.split("/")[-3]
 
         with studio(tmp_path / f"read-{steps}", steps) as (client, store, _):
-            attempts = decode_success_index(ImmutableArtifactBlobProvider(store).read_ref(INDEX_REF)).attempts
+            attempts = SuccessView(ImmutableArtifactBlobProvider(store)).attempt_refs()
             receipts = {ref.sha256 for ref in attempts.values()}
             assert len(receipts) == 7 * (steps // 5)
             with _opened(store, monkeypatch) as opened:
@@ -1980,8 +1980,7 @@ def test_checking_one_step_reads_the_receipts_of_its_own_requests_and_no_others(
         shown = ("default", "velocity-analysis-1")
         checked = read_settled_project_plan(settled, jobs, steps=upstream)
         view = ResultView(store)
-        attempts = decode_success_index(ImmutableArtifactBlobProvider(store).read_ref(INDEX_REF)).attempts
-        receipts = {ref.sha256 for ref in attempts.values()}
+        receipts = {ref.sha256 for ref in SuccessView(ImmutableArtifactBlobProvider(store)).attempt_refs().values()}
         own = {
             ref.sha256 for node in (*settled.plan.runs, *settled.plan.light_requests.values())
             if _step_of(node.key) == shown
@@ -2013,7 +2012,7 @@ def test_one_steps_runs_compile_and_read_that_step_and_what_it_reads_and_start_n
     with studio(tmp_path, LARGE) as (client, store, revision):
         project = client.get(URL).json()["project_id"]
         view = ResultView(store)
-        receipts = {ref.sha256 for ref in decode_success_index(ImmutableArtifactBlobProvider(store).read_ref(INDEX_REF)).attempts.values()}
+        receipts = {ref.sha256 for ref in SuccessView(ImmutableArtifactBlobProvider(store)).attempt_refs().values()}
         composed: Counter[str] = Counter()
         with subscribed_steps(client.app.state.project_folders.step_events, [project]) as published:
             with _compiled(composed), _opened(store, monkeypatch) as opened:
@@ -2511,7 +2510,7 @@ def test_a_run_compiles_and_checks_its_steps_and_what_they_read(run, route, tmp_
     with studio(tmp_path, SMALL) as (client, store, revision):
         project = client.get(URL).json()["project_id"]
         view = ResultView(store)
-        receipts = {ref.sha256 for ref in decode_success_index(ImmutableArtifactBlobProvider(store).read_ref(INDEX_REF)).attempts.values()}
+        receipts = {ref.sha256 for ref in SuccessView(ImmutableArtifactBlobProvider(store)).attempt_refs().values()}
         composed: Counter[str] = Counter()
         with _compiled(composed), _opened(store, monkeypatch) as opened:
             if route == "command":
@@ -2923,13 +2922,12 @@ def _lone_analysis(root: Path, steps: int, monkeypatch, *, keep: bool | None = N
 
 def _kept_history(folders: ProjectFolderService, attempts: int) -> dict[str, list[str]]:
     """Give each request of `lone-analysis` ``attempts`` kept results, each superseding the one before; the receipts
-    of each request, oldest first. The receipts are of a stand-in request, named in the index as the request's: what
-    the edit reads of the Store is the index and the receipts it names."""
-    from feedbax.contracts.effective_success import INDEX_REF
+    of each request, oldest first. The receipts are of a stand-in request, named by the request's run ref: what the
+    edit reads of the Store is the run refs and the receipts they name."""
     from feedbax.contracts.project_sweep import DEFAULT_SWEEP_ROW
     from feedbax.contracts.request_identity import encode_request
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-    from feedbax.persistence.effective_success import SuccessView, store_request
+    from feedbax.persistence.effective_success import run_ref_name, store_request
     import numpy as np
 
     from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
@@ -2959,10 +2957,10 @@ def _kept_history(folders: ProjectFolderService, attempts: int) -> dict[str, lis
             }).ref.sha256
             for attempt in range(attempts)
         ]
-        index = store.read_ref(INDEX_REF)
-        assert store.compare_and_swap_ref(INDEX_REF, expected=index, replacement=index | {
-            "authored": index["authored"] | {node.request_id: index["authored"][stand_in.id]},
-        })
+        name = run_ref_name(node.request_id)
+        assert store.compare_and_swap_ref(
+            name, expected=store.read_ref(name), replacement=store.read_ref(run_ref_name(stand_in.id)),
+        )
     return receipts
 
 

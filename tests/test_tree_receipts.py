@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.effective_success import decode_success_index, INDEX_REF, Product, Selection, success_content_ref
+from feedbax.contracts.effective_success import Product, Selection, success_content_ref
 from feedbax.contracts.graph import GraphSpec
 from feedbax.contracts.model_checkpoint import (
     MODEL_TREE_GRAPH_PATH,
@@ -24,6 +24,7 @@ from feedbax.contracts.request_refs import ContentRef, InputMember, NamedMember,
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.persistence.array_container import encode_array_container
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.committed import CommittedResults
 from feedbax.persistence.effective_success import SuccessView, run_ref_name, store_request
 from tests.support.request_identity import managed_train
 from scripts.proofs.effective_binding_witness import report_request
@@ -99,7 +100,7 @@ def test_selected_model_tree_publishes_binds_and_imports(tmp_path, monkeypatch, 
         SuccessView(source).publish(
             request, attempt="wrong-descriptor", products={"checkpoint": (mismatched,)}
         )
-    assert source.read_ref(INDEX_REF) is None
+    assert not CommittedResults(source).attempt_refs()
 
     published = SuccessView(source).publish(
         request, attempt="train-proof", products={"checkpoint": (model,)}
@@ -179,13 +180,13 @@ def test_selected_model_tree_publishes_binds_and_imports(tmp_path, monkeypatch, 
     for ref in members.values():
         assert destination.get_object(ref) == source.get_object(ref)
     for store in (packet, destination):
-        carried = decode_success_index(store.read_ref(INDEX_REF))
-        assert carried.attempts == {"train-proof": published.ref} and not carried.authored and not carried.effective
+        carried = CommittedResults(store)
+        assert carried.attempt_refs() == {"train-proof": published.ref} and carried.authored_ref(request.id) is None
         with pytest.raises(FileNotFoundError):
             store.verify_object(optimizer_ref)
 
     run_ref = run_ref_name(request.id)
-    assert destination.read_ref(run_ref) == imported["closure"]
+    assert destination.read_ref(run_ref) == imported["closure"] | {"imported": True}
     assert packet.read_ref(run_ref) is None
 
     next_result = SuccessView(source).publish(
@@ -203,5 +204,5 @@ def test_selected_model_tree_publishes_binds_and_imports(tmp_path, monkeypatch, 
     ]) == 2
     refusal = capsys.readouterr().err
     assert published.ref.sha256 in refusal and next_result.ref.sha256 in refusal
-    assert destination.read_ref(run_ref) == imported["closure"]
+    assert destination.read_ref(run_ref) == imported["closure"] | {"imported": True}
     assert destination.read_ref("packets/different") is None

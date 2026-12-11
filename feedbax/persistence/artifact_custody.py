@@ -67,6 +67,8 @@ _DIGEST_LENGTH = 64
 _READ_CHUNK_SIZE = 1024 * 1024
 _canonicalize_trusted_system_aliases = canonicalize_trusted_system_aliases
 _store_lock_state = threading.local()
+_opened: set[Path] = set()
+"""The Store roots this process has opened at the current format."""
 _REF_COMPONENT = re.compile(r"[a-z0-9_][a-z0-9_:-]*")
 
 
@@ -878,6 +880,11 @@ class ImmutableArtifactBlobProvider:
             require_link_no_follow=True,
         )
         object.__setattr__(self, "root", _canonicalize_trusted_system_aliases(root_path))
+        if self.root not in _opened:
+            from feedbax.persistence.store_format import open_store
+
+            open_store(self)
+            _opened.add(self.root)
 
     def _exclusive_lock(self, *, create: bool = True) -> AbstractContextManager[None]:
         """Return the one store lock shared by references and retention state."""
@@ -928,7 +935,7 @@ class ImmutableArtifactBlobProvider:
             return None
         _, document = record
         store_id = document.get("id")
-        if len(document) == 1 and isinstance(store_id, str):
+        if document.keys() <= {"format", "id"} and isinstance(store_id, str):
             try:
                 if str(uuid.UUID(store_id, version=4)) == store_id:
                     return store_id
@@ -939,11 +946,13 @@ class ImmutableArtifactBlobProvider:
     def _ensure_store_id_locked(self) -> str:
         if (store_id := self.read_store_id()) is not None:
             return store_id
+        from feedbax.persistence.store_format import STORE_FORMAT
+
         store_id = str(uuid.uuid4())
         write_store_metadata(
             self.root,
             self.root / "store.json",
-            _encode_store_document({"id": store_id}),
+            _encode_store_document({"format": STORE_FORMAT, "id": store_id}),
             error_factory=ArtifactBlobContainmentError,
         )
         return store_id

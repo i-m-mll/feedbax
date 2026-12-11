@@ -15,7 +15,6 @@ from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.checkpoint_projection import CheckpointOccurrenceRef, ContinuationOccurrence
 from feedbax.contracts.execution_target import AttemptTarget, LOCAL_TARGET
 from feedbax.contracts.effective_success import (
-    INDEX_REF,
     Bindings,
     ExcludedInputs,
     BoundMember,
@@ -24,13 +23,12 @@ from feedbax.contracts.effective_success import (
     RequestObject,
     Selection,
     Success,
-    SuccessIndex,
     UncommittedReceipt,
-    decode_success_index,
     exact_model_checkpoint_input,
     kept_form,
     read_committed_success,
     read_effective_request,
+    read_success_object,
     select_bound_product,
 )
 from feedbax.contracts.request_identity import (
@@ -52,6 +50,9 @@ from feedbax.contracts.request_refs import (
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef, read_store_closure_ref
 from feedbax.contracts.strict_json import StrictJsonError
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, RootedImports, content_object_ref
+from feedbax.persistence.committed import (
+    Attempts, CommittedResults, attempt_ref_name, attempt_value, run_receipt, run_ref_name,
+)
 from feedbax.persistence.checkpoint_publication import checkpoint_model_objects, checkpoint_series_objects
 from feedbax.persistence.receipt_content import continuation_objects, verify_success_content
 from feedbax.persistence.evaluation_subject import (
@@ -70,7 +71,7 @@ if TYPE_CHECKING:
 
 
 class PublicationConflict(ValueError):
-    """The index generation moved before publication."""
+    """A ref the publication read moved before it was written."""
 
 
 class ReceiptFormatError(ValueError):
@@ -81,16 +82,6 @@ class ReceiptFormatError(ValueError):
 class PublishedSuccess:
     ref: ContentObjectRef
     receipt: Success
-
-
-def run_ref_name(request_id: RequestId) -> str:
-    return f"runs/{request_id.partition(':')[0]}/{request_id}"
-
-
-def _receipt_root(selection: StoreClosureRef) -> ReceiptRoot:
-    if len(selection.roots) != 1 or not isinstance(root := selection.roots[0], ReceiptRoot):
-        raise ValueError("A run ref requires one exact receipt root")
-    return root
 
 
 _REQUEST_ID = TypeAdapter(RequestId)
@@ -114,7 +105,7 @@ def terminal_train_subject(
         value = store.read_ref(name)
         if value is None:
             return None
-        root = _receipt_root(read_store_closure_ref(value))
+        root = run_receipt(read_store_closure_ref(value))
         if read is not None:
             return read(root.receipt, request_id, root.product)
         return terminal_train_subject_at(store, root.receipt, request_id, selection=root.product)
@@ -143,17 +134,12 @@ def store_request(store: ImmutableArtifactBlobProvider, request: EncodedRequest)
 
 
 class SuccessView:
-    """One committed index generation, shared by binding and successful-result lookup."""
+    """One view of the results a Store commits, shared by binding and successful-result lookup. Each ref it asks
+    about is read once; a write reads again under the Store lock."""
 
     def __init__(self, store: ImmutableArtifactBlobProvider):
         self.store = store
-        try:
-            store._ref_path(INDEX_REF).lstat()
-        except FileNotFoundError:
-            self._expected = None
-        else:
-            self._expected = store.read_ref(INDEX_REF)
-        self._index = decode_success_index(self._expected)
+        self._committed = CommittedResults(store)
 
     def read_request(self, request: RequestObject) -> DecodedRequest:
         from feedbax.persistence.stored_request import read_stored_request
@@ -161,7 +147,7 @@ class SuccessView:
         return read_stored_request(self.store, request)
 
     def read_receipt(self, ref: ContentObjectRef) -> Success:
-        return read_committed_success(self._index, ref, self.store.get_object)
+        return read_committed_success(self._committed, ref, self.store.get_object)
 
     def read_result_evidence(self, receipt: Success) -> ReceiptEvidence | None:
         from feedbax.persistence.evidence import read_result_evidence
@@ -311,7 +297,7 @@ class SuccessView:
         if model_member is not None and checkpoint_bound is not None:
             self._verify_bound(decoded, model_member, checkpoint_bound)
         if origins is None:
-            origin = self._index.authored_ref
+            origin = self.authored_ref
         else:
             expected = {
                 member.reference.request_id
@@ -389,7 +375,7 @@ class SuccessView:
         """Verify committed replay evidence without rereading historical inputs."""
         from feedbax.persistence.receipt_closure import ReceiptClosure
 
-        closure = ReceiptClosure(self.store, self._index)
+        closure = ReceiptClosure(self.store, self._committed)
         receipt = closure.receipt_at(receipt_ref)
         self._require_readable_train_metrics(receipt)
         for ref in closure.owned_objects(receipt_ref):
@@ -418,7 +404,7 @@ class SuccessView:
         return None
 
     def authored_ref(self, request_id: RequestId) -> ContentObjectRef | None:
-        return self._index.authored_ref(request_id)
+        return self._committed.authored_ref(request_id)
 
     def authored(self, request_id: RequestId) -> PublishedSuccess | None:
         ref = self.authored_ref(request_id)
@@ -426,134 +412,105 @@ class SuccessView:
             return None
         result = self.read_success(ref)
         if result.receipt.request.id != request_id:
-            raise ValueError("Authored index entry points to a different request")
+            raise ValueError("Run ref points to a different request")
         return result
 
     def attempt_ref(self, attempt: str) -> ContentObjectRef | None:
-        return self._index.attempt_ref(attempt)
+        return self._committed.attempt_ref(attempt)
 
     def attempt_refs(self) -> Mapping[str, ContentObjectRef]:
-        """Every attempt with its newest receipt."""
-        return self._index.attempt_refs()
+        """Every attempt with its newest receipt: a whole-Store operation."""
+        return self._committed.attempt_refs()
 
     def receipt_attempt(self, ref: ContentObjectRef) -> str | None:
-        """The attempt the index commits this receipt to, without reading the receipt."""
-        return next((attempt for attempt, held in self._index.attempt_refs().items() if held == ref), None)
+        """The attempt whose newest receipt is at ``ref``, when that receipt can be read."""
+        try:
+            attempt = read_success_object(ref, self.store.get_object).attempt
+        except (OSError, ValueError):
+            return None
+        return attempt if self.attempt_ref(attempt) == ref else None
 
     def read_attempt(self, attempt: str) -> PublishedSuccess | None:
         ref = self.attempt_ref(attempt)
         return None if ref is None else self.read_success(ref)
 
-    def lookup(self, request: RequestObject) -> PublishedSuccess | None:
-        effective, _ = self.bind(request)
-        ref = self._index.effective.get(effective)
-        if ref is None:
-            return None
-        result = self.read_success(ref)
-        if result.receipt.effective != effective:
-            raise ValueError("Effective index entry points to different bindings")
-        return result
-
     def admit_collected(
-        self, receipt_ref: ContentObjectRef, *, attempt: str, request_id: RequestId,
-        supersession_times: Mapping[str, datetime], promote: bool,
+        self, receipt_ref: ContentObjectRef, *, attempt: str, request_id: RequestId, promote: bool,
         expected_target: AttemptTarget | None = None,
         selection: StoreClosureRef | None = None,
         custody: Mapping[str, tuple[ContentObjectRef, ...]] | None = None,
     ) -> PublishedSuccess:
-        """Admit exact transferred bytes and update visibility in one Store generation. An imported ``selection``
-        brings the ``custody`` of the attempts it carries, as `adopt_custody` commits it."""
+        """Admit exact transferred bytes and commit them here: an attempt ref for each attempt the admission brings,
+        accepted now, and with ``promote`` the request's run ref. An imported ``selection`` brings the ``custody`` of
+        the attempts it carries, as `adopt_custody` commits it, and its run ref is marked imported."""
         from feedbax.persistence.receipt_closure import ReceiptClosure
 
         with self.store._exclusive_lock():
-            closure = ReceiptClosure(self.store, custody=self._index)
+            self._committed.forget()
+            closure = ReceiptClosure(self.store, custody=self._committed)
             receipt = closure.receipt_at(receipt_ref)
             if (receipt.attempt, receipt.request.id) != (attempt, request_id):
                 raise ValueError("Collected receipt differs from the expected attempt and request")
             if expected_target is not None and receipt.target != expected_target:
                 raise ValueError("Collected receipt differs from the expected execution target")
             if selection is not None:
-                if _receipt_root(selection).receipt != receipt_ref or not promote:
+                if run_receipt(selection).receipt != receipt_ref or not promote:
                     raise ValueError("Imported selection differs from the receipt being admitted")
-                current = self._index.authored_ref(request_id)
+                current = self.authored_ref(request_id)
                 if current not in (None, receipt_ref):
                     raise PublicationConflict(
                         f"Run {request_id} already has receipt {current.sha256}; incoming receipt is {receipt_ref.sha256}"
                     )
-                adopted = self._adopted(custody or {}, supersession_times)
-                if adopted is not None:
-                    closure = ReceiptClosure(self.store, custody=adopted)
+                adopted = self._adopted(custody or {})
+                if adopted:
+                    closure = ReceiptClosure(self.store, custody=Attempts(adopted, under=self._committed))
                 self._verify_collected_objects(closure.walk(selection))
-                if adopted is not None:
-                    self._commit(adopted)
-                if current == receipt_ref:
-                    selection = StoreClosureRef(roots=(ReceiptRoot(receipt=receipt_ref),))
+                self._commit_attempts(adopted)
+                selection = (
+                    StoreClosureRef(roots=(ReceiptRoot(receipt=receipt_ref),)) if current == receipt_ref
+                    else selection.model_copy(update={"imported": True})
+                )
                 self._publish_run_ref(request_id, selection, previous=None, importing=True)
                 return PublishedSuccess(receipt_ref, receipt)
             graph = closure.for_admission(receipt_ref)
-            authored = dict(self._index.authored)
-            effective = dict(self._index.effective)
-            attempts = dict(self._index.attempts)
-            times = dict(self._index.supersession_times)
-            current = authored.get(request_id)
-            if promote:
-                if current not in (None, receipt_ref, receipt.supersedes):
-                    raise PublicationConflict("Destination has a different authored success")
-                authored[request_id] = receipt_ref
-                if effective.get(receipt.effective) in (None, receipt_ref, receipt.supersedes):
-                    effective[receipt.effective] = receipt_ref
-
+            current = self.authored_ref(request_id)
+            if promote and current not in (None, receipt_ref, receipt.supersedes):
+                raise PublicationConflict("Destination has a different authored success")
+            added: dict[str, ContentObjectRef] = {}
             for ref, result in graph.receipts:
-                if attempts.setdefault(result.attempt, ref) != ref:
+                held = self.attempt_ref(result.attempt) or added.setdefault(result.attempt, ref)
+                if held != ref:
                     raise PublicationConflict("Destination attempt names a different success receipt")
-                if result.supersedes is not None:
-                    when = supersession_times.get(ref.sha256)
-                    if when is None or times.setdefault(ref.sha256, when) != when:
-                        raise PublicationConflict("Collected receipt has missing or conflicting supersession time")
-
             self._verify_collected_objects(graph.objects)
             if promote:
                 self._check_run_predecessor(request_id, receipt_ref, receipt.supersedes)
-            self._commit_index(SuccessIndex(
-                authored=authored, effective=effective, attempts=attempts, supersession_times=times,
-            ))
+            self._commit_attempts(added)
             if promote:
                 self._publish_run_ref(request_id, StoreClosureRef(roots=(ReceiptRoot(receipt=receipt_ref),)),
                                       previous=receipt.supersedes)
         return PublishedSuccess(receipt_ref, receipt)
 
-    def adopt_custody(
-        self, custody: Mapping[str, tuple[ContentObjectRef, ...]], times: Mapping[str, datetime],
-    ) -> None:
-        """Commit, for each attempt a transfer carried, its newest custody receipt as the attempt's entry, with the
-        chain's supersession times. An attempt this Store already names keeps its entry: custody is a fact about one
-        Store, and its bytes leave it only by a release run on it."""
+    def adopt_custody(self, custody: Mapping[str, tuple[ContentObjectRef, ...]]) -> None:
+        """Commit, for each attempt a transfer carried, its newest custody receipt as the attempt's ref, accepted
+        now. An attempt this Store already names keeps its ref: custody is a fact about one Store, and its bytes leave
+        it only by a release run on it."""
         with self.store._exclusive_lock():
-            self._expected = self.store.read_ref(INDEX_REF)
-            self._index = decode_success_index(self._expected)
-            if (adopted := self._adopted(custody, times)) is not None:
-                self._commit(adopted)
+            self._committed.forget()
+            self._commit_attempts(self._adopted(custody))
 
-    def _adopted(
-        self, custody: Mapping[str, tuple[ContentObjectRef, ...]], times: Mapping[str, datetime],
-    ) -> SuccessIndex | None:
-        """The index with the carried custody of the attempts it does not name; None when it names them all."""
-        index = self._index
-        adopted = {attempt: chain for attempt, chain in custody.items() if index.attempt_ref(attempt) is None}
-        if not adopted:
-            return None
-        return SuccessIndex(
-            authored=index.authored, effective=index.effective,
-            attempts={**index.attempts, **{attempt: chain[0] for attempt, chain in adopted.items()}},
-            supersession_times={**index.supersession_times, **{
-                ref.sha256: times[ref.sha256] for chain in adopted.values() for ref in chain if ref.sha256 in times
-            }},
-        )
+    def _adopted(self, custody: Mapping[str, tuple[ContentObjectRef, ...]]) -> dict[str, ContentObjectRef]:
+        """The newest carried receipt of each attempt this Store does not name."""
+        return {attempt: chain[0] for attempt, chain in custody.items() if self.attempt_ref(attempt) is None}
 
-    def _commit(self, updated: SuccessIndex) -> None:
-        self._commit_index(updated)
-        self._expected = updated.model_dump(mode="json")
-        self._index = updated
+    def _commit_attempts(self, added: Mapping[str, ContentObjectRef]) -> None:
+        """Write an attempt ref for each attempt in ``added``, accepted now; each is absent."""
+        accepted = datetime.now(UTC)
+        for attempt, ref in added.items():
+            if not self.store.compare_and_swap_ref(
+                attempt_ref_name(attempt), expected=None, replacement=attempt_value(ref, accepted),
+            ):
+                raise PublicationConflict(f"Attempt {attempt} was committed during admission")
+        self._committed.forget()
 
     def _verify_collected_objects(self, objects: tuple[ContentObjectRef, ...]) -> None:
         """Require each object present at its size with no known damage. The transfer that brought or reused it
@@ -568,7 +525,7 @@ class SuccessView:
     ) -> dict[str, JsonValue] | None:
         value = self.store.read_ref(run_ref_name(request_id))
         if value is not None:
-            current = _receipt_root(read_store_closure_ref(value)).receipt
+            current = run_receipt(read_store_closure_ref(value)).receipt
             if current not in (receipt, previous):
                 try:
                     SuccessView(self.store).read_current_format(current)
@@ -585,26 +542,30 @@ class SuccessView:
         self, request_id: RequestId, selection: StoreClosureRef, *, previous: ContentObjectRef | None,
         importing: bool = False,
     ) -> None:
-        receipt = _receipt_root(selection).receipt
+        receipt = run_receipt(selection).receipt
         expected = self._check_run_predecessor(request_id, receipt, previous)
         if expected is not None and (
-            importing or _receipt_root(read_store_closure_ref(expected)).receipt == receipt
+            importing or run_receipt(read_store_closure_ref(expected)).receipt == receipt
         ):
             return
         if not self.store.compare_and_swap_ref(
             run_ref_name(request_id), expected=expected, replacement=selection.model_dump(mode="json"),
         ):
             raise PublicationConflict(f"Run {request_id} moved during publication")
+        self._committed.forget()
 
     def ensure_published_run_ref(self, ref: ContentObjectRef, receipt: Success) -> None:
-        """Reconcile the ordinary ref when replay observes an already committed result."""
+        """Repair a publish that wrote the attempt ref of ``ref`` and stopped before moving the run ref: move it while
+        it still holds what that publish read, the receipt ``ref`` supersedes or one in a format no receipt supersedes.
+        Otherwise a newer publish has moved it, and nothing is repaired."""
         with self.store._exclusive_lock():
-            index = decode_success_index(self.store.read_ref(INDEX_REF))
-            if index.authored_ref(receipt.request.id) == ref:
+            self._committed.forget()
+            try:
                 self._publish_run_ref(
-                    receipt.request.id, StoreClosureRef(roots=(ReceiptRoot(receipt=ref),)),
-                    previous=receipt.supersedes,
+                    receipt.request.id, StoreClosureRef(roots=(ReceiptRoot(receipt=ref),)), previous=receipt.supersedes,
                 )
+            except PublicationConflict:
+                pass  # A newer publish holds the run ref.
 
     def publish(
         self, request: RequestObject, *, attempt: str, products: Products
@@ -632,8 +593,9 @@ class SuccessView:
         result kept: the same attempt, inputs and execution evidence, each product in its kept form. The products'
         objects are verified first. Keeping a result kept already returns its receipt."""
         with self.store._exclusive_lock():
+            self._committed.forget()
             receipt = self.read_receipt(ref)
-            if self._index.authored_ref(receipt.request.id) != ref:
+            if self.authored_ref(receipt.request.id) != ref:
                 raise PublicationConflict(f"Receipt {ref.sha256} is no longer the authored result of its request")
             products = kept_form(receipt.products)
             if products == receipt.products:
@@ -643,12 +605,7 @@ class SuccessView:
                 for product in members:
                     verify_success_content(self.store, product)
             kept_ref = self.store.store_object(canonical_json_v2_bytes(kept.model_dump(mode="json")))
-            self._commit_index(SuccessIndex(
-                authored={**self._index.authored, receipt.request.id: kept_ref},
-                effective={**self._index.effective, receipt.effective: kept_ref},
-                attempts={**self._index.attempts, receipt.attempt: kept_ref},
-                supersession_times={**self._index.supersession_times, kept_ref.sha256: datetime.now(UTC)},
-            ))
+            self._move_attempt(receipt.attempt, ref, kept_ref)
             self._publish_run_ref(
                 receipt.request.id, StoreClosureRef(roots=(ReceiptRoot(receipt=kept_ref),)), previous=ref,
             )
@@ -667,7 +624,8 @@ class SuccessView:
 
         exclusions = excluded or {}
         with self.store._exclusive_lock():
-            if existing := self._index.attempt_ref(attempt):
+            self._committed.forget()
+            if existing := self.attempt_ref(attempt):
                 if bindings is None:
                     raise ValueError("This attempt already published a success")
                 published = self.read_owned_success(existing)
@@ -689,7 +647,7 @@ class SuccessView:
             else:
                 effective = self.verify_bindings(request, bindings, excluded=exclusions)
                 inputs = bindings
-            previous = self._index.authored_ref(request.id)
+            previous = self.authored_ref(request.id)
             supersedes = previous
             if previous is not None:
                 try:
@@ -699,8 +657,8 @@ class SuccessView:
                 except KnownDamage as error:
                     if error.observation.expected != previous and error.observation.verifier != EVALUATION_DETAIL:
                         raise
-                    # The authenticated index still pins the exact superseded receipt, whose damage or unreadable
-                    # detail is why it is replaced.
+                    # The run ref still pins the exact superseded receipt, whose damage or unreadable detail is why
+                    # it is replaced.
                 else:
                     if prior.request.id != request.id:
                         raise ValueError("Superseded receipt belongs to a different authored request")
@@ -732,24 +690,21 @@ class SuccessView:
                 self.store.store_rooted_object(raw, namespace="proof-effective-receipt")
                 if bindings is None else self.store.store_object(raw)
             )
-            times = dict(self._index.supersession_times)
-            if supersedes is not None:
-                times[ref.sha256] = datetime.now(UTC)
-            updated = SuccessIndex(
-                authored={**self._index.authored, request.id: ref},
-                effective={**self._index.effective, effective: ref},
-                attempts={**self._index.attempts, attempt: ref},
-                supersession_times=times,
-            )
             self._check_run_predecessor(request.id, ref, previous)
-            self._commit_index(updated)
+            self._commit_attempts({attempt: ref})
             self._publish_run_ref(request.id, StoreClosureRef(roots=(ReceiptRoot(receipt=ref),)), previous=previous)
             if execution_evidence is not None:
                 release_staged_evidence(self.store, attempt)
         return PublishedSuccess(ref, receipt)
 
-    def _commit_index(self, updated: SuccessIndex) -> None:
+    def _move_attempt(self, attempt: str, before: ContentObjectRef, after: ContentObjectRef) -> None:
+        """Make ``after`` the attempt's newest receipt in place of ``before``, keeping when it was accepted."""
+        found = self._committed.attempt(attempt)
+        if found is None or found.receipt != before:
+            raise PublicationConflict(f"Receipt {before.sha256} is no longer the newest of attempt {attempt}")
         if not self.store.compare_and_swap_ref(
-            INDEX_REF, expected=self._expected, replacement=updated.model_dump(mode="json"),
+            attempt_ref_name(attempt), expected=found.model_dump(mode="json"),
+            replacement=attempt_value(after, found.accepted),
         ):
-            raise PublicationConflict("Successful-result index moved during publication")
+            raise PublicationConflict(f"Attempt {attempt} moved during publication")
+        self._committed.forget()

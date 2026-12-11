@@ -9,7 +9,7 @@ from tests.support.store_damage import writable_store_object
 
 from feedbax.contracts.artifact_custody import ArtifactBlobIntegrityError, ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.effective_success import decode_success_index, INDEX_REF, success_content_ref
+from feedbax.contracts.effective_success import read_attempt_ref, success_content_ref
 from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.request_refs import (
     InputMember,
@@ -20,6 +20,7 @@ from feedbax.contracts.request_refs import (
 )
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.committed import CommittedResults, attempt_ref_name, attempt_value
 from feedbax.persistence.effective_success import PublicationConflict, SuccessView, run_ref_name, store_request
 from feedbax.persistence.reachability import measure_store
 from feedbax.persistence.store_sync import collect_success, collect_success_evidence, sync_store
@@ -57,12 +58,11 @@ def test_recomputed_receipt_exports_after_an_old_format_and_interrupted_publicat
     })
     old_ref = source.store_object(old_bytes)
     locator = run_ref_name(request.id)
-    old_index = source.read_ref(INDEX_REF)
-    encoded = old_ref.model_dump(mode="json")
-    assert source.compare_and_swap_ref(INDEX_REF, expected=old_index, replacement=old_index | {
-        "authored": {request.id: encoded}, "attempts": {"old": encoded},
-        "effective": {original.receipt.effective: encoded},
-    })
+    attempt = attempt_ref_name("old")
+    held = read_attempt_ref(source.read_ref(attempt))
+    assert source.compare_and_swap_ref(
+        attempt, expected=held.model_dump(mode="json"), replacement=attempt_value(old_ref, held.accepted),
+    )
     assert source.compare_and_swap_ref(
         locator, expected=source.read_ref(locator),
         replacement=StoreClosureRef(roots=(ReceiptRoot(receipt=old_ref),)).model_dump(mode="json"),
@@ -184,9 +184,9 @@ def test_selected_receipt_sync_survives_interruption(tmp_path):
         with pytest.raises(FileNotFoundError):
             destination.verify_object(ref)
 
-    carried = decode_success_index(destination.read_ref(INDEX_REF))
-    assert carried.attempts == {"producer-01": original.ref, "consumer-01": result.ref}
-    assert not carried.authored and not carried.effective
+    carried = CommittedResults(destination)
+    assert carried.attempt_refs() == {"producer-01": original.ref, "consumer-01": result.ref}
+    assert carried.authored_ref(producer.id) is None and carried.authored_ref(consumer.id) is None
     original_report = source.object_path(report_ref)
     original_report.chmod(0o600)
     imported = sync_store(destination, source, "packets/ancestry", destination_ref="imported")
@@ -286,7 +286,7 @@ def test_collected_success_preserves_exact_receipts_and_destination_tips(tmp_pat
         if error.errno != errno.ENOTSUP:
             raise
         pytest.skip("test volume does not support copy-on-write cloning")
-    assert destination.read_ref(INDEX_REF) is None
+    assert not CommittedResults(destination).attempt_refs()
 
     assert collect_success(source, destination, second.ref, attempt="consumer-2", request_id=consumer.id) == second
     installed = SuccessView(destination)
@@ -313,4 +313,4 @@ def test_collected_success_preserves_exact_receipts_and_destination_tips(tmp_pat
         path.write_bytes(b"x" * sibling_ref.size_bytes)
     with pytest.raises(ArtifactBlobIntegrityError, match=sibling_ref.sha256):
         collect_success(source, corrupted, second.ref, attempt="consumer-2", request_id=consumer.id)
-    assert corrupted.read_ref(INDEX_REF) is None
+    assert not CommittedResults(corrupted).attempt_refs()

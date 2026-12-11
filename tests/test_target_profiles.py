@@ -7,7 +7,6 @@ import pytest
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.effective_success import INDEX_REF
 from feedbax.contracts.execution_target import LOCAL_TARGET, CloseWhenIdle, SessionTarget, SessionTargetProfile
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import RunKey
@@ -15,6 +14,7 @@ from feedbax.host import HostError
 from feedbax.orchestration.session import KeepOpen, SessionRequest
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.committed import CommittedResults
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.store_sync import collect_success
 from feedbax.web.app import create_app
@@ -110,4 +110,4 @@ def test_target_catalog_and_default_saved_submission_share_one_contract(tmp_path
     other = ImmutableArtifactBlobProvider(tmp_path / "wrong-collection")
     with pytest.raises(ValueError, match="expected execution target"):
         collect_success(store, other, ref, attempt=job_id, request_id=original, expected_target=remote)
-    assert other.read_ref(INDEX_REF) is None
+    assert not CommittedResults(other).attempt_refs()

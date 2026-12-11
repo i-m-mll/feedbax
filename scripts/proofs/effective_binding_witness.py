@@ -1,4 +1,4 @@
-"""Read exact retained manifests and exercise frozen and rule Store lookups."""
+"""Read exact retained manifests and publish a rule's result that a frozen request does not name."""
 
 from __future__ import annotations
 
@@ -144,10 +144,9 @@ def main() -> None:
     if (
         witness.rule.id == witness.frozen.id
         or view.authored(witness.frozen.id) is not None
-        or view.lookup(witness.rule) != witness.original
-        or view.lookup(witness.frozen) != witness.original
+        or view.authored(witness.rule.id) != witness.original
     ):
-        raise AssertionError("Frozen lookup did not preserve authored IDs and the original success")
+        raise AssertionError("The Store did not keep the authored IDs and the original success")
     print(
         json.dumps(
             {

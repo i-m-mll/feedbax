@@ -87,12 +87,10 @@ def test_accepted_saved_evaluate_recovers_committed_store_attempt(private_host, 
     admit(inline_host, token("retry-gate"), gate)
     wait_until(lambda: job_row(inline_host, gate.id, "running"))
     store = ImmutableArtifactBlobProvider(plan.store_path)
-    from feedbax.contracts.effective_success import INDEX_REF
-
-    previous_index = store.read_ref(INDEX_REF)
+    previous = SuccessView(store).attempt_refs()
     (stopped,) = submit("stop-before-publication").items
     assert jobs.stop((stopped.job_id,), "checkpoint")[0].job.status == "stopped"
-    assert store.read_ref(INDEX_REF) == previous_index
+    assert SuccessView(store).attempt_refs() == previous
     submission = submit("evaluate")
     (evaluate,) = submission.items
     assert evaluate.disposition == "admitted"
@@ -167,8 +165,6 @@ def test_accepted_saved_evaluate_recovers_committed_store_attempt(private_host, 
 
 
 def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host, tmp_path, monkeypatch, capsys):
-    from feedbax.contracts.effective_success import INDEX_REF
-
     jobs, folders, plan, runs, train = _trained(inline_host, tmp_path, monkeypatch)
     project = PROJECT
     store = ImmutableArtifactBlobProvider(plan.store_path)
@@ -201,7 +197,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
     train_raw = train_path.read_bytes()
     project_root = folders.root / project
     check = ["check", str(project_root), "--json"]
-    before = store.read_ref(INDEX_REF)
+    before = SuccessView(store).attempt_refs()
 
     def checked(args, status):
         capsys.readouterr()
@@ -265,7 +261,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
             assert [entry.address for entry in report.findings] == [train_slot.object_id]
             assert [entry.path for entry in report.findings] == [str(train_path)] and diagnostics == []
             assert train_path.read_bytes() == damaged_train
-            assert store.read_ref(INDEX_REF) == before
+            assert SuccessView(store).attempt_refs() == before
             requests = {runs["train"].request_id, runs["evaluate"].request_id}
             attempts = jobs.read_plan_attempts(project=plan.project_id, store=plan.store_path, requests=requests)
             (train_result,) = attempts.by_request[runs["train"].request_id]
@@ -331,7 +327,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
             report, diagnostics = checked(selection, 1)
             assert [entry.address for entry in report.findings] == [states_binding.object_ref.object_id]
             assert [entry.path for entry in report.findings] == [str(path)] and diagnostics == []
-        assert path.read_bytes() == altered and store.read_ref(INDEX_REF) == before
+        assert path.read_bytes() == altered and SuccessView(store).attempt_refs() == before
         from feedbax.jobs import JobConflict
         from feedbax.persistence.store_damage import read_damage
 
