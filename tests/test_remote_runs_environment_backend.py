@@ -266,13 +266,10 @@ def _run(private_host: HostClient, tmp_path: Path, short: Path) -> None:
             release.touch()
             collected = wait_until(lambda: venue.session_status()["collections"].get(trained))
             assert SuccessView(ImmutableArtifactBlobProvider(store)).attempt_ref(trained).sha256 == collected
-            assert not private_host.jobs(job_id=trained)
+            assert not private_host.jobs(job_id=trained), "a collected attempt has no row on this Host"
             transfers = len(rsyncs())
 
             with _project_backend(backend, interpreter, repository, location, address) as (call, checked):
-                (mirrored,) = wait_until(lambda: private_host.jobs(job_id=trained))
-                assert mirrored["state"] == "succeeded"
-                assert Path(mirrored["data"]["runtime"]) == interpreter
                 assert len(rsyncs()) == transfers
 
                 def result_shown():

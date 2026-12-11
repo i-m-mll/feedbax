@@ -177,6 +177,8 @@ from feedbax.jobs import (
     counted,
     AutomaticRuns,
     StepGuards,
+    ResumedRun,
+    resumed_run,
     JobConflict,
     job_missing,
     StoreReads,
@@ -1401,6 +1403,12 @@ def saved_step_guards(folders: ProjectFolderService) -> StepGuards:
     return guards
 
 
+def saved_resumed_run(folders: SavedProjectPlans, project: str, key: RunKey) -> ResumedRun:
+    """Saved Train row ``key`` as a Resume of its attempt continues it, compiling only its step and the steps it
+    reads."""
+    return resumed_run(folders.read_plan(project, revision=None, steps=((key.variant, key.step),)), key)
+
+
 def admit_run_selection(
     read: ProjectPlanRead, targets: Sequence[RunKey], folders: SavedProjectPlans, jobs: JobService, *,
     token: str, named: Collection[RunKey], confirmed: Collection[RunKey] = (), again: Collection[RunKey | ElementKey] = (),
@@ -2556,12 +2564,13 @@ def read_settled_project_plan(
             local = by_request.get(observed.request_id, ())
             if any(attempt.job_id == observed.job_id for attempt in local):
                 continue
-            by_request[observed.request_id] = (*local, PlanJobAttempt(
+            at = next((index for index, attempt in enumerate(local) if attempt.continues == observed.job_id), len(local))
+            by_request[observed.request_id] = (*local[:at], PlanJobAttempt(
                 observed.job_id, observed.status, observed.phase, observed.progress, observed.reason, None,
                 running_since_ms=observed.running_since_ms, continues=observed.continues, collection_progress=observed.collection_progress,
                 target=observed.target,
                 guard=observed.outcome.error.guard if observed.outcome is not None and observed.outcome.error is not None else None,
-            ))
+            ), *local[at:])
         jobs = replace(jobs, by_request=MappingProxyType(by_request))
     if checked is not None:
         jobs = checked.jobs.joined(jobs)
@@ -2976,9 +2985,7 @@ def _evaluation_standing(
         ))
     attempts = jobs.by_request.get(run.request_id, ())
     success, previous = _evaluation_successes(run, jobs)
-    retained = bool(attempts and attempts[-1].collected_evaluate) or (
-        success is not None and success.collected_evaluate
-    )
+    retained = bool(attempts and not attempts[-1].host_job) or (success is not None and not success.host_job)
     status, reason = saved_request_status(
         attempts, success=success, refused=(problem is not None or run.admission_problem is not None) and not retained, changed=previous is not None,
     )

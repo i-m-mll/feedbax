@@ -460,11 +460,13 @@ export function useStudioJobActions() {
     refresh,
     stop: stopStudioJobs,
     seen: acknowledge,
-    async resume(jobId: string, until?: number) {
-      const key = JSON.stringify([jobId, until]);
+    /** Resume attempt `job` as the saved row it ran, to update `until` when given. */
+    async resume(job: Pick<StudioActivityJob, 'project_id' | 'job_id' | 'run_key'>, until?: number) {
+      const key = JSON.stringify([job.project_id, job.job_id, until]);
       const token = resumeTokens.current.get(key) ?? crypto.randomUUID();
       resumeTokens.current.set(key, token);
-      const result = await resumeStudioJob(jobId, token, until);
+      const [variant, step, row] = JSON.parse(job.run_key) as [string, string, string];
+      const result = await resumeStudioJob(job.project_id, job.job_id, { variant, step, row }, token, until);
       resumeTokens.current.delete(key);
       return result;
     },

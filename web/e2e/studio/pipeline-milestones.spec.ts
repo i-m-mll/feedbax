@@ -91,7 +91,7 @@ test('M1 starts an ordinary run, watches loss, and resumes the checkpoint from A
     const parent = snapshotOfJobs.jobs.find((job) => job.job_id === jobId);
     expect(parent).toMatchObject({ status: 'stopped', can_resume: true });
 
-    const resuming = responseFor(page, `/api/jobs/${jobId}/resume`);
+    const resuming = responseFor(page, `/api/projects/${id}/jobs/${jobId}/resume`);
     await resume.click();
     const resumed = await resuming;
     expect(resumed.status(), await resumed.text()).toBe(202);

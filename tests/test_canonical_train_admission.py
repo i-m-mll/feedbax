@@ -40,7 +40,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.managed_train_fixture import managed_stored_train_payload
 from tests.support.finite_train import install_inline_finite_gate
 from tests.support.host import admit, held_until_released, job_row, restart, inline_job, run_job, token, wait_until, stream_start
-from tests.support.host import no_guards
+from tests.support.host import no_guards, resume
 from tests.support.canonical_train_admission import CHAIN_UPDATES, saved_chain, saved_step
 from tests.support.application_registry import application_registries
 
@@ -446,7 +446,7 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(inline_host
 
     restart(inline_host)
     assert jobs.admit_plan(folders, reviewed, run_keys=(child, prefix), token=token("chain")) == submitted
-    prefix_resume = jobs.resume(prefix_id, token=token("resume-prefix"), guards=no_guards)
+    prefix_resume = resume(jobs, reviewed, prefix_id, token=token("resume-prefix"), guards=no_guards)
     assert prefix_resume.actor == StudioSubmissionActor(client="studio")
     attempts = {job.job_id: job for job in jobs.activity_snapshot(project=project).rows}
     assert attempts[prefix_id].actor == actor
@@ -474,8 +474,8 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(inline_host
     assert initialization["metadata"]["manifest_sha256"] == producer["checkpoint"]["manifest_sha256"]
 
     restart(inline_host)
-    resumed = jobs.resume(child_id, token=token("resume-child"), guards=no_guards)
-    assert jobs.resume(child_id, token=token("resume-child"), guards=no_guards).job_id == resumed.job_id
+    resumed = resume(jobs, reviewed, child_id, token=token("resume-child"), guards=no_guards)
+    assert resume(jobs, reviewed, child_id, token=token("resume-child"), guards=no_guards).job_id == resumed.job_id
     child_done = wait_until(lambda: job_row(inline_host, resumed.job_id, "succeeded"))
     verify_bound_training_completion(reviewed.store_path, child_done["outcome"]["completion"])
     store = SuccessView(ImmutableArtifactBlobProvider(reviewed.store_path))

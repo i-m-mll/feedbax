@@ -57,6 +57,25 @@ def no_guards(_project: str, _step: str) -> tuple:
     """A Resume's step guards when its step has none."""
     return ()
 
+
+def resume(jobs, plan, job_id: str, token: str, *, guards=no_guards, remote=None, **options):
+    """Resume attempt ``job_id`` as the page does: naming the saved Train row of ``plan`` whose request it ran, with
+    the guards ``guards`` reads for its step; through ``remote``'s machines when given."""
+    from feedbax.jobs import resumed_run
+    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+    from feedbax.persistence.train_job import read_named_train_job
+
+    rows = [row for row in jobs.host.jobs(job_id=job_id) if row["project"] == plan.project_id]
+    request = rows[0]["request"] if rows else read_named_train_job(
+        ImmutableArtifactBlobProvider(plan.store_path), job_id,
+    ).request.id
+    (key,) = [run.key for run in plan.plan.runs if run.kind == "train" and run.request_id == request]
+    run = resumed_run(plan, key)
+    step = tuple(guards(run.project, key.step))
+    if remote is not None:
+        return remote.resume(jobs, run, job_id, token, guards=step, **options)
+    return jobs.resume(run, job_id, token, guards=step, **options)
+
 if TYPE_CHECKING:
     from tests.support.inline_host import InlineHost
 

@@ -14,8 +14,10 @@ from hashlib import sha256
 from pathlib import Path
 from threading import Lock
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 from uuid import uuid4
+
+from pydantic import JsonValue
 
 from feedbax import phases
 from feedbax._secure_fs import (
@@ -27,7 +29,7 @@ from feedbax._secure_fs import (
 from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
 from feedbax.contracts import outputs
-from feedbax.contracts.base import diagnostic_detail
+from feedbax.contracts.base import StrictModel, diagnostic_detail
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.worker_environment import FORWARDED_KEYS
 from feedbax.contracts.code_validity import AttemptProvenance
@@ -102,7 +104,7 @@ from feedbax.persistence.outputs import (
     resolve, series_gaps,
 )
 from feedbax.persistence.store_damage import inspect_without_recording
-from feedbax.result_accounts import EvaluationDetail, ResultView, is_collected_train, project_best_subject
+from feedbax.result_accounts import EvaluationDetail, ResultView, project_best_subject
 from feedbax.application.bundle import ApplicationRegistryBundle
 from feedbax.validity.admission import LONG_RECEIPT_DURATION, QUICK_RECEIPT_DURATION, validity_reason
 from feedbax.validity.kept import KeptValidity
@@ -349,7 +351,8 @@ class PlanJobAttempt:
     checkpoint_attempt: StudioEvaluationCheckpointAttempt | None = None
     light_success: Success | None = None
     train_request: RequestObject | None = None
-    collected_evaluate: bool = False
+    host_job: bool = True
+    """Whether the attempt has a job on this Host; else it is the Store's result of an attempt made elsewhere."""
     collection_progress: StoreTransferProgress | None = None
     validity: ReceiptValidity | None = None
     notice: ResultNotice | None = None
@@ -448,12 +451,6 @@ class StoreReads:
     view: ResultView
     validity: ProjectValidity | None
     exact: bool = False
-
-
-@dataclass(frozen=True)
-class CollectedSessionAttempt:
-    activity: StudioActivityJob
-    evidence_sha256: str
 
 
 class PlanJobReader:
@@ -559,10 +556,8 @@ class PlanJobReader:
             request_id = job["request"]
             light = _is_light_request(request_id)
             evaluate = request_id.startswith("evaluate:")
-            collected_train = is_collected_train(job)
-            collected_evaluate = evaluate and job["data"].get("collected_evaluate") is True
             succeeded = job["state"] == "succeeded"
-            checkpoint_source = None if collected_train else _train_checkpoint_source(job, by_id)
+            checkpoint_source = _train_checkpoint_source(job, by_id)
             standing = damage = receipt = validity = notice = provenance = None
             metric_names: tuple[str, ...] = ()
             if succeeded and reads_result:
@@ -570,7 +565,7 @@ class PlanJobReader:
                     found = view.job_standing(job)
                     if isinstance(found, str):
                         damage = found
-                    elif request_id.startswith("train:") and not collected_train:
+                    elif request_id.startswith("train:"):
                         verified_train = _verified_training_receipt(job, view)
                         if verified_train is not None:
                             standing, (receipt, metric_names) = found, verified_train
@@ -614,8 +609,7 @@ class PlanJobReader:
                 bound_subject=_best_subject(job, view) if evaluate and not succeeded else None,
                 checkpoint_attempt=_evaluation_checkpoint_attempt(job) if evaluate else None,
                 light_success=standing.success if light and standing is not None else None,
-                train_request=standing.success.request if collected_train and standing is not None else None,
-                collected_evaluate=collected_evaluate, validity=validity, notice=notice, provenance=provenance,
+                validity=validity, notice=notice, provenance=provenance,
                 metric_names=metric_names if receipt is not None else (),
                 metric_problem=(job.get("progress") or {}).get("metric_problem"),
                 request_id=request_id, revision=job["data"].get("revision"),
@@ -650,6 +644,8 @@ class PlanJobReader:
             if current is None:
                 history[:] = [row for row in history if row.status not in {JobStatus.SUCCEEDED, JobStatus.CORRUPT}]
                 continue
+            if any(row.job_id == current.job_id for row in history):
+                current = replace(current, host_job=True)
             history[:] = [
                 row for row in history if row.job_id != current.job_id or row.status in _ACTIVE_PLAN_STATUSES
             ]
@@ -1901,12 +1897,13 @@ class JobService(PlanJobReader):
                     retained = reusable.receipt.attempt
                     if candidate.request.startswith("train:") and retained in attempts:
                         # The Host authenticates checkpoint selections through the original Train attempt, and only
-                        # of a chain it ran itself; a collected chain is read through the reused Store receipt.
-                        chain = [attempts[retained]]
-                        while chain[-1]["continues"] is not None:
-                            chain.append(attempts[chain[-1]["continues"]])
-                        if not any(is_collected_train(attempt) for attempt in chain):
-                            checkpoint_roots[candidate.id] = chain[-1]["id"]
+                        # of a chain it ran itself; a chain that continues a collected attempt is read through the
+                        # reused Store receipt.
+                        root = attempts[retained]
+                        while root["continues"] in attempts:
+                            root = attempts[root["continues"]]
+                        if root["continues"] is None:
+                            checkpoint_roots[candidate.id] = root["id"]
                     decided.append(AdmissionItem(
                         run_key=candidate.run_key, disposition="reused", checked_through=snapshot["cursor"],
                         terminal_reuse=TerminalReuse(pin.receipt, producer_request) if pin is not None else None,
@@ -2169,223 +2166,122 @@ class JobService(PlanJobReader):
             for job_id in ids
         ]
 
-    def mirror_session_attempt(
-        self, attempt: Mapping[str, Any], *, project: str, store: Path, project_root: Path,
-    ) -> CollectedSessionAttempt:
-        """Turn an ended attempt whose content is already held in ``store`` into this project's local job."""
-        from feedbax.persistence.effective_success import SuccessView
-        from feedbax.persistence.train_job import read_train_job
-
-        kind, state, ref = attempt_evidence(attempt, project=project)
-        if state in _LIVE_STATES:
-            raise JobConflict("A running attempt stays on its machine.")
-        attempt_id = attempt["id"]
-        destination = ImmutableArtifactBlobProvider(store)
-        existing = self.host.jobs(job_id=attempt_id, include_launch=kind == "train")
-        if existing:
-            (local,) = existing
-            local_data = local["data"]
-            local_outcome = local["outcome"]
-            if (
-                (local["project"], local["request"], local["state"], local["continues"], local["delivery"])
-                != (project, attempt["request"], state, attempt["continues"], attempt["delivery"])
-                or not isinstance(local_data, dict) or local_data.get("manifest_root") != str(store)
-                or local_data.get(f"collected_{kind}") is not True
-                or (kind == "train" and local["launch"].get("project_root") != str(project_root))
-                or attempt_target(local_data.get("target")) != attempt_target(attempt["data"].get("target"))
-                or not isinstance(local_outcome, dict)
-                or attempt_evidence(local, project=project)[2] != ref
-                or (kind == "evaluate" and local_outcome.get("receipt") != attempt["outcome"].get("receipt"))
-            ):
-                raise JobConflict("The local Host already has different evidence for this attempt.")
-            if state == "succeeded":
-                SuccessView(destination).read_owned_success(ref)
-            else:
-                read_train_job(destination, attempt_id, expected=ref)
-            activity = self._activity_rows(existing)[attempt_id]
-        elif kind == "train":
-            activity = self._mirror_train(attempt, ref, project=project, destination=destination, project_root=project_root)
-        else:
-            activity = self._mirror_evaluate(attempt, ref, project=project, destination=destination)
-        if activity.status != JobStatus(state):
-            raise JobConflict("The locally retained attempt differs from the observed status.")
-        return CollectedSessionAttempt(activity, ref.sha256)
-
-    def _mirror_evaluate(
-        self, attempt: Mapping[str, Any], ref: ContentObjectRef, *,
-        project: str, destination: ImmutableArtifactBlobProvider,
-    ) -> StudioActivityJob:
-        from feedbax.persistence.canonical_evaluate import (
-            BoundEvaluationJobInput, EvaluationRequestBinding, decode_rollout_request,
-        )
-        from feedbax.persistence.effective_success import SuccessView
-
-        attempt_id, request_id = attempt["id"], attempt["request"]
-        placement = attempt_target(attempt["data"].get("target"))
-        success = SuccessView(destination).read_owned_success(ref).receipt
-        _verify_evaluate_receipt(attempt, success)
-        _, _, subject = decode_rollout_request(request_id, destination.get_object(success.request.object))
-        payload = BoundEvaluationJobInput(
-            project_id=project, request_id=request_id, manifest_root=Path(destination.root),
-            canonical_request=EvaluationRequestBinding(
-                request=success.request.object,
-                checkpoint=subject if not isinstance(subject, ContentRef) and not is_synthesized_model_product(subject) else None,
-                model=subject if is_synthesized_model_product(subject) else None,
-                initial_model=subject if isinstance(subject, ContentRef) else None,
-            ),
-        )
-        launch = replace(self._evaluation_worker, payload=payload.model_dump(mode="json", by_alias=True))
-        data = attempt["data"]
-        job = Job(
-            id=attempt_id, project=project, request=request_id, launch=launch,
-            data={key: data[key] for key in ("run_key", "stage_id", "scenario_id", "label", "coordinates")}
-            | ({"revision": data["revision"]} if "revision" in data else {})
-            | {
-                "collected_evaluate": True, "manifest_root": str(destination.root), "runtime": launch.argv[0],
-                "target": placement.model_dump(mode="json"),
-            },
-        )
-        self.host.mirror_collected_evaluate(
-            job, receipt=ref.model_dump(mode="json"), progress=attempt["progress"], delivery=attempt["delivery"],
-            submitted_at_ms=attempt["submitted_at_ms"], ended_at_ms=attempt["ended_at_ms"],
-        )
-        return self._activity_rows(self.host.jobs(job_id=attempt_id))[attempt_id]
-
-    def _mirror_train(
-        self, attempt: Mapping[str, Any], ref: ContentObjectRef, *,
-        project: str, destination: ImmutableArtifactBlobProvider, project_root: Path,
-    ) -> StudioActivityJob:
-        from feedbax.persistence.canonical_train import StoredTrainBinding
-        from feedbax.persistence.effective_success import SuccessView
-        from feedbax.persistence.train_job import read_train_job
-
-        attempt_id, request_id, state = attempt["id"], attempt["request"], attempt["state"]
-        data = attempt["data"]
-        placement = attempt_target(data.get("target"))
-        demanded: tuple[int, ...] = ()
-        if state == "succeeded":
-            success = SuccessView(destination).read_owned_success(ref).receipt
-            _require_train_continuation(success)
-            request = success.request
-        else:
-            entry = read_train_job(destination, attempt_id, expected=ref)
-            request = entry.request
-            demanded = StoredTrainBinding.model_validate_json(destination.get_object(entry.binding)).checkpoint_catalog
-        build = SharedBuild(
-            destination, {document.sha256: destination.get_object(document) for document in request.documents},
-            planned=False,
-        )
-        _, binding = bind_canonical_train(
-            request_id, destination.get_object(request.object), build, registries=self.registries,
-        )
-        build.commit()
-        item = self._training_item(
-            project, request_id,
-            {key: data[key] for key in ("run_key", "stage_id", "scenario_id", "label", "coordinates")}
-            | ({"revision": data["revision"]} if "revision" in data else {})
-            | {"collected_train": True, "target": placement.model_dump(mode="json")}, Path(destination.root),
-            canonical_request=binding, demanded=demanded,
-        )
-        item = _with_project_root(item, project_root)
-        assert item.job is not None
-        job = replace(item.job, id=attempt_id, continues=attempt["continues"])
-        self.host.mirror_collected_train(
-            job, state=state, receipt=ref.model_dump(mode="json"), error=attempt["outcome"].get("error"),
-            progress=attempt["progress"], delivery=attempt["delivery"],
-            submitted_at_ms=attempt["submitted_at_ms"], ended_at_ms=attempt["ended_at_ms"],
-        )
-        return self._activity_rows(self.host.jobs(job_id=attempt_id))[attempt_id]
-
     def resume(
-        self, job_id: str, token: str, *, guards: StepGuards, until: int | None = None,
+        self, run: ResumedRun, job_id: str, token: str, *, guards: Sequence[Guard], until: int | None = None,
         actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
     ) -> StudioActivityJob:
-        item = self.resume_submission(job_id, token, guards=guards, until=until, actor=actor).items[0]
+        item = self.resume_submission(run, job_id, token, guards=guards, until=until, actor=actor).items[0]
         if item.job_id is None:
             raise JobConflict(item.reason or "The run could not resume.")
         return self._activity_rows(self.host.jobs(job_id=item.job_id))[item.job_id]
 
     def resume_submission(
-        self, job_id: str, token: str, *, guards: StepGuards, until: int | None = None,
+        self, run: ResumedRun, job_id: str, token: str, *, guards: Sequence[Guard], until: int | None = None,
         placement: AttemptTarget | None = None, actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
     ) -> StudioJobSubmission:
-        """Admit the continuation of ``job_id`` at ``placement``, by default where the attempt ran when that is this Host.
+        """Admit the continuation of Train attempt ``job_id`` as ``run`` at ``placement``, by default where the attempt
+        ran when that is this Host, else here.
 
-        It stops at update ``until``, and checks the guards ``guards`` reads for its step: those saved now.
+        The attempt is this Host's job, or else an entry in the run's Store of an attempt collected from another Host,
+        which resumes from that entry. It stops at update ``until``, and checks ``guards``.
         """
         command = {"until": until} if until is not None else None
         previous = self._retry(token, continues=job_id, command=command, placement=placement)
-        if previous is None:
-            rows = self.host.jobs(job_id=job_id, include_launch=True)
-            if not rows or not _is_studio_job(rows[0]):
-                raise job_missing(job_id)
-            row = rows[0]
-            kind = row["request"].partition(":")[0]
-            if kind != "train":
-                label = "Analyze" if kind in {"analyze", "render"} else kind.title()
-                raise JobConflict(f"/runs: resubmit the saved {label} row to run it again.")
-            if not can_resume_attempt(row["state"], row.get("checkpoint"), row["delivery"]):
-                raise JobConflict("This run has no checkpoint to resume.")
+        if previous is not None:
+            return previous
+        row, request, checkpoint, start = self.continuable(run.project, run.store, job_id)
+        # A machine's job resumes there, in the Store that machine reads.
+        root = Path(row["data"]["manifest_root"]) if row is not None else run.store
+        store = ImmutableArtifactBlobProvider(root)
+        if request != run.request:
+            raise JobConflict("The run has changed since this attempt; run it again.")
+        try:
+            resumed = self._resumed_train(run.project, store, job_id, checkpoint, collected=row is None)
+        except (OSError, KeyError, ValueError) as error:
+            raise JobConflict("This run's saved inputs are unreadable; run it again.") from error
+        attempt = self._train_attempt(
+            resumed.spec, guards, until, start=start,
+        ) if guards or until is not None else NO_ATTEMPT_POLICY
+        if isinstance(attempt, str):
+            raise JobConflict(attempt.removeprefix("cannot_run "))
+        payload = resumed.model_copy(update={"attempt": attempt}).model_dump(mode="json", exclude_none=True)
+        if row is not None:
+            # The continuation runs with the worker its attempt ran with, on that attempt's Host.
             launch_data = row["launch"]
-            try:
-                resumed = self._resumed_train(row, job_id)
-            except (OSError, KeyError, ValueError) as error:
-                raise JobConflict("This run's saved inputs are unreadable; run it again.") from error
-            saved = guards(row["project"], row["data"]["stage_id"])
-            attempt = self._train_attempt(
-                resumed.spec, saved, until, start=(row.get("checkpoint") or {}).get("completed_updates", 0),
-            ) if saved or until is not None else NO_ATTEMPT_POLICY
-            if isinstance(attempt, str):
-                raise JobConflict(attempt.removeprefix("cannot_run "))
-            payload = resumed.model_copy(update={"attempt": attempt}).model_dump(mode="json", exclude_none=True)
             launch = Launch(**(launch_data | {
                 "argv": tuple(launch_data["argv"]), "preload": tuple(launch_data.get("preload", ())), "payload": payload,
             }))
-            if placement is None:
-                placement = attempt_target(cast(dict[str, Any], row["data"]).get("target"))
+        else:
+            launch = replace(self._training_worker, payload=payload, project_root=str(run.project_root))
+        if placement is None:
+            placement = LOCAL_TARGET
+            if row is not None:
+                placement = attempt_target(row["data"].get("target"))
                 if isinstance(placement, SessionTarget) and self.host.session_id != str(placement.session_id):
                     placement = LOCAL_TARGET
-            key = row["data"]["run_key"]
-            job = Job(
-                id=uuid4().hex,
-                project=row["project"],
-                request=row["request"],
-                launch=launch,
-                continues=job_id,
-                data={key: value for key, value in row["data"].items() if key != "collected_train"},
-            )
-            result = self._admit(
-                token,
-                [AdmissionItem(run_key=key, job=job)],
-                {
-                    "project": row["project"], "continues": job_id, "runs": {},
-                    "actor": actor.model_dump(mode="json"),
-                    "target": placement.model_dump(mode="json"),
-                } | ({"command": command} if command is not None else {}),
-            )
-            previous = self._submission_for_action(result, project=row["project"], continues=job_id, command=command)
-        return previous
+        job = Job(
+            id=uuid4().hex, project=run.project, request=request, launch=launch,
+            continues=job_id if row is not None else None,
+            data=run.data | {"manifest_root": str(root), "runtime": launch.argv[0]},
+        )
+        result = self._admit(
+            token,
+            [AdmissionItem(run_key=str(run.data["run_key"]), job=job)],
+            {
+                "project": run.project, "continues": job_id, "runs": {},
+                "actor": actor.model_dump(mode="json"),
+                "target": placement.model_dump(mode="json"),
+            } | ({"command": command} if command is not None else {}),
+        )
+        return self._submission_for_action(result, project=run.project, continues=job_id, command=command)
+
+    def continuable(self, project: str, store: Path, job_id: str) -> ContinuableAttempt:
+        """Train attempt ``job_id`` as a Resume continues it: this Host's job of ``project``, or else the entry
+        ``store`` names for an attempt collected from another Host. Refuses an attempt that is no Train, that has
+        nothing to resume from, or that a Resume already continues."""
+        from feedbax.persistence.effective_success import SuccessView
+        from feedbax.persistence.train_job import read_named_train_job
+
+        rows = cast(list[dict[str, Any]], self.host.jobs(job_id=job_id, include_launch=True))
+        row = rows[0] if rows and _is_studio_job(rows[0]) and rows[0]["project"] == project else None
+        if row is not None:
+            if not row["request"].startswith("train:"):
+                raise _not_resumable(row["request"])
+            if not can_resume_attempt(row["state"], row.get("checkpoint"), row["delivery"]):
+                raise JobConflict("This run has no checkpoint to resume.")
+            checkpoint = row.get("checkpoint")
+            attempt = ContinuableAttempt(row, row["request"], checkpoint, (checkpoint or {}).get("completed_updates", 0))
+        else:
+            held = ImmutableArtifactBlobProvider(store)
+            try:
+                entry = read_named_train_job(held, job_id)
+            except FileNotFoundError as error:
+                raise job_missing(job_id) from error
+            if SuccessView(held).attempt_ref(job_id) is not None:
+                raise JobConflict("This run has no checkpoint to resume.")
+            attempt = ContinuableAttempt(None, entry.request.id, None, entry.recovery.pointer.completed_updates)
+        if self.host.continuation(job_id) is not None:
+            raise JobConflict("This run already has a continuation.")
+        return attempt
 
     @staticmethod
-    def _resumed_train(row: Mapping[str, Any], job_id: str) -> BoundStudioTrainingJobInput:
-        """The launch that resumes Train attempt ``row``: its request and canonical binding as its launch states them,
-        the updates its readers named as the binding its Store entry names records them, and its last published
-        checkpoint; an attempt collected here resumes from its entry in the Store. Only the launch fields every
-        form has are read."""
+    def _resumed_train(
+        project: str, store: ImmutableArtifactBlobProvider, job_id: str, checkpoint: Mapping[str, Any] | None, *,
+        collected: bool,
+    ) -> BoundStudioTrainingJobInput:
+        """The launch that resumes Train attempt ``job_id`` from the binding its Store entry names: its request, its
+        canonical binding and the updates its readers named. An attempt collected from another Host, or one that
+        continues such an attempt, resumes from its entry in the Store; any other from its last published
+        ``checkpoint``."""
         from feedbax.persistence.canonical_train import StoredTrainBinding
         from feedbax.persistence.train_job import read_named_train_job
 
-        payload = row["launch"]["payload"]
-        root = Path(payload["manifest_root"])
-        store = ImmutableArtifactBlobProvider(root)
         stored = StoredTrainBinding.model_validate_json(store.get_object(read_named_train_job(store, job_id).binding))
-        if stored.request_id != row["request"] or payload["request_id"] != row["request"]:
-            raise ValueError("A Train attempt's binding names a different request.")
-        portable = row["data"].get("collected_train") or stored.collected_resume is not None
+        portable = collected or stored.collected_resume is not None
         return BoundStudioTrainingJobInput(
-            project_id=payload["project_id"], request_id=row["request"], manifest_root=root,
-            canonical_request=payload["canonical_request"], demanded=stored.checkpoint_catalog,
-            **({"collected_resume": job_id} if portable else {"resume": row.get("checkpoint")}),
+            project_id=project, request_id=stored.request_id, manifest_root=store.root,
+            canonical_request=stored.canonical_request, demanded=stored.checkpoint_catalog,
+            **({"collected_resume": job_id} if portable else {"resume": checkpoint}),
         )
 
     def acknowledge(self, job_id: str) -> StudioActivityJob:
@@ -2616,13 +2512,19 @@ class JobService(PlanJobReader):
                 request_id = row["request"]
                 reused = row["state"] == "reused"
                 source = retained.get(row["outcome"]["retained_attempt"]) if reused else row
-                intact = source is not None and (
-                    _result_intact(view(source), source) if source["state"] == "succeeded" else not reused
-                )
+                receipt = source["outcome"]["receipt"] if reused and source is not None else None
+                if source is not None:
+                    intact = _result_intact(view(source), source) if source["state"] == "succeeded" else not reused
+                else:
+                    # The reused attempt has no row here (it was collected from another Host): the Store's
+                    # success for that attempt is the result.
+                    standing = _retained_standing(view(row), row["request"], row["outcome"]["retained_attempt"])
+                    intact = standing is not None
+                    receipt = standing.receipt.model_dump(mode="json") if standing is not None else None
                 result[row["id"]] = _project_activity(
                     row,
                     receipt_intact=intact,
-                    reused_receipt=source["outcome"]["receipt"] if reused and intact else None,
+                    reused_receipt=receipt if reused and intact else None,
                     seen=_seen_key(row["id"]) in seen,
                     earlier_definition=current.get(key, request_id) != request_id,
                     actor=_submission_actor(row["data"]),
@@ -2648,13 +2550,6 @@ def _saved_plan_command(
 ) -> dict[str, Any]:
     return {"kind": kind, "reviewed_revision": revision, "semantic_root": semantic_root,
             "store": store, "requests": dict(requests)}
-
-
-def _with_project_root(item: AdmissionItem, project_root: Path) -> AdmissionItem:
-    if item.job is None:
-        return item
-    job = item.job
-    return replace(item, job=replace(job, launch=replace(job.launch, project_root=str(project_root))))
 
 
 def _is_light_request(request: str) -> bool:
@@ -2711,6 +2606,45 @@ def run_label(plan: ProjectPlan, run: PlannedRow, node: PlannedElement | None = 
     step = plan.steps[run.key.variant, run.key.step].name
     label = step if run.step_name else f"{step} · {run.name}"
     return label if node is None else f"{label} · {node.label or node.key.name}"
+
+
+def _not_resumable(request: RequestId) -> JobConflict:
+    kind = request.partition(":")[0]
+    label = "Analyze" if kind in {"analyze", "render"} else kind.title()
+    return JobConflict(f"/runs: resubmit the saved {label} row to run it again.")
+
+
+class ContinuableAttempt(NamedTuple):
+    """An attempt a Resume can continue: its job here, or None for an entry collected from another Host; its request;
+    the checkpoint its job last published; and the update it resumes at."""
+
+    row: dict[str, Any] | None
+    request: RequestId
+    checkpoint: dict[str, Any] | None
+    start: int
+
+
+class ResumedRun(StrictModel):
+    """The saved row a Resume continues an attempt as: its project and Store, and what its job records of the row."""
+
+    project: str
+    request: RequestId
+    store: Path
+    project_root: Path
+    data: dict[str, JsonValue]
+
+
+def resumed_run(reviewed: SettledProjectPlan, key: RunKey) -> ResumedRun:
+    """Saved Train row ``key`` of ``reviewed``, which a Resume of one of its attempts continues as; ``reviewed`` need
+    hold only ``key``'s step and the steps it reads."""
+    run = reviewed.plan.row(key)
+    if not isinstance(run, PlannedRun) or run.kind != "train":
+        raise JobConflict("The saved Plan has no Train run to resume here; run the row again.")
+    return ResumedRun(
+        project=reviewed.project_id, request=run.request_id, store=reviewed.store_path,
+        project_root=reviewed.project_root,
+        data=_plan_run_data(plan_attempt_key(run.key), reviewed.plan, run) | {"revision": reviewed.revision},
+    )
 
 
 def _plan_run_data(name: str, plan: ProjectPlan, run: PlannedRow) -> dict[str, Any]:
@@ -3317,12 +3251,19 @@ def _committed_receipt(view: ResultView, request: RequestId) -> ContentObjectRef
     return ref
 
 
+def _retained_standing(view: ResultView, request: RequestId, attempt: str) -> ResultStanding | None:
+    """The standing of the success the Store holds for ``attempt`` of ``request``, if it holds an intact one."""
+    if (ref := view.attempt_ref(attempt)) is None:
+        return None
+    standing = view.standing(request, ref)
+    return None if isinstance(standing, str) or standing.success.attempt != attempt else standing
+
+
 def _result_intact(view: ResultView, job: dict[str, Any]) -> bool:
     if isinstance(view.job_standing(job), str):
         return False
     return (
-        not job["request"].startswith("train:") or is_collected_train(job)
-        or _verified_training_receipt(job, view) is not None
+        not job["request"].startswith("train:") or _verified_training_receipt(job, view) is not None
     )
 
 
@@ -3351,7 +3292,7 @@ def _retained_plan_attempt(
     from feedbax.persistence.effective_success import PublishedSuccess
 
     def corrupt(attempt: str, reason: str) -> PlanJobAttempt:
-        return PlanJobAttempt(attempt, JobStatus.CORRUPT, None, None, reason, None, request_id=request)
+        return PlanJobAttempt(attempt, JobStatus.CORRUPT, None, None, reason, None, request_id=request, host_job=False)
 
     try:
         standing = view.standing(request, ref)
@@ -3376,7 +3317,7 @@ def _retained_plan_attempt(
         output_size_bytes=standing.evaluated_size,
         light_success=success if _is_light_request(request) else None,
         train_request=success.request if clock is not None else None,
-        collected_evaluate=evaluated,
+        host_job=False,
         validity=validity, notice=ResultNotice(observer, view, published) if observer is not None else None,
         provenance=standing.provenance, request_id=request,
         target=success.target,
@@ -3544,6 +3485,22 @@ def saved_request_status(
     if changed:
         return JobStatus.STALE, None
     return JobStatus.NOT_RUN, None
+
+
+def held_activity(attempt: Mapping[str, Any], store: Path) -> StudioActivityJob:
+    """An attempt collected from a machine into ``store``: how it ended and why, as its custody record says, and how
+    far it got, as its entry in ``store`` says, which is where a Resume starts."""
+    from feedbax.persistence.train_job import read_named_train_job
+
+    job = dict(attempt)
+    if job["request"].startswith("train:") and job["state"] != "succeeded":
+        completed = read_named_train_job(
+            ImmutableArtifactBlobProvider(store), job["id"],
+        ).recovery.pointer.completed_updates
+        total = max(int((job.get("progress") or {}).get("total") or 0), completed)
+        job["checkpoint"] = {"completed_updates": completed}
+        job["progress"] = {"fraction": completed / total if total else 0, "completed": completed, "total": total}
+    return _project_activity(job, receipt_intact=True, seen=True, earlier_definition=False, actor=None)
 
 
 def _project_activity(

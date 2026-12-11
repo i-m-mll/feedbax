@@ -22,6 +22,7 @@ from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import ProjectConfiguration, dump_text_project
 from feedbax.host import HostClient, HostError
 from feedbax.host.session import initialize_session
+from feedbax.jobs import held_activity
 from feedbax.orchestration.session import KeepOpen, ProviderResource, SessionError, SessionRealization
 from feedbax.orchestration.session_jobs import ApprovedSessionRuns, freeze_saved_delegation
 from feedbax.orchestration.targets import TargetRegistry
@@ -330,9 +331,7 @@ def test_session_rehearses_saved_train_and_evaluate_after_controller_exit(host, 
         assert not resumed.host.session_status()["pending"]
         local_jobs = _jobs(host)
         for attempt in attempts:
-            mirrored = local_jobs.mirror_session_attempt(
-                attempt, project=project_id, store=destination_store, project_root=local_plan.project_root,
-            ).activity
+            mirrored = held_activity(attempt, destination_store)
             assert mirrored.target == state.placement
             assert (mirrored.submitted_at_ms, mirrored.ended_at_ms) == (attempt["submitted_at_ms"], attempt["ended_at_ms"])
 

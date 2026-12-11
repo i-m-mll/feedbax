@@ -220,7 +220,7 @@ test('A set of six remote rows keeps its Jobs states and commands across reloads
   await expect(row(checkpoint).getByText(studioRunStatus('stopped'), { exact: true })).toBeVisible();
   expect(await job(checkpoint.job_id)).toMatchObject({ status: 'stopped', can_resume: true });
   const continuation = page.waitForResponse((result) =>
-    new URL(result.url()).pathname === `/api/jobs/${checkpoint.job_id}/resume`);
+    new URL(result.url()).pathname === `/api/projects/${checkpoint.project_id}/jobs/${checkpoint.job_id}/resume`);
   await command('Resume').click();
   const continued = await continuation;
   expect(continued.status(), await continued.text()).toBe(202);

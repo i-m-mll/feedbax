@@ -99,7 +99,6 @@ def collected(tmp_path, monkeypatch):
         jobs = JobService(here, registries)
         for row in trained.values():
             take_custody(ImmutableArtifactBlobProvider(review.store_path), row, project=local.project_id, store=local.store_path)
-            jobs.mirror_session_attempt(row, project=local.project_id, store=local.store_path, project_root=local.project_root)
         items = jobs.admit_plan(
             folders, local, run_keys=tuple(keys[step] for step in ("short", "long", "read-short", "read-long")),
             token=token("here"),

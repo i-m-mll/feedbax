@@ -79,7 +79,7 @@ export async function authorAndRecoverTrain(page: Page, request: APIRequestConte
   const activityButton = page.getByRole('button', { name: /^Activity( \d+)?$/ });
   await activate(page, activityButton);
   const activity = page.getByRole('region', { name: studioName('activity'), exact: true });
-  const resuming = post(page, `/api/jobs/${initial}/resume`);
+  const resuming = post(page, `${projectPath}/jobs/${initial}/resume`);
   await activate(page, activity.getByRole('button', { name: studioName('resume'), exact: true }));
   const resume = await resuming;
   expect(resume.status(), await resume.text()).toBe(202);

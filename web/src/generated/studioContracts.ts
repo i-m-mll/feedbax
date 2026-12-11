@@ -5203,6 +5203,7 @@ export type StudioJobLog = {
 };
 
 export type StudioJobResumeRequest = {
+  "run": StudioSavedTrainKey;
   "token": string;
   "until"?: number | null;
 };
@@ -16928,6 +16929,7 @@ export const StudioJobLogSchema: z.ZodType<StudioJobLog> = z.lazy(() =>
 
 export const StudioJobResumeRequestSchema: z.ZodType<StudioJobResumeRequest> = z.lazy(() =>
   z.object({
+    "run": StudioSavedTrainKeySchema,
     "token": z.string().min(1).max(128),
     "until": z.union([z.number().int().safe().min(1), z.null()]).optional(),
   }).strict()

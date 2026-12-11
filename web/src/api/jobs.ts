@@ -16,6 +16,7 @@ import {
   type Refusal,
   type RunsUnconfirmed,
   type StudioSavedTrainRunRequest,
+  type StudioSavedTrainKey,
   type RunPodEmailCodeMethod,
   type RunPodKeyMethod,
   type StudioSpendingBudget,
@@ -386,10 +387,10 @@ export async function stopStudioJobs(jobIds: string[], mode: 'checkpoint' | 'for
   }
 }
 
-/** Resume a stopped Train attempt, to update `until` when given, else to its end. */
-export function resumeStudioJob(jobId: string, token: string, until?: number) {
-  return readContract(`/api/jobs/${encodeURIComponent(jobId)}/resume`, 'StudioActivityJob', undefined, {
-    contract: 'StudioJobResumeRequest', body: { token, ...until !== undefined && { until } },
+/** Resume a stopped Train attempt of `project`'s saved row `run`, to update `until` when given, else to its end. */
+export function resumeStudioJob(project: string, jobId: string, run: StudioSavedTrainKey, token: string, until?: number) {
+  return readContract(`/api/projects/${encodeURIComponent(project)}/jobs/${encodeURIComponent(jobId)}/resume`, 'StudioActivityJob', undefined, {
+    contract: 'StudioJobResumeRequest', body: { run, token, ...until !== undefined && { until } },
   });
 }
 

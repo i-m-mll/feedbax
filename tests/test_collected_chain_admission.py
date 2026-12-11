@@ -4,11 +4,12 @@
 import pytest
 
 from tests.support.application_registry import application_registries, new_application_registry_bundle
-from feedbax.jobs import JobService, take_custody
+from feedbax.jobs import JobService, _retained_standing, take_custody
+from feedbax.result_accounts import ResultView
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.finite_train import install_inline_finite_gate
-from tests.support.host import job_row, no_guards, token, wait_until
+from tests.support.host import job_row, no_guards, resume, token, wait_until
 from tests.support.inline_host import inline_host_at
 from tests.support.collected_chain import chain_project, save_chain, settled_row
 
@@ -34,9 +35,8 @@ def _first(client, jobs, folders, plan, tmp_path, monkeypatch, *, stop):
     return settled_row(client, train.job_id, "stopped")
 
 
-def _collect(jobs, source, attempt, plan):
+def _collect(source, attempt, plan):
     take_custody(ImmutableArtifactBlobProvider(source), attempt, project=plan.project_id, store=plan.store_path)
-    jobs.mirror_session_attempt(attempt, project=plan.project_id, store=plan.store_path, project_root=plan.project_root)
 
 
 def _collected(inline_host, tmp_path, monkeypatch, checkpoint, *, resumed):
@@ -54,14 +54,14 @@ def _collected(inline_host, tmp_path, monkeypatch, checkpoint, *, resumed):
         second = save_chain(folders, chain_project(checkpoint), tmp_path / "second-results")
         with inline_host_at(tmp_path / "second-host") as client:
             jobs = JobService(client, registries)
-            _collect(jobs, venue.store_path, attempts[0], second)
-            continuation = jobs.resume(attempts[0]["id"], token("resume"), guards=no_guards).job_id
+            _collect(venue.store_path, attempts[0], second)
+            continuation = resume(jobs, second, attempts[0]["id"], token("resume"), guards=no_guards).job_id
             attempts.append(settled_row(client, continuation, "succeeded"))
         sources.append(second.store_path)
     local = save_chain(folders, chain_project(checkpoint), tmp_path / "local-results")
     jobs = JobService(inline_host, registries)
     for source, attempt in zip(sources, attempts, strict=True):
-        _collect(jobs, source, attempt, local)
+        _collect(source, attempt, local)
     return jobs, folders, local, attempts
 
 
@@ -80,6 +80,11 @@ def _evaluate(jobs, folders, plan):
 # Catches an Evaluate that waits forever on a collected chain's stopped root (b4aff90).
 def test_a_resumed_collected_chain_is_read_at_its_last_update_from_the_store(inline_host, tmp_path, monkeypatch):
     jobs, folders, plan, attempts = _collected(inline_host, tmp_path, monkeypatch, "last", resumed=True)
+    # A reused row whose attempt has no row here (the Host deleted the row an earlier release made for it) shows the
+    # Store's success of that attempt.
+    standing = _retained_standing(ResultView(plan.store_path), attempts[-1]["request"], attempts[-1]["id"])
+    assert standing is not None and standing.success.attempt == attempts[-1]["id"]
+    assert _retained_standing(ResultView(plan.store_path), attempts[-1]["request"], attempts[0]["id"]) is None
     row = _evaluate(jobs, folders, plan)
     assert row["edges"] == []
     terminal = row["launch"]["payload"]["canonical_request"]["terminal"]
@@ -106,7 +111,7 @@ def test_an_evaluate_of_a_host_run_resumed_chain_reads_its_terminal_model(inline
     plan = save_chain(folders, chain_project("last"), tmp_path / "results")
     jobs = JobService(inline_host, new_application_registry_bundle())
     root = _first(inline_host, jobs, folders, plan, tmp_path, monkeypatch, stop=True)
-    resumed = settled_row(inline_host, jobs.resume(root["id"], token("resume"), guards=no_guards).job_id, "succeeded")
+    resumed = settled_row(inline_host, resume(jobs, plan, root["id"], token("resume"), guards=no_guards).job_id, "succeeded")
     row = _evaluate(jobs, folders, plan)
     assert row["edges"] == []
     terminal = row["launch"]["payload"]["canonical_request"]["terminal"]
@@ -121,7 +126,7 @@ def test_a_new_backend_reuses_the_evaluate_of_a_resumed_chain(inline_host, tmp_p
     plan = save_chain(folders, chain_project("last"), tmp_path / "results")
     jobs = JobService(inline_host, new_application_registry_bundle())
     root = _first(inline_host, jobs, folders, plan, tmp_path, monkeypatch, stop=True)
-    settled_row(inline_host, jobs.resume(root["id"], token("resume"), guards=no_guards).job_id, "succeeded")
+    settled_row(inline_host, resume(jobs, plan, root["id"], token("resume"), guards=no_guards).job_id, "succeeded")
     wait_until(lambda: job_row(inline_host, _evaluate(jobs, folders, plan)["id"], "succeeded"))
     keys = tuple(run.key for run in plan.plan.runs)
     items = JobService(inline_host, new_application_registry_bundle()).admit_plan(

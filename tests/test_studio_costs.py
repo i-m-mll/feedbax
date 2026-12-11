@@ -601,6 +601,53 @@ def test_asking_for_one_step_compiles_the_steps_it_reads_and_then_each_step_once
     assert dict(counts["_Compiler.compile_step"].inputs) == dict.fromkeys((step for _, step in whole.steps), 1)
 
 
+def test_a_resume_compiles_its_runs_step_and_the_steps_it_reads_whatever_the_rest_and_history(tmp_path, monkeypatch):
+    """Caught: a Resume compiled the whole saved Plan to find the row that holds its attempt's request.
+
+    Varies the rest of the project (the Resume asked for is always of `train`, which reads no step) and its history
+    (revisions saved and read before the one resumed at). The Resume is refused once its run is read; what it compiled
+    by then is all a Resume compiles, since `JobService.resume` is given the run and reads no plan.
+    """
+    from feedbax.jobs import JobConflict, JobService
+    from feedbax.planner.compile_session import CompileSession
+    from tests.support.compile_projects import BRANCHES, branching
+
+    session = CompileSession.__init__
+    monkeypatch.setattr(CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}))
+    asked: list = []
+
+    def refused(self, run, job_id, token, **options):
+        asked.append(run)
+        raise JobConflict("Counted.")
+
+    monkeypatch.setattr(JobService, "resume", refused)
+    compiled = {}
+    for rest, revisions in (("chain", 1), ("branching", 1), ("chain", 3)):
+        root = tmp_path / f"{rest}-{revisions}" / "projects"
+        project = branching()
+        if rest == "chain":
+            for step in ("wide", *(step for branch in BRANCHES for step in branch)):
+                del project.steps[step]
+        save_project(root / "branching", project)
+        monkeypatch.setenv(WEB_DATA_VARIABLE, str(root.parent / "home"))
+        with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
+            for number in range(revisions):
+                project.steps["train"].label = f"Train, saved {number}"
+                save_project(root / "branching", project)
+                assert client.get("/api/projects/branching").status_code == 200
+                client.app.state.project_folders.read_plan("branching", revision=None)
+            project.steps["train"].label = "Train, resumed"
+            save_project(root / "branching", project)
+            with counting(_STEP_COMPILES) as counts:
+                response = client.post("/api/projects/branching/jobs/attempt/resume", json={
+                    "run": _row("train"), "token": "resume",
+                })
+            assert response.status_code == 409, response.text
+        compiled[rest, revisions] = dict(counts["_Compiler.compile_step"].inputs)
+    assert [run.request.startswith("train:") for run in asked] == [True] * 3
+    assert set(map(str, compiled.values())) == {str({"train": 1})}, compiled
+
+
 def test_a_request_being_answered_holds_the_background_compile_and_its_end_resumes_it(tmp_path, monkeypatch):
     """Caught: a step that nothing waits for starts while a request is being answered, so every request is slowed for
     its length; or the background compile does not continue when the request ends; or the app does not count a

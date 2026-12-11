@@ -149,7 +149,9 @@ test('Mounted saved Train runs a canonical successor through Jobs', { tag: '@job
   const stop = await request.post('/api/jobs/stop', { data: { job_ids: [stoppedJob], mode: 'checkpoint' } });
   expect(stop.status(), await stop.text()).toBe(202);
   await expect(table.getByText(studioRunStatus('stopped'), { exact: true })).toBeVisible({ timeout: jobTimeout });
-  const resume = await request.post(`/api/jobs/${stoppedJob}/resume`, { data: { token: 'resume-successor' } });
+  const resume = await request.post(`${projectPath}/jobs/${stoppedJob}/resume`, {
+    data: { run: { variant: 'default', step: 'successor', row: 'default' }, token: 'resume-successor' },
+  });
   expect(resume.ok(), await resume.text()).toBe(true);
   const resumed = await resume.json() as StudioActivityJob;
   expect(resumed.continues).toBe(stoppedJob);

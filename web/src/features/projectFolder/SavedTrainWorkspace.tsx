@@ -1122,7 +1122,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     hold: sideRunStep && variant !== null ? runHold([plans.stepCheck(variant, sideRunStep.id)]) : undefined,
     run: selectedOne.length === 1 ? selectedOne[0] : undefined,
     confirmLong: (runs, start) => setLongConfirmation({ runs, start }),
-    stop, resume: (jobId) => actions.resume(jobId), refresh: actions.refresh,
+    stop, resume: (job) => actions.resume(job), refresh: actions.refresh,
     describe: (patches) => exceptionPatchTexts(patches, {}, trainLabels, trainClasses, (id) => labelOf(saved.project.steps, id)),
     openResults: () => {
       setWindowState((current) => showProjectWindowView(current, 'results'));
@@ -1231,7 +1231,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     const key = exactRow.key;
     void perform(async () => {
       if (!remoteMachine) {
-        await actions.resume(job.job_id, until);
+        await actions.resume({ ...job, run_key: JSON.stringify([key.variant, key.step, key.row]) }, until);
         return;
       }
       if (!shown || await editor.flush() !== shown.revision) throw new Error('The project changed before the run was submitted.');

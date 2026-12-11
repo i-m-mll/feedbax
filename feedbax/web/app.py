@@ -146,7 +146,7 @@ def create_app(
                 remote.refresh_seconds,
             )),
             asyncio.create_task(_maintain_remote_runs(
-                partial(remote.observe, app.state.project_folders, app.state.job_service),
+                partial(remote.observe, app.state.job_service),
                 "Could not refresh the machine activity.", remote.refresh_seconds,
             )),
         )

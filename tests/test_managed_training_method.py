@@ -29,7 +29,7 @@ from tests.support.hang import HANG_SECONDS
 from tests.support.installed_package import install_test_package
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.host import job_row, wait_until, stream_start
-from tests.support.host import no_guards
+from tests.support.host import no_guards, resume
 from tests.support.saved_project import save_project
 
 
@@ -205,15 +205,11 @@ def test_external_adversarial_method_resumes_and_supplies_its_model(request, tmp
     destination = ImmutableArtifactBlobProvider(local_plan.store_path)
     local_jobs = JobService(local, registries)
     take_custody(source, stopped, project=local_plan.project_id, store=local_plan.store_path)
-    collected = local_jobs.mirror_session_attempt(
-        stopped, project=local_plan.project_id, store=local_plan.store_path, project_root=local_plan.project_root,
-    ).activity
-    assert collected.can_resume and collected.job_id == stopped_id
     stopped_entry = read_train_job(destination, stopped_id)
     stopped_prefix = stopped_entry.recovery.metrics_prefix
     assert stopped_prefix is not None
     shutil.rmtree(source.root)
-    attempt = local_jobs.resume(stopped_id, "resume-collected", guards=no_guards)
+    attempt = resume(local_jobs, local_plan, stopped_id, "resume-collected", guards=no_guards)
     assert attempt.continues == stopped_id and attempt.job_id != stopped_id
     resumed = _terminal(local, attempt.job_id, "succeeded")
     assert resumed["request"] == uninterrupted["request"]

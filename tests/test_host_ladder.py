@@ -136,6 +136,60 @@ def test_a_train_queued_under_the_earlier_launch_ends_with_an_outcome_that_says_
         assert job["ended_at_ms"] is not None
 
 
+def test_a_collected_attempts_row_is_deleted_and_its_continuation_kept(tmp_path):
+    database = _restored(tmp_path)
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute(
+            """INSERT INTO jobs(id, project, request, launch, slot, data, state)
+               SELECT 'collected', project, request, launch, slot, json_set(data, '$.collected_train', json('true')),
+                      'stopped' FROM jobs WHERE id=?""",
+            (PRODUCER,),
+        )
+        db.execute("INSERT INTO events(job, project, kind, data, time) SELECT 'collected', project, 'terminal', '{}', 0 FROM jobs WHERE id=?", (PRODUCER,))
+        db.execute(
+            """INSERT INTO jobs(id, project, request, launch, slot, continues, data, state)
+               SELECT 'continuation', project, request, launch, slot, 'collected', data, 'succeeded' FROM jobs WHERE id=?""",
+            (PRODUCER,),
+        )
+        db.execute("INSERT INTO edges(job, parent, publication, satisfied) VALUES (?, 'collected', '', 1)", (ORDINARY_EVALUATE,))
+    host = Store(database)
+    with closing(host.db):
+        assert host.jobs(project=None, request=None, job_id="collected", include_launch=False) == []
+        (continuation,) = host.jobs(project=None, request=None, job_id="continuation", include_launch=False)
+        assert continuation["continues"] is None
+        (evaluate,) = host.jobs(project=None, request=None, job_id=ORDINARY_EVALUATE, include_launch=False)
+        assert "collected" not in {edge["job_id"] for edge in evaluate["edges"]}
+        assert host.db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_a_reuse_of_a_collected_attempt_keeps_its_reservation(tmp_path):
+    database = _restored(tmp_path)
+    with closing(sqlite3.connect(database)) as db, db:
+        # The ordinary Evaluate stands for a collected attempt's row, which a later admission reused.
+        db.execute(
+            "UPDATE jobs SET data=json_set(data, '$.collected_evaluate', json('true')) WHERE id=?", (ORDINARY_EVALUATE,),
+        )
+        db.execute(
+            """INSERT INTO jobs(id, project, request, launch, slot, data, state, outcome)
+               SELECT 'reused', project, request, launch, slot, json_remove(data, '$.collected_evaluate'), 'reused',
+                      json_object('outcome', 'reused', 'retained_attempt', id) FROM jobs WHERE id=?""",
+            (ORDINARY_EVALUATE,),
+        )
+        db.execute(
+            """INSERT INTO deferred_reuses(job, attempt, receipt, policy, threshold_seconds, roots, confirmed)
+               SELECT 'reused', id, json_extract(outcome, '$.store_success'), 'selected', 0, '{}', 1
+               FROM jobs WHERE id=?""",
+            (ORDINARY_EVALUATE,),
+        )
+    host = Store(database)
+    with closing(host.db):
+        assert host.jobs(project=None, request=None, job_id=ORDINARY_EVALUATE, include_launch=False) == []
+        (reused,) = host.jobs(project=None, request=None, job_id="reused", include_launch=False)
+        assert (reused["state"], reused["outcome"]["retained_attempt"]) == ("reused", ORDINARY_EVALUATE)
+        assert [tuple(row) for row in host.db.execute("SELECT attempt FROM deferred_reuses WHERE job='reused'")] == [(ORDINARY_EVALUATE,)]
+        assert host.db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
 def test_a_continuation_in_the_new_launch_form_of_an_old_form_attempt_is_read_at_each_update(tmp_path):
     """Caught: export and live placement refusing a Train lineage whose continuation was launched in the form without
     `spec` while the attempt it resumes was launched with it, as a continuation that changed its bound input."""

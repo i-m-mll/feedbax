@@ -543,12 +543,11 @@ class ResultView(SuccessView):
                 return standing
             if standing.success.attempt != job["id"]:
                 raise ValueError("its receipt names another attempt.")
-            if kind == "train" and not is_collected_train(job):
+            if kind == "train":
                 return standing
             if (
                 JobReceipt.model_validate(outcome["receipt"]) != standing.receipt
                 or standing.success.target != attempt_target(job["data"].get("target"))
-                or (kind == "train" and standing.success.continuation is None)
             ):
                 label = {"train": "training", "evaluate": "evaluation"}.get(kind, kind)
                 return f"The {label} receipt is missing or has changed."
@@ -579,10 +578,6 @@ class ResultView(SuccessView):
             )
         except (OSError, TypeError, ValueError, KeyError):
             return None
-
-
-def is_collected_train(job: dict[str, Any]) -> bool:
-    return job["request"].startswith("train:") and job["data"].get("collected_train") is True
 
 
 def read_evaluation_detail(store: ImmutableArtifactBlobProvider, success: Success) -> EvaluationDetail | None:

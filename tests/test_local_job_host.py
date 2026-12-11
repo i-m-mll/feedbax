@@ -31,7 +31,6 @@ from tests.support.host import (
     wait_until_async,
 )
 from tests.support.inline_host import inline_host_at, serving_at
-from tests.support.host import no_guards
 
 
 def _exited(client: HostClient) -> bool:
@@ -202,8 +201,8 @@ def test_warm_entrypoint_reports_checkpoint_stop_and_typed_error(local_host, tmp
     assert failed["outcome"]["error"]["code"] == "update_failed"
 
 
-def test_studio_resume_retires_only_the_continued_attempt(local_host, monkeypatch):
-    from feedbax.jobs import JobService
+def test_studio_resume_retires_only_the_continued_attempt(local_host, monkeypatch, tmp_path):
+    from feedbax.jobs import JobConflict, JobService, ResumedRun
 
     class Resumed:
         """The launch of this worker's continuation, which reads none of a Train's inputs."""
@@ -214,7 +213,7 @@ def test_studio_resume_retires_only_the_continued_attempt(local_host, monkeypatc
         def model_dump(self, **_):
             return {}
 
-    monkeypatch.setattr(JobService, "_resumed_train", staticmethod(lambda row, job_id: Resumed()))
+    monkeypatch.setattr(JobService, "_resumed_train", staticmethod(lambda *args, **kwargs: Resumed()))
 
     worker = "import os\n" + until_exists('os.environ["FEEDBAX_HOST_STOP_FILE"]') + """
 import json
@@ -226,9 +225,13 @@ with Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]).open("a") as log:
     }}) + "\\n")
 """
     job = replace(
-        run_job("first", worker, request="train:example"),
+        run_job("first", worker, request="train:" + "0" * 64),
         data={"run_key": "run", "stage_id": "train", "scenario_id": "base",
-              "label": "Train", "coordinates": {}},
+              "label": "Train", "coordinates": {}, "manifest_root": str(tmp_path)},
+    )
+    run = ResumedRun(
+        project=job.project, request=job.request, store=tmp_path, project_root=tmp_path,
+        data={key: value for key, value in job.data.items() if key != "manifest_root"},
     )
     admit(local_host, "first", job)
     service = JobService(local_host, new_application_registry_bundle())
@@ -247,9 +250,9 @@ with Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]).open("a") as log:
     stop(job.id)
     assert eligible() == {job.id}
     cursor = service.activity_snapshot().cursor
-    successor = service.resume(job.id, "resume", guards=no_guards)
+    successor = service.resume(run, job.id, "resume", guards=())
     assert successor.continues == job.id
-    assert service.resume(job.id, "resume", guards=no_guards).job_id == successor.job_id
+    assert service.resume(run, job.id, "resume", guards=()).job_id == successor.job_id
     assert eligible() == set()
     page = service.activity_page(after=cursor, wait=0)
     assert any(
@@ -261,11 +264,10 @@ with Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]).open("a") as log:
     stop(successor.job_id)
     restart(local_host)
     assert eligible() == {successor.job_id}
-    with pytest.raises(HostError) as refusal:
-        service.resume(job.id, "retired", guards=no_guards)
-    assert refusal.value.code == "invalid_resume"
+    with pytest.raises(JobConflict, match="already has a continuation"):
+        service.resume(run, job.id, "retired", guards=())
 
-    newest = service.resume(successor.job_id, "current", guards=no_guards)
+    newest = service.resume(run, successor.job_id, "current", guards=())
     assert newest.continues == successor.job_id
 
 

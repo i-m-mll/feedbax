@@ -42,7 +42,9 @@ from feedbax.host import HostError
 from feedbax.host.logs import LogPart
 from feedbax.host.protocol import LIVE_STATES, JsonObject
 from feedbax.contracts.train_guard import Guard
-from feedbax.jobs import JobConflict, JobService, job_missing, StepGuards, can_resume_job
+from feedbax.jobs import (
+    JobConflict, JobService, ResumedRun, held_activity, job_missing,
+)
 from feedbax.orchestration.session import (
     ProviderMachineObservation, SessionAuthorization, SessionDriver, SessionError, SessionRecord, SessionRequest,
 )
@@ -53,7 +55,7 @@ from feedbax.orchestration.session_jobs import (
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.orchestration.venue_history import VenueHistory
 from feedbax.project_environment import running_environment
-from feedbax.project_folder import ProjectFolder, ProjectFolderInvalid, SettledProjectPlan
+from feedbax.project_folder import ProjectFolder, SettledProjectPlan
 from feedbax.web.services.project_plan import ProjectPlanRead, run_refusals, run_selection
 from feedbax.web.services.runpod_connection import RunPodConnection
 
@@ -155,9 +157,10 @@ class RemoteRunsOwner(Protocol):
         ...
 
     def resume(
-        self, local: JobService, job_id: str, token: str, *, until: int | None, guards: tuple[Guard, ...],
+        self, local: JobService, run: ResumedRun, job_id: str, token: str, *, until: int | None,
+        guards: tuple[Guard, ...],
     ) -> StudioActivityJob | None:
-        """Resume on the machine to update ``until`` under ``guards``, or None when the job is not on a reachable
+        """Resume as ``run`` on the machine to update ``until`` under ``guards``, or None when the job is not on a reachable
         machine.
 
         Refuses an attempt that an approved Resume continues on another machine.
@@ -272,11 +275,19 @@ def remote_continued(state: RemoteRunsState) -> set[str]:
 
 
 def remote_project_attempts(state: RemoteRunsState, reviewed: SettledProjectPlan) -> tuple[StudioActivityJob, ...]:
+    """The attempts of ``reviewed``'s project that machines report, and how each collected one that did not succeed
+    ended, which no Host here has a row for; a collected success is the Store's."""
     store = str(reviewed.store_path)
-    return tuple(
-        job for machine in state.machines if machine.stores.get(reviewed.project_id) == store
+    observed = {
+        job.job_id: job for machine in state.machines if machine.stores.get(reviewed.project_id) == store
         for job in machine.jobs if job.project_id == reviewed.project_id
-    )
+    }
+    for held in state.held:
+        attempt = held.attempt
+        if held.store == store and attempt["project"] == reviewed.project_id and attempt["state"] != "succeeded":
+            # How it ended, which a lost machine's last observation does not show.
+            observed[str(attempt["id"])] = held_activity(attempt, Path(held.store))
+    return tuple(observed.values())
 
 
 def remote_opening_rows(state: RemoteRunsState, reviewed: SettledProjectPlan) -> dict[RunKey, ApprovedRowStatus]:
@@ -428,8 +439,6 @@ class StudioRemoteRuns:
         self._collecting: set[tuple[UUID, str]] = set()
         self._sessions: dict[UUID, tuple[SessionRecord, SessionJobs]] = {}
         self._document: RemoteRunsState | None = None
-        self._local_host = None
-        self._known_mirrors: set[str] = set()
         self._collector: ThreadPoolExecutor | None = ThreadPoolExecutor(max_workers=8, thread_name_prefix="venue-collection")
         if runpod is not None:
             runpod.bind(self._compose_account, self._account_changed)
@@ -872,7 +881,6 @@ class StudioRemoteRuns:
 
     def observe(self, local_jobs: JobService) -> None:
         """Advance the durable Jobs observations even with no Studio window open."""
-        self._local_host = local_jobs.host
         visible_openings = []
         composed = self._composed
         for target, venue in composed.venues.items():
@@ -974,7 +982,7 @@ class StudioRemoteRuns:
                 session_submission=True, unreachable=refused,
                 accountless=accountless,
             ),
-            machines=[], queued=[], openings=[], cursors=list(self._venue_cursors()), held=self._mirror_pending(),
+            machines=[], queued=[], openings=[], cursors=list(self._venue_cursors()), held=self._held(),
             spending=self._spending.spending() if self._spending is not None else None, runpod=runpod,
         )
         observed_ids = {entry.record.launch.request.id for entry in observations}
@@ -1044,21 +1052,11 @@ class StudioRemoteRuns:
                 self._document = document
         return document
 
-    def _mirror_pending(self) -> list[RemoteHeldAttempt]:
-        """Held attempts that are not yet a job on this Mac's Host."""
-        pending = []
-        for history in self._history.values():
-            for held in history.held():
-                attempt_id = str(held.attempt["id"])
-                if attempt_id in self._known_mirrors:
-                    continue
-                if self._local_host is not None and self._local_host.jobs(job_id=attempt_id):
-                    self._known_mirrors.add(attempt_id)
-                    continue
-                pending.append(RemoteHeldAttempt(
-                    session_id=held.session, store=str(held.store), environment=held.environment, attempt=held.attempt,
-                ))
-        return pending
+    def _held(self) -> list[RemoteHeldAttempt]:
+        return [
+            RemoteHeldAttempt(session_id=held.session, store=str(held.store), attempt=held.attempt)
+            for history in self._history.values() for held in history.held()
+        ]
 
     def _venue_cursors(self) -> tuple[StudioVenueCursor, ...]:
         result = []
@@ -1146,7 +1144,8 @@ class StudioRemoteRuns:
         return results
 
     def resume(
-        self, local: JobService, job_id: str, token: str, *, until: int | None, guards: tuple[Guard, ...],
+        self, local: JobService, run: ResumedRun, job_id: str, token: str, *, until: int | None,
+        guards: tuple[Guard, ...],
     ) -> StudioActivityJob | None:
         if self._continuing(job_id):
             raise JobConflict("This run is already resuming on a machine.")
@@ -1154,7 +1153,7 @@ class StudioRemoteRuns:
         if found is None or not found[0].reachable:
             return None
         return JobService(self._session(found[0]).host, local.registries).resume(
-            job_id, token, until=until, guards=lambda _project, _step: guards,
+            run, job_id, token, until=until, guards=guards,
         )
 
     def acknowledge(self, local: JobService, job_id: str) -> StudioActivityJob | None:
@@ -1253,9 +1252,6 @@ class ProjectRemoteRuns:
         self._lock = Lock()
         self._state: RemoteRunsState | None = None
         self._quotes: dict[UUID, _QuotedRun] = {}
-        self._mirror_lock = Lock()
-        self._mirrored: set[tuple[UUID, str]] = set()
-        self._unmirrored: dict[tuple[UUID, str], str] = {}
 
     def _read(self) -> RemoteRunsState:
         with self._lock:
@@ -1345,15 +1341,22 @@ class ProjectRemoteRuns:
     def _resumable(
         self, local: JobService, reviewed: SettledProjectPlan, keys: tuple[RunKey, ...], job_id: str,
     ) -> tuple[JsonObject, ...]:
-        """The attempts a Resume of ``job_id`` on a machine continues; it must be the saved row's resumable Train."""
-        rows = local.host.jobs(job_id=job_id, include_launch=True)
-        if not rows or not can_resume_job(rows[0]) or job_id in remote_continued(self._read()):
-            raise JobConflict("This run has no checkpoint to resume.")
+        """The attempts a Resume of ``job_id`` on a machine continues, earliest first; it must be an attempt of the
+        saved Train row a Resume can continue (`JobService.continuable`)."""
+        from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+
+        attempt = local.continuable(reviewed.project_id, reviewed.store_path, job_id)
+        if job_id in remote_continued(self._read()):
+            raise JobConflict("This run is already resuming on a machine.")
         (key,) = keys if len(keys) == 1 else (None,)
         run = reviewed.plan.row(key) if key is not None else None
-        if not isinstance(run, PlannedRun) or run.kind != "train" or run.request_id != rows[0]["request"]:
-            raise JobConflict("The saved Plan differs from the run to resume.")
-        return continued_attempts(local.host, job_id)
+        if not isinstance(run, PlannedRun) or run.kind != "train" or run.request_id != attempt.request:
+            raise JobConflict("The run has changed since this attempt; run it again.")
+        store = ImmutableArtifactBlobProvider(reviewed.store_path)
+        try:
+            return continued_attempts(store, run.request_id, job_id)
+        except ValueError as error:
+            raise JobConflict("The saved Plan differs from the run to resume.") from error
 
     def approve(self, folders: ProjectFolder, project: str, quote_id: UUID) -> bool:
         """Check the revision, ask the owner for approval, then freeze the files the approval covers."""
@@ -1390,33 +1393,12 @@ class ProjectRemoteRuns:
     def advance_openings(self) -> None:
         self.owner.advance_openings()
 
-    def observe(self, folders: ProjectFolder, local_jobs: JobService) -> None:
-        """Advance the owner's observations, then make held results of this environment's projects local jobs."""
+    def observe(self, local_jobs: JobService) -> None:
+        """Advance the owner's observations."""
         self.owner.observe(local_jobs)
-        self.mirror_held(local_jobs, folders)
 
     def stop_collection(self) -> None:
         self.owner.stop_collection()
-
-    def mirror_held(self, local: JobService, folders: ProjectFolder) -> None:
-        """Mirror each held attempt of a project this backend runs; a failure is retried when the document changes."""
-        state = self._read()
-        with self._mirror_lock:
-            for held in state.held:
-                key = (held.session_id, str(held.attempt["id"]))
-                if held.environment != self._environment or key in self._mirrored:
-                    continue
-                project = str(held.attempt["project"])
-                try:
-                    root = folders.read_authored_snapshot(project, revision=None).root
-                    local.mirror_session_attempt(held.attempt, project=project, store=Path(held.store), project_root=root)
-                except (HostError, OSError, JobConflict, ProjectFolderInvalid, Refused, ValueError) as error:
-                    if self._unmirrored.get(key) != str(error):
-                        self._unmirrored[key] = str(error)
-                        log.warning("Held result %s is not yet a run of %s: %s", key[1], project, error)
-                    continue
-                self._unmirrored.pop(key, None)
-                self._mirrored.add(key)
 
     def stop(self, local: JobService, job_ids: Sequence[str], mode: StopMode) -> list[StudioJobStopItem]:
         ids = tuple(dict.fromkeys(job_ids))
@@ -1427,17 +1409,21 @@ class ProjectRemoteRuns:
         return [results[job] for job in ids]
 
     def resume(
-        self, local: JobService, job_id: str, token: str, *, guards: StepGuards, until: int | None = None,
+        self, local: JobService, run: ResumedRun, job_id: str, token: str, *, guards: Sequence[Guard],
+        until: int | None = None,
     ) -> StudioActivityJob:
+        """Resume attempt ``job_id`` as ``run``: on the machine that holds it, or else here."""
         state = self._read()
         if job_id in remote_continued(state):
             raise JobConflict("This run is already resuming on a machine.")
-        held = next((job for machine in state.machines for job in machine.jobs if job.job_id == job_id), None)
-        resumed = self.owner.resume(
-            local, job_id, token, until=until,
-            guards=tuple(guards(held.project_id, held.stage_id)) if held is not None else (),
-        ) if held is not None else None
-        return resumed if resumed is not None else local.resume(job_id, token, until=until, guards=guards)
+        if any(job.job_id == job_id for machine in state.machines for job in machine.jobs):
+            resumed = self.owner.resume(local, run, job_id, token, until=until, guards=tuple(guards))
+            if resumed is not None:
+                return resumed
+            if not any(held.attempt["id"] == job_id for held in state.held):
+                # Its machine does not answer and has not reported how it ended: it may still be running there.
+                raise job_missing(job_id)
+        return local.resume(run, job_id, token, until=until, guards=guards)
 
     def acknowledge(self, local: JobService, job_id: str) -> StudioActivityJob:
         seen = self.owner.acknowledge(local, job_id)

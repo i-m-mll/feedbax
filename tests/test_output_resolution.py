@@ -11,7 +11,7 @@ from feedbax.persistence.outputs import Bound, HostFacts, HostJob, Last, Pending
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.finite_train import install_inline_finite_gate
-from tests.support.host import job_row, no_guards, token, wait_until
+from tests.support.host import job_row, no_guards, resume, token, wait_until
 from tests.support.inline_host import inline_host_at
 from tests.support.collected_chain import chain_project, save_chain, settled_row
 
@@ -76,8 +76,7 @@ def test_a_train_checkpoint_resolves_the_same_from_every_origin(inline_host, tmp
     take_custody(
         ImmutableArtifactBlobProvider(venue.store_path), attempt, project=resumed.project_id, store=resumed.store_path,
     )
-    jobs.mirror_session_attempt(attempt, project=resumed.project_id, store=resumed.store_path, project_root=resumed.project_root)
-    settled_row(inline_host, jobs.resume(job, token("resume"), guards=no_guards).job_id, "succeeded")
+    settled_row(inline_host, resume(jobs, resumed, job, token("resume"), guards=no_guards).job_id, "succeeded")
     stores["collected then resumed here"] = resumed.store_path
 
     expected = {origin: _resolve(store, request, updates) for origin, store in stores.items()}

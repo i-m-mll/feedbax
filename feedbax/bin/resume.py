@@ -12,7 +12,7 @@ def resume_saved_project(args: argparse.Namespace, output: CommandOutput, backen
     from feedbax.contracts.jobs import StudioSubmissionActor
     from feedbax.contracts.model_origin import ModelProductKey
     from feedbax.contracts.refusal import CannotResume, NoAttemptToResume, NotATrainRun, Place, Refused
-    from feedbax.jobs import JobConflict
+    from feedbax.jobs import JobConflict, resumed_run
     from feedbax.web.services.project_plan import saved_step_guards
     from .project_plan import _address
     from .run import select_runs
@@ -40,7 +40,10 @@ def resume_saved_project(args: argparse.Namespace, output: CommandOutput, backen
             output.refused(NoAttemptToResume(run=run, at=at) if key in trains else NotATrainRun(run=run, at=at))
             continue
         try:
-            resumed = jobs.resume(attempts[-1].job_id, uuid4().hex, guards=guards, until=args.until, actor=actor)
+            resumed = jobs.resume(
+                resumed_run(view.settled, key), attempts[-1].job_id, uuid4().hex,
+                guards=guards(view.settled.project_id, key.step), until=args.until, actor=actor,
+            )
         except (JobConflict, Refused) as error:
             refused = True
             output.refused(CannotResume(run=run, detail=str(error), at=at))

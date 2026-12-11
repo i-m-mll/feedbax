@@ -44,6 +44,17 @@ _ROOTS = TypeAdapter(dict[str, Path])
 _UNAVAILABLE = (KeyError, OSError, TypeError, ValueError)
 
 
+class RetainedAttemptElsewhere(HostError):
+    """A reader tied to one attempt asked for the attempt a reused result retains, which was made on another Host and
+    has no job here."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "retained_attempt_elsewhere",
+            "The reused result was made on another Host, which keeps its checkpoints; run its row again to read them here.",
+        )
+
+
 class DeferredAdmissions:
     def __init__(self, store: Store):
         self.store = store
@@ -94,16 +105,33 @@ class DeferredAdmissions:
             source["project"], source["request"], json.loads(source["data"]).get("manifest_root"),
         ) == (row["project"], row["request"], json.loads(row["data"]).get("manifest_root"))
 
-    def exact_source(self, row: sqlite3.Row) -> sqlite3.Row:
-        """The attempt whose result `row` stands for: its reserved attempt when it was reused or is a confirmed
-        reservation, else itself."""
+    def _standing_reservation(self, row: sqlite3.Row) -> sqlite3.Row | None:
+        """The reservation whose result `row` stands for: a reused row's, or a confirmed one of a queued row; None for
+        any other row, which stands for its own result."""
         if row["state"] not in ("reused", "queued"):
-            return row
+            return None
         reservation = self._reservation(row["id"])
         if row["state"] == "queued" and (reservation is None or not reservation["confirmed"]):
-            return row
+            return None
         if reservation is None:
             raise ValueError("The retained admission has no exact result reference.")
+        return reservation
+
+    def retained_receipt(self, row: sqlite3.Row) -> ContentObjectRef | None:
+        """The receipt of the result `row` stands for when that is a reservation's, else None. A reader of the result
+        reads this: the retained attempt may have been made elsewhere and have no row here."""
+        reservation = self._standing_reservation(row)
+        return ContentObjectRef.model_validate_json(reservation["receipt"]) if reservation is not None else None
+
+    def exact_source(self, row: sqlite3.Row) -> sqlite3.Row:
+        """The attempt whose result `row` stands for: its reserved attempt when it was reused or is a confirmed
+        reservation, else itself. Only a reader tied to that one attempt asks for it; refuses with
+        `RetainedAttemptElsewhere` when the attempt has no row here."""
+        reservation = self._standing_reservation(row)
+        if reservation is None:
+            return row
+        if self.store.get(reservation["attempt"]) is None:
+            raise RetainedAttemptElsewhere()
         view = self.store._success_view(json.loads(row["data"])["manifest_root"])
         return self._source(row, reservation, view)
 

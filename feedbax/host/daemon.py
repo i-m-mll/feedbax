@@ -53,13 +53,14 @@ READERS = 4
 _READS = {
     "jobs_snapshot", "touched_requests", "jobs", "submissions", "address_requests", "record_get", "record_get_many",
     "output_facts",
-    "stopped_checkpoint", "checkpoint_for_export", "job_events", "job_frame", "job_log",
+    "stopped_checkpoint", "checkpoint_for_export", "continuation", "job_events", "job_frame", "job_log",
 }
 # Session operations answered before the caller authenticates.
 _UNAUTHENTICATED = {"session_epoch", "adopt_session", "recover_session_close"}
 _SESSION_READS = {
     "ping", "events", "jobs_snapshot", "touched_requests", "stopped_checkpoint", "output_facts", "jobs", "submissions",
-    "address_requests", "record_get", "record_get_many", "checkpoint_for_export", "job_frame", "job_log",
+    "address_requests", "record_get", "record_get_many", "checkpoint_for_export", "continuation", "job_frame",
+    "job_log",
 }
 
 
@@ -1356,7 +1357,6 @@ _WRITERS: dict[str, _Writer] = {
         op: lambda host, message, fence, op=op: partial(host._store_write, op, message)
         for op in (
             "policy", "memory", "stop", "mark_satisfied", "record_put", "hold_output", "keep_success",
-            "mirror_collected_train", "mirror_collected_evaluate",
         )
     },
 }

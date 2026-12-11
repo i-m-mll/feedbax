@@ -176,7 +176,8 @@ def verify_training_completion(
             launch.collected_resume is None and (launch.canonical_request.checkpoint is None) != (initial is None)
         ):
             raise CompletionFileError("Completion does not bind its declared Train checkpoint.")
-        if initial is not None and launch.resume is None:
+        # A Resume, here or of an attempt collected from another Host, starts from its recovery, not its start.
+        if initial is not None and launch.resume is None and launch.collected_resume is None:
             observed = manifest.provenance.metadata.get("checkpoint_initialization")
             if observed != pointer_reference(initial).model_dump(mode="json"):
                 raise CompletionFileError("Completion initialized from a different checkpoint.")

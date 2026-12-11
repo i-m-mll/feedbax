@@ -194,7 +194,7 @@ test('authors, checkpoint-resumes and evaluates a subset from one fresh managed 
   await expect(mapStep(page, 'train')).toBeVisible();
   await page.getByRole('button', { name: /^Activity( \d+)?$/ }).click();
   const activity = page.getByRole('region', { name: studioName('activity'), exact: true });
-  const resumed = post(page, `/api/jobs/${initial.job_id}/resume`);
+  const resumed = post(page, `/api/projects/${saved.project_id}/jobs/${initial.job_id}/resume`);
   await activity.getByRole('button', { name: studioName('resume'), exact: true }).click();
   const response = await resumed;
   expect(response.status(), await response.text()).toBe(202);
