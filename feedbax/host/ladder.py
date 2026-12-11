@@ -16,8 +16,9 @@ from pathlib import Path
 import sqlite3
 import time
 
+from feedbax.contracts.refusal import AdmittedByEarlierRelease
 from feedbax.host import frames, logs
-from feedbax.host.protocol import MANAGED_ENTRYPOINTS, HostError
+from feedbax.host.protocol import MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, HostError
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 
 
@@ -602,8 +603,57 @@ def _step_7(db: sqlite3.Connection) -> None:
     _log.info("Host database: reduced %d events to notices and deleted %d event files.", reduced, deleted)
 
 
+def _step_8(db: sqlite3.Connection) -> None:
+    """End each Train still queued under the launch an earlier release wrote, which carried a copy of the request's
+    spec and named its readers' updates `checkpoint_catalog`, with an outcome that says to run it again; then block
+    the queued jobs that waited on it, as the Host does when a job ends."""
+    refusal = AdmittedByEarlierRelease()
+    outcome = _dump({"outcome": "failed", "error": {"code": refusal.code, "message": refusal.text()}})
+    now = time.time()
+    ended = db.execute(
+        """SELECT id, project FROM jobs WHERE state='queued' AND json_extract(launch, '$.warm_entrypoint')=?
+           AND json_type(launch, '$.payload.spec') IS NOT NULL""",
+        (TRAINING_ENTRYPOINT,),
+    ).fetchall()
+    pending = []
+    for job, project in ended:
+        db.execute(
+            "UPDATE jobs SET state='failed', outcome=?, ended_at_ms=? WHERE id=?", (outcome, int(now * 1000), job),
+        )
+        db.execute("DELETE FROM deferred_reuses WHERE job=?", (job,))
+        db.execute(
+            "INSERT INTO events(job, project, kind, data, time) VALUES (?,?,'terminal',?,?)",
+            (job, project, _dump({"outcome": "failed"}), now),
+        )
+        pending.append((job, False))
+    blocked = 0
+    while pending:
+        parent, through_completions = pending.pop()
+        waiting = db.execute(
+            f"""SELECT DISTINCT jobs.id, jobs.project FROM edges JOIN jobs ON jobs.id=edges.job
+                WHERE edges.parent=? AND NOT edges.satisfied AND jobs.state='queued'
+                {"" if through_completions else "AND NOT edges.authenticated_completion"}""",
+            (parent,),
+        ).fetchall()
+        for job, project in waiting:
+            if db.execute(
+                "UPDATE jobs SET state='blocked', outcome=?, ended_at_ms=? WHERE id=? AND outcome IS NULL",
+                (_dump(_DEPENDENCY_ENDED), int(now * 1000), job),
+            ).rowcount:
+                db.execute("DELETE FROM deferred_reuses WHERE job=?", (job,))
+                db.execute(
+                    "INSERT INTO events(job, project, kind, data, time) VALUES (?,?,'terminal',?,?)",
+                    (job, project, _dump({"outcome": "blocked"}), now),
+                )
+                blocked += 1
+                pending.append((job, True))
+    _log.info(
+        "Host database: ended %d Trains queued by an earlier release and %d jobs that waited on them.", len(ended), blocked,
+    )
+
+
 STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (
-    _step_1, _step_2, _step_3, _step_4, _step_5, _step_6, _step_7,
+    _step_1, _step_2, _step_3, _step_4, _step_5, _step_6, _step_7, _step_8,
 )
 """Step `n` carries a database from version `n - 1` to version `n`."""
 

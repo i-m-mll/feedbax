@@ -33,7 +33,7 @@ from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifes
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.store_sync import sync_store
 from feedbax.persistence.train_metrics import manifest_metric_history, metric_segments, read_final_train_metrics, read_metric_prefix, train_metrics_ref
-from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput, StoredTrainBinding, verify_training_request_binding
+from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput, StoredTrainBinding
 from feedbax.persistence.evidence import receipt_evidence_objects
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -191,7 +191,6 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     )
     decoded = decode_request(encoded, lambda digest: store.get_object(refs[digest]))
     assert decoded.id == request_id
-    assert launch.spec == decoded.spec
 
     edited = folders.patch(
         project,
@@ -383,10 +382,6 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     for ref in transferred:
         destination.verify_object(ref)
 
-    altered = launch.model_copy(update={"spec": launch.spec.model_copy(update={"seed": 512})})
-    with pytest.raises(ValueError, match="admitted execution settings"):
-        verify_training_request_binding(altered)
-
     document, *_ = launch.canonical_request.documents
     object_path = store.object_path(document)
     moved_object = object_path.with_suffix(".held")
@@ -466,10 +461,8 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(inline_host
     assert producer["checkpoint"]["completed_updates"] == CHAIN_UPDATES
     child_running = wait_until(lambda: job_row(inline_host, child_id, "running"))
     assert child_running["request"] == plan_rows[child].request_id
-    assert child_running["edges"][0]["binding"] == {
-        "dependency_job_id": prefix_id,
-        "completion": producer,
-    }
+    parent_receipt = SuccessView(ImmutableArtifactBlobProvider(reviewed.store_path)).attempt_ref(prefix_resume.job_id)
+    assert child_running["edges"][0]["binding"]["terminal"]["receipt"] == parent_receipt.model_dump(mode="json")
 
     wait_until(lambda: (tmp_path / "before-stop").exists())
     jobs.stop([child_id], "checkpoint")
@@ -498,13 +491,12 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(inline_host
     (bound_input,) = child_success.receipt.inputs["checkpoint"]
     assert bound_input.selection.receipt == parent_success.ref
     assert bound_input.content == parent_success.receipt.products["checkpoint"][0].content
-    assert child_done["edges"][0]["binding"] == child_running["edges"][0]["binding"]
     (bound,) = [
         event
         for event in inline_host.events(stream_start(inline_host), projects=(project,))["events"]
         if event["job_id"] == child_id and event["kind"] == "dependency_bound"
     ]
-    assert bound["data"] == child_done["edges"][0]["binding"]
+    assert bound["data"] == child_running["edges"][0]["binding"]
     resumed_checkpoint = _checkpoint(child_done)
     assert child_success.receipt.recovery.transaction_id == child_checkpoint.transaction_id
     gate.undo()

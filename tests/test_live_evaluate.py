@@ -26,7 +26,6 @@ from feedbax.training.validation_placement import ValidationBudget, ValidationQu
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.application_registry import application_registries, new_application_registry_bundle
-from tests.support.managed_train_fixture import managed_train_payload
 from tests.support.saved_project import save_project
 from tests.support.host import evaluation_points, job_row, restart, token, wait_until, stream_start
 from tests.support.saved_update_series import definition
@@ -295,9 +294,13 @@ def test_lost_pinned_continuation_does_not_wait_for_a_sibling(tmp_path, monkeypa
     from feedbax.host.live_evaluate import choose_evaluation
     from feedbax.host.store import Store, dump
 
+    from types import SimpleNamespace
+    from feedbax.host import store as host_store
+
     store = Store(tmp_path / "host.sqlite")
     checkpoint = {"completed_updates": 2}
-    train = {"spec": managed_train_payload(batches=4)}
+    train = {}
+    monkeypatch.setattr(host_store, "_train_launch", lambda row: SimpleNamespace(saved_updates=(4,)))
     parent_launch = {"payload": train, "warm_entrypoint": TRAINING_ENTRYPOINT}
     resume_launch = parent_launch | {"payload": train | {"resume": checkpoint}}
     selector = {"kind": "update_series", "updates": [4]}

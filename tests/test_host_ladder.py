@@ -119,3 +119,18 @@ def test_the_store_command_refuses_a_database_the_host_has_not_converted(tmp_pat
     with pytest.raises(HostError) as refused:
         jobs_written_to_store(database, "store", since=None, until=None)
     assert refused.value.code == "host_database_unconverted"
+
+
+def test_a_train_queued_under_the_earlier_launch_ends_with_an_outcome_that_says_to_run_it_again(tmp_path):
+    database = _restored(tmp_path)
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute(
+            """INSERT INTO jobs(id, project, request, launch, slot, data, state)
+               SELECT 'queued-train', project, request, launch, slot, data, 'queued' FROM jobs WHERE id=?""",
+            (PRODUCER,),
+        )
+    host = Store(database)
+    with closing(host.db):
+        (job,) = host.jobs(project=None, request=None, job_id="queued-train", include_launch=False)
+        assert (job["state"], job["outcome"]["error"]["code"]) == ("failed", "admitted_by_earlier_release")
+        assert job["ended_at_ms"] is not None

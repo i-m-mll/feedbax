@@ -23,7 +23,6 @@ from feedbax.contracts.effective_success import (
 from feedbax.contracts.refusal import ProducerEndedWithout, ProducerHasNoResult, Refusal, UpdateNotSaved
 from feedbax.contracts.execution_target import SessionTarget, attempt_target
 from feedbax.contracts.live_evaluate import LIVE_EVALUATE_POINT
-from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
 from feedbax.contracts.request_refs import (
     BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, UpdateSeriesMember, is_synthesized_model_product,
 )
@@ -36,7 +35,7 @@ from feedbax.persistence.checkpoint_selection import (
 )
 from feedbax.persistence.completion import (
     CompletionFileError, completion_checkpoint,
-    train_source_slots, verify_completion_files,
+    verify_completion_files,
 )
 from feedbax.host.deferred_reuse import DeferredAdmissions
 from feedbax.host.held_outputs import DISMISSED_PREFIX, HELD_DIRECTORY, HeldOutputs, held_state
@@ -47,6 +46,7 @@ from feedbax.host.records import TerminalReuse
 from feedbax.persistence.store_damage import inspect_without_recording
 
 if TYPE_CHECKING:
+    from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
     from feedbax.persistence.effective_success import SuccessView
     from feedbax.persistence.train_job import TrainJobCheckpoint, TrainJobEntry
 
@@ -354,6 +354,12 @@ def _managed_store_id(launch: dict, *, initialize: bool = False) -> str | None:
     return store_id
 
 
+def _train_launch(row: sqlite3.Row) -> "BoundStudioTrainingJobInput":
+    from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
+
+    return BoundStudioTrainingJobInput.model_validate(json.loads(row["launch"])["payload"])
+
+
 def _pending_checkpoint(attempt: sqlite3.Row, boundary: dict | None, absent: Sequence[int]) -> dict:
     state = attempt["state"]
     recovering = state not in LIVE_STATES
@@ -365,9 +371,7 @@ def _pending_checkpoint(attempt: sqlite3.Row, boundary: dict | None, absent: Seq
         latest = json.loads(attempt["checkpoint"] or "{}")
         published = max(published, latest.get("completed_updates", -1))
         completed = max(published, progress.get("completed", 0))
-    payload = json.loads(attempt["launch"])["payload"]
-    spec = DocumentTrainingRequestSpec.model_validate(payload["spec"])
-    saved = set(spec.saved_updates(payload.get("checkpoint_catalog", ())))
+    saved = set(_train_launch(attempt).saved_updates)
     next_update = min((
         update for update in absent if update > published and update >= completed and update in saved
     ), default=None)
@@ -723,9 +727,9 @@ class Store:
         root = Path(payload["manifest_root"])
         self._check_completion_identity(row, outcome)
         collected = read_train_job(self._success_view(root).store, payload["collected_resume"]) if payload.get("collected_resume") else None
-        predecessor = self._train_predecessor(row, payload) if collected is None else None
         ref = publish_train_success(
-            root, row["id"], row["request"], payload, outcome, predecessor, collected=collected,
+            root, row["id"], row["request"], payload, outcome,
+            self._train_start(row, payload) if collected is None else None, collected=collected,
             target=attempt_target(json.loads(row["data"]).get("target")),
             execution_evidence=self._execution_evidence(outcome),
             origins=self._train_origins(row, payload) if collected is None else None,
@@ -736,20 +740,24 @@ class Store:
         origins = self.train_dataset_origins(row, payload)
         return {request: ContentObjectRef.model_validate(ref) for request, ref in origins.items()} if origins else None
 
-    def _train_predecessor(self, row: sqlite3.Row, payload: dict) -> tuple[dict, dict] | None:
-        binding = payload["canonical_request"]
-        predecessor = None
-        if binding.get("checkpoint") is not None and "start" not in binding:
-            (edge,) = self.completion_bindings(row["id"])
-            pinned = edge["completion"]
-            parent = self.get(pinned["producer_job_id"])
-            if parent is None or parent["state"] != "succeeded":
-                raise ValueError("Pinned Train predecessor did not succeed")
-            prior = json.loads(parent["outcome"])
-            if prior["completion"] != pinned:
-                raise ValueError("Pinned Train predecessor differs from its accepted completion")
-            predecessor = pinned, prior
-        return predecessor
+    def _train_start(self, row: sqlite3.Row, payload: dict) -> ContentObjectRef | None:
+        """The receipt of the predecessor whose last checkpoint a Train attempt started from, as the binding it
+        recorded names it; None for one that started from no Train."""
+        from feedbax.host.job_completion import read_stored_training_binding
+
+        (digest,) = self.db.execute("SELECT binding_sha256 FROM jobs WHERE id=?", (row["id"],)).fetchone()
+        if digest is None:
+            raise ValueError("The Train attempt recorded no binding")
+        root = Path(payload["manifest_root"])
+        stored = read_stored_training_binding(root, row["id"], digest)
+        if (start := stored.canonical_request.start) is not None:
+            return start.receipt
+        if (predecessor := stored.checkpoint_input) is not None:
+            ref = self._success_view(root).attempt_ref(predecessor.producer_job_id)
+            if ref is None:
+                raise ValueError("The predecessor job the attempt started from has no receipt in the Store")
+            return ref
+        return None
 
     def _advance_train_entry(self, row: sqlite3.Row) -> None:
         """Advance the attempt's Store entry to name every checkpoint it has published.
@@ -813,7 +821,7 @@ class Store:
             inputs = original.inputs
         else:
             inputs = bind_train_inputs(
-                view, request, self._train_predecessor(row, payload), binding,
+                view, request, self._train_start(row, payload), binding,
                 origins=self._train_origins(row, payload),
             )
         (raw,) = self.db.execute(
@@ -1536,7 +1544,7 @@ class Store:
                             raise HostError("invalid_request", f"{input_path}: checkpoint edge differs from its canonical input.")
                         if (
                             selected is not None and selected.requires_catalog
-                            and not set(selected.coordinates) <= set(source_payload.get("checkpoint_catalog", ()))
+                            and not set(selected.coordinates) <= set(source_payload.get("produces", ()))
                         ):
                             results.append({
                                 "run_key": run_key, "job_id": None, "disposition": "rejected",
@@ -1922,10 +1930,12 @@ class Store:
                 except (OSError, ValueError, KeyError, TypeError) as error:
                     raise HostError("invalid_resume", str(error)) from error
             else:
+                # A Train's continuation takes its predecessor from the binding it resumes; only its dataset edges
+                # carry over.
                 self.db.execute(
                     """INSERT INTO edges(job, parent, publication, satisfied, authenticated_completion, binding)
                        SELECT ?, parent, publication, satisfied, authenticated_completion, binding
-                       FROM edges WHERE job=? AND (authenticated_completion OR ?)""",
+                       FROM edges WHERE job=? AND authenticated_completion <> ?""",
                     (job_id, continues, job["request"].startswith("train:")),
                 )
         if job["launch"]["warm_entrypoint"] == LIGHT_ENTRYPOINT:
@@ -2663,16 +2673,14 @@ class Store:
                 results.append({"job_id": job_id, "state": state})
         return results
 
-    def _completed_product(
-        self, attempt: sqlite3.Row, train_slots: frozenset[str] | None = None,
-    ) -> tuple[dict | None, str | None]:
+    def _completed_product(self, attempt: sqlite3.Row) -> tuple[dict | None, str | None]:
         """Authenticate a successful attempt's product or report its absence."""
         outcome = json.loads(attempt["outcome"])
         completion = outcome.get("completion")
         if completion is None:
             return None, "Producer has no authenticated completion."
         root = self._check_completion_identity(attempt, outcome)
-        verify_completion_files(root, completion, train_slots=train_slots)
+        verify_completion_files(root, completion)
         return completion, None
 
     def _terminal_pin(self, attempt: sqlite3.Row) -> TerminalTrainSubject:
@@ -2837,8 +2845,7 @@ class Store:
 
     def _completion_candidate(
         self, anchor: str, selection: CheckpointSelection | None = None, *,
-        train_slots: frozenset[str] | None = None, tip: str | None = None, observe: bool = False,
-        current: bool = False,
+        tip: str | None = None, observe: bool = False, current: bool = False,
     ) -> _CompletionCandidate:
         """Select an authenticated final product or exact checkpoint publications.
 
@@ -2960,7 +2967,7 @@ class Store:
             state = attempt["state"]
             if state == "succeeded" and selection is None:
                 try:
-                    completion, message = self._completed_product(attempt, train_slots)
+                    completion, message = self._completed_product(attempt)
                 except (CompletionFileError, OSError, KeyError, ValueError) as error:
                     rejections.append(_CompletionRejection(attempt_id, "completion", str(error)))
                 else:
@@ -3064,8 +3071,7 @@ class Store:
         )
 
         source = json.loads(producer["launch"])
-        payload = source["payload"]
-        spec = DocumentTrainingRequestSpec.model_validate(payload["spec"])
+        spec = _train_launch(producer).spec
         # Live dispatch never changes the Train publication schedule.
         supported = (
             source.get("warm_entrypoint") == TRAINING_ENTRYPOINT
@@ -3159,11 +3165,12 @@ class Store:
         from feedbax.host.current_checkpoints import CurrentCheckpoints
         from feedbax.persistence.canonical_evaluate import EvaluationRequestBinding
         from feedbax.persistence.outputs import (
-            Bound, Pending, Read, Updates, can_still_publish, checkpoint_members, checkpoint_pin, checkpoint_read,
+            Bound, Last, Pending, Read, Updates, can_still_publish, checkpoint_members, checkpoint_pin, checkpoint_read,
             resolve, series_gaps,
         )
 
         evaluate = job["request"].startswith("evaluate:")
+        train = job["request"].startswith("train:")
         path = "/inputs/subject"
         try:
             view = self._success_view(payload["manifest_root"])
@@ -3172,6 +3179,10 @@ class Store:
                 read = checkpoint_read(reference)
                 if read is None:
                     raise ValueError("The Evaluate's waiting input names no Train checkpoint")
+            elif train:
+                path = "/inputs/checkpoint"
+                reference = ProductRef.model_validate(payload["canonical_request"]["checkpoint"])
+                read = Read(reference.request_id, "checkpoint", Last())
             else:
                 exact = exact_model_checkpoint_input(view.read_request(RequestObject.model_validate(payload["request"])))
                 if exact is None:
@@ -3185,7 +3196,7 @@ class Store:
             facts = CurrentCheckpoints(self, view, job["project"]).host_facts(read.producer)
             results = resolve(read, view, facts)
             pin = (
-                checkpoint_pin(read, results, view, gaps=series_gaps(reference)) if evaluate
+                checkpoint_pin(read, results, view, gaps=series_gaps(reference)) if evaluate or train
                 else checkpoint_members(
                     read, results, member.key, view, facts, series=isinstance(reference.select, UpdateSeriesMember),
                 )
@@ -3308,14 +3319,13 @@ class Store:
                         )
                         best_processed.add(job["id"])
                     continue
-                if job["request"].startswith("analyze:") or (
+                if job["request"].startswith(("analyze:", "train:")) or (
                     job["request"].startswith("evaluate:") and json.loads(job["data"]).get("placement") != "live"
                 ):
                     self._resolve_checkpoint_edge(job, anchor, launch["payload"])
                     continue
                 try:
                     selection = requested_checkpoint_selection(job["request"], launch)
-                    train_slots = train_source_slots(launch)
                 except (CompletionFileError, OSError, KeyError, TypeError, ValueError) as error:
                     self.finished(job, {
                         "outcome": "blocked",
@@ -3334,12 +3344,12 @@ class Store:
                 if tip is not None and tip["state"] in LIVE_STATES:
                     continue
                 tip_id = tip["id"] if tip is not None else None
-                key = anchor, selection, train_slots, tip_id
+                key = anchor, selection, tip_id
                 if key in candidates:
                     candidate = candidates[key]
                 else:
                     candidate = candidates[key] = self._completion_candidate(
-                        anchor, selection, train_slots=train_slots, tip=tip_id, current=not is_live,
+                        anchor, selection, tip=tip_id, current=not is_live,
                     )
                 binding, error, rejections = candidate.binding, candidate.error, candidate.rejections
                 self._record_completion_rejections(job, anchor, rejections)
@@ -3371,7 +3381,6 @@ class Store:
     def verify_completion_bindings(self, row: sqlite3.Row, launch: dict, bindings: list[dict]) -> None:
         from feedbax.persistence.train_metrics import passes_final_metric_condition
 
-        train_slots = train_source_slots(launch)
         payload = launch["payload"]
         request = payload.get("canonical_request") or {}
         pinned = (
@@ -3434,10 +3443,7 @@ class Store:
                     root = json.loads(producer["launch"])["payload"].get("manifest_root")
                     if root is None:
                         raise CompletionFileError("Completion producer did not supply a Store root.")
-                if train_slots is None:
-                    verify_dependency_files(Path(root), binding)
-                elif row["continues"] is None:
-                    verify_completion_files(Path(root), binding["completion"], train_slots=train_slots)
+                verify_dependency_files(Path(root), binding)
 
     def ready(self) -> list[sqlite3.Row]:
         """The queued jobs to start now, in each slot up to its capacity: first the jobs that read a held output, last

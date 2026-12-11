@@ -167,7 +167,7 @@ def test_method_driven_input_defaults_overrides_and_native_evaluate(driven_port_
     spec, canonical = bind_canonical_train(train.request_id, plan.requests[train.request_id], build, registries=registry)
     build.commit()
     launch = BoundStudioTrainingJobInput(
-        project_id="driven", request_id=train.request_id, canonical_request=canonical, spec=spec, manifest_root=store.root,
+        project_id="driven", request_id=train.request_id, canonical_request=canonical, manifest_root=store.root,
     )
     bound = resolve_training_request_binding(launch, registries=registry)
     driven = bound.trial.realize()

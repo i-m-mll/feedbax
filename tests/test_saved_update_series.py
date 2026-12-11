@@ -153,7 +153,7 @@ def test_saved_series_settles_late_partial_and_all_gap_results(inline_host, trai
     project = "series"
     jobs = JobService(inline_host, registry)
     train = next(run for run in first.plan.runs if run.kind == "train")
-    assert "checkpoint_catalog" not in inline_host.jobs(job_id=producer.job_id, include_launch=True)[0]["launch"]["payload"]
+    assert "produces" not in inline_host.jobs(job_id=producer.job_id, include_launch=True)[0]["launch"]["payload"]
 
     raw = _ruled([{"at": 4}, {"at": 1}, {"at": 2}, {"at": 3}])
     raw["steps"]["empty"] = deepcopy(raw["steps"]["baseline"])
