@@ -108,7 +108,7 @@ export function retainedObservations({ start_exclusive, ends, metrics }: StudioT
 }
 
 /**
- * The metrics, log and last frame of an attempt and the attempts it continues. An attempt with a `retained` history
+ * The metrics and log of an attempt and the attempts it continues. An attempt with a `retained` history
  * plots that history, one point per interval, in place of its progress events; one mapped to `null` plots nothing.
  */
 /** The ids of `job` and of the attempts it continues, as far as `jobs` holds them. */
@@ -154,7 +154,6 @@ export function studioRunHistory(
 
   const histories = new Map<string, Omit<MetricHistory, 'points'> & { points: Map<number, MetricObservation> }>();
   const log: string[] = [];
-  let trajectory: StudioJobEvent | undefined;
   const depth = (id: string) => lineageDepth.get(id) ?? Infinity;
   const record = (end: number, jobId: string, start: number | undefined, readings: Reading[]) => {
     for (const { path, label, vector, elements } of readings) {
@@ -180,8 +179,6 @@ export function studioRunHistory(
       }
     } else if (event.kind === 'log' && typeof event.data.line === 'string') {
       log.push(event.data.line);
-    } else if (event.kind === 'frame' && (!trajectory || depth(event.job_id) <= depth(trajectory.job_id))) {
-      trajectory = event;
     }
   }
   for (const [jobId, history] of retained) {
@@ -200,7 +197,6 @@ export function studioRunHistory(
     attemptStarts,
     attemptCutoffs,
     log: log.join('\n'),
-    trajectory,
   };
 }
 

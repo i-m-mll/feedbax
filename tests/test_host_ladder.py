@@ -16,7 +16,7 @@ import sqlite3
 
 import pytest
 
-from feedbax.host import HostError, ladder, live_evaluate
+from feedbax.host import HostError, frames, ladder, live_evaluate
 from feedbax.host.store import Store, jobs_written_to_store
 from feedbax.persistence.checkpoint_selection import CheckpointSelection
 
@@ -58,8 +58,17 @@ def _schema(db: sqlite3.Connection) -> dict:
     }
 
 
+def _last_frames(database: Path) -> dict[str, dict]:
+    """Each job's last frame as the code before the ladder stored it: the data of its last `frame` event."""
+    with closing(sqlite3.connect(database)) as db:
+        return {job: json.loads(data) for job, data in db.execute(
+            "SELECT job, data FROM events WHERE cursor IN (SELECT max(cursor) FROM events WHERE kind='frame' GROUP BY job)"
+        )}
+
+
 def test_a_database_written_before_the_ladder_reads_as_it_did_and_has_the_schema_of_a_new_one(tmp_path):
     database, answers = _restored(tmp_path)
+    last_frames = _last_frames(database)
     host = Store(database)
     with closing(host.db):
         assert host.db.execute("PRAGMA user_version").fetchone()[0] == ladder.VERSION
@@ -79,6 +88,15 @@ def test_a_database_written_before_the_ladder_reads_as_it_did_and_has_the_schema
         assert live_evaluate.selected_points(
             host.db, answers["evaluation"], live["checkpoint_selection"]["members"],
         ) == live["live_evaluation_points"]
+        directory = database.parent / frames.DIRECTORY
+        producer, resumed = answers["producer"], answers["resumed"]
+        assert set(last_frames) == {producer, resumed}
+        for job in (producer, resumed):
+            assert frames.latest(host.db, directory, job) == {"job_id": job, **last_frames[job]}
+        assert frames.latest(host.db, directory, answers["ordinary"]) is None
+        assert not host.db.execute("SELECT 1 FROM events WHERE kind='frame' AND data LIKE '%trajectory%'").fetchall()
+        frames.path(directory, resumed).unlink()
+        assert frames.latest(host.db, directory, resumed) == {"job_id": producer, **last_frames[producer]}
         converted = _schema(host.db)
     new = Store(tmp_path / "new.sqlite")
     with closing(new.db):

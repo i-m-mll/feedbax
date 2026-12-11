@@ -30,6 +30,8 @@ class Delivery:
     scratch: Path
     stdout: Path
     stderr: Path
+    frame: Path
+    """Where a Train writes its latest frame, replacing the one before."""
     completion_bindings: Pinned | None = None
     live_evaluate: Pinned | None = None
     held: Path | None = None
@@ -46,7 +48,7 @@ class Delivery:
         return cls(
             job_id=message["job_id"], input=Path(paths["input"]), event_log=Path(paths["event_log"]),
             stop_file=Path(paths["stop_file"]), scratch=Path(paths["scratch"]), stdout=Path(paths["stdout"]),
-            stderr=Path(paths["stderr"]), completion_bindings=pinned("completion_bindings"),
+            stderr=Path(paths["stderr"]), frame=Path(paths["frame"]), completion_bindings=pinned("completion_bindings"),
             live_evaluate=pinned("live_evaluate"), held=Path(paths["held"]) if "held" in paths else None,
         )
 
@@ -62,7 +64,8 @@ class Delivery:
             job_id=environ["FEEDBAX_HOST_JOB_ID"], input=Path(environ["FEEDBAX_HOST_INPUT"]),
             event_log=Path(environ["FEEDBAX_HOST_EVENT_LOG"]), stop_file=Path(environ["FEEDBAX_HOST_STOP_FILE"]),
             scratch=Path(environ["FEEDBAX_HOST_SCRATCH"]), stdout=Path(environ["FEEDBAX_HOST_STDOUT"]),
-            stderr=Path(environ["FEEDBAX_HOST_STDERR"]), completion_bindings=pinned("COMPLETION_BINDINGS"),
+            stderr=Path(environ["FEEDBAX_HOST_STDERR"]), frame=Path(environ["FEEDBAX_HOST_FRAME"]),
+            completion_bindings=pinned("COMPLETION_BINDINGS"),
             live_evaluate=pinned("LIVE_EVALUATE"),
             held=Path(environ["FEEDBAX_HOST_HELD"]) if "FEEDBAX_HOST_HELD" in environ else None,
         )
@@ -76,6 +79,7 @@ class Delivery:
             "FEEDBAX_HOST_SCRATCH": str(self.scratch),
             "FEEDBAX_HOST_STDOUT": str(self.stdout),
             "FEEDBAX_HOST_STDERR": str(self.stderr),
+            "FEEDBAX_HOST_FRAME": str(self.frame),
         }
         if self.held is not None:
             environment["FEEDBAX_HOST_HELD"] = str(self.held)

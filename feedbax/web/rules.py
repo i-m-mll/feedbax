@@ -11,24 +11,24 @@ import argparse
 from importlib.resources import files
 import json
 
-from pydantic import ValidationError
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse, PlainTextResponse, Response
+from starlette.responses import PlainTextResponse, Response
 from starlette.routing import Route
 from starlette.types import ASGIApp
 
-from feedbax.contracts.member_family import FamilyProblem, expand_family, family_reason
+from feedbax.contracts.member_family import FamilyPositions, FamilyProblem, family_reason
 from feedbax.contracts.studio_trials import (
     StudioTrialStructureDraw, StudioTrialStructureDrawn, StudioTrialStructureRefused, StudioTrialStructureRequest,
     StudioTrialTaskStructure, StudioValidationMember, StudioValidationMembers, StudioValidationMembersListed,
     StudioValidationMembersRefused, StudioValidationMembersRequest,
 )
 from feedbax.contracts.task_document import StoredTaskDocument
-from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.task_structure import AddMember, SetSpan
 from feedbax.tasks.structure import restructured_stored, shown_task
+from feedbax.web.boundary import RefusalBoundary
 from feedbax.web.origin import StudioOrigin
 
 STRUCTURE_ROUTE = "/structure"
@@ -47,27 +47,29 @@ def draw_structure(body: StudioTrialStructureRequest) -> StudioTrialStructureDra
 
 
 def validation_members(body: StudioValidationMembersRequest) -> StudioValidationMembers:
-    """The members of a validation trial family, in order, each with its index values bound in the values it gives."""
+    """The members of a validation trial family in ``body.range``, in order, each with its index values bound in the
+    values it gives."""
     try:
-        members = [
-            StudioValidationMember.model_validate({
-                "label": member.value.label, **member.value.model_dump(mode="json", include={"variables", "epoch_steps"}),
-            })
-            for member in expand_family(body.key, body.trial, unique_labels=True)
-        ]
+        positions = FamilyPositions(body.key, body.trial)
+        first = min(body.range.first, positions.count)
+        stop = positions.count if body.range.count is None else min(positions.count, first + body.range.count)
+        members = []
+        for ordinal in range(first, stop):
+            member = positions.at(ordinal)
+            members.append(StudioValidationMember.model_validate({
+                "ordinal": ordinal, "label": member.value.label,
+                **member.value.model_dump(mode="json", include={"variables", "epoch_steps"}),
+            }))
     except FamilyProblem as error:
         return StudioValidationMembers(StudioValidationMembersRefused(
             kind="refused", reason=family_reason(str(error), error.coordinates),
         ))
-    return StudioValidationMembers(StudioValidationMembersListed(kind="listed", members=members))
+    return StudioValidationMembers(StudioValidationMembersListed(kind="listed", count=positions.count, members=members))
 
 
 def _answer(contract, answer):
     async def respond(request: Request) -> Response:
-        try:
-            body = contract.model_validate_json(await request.body())
-        except ValidationError as error:
-            return JSONResponse({"detail": diagnostic_detail(error)}, status_code=422)
+        body = contract.model_validate_json(await request.body())
         return Response(answer(body).model_dump_json(by_alias=True), media_type="application/json")
     return respond
 
@@ -97,7 +99,7 @@ def create_rules_app(origins: frozenset[str]) -> ASGIApp:
         Route(STRUCTURE_ROUTE, _answer(StudioTrialStructureRequest, draw_structure), methods=["POST"]),
         Route(MEMBERS_ROUTE, _answer(StudioValidationMembersRequest, validation_members), methods=["POST"]),
         Route(_HEALTH_ROUTE, _health, methods=["GET"]),
-    ])
+    ], middleware=[Middleware(RefusalBoundary)])
     cors = CORSMiddleware(app, allow_origins=sorted(origins), allow_methods=["POST"], allow_headers=["content-type"])
     return StudioOrigin(cors, origins=origins)
 

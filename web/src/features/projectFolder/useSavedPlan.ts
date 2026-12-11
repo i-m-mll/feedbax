@@ -14,7 +14,6 @@ import {
 import type { DrawnPlan, PendingStep, PlanSource } from './projectWindowPlan';
 import { useRunDetails } from './runDetails';
 import { planWithKeptResults, planWithLastSeen, planWithUnchecked, type ShownPlan } from './shownPlan';
-import { studioName, studioReason } from '@/components/activity/studioVocabulary';
 import type { StepCheck } from './runReadiness';
 
 const planKey = (project: string, revision: string) => ['saved-train-runs', project, revision] as const;
@@ -34,15 +33,14 @@ const withCheck = (runs: StudioSavedTrainRuns, event: PlanCheck) =>
 const checkedWhole = (runs: StudioSavedTrainRuns) => !runs.pending?.length && !runs.failed?.length;
 
 /** The code of a check that failed for another reason than the Host's. */
-const checkFailed = 'check_failed';
+const checkFailed = 'check_failed' as const;
 
 /** `plan` with a Problem on each step of `runs` whose check failed for another reason than the Host's. */
 function withCheckProblems(plan: ShownPlan, runs: StudioSavedTrainRuns): ShownPlan {
   const failed = runs.failed?.filter(({ code }) => code === checkFailed) ?? [];
   if (!failed.length || !plan.window_map) return plan;
   return { ...plan, window_map: { ...plan.window_map, problems: [...plan.window_map.problems, ...failed.map(({ variant, step_id }) => ({
-    code: checkFailed, detail: studioReason('unavailable', studioName('status')),
-    place: null, path: '', step: step_id, variant, row: null,
+    code: checkFailed, at: { step: step_id, variant },
   }))] } };
 }
 

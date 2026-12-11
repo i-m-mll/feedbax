@@ -1,19 +1,17 @@
 import { useMemo } from 'react';
-import {
-  TrainingTrajectoryPayloadSchema,
-  type StudioActivityJob,
-  type StudioJobEvent,
-} from '@/generated/studioContracts';
+import type { StudioActivityJob } from '@/generated/studioContracts';
 import {
   liveTrainingEffectorTrack,
   liveTrainingTargetTrack,
   normalizeTrainingTrajectoryPayload,
 } from '@/features/scenario/liveTraining';
 import { workspaceReplayPolyline } from '@/features/scenario/workspaceReplay';
-import { useStudioJobActions, useStudioJobs, useStudioRunEvents, useTrainMetricHistories } from '@/hooks/useStudioJobs';
+import {
+  useStudioJobFrame, useStudioJobs, useStudioRunEvents, useTrainMetricHistories,
+} from '@/hooks/useStudioJobs';
 import { RegionSkeleton, StudioRegion, StudioRegionBoundary, studioRegionIssue, type StudioRegionState } from './StudioRegion';
 import { StudioCollectionProgress, StudioRunProgress, StudioRunReason, StudioRunStatus } from './StudioRunStatus';
-import { studioName, studioReason } from './studioVocabulary';
+import { studioName } from './studioVocabulary';
 import { MetricPlots, attemptChain, studioRunHistory } from './StudioTrainMetrics';
 import { PlotTrack, plotHeight, plotWidth, projectSeries } from './studioPlot';
 import { ScrollFade } from '@/components/ui/ScrollFade';
@@ -21,27 +19,24 @@ import { StudioName } from '@/help/StudioName';
 
 const emptyJobs: readonly StudioActivityJob[] = [];
 
-function RunScene({ event, retry }: { event?: StudioJobEvent; retry: () => void }) {
-  const parsed = useMemo(() => event ? TrainingTrajectoryPayloadSchema.safeParse(event.data.trajectory) : null, [event]);
+function RunScene({ jobId }: { jobId: string }) {
+  const read = useStudioJobFrame(jobId);
+  const frame = read.data?.frame;
   const tracks = useMemo(() => {
-    if (!parsed?.success) return [];
-    const frame = normalizeTrainingTrajectoryPayload(parsed.data);
+    if (!frame) return [];
+    const trajectory = normalizeTrainingTrajectoryPayload(frame.trajectory);
     return projectSeries([
-      workspaceReplayPolyline(liveTrainingEffectorTrack(frame)),
-      workspaceReplayPolyline(liveTrainingTargetTrack(frame)),
+      workspaceReplayPolyline(liveTrainingEffectorTrack(trajectory)),
+      workspaceReplayPolyline(liveTrainingTargetTrack(trajectory)),
     ], true);
-  }, [parsed]);
+  }, [frame]);
   const [effector = [], goal = []] = tracks;
   return (
     <section aria-label={studioName('scene')} className="min-w-0 space-y-1">
       <h4 className="text-xs font-medium"><StudioName id="scene" /></h4>
-      {parsed?.success === false ? (
+      {read.isError ? (
         <StudioRegion
-          state={{
-            kind: 'failed',
-            issue: { reason: studioReason('unavailable', studioName('scene')), detail: parsed.error.message },
-            retry,
-          }}
+          state={{ kind: 'failed', issue: studioRegionIssue('scene', read.error), retry: () => { void read.refetch(); } }}
           skeleton={null}
           empty={null}
         >{null}</StudioRegion>
@@ -70,12 +65,10 @@ function RunInspector({ job }: { job: StudioActivityJob }) {
   const jobs = useStudioJobs().data?.jobs ?? emptyJobs;
   const history = useStudioRunEvents(job.project_id, useMemo(() => attemptChain(job, jobs), [job, jobs]));
   const events = history.events;
-  const actions = useStudioJobActions();
   const metricHistories = useTrainMetricHistories(job.project_id,
     job.kind === 'train' && job.status === 'succeeded' ? [job.job_id] : []);
   const data = useMemo(() => studioRunHistory(job, jobs, events, metricHistories.retained),
     [job, jobs, events, metricHistories.retained]);
-  const retry = () => { void actions.refresh(); };
   const state: StudioRegionState = history.error
     ? { kind: 'failed', issue: studioRegionIssue('inspector', history.error), retry: history.retry }
     : metricHistories.error
@@ -89,7 +82,7 @@ function RunInspector({ job }: { job: StudioActivityJob }) {
     <>
       <div className="grid gap-3 sm:grid-cols-2">
         <MetricPlots series={[{ stages: [{ label: job.label, offset: 0, completed: 0, metrics: data.metrics }] }]} />
-        <RunScene event={data.trajectory} retry={retry} />
+        <RunScene jobId={job.job_id} />
       </div>
       <section aria-label={studioName('log')} className="min-w-0 space-y-1">
         <h4 className="text-xs font-medium"><StudioName id="log" /></h4>

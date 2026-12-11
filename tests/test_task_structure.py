@@ -402,15 +402,13 @@ def test_each_structural_change_is_drawn_as_stored_and_leaves_a_document_that_co
         assert task["links"] == {LINKED.to_authored_text(): "target"}
 
 
-def test_the_rules_process_locates_invalid_change_without_echoing_the_input():
-    invalid_value = "the submitted value"
-    response = _RULES.post("/structure", headers={"Origin": _STUDIO}, json={"changes": invalid_value})
+def test_the_rules_process_answers_a_request_outside_its_contract_as_a_defect():
+    """Catches a body that fails its contract shown to the page as a refusal of the user's, or echoed back."""
+    response = _RULES.post("/structure", headers={"Origin": _STUDIO}, json={"changes": "the submitted value"})
 
-    assert response.status_code == 422
-    detail = response.json()["detail"]
-    assert {line.split(": ", 1)[0] for line in detail.splitlines()} == {"structure", "changes"}
-    assert invalid_value not in detail
-    assert "https://" not in detail
+    assert response.status_code == 500
+    assert response.json().keys() == {"defect"} and len(response.json()["defect"]) == 8
+    assert response.headers["access-control-allow-origin"] == _STUDIO
 
 
 def test_the_rules_process_refuses_a_page_of_another_site():
@@ -451,9 +449,18 @@ def test_a_validation_trial_made_a_family_by_hand_draws_as_stored_and_lists_its_
         response = _RULES.post("/validation-members", headers={"Origin": _STUDIO}, content=StudioValidationMembersRequest(
             key="Hold", trial=trial,
         ).model_dump_json(by_alias=True))
+        ranged = _RULES.post("/validation-members", headers={"Origin": _STUDIO}, json={
+            "key": "Hold", "trial": trial.model_dump(mode="json"), "range": {"first": 3, "count": 2},
+        })
     assert response.status_code == 200, response.text
     listed = StudioValidationMembers.model_validate(response.json()).root
     assert listed.kind == "listed"
+    assert ranged.status_code == 200, ranged.text
+    window = StudioValidationMembers.model_validate(ranged.json()).root
+    assert window.kind == "listed" and window.count == 8
+    assert [(member.ordinal, member.label) for member in window.members] == [
+        (member.ordinal, member.label) for member in listed.members[3:5]
+    ] and [member.ordinal for member in window.members] == [3, 4]
     labels = [member.label for member in listed.members]
     assert len(set(labels)) == 8 and all(label.startswith("Hold") for label in labels)
     assert any("−" in label for label in labels) and any("x" in label for label in labels)

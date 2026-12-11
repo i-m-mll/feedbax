@@ -59,6 +59,7 @@ from tests.support.saved_project import save_project
 from tests.support.model_documents import read_changed_model
 from tests.support.host import job_row, token, wait_until
 from tests.support.model_document_plan import add_attachment, attachment_address, attachment_owner, _end, model_controller, model_project, planar_arm, _port, scale_attachment, use_initial_evaluation, _wire
+from tests.support.refusals import placed
 
 
 def _prepare_request(request, registry) -> PreparedTrialExecution:
@@ -517,7 +518,7 @@ def test_model_field_tau_keeps_units_and_allows_subsequent_leaf_edits(tmp_path, 
 
     app = create_app(projects_dir=tmp_path, automatic_run="off")
     with TestClient(app) as reopened:
-        monkeypatch.setattr(app.state.job_service.host, "jobs_snapshot", lambda **_: {"cursor": 0, "jobs": []})
+        monkeypatch.setattr(app.state.job_service.host, "jobs_snapshot", lambda **_: {"cursor": {"instance": "one", "position": 0}, "jobs": []})
         revision = reopened.get(url).json()["revision"]
         window = whole_train_runs(reopened, "duration", revision)["window_map"]
         row = next(
@@ -999,7 +1000,7 @@ def test_a_class_without_a_swept_parameter_keeps_the_authored_axis(tmp_path):
         (field,) = [field for field in reopened["classes"] if field["id"] == schedule]
         assert "constant_schedule" in {value["value"] for value in field["sweep"]["members"]}
         window = whole_train_runs(client, "peak", revision)["window_map"]
-        assert any("peak_value" in problem["path"] for problem in window["problems"])
+        assert any("peak_value" in placed(problem, "path") for problem in window["problems"])
 
 
 def test_a_sweep_turned_into_its_value_keeps_the_edits_made_for_that_value(tmp_path):
@@ -1367,7 +1368,7 @@ def test_window_map_labels_the_model_fields_in_an_exception(tmp_path, monkeypatc
     url = "/api/projects/exceptions"
     app = create_app(projects_dir=tmp_path, automatic_run="off")
     with TestClient(app) as client:
-        monkeypatch.setattr(app.state.job_service.host, "jobs_snapshot", lambda **_: {"cursor": 0, "jobs": []})
+        monkeypatch.setattr(app.state.job_service.host, "jobs_snapshot", lambda **_: {"cursor": {"instance": "one", "position": 0}, "jobs": []})
         revision = client.get(url).json()["revision"]
         (train,) = whole_train_runs(client, "exceptions", revision)["window_map"]["steps"]
         (exception,) = train["exceptions"]
@@ -1887,30 +1888,30 @@ def test_saved_managed_mechanics_refuses_at_model_address(inline_host, tmp_path,
     view = service.read(project, revision=None)
     response = service.response(view, include_window_map=True)
 
-    train = next(problem for problem in response.window_map.problems if problem.step == "train")
-    assert train.place == StudioModelPlace(part="model", document="reach-model", member=ModelAddress.model_validate({
+    train = next(problem for problem in response.window_map.problems if problem.at.step == "train")
+    assert train.at.part == StudioModelPlace(part="model", document="reach-model", member=ModelAddress.model_validate({
         "composites": ["arm"] if domain == "spatial_multibody" else [],
         "element": {"kind": "graph"} if domain == "spatial_multibody" else {"kind": "component", "id": "arm"},
     }))
     if domain == "spatial_multibody":
-        assert train.path == "/trial_documents/model/interior/components/arm"
-        assert "requires an authored spatial asset" in train.detail
-        evaluate = next(problem for problem in response.window_map.problems if problem.step == "baseline")
-        assert (evaluate.path, evaluate.code) == ("inputs.subject", "blocked_input")
+        assert train.at.path == "/trial_documents/model/interior/components/arm"
+        assert "requires an authored spatial asset" in train.text()
+        evaluate = next(problem for problem in response.window_map.problems if problem.at.step == "baseline")
+        assert (evaluate.at.path, evaluate.code) == ("inputs.subject", "blocked_input")
     else:
-        assert train.path == "/trial_documents/model/interior/components/arm"
-        assert "no typed model checkpoint owner for solver 'euler'" in train.detail
+        assert train.at.path == "/trial_documents/model/interior/components/arm"
+        assert "no typed model checkpoint owner for solver 'euler'" in train.text()
         evaluate = next(
             problem for problem in response.window_map.problems
-            if problem.step == "baseline" and problem.code != "blocked_input"
+            if problem.at.step == "baseline" and problem.code != "blocked_input"
         )
-        assert evaluate.place.member == train.place.member
-        assert "no qualified Evaluate realization" in evaluate.detail
+        assert evaluate.at.part.member == train.at.part.member
+        assert "no qualified Evaluate realization" in evaluate.text()
         (blocked,) = [
             problem for problem in response.window_map.problems
-            if problem.step == "baseline" and problem.code == "blocked_input"
+            if problem.at.step == "baseline" and problem.code == "blocked_input"
         ]
-        assert (blocked.row, blocked.blocked_by.step) == (evaluate.row, "train")
+        assert (blocked.at.row, blocked.blocked_by.step) == (evaluate.at.row, "train")
 
     snapshot = view.settled
     train_key = RunKey("default", "train", "default")

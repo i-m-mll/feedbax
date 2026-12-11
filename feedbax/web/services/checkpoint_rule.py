@@ -7,7 +7,7 @@ from pydantic import JsonValue
 
 from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.manifest import OverridePatch
-from feedbax.contracts.jobs import StudioProjectWindowMapProblem
+from feedbax.contracts.project_resolution import diagnostic_refusal
 from feedbax.contracts.model_edit import AxisValueRuns, ListedRuns
 from feedbax.contracts.project import Project, RemoveProjectValue, StepBase
 from feedbax.contracts.project_io import project_declaration_name
@@ -282,7 +282,7 @@ def prepare_checkpoint_rule_edit(
         if (not converting and problem.row is not None and problem.step is not None and problem.variant is not None
             and RunKey(problem.variant, problem.step, problem.row) in selected
             and problem.path.startswith("inputs.subject.") and problem.path.endswith(".checkpoint")):
-            problems.append(StudioProjectWindowMapProblem.from_diagnostic(problem, declaration=declaration))
+            problems.append(diagnostic_refusal(problem, declaration=declaration))
         elif problem not in plan.diagnostics and problem.step == key.step and problem.variant == key.variant:
             raise ProjectFolderInvalid(problem.detail)
     return StudioCheckpointRuleEdit(revision=body.revision, files=[file], problems=problems)

@@ -210,7 +210,7 @@ export function planWithKeptResults(structure: StudioPlanStructure, last: Studio
       }),
       problems: [
         ...planned.problems,
-        ...read.problems.filter(({ code, variant, step, row }) => resultProblems.has(code) &&
+        ...read.problems.filter(({ code, at: { variant, step, row } = {} }) => resultProblems.has(code) &&
           variant != null && step != null && row != null && kept({ variant, step, row })),
       ],
     },

@@ -25,6 +25,7 @@ from tests.support.checked_runs import whole_train_runs
 from tests.support.host import admit, run_job, token, wait_until, stream_start
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_stored_train_payload, managed_train_project
 from tests.support.saved_project import save_project
+from tests.support.refusals import placed
 
 
 def _write_project(root: Path, payload: dict) -> None:
@@ -106,7 +107,7 @@ def test_window_map_names_axes_with_problems_before_they_have_values(local_host,
         revision = client.get(route).json()["revision"]
         window = whole_train_runs(client, "reach", revision)["window_map"]
 
-    assert {problem["step"] for problem in window["problems"]} == {"custom", "shared", "generated"}
+    assert {placed(problem, "step") for problem in window["problems"]} == {"custom", "shared", "generated"}
     assert {
         step["step_id"]: [(axis["id"], axis["name"], axis["values"]) for axis in step["axes"]]
         for step in window["steps"]
@@ -178,8 +179,8 @@ def test_saved_train_read_can_include_the_settled_window_map(local_host, tmp_pat
     assert steps["fit"]["status_counts"] == {"not_run": 2}
     assert steps["broken"]["status_counts"] == {}
     assert steps["invalid"]["status_counts"] == {"cannot_run": 1}
-    [invalid] = [problem for problem in window["problems"] if problem["step"] == "invalid"]
-    assert (invalid["path"], invalid["code"]) == ("payload.trial_documents", "invalid_payload")
+    [invalid] = [problem for problem in window["problems"] if placed(problem, "step") == "invalid"]
+    assert (placed(invalid, "path"), invalid["code"]) == ("payload.trial_documents", "invalid_payload")
     [subject] = steps["evaluate"]["inputs"]
     assert subject["source_step_id"] == "fit"
     assert subject["subset"]["terms"]["clauses"] == [{"seed": [{"id": "a", "label": "11"}]}]
@@ -189,7 +190,7 @@ def test_saved_train_read_can_include_the_settled_window_map(local_host, tmp_pat
     assert evaluation["status"] == "cannot_run" and not evaluation["can_run"]
     assert evaluation["result"] is None
     assert any(
-        (problem["step"], problem["path"], problem["code"]) == ("evaluate", "/evaluation_type", "cannot_run")
+        (placed(problem, "step"), placed(problem, "path"), problem["code"]) == ("evaluate", "/evaluation_type", "cannot_run")
         for problem in window["problems"]
     )
     assert steps["report"]["inputs"][0]["source_step_id"] == "evaluate"
@@ -202,10 +203,10 @@ def test_saved_train_read_can_include_the_settled_window_map(local_host, tmp_pat
     row = next(item for item in window["rows"] if item["key"] == fit_a)
     assert row["coordinates"]["seed"]["label"] == "11"
     assert {item["key"]["step"] for item in response["rows"]} == {"fit", "unscored"}
-    [gone] = [problem for problem in window["problems"] if (problem["step"], problem["code"]) == ("broken", "missing_document")]
-    assert "gone-training" not in gone["detail"] and "gone-training" not in str(gone["place"])
-    (unscored,) = (problem for problem in window["problems"] if problem["step"] == "unscored")
-    assert unscored["place"] == {"part": "objective", "document": "unscored"}
+    [gone] = [problem for problem in window["problems"] if (placed(problem, "step"), problem["code"]) == ("broken", "missing_document")]
+    assert "gone-training" not in gone["detail"] and "gone-training" not in str(placed(gone, "part"))
+    (unscored,) = (problem for problem in window["problems"] if placed(problem, "step") == "unscored")
+    assert placed(unscored, "part") == {"part": "objective", "document": "unscored"}
     assert not (root / "results").exists()
 
 

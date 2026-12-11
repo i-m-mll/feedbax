@@ -3,7 +3,7 @@ import { stepName } from '@/components/pipeline/mapGroups';
 import type { ShownPlan } from './shownPlan';
 import type { PlanStepView } from '@/features/pipeline/planView';
 import type { ProjectWindowView, ViewOffer } from '@/features/projectWindow/projectWindowState';
-import type { StoredModelDocument, StudioProjectWindowMapProblem } from '@/generated/studioContracts';
+import type { StoredModelDocument, Refusal } from '@/generated/studioContracts';
 
 export const viewsByKind = {
   train: ['runs', 'model', 'task', 'objective', 'set', 'training', 'scene', 'results'],
@@ -30,7 +30,7 @@ export interface ViewSubject {
   /** Whether the Model has a mechanism the Scene draws; unknown while its geometry is read. */
   readonly scenePlaces: boolean | undefined;
   /** Why the focused run cannot run. */
-  readonly runProblems: readonly StudioProjectWindowMapProblem[];
+  readonly runProblems: readonly Refusal[];
   /** Whether the Results have something to show: a focused run's results or its operations' products, or the plan's
    * read failed. */
   readonly results: boolean;

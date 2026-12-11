@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import math
 from copy import deepcopy
-from importlib.util import find_spec
 from typing import Any
 
 import jax
@@ -10,7 +9,7 @@ import jax.numpy as jnp
 import pytest
 from equinox.nn import State
 
-from feedbax.builtins.components import equinox, penzai
+from feedbax.builtins.components import equinox
 from feedbax.component_registry import ComponentRegistry, required_interior_domain
 from feedbax.contracts.domain import CAUSAL_DOMAIN_ID
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, ParamSchema
@@ -102,7 +101,6 @@ _INTERVENTION_PAYLOAD_FIELDS = {
 
 
 _VALUES: dict[tuple[str, str], Any] = {
-    ("feedbax.PenzaiAdapter", "builder_name"): "test_roundtrip_sigmoid",
     ("feedbax.StateSpace", "A"): [[-0.5]],
     ("feedbax.StateSpace", "B"): [[0.5]],
     ("feedbax.StateSpace", "C"): [[0.5]],
@@ -167,8 +165,6 @@ def _non_default_value(component_type: str, schema: ParamSchema) -> Any:
 
 
 def _ports(registry: ComponentRegistry, component_type: str, params: dict[str, Any]):
-    if component_type == "feedbax.PenzaiAdapter":
-        return [params["input_port"]], [params["output_port"]]
     meta = registry.get(component_type)
     assert meta is not None
     layout = registry.dynamic_port_layout(component_type, params)
@@ -190,8 +186,6 @@ def _contextualize_params(
     if component_type == "feedbax.StateSpace":
         for name, value in {"A": [[-1.0]], "B": [[1.0]], "C": [[1.0]], "D": [[0.0]]}.items():
             params.setdefault(name, value)
-    elif component_type == "feedbax.PenzaiAdapter":
-        params.setdefault("builder_name", "test_roundtrip_relu")
     elif component_type == "feedbax.TransferFunction":
         params.setdefault("num", [1.0])
         params.setdefault("den", [1.0, 1.0])
@@ -306,20 +300,6 @@ def _input_shape(component_type: str, port: str, params: dict[str, Any]) -> tupl
     return (2,)
 
 
-def _roundtrip_registry(component_type: str, monkeypatch: pytest.MonkeyPatch) -> ComponentRegistry:
-    if component_type == "feedbax.PenzaiAdapter":
-        from penzai import pz
-
-        monkeypatch.setattr(penzai, "_PENZAI_MODEL_BUILDERS", {})
-        penzai.register_penzai_builder(
-            "test_roundtrip_relu", lambda _: pz.nn.Elementwise(jax.nn.relu)
-        )
-        penzai.register_penzai_builder(
-            "test_roundtrip_sigmoid", lambda _: pz.nn.Elementwise(jax.nn.sigmoid)
-        )
-    return installed_component_registry()
-
-
 _SHARDS = 12
 
 
@@ -330,10 +310,7 @@ def test_registered_buildable_component_params_round_trip(shard: int) -> None:
     The registered types are split over shards so that the registry is read when a shard runs, not at collection.
     """
     for component_type in _registry_cases()[shard::_SHARDS]:
-        if component_type == "feedbax.PenzaiAdapter" and find_spec("penzai") is None:
-            continue
-        with pytest.MonkeyPatch.context() as monkeypatch:
-            _component_params_round_trip(component_type, _roundtrip_registry(component_type, monkeypatch))
+        _component_params_round_trip(component_type, installed_component_registry())
 
 
 def _component_params_round_trip(component_type: str, registry: ComponentRegistry) -> None:
@@ -347,7 +324,7 @@ def _component_params_round_trip(component_type: str, registry: ComponentRegistr
     baseline = _built_node_contract(registry, component_type, baseline_spec, baseline_prototypes)
 
     probes: list[ParamSchema | None] = list(meta.param_schema)
-    if not probes or component_type == "feedbax.PenzaiAdapter":
+    if not probes:
         probes.insert(0, None)
 
     for schema in probes:

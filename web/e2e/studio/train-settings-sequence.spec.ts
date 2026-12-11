@@ -4,7 +4,7 @@ import { enter, mapStep, runProjectFixture, seedManagedProject } from './fixture
 import { sequencePrices } from './fixtures/seeds/sharedTrainField';
 import { trainSettings } from './fixtures/serviceViews';
 import { trainPlan } from './fixtures/stored';
-import { studioName } from '../../src/components/activity/studioVocabulary';
+import { studioName, studioProblemDetail } from '../../src/components/activity/studioVocabulary';
 import { readSaved, tab } from './fixtures/page';
 
 async function problems(request: Parameters<typeof trainSettings>[0], projectPath: string) {
@@ -40,15 +40,15 @@ test('a sequence setting stores a typed list as numbers and a typed rule as its 
 test('a stored invalid setting inside a class shows its reason on its field, and revealing it focuses the field', async ({ page, request, studio }) => {
   const project: string = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.train_settings', 'seed-invalid-b1', studio.home, 'invalid-b1'));
   const projectPath = '/api/projects/' + encodeURIComponent(project);
-  const [problem] = (await problems(request, projectPath)).filter(({ place }) => place?.part === 'method');
-  expect(problem?.place).toMatchObject({ part: 'method', setting: 'optimizer.b1' });
+  const [problem] = (await problems(request, projectPath)).filter(({ at }) => at?.part?.part === 'method');
+  expect(problem?.at?.part).toMatchObject({ part: 'method', setting: 'optimizer.b1' });
   const b1 = page.getByRole('region', { name: 'B1 field', exact: true });
   await page.goto(`/?project=${encodeURIComponent(project)}`);
   await mapStep(page, 'train').click();
   await tab(page, 'runs').click();
-  await expect(b1.getByRole('img', { name: studioName('problem'), exact: true })).toHaveAccessibleDescription(problem!.detail);
+  await expect(b1.getByRole('img', { name: studioName('problem'), exact: true })).toHaveAccessibleDescription(studioProblemDetail(problem!));
   await page.getByRole('button', { name: /^Problems \d+$/ }).click();
   await page.getByRole('dialog', { name: studioName('problems'), exact: true }).getByRole('listitem')
-    .filter({ hasText: problem!.detail }).getByRole('button').first().click();
+    .filter({ hasText: studioProblemDetail(problem!) }).getByRole('button').first().click();
   await expect(b1.getByRole('textbox', { name: 'B1', exact: true })).toBeFocused();
 });

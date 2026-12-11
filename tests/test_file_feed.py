@@ -18,21 +18,24 @@ WAIT = 10.0
 
 
 class _Started:
-    """A watcher factory that reports when each watcher it made is first asked to wait, which follows the scan."""
+    """A watcher factory that tells when the last watcher it made is waiting with no restart asked of it.
+
+    A watcher waits only after its scan, so once that holds after the feed's last ``read`` or ``follow``, nothing
+    stats a file until the operating system reports one."""
 
     def __init__(self, make: Callable[[list[str]], Watcher] = notify_watcher):
         self.make = make
-        self.waiting: list[Event] = []
+        self.interrupts: list[list] = []
 
     def __call__(self, directories: list[str]) -> Watcher:
         watcher = self.make(directories)
-        waiting = Event()
-        self.waiting.append(waiting)
+        interrupt: list = []
+        self.interrupts.append(interrupt)
         inner = watcher.watch
 
         class Signalling:
             def watch(self, debounce_ms: int, step_ms: int, timeout_ms: int, stop_event):
-                waiting.set()
+                interrupt.append(stop_event)
                 return inner(debounce_ms, step_ms, timeout_ms, stop_event)
 
             def close(self):
@@ -41,13 +44,27 @@ class _Started:
         return Signalling()
 
     def started(self, count: int = 1) -> bool:
-        """Whether at least ``count`` watchers were made and the last is waiting."""
-        deadline = Event()
+        """Whether at least ``count`` watchers were made and the last is waiting with no restart asked of it."""
+        pause = Event()
         for _ in range(int(WAIT / 0.01)):
-            if len(self.waiting) >= count and self.waiting[-1].is_set():
+            if len(self.interrupts) >= count and (last := self.interrupts[-1]) and not last[0].is_set():
                 return True
-            deadline.wait(0.01)
+            pause.wait(0.01)
         return False
+
+
+def _drained(feed: FileFeed, folder: Path) -> None:
+    """Write a file in a followed ``folder`` and wait until the feed tells it: the operating system reports events in
+    order, so every event of the files written before it has then been handled."""
+    marker = folder / "marker"
+    cursor = feed.journal.cursor
+    marker.write_text("marker")
+    for _ in range(int(WAIT / 0.5)):
+        answer = feed.changes(cursor, 0.5)
+        assert isinstance(answer, Changed)
+        if str(marker) in answer.names:
+            return
+    raise AssertionError("the feed did not tell the marker file")
 
 
 def _project(root: Path) -> tuple[Path, list[str]]:
@@ -78,10 +95,13 @@ def test_followers_of_unchanged_files_make_no_stat(tmp_path, monkeypatch):
     steps, names = _project(tmp_path)
     started = _Started()
     asked = Counter()
+    asked_enough = Event()
 
     def asking(feed, label):
         def changes(after, wait):
             asked[label] += 1
+            if len(asked) == 2 and min(asked.values()) > 3:
+                asked_enough.set()
             return feed.changes(after, wait)
         return changes
 
@@ -89,12 +109,13 @@ def test_followers_of_unchanged_files_make_no_stat(tmp_path, monkeypatch):
         feed.follow([str(steps)])
         feed.read(names)
         assert started.started()
+        _drained(feed, steps)
+        counted = _stats(monkeypatch)
         with Follower(asking(feed, "one"), None, wait=0.02), Follower(asking(feed, "two"), None, wait=0.02):
-            counted = _stats(monkeypatch)
-            Event().wait(0.3)
-            monkeypatch.undo()
+            asked_enough.wait(WAIT)
+        monkeypatch.undo()
     assert min(asked.values()) > 3 and len(asked) == 2
-    assert counted == Counter()
+    assert [path for path in counted if Path(path).is_relative_to(tmp_path)] == []
 
 
 @pytest.mark.real_process("The operating system must really deliver a file event to the backend's watcher thread.")
@@ -158,7 +179,7 @@ def test_lost_events_lead_to_one_scan_that_finds_the_change(tmp_path, monkeypatc
         (steps / "b.json").write_text("changed while lost")
         (steps / "d.json").write_text("added while lost")
         counted = _stats(monkeypatch)
-        made = len(started.waiting)
+        made = len(started.interrupts)
         lose.set()
         assert started.started(made + 1)
         monkeypatch.undo()

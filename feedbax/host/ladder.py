@@ -9,12 +9,17 @@ A step carries its own SQL and reads nothing of `Store`, whose methods later ste
 
 from collections.abc import Callable, Iterator
 import json
+import logging
 from pathlib import Path
 import sqlite3
 import time
 
+from feedbax.host import frames
 from feedbax.host.protocol import MANAGED_ENTRYPOINTS, HostError
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+
+
+_log = logging.getLogger("feedbax.host")
 
 
 def _statements(script: str) -> Iterator[str]:
@@ -510,7 +515,27 @@ def _step_4(db: sqlite3.Connection) -> None:
     run_script(db, _STEP_4)
 
 
-STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (_step_1, _step_2, _step_3, _step_4)
+def _step_5(db: sqlite3.Connection) -> None:
+    """Keep each job's last frame as its file in the Host's frames folder, and reduce every `frame` event to its
+    notice. The earlier frames, which nothing showed, are dropped."""
+    (database,) = [row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main"]
+    directory = Path(database).parent / frames.DIRECTORY
+    directory.mkdir(mode=0o700, exist_ok=True)
+    kept = 0
+    for job, data in db.execute(
+        "SELECT job, data FROM events WHERE cursor IN (SELECT max(cursor) FROM events WHERE kind='frame' GROUP BY job)"
+    ):
+        frame = json.loads(data)
+        frames.write(frames.path(directory, job), frame["completed_updates"], frame["trajectory"])
+        kept += 1
+    reduced = db.execute(
+        """UPDATE events SET data=json_object('completed_updates', json_extract(data, '$.completed_updates'))
+           WHERE kind='frame'"""
+    ).rowcount
+    _log.info("Host database: kept %d frames as files and dropped %d earlier ones.", kept, reduced - kept)
+
+
+STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (_step_1, _step_2, _step_3, _step_4, _step_5)
 """Step `n` carries a database from version `n - 1` to version `n`."""
 
 VERSION = len(STEPS)

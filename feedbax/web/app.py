@@ -11,6 +11,7 @@ from functools import partial
 from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from feedbax._secure_fs import directory_operation, end_directory_operation
@@ -33,11 +34,12 @@ from feedbax.web.api import (
     folders,
     help,
     jobs,
-    penzai,
     projects,
 )
 from feedbax.home import CACHE_VARIABLE, studio_data_root
 from feedbax.web import start_phases
+from feedbax.web.boundary import RefusalBoundary, request_failed_contract
+from feedbax.web.families import family_refused
 from feedbax.web.launcher import StudioLauncher
 from feedbax.web.services.desktop_jobs import StudioJobLifecycle
 from feedbax.web.services.backend_journal import backend_journal
@@ -171,13 +173,14 @@ def create_app(
         version="0.1.0",
         description="API for Feedbax model construction and training",
         lifespan=_lifespan,
+        exception_handlers={RequestValidationError: request_failed_contract},
     )
     app.add_middleware(_Answering)
+    app.add_middleware(RefusalBoundary, refuse=family_refused)
     app.state.launcher = launcher
     app.state.rules = rules
 
     app.include_router(components.router, prefix="/api/components", tags=["components"])
-    app.include_router(penzai.router, prefix="/api/penzai", tags=["penzai"])
     @app.get("/api/health")
     async def health():
         return {"status": "ready"}

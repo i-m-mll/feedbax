@@ -40,13 +40,12 @@ from feedbax.contracts.expression_values import FieldTextResult
 from feedbax.contracts.objective_document import StoredObjectiveDocument
 from feedbax.contracts.project import LoadedModelDocument
 from feedbax.contracts.project_storage import stored_project_value
-from feedbax.contracts.refusal import RefusalKind, SlotKind, declared_refusals
+from feedbax.contracts.refusal import Refusal, RefusalKind, SlotKind, declared_refusals
 from feedbax.contracts.report_document import ReportDocument
 from feedbax.contracts.result_keeping import StudioResultKeepingRefusal
 from feedbax.contracts.set_document import SetDocument
 from feedbax.contracts.side_run import StudioSideRunRefusal
 from feedbax.contracts.stored_model import StoredGraphInterior, StoredModelDocument, StoredModelPorts
-from feedbax.contracts.studio_api import TrainingTrajectoryPayload
 from feedbax.contracts.studio_field import StudioFieldView
 from feedbax.contracts.studio_figure import FigureProduct
 from feedbax.contracts.studio_project import (
@@ -79,12 +78,12 @@ HAND_WRITTEN = frozenset({"JsonValue"})
 # specs the refinement helpers below name.
 ROOT_MODELS: tuple[type[BaseModel], ...] = (
     StudioEventWatermark, StudioPlanCheckFailed, StudioPlanStepChecked, StudioProjectPlanChanged,
-    StudioProjectRevision, StudioTrainMetricInterval, TrainingTrajectoryPayload, StudioFieldView, TrialRecord,
+    StudioProjectRevision, StudioTrainMetricInterval, StudioFieldView, TrialRecord,
     StudioRunRefusal, StudioSideRunRefusal, StudioResultKeepingRefusal, StudioAuthoredFileRevisionsUnavailable,
     AnalysisDocument, SetDocument, SetInterventionKey, ReportDocument, LoadedModelDocument, FigureProduct,
     TableContent, TableProduct, FieldTextResult, FunctionInfo,
     StudioTrialStructureRequest, StudioTrialStructureDraw, StudioValidationMembersRequest, StudioValidationMembers,
-    SparseCooArrayValueSpec, ConstantArrayValueSpec, StudioValueSpec, *declared_refusals().values(),
+    SparseCooArrayValueSpec, ConstantArrayValueSpec, StudioValueSpec, Refusal, *declared_refusals().values(),
 )
 
 
@@ -180,7 +179,7 @@ def _json_defaults(model: type[BaseModel]) -> dict[str, Any]:
 
 
 def _refusal_texts() -> str:
-    """The union of declared refusals, and each code's kind, text and parameter kinds, as the page formats them."""
+    """Each declared code's kind, text and parameter kinds, as the page formats them."""
     refusals = declared_refusals()
     texts = {
         code: {"kind": record.kind, "template": record.template, "slots": dict(record.slots)}
@@ -197,9 +196,11 @@ def _refusal_texts() -> str:
         "  readonly template: string;\n"
         "  readonly slots: { readonly [parameter: string]: RefusalSlot };\n"
         "}\n\n"
-        f"export type Refusal = {' | '.join(record.__name__ for record in refusals.values())};\n\n"
         f"export const refusalTexts = {json.dumps(texts, indent=2, ensure_ascii=False)} as const satisfies "
-        "Record<Refusal['code'], RefusalText>;\n"
+        "Record<Refusal['code'], RefusalText>;\n\n"
+        "/** The contract that checks each code's record. */\n"
+        f"export const refusalContracts = {json.dumps({code: record.__name__ for code, record in refusals.items()}, indent=2)} "
+        "as const satisfies Record<Refusal['code'], ContractName>;\n"
     )
 
 

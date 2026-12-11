@@ -63,6 +63,9 @@ from tests.support.saved_project import save_project
 from feedbax.application.stored_regions import StoredRegionRegistries
 from tests.support.application_registry import application_registries
 from tests.support.plan_steps import subscribed_steps
+from tests.support.refusals import placed
+from tests.support.commands import command
+from tests.support.silent_files import silent_backend_files
 
 LARGE = 2 * SMALL
 """The larger size compared: a cost that grows with the project doubles between the two."""
@@ -172,7 +175,7 @@ def test_a_repeated_plan_read_decodes_no_request_of_an_evaluate(tmp_path, monkey
         revision = client.get(URL).json()["revision"]
         first = _plan(client, revision)
         assert len(first["evaluations"]) == 4
-        assert ("refused", "/evaluation_type") in {(problem["step"], problem["path"]) for problem in first["problems"]}
+        assert ("refused", "/evaluation_type") in {(placed(problem, "step"), placed(problem, "path")) for problem in first["problems"]}
         with _compiled() as work:
             assert _plan(client, revision) == first
     assert dict(work) == {}
@@ -203,7 +206,7 @@ def test_a_results_check_of_evaluate_rows_decodes_no_request(tmp_path, monkeypat
     with TestClient(create_app(projects_dir=root.parent, automatic_run="off")) as client:
         plan = _plan(client, client.get(URL).json()["revision"])
     assert len(plan["evaluations"]) == 4 and not decoded, decoded
-    problems = [(problem["step"], problem["path"]) for problem in plan["problems"] if problem["step"] == "refused"]
+    problems = [(placed(problem, "step"), placed(problem, "path")) for problem in plan["problems"] if placed(problem, "step") == "refused"]
     assert problems == [("refused", "/evaluation_type")], problems
 
 
@@ -1527,6 +1530,26 @@ def test_a_changed_data_file_checks_again_only_the_rows_that_read_it_and_a_warm_
             assert _evaluate_state(client, project, revision) == "stale", name
 
 
+def test_a_commands_status_answers_for_a_replaced_data_file_before_the_watcher_tells(tmp_path, monkeypatch):
+    """Caught: a command's status that answers by a row's kept status while the file source has not told that a data
+    file its result read was replaced (its event not yet delivered, or dropped by the kernel), so a script that
+    replaces the file and asks is told the row is current; or a command that finds the change and leaves a window's
+    status as it was. The source's watcher reports nothing here."""
+    with silent_backend_files(monkeypatch), studio(tmp_path, SMALL) as (client, _, revision), _recorded_files(
+        client, monkeypatch, others=0,
+    ) as (project, recorded, _, _):
+        assert _evaluate_state(client, project, revision) == "current"
+        wait_until(lambda: _drained(client))
+        recorded.write_bytes(b"replaced")
+        code, out, err = command(client.app.state, "status", tmp_path / NAME, "evaluate-0", "--json")
+        assert code == 0, err
+        (row,) = (
+            row for row in json.loads(out)["window_map"]["evaluations"] if row["key"]["step"] == "evaluate-0"
+        )
+        assert row["result"]["validity"]["state"] == "stale"
+        assert _evaluate_state(client, project, revision) == "stale"
+
+
 @pytest.mark.real_process("The operating system must really deliver the replaced file's event to the backend's watcher.")
 def test_a_replaced_data_file_turns_its_row_stale_and_its_content_restored_turns_it_back(tmp_path, monkeypatch):
     """Caught: a data file replaced while nothing else happens, which leaves the status of the row whose result read
@@ -1976,7 +1999,7 @@ def _within_step(item: dict, name: str, at: tuple[str, str]) -> bool:
     if name == "edges":
         return (item["to_key"]["variant"], item["to_key"]["step"]) == at
     if name == "problems":
-        return (item.get("variant"), item.get("step")) == at
+        return (placed(item, "variant"), placed(item, "step")) == at
     return (item["key"]["variant"], item["key"]["step"]) == at
 
 

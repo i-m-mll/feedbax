@@ -45,3 +45,34 @@ def test_validation_failures_are_refusals_at_their_places() -> None:
         ValueMissing(at=at.model_copy(update={"pointer": "/settings/seed"})),
     )
     assert all(refusal.line().startswith("train@r0 steps/train.json/settings/") for refusal in refusals)
+
+
+SERVER_TEXT_CODES = frozenset({
+    "admission_rejected", "ambiguous_run", "authored_graph_variation", "bad_external_content", "bad_pointer",
+    "bad_reference", "blocked_input", "cannot_resume", "cannot_run", "checkpoint_misfit", "command_failed",
+    "document_cycle", "expression_arity", "expression_cycle", "expression_duplicate_name", "expression_length_budget",
+    "expression_level_too_fine", "expression_list_count", "expression_missing_limit", "expression_out_of_scope",
+    "expression_parse", "expression_plugin_missing", "expression_structure", "expression_type_mismatch",
+    "expression_unbounded_length", "expression_unit_mismatch", "expression_unknown_function", "expression_unknown_name",
+    "host_refused", "host_unavailable", "invalid_arguments", "invalid_delta", "invalid_document", "invalid_payload",
+    "invalid_project_input", "invalid_sweep", "job_conflict", "missing_authority", "missing_document",
+    "missing_package", "missing_step", "model_owner_unsupported", "models_differ", "not_an_operation",
+    "package_unavailable", "packages_unloadable", "project_invalid", "read_by_heavy_step", "release_refused",
+    "retirement_refused", "rule_refused", "service_failed", "set_field_invalid", "side_run_is_a_row", "side_run_kind",
+    "side_run_live", "side_run_path", "step_changed", "step_cycle", "store_check_refused", "store_refused",
+    "studio_not_running", "studio_unreachable", "ticket_refused", "unbound_required", "undeclared_metric",
+    "unknown_address", "unknown_result", "unknown_row", "unknown_run", "unknown_schema", "unknown_selector",
+    "unknown_side_run", "unsupported_plan"
+})
+"""The codes whose text is still a sentence the server wrote. A code leaves this list when its sentence becomes
+parameters; no code joins it."""
+
+
+def test_no_new_code_states_its_problem_in_server_text() -> None:
+    import feedbax.contracts.jobs  # noqa: F401 -- declares the refusals its records carry
+    import feedbax.contracts.project_resolution  # noqa: F401
+    from feedbax.contracts.refusal import declared_refusals
+
+    server = {code for code, record in declared_refusals().items() if "server" in record.slots.values()}
+    assert server <= SERVER_TEXT_CODES, sorted(server - SERVER_TEXT_CODES)
+    assert SERVER_TEXT_CODES <= declared_refusals().keys(), sorted(SERVER_TEXT_CODES - declared_refusals().keys())

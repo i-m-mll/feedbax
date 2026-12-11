@@ -32,6 +32,7 @@ from feedbax.contracts.jobs import (
     StudioSubmissionActor,
     StudioJobSubmission,
     StudioTrainMetricHistory,
+    StudioRunFrame,
     StudioLocalSession,
     StudioRemoteSession,
     StudioVenueStream,
@@ -607,6 +608,15 @@ def train_metric_history(
         raise HTTPException(409, detail=str(exc)) from exc
     except HostError as exc:
         raise _host_error(exc) from exc
+
+
+@router.get("/jobs/{job_id}/frame", response_model=StudioRunFrame)
+def job_frame(job_id: str, request: Request) -> Response:
+    try:
+        frame = _jobs(request).host.job_frame(job_id)
+    except HostError as exc:
+        raise _host_error(exc) from exc
+    return Response(orjson.dumps({"frame": frame}), media_type="application/json")
 
 
 @router.post("/jobs/warm", status_code=202)

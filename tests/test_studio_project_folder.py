@@ -1338,7 +1338,8 @@ def test_create_named_file_uses_project_cas_and_never_replaces_an_entry(tmp_path
     })
     assert duplicate_batch.status_code == 409
     assert not (root / "documents/new-task.json").exists()
-    assert serve(projects).get(f"/api/projects/{project_id}/open").json() == document
+    reopened = serve(projects).get(f"/api/projects/{project_id}/open").json()
+    assert {key: reopened[key] for key in ("configuration", "snapshot")} == document
 
 
 def test_rename_and_patch_from_one_revision_have_one_winner(study):
@@ -1363,7 +1364,7 @@ def test_rename_and_patch_from_one_revision_have_one_winner(study):
     assert sorted([renamed.status_code, patched.status_code]) == [200, 409]
     opened = client.get(f"{_URL}/open").json()
     if renamed.is_success:
-        assert opened == renamed.json()
+        assert {key: opened[key] for key in ("configuration", "snapshot")} == renamed.json()
         assert patched.json()["detail"]["current"] == opened["snapshot"]["revision"]
         assert opened["snapshot"]["semantic_root"] == original["semantic_root"]
     else:

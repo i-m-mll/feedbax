@@ -52,9 +52,10 @@ from feedbax.contracts.project import (
     member_name,
 )
 from feedbax.contracts.project_inputs import (
-    InitialModelReference, InputBinding, LoadedModelReference, ObjectiveDocumentReference, SelectedAxisValueProblem,
-    TaskDocumentReference, document_member_keys, document_subject,
+    InitialModelReference, InputBinding, LoadedModelReference, ObjectiveDocumentReference, SelectedAxisValue,
+    SelectedAxisValueProblem, TaskDocumentReference, document_member_keys, document_subject,
 )
+from feedbax.contracts.refusal import Name, Place, Refusal, declared_refusals
 from feedbax.contracts.project_sources import (
     ExpressionSources,
     expression_source_leaves,
@@ -169,6 +170,50 @@ class ProjectDiagnostic:
     """The declaration key at ``path`` that no registered declaration provides."""
     package: str | None = None
     """The unavailable package of a ``MISSING_PACKAGE`` or ``PACKAGE_UNAVAILABLE`` Problem."""
+
+
+class SelectionValueMissing(Refusal, code="selection_value_missing", text="{axis} no longer has {label}."):
+    """A selection names a value its axis no longer has; ``remaining`` are the values it has."""
+
+    axis: Name
+    label: Name
+    """The missing value's name when it was selected."""
+    clause: int
+    missing: SelectedAxisValue
+    remaining: tuple[SelectedAxisValue, ...]
+
+
+def diagnostic_refusal(diagnostic: ProjectDiagnostic, *, declaration: str) -> Refusal:
+    """The refusal a ``diagnostic`` states: its code, its sentence as ``detail``, and its place."""
+    from feedbax.contracts.model_origin import ModelProductKey
+    from feedbax.contracts.studio_place import definition_place, path_parts
+
+    source = f"steps/{diagnostic.step}.json" if diagnostic.step else declaration
+    # A document that is gone holds no place; its Problem is placed at the slot that names it.
+    held = None if diagnostic.document == diagnostic.missing_subject else diagnostic.document
+    at = Place(
+        variant=diagnostic.variant, step=diagnostic.step, row=diagnostic.row, path=diagnostic.path or None,
+        part=definition_place(
+            path_parts(diagnostic.path), lambda _slot: held,
+            element=diagnostic.element, element_name=diagnostic.element_name, member=diagnostic.model_address,
+            variation=lambda _name: diagnostic.variation_target, held_path=diagnostic.document_path,
+        ) if diagnostic.step else None,
+        document_pointer=diagnostic.document_path, file=diagnostic.authored_file or source,
+        pointer=diagnostic.authored_path, span=diagnostic.span,
+    )
+    if (selection := diagnostic.selection_value) is not None:
+        return SelectionValueMissing(
+            axis=selection.axis, label=selection.missing.label, clause=selection.clause_index,
+            missing=selection.missing, remaining=tuple(selection.remaining), at=at,
+        )
+    parameters: dict[str, object] = {"detail": diagnostic.detail}
+    if diagnostic.missing_subject is not None:
+        parameters["missing_subject"] = diagnostic.missing_subject
+    if diagnostic.package is not None:
+        parameters["package"] = diagnostic.package
+    if diagnostic.blocked_by is not None:
+        parameters["blocked_by"] = ModelProductKey.model_validate(diagnostic.blocked_by, from_attributes=True)
+    return declared_refusals()[diagnostic.code].model_validate(parameters | {"at": at})
 
 
 @dataclass(frozen=True)

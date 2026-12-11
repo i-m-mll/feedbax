@@ -1,8 +1,8 @@
 import { TriangleAlert, X } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { appTip } from '@window-shell/browser/tooltip';
-import { studioAccessibleName, studioChangeDetail, studioPlaceName, studioProblemDetail, studioProblemName, studioRunReason } from '@/components/activity/studioVocabulary';
-import type { StudioDefinitionChange, StudioProjectWindowMapProblem, StudioSavedTrainChange } from '@/generated/studioContracts';
+import { problemPackage, studioAccessibleName, studioChangeDetail, studioPlaceName, studioProblemDetail, studioProblemName, studioRunReason } from '@/components/activity/studioVocabulary';
+import type { StudioDefinitionChange, Refusal, StudioSavedTrainChange } from '@/generated/studioContracts';
 import { commandTip, type StudioCommand } from './studioCommands';
 import { Button, IconButton } from '@/components/ui/Button';
 import { StudioName, studioLabel } from '@/help/StudioName';
@@ -33,7 +33,7 @@ export function MentionRow({ name, detail, context = [], placeShown = true, refu
 }
 
 export function ProblemRow({ problem, ...row }: {
-  problem: StudioProjectWindowMapProblem;
+  problem: Refusal;
   context?: readonly string[];
   placeShown?: boolean;
   refusal?: string;
@@ -48,7 +48,7 @@ export function ChangeRow({ change }: { change: StudioDefinitionChange | StudioS
 
 /** A problem as the Problems list holds it: one per place and detail, with the number of runs it is on. */
 export interface ProblemEntry {
-  readonly problem: StudioProjectWindowMapProblem;
+  readonly problem: Refusal;
   readonly runs: number;
 }
 
@@ -57,17 +57,18 @@ export interface ProblemEntry {
  * step's run is not listed, its own row and step mark saying so; an unavailable package is one entry for the project,
  * the package's own Problem, which says why.
  */
-export function problemEntries(problems: readonly StudioProjectWindowMapProblem[]): ProblemEntry[] {
-  const entries = new Map<string, { problem?: StudioProjectWindowMapProblem; rows: Set<string | null> }>();
+export function problemEntries(problems: readonly Refusal[]): ProblemEntry[] {
+  const entries = new Map<string, { problem?: Refusal; rows: Set<string | null> }>();
   for (const problem of problems) {
     if (problem.code === 'blocked_input') continue;
-    const packaged = problem.package != null;
-    const key = JSON.stringify(packaged ? [problem.package]
-      : [problem.step, problem.variant, problem.place, problem.path, problem.detail]);
+    const name = problemPackage(problem);
+    const { at = {}, ...parameters } = problem;
+    const key = JSON.stringify(name !== undefined ? [name]
+      : [at.step ?? null, at.variant ?? null, at.part ?? null, at.path ?? null, parameters]);
     const entry = entries.get(key) ?? { rows: new Set() };
-    if (!packaged || problem.code === 'package_unavailable') entry.problem = problem;
-    if (!packaged) entry.rows.add(problem.row);
-    else if (problem.row !== null) entry.rows.add(JSON.stringify([problem.variant, problem.step, problem.row]));
+    if (name === undefined || problem.code === 'package_unavailable') entry.problem = problem;
+    if (name === undefined) entry.rows.add(at.row ?? null);
+    else if (at.row != null) entry.rows.add(JSON.stringify([at.variant ?? null, at.step, at.row]));
     entries.set(key, entry);
   }
   return [...entries.values()].map(({ problem, rows }) => {
@@ -78,12 +79,12 @@ export function problemEntries(problems: readonly StudioProjectWindowMapProblem[
 
 /** The problems `included` picks out, with the Problem of each unavailable package one of them needs. */
 export function scopedProblems(
-  problems: readonly StudioProjectWindowMapProblem[], included: (problem: StudioProjectWindowMapProblem) => boolean,
+  problems: readonly Refusal[], included: (problem: Refusal) => boolean,
 ) {
   const picked = problems.filter(included);
-  const packages = new Set(picked.flatMap(({ package: name }) => name != null ? [name] : []));
+  const packages = new Set(picked.flatMap((problem) => problemPackage(problem) ?? []));
   return [...picked, ...problems.filter((problem) =>
-    problem.code === 'package_unavailable' && packages.has(problem.package!) && !picked.includes(problem))];
+    problem.code === 'package_unavailable' && packages.has(problem.package) && !picked.includes(problem))];
 }
 
 export function StudioProblems({ command, count, open, opener, onOpen, onClose, children }: {

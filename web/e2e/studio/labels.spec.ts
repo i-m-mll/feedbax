@@ -22,7 +22,7 @@ test('Rename labels a step and an operation and changes no key, reference or req
     return JSON.parse(await runProjectFixture(module, 'requests', studio.home, project, revision));
   }
   async function problems(revision: string) {
-    return (await trainPlan(request, path, revision)).window_map!.problems.map(({ code, step }) => ({ code, step }));
+    return (await trainPlan(request, path, revision)).window_map!.problems.map(({ code, at }) => ({ code, step: at?.step }));
   }
   /** Waits for the member command `action` sends and returns the project it leaves. */
   async function member(action: () => Promise<unknown>) {

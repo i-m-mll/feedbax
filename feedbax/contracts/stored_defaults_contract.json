@@ -1258,10 +1258,6 @@
     "law_parameters": null,
     "law_revision": null
   },
-  "feedbax.contracts.portable.PenzaiAdapterConfig": {
-    "input_port": "input",
-    "output_port": "output"
-  },
   "feedbax.contracts.portable.PlanarLinkConfig": {
     "length": 0.3,
     "mass": 1.0,

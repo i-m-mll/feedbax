@@ -14,6 +14,7 @@ from tests.support.saved_project import save_project
 from tests.support.managed_train_fixture import managed_evaluation_step
 from tests.support.document_train_pair import authored_documents, document_project
 from tests.support.project_history_replay import DECLARATION, replay_body
+from tests.support.refusals import placed
 
 PROJECT = "documents"
 URL = f"/api/projects/{PROJECT}"
@@ -381,7 +382,7 @@ def test_detach_stores_a_problem_for_the_evaluation_that_loses_its_model_base(ba
     saved = _snapshot(client)
     assert "base" not in saved["project"]["documents"]["model-2"]
     assert any(
-        item["step"] == "baseline" and item["path"] == "payload.trial_documents.model"
+        placed(item, "step") == "baseline" and placed(item, "path") == "payload.trial_documents.model"
         for item in detached["problems"]
     )
     state = client.post(f"{URL}/model/evaluate-model", json={
@@ -390,7 +391,7 @@ def test_detach_stores_a_problem_for_the_evaluation_that_loses_its_model_base(ba
     })
     assert state.status_code == 200, state.text
     assert state.json().get("resolved_model") is None
-    assert any(item["path"] == "payload.trial_documents.model" for item in state.json()["problems"])
+    assert any(placed(item, "path") == "payload.trial_documents.model" for item in state.json()["problems"])
     assert any(run.key.step == "train" for run in folders.read_plan(PROJECT, revision=saved["revision"]).plan.runs)
 
 

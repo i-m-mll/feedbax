@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -28,6 +29,7 @@ from feedbax.persistence.store_damage import record_damage
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import job_row, token, wait_until
+from tests.support.silent_files import silent_backend_files
 from tests.support.object_memo import forget_read_objects, in_host_process
 from tests.support.saved_project import save_project
 from web.e2e.studio.fixtures.report_task_names import report_task_names_project
@@ -121,7 +123,7 @@ class _SavedReports:
         result_accounts._store_accounts.cache_clear()
         inline_host = SimpleNamespace(
             jobs_snapshot=lambda **_: JobsSnapshot(cursor={"instance": "one", "position": 1}, jobs=self.jobs),
-            touched_requests=lambda **_: {"cursor": 1, "requests": []},
+            touched_requests=lambda **_: {"cursor": {"instance": "one", "position": 1}, "requests": []},
         )
         self.reader = PlanJobReader(inline_host, registries=new_application_registry_bundle())
         return self.reader
@@ -145,10 +147,20 @@ class _SavedReports:
 
 
 @pytest.fixture
-def reports(tmp_path):
-    reports = _SavedReports(tmp_path)
-    reports.backend()
-    return reports
+def reports(tmp_path, monkeypatch):
+    with silent_backend_files(monkeypatch):
+        reports = _SavedReports(tmp_path)
+        reports.backend()
+        yield reports
+
+
+@contextmanager
+def _told(reports: _SavedReports) -> Iterator[None]:
+    """Return from the block once the file source has told the backend's kept values of a change made in it."""
+    dropped = Event()
+    with reports.reader.kept_validity.subscribed(lambda _: dropped.set()):
+        yield
+        assert dropped.wait(10.0), "the file source did not tell the change"
 
 
 def test_results_that_share_a_prefix_read_it_once_and_a_second_read_opens_no_object(reports, monkeypatch):
@@ -170,8 +182,10 @@ def test_results_that_share_a_prefix_read_it_once_and_a_second_read_opens_no_obj
 
 
 def _edit_source(reports):
-    reports.source.write_text("def used(): return 2\n")
-    reports.reader.kept_validity.files.read([str(reports.source)])
+    """Edit the source, and read it as the file source does on its event."""
+    with _told(reports):
+        reports.source.write_text("def used(): return 2\n")
+        reports.reader.kept_validity.files.read([str(reports.source)])
 
 
 def _change_lock(reports):
@@ -205,7 +219,7 @@ def test_a_process_that_has_read_before_replies_like_a_new_one_after_a_change(re
     before = reports.shown()
 
     change(reports)
-    warm = wait_until(lambda: (shown := reports.shown()) != before and shown)
+    warm = reports.shown()
     reports.backend()
     assert warm == reports.shown()
     assert warm != before
@@ -281,28 +295,25 @@ def test_a_change_observes_again_only_the_results_that_read_it(tmp_path, monkeyp
     """Caught: a changed source file, or a new result of one request, makes the next check decide every result
     again; a changed source file makes a check decide any result again, though only its notice can change; or a
     shown result that read the changed file keeps its earlier notice."""
-    reports = _results(tmp_path, asked=6, others=0, history=0)
-    reports.shown()
-    other = reports.project / "other.py"
-    other.write_text("def other(): return 2\n")
-    reports.reader.kept_validity.files.read([str(other)])
-
-    def observed():
-        with _assessed(monkeypatch) as counted:
-            shown = reports.shown()
-        return counted["observe_notice"] and (counted, shown)
-
-    edited, changed = wait_until(observed)
-    assert (edited["observe_files"], edited["observe_notice"]) == (0, 3), edited
-    noticed = {
-        attempt.job_id for attempts, notices in changed.values() for attempt, notice in zip(attempts, notices)
-        if notice is not None
-    }
-    assert noticed == {f"asked-{index}-0" for index in (1, 3, 5)}
-    reports.publish("asked-0-again", "Asked 0")
-    with _assessed(monkeypatch) as published:
-        reports.read()
-    assert (published["observe_files"], published["observe_notice"]) == (1, 0), published
+    with silent_backend_files(monkeypatch):
+        reports = _results(tmp_path, asked=6, others=0, history=0)
+        reports.shown()
+        other = reports.project / "other.py"
+        with _told(reports):
+            other.write_text("def other(): return 2\n")
+            reports.reader.kept_validity.files.read([str(other)])
+        with _assessed(monkeypatch) as edited:
+            changed = reports.shown()
+        assert (edited["observe_files"], edited["observe_notice"]) == (0, 3), edited
+        noticed = {
+            attempt.job_id for attempts, notices in changed.values() for attempt, notice in zip(attempts, notices)
+            if notice is not None
+        }
+        assert noticed == {f"asked-{index}-0" for index in (1, 3, 5)}
+        reports.publish("asked-0-again", "Asked 0")
+        with _assessed(monkeypatch) as published:
+            reports.read()
+        assert (published["observe_files"], published["observe_notice"]) == (1, 0), published
 
 
 def test_a_figure_read_and_a_run_read_only_the_results_they_need(inline_host, tmp_path, monkeypatch):

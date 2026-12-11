@@ -5,8 +5,8 @@ A value reads the Store, through a `ResultView` that records its index entries a
 receipt's traces name, through a catalog that records each file's digest; and, for a notice, the registry and
 environment. It is used again while what it read reads the same. The files are verified by the backend's file feed:
 a value's files outside Feedbax are named to it when the value is computed, and a change the feed names drops the
-values that read the file and tells the subscribers which requests' values went. A decision to reuse a result asks
-for its value ``exact``, which stats its files first.
+values that read the file and tells the subscribers which requests' values went. A decision to reuse a result and a
+command's status ask for their values ``exact``, which stats their files first.
 """
 
 from __future__ import annotations

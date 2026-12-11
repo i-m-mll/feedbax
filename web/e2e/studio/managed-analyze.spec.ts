@@ -215,7 +215,7 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@job
       .map(({ name, requests: [{ request_id }] }) => [name, request_id]),
   );
   expect(Object.keys(requests(original)).sort()).toEqual(['aligned-velocity', 'summarize', 'velocity-summary']);
-  expect(original.problems.filter(({ step }) => step === 'analyze')).toEqual([]);
+  expect(original.problems.filter(({ at }) => at?.step === 'analyze')).toEqual([]);
   expect(original.edges).toContainEqual(expect.objectContaining({ from_key: upstream.key, to_key: expect.objectContaining({ step: 'analyze' }) }));
 
   await analysis.getByRole('group', { name: 'Select Summarize', exact: true }).click();
@@ -278,7 +278,7 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@job
     { mark: 'rule', encode: { at: 0.05 } },
     { mark: 'span', encode: { start: 0.1, end: 0.3 } },
   ]);
-  expect((await plan(marked.revision)).problems.filter(({ step }) => step === 'analyze')).toEqual([]);
+  expect((await plan(marked.revision)).problems.filter(({ at }) => at?.step === 'analyze')).toEqual([]);
 
   await page.reload();
   await mapStep(page, 'analyze').click();

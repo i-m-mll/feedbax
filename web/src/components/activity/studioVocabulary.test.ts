@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import type { Place, StudioProjectWindowMapProblem } from '@/generated/studioContracts';
+import type { Place, Refusal } from '@/generated/studioContracts';
 import { studioMenuPresentation } from '@/features/projectWindow/studioNativeMenu';
 import { studioHelpText } from '@/help/studioHelp';
 import {
   formatRefusal, refusalText, studioBytes, studioDuration, studioName, studioProblemName, type StudioNameId,
 } from './studioVocabulary';
 
-const problem = (document_path: string | null): StudioProjectWindowMapProblem => ({
-  code: 'invalid_payload', path: 'payload.trial_documents.model', detail: 'Invalid.', variant: null, step: 'train', row: null,
-  place: { part: 'model', document: 'model' }, document_path,
+const problem = (document_pointer: string | null): Refusal => ({
+  code: 'invalid_payload', detail: 'Invalid.',
+  at: { path: 'payload.trial_documents.model', step: 'train', part: { part: 'model', document: 'model' }, document_pointer },
 });
 
 describe('studioProblemName', () => {
@@ -25,7 +25,7 @@ describe('studioProblemName', () => {
 });
 
 describe('refusal text', () => {
-  const label = (place: Place) => (place.step === 'train' ? 'Reach training' : 'Elsewhere');
+  const label = (named: Place | string) => (typeof named === 'string' ? 'A key' : named.step === 'train' ? 'Reach training' : 'Elsewhere');
 
   it('draws a place and a run by their labels, never by their keys', () => {
     const text = formatRefusal(

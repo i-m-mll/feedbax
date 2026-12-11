@@ -1,13 +1,13 @@
 import { Plus, X } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
-import { studioAccessibleName, studioName } from '@/components/activity/studioVocabulary';
+import { studioAccessibleName, studioName, studioProblemDetail } from '@/components/activity/studioVocabulary';
 import { IconButton } from '@/components/ui/Button';
 import { FieldProblem } from '@/components/ui/FieldProblem';
 import { FieldRow } from '@/components/ui/FieldRow';
 import { NumberField } from '@/components/ui/NumberField';
 import { Section } from '@/components/ui/Section';
 import { TextField } from '@/components/ui/TextField';
-import type { Guard, StudioProjectWindowMapProblem } from '@/generated/studioContracts';
+import type { Guard, Refusal } from '@/generated/studioContracts';
 import { bindStudioCommand, commandAttributes, type StudioCommand } from '@/features/projectWindow/studioCommands';
 
 /** A guard a new one starts as: that the loss stays finite. */
@@ -18,7 +18,7 @@ export function trainGuards({ stepId, guards, problems, edit }: {
   stepId: string;
   guards: readonly Guard[];
   /** The plan's Problems on this step. */
-  problems: readonly StudioProjectWindowMapProblem[];
+  problems: readonly Refusal[];
   /** Saves `next` as the step's guards; undefined when the step cannot be edited. */
   edit?: (name: string, next: readonly Guard[]) => void;
 }) {
@@ -48,13 +48,16 @@ function GuardRows({ path, guard, problems, change, remove }: {
   /** The guard's place in the step, as the plan's Problems name it. */
   path: string;
   guard: Guard;
-  problems: readonly StudioProjectWindowMapProblem[];
+  problems: readonly Refusal[];
   change?: (next: Guard) => void;
   remove: StudioCommand;
 }) {
   const [shown, setShown] = useState(guard);
   const id = useId();
-  const reason = (at: string) => problems.find((problem) => problem.path === at)?.detail;
+  const reason = (at: string) => {
+    const problem = problems.find((item) => item.at?.path === at);
+    return problem && studioProblemDetail(problem);
+  };
   const own = reason(path);
   const holdsReason = reason(`${path}.holds`);
   const rangeReason = reason(`${path}.through`) ?? own;
