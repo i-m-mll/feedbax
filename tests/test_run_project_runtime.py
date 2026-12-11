@@ -90,18 +90,21 @@ def test_a_change_to_a_locked_path_projects_requirements_checks_the_lock_again(t
     assert checks() == 2
 
 
-def test_a_synced_environment_stays_synced_when_device_numbers_change(tmp_path, monkeypatch):
+def test_a_synced_environment_stays_synced_when_device_numbers_change(tmp_path, tmp_path_factory, monkeypatch):
     """Caught: the sync record keeping the interpreter's device number, which macOS assigns at boot, so every project's
     first open after a reboot ran `uv sync` again."""
     folder = uv_project(tmp_path / "repository")
     calls = tmp_path / "calls"
     uv = _fake_uv(tmp_path / "bin", _interpreter(folder.parent / ".venv"), calls=calls) / "uv"
     booted = boot(monkeypatch, tmp_path)
-    assert not isinstance(project_environment(folder, uv=str(uv), feedbax=STUDIO, store=tmp_path / "bytecode", preparing=lambda: None), EnvironmentFailure)
+    # The store is outside the booted folder: `shutil.rmtree` reads entries' device numbers through `os.scandir`, which
+    # the stand-in does not renumber.
+    store = tmp_path_factory.mktemp("bytecode")
+    assert not isinstance(project_environment(folder, uv=str(uv), feedbax=STUDIO, store=store, preparing=lambda: None), EnvironmentFailure)
     synced = calls.read_text()
 
     booted.reboot()
-    assert not isinstance(project_environment(folder, uv=str(uv), feedbax=STUDIO, store=tmp_path / "bytecode", preparing=lambda: None), EnvironmentFailure)
+    assert not isinstance(project_environment(folder, uv=str(uv), feedbax=STUDIO, store=store, preparing=lambda: None), EnvironmentFailure)
     assert calls.read_text() == synced
 
 
