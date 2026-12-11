@@ -1983,7 +1983,7 @@ class ProjectFolder:
         """The members of the authored ``files`` (relative to the folder) at ``text``'s revision, with the values of
         the documents based on them."""
         project = text.project
-        addresses = [_address(file) for file in files]
+        addresses = list({(a.kind, a.id): a for a in map(_address, files)}.values())
         documents = {address.id: project.documents.get(address.id) for address in addresses if address.kind == "document"}
         steps = {address.id: project.steps.get(address.id) for address in addresses if address.kind == "step"}
         sweep_named = any(address.kind in ("declaration", "variant") for address in addresses)
@@ -2023,6 +2023,7 @@ class ProjectFolder:
                 authored_revision=authored_declaration_revision(text.manifest),
             ),
             settings=text.configuration.settings,
+            name=text.configuration.project if DECLARATION_ADDRESS in addresses else None,
             recomposed=recomposed,
             composed=composed,
             report_values=report_values,
@@ -2329,9 +2330,11 @@ class ProjectFolder:
             for family in _FOLLOWED_FOLDERS:
                 self._followed.pop(str(location.path / family) if family else str(location.path), None)
 
-    def rename(self, project_id: str, body: StudioProjectRename) -> StudioProjectDocument:
+    def rename(self, project_id: str, body: StudioProjectRename) -> StudioProjectMembers:
+        """Rename the project's declaration and return the members of the files that changed, with the project's new
+        name."""
         with self._locked_folder(project_id) as folder:
-            text = self._load(folder.location, exact=True)
+            text, found = self._exact(folder)
             check_revision("project", body.revision, text.revision)
             if body.name != text.configuration.project:
                 try:
@@ -2347,8 +2350,8 @@ class ProjectFolder:
                     raise Refused(AuthoredFileExists(file=str(destination))) from error
                 os.fsync(folder.descriptor)
                 folder.check()
-                text = self._load(folder.location, exact=True)
-            return self._document(folder.location, text)
+                folder.wrote([str(folder.path / text.declaration), str(folder.path / destination)])
+            return self._saved(folder, found)
 
     def create_files(self, project_id: str, body: StudioProjectCreateFiles) -> StudioProjectMembers:
         with self._locked_folder(project_id) as folder:

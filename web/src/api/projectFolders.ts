@@ -114,7 +114,7 @@ export function readProjectFolder(id: string, signal?: AbortSignal) {
 
 export function renameProjectFolder(id: string, body: StudioProjectRename, signal?: AbortSignal) {
   const path = `${projectPath(id)}/rename`;
-  return readFolder('StudioProjectDocument', id, path, {
+  return readFolder('StudioProjectMembers', id, path, {
     method: 'POST', body: sentBody('StudioProjectRename', body, path), signal,
   });
 }

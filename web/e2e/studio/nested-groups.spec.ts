@@ -3,7 +3,7 @@ import type { Page } from '@playwright/test';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { storedStep } from './fixtures/stored';
 import { studioName } from '../../src/components/activity/studioVocabulary';
-import { readSaved } from './fixtures/page';
+import { readSaved, recordProjectRequests } from './fixtures/page';
 
 const study = ['Study'];
 const bank = ['Study', 'Test bank'];
@@ -34,8 +34,14 @@ test('nested groups draw as frames in frames, collapse to one card, keep their s
   await expect(frame(page, study)).toBeVisible();
   await expect(collapsedCard(page, bank)).toBeVisible();
 
+  const requests = recordProjectRequests(page);
+  const stored = page.waitForResponse((response) => response.request().method() === 'PUT' && response.url().endsWith('/presentation'));
   await toggle('Expand Study / Test bank').click();
+  await stored;
   await expect(frame(page, bank)).toBeVisible();
+  // A presentation save is answered with the members it changed, which the window merges: it reads no project.
+  await page.waitForTimeout(500);
+  expect(requests.readsAfter('PUT', '/presentation')).toEqual([]);
   const outer = await box(page, study), inner = await box(page, bank);
   expect(inner.x).toBeGreaterThanOrEqual(outer.x);
   expect(inner.y).toBeGreaterThanOrEqual(outer.y);

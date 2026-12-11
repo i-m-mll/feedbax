@@ -116,3 +116,22 @@ export async function readSaved(request: APIRequestContext, projectPath: string)
   expect(response.ok(), await response.text()).toBe(true);
   return await response.json() as StudioProjectSnapshot;
 }
+
+/**
+ * Records the requests `page` sends to a project, as their method and path, in the order sent. `readsAfter(method,
+ * suffix)` is the project reads (`GET …/open`) sent after the last request of that method to a path ending in `suffix`.
+ */
+export function recordProjectRequests(page: Page) {
+  const sent: string[] = [];
+  page.on('request', (request) => {
+    const { pathname } = new URL(request.url());
+    if (pathname.startsWith('/api/projects/')) sent.push(`${request.method()} ${pathname}`);
+  });
+  return {
+    readsAfter(method: string, suffix: string) {
+      const save = sent.map((line) => line.startsWith(`${method} `) && line.endsWith(suffix)).lastIndexOf(true);
+      expect(save, `no ${method} …${suffix} was sent`).toBeGreaterThanOrEqual(0);
+      return sent.slice(save + 1).filter((line) => line.startsWith('GET ') && line.endsWith('/open'));
+    },
+  };
+}

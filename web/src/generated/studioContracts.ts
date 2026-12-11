@@ -5713,6 +5713,7 @@ export type StudioProjectMembers = {
   "file_revisions": Array<StudioAuthoredFileRevision>;
   "declaration": StudioAuthoredDeclaration;
   "settings": Record<string, JsonValue>;
+  "name"?: string | null;
   "recomposed": Array<string>;
   "composed": Record<string, JsonValue>;
   "report_values": Record<string, StudioReportValues>;
@@ -17583,6 +17584,7 @@ export const StudioProjectMembersSchema: z.ZodType<StudioProjectMembers> = z.laz
     "file_revisions": z.array(StudioAuthoredFileRevisionSchema),
     "declaration": StudioAuthoredDeclarationSchema,
     "settings": z.record(z.string(), jsonValueSchema),
+    "name": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
     "recomposed": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))),
     "composed": z.record(z.string(), jsonValueSchema),
     "report_values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioReportValuesSchema),

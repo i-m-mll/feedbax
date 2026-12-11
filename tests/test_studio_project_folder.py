@@ -1279,9 +1279,10 @@ def test_rename_changes_only_the_declaration_and_checks_authored_revision(study,
     assert response.status_code == 200, response.text
     assert response.headers["Cache-Control"] == "no-store"
     renamed = response.json()
-    assert renamed["configuration"] == {**initial["configuration"], "project": "renamed"}
-    current = renamed["snapshot"]
-    assert current["revision"] != saved["revision"]
+    assert renamed["name"] == "renamed"
+    assert [file["kind"] for file in renamed["files"]] == ["declaration"]
+    current = client.get(f"{_URL}/open").json()["snapshot"]
+    assert renamed["revision"] == current["revision"] != saved["revision"]
     assert current == {**saved, "revision": current["revision"]}
     assert not declaration.exists()
     assert (root / "renamed.feedbax").read_bytes() == original_declaration
@@ -1295,12 +1296,12 @@ def test_rename_changes_only_the_declaration_and_checks_authored_revision(study,
     assert stale.status_code == 409
     assert stale.json()["refusals"][0]["current"] == current["revision"]
     assert _patch(client, saved["revision"], 9).status_code == 409
-    assert client.post(
-        f"{_URL}/rename", json={"revision": current["revision"], "name": "renamed"}
-    ).json() == renamed
+    unchanged = client.post(f"{_URL}/rename", json={"revision": current["revision"], "name": "renamed"}).json()
+    assert unchanged["revision"] == current["revision"] and unchanged["files"] == []
     reopened = serve(root.parent)
     opened = reopened.get(f"{_URL}/open").json()
-    assert {key: opened[key] for key in ("configuration", "snapshot")} == renamed
+    assert opened["configuration"] == {**initial["configuration"], "project": "renamed"}
+    assert opened["snapshot"] == current
     assert reopened.get("/api/projects/renamed/open").status_code == 422
 
 
@@ -1384,7 +1385,8 @@ def test_rename_and_patch_from_one_revision_have_one_winner(study):
     assert sorted([renamed.status_code, patched.status_code]) == [200, 409]
     opened = client.get(f"{_URL}/open").json()
     if renamed.is_success:
-        assert {key: opened[key] for key in ("configuration", "snapshot")} == renamed.json()
+        assert renamed.json()["revision"] == opened["snapshot"]["revision"]
+        assert renamed.json()["name"] == opened["configuration"]["project"] == "renamed"
         assert patched.json()["refusals"][0]["current"] == opened["snapshot"]["revision"]
     else:
         assert opened["snapshot"]["revision"] == patched.json()["revision"]

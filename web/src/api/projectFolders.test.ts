@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  createProjectFolder, openProjectFolder, patchProjectFolder, readProjectFiles, readProjectFolder, renameProjectFolder, writeProjectPresentation,
+  createProjectFolder, openProjectFolder, patchProjectFolder, readProjectFiles, readProjectFolder, writeProjectPresentation,
 } from '@/api/projectFolders';
 import type { StudioProjectSnapshot } from '@/generated/studioContracts';
 import { documentPayload } from '../features/projectFolder/documentPayload';
@@ -68,11 +68,9 @@ describe('Studio project folder HTTP contracts', () => {
   });
 
   it('accepts an alias on open and refuses a mismatched bound project', async () => {
-    const renamed = document('renamed');
     const distinct = opened('renamed', { ...snapshot(), project_id: 'other' });
     const fetch = vi.fn()
       .mockResolvedValueOnce(Response.json(document(), { status: 201 }))
-      .mockResolvedValueOnce(Response.json(renamed))
       .mockResolvedValueOnce(Response.json(distinct))
       .mockResolvedValueOnce(Response.json(distinct));
     vi.stubGlobal('fetch', fetch);
@@ -80,10 +78,6 @@ describe('Studio project folder HTTP contracts', () => {
     expect(await createProjectFolder({ name: 'reaches' })).toEqual(document());
     expect(fetch).toHaveBeenNthCalledWith(1, '/api/projects', expect.objectContaining({
       method: 'POST', body: JSON.stringify({ name: 'reaches' }),
-    }));
-    expect(await renameProjectFolder('reaches', { revision, name: 'renamed' })).toEqual(renamed);
-    expect(fetch).toHaveBeenNthCalledWith(2, '/api/projects/reaches/rename', expect.objectContaining({
-      method: 'POST', body: JSON.stringify({ revision, name: 'renamed' }),
     }));
     await expect(openProjectFolder('reaches')).resolves.toEqual(distinct);
     await expect(readProjectFolder('reaches')).rejects.toMatchObject({ kind: 'response' });

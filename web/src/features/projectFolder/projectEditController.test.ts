@@ -175,7 +175,8 @@ function fixture(settleMs = 400, start = initial) {
   const read = vi.fn<ProjectEditTransport['read']>(async () => document());
   const rename = vi.fn<ProjectEditTransport['rename']>(async (_id, body) => {
     if (body.revision !== current.revision) throw conflict('/api/projects/reach/rename', 'Changed');
-    return externalRename(body.name);
+    externalRename(body.name);
+    return { ...membersOf(current, [{ kind: 'declaration', id: 'declaration' }], sequence), name: body.name };
   });
   const create = vi.fn<ProjectEditTransport['create']>(async (_id, body) => {
     if (body.revision !== current.revision) throw conflict('/api/projects/reach/files', 'Changed');
@@ -474,6 +475,29 @@ it('advances a delayed metadata observation without discarding an edit typed dur
   expect(editor.getSnapshot()).toMatchObject({
     configuration: { project: 'outside-name' }, outside: null, pending: 0, undoName: 'Model value',
   });
+  editor.dispose();
+});
+
+it('takes the project a Rename replies with, and a presentation save that follows it, without reading the project', async () => {
+  const { editor, read, rename, members, current, restore } = fixture();
+  await editor.rename('my-name');
+  expect(rename).toHaveBeenCalledTimes(1);
+  read.mockClear();
+  expect(editor.getSnapshot().configuration.project).toBe('my-name');
+  expect(editor.getSnapshot().saved.revision).toBe(current().revision);
+
+  const presentation = { groups: [{ name: 'Study' }] };
+  const saved = { ...current(), presentation, presentation_revision: 'f'.repeat(64) };
+  restore(saved);
+  await editor.merge(members(saved, [{ kind: 'presentation', id: 'presentation' }]));
+  expect(editor.getSnapshot().saved.presentation).toEqual(presentation);
+  expect(read).not.toHaveBeenCalled();
+
+  const later = { ...saved, revision: 'e'.repeat(64) };
+  restore(later);
+  await editor.merge(members(later, [{ kind: 'presentation', id: 'presentation' }]));
+  expect(editor.getSnapshot().saved.revision).toBe(later.revision);
+  expect(read).toHaveBeenCalledTimes(1);
   editor.dispose();
 });
 

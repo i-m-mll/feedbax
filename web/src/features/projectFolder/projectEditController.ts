@@ -54,7 +54,7 @@ export interface ProjectEditTransport {
   ) => Promise<StudioAuthoredFiles | FileRevisionUnavailable>;
   write: (id: string, body: StudioProjectPatch | StudioProjectPatchBatch, signal?: AbortSignal) => Promise<StudioProjectMembers>;
   replay: (id: string, body: StudioProjectReplay, signal?: AbortSignal) => Promise<StudioProjectMembers>;
-  rename: (id: string, body: StudioProjectRename, signal?: AbortSignal) => Promise<StudioProjectDocument>;
+  rename: (id: string, body: StudioProjectRename, signal?: AbortSignal) => Promise<StudioProjectMembers>;
   create: (id: string, body: StudioProjectCreateFiles, signal?: AbortSignal) => Promise<StudioProjectMembers>;
   memberCommand?: (id: string, body: StudioMemberCommand, signal?: AbortSignal) => Promise<StudioMemberCommandResult>;
   nameMember?: (id: string, body: StudioMemberNameRequest, signal?: AbortSignal) => Promise<StudioMemberName>;
@@ -805,7 +805,7 @@ export class ProjectEditController {
   }
 
   private authoredCommand(
-    write: () => Promise<StudioProjectDocument>,
+    write: () => Promise<StudioProjectMembers>,
     achieved: (document: StudioProjectDocument, before: StudioProjectSnapshot) => boolean,
     reviewedRevision?: string,
   ): Promise<StudioProjectDocument> {
@@ -817,9 +817,9 @@ export class ProjectEditController {
       if (reviewedRevision !== undefined && before.revision !== reviewedRevision) {
         throw new ProjectEditConflictError();
       }
-      let result: StudioProjectDocument;
+      let members: StudioProjectMembers;
       try {
-        result = await write();
+        members = await write();
       } catch (error) {
         this.abort.signal.throwIfAborted();
         const ambiguous = isServiceFailure(error);
@@ -833,6 +833,11 @@ export class ProjectEditController {
         throw error;
       }
       this.abort.signal.throwIfAborted();
+      const { configuration } = this.document;
+      const result: StudioProjectDocument = {
+        configuration: members.name ? { ...configuration, project: members.name } : configuration,
+        snapshot: this.merged(before, members),
+      };
       await this.receive(result, true);
       return result;
     });
@@ -849,6 +854,24 @@ export class ProjectEditController {
       this.observationScheduled = false;
       if (current && !versionsMatch(current, this.outside?.snapshot ?? this.saved)) await this.refresh();
     }).catch(() => {});
+  }
+
+  /**
+   * A save made outside the editor's queue replied with `members`. They are merged into the project the editor holds
+   * when they follow its revision; when the editor is behind, the project is read.
+   */
+  merge(members: StudioProjectMembers): Promise<void> {
+    if (members.project_id !== this.saved.project_id || this.abort.signal.aborted) return Promise.resolve();
+    this.observation = members;
+    return this.sequence(async () => {
+      const held = this.outside ?? this.document;
+      if (versionsMatch(members, held.snapshot)) return;
+      if (members.revision !== held.snapshot.revision) {
+        await this.refresh();
+        return;
+      }
+      await this.receive({ ...held, snapshot: this.merged(held.snapshot, members) });
+    });
   }
 
   /** The Service says the saved plan may have changed: its facts, such as a run's status, are read again. */
