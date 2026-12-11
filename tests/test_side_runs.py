@@ -22,6 +22,7 @@ from feedbax.contracts.refusal import Refused
 from feedbax.web.services.side_runs import SideRuns, side_run_address
 from tests.support.host import ended, job_row, token
 from tests.support.managed_train_fixture import managed_stored_train_payload
+from tests.support.project_files import changing
 from tests.support.application_registry import application_registries
 
 _RATE = "settings.optimizer.learning_rate.value"
@@ -181,7 +182,8 @@ def test_a_changed_step_keeps_the_side_run_on_promote_and_refuses_its_rerun(setu
     step = settled.project_root / "steps" / "train.json"
     saved = json.loads(step.read_text())
     saved["base"]["inline"]["training_config"]["n_batches"] = 3
-    step.write_text(json.dumps(saved))
+    with changing(step):
+        step.write_text(json.dumps(saved))
     with pytest.raises(Refused) as changed:
         side_runs.rerun(project, record.id, token=token("rerun"))
     assert changed.value.refusals[0].code == "step_changed"

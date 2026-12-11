@@ -41,6 +41,7 @@ from tests.support.application_registry import application_registries, new_appli
 from tests.support.finite_train import install_finite_gate
 from tests.support.host import token, wait_until
 from tests.support.publication_gate import publication_gate
+from tests.support.project_files import changing
 from tests.support.session_venue import (
     ENVIRONMENT,
     LocalVenueProvider,
@@ -130,7 +131,10 @@ def test_evaluate_reads_a_held_checkpoint_of_a_collected_train(private_host, tmp
         _, location = folders.open_native_id(reviewed.project_id)
         saved = read_text_project_snapshot(location.path)
         configuration = saved.configuration.model_copy(update={"store": str(destination)})
-        (location.path / saved.declaration).write_bytes(dump_text_project(saved.project, configuration, registries=folders.regions)[saved.declaration])
+        with changing(location.path / saved.declaration):
+            (location.path / saved.declaration).write_bytes(
+                dump_text_project(saved.project, configuration, registries=folders.regions)[saved.declaration],
+            )
         local = folders.read_plan(reviewed.project_id, revision=None)
         take_custody(source, stopped, project=local.project_id, store=local.store_path)
         local_jobs.mirror_session_attempt(
@@ -616,7 +620,10 @@ def test_run_with_a_collected_succeeded_train_evaluates_its_last_checkpoint(priv
         _, location = folders.open_native_id(reviewed.project_id)
         saved = read_text_project_snapshot(location.path)
         configuration = saved.configuration.model_copy(update={"store": str(tmp_path / "collected-results")})
-        (location.path / saved.declaration).write_bytes(dump_text_project(saved.project, configuration, registries=folders.regions)[saved.declaration])
+        with changing(location.path / saved.declaration):
+            (location.path / saved.declaration).write_bytes(
+                dump_text_project(saved.project, configuration, registries=folders.regions)[saved.declaration],
+            )
         local = folders.read_plan(reviewed.project_id, revision=None)
         take_custody(ImmutableArtifactBlobProvider(reviewed.store_path), trained, project=local.project_id, store=local.store_path)
         local_jobs.mirror_session_attempt(
