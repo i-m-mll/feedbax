@@ -2282,13 +2282,13 @@ class ProjectFolder:
 
     def _compile(
         self, location: ProjectFolderLocation, text: TextProject, source_runs: Iterable[RunKey] | None = (),
-        *, steps: Collection[StepAt] | None = None,
+        *, steps: Collection[StepAt] | None = None, publish_models: bool = True,
     ) -> SettledProjectPlan:
         project_id = location.project_id
         return compile_saved_project(
             text, self.registries, project_id=project_id, store=text.store_path,
             readers=self._base_readers(location, text), source_runs=source_runs, memo=self.plan_memo(project_id),
-            steps=steps, packages=self.packages,
+            steps=steps, packages=self.packages, publish_models=publish_models,
         )
 
     def _base_readers(self, location: ProjectFolderLocation, text: TextProject) -> BaseReaders:

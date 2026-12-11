@@ -294,3 +294,46 @@ def test_loaded_model_locator_and_request_identity_survive_a_respelling(tmp_path
         failed = folders.read_plan("missing-projection", revision=None).plan
         assert not failed.runs and all("needs its project assets" in item.detail for item in failed.diagnostics)
         assert not (missing / "results").exists()
+
+
+def test_a_retention_report_reads_a_loaded_train_from_project_assets_and_publishes_nothing(tmp_path, native_archive):
+    """Caught: the report compiles the Train with a reader of the Store alone, so a Loaded Model whose bytes are only in
+    `models/` makes its Train's roots unavailable; or the report publishes those bytes into the Store."""
+    from hashlib import sha256
+
+    from feedbax.persistence.artifact_custody import content_object_relative_path
+    from feedbax.host import HostClient
+    from tests.support.commands import command
+
+    archive = native_archive[4]
+    host = HostClient(tmp_path / ".absent-host", interpreter=None)
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off", host=host)) as client:
+        folders = client.app.state.project_folders
+        seed(folders, "original")
+        source = _loaded(expect(load(client, "original", archive), 201)).lower()
+        store = ImmutableArtifactBlobProvider(tmp_path / "original" / "results")
+        absent = [source.model, source.weights.descriptor, *(member.object for member in store.get_tree(source.weights).files)]
+        for ref in absent:
+            (store.root / content_object_relative_path(ref.sha256)).unlink()
+
+        def files():
+            return {
+                path.relative_to(store.root).as_posix(): sha256(path.read_bytes()).hexdigest()
+                for path in store.root.rglob("*") if path.is_file()
+            }
+
+        before = files()
+        code, out, err = command(client.app.state, "store", "gc", "--dry-run", "original", cwd=tmp_path)
+        after = files()
+    # The compile's read of the absent model records it as damage, as any Plan of the revision does.
+    damage = f"integrity/{source.model.sha256[:2]}/{source.model.sha256}"
+    assert {name for name in after.keys() | before.keys() if after.get(name) != before.get(name)} == {damage, "journal"}
+    assert code == 2 and out, err
+    gaps = json.loads(out)["objects"]["gaps"]
+    digests = {ref.sha256 for ref in absent}
+    unexplained = [
+        gap for gap in gaps
+        if not gap.startswith("Host job roots unavailable") and "no complete Store-root traversal for evaluate" not in gap
+        and not any(digest in gap for digest in digests)
+    ]
+    assert not unexplained, gaps

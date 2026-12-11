@@ -15,8 +15,8 @@ from feedbax.contracts.effective_success import HeldTrainSubject, TerminalTrainS
 from feedbax.contracts.document_kinds import NAMES_NOTHING, document_kinds
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import TextProject
-from feedbax.planner.project_plan import compile_project
-from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic, compose_document
+from feedbax.planner.project_plan import ProjectPlan
+from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document
 from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
@@ -48,7 +48,6 @@ from feedbax.persistence.canonical_train import CanonicalTrainRequestBinding
 from feedbax.persistence.method_checkpoint import method_checkpoint_files
 from feedbax.persistence.retirement import retired_attempts
 from feedbax.persistence.checkpoint_errors import CheckpointCustodyError
-from feedbax.persistence.project_subject import imported_model_reader
 from feedbax.persistence.train_metrics import read_metric_prefix
 from feedbax.result_accounts import ResultView
 
@@ -99,12 +98,9 @@ def _document_roots(project: Project, regions: StoredRegionResolver, errors: lis
     return roots
 
 
-def _compiled_roots(text: TextProject, registries: ApplicationRegistryBundle, gaps: list[str]) -> list[RootObservation]:
-    """The model assets of every authored Train run, which a compile of the whole project finds."""
+def _compiled_roots(plan: ProjectPlan, registries: ApplicationRegistryBundle, gaps: list[str]) -> list[RootObservation]:
+    """The model assets of every authored Train run of ``plan``, a plan of every step of the project."""
     roots = []
-    plan = compile_project(
-        text.project, registries, readers=BaseReaders(imported_model=imported_model_reader(text.store_path)),
-    )
     for (_, step), planned in plan.steps.items():
         if planned.kind != "train":
             gaps.append(f"step {step}: no complete Store-root traversal for {planned.kind}")
@@ -353,27 +349,30 @@ def _snapshot(
 
 
 def project_observations(
-    text: TextProject, host: HostClient, registries: ApplicationRegistryBundle, *, requests: Collection[str] | None,
-    retired: frozenset[str] = frozenset(),
+    text: TextProject, host: HostClient, registries: ApplicationRegistryBundle, *,
+    requests: Collection[str] | ProjectPlan, retired: frozenset[str] = frozenset(),
 ) -> ProjectObservations:
     """Read the roots the project and its Host name in its Store, skipping the jobs of ``retired`` attempts.
 
     With ``requests``, only what bears on them: the objects the project's documents name, and the Host's jobs of
-    those requests and the jobs that read them. With None, everything: every authored Train run's model assets, which
-    takes a compile of the project, and every job of the project."""
+    those requests and the jobs that read them. With the project's plan of every step, everything: every authored
+    Train run's model assets, and every job of the project."""
     store = ImmutableArtifactBlobProvider(text.store_path)
     project = text.root.name
     errors: list[str] = []
     gaps: list[str] = []
     roots = _document_roots(text.project, StoredRegionRegistries(registries), errors)
-    if requests is None:
-        roots.extend(_compiled_roots(text, registries, gaps))
+    reading = None
+    if isinstance(requests, ProjectPlan):
+        roots.extend(_compiled_roots(requests, registries, gaps))
+    else:
+        reading = requests
     summaries = {}
     checkpoint_files = {}
     snapshot = None
     host_error = None
     try:
-        snapshot = _snapshot(host, project, store.read_store_id(), requests)
+        snapshot = _snapshot(host, project, store.read_store_id(), reading)
     except Refused as error:
         host_error = f"Host job roots unavailable: {error}"
     else:
@@ -433,16 +432,17 @@ def project_observations(
 
 
 def inspect_project_retention(
-    text: TextProject, host: HostClient, registries: ApplicationRegistryBundle,
+    text: TextProject, host: HostClient, registries: ApplicationRegistryBundle, plan: ProjectPlan,
 ) -> ProjectRetention:
-    """Read scoped Host evidence, then measure the Store under its existing lock."""
+    """Read scoped Host evidence and the Train roots of ``plan``, the project's plan of every step, then measure the
+    Store under its existing lock."""
     now = datetime.now(UTC)
     days = superseded_days(
         text.configuration.settings.get("keep_superseded", DEFAULT_SUPERSEDED_DAYS)
     )
     store = ImmutableArtifactBlobProvider(text.store_path)
     project = text.root.name
-    observed = project_observations(text, host, registries, requests=None, retired=retired_attempts(store))
+    observed = project_observations(text, host, registries, requests=plan, retired=retired_attempts(store))
     objects = measure_store(
         store,
         now=now,
