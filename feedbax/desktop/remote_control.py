@@ -28,6 +28,7 @@ from feedbax.contracts.jobs import (
 from feedbax.desktop.control import CONTROL_ROUTE, _LocalConnection
 from feedbax.host import HostError
 from feedbax.contracts.refusal import AnyRefusal, Refused
+from feedbax.host.logs import LogPart
 from feedbax.host.protocol import JsonObject
 from feedbax.jobs import JobConflict, JobService
 from feedbax.orchestration.session import SessionError
@@ -76,6 +77,13 @@ class _Close(StrictModel):
 
 class _Spending(StrictModel):
     change: StudioSpendingChange
+
+
+class _Log(StrictModel):
+    job_id: str
+    start: int | None
+    limit: int
+    wait: float
 
 
 class _History(StrictModel):
@@ -184,6 +192,10 @@ def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Ca
     @app.post(ROUTE + "/frame", include_in_schema=False)
     def frame(body: _Job):
         return answer(lambda: {"frame": owner.venue_frame(body.job_id)})
+
+    @app.post(ROUTE + "/log", include_in_schema=False)
+    def log(body: _Log):
+        return answer(lambda: {"log": owner.venue_log(body.job_id, start=body.start, limit=body.limit, wait=body.wait)})
 
     @app.post(ROUTE + "/history", include_in_schema=False)
     def history(body: _History):
@@ -327,6 +339,9 @@ class RemoteRunsClient:
 
     def venue_frame(self, job_id: str) -> JsonObject | None:
         return self._call("frame", _Job(job_id=job_id))["frame"]
+
+    def venue_log(self, job_id: str, *, start: int | None, limit: int, wait: float) -> LogPart | None:
+        return self._call("log", _Log(job_id=job_id, start=start, limit=limit, wait=wait), timeout=wait + 30)["log"]
 
     def advance_openings(self) -> None:
         """The owner advances its openings in the app's backend."""

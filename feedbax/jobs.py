@@ -2023,7 +2023,7 @@ class JobService(PlanJobReader):
         )
 
     def project_venue_activity(
-        self, rows: Sequence[dict[str, Any]], *, pending: set[str], collected: set[str], logs: Mapping[str, list[str]],
+        self, rows: Sequence[dict[str, Any]], *, pending: set[str], collected: set[str],
     ) -> tuple[StudioActivityJob, ...]:
         """Use observed venue state until verified local custody is available."""
         by_id = {row["id"]: row for row in rows if _is_studio_job(row)}
@@ -2056,7 +2056,6 @@ class JobService(PlanJobReader):
                 error = activity.outcome.error
                 if error.phase:
                     activity.reason = f"{error.phase}: {error.message}"
-            activity.log_tail = logs.get(job, [])
             result.append(activity)
         return tuple(result)
 

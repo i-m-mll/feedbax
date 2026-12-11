@@ -1102,7 +1102,6 @@ class StudioActivityJob(StrictModel):
     actor: StudioSubmissionActor | None = Field(default=None, exclude_if=lambda value: value is None)
     placement: Literal["live", "ordinary"] | None = Field(default=None, exclude_if=lambda value: value is None)
     target: AttemptTarget = LOCAL_TARGET
-    log_tail: list[str] = Field(default_factory=list, exclude_if=lambda lines: not lines)
     collection_progress: StoreTransferProgress | None = Field(default=None, exclude_if=lambda value: value is None)
 
 

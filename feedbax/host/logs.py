@@ -1,6 +1,7 @@
 """A job's log: one file per delivery, to which the worker's descriptors 1 and 2 and the Host's lines about the job
 append, read by byte offset over the job's deliveries in delivery order."""
 
+from collections.abc import Callable
 import os
 from pathlib import Path
 from typing import TypedDict
@@ -66,23 +67,39 @@ def _continuation(byte: int) -> bool:
 
 
 def read(directory: Path, start: int | None = None, limit: int = LIMIT) -> LogPart:
-    """`limit` bytes of the log of the job whose deliveries are under `directory`, as `{text, start, end}`.
+    """`limit` bytes of the log of the job whose deliveries are under `directory` (`part`'s rule)."""
+    logs = _logs(directory)
+    return part(lambda low, high: _read(logs, low, high), 0, sum(size for _, size in logs), start, limit)
+
+
+def kept(text: str, first: int, start: int | None = None, limit: int = LIMIT) -> LogPart:
+    """`limit` bytes (`part`'s rule) of a log of which only `text`, from byte `first` to its end, is held."""
+    data = text.encode()
+    return part(lambda low, high: data[low - first:high - first], first, first + len(data), start, limit)
+
+
+def part(
+    fetch: Callable[[int, int], bytes], first: int, size: int, start: int | None, limit: int,
+) -> LogPart:
+    """`limit` bytes of a log of `size` bytes whose bytes from `first` on are held, read by `fetch(low, high)`.
 
     With no `start`, the last `limit` bytes from the first line start among them (or all of them, when no line starts
-    there). With `start`, those from `start`. Offsets fall on character boundaries, so the texts of adjoining reads
-    join exactly: a range ends before a character it would split, or after it when the character is all it holds.
+    there). With `start`, those from `start`: a range that begins before `first` is cut to begin there, and one that
+    ends before it is empty, at its end. Offsets fall on character boundaries, so the texts of adjoining reads join
+    exactly: a range ends before a character it would split, or after it when the character is all it holds.
     """
-    logs = _logs(directory)
-    size = sum(size for _, size in logs)
-    low = max(0, size - limit) if start is None else min(start, size)
+    if start is not None and start + limit <= first:
+        return {"text": "", "start": start + limit, "end": start + limit}
+    low = max(first, size - limit) if start is None else min(max(start, first), size)
+    stop = low + limit if start is None else start + limit
     # Three bytes past the range finish a character its end splits.
-    data = _read(logs, low, min(size, low + limit + 3))
+    data = fetch(low, min(size, stop + 3))
     skip = 0
-    if start is None and low > 0 and (line := data.find(b"\n")) != -1 and line + 1 < len(data):
+    if start is None and low > first and (line := data.find(b"\n")) != -1 and line + 1 < len(data):
         skip = line + 1
     while skip < min(len(data), 3) and _continuation(data[skip]):
         skip += 1
-    cut = min(len(data), limit)
+    cut = min(len(data), stop - low)
     back = cut
     while back > max(skip, cut - 3) and back < len(data) and _continuation(data[back]):
         back -= 1
