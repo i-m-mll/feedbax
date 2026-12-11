@@ -3,7 +3,7 @@ import type { ShownPlan } from './shownPlan';
 import { studioName } from '@/components/activity/studioVocabulary';
 import type { PlanView } from '@/features/pipeline/planView';
 import { selectedRuns } from '@/features/pipeline/selection';
-import type { Step, StepReference, SubsetTerms } from '@/generated/studioContracts';
+import { stepKinds, type Step, type StepReference, type SubsetTerms } from '@/generated/studioContracts';
 import { ProjectEditConflictError, type ProjectEditController } from './projectEditController';
 import { planVariants, selectedRowTerms, stepSourceRows } from './projectWindowPlan';
 import { authoredSubset } from './selectionEdits';
@@ -26,16 +26,16 @@ function continuation(source: StepReference, inherited: boolean, label: string):
   };
 }
 
-/** The runs of a model-producing step of one of `kinds` that `source` chooses, with the terms that choose them. */
+/** The runs that `source` chooses of a step whose kind makes `made`, with the terms that choose them. */
 export function modelSourceSubset(
   source: PipelineMapStepSource,
   view: PlanView,
   projection: ShownPlan,
-  kinds: readonly ('train' | 'synthesize')[],
+  made: 'produces_model' | 'checkpoints',
 ) {
   const { stepId, selection } = source;
   const found = view.steps.find(({ id }) => id === stepId);
-  const step = found && (kinds as readonly string[]).includes(found.kind) ? found : undefined;
+  const step = found && stepKinds[found.kind][made] ? found : undefined;
   if (!step?.runs.length) throw new Error('Choose a runnable model step.');
   const members = selection ? selectedRuns(step, selection) : step.runs;
   const variant = planVariants(projection)[0];
@@ -55,7 +55,7 @@ export async function createCheckpointTrain(
   view: PlanView,
   projection: ShownPlan,
 ) {
-  const { step, where } = modelSourceSubset(source, view, projection, ['train']);
+  const { step, where } = modelSourceSubset(source, view, projection, 'checkpoints');
   const { id, label } = await editor.nameMember({ kind: 'step', step: 'train' }, projection.revision);
   await editor.createFiles(studioName('newStep'), [{
     kind: 'step', id,

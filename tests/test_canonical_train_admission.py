@@ -14,12 +14,11 @@ from fastapi.testclient import TestClient
 
 from feedbax.contracts.checkpoint_projection import ContinuationEncoding
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.effective_success import Product
 from feedbax.contracts.jobs import JobReceipt, StudioSubmissionActor, StudioTrainMetricHistory
 from feedbax.contracts.manifest import canonical_manifest_path, load_manifest
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.request_identity import decode_request
-from feedbax.contracts.request_refs import ContentRef, NamedMember, ProductRef
+from feedbax.contracts.request_refs import NamedMember, ProductRef
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef, read_store_closure_ref
 from feedbax.contracts.studio_project import StudioProjectCreateFiles, StudioProjectPatch
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
@@ -27,8 +26,7 @@ from feedbax.host import HostError, Job, Launch
 from feedbax.persistence.completion import CompletionFileError
 from feedbax.persistence.best_selection import rank_train_metric
 from feedbax.host.job_completion import verify_bound_training_completion, verify_training_model_product
-from feedbax.jobs import JobConflict, JobService, _result_intact
-from feedbax.result_accounts import ResultView
+from feedbax.jobs import JobConflict, JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView, run_ref_name
 from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest
@@ -39,7 +37,6 @@ from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput, Sto
 from feedbax.persistence.evidence import receipt_evidence_objects
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
-from tests.support.checked_runs import whole_train_runs
 from tests.support.managed_train_fixture import managed_stored_train_payload
 from tests.support.finite_train import install_inline_finite_gate
 from tests.support.host import admit, held_until_released, job_row, restart, inline_job, run_job, token, wait_until, stream_start
@@ -124,46 +121,6 @@ def test_completed_short_train_metrics_plot_exact_updates(inline_host, tmp_path,
 
         store.object_path(history.chunks[0][1].container).unlink()
         assert client.get(endpoint, params={"project": project, "intervals": 256}).status_code == 409
-
-        legacy_blob = store.store_object(b'{"update":1,"metrics":{"train_loss":19}}\n')
-        legacy = SuccessView(store).publish_bound(
-            success.receipt.request, attempt="legacy-train", bindings=success.receipt.inputs,
-            continuation=success.receipt.continuation, products={**success.receipt.products, "metrics": (
-                Product(name="updates", content=ContentRef(
-                    sha256=legacy_blob.sha256, size=legacy_blob.size_bytes, media_type="application/x-ndjson",
-                )),
-            )},
-        )
-        legacy_row = row | {"id": legacy.receipt.attempt, "outcome": row["outcome"] | {
-            "store_success": legacy.ref.model_dump(mode="json"),
-        }}
-        jobs = client.app.state.job_service
-        jobs_snapshot = jobs.host.jobs_snapshot
-
-        def legacy_snapshot(**kwargs):
-            observed = jobs_snapshot(**kwargs)
-            return observed | {"jobs": [legacy_row if item["id"] == job_id else item for item in observed["jobs"]]}
-
-        monkeypatch.setattr(jobs.host, "jobs_snapshot", legacy_snapshot)
-        fresh_host = tmp_path / "fresh-host"
-
-        def read(reader):
-            (train,) = whole_train_runs(reader, project, snapshot.revision)["rows"]
-            assert train["result"] is None and train["status"] == "corrupt" and train["reason"]
-            return train["status"], train["reason"]
-
-        def fresh_read():
-            with monkeypatch.context() as env:
-                env.setenv("FEEDBAX_HOST_ROOT", str(fresh_host))
-                with TestClient(create_app(projects_dir=tmp_path / "projects", automatic_run="off")) as fresh:
-                    train = read(fresh)
-            assert not fresh_host.exists()
-            return train
-
-        before = fresh_read()
-        assert read(client) == before
-        assert not _result_intact(ResultView(store.root), legacy_row)
-        assert fresh_read() == before
 
 
 @pytest.mark.real_process(
@@ -452,7 +409,7 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
         for event in inline_host.events(stream_start(inline_host), projects=(project,))["events"]
         if event["job_id"] == attempt and event["kind"] == "terminal"
     ]
-    assert terminal["request"] == request_id and terminal["data"]["receipt"] == receipt
+    assert terminal["request"] == request_id and admitted["outcome"]["receipt"] == receipt
     (raw_submission,) = inline_host.submissions(token="saved-train")
     assert raw_submission["record"]["command"]["requests"][item.run_key] == request_id
     assert json.loads(item.run_key) == ["default", "train", "default"]

@@ -22,6 +22,7 @@ from feedbax.web.app import create_app
 from tests.support.checked_runs import whole_train_runs
 from tests.support.hang import HANG_SECONDS
 from tests.support.desktop_project_open import desktop_clients, ticket_result, write_train
+from tests.support.project_files import changing
 
 
 @pytest.fixture
@@ -238,8 +239,9 @@ def test_external_pin_authority(tmp_path, served):
     run, = folders.read_plan(project_id, revision=None).plan.runs
     assert run.request_id == _cli_request_id(repo)
 
-    (repo / "pinned-train.json").rename(tmp_path / "pinned-train.json")
-    (repo / "pinned-train.json").symlink_to(tmp_path / "pinned-train.json")
+    with changing(repo / "pinned-train.json"):
+        (repo / "pinned-train.json").rename(tmp_path / "pinned-train.json")
+        (repo / "pinned-train.json").symlink_to(tmp_path / "pinned-train.json")
     refused = folders.read_plan(project_id, revision=None).plan
     assert not refused.runs
     assert any("outside the authorized directory" in problem.detail for problem in refused.diagnostics)
