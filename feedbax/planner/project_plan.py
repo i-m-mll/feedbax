@@ -102,7 +102,10 @@ from feedbax.contracts import refusal as refusal_codes
 from feedbax.contracts.refusal import Place, Refusal, declared_refusals
 from feedbax.contracts.project_resolution import (
     FILE_READERS,
+    PINNED_READERS,
     BaseReaders,
+    FileFailure,
+    FileObservation,
     FileRead,
     missing_document_detail,
     missing_slot_detail,
@@ -1057,14 +1060,18 @@ def authored_sources(variants: Mapping[str, Project], variant: str, name: str) -
                     yield source, reference.step
 
 
+type AuthoredKind = Literal["document", "step"]
+
+
 @dataclass(frozen=True)
 class PartReads:
-    """What a step's compile read: each document, each file and each Store read, with what each gave."""
+    """What a step's compile read: each authored document and step, each file and each Store read, with what each
+    gave."""
 
-    documents: Mapping[str, str | None] = field(default_factory=lambda: MappingProxyType({}))
-    """Each document of the step's variant by name, with its digest."""
-    files: Mapping[FileRead, str | None] = field(default_factory=lambda: MappingProxyType({}))
-    """Each file, with the digest of its content; None when it could not be read."""
+    authored: Mapping[tuple[AuthoredKind, str], str | None] = field(default_factory=lambda: MappingProxyType({}))
+    """Each document and each step of its chain, of the step's variant, by kind and name, with its digest."""
+    files: Mapping[FileRead, FileObservation] = field(default_factory=lambda: MappingProxyType({}))
+    """Each file, with the digest of its content or why it could not be read."""
     store: Mapping[StoreRead, object] = field(default_factory=lambda: MappingProxyType({}))
     """Each Store reader's read, with its value or its failure."""
 
@@ -1152,8 +1159,8 @@ class PlanEdges:
     """The steps that read each step."""
     holders: dict[RequestId, tuple[tuple[str, str], ...]] = field(default_factory=dict)
     """The steps whose runs or light requests are each request."""
-    documents: dict[tuple[str, str], tuple[tuple[str, str], ...]] = field(default_factory=dict)
-    """The steps whose compile read each document, by variant and name."""
+    authored: dict[tuple[str, AuthoredKind, str], tuple[tuple[str, str], ...]] = field(default_factory=dict)
+    """The steps whose compile read each document and each step's file, by variant, kind and name."""
     files: dict[FileRead, tuple[tuple[str, str], ...]] = field(default_factory=dict)
     """The steps whose compile read each file."""
     prepared: dict[PlanRead, object] = field(default_factory=dict)
@@ -1166,8 +1173,8 @@ class PlanEdges:
             self.readers[source] = (*self.readers.get(source, ()), at)
         for request in part.held:
             self.holders[request] = (*self.holders.get(request, ()), at)
-        for document in part.reads.documents:
-            self.documents[at[0], document] = (*self.documents.get((at[0], document), ()), at)
+        for kind, name in part.reads.authored:
+            self.authored[at[0], kind, name] = (*self.authored.get((at[0], kind, name), ()), at)
         for file in part.reads.files:
             self.files[file] = (*self.files.get(file, ()), at)
 
@@ -3127,27 +3134,30 @@ type StoreRead = tuple[str, Hashable]
 """A Store reader's read: the reader's field in `BaseReaders` and what it was asked."""
 type PlanRead = FileRead | StoreRead
 """What a compile read from outside the project's documents."""
-type _Observed = str | None | tuple[type[Exception], str] | object
-"""What a read gave: a file's digest (None when it could not be read), a Store reader's value, or its failure."""
+type _Observed = FileObservation | tuple[type[Exception], str] | object
+"""What a read gave: a file's observation, a Store reader's value, or its failure."""
 
 
 class _PlanReads:
     """What a compile reads through its input readers, recorded on the work that read it.
 
     Every read is recorded in each open frame, innermost to outermost: the entries being computed and the step being
-    compiled. A recorded read is verified by reading it again: a file by its present digest, a Store reader by its
-    value, each once per compile."""
+    compiled. A read made with no frame open, as a run's definition is composed, must be one its step's record
+    holds. A recorded read is verified by reading it again, each once per compile: a file by its present observation,
+    a Store reader by its value. A reader of `PINNED_READERS` is recorded only when it fails, with the asset files a
+    success would recover from."""
 
     def __init__(self, readers: BaseReaders) -> None:
         self.files = readers.files
         self._readers = readers.inputs()
         self.frames: list[dict[PlanRead, _Observed]] = []
+        self._expected: Collection[PlanRead] | None = None
         self._observed: dict[PlanRead, _Observed] = {}
         self._located: dict[str, FileRead] = {}
 
     def recording(self, readers: BaseReaders) -> BaseReaders:
         """``readers`` with each input reader recording what it reads."""
-        if self._readers.keys() & FILE_READERS and self.files is None:
+        if self._readers.keys() & (FILE_READERS | PINNED_READERS) and self.files is None:
             raise AssertionError("A compile that keeps its work reads files only through readers that name them.")
         return replace(readers, **{
             kind: partial(self._read_file if kind in FILE_READERS else self._read_store, kind, reader)
@@ -3163,6 +3173,15 @@ class _PlanReads:
             yield frame
         finally:
             self.frames.pop()
+
+    @contextmanager
+    def within(self, record: Collection[PlanRead]) -> Iterator[None]:
+        """Reads made with no frame open, each of which ``record`` must hold."""
+        self._expected = record
+        try:
+            yield
+        finally:
+            self._expected = None
 
     def record(self, reads: Iterable[tuple[PlanRead, _Observed]]) -> None:
         """Record ``reads`` in every open frame, as work that made them is used."""
@@ -3184,21 +3203,31 @@ class _PlanReads:
                     self._observed[read] = type(error), str(error)
             else:
                 assert self.files is not None
-                self._observed[read] = self.files.digest(read)
+                self._observed[read] = self.files.observe(read)
         return self._observed[read]
 
-    def _read_file(self, kind: str, reader: Callable[[str], bytes | None], name: str) -> bytes | None:
+    def _made(self, read: PlanRead, observed: _Observed) -> None:
+        if not self.frames and (self._expected is None or read not in self._expected):
+            raise AssertionError(f"{read!r} was read outside every step, and no step's record holds it.")
+        self._observed.setdefault(read, observed)
+        self.record(((read, observed),))
+
+    def _file(self, name: str) -> FileRead:
         assert self.files is not None
         if (file := self._located.get(name)) is None:
             file = self._located[name] = self.files.locate(name)
+        return file
+
+    def _read_file(self, kind: str, reader: Callable[[str], bytes | None], name: str) -> bytes | None:
+        assert self.files is not None
+        file = self._file(name)
         try:
             value = reader(name)
         except (OSError, ValueError):
-            self.record(((file, None),))
+            observed = self.files.observe(file)
+            self._made(file, observed if isinstance(observed, FileFailure) else FileFailure.UNREADABLE)
             raise
-        observed = None if value is None else sha256_bytes(value)
-        self._observed.setdefault(file, observed)
-        self.record(((file, observed),))
+        self._made(file, FileFailure.ABSENT if value is None else sha256_bytes(value))
         return value
 
     def _read_store(self, kind: str, reader: Callable[[Hashable], object], key: Hashable) -> object:
@@ -3206,10 +3235,15 @@ class _PlanReads:
         try:
             value = reader(key)
         except (OSError, ValueError) as error:
-            self.record(((read, (type(error), str(error))),))
+            self._made(read, (type(error), str(error)))
+            if kind in PINNED_READERS:
+                assert self.files is not None
+                for name in cast(LoadedModelRead, key).assets:
+                    file = self._file(name)
+                    self._made(file, self.files.observe(file))
             raise
-        self._observed.setdefault(read, value)
-        self.record(((read, value),))
+        if kind not in PINNED_READERS:
+            self._made(read, value)
         return value
 
 
@@ -3736,17 +3770,21 @@ class _Compiler:
         rows = self.rows.of_step.get(at, {})
         project = self.variants[at[0]]
         group = self.work.groups.get(at)
-        documents = {
-            name: digest for entry in (group.entries() if group is not None else ()) for name, digest in entry.documents
+        authored: dict[tuple[AuthoredKind, str], str | None] = {
+            ("document", name): digest
+            for entry in (group.entries() if group is not None else ()) for name, digest in entry.documents
         }
         for row in rows.values():
-            for name in row.document_uses - documents.keys():
-                documents[name] = optional_digest(project.documents.get(name))
+            for name in row.document_uses:
+                authored.setdefault(("document", name), optional_digest(project.documents.get(name)))
+        inputs = self.authored_inputs.get(at[0]) or _AuthoredInputs(project)
+        authored.update((("step", name), digest) for name, digest in inputs.step_chain(at[1]))
         external = {**self.prepared_reads, **reads}
         read = PartReads(
-            MappingProxyType(documents),
+            MappingProxyType(authored),
             MappingProxyType({
-                file: cast(str | None, observed) for file, observed in external.items() if not isinstance(file, tuple)
+                file: cast(FileObservation, observed) for file, observed in external.items()
+                if not isinstance(file, tuple)
             }),
             MappingProxyType({read: observed for read, observed in external.items() if isinstance(read, tuple)}),
         )
@@ -3820,10 +3858,12 @@ class _Compiler:
                 applied = self.apply_variant(row, track=True)
                 assert not isinstance(applied, ProjectDiagnostic)
                 _, self.variant_sources[variant] = applied
-            template = compose_step(
-                self.variants[variant], step, readers=self.readers, track_sources=True,
-                variant_sources=self.variant_sources.get(variant), inline_origin=self.inline_origin,
-            )
+            part = self.parts.get(at)
+            with self.plan_reads.within((*part.reads.files, *part.reads.store) if part is not None else ()):
+                template = compose_step(
+                    self.variants[variant], step, readers=self.readers, track_sources=True,
+                    variant_sources=self.variant_sources.get(variant), inline_origin=self.inline_origin,
+                )
             self.definition_templates[at] = template if isinstance(template, ProjectDiagnostic) else template.composition
         return self.definition_templates[at]
 

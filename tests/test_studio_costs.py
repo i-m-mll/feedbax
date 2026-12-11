@@ -2131,7 +2131,8 @@ def test_kept_work_is_not_used_once_a_store_object_it_read_reads_differently(kep
 
 def _figure_pins(projects: Path, steps: int, readers: int, others: int) -> Path:
     """Project ``pins`` with ``steps`` Analyze steps, the first ``readers`` of which draw a figure pinned to the file
-    ``inputs/changed.json``, and the rest one pinned to one of ``others`` other files; returns the changed file."""
+    ``inputs/changed.json`` (the first, and the others based on it), and the rest one pinned to one of ``others`` other
+    files; returns the changed file."""
     from feedbax.contracts.base import sha256_bytes
     from feedbax.contracts.project import RootDocument, Step
     from tests.support.project_analyze_plan import _project
@@ -2154,9 +2155,9 @@ def _figure_pins(projects: Path, steps: int, readers: int, others: int) -> Path:
         )
     for number in range(steps):
         name = "changed" if number < readers else names[1 + number % others]
+        base = {"step": "analyze-0"} if 0 < number < readers else {"document": f"{name}-analysis"}
         project.steps[f"analyze-{number}"] = Step.model_validate({
-            "label": f"Analyze {number}", "kind": "analyze", "base": {"document": f"{name}-analysis"},
-            "inputs": {"states": {"step": "baseline"}},
+            "label": f"Analyze {number}", "kind": "analyze", "base": base, "inputs": {"states": {"step": "baseline"}},
         })
     save_project(root, project)
     (root / "inputs").mkdir()
@@ -2171,7 +2172,7 @@ def test_a_changed_external_file_compiles_only_the_steps_that_read_it_and_a_warm
 ):
     """Caught: a changed external file compiles every step again, discards the kept compile, or leaves a step that
     read it unchanged; a warm plan read stats or reads an external file; a file touched without a change of content
-    computes anything; the steps a file or document is read by are not those that read it."""
+    computes anything; the steps a file, a document or a step's file is read by are not those that read it."""
     from feedbax.contracts.code_validity import SourcePath
     from feedbax.contracts.project_io import TextProjectExternalInputs
     from feedbax.file_feed import FileFeed
@@ -2191,7 +2192,8 @@ def test_a_changed_external_file_compiles_only_the_steps_that_read_it_and_a_warm
     assert reading < computed()
     plan = folders.read_plan("pins", revision=None).plan
     assert {step for _, step in plan.edges.files[SourcePath(scope="project", path="inputs/changed.json")]} == reading
-    assert {step for _, step in plan.edges.documents["default", "changed-figure"]} == reading
+    assert {step for _, step in plan.edges.authored["default", "document", "changed-figure"]} == reading
+    assert {step for _, step in plan.edges.authored["default", "step", "analyze-0"]} == reading
 
     reads = Counter()
     for target in (TextProjectExternalInputs, FileFeed):

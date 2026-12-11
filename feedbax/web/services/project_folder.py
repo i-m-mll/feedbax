@@ -14,6 +14,7 @@ from secrets import token_bytes
 from threading import Lock
 from typing import TYPE_CHECKING
 
+from feedbax.project_files import ProjectFiles
 from feedbax.web.services.plan_step_events import PlanStepEvents
 from feedbax.contracts.base import StrictModel, diagnostic_detail, sha256_bytes
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
@@ -156,7 +157,10 @@ class ProjectFolderService(ProjectFolder):
         read_pin = TextProjectExternalInputs(
             text, authority=location.path, authority_inode=location.inode,
         ).read
-        return BaseReaders(external=read_pin, figure_external=read_pin, stored_regions=self.regions)
+        return BaseReaders(
+            external=read_pin, figure_external=read_pin, stored_regions=self.regions,
+            files=ProjectFiles(text.root, text.store_path, authority=location.path),
+        )
 
     def review_model_connections(
         self, project_id: str, body: ModelConnectionReviewRequest,

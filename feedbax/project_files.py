@@ -3,8 +3,9 @@
 A recorded read names a file the way a receipt does, by scope and path under the project's source roots, or by its
 absolute path under none; the file feed names it by its absolute path. The process keeps one digest per file a compile
 read, from the first time it is asked until the process's file feed names the file: a digest asked for again in
-between is answered with no stat, and one asked for after reads the file's stamp from the feed, which watches it from
-then on, and hashes it once per change.
+between is answered without reading the file, and one asked for after reads the file's stamp from the feed, which
+watches it from then on, and hashes it once per change. A file the project's readers may not read (outside their
+authority, or in the Store) is observed as such, as the readers refuse it.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ import stat
 from threading import Lock
 
 from feedbax.contracts.code_validity import SourcePath
-from feedbax.contracts.project_resolution import FileRead
+from feedbax.contracts.project_resolution import FileFailure, FileObservation, FileRead
 from feedbax.feeds import Answer, Changed
 from feedbax.file_feed import FileFeed, process_files
 from feedbax.validity.occurrence import stamped_sha256
@@ -31,7 +32,7 @@ class FileDigests:
     def __init__(self, files: FileFeed) -> None:
         self._files = files
         self._lock = Lock()
-        self._digests: dict[str, str | None] = {}
+        self._digests: dict[str, FileObservation] = {}
         self._changed: dict[str, int] = {}
         """By name, the position at which the feed last named it."""
         self._position = 0
@@ -61,18 +62,18 @@ class FileDigests:
         with self._lock:
             return self._everything > position or any(self._changed.get(name, 0) > position for name in names)
 
-    def digest(self, name: str) -> str | None:
-        """The SHA-256 of the file at absolute path ``name``; None when it is absent or cannot be read."""
+    def observe(self, name: str) -> FileObservation:
+        """The SHA-256 of the file at absolute path ``name``, or why it cannot be read."""
         with self._lock:
             if name in self._digests:
                 return self._digests[name]
             before = self._position
         self._files.read((name,))
-        digest = _digest(name)
+        observed = _observe(name)
         with self._lock:
             if self._everything <= before and self._changed.get(name, 0) <= before:
-                self._digests[name] = digest
-        return digest
+                self._digests[name] = observed
+        return observed
 
 
 @cache
@@ -88,20 +89,27 @@ _subscriptions = ExitStack()
 """The subscriptions held for the process's life."""
 
 
-def _digest(name: str) -> str | None:
+def _observe(name: str) -> FileObservation:
     path = Path(name)
     try:
         info = path.stat()
-        return stamped_sha256(path, info) if stat.S_ISREG(info.st_mode) else None
+        return stamped_sha256(path, info) if stat.S_ISREG(info.st_mode) else FileFailure.UNREADABLE
+    except (FileNotFoundError, NotADirectoryError):
+        return FileFailure.ABSENT
     except OSError:
-        return None
+        return FileFailure.UNREADABLE
 
 
 class ProjectFiles:
-    """The files the file readers of the project at ``root`` name, located under the project's source roots."""
+    """The files the readers of the project at ``root`` name, located under the project's source roots, and read
+    under the authority its file readers apply: within ``authority`` when there is one, and outside its ``store``."""
 
-    def __init__(self, root: Path, digests: FileDigests | None = None) -> None:
+    def __init__(
+        self, root: Path, store: Path, *, authority: Path | None = None, digests: FileDigests | None = None,
+    ) -> None:
         self.root = root
+        self.store = store
+        self.authority = authority
         self._catalog = source_catalog(root)
         self._digests = digests if digests is not None else process_digests()
 
@@ -120,9 +128,14 @@ class ProjectFiles:
             return str(root / file.path) if root is not None else None
         return str(file)
 
-    def digest(self, file: FileRead) -> str | None:
+    def observe(self, file: FileRead) -> FileObservation:
         name = self.name(file)
-        return self._digests.digest(name) if name is not None else None
+        if name is None:
+            return FileFailure.ABSENT
+        target = Path(os.path.realpath(name))
+        if self.authority is not None and not target.is_relative_to(self.authority) or target.is_relative_to(self.store):
+            return FileFailure.OUTSIDE
+        return self._digests.observe(name)
 
     def changed_since(self, position: int, files: Iterable[FileRead]) -> bool:
         """Whether the file feed has named any of ``files`` after ``position``."""

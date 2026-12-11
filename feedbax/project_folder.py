@@ -889,7 +889,8 @@ def _saved_session(
 ) -> tuple[_Settle, CompileSession | None]:
     """How to bind a plan to the revision, and the revision's compile session unless its readers read per run; the
     session's Store reads of ``steps``, or of every step, are verified."""
-    files = ProjectFiles(text.root)
+    files = readers.files or ProjectFiles(text.root, text.store_path, authority=text.root)
+    assert isinstance(files, ProjectFiles), "A saved project's compile follows its files through the file feed."
     readers = replace(
         readers, terminal_train=terminal_train_reader(store),
         imported_model=portable_model_reader(text.root, store, registries.components, publish=publish_models),
@@ -1809,10 +1810,12 @@ class ProjectFolder:
         )
 
     def _base_readers(self, location: ProjectFolderLocation, text: TextProject) -> BaseReaders:
+        files = ProjectFiles(text.root, text.store_path, authority=self.root)
         if not _may_read_figure_pin(text.project, self.regions):
-            return BaseReaders(stored_regions=self.regions)
+            return BaseReaders(stored_regions=self.regions, files=files)
         return BaseReaders(
             figure_external=TextProjectExternalInputs(text, authority=self.root).read, stored_regions=self.regions,
+            files=files,
         )
 
     def revision_plan(self, project_id: str, revision: str) -> RevisionPlan:

@@ -301,6 +301,11 @@ class TerminalTrainSource:
     train: DocumentTrainingRequestSpec
 
 
+def projection_path(source: ImportedModelSource) -> str:
+    """Where under a project's folder the Model ``source`` pins is kept beside its archive."""
+    return f"models/{source.model.sha256}.model.json"
+
+
 @dataclass(frozen=True)
 class LoadedModelRead:
     """The immutable source and the project's location for recovering its portable assets."""
@@ -308,6 +313,16 @@ class LoadedModelRead:
     document: str
     archive: str
     source: ImportedModelSource
+
+    @property
+    def projection(self) -> str:
+        """The project's asset that holds the Model the source pins."""
+        return projection_path(self.source)
+
+    @property
+    def assets(self) -> tuple[str, str]:
+        """The files under the project's folder the source is recovered from when the Store lacks its bytes."""
+        return self.archive, self.projection
 
     def __hash__(self) -> int:
         source = self.source
@@ -325,20 +340,37 @@ _NOT_AN_INPUT = {"input": False}
 
 FILE_READERS = frozenset({"external", "figure_external"})
 """The readers whose names are files under the project's folder; every other input reader reads the Store."""
+PINNED_READERS = frozenset({"imported_model"})
+"""The Store readers whose key fixes what a read returns, so that only a failure can read differently later; a
+failure recovers from the key's ``assets``, files under the project's folder."""
 
 type FileRead = SourcePath | Path
 """Where a file a compile read is: by scope and path under a known root, else by its absolute path."""
 
 
+class FileFailure(StrEnum):
+    """Why a file could not be read."""
+
+    ABSENT = "absent"
+    UNREADABLE = "unreadable"
+    OUTSIDE = "outside"
+    """Outside the directory the project's file readers may read, or inside its Store."""
+
+
+type FileObservation = str | FileFailure
+"""A file's content digest, or why it could not be read."""
+
+
 class PlanFiles(Protocol):
-    """Where the files the readers of `FILE_READERS` name are, and what each holds now."""
+    """Where the files the readers of `FILE_READERS` and the assets of `PINNED_READERS` name are, and what each
+    holds now, under the authority the file readers apply."""
 
     def locate(self, name: str) -> FileRead:
-        """The file a file reader reads for ``name``."""
+        """The file a reader reads for ``name``, a path under the project's folder."""
         ...
 
-    def digest(self, file: FileRead) -> str | None:
-        """The SHA-256 of ``file``'s content now; None when it is absent or cannot be read."""
+    def observe(self, file: FileRead) -> FileObservation:
+        """``file``'s content digest now, or why it cannot be read."""
         ...
 
 
