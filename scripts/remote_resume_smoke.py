@@ -93,6 +93,28 @@ def held_updates(store: Path, attempt: str) -> tuple[int, ...]:
     return tuple(checkpoint.pointer.completed_updates for checkpoint in entry.checkpoints)
 
 
+def resumed_from(store: Path, attempt: str) -> int:
+    """The update of the checkpoint ``attempt``, a succeeded Resume, started from, as its receipt records it: its
+    predecessor's held entry when the Resume read it."""
+    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+    from feedbax.persistence.effective_success import SuccessView
+    from feedbax.persistence.train_job import read_named_train_job
+
+    provider = ImmutableArtifactBlobProvider(store)
+    view = SuccessView(provider)
+    ref = view.attempt_ref(attempt)
+    if ref is None:
+        raise StudioFailed(f"The Store holds no result of {attempt}.")
+    recovery = view.read_owned_success(ref).receipt.recovery
+    if recovery is None:
+        raise StudioFailed(f"{attempt} records no checkpoint it resumed from.")
+    (update,) = (
+        checkpoint.pointer.completed_updates for checkpoint in read_named_train_job(provider, recovery.run_id).checkpoints
+        if checkpoint.pointer.transaction_id == recovery.transaction_id
+    )
+    return update
+
+
 def read_checkpoints(store: Path, attempt: str) -> dict[int, Checkpoint]:
     """Every checkpoint of ``attempt`` that ``store`` holds, verified, by update."""
     from feedbax.persistence.array_container import decode_array_container
@@ -332,7 +354,7 @@ class CutResult:
     second_held: tuple[int, ...] | None = None
     continuation: dict[int, Checkpoint] | None = None
     third_start: int | None = None
-    """The update This Mac's Resume starts from, read as ``second_start`` is."""
+    """The update This Mac's Resume started from, as its receipt records it."""
     third_held: tuple[int, ...] | None = None
     here: dict[int, Checkpoint] | None = None
     lost: list[Lost] = field(default_factory=list)
@@ -358,6 +380,7 @@ class Smoke:
     """Run with the control project's id once both windows are open, before any quote."""
     held: Callable[[Path, str], tuple[int, ...]] = held_updates
     checkpoints: Callable[[Path, str], dict[int, Checkpoint]] = read_checkpoints
+    resumed: Callable[[Path, str], int] = resumed_from
     sessions: dict[UUID, str] = field(default_factory=dict)
     """Each machine this smoke quoted for approval, with the project it was quoted for."""
     tearing_down: bool = False
@@ -560,12 +583,12 @@ class Smoke:
         self.studio.close(project, session)
         result.second_held = self.held(store, second)
         result.continuation = self.checkpoints(store, second)
-        result.third_start = max(self.held(store, second))
         third = self.studio.resume_here(project, self.step, second, "remote-resume-smoke-here")
         rate = Rate()
         until = now_ms() + int(self.timing.this_mac_seconds * 1000)
         self._wait("the resume on This Mac", lambda: self._collected(project, third, rate), until_ms=lambda: until)
         self.log(f"This Mac: the Train ran {rate.line()}.")
+        result.third_start = self.resumed(store, third)
         result.third_held = self.held(store, third)
         result.here = self.checkpoints(store, third)
 

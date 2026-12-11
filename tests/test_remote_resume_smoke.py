@@ -366,6 +366,9 @@ class Sim(Studio):
     def held(self, store, attempt):
         return tuple(self.kept.get(attempt, ()))
 
+    def resumed(self, store, attempt):
+        return self.kept[self.trains[attempt]["continues"]][-1]
+
     def checkpoints(self, store, attempt):
         shift = 1.0 if attempt in self.perturbed else 0.0
         return {
@@ -379,7 +382,7 @@ def _smoke(sim: Sim, tmp_path: Path, **options) -> Smoke:
     subject.mkdir(exist_ok=True)
     return Smoke(
         sim, sim.machines(), tmp_path / "work", "runpod-a40", subject, SUBJECT_STEP, INTERVAL, timing=FAST,
-        log=lambda _: None, held=sim.held, checkpoints=sim.checkpoints, **options,
+        log=lambda _: None, held=sim.held, checkpoints=sim.checkpoints, resumed=sim.resumed, **options,
     )
 
 
