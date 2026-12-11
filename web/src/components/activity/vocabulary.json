@@ -900,7 +900,7 @@
     "settings": "Studio's appearance and behaviour.",
     "machines": "Machines runs can go to, with their devices.",
     "thisProject": "Settings saved with the open project.",
-    "keepSuperseded": "Days to keep runs replaced by newer results before their files can be removed.",
+    "keepSuperseded": "Days to keep runs replaced by newer results, or that the project no longer asks for, before a collection of the Store removes their files.",
     "manualSteps": "Steps that run only when you run them, never automatically.",
     "theme": "Light or dark; System follows the computer's setting.",
     "face": "Typeface of the interface.",

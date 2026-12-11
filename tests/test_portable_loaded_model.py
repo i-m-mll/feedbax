@@ -315,17 +315,13 @@ def test_a_retention_report_reads_a_loaded_train_from_project_assets_and_publish
             }
 
         before = files()
-        code, out, err = command(client.app.state, "store", "gc", "--dry-run", "original", cwd=tmp_path)
+        code, out, err = command(client.app.state, "store", "gc", "--json", "original", cwd=tmp_path)
         after = files()
-    # The compile's read of the absent model records it as damage, as any Plan of the revision does.
-    damage = f"integrity/{source.model.sha256[:2]}/{source.model.sha256}"
-    assert {name for name in after.keys() | before.keys() if after.get(name) != before.get(name)} == {damage, "journal"}
-    assert code == 2 and out, err
-    gaps = json.loads(out)["objects"]["gaps"]
+    # Reading an absent object records it as damage, as any Plan of the revision does.
     digests = {ref.sha256 for ref in absent}
-    unexplained = [
-        gap for gap in gaps
-        if not gap.startswith("Host job roots unavailable") and "no complete Store-root traversal for evaluate" not in gap
-        and not any(digest in gap for digest in digests)
-    ]
-    assert not unexplained, gaps
+    damage = {f"integrity/{digest[:2]}/{digest}" for digest in digests}
+    changed = {name for name in after.keys() | before.keys() if after.get(name) != before.get(name)}
+    assert changed - damage - {"journal"} == set(), changed
+    assert code == 0 and out, err
+    gaps = [gap["detail"] for gap in json.loads(out)["gaps"]]
+    assert gaps and all(any(digest in gap for digest in digests) for gap in gaps), gaps

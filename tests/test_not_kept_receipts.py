@@ -2,7 +2,7 @@
 
 from collections import Counter
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import json
 
@@ -20,7 +20,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.committed import CommittedResults, attempt_ref_name, attempt_value, run_ref_name, run_value
 from feedbax.persistence.canonical_evaluate import evaluation_manifest_id
 from feedbax.persistence.dataset import encode_dataset, publish_dataset
-from feedbax.persistence.reachability import measure_store
+from feedbax.persistence.liveness import plan_collection
 from feedbax.persistence.effective_success import PublishedSuccess, SuccessView, store_request
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.retirement import (
@@ -28,7 +28,7 @@ from feedbax.persistence.retirement import (
 )
 from feedbax.persistence.store_check import check_store
 from scripts.proofs.effective_binding_witness import document_product, report_request
-from tests.support.store_walk import walked
+from tests.support.store_walk import held, store_gaps
 
 
 def _dataset(gain: float) -> Dataset:
@@ -98,8 +98,8 @@ def test_the_walkers_take_the_descriptor_and_not_the_bytes(fixture):
     assert check_store(fixture.store).findings == ()
     assert check_store(fixture.store, attempt="reader-01").findings == ()
 
-    measured = measure_store(fixture.store, now=datetime.now(UTC), keep_superseded_days=0)
-    assert measured.gaps == () and measured.eligible_digests == ()
+    collection = plan_collection(fixture.store, stated=None, now=datetime.now(UTC) + timedelta(days=30))
+    assert store_gaps(collection) == () and collection.unreferenced == ()
 
 
 def test_retiring_a_not_kept_result_removes_its_receipt(fixture):
@@ -161,10 +161,10 @@ def test_a_kept_receipt_is_the_same_attempt_and_its_not_kept_receipt_stays_commi
 
     assert check_store(store).findings == ()
     assert check_store(store, attempt="producer-01").findings == ()
-    measured = measure_store(store, now=datetime.now(UTC), keep_superseded_days=1)
-    assert measured.gaps == ()
-    names = {root.name for root in measured.roots}
-    assert {f"ref:{run_ref_name(not_kept.request.id)}", "superseded-success:producer-01"} <= names
+    collection = plan_collection(store, stated=None, now=datetime.now(UTC) + timedelta(days=30))
+    # Its attempt's products are held in their newest form, so the not-kept form's descriptor object goes.
+    (descriptor,) = (product.descriptor_object for product in not_kept.products["output"])
+    assert store_gaps(collection) == () and collection.unreferenced == (descriptor,)
 
 
 def test_retiring_a_kept_result_removes_both_its_receipts(fixture):
@@ -244,7 +244,7 @@ def test_releasing_a_kept_output_leaves_its_result_not_kept_and_its_earlier_read
     assert view.read_receipt(producer.ref) == producer.receipt  # Its reader names it: it stays committed.
     assert view.bind(reader.receipt.request)[0] == reader.receipt.effective  # The reader is current.
     assert check_store(store).findings == ()
-    assert measure_store(store, now=datetime.now(UTC), keep_superseded_days=14).gaps == ()
+    assert store_gaps(plan_collection(store, stated=None)) == ()
     assert retirement_records(store)[-1][1] == record
 
     again = plan_release(store, Selection(selectors=("test",), attempts=(), releases={request: None}))
@@ -263,8 +263,6 @@ def test_an_evaluate_staging_root_holds_an_output_only_until_its_attempt_commits
         targets=(ContentRetentionTarget(ref_kind="object", object=_object(output)),),
     ))
     committed = attempt == "producer-01"
-    measured = measure_store(store, now=datetime.now(UTC), keep_superseded_days=14)
-    assert (f"legacy-root:{evaluation_manifest_id(attempt)}" in {root.name for root in measured.roots}) is not committed
 
     planned, record = _release(store, producer.receipt.request.id)
 
@@ -329,7 +327,7 @@ def test_measuring_the_store_reads_a_released_producer_once_however_many_results
         _, record = _release(store, producer.receipt.request.id)
         (release,) = record.plan.releases
         reads.clear()
-        assert measure_store(store, now=datetime.now(UTC), keep_superseded_days=14).gaps == ()
+        assert store_gaps(plan_collection(store, stated=None)) == ()
         owned = (producer.ref, release.released, *release.descriptors, *release.output)
         return {ref.sha256: reads[ref.sha256] for ref in owned}
 
@@ -459,14 +457,14 @@ def _counted(
     import os
     from pathlib import Path
 
-    from feedbax.persistence import retirement
+    from feedbax.persistence import liveness, retirement
 
     receipts = {ref.sha256 for ref in CommittedResults(store).attempt_refs().values()}
     refs = store.root / "refs"
     reads: Counter[str] = Counter()
     original_object = ImmutableArtifactBlobProvider.get_object
     original_ref = retirement.read_ref_file
-    original_document = retirement._read_store_document
+    original_document = liveness._read_store_document
     original = {name: getattr(os, name) for name in ("scandir", "listdir")}
 
     def get_object(self, ref):
@@ -491,7 +489,7 @@ def _counted(
 
     monkeypatch.setattr(ImmutableArtifactBlobProvider, "get_object", get_object)
     monkeypatch.setattr(retirement, "read_ref_file", read_ref_file)
-    monkeypatch.setattr(retirement, "_read_store_document", read_document)
+    monkeypatch.setattr(liveness, "_read_store_document", read_document)
     for name in original:
         monkeypatch.setattr(os, name, under_refs(name))
     try:
@@ -739,7 +737,7 @@ def _matches_walk(
     assert planned.refusals == (), planned.refusals
     copy = ImmutableArtifactBlobProvider(shutil.copytree(store.root, tmp_path / "copy", symlinks=True))
     record = apply_retirement(plan(copy), planned.plan.id, reason="test", source="test")
-    reached = walked(copy)
+    reached = held(copy)
     removed = {ref.sha256 for ref in record.plan.objects}
     kept = {ref.sha256 for ref in record.shared}
     assert removed | kept and not removed & reached, removed & reached

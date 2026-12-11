@@ -50,7 +50,7 @@ def test_commands_without_a_home_address_the_installed_studio_and_start_nothing(
     declaration = _write_project(tmp_path / "project")
 
     assert main(["run", str(declaration), "train"]) == 2
-    assert main(["store", "gc", "--dry-run", str(declaration)]) == 2
+    assert main(["store", "gc", str(declaration)]) == 2
     errors = capsys.readouterr().err
     assert errors.count("Studio is not running at") == 2, errors
     assert not (owner / ".feedbax").exists()
@@ -71,7 +71,7 @@ def test_a_refused_installed_service_socket_is_reported_as_not_running(tmp_path,
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as unlistened:
         unlistened.bind(str(address))
         try:
-            assert main(["store", "gc", "--dry-run", str(declaration)]) == 2
+            assert main(["store", "gc", str(declaration)]) == 2
         finally:
             address.unlink()
     assert "Studio is not running at" in capsys.readouterr().err
@@ -118,7 +118,7 @@ def test_a_busy_installed_service_is_waited_for_and_reported_once(tmp_path, monk
     service = threading.Thread(target=answer_once_told_busy, daemon=True)
     service.start()
     try:
-        assert main(["store", "gc", "--dry-run", str(declaration)]) == 2
+        assert main(["store", "gc", str(declaration)]) == 2
     finally:
         busy.set()
         done.set()
@@ -181,7 +181,7 @@ def test_a_command_that_finds_studio_installing_waits_for_the_new_service(tmp_pa
     service = threading.Thread(target=finish_install, daemon=True)
     service.start()
     try:
-        assert main(["store", "gc", "--dry-run", str(declaration)]) == 2
+        assert main(["store", "gc", str(declaration)]) == 2
     finally:
         stderr.seen.set()
         listening.wait()
@@ -197,7 +197,7 @@ def test_a_command_that_finds_studio_installing_waits_for_the_new_service(tmp_pa
 
     fcntl.flock(os.open(paths.control / "installing.lock", os.O_RDONLY), fcntl.LOCK_SH | fcntl.LOCK_NB)
     stderr.truncate(0)
-    assert main(["store", "gc", "--dry-run", str(declaration)]) == 2
+    assert main(["store", "gc", str(declaration)]) == 2
     assert "Studio is not running at" in stderr.getvalue() and "installing" not in stderr.getvalue()
 
 
