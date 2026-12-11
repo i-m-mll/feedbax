@@ -143,7 +143,7 @@ class _FinishedTrain(PlanJobReader):
     def __init__(self, train: str, held: tuple[int, ...]):
         super().__init__(host=None)
         self.attempts = PlanJobAttempts(
-            0, {}, host_answered=True, checkpoint_producers=frozenset({train}), finished_checkpoints={train: held},
+            {}, host_answered=True, checkpoint_producers=frozenset({train}), finished_checkpoints={train: held},
         )
 
     def read_plan_attempts(self, **_scope) -> PlanJobAttempts:

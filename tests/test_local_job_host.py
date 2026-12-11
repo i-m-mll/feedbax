@@ -22,12 +22,13 @@ from pathlib import Path
 import psutil
 import pytest
 
+from feedbax.feeds import Cursor
 from feedbax.host import AdmissionItem, Edge, HostClient, HostError, Job, Launch
 from tests.support import minimal_worker
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import (
-    HELD_UNTIL_STOPPED, admit, held_until_released, job_row, restart, run_job, until_exists, wait_until,
+    HELD_UNTIL_STOPPED, admit, held_until_released, job_row, restart, run_job, stream_start, until_exists, wait_until,
     wait_until_async,
 )
 from tests.support.inline_host import inline_host_at, serving_at
@@ -231,7 +232,9 @@ with Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]).open("a") as log:
     assert successor.continues == job.id
     assert service.resume(job.id, "resume", guards=no_guards).job_id == successor.job_id
     assert eligible() == set()
-    _, events = service.events(after=cursor, projects=(), wait=0, machine=True)
+    events = service.events(
+        after=Cursor(local_host.ping()["stream_id"], cursor), projects=(), wait=0, machine=True,
+    )
     assert any(
         event.job_id == job.id and event.activity is not None
         and not event.activity.can_resume and "resume" not in event.activity.allowed_actions
@@ -306,7 +309,7 @@ def test_host_that_dies_committing_a_terminal_commits_it_on_the_next_host(local_
     restart(local_host)
     row = wait_until(lambda: (row := job_row(local_host, job.id))["outcome"] is not None and row)
     assert (row["state"], row["delivery"]) == ("succeeded", 1), row
-    terminals = [event for event in local_host.events()["events"] if event["kind"] == "terminal"]
+    terminals = [event for event in local_host.events(stream_start(local_host))["events"] if event["kind"] == "terminal"]
     assert [event["job_id"] for event in terminals] == [job.id]
 
 
@@ -317,7 +320,7 @@ def test_admission_of_cyclic_dependencies_leaves_no_partial_jobs(local_host):
         admit(local_host, "cycle", a, b)
     assert local_host.jobs() == []
     assert local_host.submissions(token="cycle") == []
-    assert local_host.events()["events"] == []
+    assert local_host.events(stream_start(local_host))["events"] == []
 
 
 def test_an_operation_that_cannot_read_its_store_answers_with_the_file_error(local_host, tmp_path, caplog):
@@ -496,7 +499,7 @@ def test_authenticated_completion_pins_the_explicit_attempt_across_restart(
     (tmp_path / "open-gate").touch()
     assert wait_until(lambda: job_row(local_host, consumer.id, "succeeded"))["delivery"] == 1
     assert json.loads((tmp_path / "consumed.jsonl").read_text()) == {"bindings": [pinned]}
-    events = [event for event in local_host.events()["events"] if event["job_id"] == consumer.id]
+    events = [event for event in local_host.events(stream_start(local_host))["events"] if event["job_id"] == consumer.id]
     assert [event["data"] for event in events if event["kind"] == "dependency_bound"] == [pinned]
 
 
@@ -619,7 +622,7 @@ def test_authenticated_completion_resolves_exact_resume_branches(
     check_rejections((consumer, fresh))
     assert [
         (event["job_id"], event["data"])
-        for event in local_host.events()["events"]
+        for event in local_host.events(stream_start(local_host))["events"]
         if event["kind"] == "dependency_bound"
     ] == [(consumer.id, pinned), (fresh.id, pinned)]
 
@@ -963,7 +966,7 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
     latest.write_text("This mutable pointer is outside the pinned completion closure.")
     (tmp_path / "open-gate").touch()
     terminal = wait_until(lambda: job_row(host, consumer.id)["outcome"])
-    assert terminal["outcome"] == "succeeded", host.events()["events"][-10:]
+    assert terminal["outcome"] == "succeeded", host.events(stream_start(host))["events"][-10:]
     assert job_row(host, consumer.id)["delivery"] == 1
     assert json.loads((tmp_path / "verified.json").read_text()) == pinned
     raw = host.events(after=cursor, projects=(project,))
@@ -976,10 +979,11 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
         (candidate, stage) for job, _, candidate, stage in _rejections(host) if job == visible_consumer.id
     ] == [(mismatched.id, "continuation")]
     history = client.get(
-        "/api/events/history", params={"project": project, "after": cursor, "through": raw["head"]}
+        "/api/events/history",
+        params={"project": project, "after": cursor["position"], "through": raw["head"]["position"]},
     )
     assert history.status_code == 200, history.text
-    assert history.json()["cursor"] == raw["head"]
+    assert history.json()["cursor"] == raw["head"]["position"]
     public = history.json()["events"]
     assert any(event["job_id"] == visible_consumer.id for event in public)
     assert {event["job_id"] for event in public} == {continued, visible_consumer.id}
@@ -1048,7 +1052,7 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
                 "method": "GET",
                 "path": "/api/events",
                 "query_string": f"machine=true&project={project}&folder={folder}".encode(),
-                "headers": [(b"last-event-id", str(cursor).encode())],
+                "headers": [(b"last-event-id", str(cursor["position"]).encode())],
                 "http_version": "1.1",
                 "scheme": "http",
                 "server": ("testserver", 80),
@@ -1059,7 +1063,7 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
     notices, replay = asyncio.run(observe_folder())
     current = client.get(f"/api/projects/{folder}").json()
     assert notices == [revision, current["revision"]]
-    assert any(f"id: {raw['head']}\nevent: replay_complete\n" in frame for frame in replay)
+    assert any(f"id: {raw['head']['position']}\nevent: replay_complete\n" in frame for frame in replay)
     assert not any(
         '"kind":"dependency_bound"' in frame
         or '"completion":' in frame
@@ -1119,7 +1123,7 @@ def test_sigterm_ends_the_host_without_waiting_for_a_warm_or_a_long_poll(tmp_pat
     def waiting():
         # A reply would mean the Host served the poll to its end before exiting.
         with pytest.raises(HostError) as ended:
-            HostClient(client.root, interpreter=Path(sys.executable)).events(after=0, wait=30)
+            HostClient(client.root, interpreter=Path(sys.executable)).events(stream_start(client), wait=30)
         assert ended.value.code == "disconnected"
 
     def connections():
@@ -1423,7 +1427,7 @@ def test_a_slow_store_read_delays_no_other_request(tmp_path, monkeypatch):
             await asyncio.to_thread(entered.wait, HANG_SECONDS)
             answered = await asyncio.to_thread(lambda: (
                 client.ping()["pid"],
-                client.events(wait=0)["events"],
+                client.events(stream_start(client), wait=0)["events"],
                 client.record_get("key"),
                 client.jobs_snapshot(project="other")["jobs"],
             ))
@@ -1446,7 +1450,7 @@ def test_a_slow_admission_delays_only_the_writes_after_it(tmp_path, monkeypatch)
         try:
             await asyncio.to_thread(entered.wait, HANG_SECONDS)
             ping = await asyncio.to_thread(client.ping)
-            read = await asyncio.to_thread(lambda: (client.events(wait=0)["events"], client.record_get("after")))
+            read = await asyncio.to_thread(lambda: (client.events(stream_start(client), wait=0)["events"], client.record_get("after")))
             after = asyncio.create_task(asyncio.to_thread(client.record_put, "after", {}))
             await wait_until_async(lambda: len(host.requests) == 2)
             queued = not after.done()

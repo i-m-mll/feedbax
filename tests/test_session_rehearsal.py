@@ -35,7 +35,7 @@ from feedbax.web.services.remote_runs import ProjectRemoteRuns, StudioRemoteRuns
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, venue_attach
 from tests.support.store_transport import loopback_connection, loopback_store
 from tests.support.canonical_evaluate_admission import managed_evaluation_definition
-from tests.support.host import HELD_UNTIL_STOPPED, admit, run_job, wait_until
+from tests.support.host import HELD_UNTIL_STOPPED, admit, run_job, wait_until, stream_start
 from tests.support.inline_host import inline_host_at
 from tests.support.hang import HANG_SECONDS
 from tests.support.session_rehearsal import EVALUATE, PROJECT, TRAIN, _authorization, _driver, _jobs, _request, terminal_without_rpc
@@ -164,7 +164,7 @@ def test_remote_stop_accepts_before_contacting_the_venue(local_host, tmp_path, m
             ended = {
                 id_: (row["status"], row["reason"], row["outcome"]) for id_, row in rows.items() if row["ended_at_ms"]
             }
-            assert not ended, (ended, venue.events()["events"])
+            assert not ended, (ended, venue.events(stream_start(venue))["events"])
             submitted = {id_: row["submitted_at_ms"] for id_, row in rows.items()}
             accepting = True
             body = {"job_ids": ids, "mode": "force"}
@@ -184,7 +184,7 @@ def test_remote_stop_accepts_before_contacting_the_venue(local_host, tmp_path, m
             assert {id_: row["status"] for id_, row in rows.items()} == dict.fromkeys(ids, "stopped")
             venue_times = {
                 (event["job_id"], event["kind"]): int(event["time"] * 1000)
-                for event in venue.events()["events"] if event["job_id"] in ids
+                for event in venue.events(stream_start(venue))["events"] if event["job_id"] in ids
             }
             for id_, row in rows.items():
                 assert row["submitted_at_ms"] == submitted[id_] == venue_times[id_, "queued"]
@@ -285,7 +285,7 @@ def test_session_rehearses_saved_train_and_evaluate_after_controller_exit(host, 
         assert len(first["events"]) == 1
         reconnected = attach(_driver(controller_root, provider), request.id)
         second = reconnected.poll(limit=1)
-        assert second["events"][0]["cursor"] > first["cursor"]
+        assert second["events"][0]["cursor"] > first["cursor"]["position"]
         assert len(reconnected.host.jobs()) == 2
         with TestClient(create_app(projects_dir=folders.root, targets=registry)) as client:
             response = client.post(f"/api/projects/{project_id}/train-runs", json={

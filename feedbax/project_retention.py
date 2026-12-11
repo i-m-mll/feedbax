@@ -66,7 +66,6 @@ class ProjectRetention:
     project: str
     revision: str
     store: str
-    host_cursor: int | None
     objects: Reachability
     checkpoint_files: Size
     checkpoints: tuple[CheckpointSize, ...]
@@ -442,7 +441,6 @@ def inspect_project_retention(
         project,
         text.revision,
         str(store.root),
-        observed.snapshot["cursor"] if observed.snapshot is not None else None,
         objects,
         observed.checkpoint_files,
         observed.checkpoints,

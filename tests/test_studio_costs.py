@@ -24,6 +24,7 @@ from typing import Any
 from fastapi.testclient import TestClient
 import pytest
 
+from feedbax.feeds import Cursor
 from feedbax.analysis.operations import RegisteredOperation
 from feedbax.compiler.model_document import COMPLETED
 from feedbax.compiler.model_signals import model_wire_paths
@@ -49,7 +50,7 @@ from feedbax.project_folder import _SAVED_PLAN_CACHE_SIZE, ProjectFolder
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.hang import HANG_SECONDS
-from tests.support.host import job_row, wait_until
+from tests.support.host import job_row, wait_until, stream_start
 from tests.support.object_memo import forget_read_objects, in_host_process
 from tests.support.checked_runs import whole_train_runs
 from tests.support.compile_projects import analyzed_model, kept_runs, repeated_report, shared_rows
@@ -1377,10 +1378,10 @@ def _rechecked(
                 numbers = []
                 for cursor, readers in calls:
                     if visited is None:
-                        service.recheck(project, {request: cursor}, readers=readers)
+                        service.recheck(project, {request: Cursor("host", cursor)}, readers=readers)
                     else:
                         with _visits(monkeypatch) as visits, visits.counted():
-                            service.recheck(project, {request: cursor}, readers=readers)
+                            service.recheck(project, {request: Cursor("host", cursor)}, readers=readers)
                         visited[0] += visits.count
                     numbers.append(kept.check.number)
                 wait_until(lambda: not any(kept.check.draining for kept in sessions))
@@ -1462,7 +1463,7 @@ def test_a_whole_check_sends_every_step_and_admits_while_reports_arrive_faster_t
                 reads.append(not ended and len(reads) < limit)
                 if reads[-1]:
                     for _ in range(reports):
-                        service.recheck(project, {request: next(cursors)}, readers=False)
+                        service.recheck(project, {request: Cursor("host", next(cursors))}, readers=False)
                 return read(*args, **kwargs)
 
             monkeypatch.setattr(project_plan, "read_settled_project_plan", reported)
@@ -1698,7 +1699,7 @@ def test_checks_again_after_each_compiled_step_visit_each_row_at_most_once_over_
         service = client.app.state.project_plan
         before: Mapping[tuple[str, str], object] = {}
         plan = advance()
-        service.recheck(project, {f"seen-{event}": event + 1 for event in range(seen)}, readers=False)
+        service.recheck(project, {f"seen-{event}": Cursor("host", event + 1) for event in range(seen)}, readers=False)
         while True:
             requests = [run.request_id for at, part in plan.parts.items() if at not in before for run in part.runs]
             with monkeypatch.context() as patch:
@@ -2084,7 +2085,7 @@ def test_a_trains_progress_events_are_at_most_one_each_report_interval(tmp_path,
     assert row["state"] == "succeeded", row["outcome"]
 
     events = [
-        event for event in inline_host.events(projects=(plan.project_id,), limit=1000)["events"]
+        event for event in inline_host.events(stream_start(inline_host), projects=(plan.project_id,), limit=1000)["events"]
         if event["job_id"] == item.job_id
     ]
     phases = {event["data"]["phase"]: event["data"]["elapsed_seconds"] for event in events if event["kind"] == "phase"

@@ -21,7 +21,7 @@ from feedbax.contracts.effective_success import INDEX_REF, Product
 from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.request_refs import ContentRef
 from feedbax.contracts.request_specs import AnalysisRequestSpec
-from feedbax.host.protocol import HostError, Job, Launch
+from feedbax.host.protocol import HostCursor, HostError, Job, Launch
 from feedbax.host.records import AdmissionItem, TerminalReuse
 from feedbax.host.store import Store
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -78,7 +78,7 @@ class _Saved:
         job = Job(job_id, PROJECT, request, Launch((sys.executable, "-c", "")))
         self.host.admit(f"queue-{job_id}", [AdmissionItem(job_id, job).to_payload()], {})
 
-    def admit(self, cursor: int, runs: dict[str, dict] | None = None, **terminal) -> dict:
+    def admit(self, cursor: HostCursor, runs: dict[str, dict] | None = None, **terminal) -> dict:
         runs = self.runs if runs is None else runs
         items = [
             AdmissionItem(
@@ -91,8 +91,8 @@ class _Saved:
         self.admissions += 1
         return self.host.admit(f"reuse-{self.admissions}", items, record, allow_completion=True)
 
-    def cursor(self) -> int:
-        return self.host.db.execute("SELECT coalesce(max(cursor), 0) FROM events").fetchone()[0]
+    def cursor(self) -> HostCursor:
+        return {"instance": self.host.instance, "position": self.host.head()}
 
     def receipt(self, key: str) -> str:
         return ContentObjectRef.model_validate(self.runs[key]["reused_receipt"]).sha256

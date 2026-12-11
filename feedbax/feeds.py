@@ -144,13 +144,14 @@ class Follower:
 
     def __init__(
         self, changes: ChangesCall, after: Cursor | None, *,
-        wait: float = 5.0, retry_delay: float = 0.5, retry_limit: float = 30.0,
+        wait: float = 5.0, retry_delay: float = 0.5, retry_limit: float = 30.0, name: str = "feed-follower",
     ) -> None:
         self._changes = changes
         self._after = after
         self._wait = wait
         self._retry_delay = retry_delay
         self._retry_limit = retry_limit
+        self._name = name
         self._lock = Lock()
         self._subscribers: dict[int, Callable[[Answer], None]] = {}
         self._numbers = count()
@@ -170,7 +171,7 @@ class Follower:
                 del self._subscribers[number]
 
     def start(self) -> None:
-        self._thread = Thread(target=self._follow, name="feed-follower", daemon=True)
+        self._thread = Thread(target=self._follow, name=self._name, daemon=True)
         self._thread.start()
 
     def close(self) -> None:

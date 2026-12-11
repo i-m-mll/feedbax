@@ -4,6 +4,7 @@ from dataclasses import asdict, replace
 
 from fastapi.testclient import TestClient
 
+from feedbax.feeds import Cursor
 from feedbax.contracts.studio_project import StudioProjectPatch
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.jobs import StudioSubmissionActor
@@ -102,7 +103,9 @@ def test_saved_cli_actor_and_studio_activity_survive_restart(inline_host, tmp_pa
         assert attached.json()["items"][0]["disposition"] == "attached"
         activity = client.get("/api/jobs", params={"project": reviewed.project_id}).json()["jobs"]
         assert [(job["job_id"], job["actor"]) for job in activity] == [(origin.job_id, {"client": "cli", "label": "explicit actor"})]
-        _, events = jobs.events(after=0, projects=(reviewed.project_id,), wait=0, machine=False)
+        events = jobs.events(
+            after=Cursor(inline_host.ping()["stream_id"], 0), projects=(reviewed.project_id,), wait=0, machine=False,
+        )
         assert any(event.activity and event.activity.actor == labelled.actor for event in events.events)
 
         # A queued legacy attempt can receive an attachment from a current client.

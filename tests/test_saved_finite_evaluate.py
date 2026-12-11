@@ -24,7 +24,7 @@ from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.trial_replay import trial_rows
 from tests.support.saved_project import save_project
 from tests.support.document_train_pair import authored_documents, document_project
-from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until
+from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until, stream_start
 from tests.support.finite_train import damaged_checkpoint_model, install_finite_gate
 from tests.support.host import no_guards
 from tests.support.application_registry import application_registries, new_application_registry_bundle
@@ -139,7 +139,7 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
     terminal(resumed.job_id, "succeeded")
     restart(host)
     assert launch("consumers", "ordered", "cadence") == admitted
-    events = host.events(projects=(plan.project_id,))["events"]
+    events = host.events(stream_start(host), projects=(plan.project_id,))["events"]
 
     position = "/v1/model/state/plant/effector~1position"
     target = "/v1/task/output/target_pos"

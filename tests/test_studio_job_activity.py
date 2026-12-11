@@ -5,54 +5,94 @@ from __future__ import annotations
 import os
 import signal
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from threading import Event
-from unittest.mock import Mock
 
 from fastapi.testclient import TestClient
 
 from feedbax.host import HostError
 from feedbax.host.records import AdmissionItem
-from feedbax.jobs import ActivityPage, ActivitySnapshot, JobService
+from feedbax.contracts.jobs import StudioActivityJob
+from feedbax.feeds import Cursor, ReadAgain
+from feedbax.host.store import Store
+from feedbax.jobs import ActivityEntry, ActivityPage, ActivitySnapshot, host_cursor, wire_cursor
 from feedbax.web.app import create_app
 from feedbax.web.services.job_activity import JobActivity
 from tests.support.hang import HANG_SECONDS
 import pytest
 
-from tests.support.host import HELD_UNTIL_STOPPED, run_job, wait_until
+from tests.support.host import HELD_UNTIL_STOPPED, run_job, stream_start, wait_until
 
 
-def test_advancing_a_studio_write_catches_up_when_the_follower_applies_a_shorter_page():
-    service = Mock(spec=JobService)
-    service.activity_snapshot.return_value = ActivitySnapshot(cursor=0, oldest_cursor=0, rows=())
-    earlier = ActivityPage(head=1, cursor=1, oldest_cursor=0, entries=())
-    latest = ActivityPage(head=2, cursor=2, oldest_cursor=0, entries=())
-    advancing = Event()
-    follower_applied_earlier = Event()
-    allow_follower_catchup = Event()
+class _ReplacedJobs:
+    """Studio's reads of a Host database at a path, which can be replaced by a new one; each job is an Activity row."""
 
-    def page(*, after, wait):
-        if wait:
-            if after == 0:
-                assert advancing.wait(HANG_SECONDS)
-                return earlier
-            follower_applied_earlier.set()
-            assert allow_follower_catchup.wait(HANG_SECONDS)
-        elif after == 0:
-            advancing.set()
-            assert follower_applied_earlier.wait(HANG_SECONDS)
-        return latest
+    def __init__(self, path, *jobs: str):
+        self.path = path
+        self.lock = threading.Lock()
+        self.replace(*jobs)
 
-    service.activity_page.side_effect = page
-    activity = JobActivity(service)
+    def replace(self, *jobs: str) -> None:
+        with self.lock:
+            self.path.unlink(missing_ok=True)
+            store = Store(self.path)
+            with store.db:
+                for job in jobs:
+                    store.db.execute(
+                        "INSERT INTO jobs(id, project, request, launch, slot, data) VALUES (?, 'p', ?, '{}', 'compute', '{}')",
+                        (job, f"train:{job}"),
+                    )
+                    store.db.execute(
+                        "INSERT INTO events(job, project, kind, data, time) VALUES (?, 'p', 'queued', '{}', 0)", (job,),
+                    )
+            store.db.close()
+
+    def _read(self, read):
+        with self.lock:
+            store = Store(self.path)
+            try:
+                return read(store)
+            finally:
+                store.db.close()
+
+    @staticmethod
+    def _row(job: str) -> StudioActivityJob:
+        return StudioActivityJob.model_construct(job_id=job, project_id="p")
+
+    def activity_snapshot(self, *, project=None) -> ActivitySnapshot:
+        return self._read(lambda store: ActivitySnapshot(
+            Cursor(store.instance, store.head()),
+            tuple(self._row(row[0]) for row in store.db.execute("SELECT id FROM jobs")),
+        ))
+
+    def activity_page(self, *, after, projects=(), wait) -> ActivityPage | ReadAgain:
+        page = self._read(lambda store: store.events(wire_cursor(after), [], 256))
+        if "read_again" in page:
+            return ReadAgain(host_cursor(page["cursor"]))
+        if not page["events"]:
+            time.sleep(min(wait, 0.01))
+        return ActivityPage(
+            host_cursor(page["cursor"]), frozenset(event["request"] for event in page["events"]),
+            tuple(ActivityEntry(event, self._row(event["job_id"])) for event in page["events"]),
+        )
+
+
+def test_the_follower_reads_again_when_the_host_database_is_replaced(tmp_path):
+    """Caught: after the Host's database is replaced by one with as many events, Studio's held jobs stay those of the
+    old one, and a window following the old one is never told to read again."""
+    jobs = _ReplacedJobs(tmp_path / "host.sqlite", "a")
+    activity = JobActivity(jobs)  # type: ignore[arg-type]
+    shown = lambda: [job.job_id for job in activity.snapshot().jobs]
     try:
-        assert activity.snapshot().cursor == 0
-        activity.advance()
-        assert activity.snapshot().cursor == latest.head
+        assert shown() == ["a"]
+        followed = activity.cursor()
+        jobs.replace("b")
+        assert wait_until(lambda: shown() == ["b"])
+        answer = activity.events(after=followed, projects=("p",), wait=0, machine=False)
+        assert isinstance(answer, ReadAgain)
     finally:
-        advancing.set()
-        allow_follower_catchup.set()
         activity.close()
 
 
@@ -132,14 +172,17 @@ def test_activity_times_follow_the_host_job_lifecycle(local_host, tmp_path, monk
             return shown if shown is not None and shown["status"] == "stopped" else None
 
         terminal = wait_until(finished)
-        events = local_host.events(projects=(job.project,))["events"]
+        events = local_host.events(stream_start(local_host), projects=(job.project,))["events"]
         started, ended = (
             int(next(event["time"] for event in events if event["kind"] == kind) * 1000)
             for kind in ("queued", "terminal")
         )
         assert live["submitted_at_ms"] == terminal["submitted_at_ms"] == started
         assert terminal["ended_at_ms"] == ended >= started > 0
-        _, page = studio.app.state.job_activity.events(after=cursor, projects=(job.project,), wait=0, machine=False)
+        activity = studio.app.state.job_activity
+        _, page = activity.events(
+            after=Cursor(activity.cursor().instance, cursor), projects=(job.project,), wait=0, machine=False,
+        )
         activity = next(event.activity for event in page.events if event.kind == "terminal")
         assert (activity.submitted_at_ms, activity.ended_at_ms) == (started, ended)
 
@@ -169,13 +212,14 @@ def test_an_unreadable_record_is_listed_only_for_its_own_project(local_host, tmp
         assert [job["job_id"] for job in read("b")["jobs"]] == ["first"]
         assert [entry["job_id"] for entry in studio.get("/api/jobs").json()["unreadable"]] == ["invalid"]
 
-        cursor = read("b")["cursor"]
+        activity = studio.app.state.job_activity
+        cursor = Cursor(activity.cursor().instance, read("b")["cursor"])
         _admit(client, "second", _studio_job("second", "b", sleep))
 
         def second_listed():
             nonlocal cursor
-            _, page = studio.app.state.job_activity.events(after=cursor, projects=("b",), wait=0.2, machine=True)
-            cursor = page.cursor
+            _, page = activity.events(after=cursor, projects=("b",), wait=0.2, machine=True)
+            cursor = Cursor(cursor.instance, page.cursor)
             return "second" in {event.job_id for event in page.events}
 
         assert wait_until(second_listed)
@@ -190,10 +234,13 @@ def test_the_follower_recovers_from_one_unexpected_error(local_host, tmp_path, m
         service = studio.app.state.job_service
         page = service.activity_page
         failures = iter([RuntimeError("one bad event")])
+        seen = Event()
 
         def once(**kwargs):
             if (failure := next(failures, None)) is not None:
                 raise failure
+            # The retry waits until the read has seen the error, which it would otherwise replace within 50 ms.
+            assert seen.wait(HANG_SECONDS)
             return page(**kwargs)
 
         monkeypatch.setattr(service, "activity_page", once)
@@ -204,6 +251,7 @@ def test_the_follower_recovers_from_one_unexpected_error(local_host, tmp_path, m
             return response if response.status_code == 503 else None
 
         assert "one bad event" in wait_until(failing).json()["detail"]["message"]
+        seen.set()
 
         def recovered():
             response = studio.get("/api/jobs", params={"project": "p"})
@@ -222,7 +270,7 @@ def test_reads_recover_as_soon_as_a_quiet_host_answers_again(local_host, tmp_pat
 
         page = service.activity_page
         wait_until(lambda: service.host.jobs(job_id=job.id)[0]["state"] == "running")
-        assert wait_until(lambda: page(after=0, wait=0).head == studio.get("/api/jobs").json()["cursor"])
+        assert wait_until(lambda: page(after=None, wait=0).cursor.position == studio.get("/api/jobs").json()["cursor"])
         down = Event()
         down.set()
 

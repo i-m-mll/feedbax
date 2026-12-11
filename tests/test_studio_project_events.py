@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from feedbax.contracts.jobs import StudioJobEvent, StudioJobEventHistory, StudioPlanCheckFailed, StudioPlanStepAddress
 from feedbax.contracts.studio_project import StudioProjectRevision
+from feedbax.feeds import Cursor
 from feedbax.host import HostError
 from feedbax.web.api import jobs
 from feedbax.web.services.job_activity import FollowerStopped
@@ -21,10 +22,14 @@ from tests.support.event_stream import frames_of, frames_until
 from tests.support.hang import HANG_SECONDS
 
 
+_HOST = "host"
+"""The instance of the Host stream these job logs stand for."""
+
+
 def _job_page(
     head: int, cursor: int, *event_ids: int, kind: str = "log", project: str = "training-project",
-) -> tuple[int, StudioJobEventHistory]:
-    return head, StudioJobEventHistory(
+) -> tuple[Cursor, StudioJobEventHistory]:
+    return Cursor(_HOST, head), StudioJobEventHistory(
         cursor=cursor,
         oldest_cursor=0,
         events=[
@@ -55,15 +60,18 @@ class _JobEvents:
         self.closed = Event()
         self.calls = []
 
+    def cursor(self):
+        return Cursor(_HOST, 0)
+
     def events(self, *, after, projects, wait, machine):
-        self.calls.append((after, projects, wait, machine))
+        self.calls.append((after.position, projects, wait, machine))
         if self.on_poll is not None:
             self.on_poll(len(self.calls))
         if not self.pages:
             if not self.idle:
                 raise FollowerStopped("Stream ended")
             assert self.closed.wait(HANG_SECONDS)
-            return after, StudioJobEventHistory(cursor=after, oldest_cursor=0, events=[])
+            return after, StudioJobEventHistory(cursor=after.position, oldest_cursor=0, events=[])
         page = self.pages.popleft()
         if isinstance(page, Exception):
             raise page
@@ -268,9 +276,9 @@ def test_a_running_jobs_reports_check_its_steps_again_and_tell_no_window_to_read
     notices = [frame.data for frame in frames if frame.event == "project_plan_changed"]
     assert notices == [{"project_id": "training-project"}]
     assert plans.calls == [
-        ("training-project", {"request": 3}, False),
-        ("training-project", {"request": 4}, False),
-        ("training-project", {"request": 5}, True),
+        ("training-project", {"request": Cursor(_HOST, 3)}, False),
+        ("training-project", {"request": Cursor(_HOST, 4)}, False),
+        ("training-project", {"request": Cursor(_HOST, 5)}, True),
     ]
 
 

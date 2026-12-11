@@ -187,7 +187,7 @@ class Host:
         self.database = root / "host.sqlite"
         self.writer = ThreadPoolExecutor(1, thread_name_prefix="feedbax-host-writer")
         try:
-            self.store, self.stream_id = self.writer.submit(self._open_store).result()
+            self.store = self.writer.submit(self._open_store).result()
         except BaseException:
             self.writer.shutdown()
             self.lock.close()
@@ -233,19 +233,19 @@ class Host:
         self.idle_exit_seconds = idle_exit_seconds
         self.last_used = time.monotonic()
 
-    def _open_store(self) -> tuple[Store, str | None]:
+    def _open_store(self) -> Store:
         """Open the database on the writer thread, which alone uses this connection."""
         store = Store(self.database, scratch=lambda row: self._paths(row)["scratch"])
         try:
             self._settle_custody(store)
             if self.session is not None:
-                return store, self._session_stream_id(store, self.session.state.session_id)
-            if store.db.execute("SELECT 1 FROM session_stream").fetchone() is not None:
+                self._bind_session_stream(store, self.session.state.session_id)
+            elif store.db.execute("SELECT session_id FROM session_stream").fetchone()[0] is not None:
                 raise HostError("session_unavailable", "The venue's Host database has no controller fence.")
         except BaseException:
             store.db.close()
             raise
-        return store, None
+        return store
 
     def _open_reader(self) -> None:
         self.reader.store = Store.reader(self.database)
@@ -296,16 +296,13 @@ class Host:
                 timing.queued += started[0] - submitted
                 timing.running += time.monotonic() - started[0]
 
-    def _session_stream_id(self, store: Store, session_id: str) -> str:
-        """Bind cursor identity to the database that stores the event stream."""
+    @staticmethod
+    def _bind_session_stream(store: Store, session_id: str) -> None:
+        """Bind the database's event stream to the venue session it serves."""
         with store.db:
-            store.db.execute(
-                "INSERT OR IGNORE INTO session_stream VALUES (1, ?, ?)", (session_id, secrets.token_hex(16)),
-            )
-            row = store.db.execute("SELECT session_id, id FROM session_stream").fetchone()
-            if row["session_id"] != session_id:
+            store.db.execute("UPDATE session_stream SET session_id=? WHERE session_id IS NULL", (session_id,))
+            if store.db.execute("SELECT session_id FROM session_stream").fetchone()[0] != session_id:
                 raise ValueError("Venue Host event stream belongs to a different session.")
-            return row["id"]
 
     def _paths(self, row: sqlite3.Row, *, delivery: int | None = None) -> dict[str, Path]:
         attempt = row["delivery"] if delivery is None else delivery
@@ -1063,17 +1060,15 @@ class Host:
             async with self.changed:
                 self.changed.notify_all()
 
-    async def _events(self, after: int, projects: list[str], limit: int, wait: float) -> dict:
-        if not 0 <= after or not 1 <= limit <= 1024 or not 0 <= wait <= 60 or len(projects) > 512:
-            raise HostError(
-                "invalid_request", "Invalid event cursor, limit, wait, or project filter."
-            )
+    async def _events(self, after: dict, projects: list[str], limit: int, wait: float) -> dict:
+        if not 1 <= limit <= 1024 or not 0 <= wait <= 60 or len(projects) > 512:
+            raise HostError("invalid_request", "Invalid event limit, wait, or project filter.")
         deadline = self.loop.time() + wait
         while True:
             page = await self._read(lambda store: store.events(after, projects, limit))
-            if page["events"] or self.loop.time() >= deadline:
+            if "read_again" in page or page["events"] or self.loop.time() >= deadline:
                 return page
-            seen = page["head"]
+            seen = page["head"]["position"]
             async with self.changed:
                 try:
                     await asyncio.wait_for(
@@ -1096,13 +1091,12 @@ class Host:
 
     def _session_status(self, store: Store, fence: SessionFence) -> SessionStatus:
         state = fence.state
-        assert self.stream_id is not None
         live = [row["id"] for row in store.db.execute(
             "SELECT id FROM jobs WHERE state IN (?, ?, ?, ?) ORDER BY seq", LIVE_STATES,
         )]
         idle = store.db.execute("SELECT max(ended_at_ms) FROM jobs").fetchone()[0] if not live else None
         return {
-            "session_id": state.session_id, "stream_id": self.stream_id,
+            "session_id": state.session_id, "stream_id": self.store.instance,
             "operator": state.operator, "epoch": state.epoch,
             "expires_at": state.expires_at, "closing": state.closing, "expired": fence.expired,
             "live_jobs": live,
@@ -1158,7 +1152,7 @@ class Host:
             return await self._read(lambda store: getattr(store, op)(**message))
         match op:
             case "ping":
-                identity: JsonObject = {} if self.stream_id is None else {"stream_id": self.stream_id}
+                identity: JsonObject = {"stream_id": self.store.instance}
                 if message.get("include_runtime") is True:
                     runtime = await asyncio.to_thread(_runtime_inventory)
                     identity["runtime"] = runtime.model_dump(mode="json")

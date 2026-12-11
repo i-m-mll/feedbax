@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from feedbax.contracts.base import sent_json
+from feedbax.feeds import Cursor, ReadAgain
 from feedbax.contracts.dataset import DatasetDescriptor
 from feedbax.contracts.execution_target import ExecutionTargets, LOCAL_TARGET_ID, RunMemory, RunMemoryChange
 from feedbax.contracts.request_refs import RequestKind
@@ -111,12 +112,14 @@ class _Rechecks:
     """The requests a page of job events changed, by project, and whether their readers are checked too."""
 
     def __init__(self) -> None:
-        self.runs: dict[tuple[str, bool], dict[str, int | None]] = {}
+        self.runs: dict[tuple[str, bool], dict[str, Cursor | None]] = {}
 
-    def add(self, project: str, request: str, kind: str, cursor: int | None) -> None:
+    def add(self, project: str, request: str, kind: str, cursor: Cursor | None) -> None:
+        """Note one event; ``cursor`` is its place in the Host's stream, None for an event of another source."""
         if kind in _RUN_JOB_EVENTS or kind in _READ_JOB_EVENTS:
             changed = self.runs.setdefault((project, kind in _READ_JOB_EVENTS), {})
-            changed[request] = cursor if cursor is None else max(changed.get(request) or 0, cursor)
+            earlier = changed.get(request)
+            changed[request] = cursor if cursor is None or earlier is None else max(earlier, cursor, key=lambda held: held.position)
 
     def run(self, plans: ProjectPlanService) -> None:
         for (project, readers), requests in self.runs.items():
@@ -860,12 +863,15 @@ async def job_events(
             for cursor in await run_in_threadpool(remote.venue_cursors)
         } if remote is not None and projects else {}
         boundary: int | None = None
-        cursor = start
+        cursor: Cursor | None = None
         last_remote_version = 0
         wait = 0.0
         while True:
             try:
-                head, page = await run_in_threadpool(
+                if cursor is None:
+                    # The window's cursor is a position of the database the Host had when it read.
+                    cursor = Cursor((await run_in_threadpool(service.cursor)).instance, start)
+                answer = await run_in_threadpool(
                     service.events, after=cursor, projects=projects, wait=wait, machine=machine,
                 )
             except HostError:
@@ -877,12 +883,13 @@ async def job_events(
                 await asyncio.sleep(_JOB_RETRY_INTERVAL)
                 continue
             wait = 5 if remote is None else 0.75
-            if boundary is None:
-                boundary = head
-            if cursor < page.oldest_cursor or cursor > head:
-                reset = StudioEventReset(oldest_cursor=page.oldest_cursor, cursor=head)
+            if isinstance(answer, ReadAgain):
+                reset = StudioEventReset(oldest_cursor=0, cursor=answer.cursor.position)
                 yield f"event: reset\ndata: {reset.model_dump_json()}\n\n"
                 return
+            head, page = answer
+            if boundary is None:
+                boundary = head.position
             changed_plans: set[str] = set()
             rechecks = _Rechecks()
             for event in page.events:
@@ -894,13 +901,13 @@ async def job_events(
                     if event.kind in _PLAN_JOB_EVENTS:
                         changed_plans.add(event.project_id)
                     else:
-                        rechecks.add(event.project_id, event.request_id, event.kind, event.cursor)
-            cursor = page.cursor
-            if not replayed and cursor >= boundary:
+                        rechecks.add(event.project_id, event.request_id, event.kind, Cursor(cursor.instance, event.cursor))
+            cursor = Cursor(cursor.instance, page.cursor)
+            if not replayed and cursor.position >= boundary:
                 replayed = True
                 yield _watermark_event("replay_complete", boundary)
             if not page.events:
-                yield _watermark_event("heartbeat", cursor)
+                yield _watermark_event("heartbeat", cursor.position)
             if remote is not None and replayed and remote.version != last_remote_version:
                 last_remote_version = remote.version
                 yield f'event: machines_changed\ndata: {{"version":{last_remote_version}}}\n\n'

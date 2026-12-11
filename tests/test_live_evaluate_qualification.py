@@ -15,7 +15,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.saved_project import save_project
-from tests.support.host import job_row, restart, token, wait_until
+from tests.support.host import job_row, restart, token, wait_until, stream_start
 from tests.support.saved_update_series import definition
 from tests.support.host import no_guards
 
@@ -60,13 +60,13 @@ def admit(jobs, folders, project, definition):
 
 
 def events(host, project, job_id, kind):
-    cursor = 0
+    cursor = stream_start(host)
     found = []
     while True:
         page = host.events(cursor, projects=(project,))
         found.extend(event["data"] for event in page["events"] if event["job_id"] == job_id and event["kind"] == kind)
         cursor = page["cursor"]
-        if cursor >= page["head"]:
+        if cursor == page["head"]:
             return found
 
 

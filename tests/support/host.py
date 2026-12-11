@@ -47,6 +47,7 @@ from feedbax.host import client as _client_module
 from feedbax.desktop.release import AppPaths
 from feedbax.home import HOME_VARIABLE
 from feedbax.host.io import OWNER_ENV
+from feedbax.host.protocol import HostCursor
 from scripts.full_suite import PROCESS_MARKS
 from tests.support.hang import HANG_SECONDS
 
@@ -235,7 +236,8 @@ def wait_until(read: Callable[[], T]) -> T:
             )
         if listening is not None and cursor is not None:
             try:
-                cursor = listening.events(cursor, limit=1, wait=_LISTEN_SECONDS, start_host=False)["head"]
+                page = listening.events(cursor, limit=1, wait=_LISTEN_SECONDS, start_host=False)
+                cursor = page["head"] if "head" in page else page["cursor"]
                 continue
             except HostError as error:
                 if error.code != "disconnected":
@@ -279,9 +281,14 @@ HELD_UNTIL_STOPPED = "import threading\nthreading.Event().wait()\n"
 """Source of a job that holds its slot until it is stopped."""
 
 
-def _head(client: HostClient) -> int | None:
+def stream_start(host: HostClient) -> HostCursor:
+    """The cursor before the first event of the Host's current database."""
+    return {"instance": host.ping()["stream_id"], "position": 0}
+
+
+def _head(client: HostClient) -> HostCursor | None:
     try:
-        return client.events(0, limit=1, start_host=False)["head"]
+        return client.events(None, start_host=False)["cursor"]
     except HostError as error:
         if error.code != "disconnected":
             raise

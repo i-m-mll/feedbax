@@ -492,7 +492,25 @@ def _step_3(db: sqlite3.Connection) -> None:
     run_script(db, _FACTS)
 
 
-STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (_step_1, _step_2, _step_3)
+_STEP_4 = """
+CREATE TABLE session_stream_before AS SELECT * FROM session_stream;
+DROP TABLE session_stream;
+CREATE TABLE session_stream (
+    singleton INTEGER PRIMARY KEY CHECK (singleton=1), session_id TEXT, id TEXT NOT NULL
+);
+INSERT INTO session_stream SELECT singleton, session_id, id FROM session_stream_before;
+DROP TABLE session_stream_before;
+INSERT OR IGNORE INTO session_stream VALUES (1, NULL, lower(hex(randomblob(16))));
+"""
+
+
+def _step_4(db: sqlite3.Connection) -> None:
+    """Give every database a stream id, the instance of its event cursors; a venue's database already has one,
+    bound to its session."""
+    run_script(db, _STEP_4)
+
+
+STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (_step_1, _step_2, _step_3, _step_4)
 """Step `n` carries a database from version `n - 1` to version `n`."""
 
 VERSION = len(STEPS)

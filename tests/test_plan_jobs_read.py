@@ -22,7 +22,7 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectRevisionConflict
 from tests.support.application_registry import application_regions
 from tests.support.checked_runs import whole_train_runs
-from tests.support.host import admit, run_job, token, wait_until
+from tests.support.host import admit, run_job, token, wait_until, stream_start
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_stored_train_payload, managed_train_project
 from tests.support.saved_project import save_project
 
@@ -328,7 +328,7 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(inline_host,
         assert completion["request_id"] == request_id
         assert completion["producer_job_id"] == attempt_id
         verify_bound_training_completion(store, completion)
-        events = host.events(projects=(opened["project_id"],), limit=1000)["events"]
+        events = host.events(stream_start(host), projects=(opened["project_id"],), limit=1000)["events"]
         kinds = {event["kind"] for event in events if event["job_id"] == attempt_id}
         assert {"queued", "accepted", "binding", "progress", "terminal"} <= kinds
 

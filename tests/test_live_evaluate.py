@@ -9,6 +9,7 @@ import signal
 
 import pytest
 
+from feedbax.feeds import Cursor
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, TRAINING_ENTRYPOINT
 from feedbax.contracts.computation_validity import EvaluatePrefix
 from feedbax.contracts.jobs import StudioSavedEvaluationRead
@@ -25,7 +26,7 @@ from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.managed_train_fixture import managed_train_payload
 from tests.support.saved_project import save_project
-from tests.support.host import job_row, restart, token, wait_until
+from tests.support.host import job_row, restart, token, wait_until, stream_start
 from tests.support.saved_update_series import definition
 from tests.support.host import no_guards
 
@@ -96,7 +97,7 @@ _Events.append = append
 
     def points(job_id):
         return [
-            event["data"] for event in host.events(0, projects=(plan.project_id,))["events"]
+            event["data"] for event in host.events(stream_start(host), projects=(plan.project_id,))["events"]
             if event["job_id"] == job_id and event["kind"] == "evaluation_point"
         ]
 
@@ -185,10 +186,12 @@ _Events.append = append
     }
     assert not ordinary_attempt.points
     last_point_cursor = max(
-        event["cursor"] for event in host.events(after=0, projects=(plan.project_id,))["events"]
+        event["cursor"] for event in host.events(stream_start(host), projects=(plan.project_id,))["events"]
         if event["job_id"] == evaluation and event["kind"] == "evaluation_point"
     )
-    _, activity = jobs.events(after=last_point_cursor - 1, projects=(plan.project_id,), wait=0, machine=True)
+    activity = jobs.events(
+        after=Cursor(host.ping()["stream_id"], last_point_cursor - 1), projects=(plan.project_id,), wait=0, machine=True,
+    )
     assert any(
         event.cursor == last_point_cursor and event.job_id == evaluation
         and event.kind == "activity" and event.activity is not None and not event.data
@@ -224,7 +227,7 @@ _Events.append = append
     assert points(ordinary) == []
 
     delegated = [
-        event["data"] for event in host.events(0, projects=(plan.project_id,))["events"]
+        event["data"] for event in host.events(stream_start(host), projects=(plan.project_id,))["events"]
         if event["job_id"] == evaluation and event["kind"] == "evaluation_delegated"
     ]
     assert [entry["producer_job_id"] for entry in delegated] == [producer, resumed.job_id]

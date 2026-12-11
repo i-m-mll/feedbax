@@ -191,7 +191,8 @@ class VenueHistory:
         self, session: str, observed: tuple[str, int, JobsSnapshot] | None, stream: str,
         cursor: int, snapshot: JobsSnapshot, events: Sequence[Event],
     ) -> None:
-        if snapshot["cursor"] < cursor or (observed is not None and snapshot["cursor"] < observed[2]["cursor"]):
+        position = snapshot["cursor"]["position"]
+        if position < cursor or (observed is not None and position < observed[2]["cursor"]["position"]):
             raise SessionError("The venue Host event stream no longer matches the saved cursor.")
         with self.driver.connection() as db:
             db.execute("BEGIN IMMEDIATE")

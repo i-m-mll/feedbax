@@ -42,7 +42,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.checked_runs import whole_train_runs
 from tests.support.managed_train_fixture import managed_stored_train_payload
 from tests.support.finite_train import install_inline_finite_gate
-from tests.support.host import admit, held_until_released, job_row, restart, inline_job, run_job, token, wait_until
+from tests.support.host import admit, held_until_released, job_row, restart, inline_job, run_job, token, wait_until, stream_start
 from tests.support.host import no_guards
 from tests.support.canonical_train_admission import CHAIN_UPDATES, saved_chain, saved_step
 from tests.support.application_registry import application_registries
@@ -448,7 +448,7 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     assert admitted["id"] == attempt and admitted["delivery"] == 1
     (terminal,) = [
         event
-        for event in inline_host.events(projects=(project,))["events"]
+        for event in inline_host.events(stream_start(inline_host), projects=(project,))["events"]
         if event["job_id"] == attempt and event["kind"] == "terminal"
     ]
     assert terminal["request"] == request_id and terminal["data"]["receipt"] == receipt
@@ -543,7 +543,7 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(inline_host
     assert child_done["edges"][0]["binding"] == child_running["edges"][0]["binding"]
     (bound,) = [
         event
-        for event in inline_host.events(projects=(project,))["events"]
+        for event in inline_host.events(stream_start(inline_host), projects=(project,))["events"]
         if event["job_id"] == child_id and event["kind"] == "dependency_bound"
     ]
     assert bound["data"] == child_done["edges"][0]["binding"]

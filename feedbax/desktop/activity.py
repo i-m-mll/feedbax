@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException
-from pydantic import PositiveInt
+from pydantic import PositiveInt, TypeAdapter, ValidationError
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.desktop.control import CONTROL_ROUTE
 from feedbax.host import HostError
-from feedbax.host.protocol import StopMode
+from feedbax.feeds import Cursor
+from feedbax.host.protocol import HostCursor, StopMode
+from feedbax.jobs import host_cursor, wire_cursor
 
 
 class _WindowPresence(StrictModel):
@@ -23,6 +26,17 @@ class _WindowPresence(StrictModel):
 
 class _StopAll(StrictModel):
     mode: StopMode
+
+
+def _cursor(sent: object) -> Cursor | None:
+    """The Host cursor the menu bar sent. A value that is not one is none, and the reply gives the current cursor."""
+    try:
+        return host_cursor(_HOST_CURSOR.validate_python(sent))
+    except ValidationError:
+        return None
+
+
+_HOST_CURSOR = TypeAdapter(HostCursor)
 
 
 def register_activity(app: FastAPI, release: str) -> None:
@@ -42,9 +56,13 @@ def register_activity(app: FastAPI, release: str) -> None:
         return gui if time.monotonic() - last_report < 3 else None
 
     @router.get("")
-    async def read(after: int | None = None):
+    async def read(after: str | None = None):
+        """``after`` is the JSON of a cursor this route returned, which the menu bar keeps without reading."""
+        sent = None if after is None else json.loads(after)
         try:
-            cursor, active, terminal = await asyncio.to_thread(app.state.job_service.background_activity, after)
+            cursor, active, terminal = await asyncio.to_thread(
+                app.state.job_service.background_activity, _cursor(sent),
+            )
         except HostError as error:
             raise HTTPException(503, str(error)) from error
         window = current_gui()
@@ -53,8 +71,8 @@ def register_activity(app: FastAPI, release: str) -> None:
             job, project, name, status = terminal
             notice = {"id": job, "project": project, "name": name, "status": status}
         return {
-            "after": after,
-            "cursor": cursor,
+            "after": sent,
+            "cursor": wire_cursor(cursor),
             "count": len(active),
             "terminal": notice,
             "window": window.model_dump(include={"pid", "project"}) if window is not None else None,

@@ -18,7 +18,7 @@ from feedbax.persistence.train_metrics import (
 from feedbax.project_folder import ProjectFolder
 from feedbax.training.methods import MetricDescription
 from tests.support import array_metric_method
-from tests.support.host import wait_until
+from tests.support.host import wait_until, stream_start
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.saved_project import save_project
 
@@ -71,7 +71,7 @@ def test_a_record_is_saved_with_its_dimensions_and_left_out_of_live_progress_and
     assert saved.shape == (_UPDATES, _REPLICATES, len(_BANDS), array_metric_method.STEPS, 3)
 
     progress = [
-        event["data"] for event in host.events(projects=(plan.project_id,))["events"]
+        event["data"] for event in host.events(stream_start(host), projects=(plan.project_id,))["events"]
         if event["job_id"] == item.job_id and event["kind"] == "progress"
     ]
     assert any("train_loss" in data["metrics"] for data in progress)
