@@ -33,13 +33,13 @@ function projectPath(id: string) {
   return `${projectsPath}/${encodeURIComponent(id)}`;
 }
 
-async function readFolder<K extends 'StudioProjectSnapshot' | 'StudioProjectMembers' | 'StudioProjectDocument' | 'StudioProjectOpened'>(
+async function readFolder<K extends 'StudioProjectMembers' | 'StudioProjectDocument' | 'StudioProjectOpened'>(
   contract: K, id: string | undefined, path: string, options: RequestInit,
 ): Promise<ContractTypeMap[K]> {
   try {
     const response = await requestJson(path, { ...options, cache: 'no-store' });
-    const actualId = contract === 'StudioProjectSnapshot' || contract === 'StudioProjectMembers'
-      ? parseContract(contract as 'StudioProjectSnapshot' | 'StudioProjectMembers', response).project_id
+    const actualId = contract === 'StudioProjectMembers'
+      ? parseContract('StudioProjectMembers', response).project_id
       : parseContract(contract as 'StudioProjectDocument' | 'StudioProjectOpened', response).snapshot.project_id;
     if (id !== undefined && actualId !== id) throw new Error('Response project ID does not match the folder');
     // Keep authored JSON as received. Zod's reconstructed records can discard own keys such as "__proto__".
@@ -114,14 +114,14 @@ export function readProjectFolder(id: string, signal?: AbortSignal) {
 
 export function renameProjectFolder(id: string, body: StudioProjectRename, signal?: AbortSignal) {
   const path = `${projectPath(id)}/rename`;
-  return readFolder('StudioProjectDocument', id, path, {
+  return readFolder('StudioProjectMembers', id, path, {
     method: 'POST', body: sentBody('StudioProjectRename', body, path), signal,
   });
 }
 
 export function createProjectFiles(id: string, body: StudioProjectCreateFiles, signal?: AbortSignal) {
   const path = `${projectPath(id)}/files`;
-  return readFolder('StudioProjectDocument', id, path, {
+  return readFolder('StudioProjectMembers', id, path, {
     method: 'POST', body: sentBody('StudioProjectCreateFiles', body, path), signal,
   });
 }
@@ -133,7 +133,7 @@ export async function commandProjectMember(id: string, body: StudioMemberCommand
       method: 'POST', body: sentBody('StudioMemberCommand', body, path), signal, cache: 'no-store',
     });
     const result = parseContract('StudioMemberCommandResult', response);
-    if (result.snapshot.project_id !== id) throw new Error('Response project ID does not match the folder');
+    if (result.members.project_id !== id) throw new Error('Response project ID does not match the folder');
     // Keep authored JSON as received, as readFolder does.
     return response as typeof result;
   } catch (error) {
@@ -189,14 +189,14 @@ export async function readProjectFiles(
 
 export function replayProjectHistory(id: string, body: StudioProjectReplay, signal?: AbortSignal) {
   const path = `${projectPath(id)}/history/replay`;
-  return readFolder('StudioProjectSnapshot', id, path, {
+  return readFolder('StudioProjectMembers', id, path, {
     method: 'POST', body: sentBody('StudioProjectReplay', body, path), signal,
   });
 }
 
 export async function writeProjectPresentation(id: string, body: StudioPresentationWrite, signal?: AbortSignal) {
   const path = `${projectPath(id)}/presentation`;
-  return readFolder('StudioProjectSnapshot', id, path, { method: 'PUT', body: sentBody('StudioPresentationWrite', body, path, 'PUT'), signal });
+  return readFolder('StudioProjectMembers', id, path, { method: 'PUT', body: sentBody('StudioPresentationWrite', body, path, 'PUT'), signal });
 }
 
 type ModelRequest = 'ModelEditRequest' | 'ModelUndoRequest' | 'ModelConnectionReviewRequest' | 'ModelProjectionRequest' | 'ModelFieldRequest' | 'EvaluateModelRequest'

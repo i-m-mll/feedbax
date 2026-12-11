@@ -120,10 +120,10 @@ def test_loaded_analyze_reads_and_tracks_only_the_objective_its_operation_reques
         assert archive.status_code == 200, archive.text
         revision = expect(client.post(f"{url}/loaded-models/import", params={
             "revision": revision, "name": "imported", "model": documents["model"]["document"],
-        }, content=archive.content, headers={"Content-Type": "application/octet-stream"}), 201)["snapshot"]["revision"]
+        }, content=archive.content, headers={"Content-Type": "application/octet-stream"}), 201)["members"]["revision"]
         revision = expect(client.post(f"{url}/files", json={
             "revision": revision, "files": [{"kind": "step", "id": "loaded", "step": loaded}],
-        }), 201)["snapshot"]["revision"]
+        }), 201)["revision"]
 
         def window():
             return whole_train_runs(client, project, revision)["window_map"]

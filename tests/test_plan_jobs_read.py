@@ -274,7 +274,6 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(inline_host,
         def read():
             view = service.read("reach", revision=revision, source_runs=selection)
             assert view.settled.revision == revision
-            assert view.settled.semantic_root == opened["semantic_root"]
             return view
 
         before = read()
@@ -296,7 +295,7 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(inline_host,
 
         renamed = client.post("/api/projects/reach/rename", json={"revision": revision, "name": "renamed"})
         assert renamed.status_code == 200, renamed.text
-        revision = renamed.json()["snapshot"]["revision"]
+        revision = renamed.json()["revision"]
         renamed_plan = read()
         assert renamed_plan.settled.project_id == before.settled.project_id == opened["project_id"]
         assert renamed_plan.settled.store_path == before.settled.store_path

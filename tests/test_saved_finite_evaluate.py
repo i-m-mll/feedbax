@@ -115,7 +115,7 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
 
     (producer,) = launch("producer", "train").items
     source = host.jobs(job_id=producer.job_id, include_launch=True)[0]
-    assert source["launch"]["payload"]["produces"] == [2, 4]
+    assert source["launch"]["payload"]["demanded"] == [2, 4]
     admitted = launch("consumers", "ordered", "cadence")
     assert all(item.disposition == "admitted" for item in admitted.items)
     wait_until(lambda: (tmp_path / "before-stop").exists())
@@ -264,13 +264,13 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
     assert terminal(late_item.job_id, "succeeded")["edges"] == []
     (stale_train,) = launch("stale-producer", "train").items
     assert stale_train.disposition == "rejected"
-    assert stale_train.reason == "/checkpoint_catalog: the reviewed publication demand changed."
+    assert stale_train.reason == "/demanded: the reviewed publication demand changed."
     train_attempts = [
         row for row in host.jobs(project=plan.project_id, include_launch=True)
         if row["request"] == by_step["train"].request_id
     ]
     assert {row["id"] for row in train_attempts} == {producer.job_id, resumed.job_id}
-    assert all(row["launch"]["payload"]["produces"] == [2, 4] for row in train_attempts)
+    assert all(row["launch"]["payload"]["demanded"] == [2, 4] for row in train_attempts)
 
 
 @pytest.mark.real_process(
@@ -343,7 +343,7 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
     checkpoint = stopped["outcome"]["checkpoint"]
     assert checkpoint["completed_updates"] == 3
     assert host.stopped_checkpoint(producer.job_id, project=plan.project_id, manifest_root=str(plan.store_path)) == 3
-    assert "produces" not in host.jobs(job_id=producer.job_id, include_launch=True)[0]["launch"]["payload"]
+    assert "demanded" not in host.jobs(job_id=producer.job_id, include_launch=True)[0]["launch"]["payload"]
     evaluated = terminal(exact.job_id, "succeeded")
     binding = evaluated["edges"][0]["binding"]
     (member,) = binding["held"]["checkpoints"]
@@ -545,3 +545,47 @@ def test_saved_fixed_evaluate_reuses_only_equal_current_train_model(inline_host,
     (checkpoint,) = launched["launch"]["payload"]["canonical_request"]["held"]["checkpoints"]
     assert rerun["edges"] == [] and checkpoint["pointer"]["run_id"] == changed.job_id
     assert service.read(project, revision=saved.revision).evaluations[evaluate.key].result.validity.state == "current"
+
+
+def test_a_reader_admitted_while_its_train_runs_waits_for_an_update_only_the_rule_saves(
+    inline_host, tmp_path, monkeypatch,
+):
+    """A Train admitted for readers of updates 2 and 4 saves its last update, 6, by its rule; a reader of 2 and 6
+    can run while it runs, waits for it and binds the updates it saved."""
+    from feedbax.training.method_runtime import TrainingLoop
+    from tests.support.hang import hold_until
+
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    run_block, release = TrainingLoop.run_block, tmp_path / "release"
+
+    def held(self, state, *, completed, count, limit=None):
+        if completed >= 4:
+            (tmp_path / "held").touch()
+            hold_until(release.exists, "release")
+        return run_block(self, state, completed=completed, count=count, limit=limit)
+
+    monkeypatch.setattr(TrainingLoop, "run_block", held)
+    jobs = JobService(inline_host, new_application_registry_bundle())
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
+    project = "rule-saved"
+    save_project(folders.root / project, _fixture())
+    plan = folders.read_plan(project, revision=None)
+    train = next(run for run in plan.plan.runs if run.key.step == "train")
+    (producer,) = jobs.admit_plan(folders, plan, run_keys=(train.key,), token=token("producer")).items
+    assert inline_host.jobs(job_id=producer.job_id, include_launch=True)[0]["launch"]["payload"]["demanded"] == [2, 4]
+    wait_until(lambda: (tmp_path / "held").exists())
+
+    save_project(folders.root / project, _fixture(late=True))
+    edited = folders.read_plan(project, revision=None)
+    late = next(run for run in edited.plan.runs if run.key.step == "late")
+    assert ProjectPlanService(folders, jobs).read(project, revision=edited.revision).evaluations[late.key].can_run
+    (reader,) = jobs.admit_plan(folders, edited, run_keys=(late.key,), token=token("late")).items
+    assert reader.disposition == "admitted", reader.reason
+    (edge,) = job_row(inline_host, reader.job_id, "queued")["edges"]
+    assert edge["job_id"] == producer.job_id and not edge["satisfied"]
+
+    release.touch()
+    finished = wait_until(lambda: job_row(inline_host, reader.job_id, "succeeded"))
+    (bound,) = finished["edges"]
+    assert [member["pointer"]["completed_updates"] for member in bound["binding"]["held"]["checkpoints"]] == [2, 6]

@@ -151,7 +151,8 @@ def verify_training_completion(
             raise CompletionFileError("Completion receipt id does not identify this attempt.")
         binding_path = training_binding_path(root, producer_job_id)
         binding_raw = _read_exact(root, binding_path, binding_sha256)
-        if StoredTrainBinding.model_validate_json(binding_raw) != StoredTrainBinding.from_launch(launch):
+        stored = StoredTrainBinding.model_validate_json(binding_raw)
+        if StoredTrainBinding.from_launch(stored.launch(ImmutableArtifactBlobProvider(root))) != StoredTrainBinding.from_launch(launch):
             raise CompletionFileError("Completion does not match the producer's admitted input.")
         receipt_path = canonical_manifest_path("TrainingRunManifest", expected_id, root=root)
         raw = _read_exact(root, receipt_path, receipt["manifest_sha256"])
@@ -170,9 +171,7 @@ def verify_training_completion(
         if (provenance.get("request_id"), provenance.get("binding_sha256")) != (launch.request_id, binding_sha256):
             raise CompletionFileError("Receipt does not bind the admitted Train request and launch.")
         start = launch.canonical_request.start
-        initial = launch.checkpoint_input.checkpoint.pointer if launch.checkpoint_input is not None else (
-            start.pointer if start is not None else None
-        )
+        initial = start.pointer if start is not None else None
         if launch.collected_resume == producer_job_id or (
             launch.collected_resume is None and (launch.canonical_request.checkpoint is None) != (initial is None)
         ):

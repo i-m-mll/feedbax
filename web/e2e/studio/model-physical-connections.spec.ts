@@ -25,7 +25,7 @@ async function revealModel(page: Page, url: string) {
 }
 
 /** The physical connections stored in the fixture's Equations interior. */
-function storedConnections(current: StudioProjectDocument['snapshot']) {
+function storedConnections(current: Parameters<typeof payloadOf>[0]) {
   const document = payloadOf(current, 'reach-model', modelDocumentSchemaId);
   const component = document.interior.components?.equations;
   const interior = component?.kind === 'composite' ? component.interior : undefined;
@@ -100,7 +100,7 @@ test('edits a conserving connection only inside its physical interior', { tag: '
   expect(address).toMatchObject({ ...root, element: { kind: 'physical_connection' } });
   if (address.element.kind !== 'physical_connection') throw new Error('Expected a physical connection address');
   const id = address.element.id;
-  const connection = stored(connected.snapshot)[id];
+  const connection = stored(connected.members)[id];
   expect([connection.a, connection.b]).toEqual(expect.arrayContaining([
     { owner: 'component', component: 'mass', port: 'flange' },
     { owner: 'boundary', port: 'free' },
@@ -118,10 +118,10 @@ test('edits a conserving connection only inside its physical interior', { tag: '
   });
   await page.mouse.click(midpoint.x, midpoint.y);
   const removed = await apply('edit', () => model.press('Backspace'));
-  expect(stored(removed.snapshot)).toEqual({});
+  expect(stored(removed.members)).toEqual({});
   await expect(savedEdge).toHaveCount(0);
   const restored = await apply('undo', () => model.press('Meta+Z'));
-  expect(stored(restored.snapshot)).toEqual({ [id]: connection });
+  expect(stored(restored.members)).toEqual({ [id]: connection });
   await revealModel(page, url);
   await reopenedInEquations();
   await expect(savedPath).toHaveAttribute('d', /^M/);
@@ -179,7 +179,7 @@ test('a Library element dropped on a physical connection is joined into it', { t
     await expect(model.locator('.react-flow__edge.studio-carried')).toHaveCount(2);
     await page.mouse.up();
   });
-  const saved = storedConnections(inserted.snapshot);
+  const saved = storedConnections(inserted.members);
   const ends = Object.values(saved).flatMap(({ a, b }) => [a, b]);
   const springId = ends.find((end) => end.owner === 'component' && end.component !== 'mass');
   if (springId?.owner !== 'component') throw new Error('Expected a connection to the dropped Spring');

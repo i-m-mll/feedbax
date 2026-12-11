@@ -339,14 +339,15 @@ def _retired(text: TextProject, args: argparse.Namespace, output: CommandOutput)
 
 
 def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
-    from feedbax.contracts.project_io import find_text_project, read_text_project_snapshot
+    from feedbax.contracts.project_io import locate_text_project
     from feedbax.contracts.refusal import Refused, StoreRefused
     from feedbax.web.families import family_refused
 
     from .project_commands import file_unavailable
 
     try:
-        text = read_text_project_snapshot(find_text_project(backend.cwd / args.project_dir))
+        root, declaration = locate_text_project(backend.cwd / args.project_dir)
+        text = backend.state.project_folders.read_native(root, declaration=declaration)
         if args.store_command in ("export", "import"):
             return _transfer_packet(text, args, backend.cwd, output)
         if args.store_command == "retire":

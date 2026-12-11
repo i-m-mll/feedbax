@@ -370,9 +370,13 @@ async function checkMemberLabels({ context, studio }: { context: BrowserContext;
     }
     if (!snapshotRoute.test(pathname)) return;
     const order = reads.length;
-    reads.push(response.json().catch(() => undefined).then((body) => {
-      // Some specs abort requests and some matching routes also return a list.
-      const snapshot = (body?.snapshot ?? body) as StudioProjectSnapshot | undefined;
+    reads.push(response.json().catch(() => undefined).then(async (body) => {
+      // Some specs abort requests and some matching routes also return a list. A write answers with the members it
+      // changed, so the project it leaves is read as it is saved.
+      const reply = body?.snapshot ?? body?.members ?? body?.result?.members ?? body;
+      const snapshot = (reply?.project_id && !reply.project && reply.documents
+        ? await fetch(`${origin}/api/projects/${encodeURIComponent(reply.project_id)}`).then((saved) => saved.ok ? saved.json() : undefined, () => undefined)
+        : reply) as StudioProjectSnapshot | undefined;
       if (!snapshot?.project || !snapshot.variant_names) return;
       if ((latest.get(snapshot.project_id)?.order ?? -1) < order) {
         latest.set(snapshot.project_id, { order, members: memberNames(snapshot) });

@@ -428,7 +428,7 @@ def _compile_saved_revision(folders, project_id: str, revision: str) -> None:
 @router.post("/{project_id}/history/replay", response_model_exclude_unset=True)
 def replay_project(
     project_id: ProjectName, body: StudioProjectReplay, request: Request, response: Response,
-) -> StudioProjectSnapshot:
+) -> StudioProjectMembers:
     return _project_response(
         response, lambda: request.app.state.project_folders.replay(project_id, body)
     )
@@ -521,7 +521,7 @@ def put_project_presentation(
     body: StudioPresentationWrite,
     request: Request,
     response: Response,
-) -> StudioProjectSnapshot:
+) -> StudioProjectMembers:
     return _project_response(
         response, lambda: request.app.state.project_folders.write_presentation(project_id, body)
     )
@@ -599,7 +599,7 @@ def open_project(project_id: ProjectName, request: Request, response: Response) 
 @router.post("/{project_id}/rename", response_model_exclude_unset=True)
 def rename_project(
     project_id: ProjectName, body: StudioProjectRename, request: Request, response: Response
-) -> StudioProjectDocument:
+) -> StudioProjectMembers:
     return _project_response(
         response, lambda: request.app.state.project_folders.rename(project_id, body)
     )
@@ -608,7 +608,7 @@ def rename_project(
 @router.post("/{project_id}/files", status_code=201, response_model_exclude_unset=True)
 def create_project_file(
     project_id: ProjectName, body: StudioProjectCreateFiles, request: Request, response: Response,
-) -> StudioProjectDocument:
+) -> StudioProjectMembers:
     return _project_response(
         response, lambda: request.app.state.project_folders.create_files(project_id, body)
     )

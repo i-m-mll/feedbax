@@ -1,8 +1,9 @@
 import { expect, type APIRequestContext, type Locator, type Page, type TestInfo } from '@playwright/test';
-import type { StudioProjectDocument, StudioStepTrials } from '../../../src/generated/studioContracts';
+import type { StudioProjectDocument, StudioProjectMembers, StudioStepTrials } from '../../../src/generated/studioContracts';
 import { createHash } from 'node:crypto';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { readSaved } from './page';
 import { runPython } from './python';
 import { pythonSeeds, type Seed } from './seeds/registry';
 import { activate, activateMenuItem, chooseStepKind, number, testProjectName } from './studioKeyboard';
@@ -46,16 +47,16 @@ export async function seedManagedProject(request: APIRequestContext, files: read
 }
 
 export async function appendManagedFiles(
-  request: APIRequestContext, initial: StudioProjectDocument['snapshot'], files: readonly Seed[], origin = '',
+  request: APIRequestContext, initial: Pick<StudioProjectMembers, 'project_id' | 'revision'>, files: readonly Seed[], origin = '',
 ) {
-  let snapshot = initial;
-  const projectPath = `/api/projects/${snapshot.project_id}`;
+  let revision = initial.revision;
+  const projectPath = `/api/projects/${initial.project_id}`;
   for (const file of files) {
-    const saved = await request.post(`${origin}${projectPath}/files`, { data: { revision: snapshot.revision, files: [file] } });
+    const saved = await request.post(`${origin}${projectPath}/files`, { data: { revision, files: [file] } });
     expect(saved.status(), await saved.text()).toBe(201);
-    ({ snapshot } = await saved.json() as StudioProjectDocument);
+    ({ revision } = await saved.json() as StudioProjectMembers);
   }
-  return { snapshot, projectPath };
+  return { snapshot: await readSaved(request, `${origin}${projectPath}`), projectPath };
 }
 
 /** A Runs table row's accessible name: its ordinal, then the run's label. */

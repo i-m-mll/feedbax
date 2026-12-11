@@ -11,7 +11,7 @@ from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.compiler.model_assets import model_asset_refs
 from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.effective_success import TerminalTrainSubject
+from feedbax.contracts.effective_success import TerminalTrainSubject, read_success_object
 from feedbax.contracts.document_kinds import NAMES_NOTHING, document_kinds
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import TextProject
@@ -19,7 +19,6 @@ from feedbax.planner.project_plan import compile_project
 from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic, compose_document
 from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.request_identity import decode_request
-from feedbax.contracts.request_refs import ProductRef
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.host import HostClient, HostError
@@ -44,7 +43,7 @@ from feedbax.persistence.reachability import (
 )
 from feedbax.persistence.canonical_evaluate import BoundEvaluationJobInput
 from feedbax.contracts.rollout_request import evaluation_objective_reference, initial_evaluation_references
-from feedbax.persistence.canonical_train import CanonicalTrainRequestBinding, PinnedTrainCheckpoint
+from feedbax.persistence.canonical_train import CanonicalTrainRequestBinding
 from feedbax.persistence.method_checkpoint import method_checkpoint_files
 from feedbax.persistence.retirement import retired_attempts
 from feedbax.persistence.checkpoint_errors import CheckpointCustodyError
@@ -197,8 +196,6 @@ def _job_roots(
         refs.extend(ref for _, ref in model_asset_refs(graph))
         if (resume := payload.get("resume")) is not None:
             pointers.append(PublishedTrainingCheckpoint.model_validate(resume))
-        if (checkpoint_input := payload.get("checkpoint_input")) is not None:
-            pointers.append(PinnedTrainCheckpoint.model_validate(checkpoint_input).checkpoint)
     elif payload.get("canonical_request") is not None and request.startswith("evaluate:"):
         binding = BoundEvaluationJobInput.model_validate(payload)
         if (binding.manifest_root, binding.project_id, binding.request_id) != (
@@ -219,29 +216,34 @@ def _job_roots(
     else:
         gaps.append(f"{name}: no typed canonical launch binding")
 
+    ranked: list[ContentObjectRef] = []
     for edge in job["edges"]:
         if edge.get("authenticated_completion") and edge["satisfied"]:
             bound = edge["binding"]
             if "terminal" in bound:
                 terminal = TerminalTrainSubject.model_validate(bound["terminal"])
+                ranked.extend(
+                    TerminalTrainSubject.model_validate(claim["terminal"]).receipt
+                    for claim in bound.get("best_rank", {}).get("candidates", ())
+                )
                 continue
-            members = (
-                bound["checkpoint_selection"]["members"]
-                if "checkpoint_selection" in bound
-                else (bound["completion"],)
-            )
-            for member in members:
+            for member in bound["checkpoint_selection"]["members"]:
                 refs.extend(_receipt_objects(root, member))
                 pointers.append(completion_checkpoint(root, member["checkpoint"]))
 
     if terminal is not None:
-        checkpoint = ProductRef.model_validate(payload["canonical_request"]["checkpoint"])
         store = ImmutableArtifactBlobProvider(root)
-        producer, _ = read_terminal_train_subject(store, terminal, checkpoint.request_id)
+        producer, _ = read_terminal_train_subject(store, terminal)
         refs.extend((
             terminal.receipt, producer.request.object, *producer.request.documents,
             *success_content_objects(store, terminal.model),
         ))
+        for receipt in ranked:
+            candidate = read_success_object(receipt, store.get_object)
+            refs.extend((
+                receipt, candidate.request.object, *candidate.request.documents,
+                *success_content_objects(store, candidate.products["metrics"][0]),
+            ))
 
     outcome = job.get("outcome") or {}
     completion = outcome.get("completion")
@@ -297,8 +299,8 @@ class ProjectObservations:
 
     def live_reads(self) -> dict[str, tuple[str, str]]:
         """The requests whose outputs a live job (queued, assigned, running or stopping) reads, each with the label
-        (else the id) and state of one such job: by an edge to a job of the request, or by the request's receipt pinned
-        in its delivery's ``retained``."""
+        (else the id) and state of one such job: by an edge to a job of the request, as a candidate of its Best
+        selection, or by the request's receipt pinned in its delivery's ``retained``."""
         if self.snapshot is None:
             return {}
         jobs: dict[str, dict[str, Any]] = {job["id"]: job for job in cast(list[dict[str, Any]], self.snapshot["jobs"])}
@@ -307,9 +309,14 @@ class ProjectObservations:
             if job["state"] not in LIVE_STATES:
                 continue
             requests: set[str] = {
-                jobs[edge["job_id"]]["request"] for edge in job.get("edges", ()) if edge["job_id"] in jobs
+                jobs[edge["job_id"]]["request"] for edge in job.get("edges", ())
+                if edge["job_id"] in jobs and edge["job_id"] != job["id"]
             }
-            requests.update(job.get("launch", {}).get("payload", {}).get("retained", {}))
+            payload = job.get("launch", {}).get("payload", {})
+            requests.update(payload.get("retained", {}))
+            checkpoint = (payload.get("canonical_request") or {}).get("checkpoint") or {}
+            if checkpoint.get("kind") == "best_rank":
+                requests.update(candidate["reference"]["request_id"] for candidate in checkpoint["candidates"])
             for request in requests:
                 found.setdefault(request, (job["data"].get("label") or job["id"], job["state"]))
         return found

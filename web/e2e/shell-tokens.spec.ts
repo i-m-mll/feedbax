@@ -12,7 +12,7 @@ async function openShell(page: Page) {
   await page.route('**/api/projects/shell/open', (route) => route.fulfill({ json: {
     configuration: { project: 'Shell', store: 'results' },
     snapshot: {
-      project_id: 'shell', revision, presentation_revision: revision, semantic_root: revision,
+      project_id: 'shell', revision, presentation_revision: revision,
       project: {}, presentation: {}, file_revisions: [],
     },
   }}));

@@ -53,9 +53,9 @@ export interface ProjectEditTransport {
     id: string, body: StudioAuthoredFilesRead, signal?: AbortSignal,
   ) => Promise<StudioAuthoredFiles | FileRevisionUnavailable>;
   write: (id: string, body: StudioProjectPatch | StudioProjectPatchBatch, signal?: AbortSignal) => Promise<StudioProjectMembers>;
-  replay: (id: string, body: StudioProjectReplay, signal?: AbortSignal) => Promise<StudioProjectSnapshot>;
-  rename: (id: string, body: StudioProjectRename, signal?: AbortSignal) => Promise<StudioProjectDocument>;
-  create: (id: string, body: StudioProjectCreateFiles, signal?: AbortSignal) => Promise<StudioProjectDocument>;
+  replay: (id: string, body: StudioProjectReplay, signal?: AbortSignal) => Promise<StudioProjectMembers>;
+  rename: (id: string, body: StudioProjectRename, signal?: AbortSignal) => Promise<StudioProjectMembers>;
+  create: (id: string, body: StudioProjectCreateFiles, signal?: AbortSignal) => Promise<StudioProjectMembers>;
   memberCommand?: (id: string, body: StudioMemberCommand, signal?: AbortSignal) => Promise<StudioMemberCommandResult>;
   nameMember?: (id: string, body: StudioMemberNameRequest, signal?: AbortSignal) => Promise<StudioMemberName>;
   editModel?: (id: string, body: ModelEditRequest, signal?: AbortSignal) => Promise<ModelEditResponse>;
@@ -70,6 +70,11 @@ export interface StoredEdit {
   readonly created?: readonly CreateNamedDocument[];
 }
 type FollowingEdits = (snapshot: StudioProjectSnapshot) => Promise<readonly StudioProjectFilePatch[]>;
+
+/** A member command as saved: the member it made or changed, its Problems, and the project after it. */
+export interface MemberCommandOutcome extends Omit<StudioMemberCommandResult, 'members'> {
+  readonly snapshot: StudioProjectSnapshot;
+}
 
 interface FileGesture {
   readonly name: string;
@@ -563,7 +568,7 @@ export class ProjectEditController {
         if (result.status !== 'applied' || typeof result.undo_token !== 'string') throw new ProjectEditConflictError();
         const history = moveHistory(this.savedHistory, gesture, direction);
         const destination = direction === 'undo' ? 'redo' : 'undo';
-        this.adopt({ ...this.document, snapshot: result.snapshot }, {
+        this.adopt({ ...this.document, snapshot: this.merged(before, result.members) }, {
           ...history, [destination]: [...history[destination].slice(0, -1), { ...gesture, token: result.undo_token }],
         });
         return { document: gesture.document, addresses: result.changed };
@@ -586,10 +591,11 @@ export class ProjectEditController {
         revision: before.revision, presentation_revision: before.presentation_revision, document, command, ...scope,
       }, this.signal);
       if (result.status === 'applied') {
+        const latest = this.merged(before, result.members);
         // An edit that wrote more than the shown document's file has no token; its entry is the files it changed.
         const gesture = typeof result.undo_token === 'string' ? { name, document, token: result.undo_token }
-          : await this.changedFiles(name, before, result.snapshot, true);
-        this.adopt({ ...this.document, snapshot: result.snapshot },
+          : await this.changedFiles(name, before, latest, true);
+        this.adopt({ ...this.document, snapshot: latest },
           gesture ? moveHistory(this.savedHistory, gesture, 'edit') : this.savedHistory);
       }
       return result;
@@ -693,9 +699,9 @@ export class ProjectEditController {
       };
       let latest: StudioProjectSnapshot;
       try {
-        latest = (await this.transport.create(before.project_id, {
+        latest = this.merged(before, await this.transport.create(before.project_id, {
           revision: before.revision, files: intended,
-        }, this.signal)).snapshot;
+        }, this.signal));
       } catch (error) {
         if (!isServiceFailure(error)) throw error;
         const observed = (await this.read().catch(() => undefined))?.snapshot;
@@ -739,10 +745,10 @@ export class ProjectEditController {
   ): Promise<StudioProjectDocument> {
     let latest: StudioProjectDocument;
     try {
-      const snapshot = await this.transport.replay(before.project_id, {
+      const members = await this.transport.replay(before.project_id, {
         revision: before.revision, files, ...(presentation ? { presentation } : {}),
       }, this.signal);
-      latest = { ...this.document, snapshot };
+      latest = { ...this.document, snapshot: this.merged(before, members) };
     } catch (error) {
       if (!isServiceFailure(error)) throw error;
       const observed = await this.read().catch(() => undefined);
@@ -769,33 +775,37 @@ export class ProjectEditController {
   memberCommand(
     name: string, command: StudioMemberCommand['command'], reviewed: StudioProjectRevision,
     use?: (result: StudioMemberCommandResult) => Promise<readonly StudioProjectFilePatch[]>,
-  ): Promise<StudioMemberCommandResult> {
+  ): Promise<MemberCommandOutcome> {
     return this.exclusiveTransaction(async (before) => {
       const run = this.transport.memberCommand;
       if (!run || !versionsMatch(before, reviewed)) throw new ProjectEditConflictError();
       const result = await run(before.project_id, {
         revision: before.revision, presentation_revision: before.presentation_revision, command,
       }, this.signal);
-      return { ...result, snapshot: await this.recordWithFollowing(name, before, result.snapshot, use && (() => use(result))) };
+      const snapshot = await this.recordWithFollowing(
+        name, before, this.merged(before, result.members), use && (() => use(result)),
+      );
+      return { member: result.member, problems: result.problems, snapshot };
     });
   }
 
   /**
    * Runs a route that publishes a new revision of the project when it succeeds, such as an import, and records what it
-   * published as one Undo entry. An outcome without a snapshot published nothing.
+   * published as one Undo entry. The route saves against `before`'s revision and replies the members it changed; an
+   * outcome without members published nothing.
    */
   publishingCommand<T>(
-    name: string, run: (before: StudioProjectSnapshot, signal: AbortSignal) => Promise<{ outcome: T; snapshot?: StudioProjectSnapshot }>,
+    name: string, run: (before: StudioProjectSnapshot, signal: AbortSignal) => Promise<{ outcome: T; members?: StudioProjectMembers }>,
   ): Promise<T> {
     return this.exclusiveTransaction(async (before) => {
-      const { outcome, snapshot } = await run(before, this.signal);
-      if (snapshot) await this.recordWithFollowing(name, before, snapshot);
+      const { outcome, members } = await run(before, this.signal);
+      if (members) await this.recordWithFollowing(name, before, this.merged(before, members));
       return outcome;
     });
   }
 
   private authoredCommand(
-    write: () => Promise<StudioProjectDocument>,
+    write: () => Promise<StudioProjectMembers>,
     achieved: (document: StudioProjectDocument, before: StudioProjectSnapshot) => boolean,
     reviewedRevision?: string,
   ): Promise<StudioProjectDocument> {
@@ -807,9 +817,9 @@ export class ProjectEditController {
       if (reviewedRevision !== undefined && before.revision !== reviewedRevision) {
         throw new ProjectEditConflictError();
       }
-      let result: StudioProjectDocument;
+      let members: StudioProjectMembers;
       try {
-        result = await write();
+        members = await write();
       } catch (error) {
         this.abort.signal.throwIfAborted();
         const ambiguous = isServiceFailure(error);
@@ -823,6 +833,11 @@ export class ProjectEditController {
         throw error;
       }
       this.abort.signal.throwIfAborted();
+      const { configuration } = this.document;
+      const result: StudioProjectDocument = {
+        configuration: members.name ? { ...configuration, project: members.name } : configuration,
+        snapshot: this.merged(before, members),
+      };
       await this.receive(result, true);
       return result;
     });
@@ -839,6 +854,24 @@ export class ProjectEditController {
       this.observationScheduled = false;
       if (current && !versionsMatch(current, this.outside?.snapshot ?? this.saved)) await this.refresh();
     }).catch(() => {});
+  }
+
+  /**
+   * A save made outside the editor's queue replied with `members`. They are merged into the project the editor holds
+   * when they follow its revision; when the editor is behind, the project is read.
+   */
+  merge(members: StudioProjectMembers): Promise<void> {
+    if (members.project_id !== this.saved.project_id || this.abort.signal.aborted) return Promise.resolve();
+    this.observation = members;
+    return this.sequence(async () => {
+      const held = this.outside ?? this.document;
+      if (versionsMatch(members, held.snapshot)) return;
+      if (members.revision !== held.snapshot.revision) {
+        await this.refresh();
+        return;
+      }
+      await this.receive({ ...held, snapshot: this.merged(held.snapshot, members) });
+    });
   }
 
   /** The Service says the saved plan may have changed: its facts, such as a run's status, are read again. */
@@ -1130,7 +1163,7 @@ export class ProjectEditController {
     const count = unchangedAuthoredCount(unchanged);
     const declarationUnchanged = this.saved.declaration?.authored_revision === latest.declaration?.authored_revision;
     const sameAuthoredFiles = declarationUnchanged && unchanged.has(declarationKey) &&
-      latest.semantic_root === this.saved.semantic_root &&
+      JSON.stringify(latest.project.sweep) === JSON.stringify(this.saved.project.sweep) &&
       count === latest.file_revisions.length && count === this.saved.file_revisions.length;
     const presentationChanged = !unchanged.has(presentationKey);
     const placementPending = this.queued.some(({ files }) => touchesPresentation(files));

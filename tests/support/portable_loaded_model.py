@@ -41,7 +41,7 @@ def load(client, project, raw, *, name="portable", model="point-mass", revision=
 
 
 def _loaded(imported, name="portable"):
-    return LoadedModelDocument.model_validate(imported["snapshot"]["project"]["documents"][name]["payload"])
+    return LoadedModelDocument.model_validate(imported["members"]["documents"][name]["payload"])
 
 
 def check_plan(folders, name):

@@ -142,8 +142,10 @@ export function rerunSideRun(project: string, sideRun: string, body: StudioSideR
 }
 
 /** Makes a side run a copy of the run it was launched from, writing the project. */
-export function promoteSideRun(project: string, sideRun: string, signal?: AbortSignal) {
-  return readContract(`${sideRunsPath(project, sideRun)}/promote`, 'StudioSideRunPromoted', { method: 'POST', signal });
+/** Saves the side run as a copy of its run, against `revision`, the revision the window holds. */
+export function promoteSideRun(project: string, sideRun: string, revision: string, signal?: AbortSignal) {
+  const query = new URLSearchParams({ revision });
+  return readContract(`${sideRunsPath(project, sideRun)}/promote?${query}`, 'StudioSideRunPromoted', { method: 'POST', signal });
 }
 
 /** Removes a side run from the list; its result stays under its request. */

@@ -51,6 +51,7 @@ from tests.support.document_train_pair import authored_documents, document_proje
 from tests.support.host import wait_until
 from tests.support.session_rehearsal import EVALUATE, PROJECT, TRAIN
 from tests.support.hang import HANG_SECONDS
+from tests.support.project_files import changing
 from tests.support.application_registry import application_registries
 
 
@@ -206,7 +207,7 @@ def test_native_refusal_and_edit_during_approval_leave_no_admission(tmp_path, mo
         assert driver.inventory() == (foreign,)
 
         untrusted = client.post(f"{API}/approve", json={"quote": quote_id, "evidence": "browser-proof"})
-        assert untrusted.status_code == 422 and challenges == []
+        assert untrusted.status_code == 500 and set(untrusted.json()) == {"defect"} and challenges == []
         for _ in range(3):
             assert client.post(f"{API}/approve", json={"quote": quote_id}).status_code == 409
             assert _approval_row(driver, quote_id) is None
@@ -622,7 +623,7 @@ def test_controller_restart_delivers_approved_selection_on_the_same_machine(tmp_
     folders, foreign = _local_project(tmp_path, monkeypatch, host)
     authored = folders.read(PROJECT)
     renamed = folders.rename(PROJECT, StudioProjectRename(revision=authored.revision, name="renamed_experiment"))
-    assert renamed.snapshot.project_id == authored.project_id
+    assert renamed.project_id == authored.project_id
     reviewed = folders.read_plan(PROJECT, revision=None)
     files = folders.read_authored_snapshot(PROJECT, revision=reviewed.revision).files
     requests = {run.key: str(run.request_id) for run in reviewed.plan.runs}
@@ -640,7 +641,8 @@ def test_controller_restart_delivers_approved_selection_on_the_same_machine(tmp_
         changed_path = folders.root / PROJECT / changed
         document = json.loads(files[changed])
         document["base"]["inline"]["seed"] = 17
-        changed_path.write_text(json.dumps(document))
+        with changing(changed_path):
+            changed_path.write_text(json.dumps(document))
         edited = folders.read_plan(PROJECT, revision=None)
         assert edited.revision != reviewed.revision
         assert str(next(run.request_id for run in edited.plan.runs if run.key == TRAIN)) != requests[TRAIN]

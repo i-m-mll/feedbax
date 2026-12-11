@@ -154,7 +154,7 @@ def freeze_saved_delegation(
         for key in run_keys for bindings in planned_input_groups(selected[key]).values() for binding in bindings
         if isinstance(binding.member.reference, ProductRef)
     }
-    text = folders.read_authored_snapshot(reviewed.project_id, revision=reviewed.revision)
+    text = folders.read_authored_snapshot(reviewed.project_id, revision=reviewed.revision, exact=True)
     return Delegation(
         project=reviewed.project_id, revision=reviewed.revision, semantic_root=reviewed.semantic_root,
         run_keys=tuple(run_keys), request_ids=requests,

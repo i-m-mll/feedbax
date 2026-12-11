@@ -30,7 +30,6 @@ const initial: StudioProjectSnapshot = {
   project_id: 'reach',
   revision: hex(1),
   presentation_revision: hex(2),
-  semantic_root: hex(3),
   presentation: null,
   declaration: { revision: hex(3), authored_revision: hex(3) },
   file_revisions: [
@@ -40,7 +39,7 @@ const initial: StudioProjectSnapshot = {
   project: { documents: {
     model: { schema: 'graph', label: 'Model', payload: { value: 1 } },
     task: { schema: 'task', label: 'Task', payload: { value: 1 } },
-  } },
+  }, sweep: null },
 };
 
 const initialBytes: readonly (readonly [string, string])[] = [
@@ -58,7 +57,7 @@ function membersOf(snapshot: StudioProjectSnapshot, files: readonly AuthoredFile
   const documents = of('document', snapshot.project.documents);
   return {
     project_id: snapshot.project_id, revision: snapshot.revision, presentation_revision: snapshot.presentation_revision,
-    cursor: { instance: 'service', position }, files: [...files], semantic_root: snapshot.semantic_root,
+    cursor: { instance: 'service', position }, files: [...files],
     documents, steps: of('step', snapshot.project.steps), sweep: snapshot.project.sweep ?? null,
     file_revisions: snapshot.file_revisions.filter(({ address }) => named.has(addressKey(address))),
     declaration: snapshot.declaration!, settings: snapshot.settings ?? {},
@@ -163,7 +162,10 @@ function fixture(settleMs = 400, start = initial) {
       if (body.presentation.before !== current.presentation_revision) throw new Error('Wrong presentation preimage');
       current = { ...current, presentation: body.presentation.after, presentation_revision: hex(sequence++) };
     }
-    return current;
+    return membersOf(current, [
+      ...body.files.map(({ address }) => address as AuthoredFileAddress),
+      ...(body.presentation ? [{ kind: 'presentation', id: 'presentation' } as const] : []),
+    ], sequence);
   });
   const externalRename = (next: string) => {
     name = next;
@@ -173,7 +175,8 @@ function fixture(settleMs = 400, start = initial) {
   const read = vi.fn<ProjectEditTransport['read']>(async () => document());
   const rename = vi.fn<ProjectEditTransport['rename']>(async (_id, body) => {
     if (body.revision !== current.revision) throw conflict('/api/projects/reach/rename', 'Changed');
-    return externalRename(body.name);
+    externalRename(body.name);
+    return { ...membersOf(current, [{ kind: 'declaration', id: 'declaration' }], sequence), name: body.name };
   });
   const create = vi.fn<ProjectEditTransport['create']>(async (_id, body) => {
     if (body.revision !== current.revision) throw conflict('/api/projects/reach/files', 'Changed');
@@ -186,7 +189,7 @@ function fixture(settleMs = 400, start = initial) {
         file_revisions: [...current.file_revisions, { address: { kind: 'document', id: file.id }, revision: fileDigest(data) }],
       };
     }
-    return document();
+    return membersOf(current, body.files.map(({ id }) => ({ kind: 'document', id }) as const), sequence);
   });
   const memberCommand = vi.fn<NonNullable<ProjectEditTransport['memberCommand']>>(async (_id, body) => {
     if (body.revision !== current.revision) throw conflict('/members/command', 'Changed');
@@ -207,7 +210,10 @@ function fixture(settleMs = 400, start = initial) {
         { ...source, address: { kind: 'document', id: to } },
       ],
     };
-    return { member: to, snapshot: current };
+    return {
+      member: to,
+      members: membersOf(current, [{ kind: 'document', id: to }, { kind: 'presentation', id: 'presentation' }], sequence),
+    };
   });
   /** The Service's name for a new member, which a creating gesture writes as given. */
   const nameMember = vi.fn<NonNullable<ProjectEditTransport['nameMember']>>(async (_id, { member }) => {
@@ -401,7 +407,7 @@ it('acknowledges a created file the Service stores without the defaults the requ
       file_revisions: [...initial.file_revisions, { address, revision: bytes(btoa(JSON.stringify(stored))) }],
     };
     restore(snapshot);
-    return { configuration: { project: 'reach', store: 'results' }, snapshot };
+    return membersOf(snapshot, [address], 0);
   });
   await editor.createFiles('New Task', [{ ...address, document: authored }], initial.revision);
   expect(editor.getSnapshot().saved.project.documents?.[address.id]).toEqual(stored);
@@ -469,6 +475,29 @@ it('advances a delayed metadata observation without discarding an edit typed dur
   expect(editor.getSnapshot()).toMatchObject({
     configuration: { project: 'outside-name' }, outside: null, pending: 0, undoName: 'Model value',
   });
+  editor.dispose();
+});
+
+it('takes the project a Rename replies with, and a presentation save that follows it, without reading the project', async () => {
+  const { editor, read, rename, members, current, restore } = fixture();
+  await editor.rename('my-name');
+  expect(rename).toHaveBeenCalledTimes(1);
+  read.mockClear();
+  expect(editor.getSnapshot().configuration.project).toBe('my-name');
+  expect(editor.getSnapshot().saved.revision).toBe(current().revision);
+
+  const presentation = { groups: [{ name: 'Study' }] };
+  const saved = { ...current(), presentation, presentation_revision: 'f'.repeat(64) };
+  restore(saved);
+  await editor.merge(members(saved, [{ kind: 'presentation', id: 'presentation' }]));
+  expect(editor.getSnapshot().saved.presentation).toEqual(presentation);
+  expect(read).not.toHaveBeenCalled();
+
+  const later = { ...saved, revision: 'e'.repeat(64) };
+  restore(later);
+  await editor.merge(members(later, [{ kind: 'presentation', id: 'presentation' }]));
+  expect(editor.getSnapshot().saved.revision).toBe(later.revision);
+  expect(read).toHaveBeenCalledTimes(1);
   editor.dispose();
 });
 
@@ -889,7 +918,7 @@ it('undoes and redoes a Model edit without a token to the exact bytes of every f
   editModel.mockImplementationOnce(async () => {
     external(model, [value(2)], 2);
     const snapshot = external(task, [value(3)], 2);
-    return { result: { status: 'applied', snapshot, changed: [], undo_token: null } };
+    return { result: { status: 'applied', members: membersOf(snapshot, [model, task], 0), changed: [], undo_token: null } };
   });
   await editor.editModel('Connect', 'model', { kind: 'remove', elements: [] } as never, before);
   const after = current().file_revisions;

@@ -67,7 +67,10 @@ def _replay(client, current, desired, *addresses):
     response = client.post(REPLAY, json=replay_body(client, current, desired, *addresses))
     assert response.status_code == 200, response.text
     assert response.headers["Cache-Control"] == "no-store"
-    return response.json()
+    replayed = response.json()
+    saved = _snapshot(client)
+    assert (replayed["revision"], replayed["presentation_revision"]) == (saved["revision"], saved["presentation_revision"])
+    return saved
 
 
 def test_unedited_file_whitespace_does_not_inflate_open_or_commit(study):

@@ -1946,7 +1946,7 @@ export type ModelDocument = {
 
 export type ModelEditApplied = {
   "status": "applied";
-  "snapshot": StudioProjectSnapshot;
+  "members": StudioProjectMembers;
   "changed": Array<ModelAddress>;
   "clipboard"?: ModelClipboard | null;
   "undo_token"?: ModelUndoToken | null;
@@ -5293,7 +5293,7 @@ export type StudioLoadedModelImportResult = StudioLoadedModelImported | StudioLo
 export type StudioLoadedModelImported = {
   "status": "imported";
   "document": string;
-  "snapshot": StudioProjectSnapshot;
+  "members": StudioProjectMembers;
 };
 
 export type StudioLoadedModelUnreadableArchive = {
@@ -5347,7 +5347,7 @@ export type StudioMemberCommand = {
 
 export type StudioMemberCommandResult = {
   "member": string;
-  "snapshot": StudioProjectSnapshot;
+  "members": StudioProjectMembers;
   "problems"?: Array<Refusal>;
 };
 
@@ -5707,13 +5707,13 @@ export type StudioProjectMembers = {
   "presentation_revision": Sha256;
   "cursor": StudioCursor;
   "files": Array<AuthoredFileAddress>;
-  "semantic_root": Sha256;
   "documents": Record<string, Document | null>;
   "steps": Record<string, Step | null>;
   "sweep": Sweep | null;
   "file_revisions": Array<StudioAuthoredFileRevision>;
   "declaration": StudioAuthoredDeclaration;
   "settings": Record<string, JsonValue>;
+  "name"?: string | null;
   "recomposed": Array<string>;
   "composed": Record<string, JsonValue>;
   "report_values": Record<string, StudioReportValues>;
@@ -5784,7 +5784,6 @@ export type StudioProjectSnapshot = {
   "presentation_revision": Sha256;
   "project": Project;
   "variant_names": Record<string, StudioProjectMemberNames>;
-  "semantic_root": Sha256;
   "presentation": PresentationDocument | null;
   "presentation_error"?: "unreadable_presentation" | null;
   "file_revisions": Array<StudioAuthoredFileRevision>;
@@ -6552,7 +6551,7 @@ export type StudioSideRunLaunched = {
 };
 
 export type StudioSideRunPromoted = {
-  "revision": Sha256;
+  "members": StudioProjectMembers;
   "run": StudioSavedTrainKey;
   "kept": boolean;
 };
@@ -12540,7 +12539,7 @@ export const ModelDocumentSchema: z.ZodType<ModelDocument> = z.lazy(() =>
 export const ModelEditAppliedSchema: z.ZodType<ModelEditApplied> = z.lazy(() =>
   z.object({
     "status": z.literal("applied"),
-    "snapshot": StudioProjectSnapshotSchema,
+    "members": StudioProjectMembersSchema,
     "changed": z.array(ModelAddressSchema),
     "clipboard": z.union([ModelClipboardSchema, z.null()]).optional(),
     "undo_token": z.union([ModelUndoTokenSchema, z.null()]).optional(),
@@ -17047,7 +17046,7 @@ export const StudioLoadedModelImportedSchema: z.ZodType<StudioLoadedModelImporte
   z.object({
     "status": z.literal("imported"),
     "document": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
-    "snapshot": StudioProjectSnapshotSchema,
+    "members": StudioProjectMembersSchema,
   }).strict()
 );
 
@@ -17119,7 +17118,7 @@ export const StudioMemberCommandSchema: z.ZodType<StudioMemberCommand> = z.lazy(
 export const StudioMemberCommandResultSchema: z.ZodType<StudioMemberCommandResult> = z.lazy(() =>
   z.object({
     "member": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
-    "snapshot": StudioProjectSnapshotSchema,
+    "members": StudioProjectMembersSchema,
     "problems": z.array(RefusalSchema).optional(),
   }).strict()
 );
@@ -17579,13 +17578,13 @@ export const StudioProjectMembersSchema: z.ZodType<StudioProjectMembers> = z.laz
     "presentation_revision": Sha256Schema,
     "cursor": StudioCursorSchema,
     "files": z.array(AuthoredFileAddressSchema),
-    "semantic_root": Sha256Schema,
     "documents": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([DocumentSchema, z.null()])),
     "steps": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([StepSchema, z.null()])),
     "sweep": z.union([SweepSchema, z.null()]),
     "file_revisions": z.array(StudioAuthoredFileRevisionSchema),
     "declaration": StudioAuthoredDeclarationSchema,
     "settings": z.record(z.string(), jsonValueSchema),
+    "name": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
     "recomposed": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))),
     "composed": z.record(z.string(), jsonValueSchema),
     "report_values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioReportValuesSchema),
@@ -17678,7 +17677,6 @@ export const StudioProjectSnapshotSchema: z.ZodType<StudioProjectSnapshot> = z.l
     "presentation_revision": Sha256Schema,
     "project": ProjectSchema,
     "variant_names": z.record(z.string(), StudioProjectMemberNamesSchema),
-    "semantic_root": Sha256Schema,
     "presentation": z.union([PresentationDocumentSchema, z.null()]),
     "presentation_error": z.union([z.literal("unreadable_presentation"), z.null()]).optional(),
     "file_revisions": z.array(StudioAuthoredFileRevisionSchema),
@@ -18640,7 +18638,7 @@ export const StudioSideRunLaunchedSchema: z.ZodType<StudioSideRunLaunched> = z.l
 
 export const StudioSideRunPromotedSchema: z.ZodType<StudioSideRunPromoted> = z.lazy(() =>
   z.object({
-    "revision": Sha256Schema,
+    "members": StudioProjectMembersSchema,
     "run": StudioSavedTrainKeySchema,
     "kept": z.boolean(),
   }).strict()

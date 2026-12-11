@@ -22,6 +22,7 @@ from feedbax.contracts.refusal import Refused
 from feedbax.web.services.side_runs import SideRuns, side_run_address
 from tests.support.host import ended, job_row, token
 from tests.support.managed_train_fixture import managed_stored_train_payload
+from tests.support.project_files import changing
 from tests.support.application_registry import application_registries
 
 _RATE = "settings.optimizer.learning_rate.value"
@@ -46,9 +47,9 @@ def setup(inline_host, tmp_path, monkeypatch):
     registries = application_registries()
     folders = ProjectFolderService(tmp_path / "projects", registries)
     snapshot = folders.new("sides").snapshot
-    snapshot = folders.create_files(snapshot.project_id, StudioProjectCreateFiles.model_validate({
+    folders.create_files(snapshot.project_id, StudioProjectCreateFiles.model_validate({
         "revision": snapshot.revision, "files": [{"kind": "step", "id": "train", "step": _train_step()}],
-    })).snapshot
+    }))
     jobs = JobService(inline_host, registries)
     return inline_host, folders, jobs, SideRuns(folders, jobs), snapshot.project_id
 
@@ -133,7 +134,7 @@ def test_a_side_run_changes_nothing_in_the_project_and_promotes_to_a_copy_with_i
 
     promoted = side_runs.promote(project, record.id[:10])
     assert not promoted.kept and _refs(folders, project) == []
-    plan = folders.read_plan(project, revision=promoted.revision).plan
+    plan = folders.read_plan(project, revision=promoted.members.revision).plan
     row = plan.row(RunKey(promoted.run.variant, promoted.run.step, promoted.run.row))
     assert row.request_id == record.request_id
     view = SuccessView(ImmutableArtifactBlobProvider(settled.store_path))
@@ -181,13 +182,14 @@ def test_a_changed_step_keeps_the_side_run_on_promote_and_refuses_its_rerun(setu
     step = settled.project_root / "steps" / "train.json"
     saved = json.loads(step.read_text())
     saved["base"]["inline"]["training_config"]["n_batches"] = 3
-    step.write_text(json.dumps(saved))
+    with changing(step):
+        step.write_text(json.dumps(saved))
     with pytest.raises(Refused) as changed:
         side_runs.rerun(project, record.id, token=token("rerun"))
     assert changed.value.refusals[0].code == "step_changed"
     promoted = side_runs.promote(project, record.id)
     assert promoted.kept and _refs(folders, project) == [record.id]
-    row = folders.read_plan(project, revision=promoted.revision).plan.row(
+    row = folders.read_plan(project, revision=promoted.members.revision).plan.row(
         RunKey(promoted.run.variant, promoted.run.step, promoted.run.row),
     )
     assert row.request_id != record.request_id

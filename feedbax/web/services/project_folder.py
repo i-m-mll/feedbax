@@ -153,6 +153,13 @@ class ProjectFolderService(ProjectFolder):
         the file source."""
         return self._open_folder(location, declaration=declaration, exact=exact)
 
+    def read_native(self, folder: Path, *, declaration: str | None = None) -> TextProject:
+        """The project in ``folder`` as its files are now, read through the folder's state: a file unchanged since
+        this process last read it is not read again."""
+        return self._read_authored_snapshot(
+            self.select_native_folder(folder), revision=None, declaration=declaration, exact=True,
+        )
+
     def open_native_id(self, project_id: str) -> tuple[StudioProjectDocument, ProjectFolderLocation]:
         location = self.select_native_id(project_id)
         return self.open_native_selection(location), location
@@ -273,7 +280,7 @@ class ProjectFolderService(ProjectFolder):
             change.before_snapshot, body.document, change.before, change.after, result.changed,
         ) if change is not None else None
         return ModelEditResponse(result=ModelEditApplied(
-            status="applied", snapshot=result.snapshot, changed=result.changed, clipboard=result.clipboard,
+            status="applied", members=result.members, changed=result.changed, clipboard=result.clipboard,
             undo_token=token, created=result.created, problems=result.problems,
             sweep_problems=result.sweep_problems,
         ))
@@ -304,7 +311,7 @@ class ProjectFolderService(ProjectFolder):
         layout = deepcopy(current[1])
         apply_delta(layout, edit.layout)
         token = self._model_inverse(snapshot, edit.document, current, (payload, layout), edit.changed)
-        snapshot = self._write_model_change(
+        members = self._write_model_change(
             snapshot, edit.document, payload, layout,
             had_entry=edit.had_entry, had_documents=edit.had_documents,
         )
@@ -316,7 +323,7 @@ class ProjectFolderService(ProjectFolder):
         )
         problems = tuple({(item.address.to_text(), item.reason): item for item in found}.values())
         return ModelEditResponse(result=ModelEditApplied(
-            status="applied", snapshot=snapshot, changed=edit.changed, undo_token=token, problems=problems,
+            status="applied", members=members, changed=edit.changed, undo_token=token, problems=problems,
         ))
 
     @staticmethod

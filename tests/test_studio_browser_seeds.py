@@ -325,7 +325,7 @@ def test_browser_evaluate_expression_argument_survives_repair(tmp_path):
         for file in files():
             reply = client.post(f"{route}/files", json={"revision": snapshot["revision"], "files": [file]})
             assert reply.status_code == 201, reply.text
-            snapshot = reply.json()["snapshot"]
+            snapshot = reply.json()
 
         folders = app.state.project_folders
         plan = folders.read_plan(project_id, revision=snapshot["revision"]).plan

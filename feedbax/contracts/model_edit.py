@@ -23,7 +23,7 @@ from feedbax.contracts.stored_model import (
 from feedbax.contracts.studio_refinements import validate_cross_field_refinements
 from feedbax.contracts.studio_scope import StudioSetEntryRef, StudioStoreChoice
 from feedbax.contracts.request_refs import Name
-from feedbax.contracts.studio_project import StudioProjectSnapshot
+from feedbax.contracts.studio_project import StudioProjectMembers
 from feedbax.contracts.studio_project import StudioProjectFilePatch
 
 
@@ -534,7 +534,7 @@ class ModelEditApplied(StrictModel):
     documents the edit made."""
 
     status: Literal["applied"]
-    snapshot: StudioProjectSnapshot
+    members: StudioProjectMembers
     changed: tuple[ModelAddress, ...]
     clipboard: ModelClipboard | None = None
     undo_token: ModelUndoToken | None = None

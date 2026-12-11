@@ -168,7 +168,7 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
         assert browser.post(ticket_url, json={"project_folder": str(repo)}, headers=origin).status_code == 403
         assert set(browser.get("/api/projects/agent%20checkout/open").json()) == {"defect"}
         assert browser.get("/api/projects/external-unknown/open").status_code == 422
-        assert browser.get(f"/api/projects/{repo}/open").status_code == 422
+        assert browser.get(f"/api/projects/{repo}/open").status_code == 404
 
         selected = select(repo)
         project_id = selected["project"]["id"]
@@ -495,8 +495,8 @@ def test_native_declaration_entry_and_rename_preserve_folder_and_plan(tmp_path, 
     renamed = repo / "Same_title.feedbax"
     assert [path.name for path in repo.glob("*.feedbax")] == [renamed.name]
     assert renamed.stat().st_ino == inode and renamed.read_bytes() == raw
-    assert saved.json()["snapshot"]["semantic_root"] == snapshot["semantic_root"]
-    assert saved.json()["snapshot"]["revision"] != snapshot["revision"]
+    assert saved.json()["revision"] != snapshot["revision"]
+    assert saved.json()["name"] == "Same_title"
     assert browser.post(f"{url}/rename", json=rename, headers=origin).status_code == 409
     refused_declaration = control.post("/_desktop/ticket", json=path_ticket)
     assert ticket_result(refused_declaration, state="refused")["fault"] == "project_invalid"
@@ -506,7 +506,7 @@ def test_native_declaration_entry_and_rename_preserve_folder_and_plan(tmp_path, 
     with changing(other):
         other.write_bytes(raw)
     refused = browser.post(f"{url}/rename", json={
-        "revision": saved.json()["snapshot"]["revision"], "name": "other",
+        "revision": saved.json()["revision"], "name": "other",
     }, headers=origin)
     assert refused.status_code == 422 and "Same_title.feedbax, other.feedbax" in refused.text
     with changing(other):

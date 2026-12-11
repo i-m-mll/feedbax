@@ -61,7 +61,15 @@ def _command(client, snapshot, command, status=200):
         "command": command,
     })
     assert response.status_code == status, response.text
-    return response.json()
+    result = response.json()
+    if status != 200:
+        return result
+    snapshot = _snapshot(client)
+    members = result["members"]
+    assert (members["revision"], members["presentation_revision"]) == (
+        snapshot["revision"], snapshot["presentation_revision"],
+    )
+    return result | {"snapshot": snapshot}
 
 
 def _requests(folders, revision):
@@ -107,9 +115,9 @@ def test_service_names_a_new_step_against_its_reviewed_revision(studio):
         }}],
     })
     assert saved.status_code == 201, saved.text
-    assert saved.json()["snapshot"]["project"]["steps"]["train"]["label"] == "Train"
+    assert saved.json()["steps"]["train"]["label"] == "Train"
     second = client.post(f"{root}/members/name", json={
-        "revision": saved.json()["snapshot"]["revision"], "member": member,
+        "revision": saved.json()["revision"], "member": member,
     })
     assert second.status_code == 200, second.text
     assert second.json() == {"id": "train-2", "label": "Train 2"}
@@ -247,10 +255,12 @@ def test_a_step_duplicate_shares_its_sources_requests_until_it_differs(evaluated
     # One Undo removes the step.
     response = _replay(client, before, after)
     assert response.status_code == 200, response.text
-    assert response.json()["project"] == before["project"]
+    restored = _snapshot(client)
+    assert restored["project"] == before["project"]
+    assert response.json()["revision"] == restored["revision"]
     assert _files(folders).keys() == files.keys()
 
-    again = _command(client, response.json(), {"kind": "duplicate", "family": "steps", "member": "train"})["snapshot"]
+    again = _command(client, restored, {"kind": "duplicate", "family": "steps", "member": "train"})["snapshot"]
     response = client.patch(URL, json={
         "revision": again["revision"], "address": {"kind": "step", "id": "train-2"},
         "patches": [{"op": "replace", "path": "/base/inline/training_config/n_batches", "value": 3}],

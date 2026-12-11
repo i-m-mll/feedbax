@@ -8,22 +8,20 @@ from pathlib import Path
 from sqlite3 import Row
 from typing import TYPE_CHECKING
 
-from feedbax.contracts.effective_success import BoundMember, HeldTrainSubject, Success
-from feedbax.contracts.jobs import JobReceipt
-from feedbax.contracts.manifest import training_run_manifest_id
+from feedbax.contracts.effective_success import BoundMember, HeldTrainSubject, Success, TerminalTrainSubject, read_success_object
 from feedbax.contracts.receipt_validity import InputDifference
 from feedbax.contracts.refusal import Refusal, UpdateNotSaved
 from feedbax.contracts.request_refs import BestRank, RequestId
 from feedbax.host.protocol import LIVE_STATES, can_resume_attempt
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.best_selection import rank_train_metric, ranked_requests
-from feedbax.persistence.checkpoint_selection import CheckpointSelection, is_checkpoint_producer, requested_checkpoint_selection
+from feedbax.persistence.best_selection import Ranked, Waiting, rank_best
+from feedbax.persistence.checkpoint_selection import CheckpointSelection, requested_checkpoint_selection
 from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
 from feedbax.persistence.completion import completion_checkpoint
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest
 from feedbax.persistence.outputs import (
-    Bound, HostFacts, HostJob, Last, Pending, Read, Updates, bound_updates, resolve, train_publications,
+    Bound, HostFacts, HostJob, Pending, Read, Updates, bound_updates, resolve, train_publications,
 )
 from feedbax.persistence.store_damage import inspect_without_recording
 
@@ -45,7 +43,6 @@ class CurrentCheckpoints:
         self.project = project
         self.root = str(view.store.root)
         self.facts: dict[RequestId, HostFacts] = {}
-        self.anchors: dict[RequestId, tuple[str | None, str | None]] = {}
 
     @cached_property
     def store_id(self) -> str | None:
@@ -72,8 +69,9 @@ class CurrentCheckpoints:
                 ):
                     resumable.add(request)
                 if row["state"] in LIVE_STATES:
-                    payload = json.loads(row["launch"])["payload"]
-                    produces = tuple(payload.get("produces", ())) if request.startswith("train:") else None
+                    from feedbax.host.store import _train_launch
+
+                    produces = _train_launch(row).saved_updates if request.startswith("train:") else None
                     jobs[request] = HostJob(row["id"], produces)
                 break
             self.facts[request] = HostFacts(jobs=jobs, attempts=attempts, resumable=frozenset(resumable))
@@ -89,55 +87,6 @@ class CurrentCheckpoints:
             and (self.store_id is not None or json.loads(row["data"]).get("manifest_root") == self.root)
         )
 
-    def _anchor(self, request: RequestId) -> tuple[str | None, str | None]:
-        """Admission's native anchor of a Train and its successful tip, from the Host's rows."""
-        if request in self.anchors:
-            return self.anchors[request]
-        anchor = tip = None
-        if (ref := self.view.authored_ref(request)) is not None:
-            attempt = self.view.read_receipt(ref).attempt
-            if (row := self.host.get(attempt)) is not None:
-                anchor, tip = self._native_anchor(row, request), attempt
-        elif (live := self.host._live_job(self.project, request, self.store_id)) is not None:
-            anchor = self._native_anchor(live, request)
-        else:
-            native = [
-                row["id"] for row in self.host.db.execute(
-                    "SELECT * FROM jobs WHERE project=? AND request=? AND continues IS NULL ORDER BY seq DESC",
-                    (self.project, request),
-                )
-                if row["state"] != "reused" and self._belongs(row, request)
-                and is_checkpoint_producer(json.loads(row["launch"]), continues=None, manifest_root=self.root)
-            ]
-            anchor = native[0] if len(native) == 1 else None
-        self.anchors[request] = anchor, tip
-        return anchor, tip
-
-    def _native_anchor(self, row: Row | None, request: RequestId) -> str | None:
-        while row is not None and self._belongs(row, request):
-            if row["continues"] is None:
-                launch = json.loads(row["launch"])
-                if is_checkpoint_producer(launch, continues=None, manifest_root=launch["payload"].get("manifest_root")):
-                    return row["id"]
-                break
-            row = self.host.get(row["continues"])
-        return None
-
-    def native_anchor(self, request: RequestId) -> str | None:
-        """The Host row admission pins a Train's checkpoints to, until admission resolves them as the plan does."""
-        try:
-            return self._anchor(request)[0]
-        except (KeyError, OSError, ValueError):
-            return None
-
-    def tip_for_anchor(self, row: Row) -> str | None:
-        """Use the current successful tip only inside the explicitly chosen root."""
-        request = row["request"]
-        if not self._belongs(row, request):
-            return None
-        anchor, tip = self._anchor(request)
-        return tip if anchor == row["id"] else None
-
     @inspect_without_recording()
     def compare(self, receipt: Success, launch: dict) -> InputDifference | None:
         for role, members in receipt.inputs.items():
@@ -147,7 +96,7 @@ class CurrentCheckpoints:
                 try:
                     checkpoint = (launch["payload"].get("canonical_request") or {}).get("checkpoint")
                     if isinstance(checkpoint, dict) and checkpoint.get("kind") == "best_rank":
-                        after = self._best(BestRank.model_validate(checkpoint), bound)
+                        after = self._best(BestRank.model_validate(checkpoint))
                     elif (selection := requested_checkpoint_selection(receipt.request.id, launch)) is not None:
                         after = self._updates(before[0], selection)
                     elif (
@@ -179,42 +128,35 @@ class CurrentCheckpoints:
                     raise ValueError(result.text())
         return request, tuple(bound)
 
-    def _best(self, rule: BestRank, bound: BoundMember) -> _Updates:
-        subject = bound.evaluation_subject
-        assert subject is not None
-        retained = {item.producer.id: item for item in subject.ranked_candidates}
-        scores, models = {}, {}
-        for candidate in rule.candidates:
-            request = candidate.reference.request_id
-            (current,) = resolve(Read(request, "checkpoint", Last()), self.view, self.host_facts(request))
-            claim = retained.get(request)
-            if (
-                not isinstance(current, Bound) or claim is None
-                or self.view.read_receipt(current.evidence.receipt).attempt != claim.attempt  # type: ignore[union-attr]
-            ):
-                raise ValueError(f"{request} lacks current authenticated evidence for {rule.metric!r}")
-            ref = claim.receipt
-            scores[request] = rank_train_metric(
-                self.view.store, self.view.store.get_object(ref),
-                JobReceipt(manifest_id=training_run_manifest_id(claim.attempt), manifest_sha256=ref.sha256),
-                claim.attempt, rule.metric,
-            ).value
-            manifest, _ = read_retained_checkpoint(self.view.store, claim.checkpoint, claim.producer)
-            models[request] = manifest.clock.completed_updates, model_product(manifest).content.sha256
-        _, winner = ranked_requests(rule, scores)
-        return winner, (models[winner],)
+    def _best(self, rule: BestRank) -> _Updates:
+        ranking = rank_best(rule, self.view, self.host_facts)
+        if not isinstance(ranking, Ranked):
+            raise ValueError(
+                "a candidate's result is not saved yet" if isinstance(ranking, Waiting) else ranking.text()
+            )
+        pin, _ = ranking.candidates[ranking.winner]
+        success = self.view.read_receipt(pin.receipt)
+        assert success.continuation is not None
+        return success.request.id, ((success.continuation.clock.completed_updates, pin.model.content.sha256),)
 
 
 def compare_pinned_checkpoint(root: Path, receipt: Success, binding: dict) -> InputDifference | None:
     """Compare scientific values from an already authenticated Host selection."""
-    if "terminal" in binding:
+    if "terminal" in binding and "best_rank" not in binding:
         return None  # Ordinary product comparison uses the pinned terminal receipt.
     store = ImmutableArtifactBlobProvider(root)
     for role, members in receipt.inputs.items():
         for bound in members:
             if (before := bound_updates(store, bound)) is None:
                 continue
-            if "held" in binding:
+            if "terminal" in binding:
+                winner = TerminalTrainSubject.model_validate(binding["terminal"])
+                success = read_success_object(winner.receipt, store.get_object)
+                assert success.continuation is not None
+                selected = success.request.id, (
+                    (success.continuation.clock.completed_updates, winner.model.content.sha256),
+                )
+            elif "held" in binding:
                 pin = HeldTrainSubject.model_validate(binding["held"])
                 selected = pin.producer.id, tuple(
                     (manifest.clock.completed_updates, model_product(manifest).content.sha256)
@@ -226,9 +168,6 @@ def compare_pinned_checkpoint(root: Path, receipt: Success, binding: dict) -> In
                     (member.checkpoint_model.publication.pointer.completed_updates, member.content.sha256)
                     for member in members
                 )
-            elif "best_rank" in binding:
-                completion = binding["completion"]
-                selected = completion["request_id"], (_native_model(root, completion),)
             else:
                 selection = binding["checkpoint_selection"]
                 publications = selection["members"]

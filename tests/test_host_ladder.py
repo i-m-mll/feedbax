@@ -188,3 +188,25 @@ def test_a_reuse_of_a_collected_attempt_keeps_its_reservation(tmp_path):
         assert (reused["state"], reused["outcome"]["retained_attempt"]) == ("reused", ORDINARY_EVALUATE)
         assert [tuple(row) for row in host.db.execute("SELECT attempt FROM deferred_reuses WHERE job='reused'")] == [(ORDINARY_EVALUATE,)]
         assert host.db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_a_continuation_in_the_new_launch_form_of_an_old_form_attempt_is_read_at_each_update(tmp_path):
+    """Caught: export and live placement refusing a Train lineage whose continuation was launched in the form without
+    `spec` while the attempt it resumes was launched with it, as a continuation that changed its bound input."""
+    import json
+
+    from feedbax.persistence.checkpoint_selection import CheckpointSelection
+
+    database = _restored(tmp_path)
+    host = Store(database)
+    with closing(host.db):
+        launch = json.loads(host.get(RESUMED)["launch"])
+        del launch["payload"]["spec"]
+        with host.db:
+            host.db.execute("UPDATE jobs SET launch=? WHERE id=?", (json.dumps(launch), RESUMED))
+        root = tmp_path / "projects/ladder/results"
+        for update, attempt in ((6, PRODUCER), (8, RESUMED)):
+            exported = host.checkpoint_for_export(job_id=RESUMED, project=PROJECT, manifest_root=str(root), update=update)
+            assert exported["checkpoint_root"] == str(root / "checkpoints" / attempt)
+        bound = host._completion_candidate(PRODUCER, CheckpointSelection((6, 8), False), tip=RESUMED).binding
+        assert [member["producer_job_id"] for member in bound["checkpoint_selection"]["members"]] == [PRODUCER, RESUMED]

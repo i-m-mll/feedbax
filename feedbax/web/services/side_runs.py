@@ -256,11 +256,11 @@ class SideRuns:
             ))
         return shown
 
-    def promote(self, project_id: str, record_id: str) -> StudioSideRunPromoted:
-        """Save the side run's edit on the step as it is now: a copy of its run. When the copy has the side run's
-        request, the side run is no longer listed; the copy names its result."""
+    def promote(self, project_id: str, record_id: str, *, revision: str | None = None) -> StudioSideRunPromoted:
+        """Save the side run's edit on the step as it is now, at ``revision`` when given: a copy of its run. When the
+        copy has the side run's request, the side run is no longer listed; the copy names its result."""
         record = self.record(project_id, record_id)
-        text = self.folders.read_authored_snapshot(project_id, revision=None)
+        text = self.folders.read_authored_snapshot(project_id, revision=revision)
         settled = self.folders.read_plan(project_id, revision=text.revision, steps=())
         variant = settled.plan.variants[0]
         settled = self.folders.read_plan(project_id, revision=text.revision, steps={(variant, record.step)})
@@ -281,7 +281,7 @@ class SideRuns:
             store, scope = self._store(project_id)
             self._remove(store, f"{scope}/{record.id}")
         return StudioSideRunPromoted(
-            revision=saved.revision, run={"variant": copy.variant, "step": copy.step, "row": copy.row}, kept=kept,
+            members=saved, run={"variant": copy.variant, "step": copy.step, "row": copy.row}, kept=kept,
         )
 
     def dismiss(self, project_id: str, record_id: str) -> None:

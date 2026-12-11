@@ -59,7 +59,7 @@ function projectOf(count: number) {
   };
   const snapshot: StudioProjectSnapshot = {
     variant_names: { base: { documents: {}, steps: Object.fromEntries(steps.map((step) => [step, step])) } },
-    report_values: {}, project_id: 'reach', revision, presentation_revision: hex(2), semantic_root: hex(3), presentation: null,
+    report_values: {}, project_id: 'reach', revision, presentation_revision: hex(2), presentation: null,
     declaration: { revision: hex(3), authored_revision: hex(3) }, file_revisions: [],
     project: { steps: Object.fromEntries(steps.map((step) => [step, { kind: 'train', label: step, base: { inline: {} } }])) },
   };

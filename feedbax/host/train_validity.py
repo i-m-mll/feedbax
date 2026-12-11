@@ -249,7 +249,7 @@ def _reprepare(
         canonical_request=CanonicalTrainRequestBinding(
             request=request.object, documents=request.documents, checkpoint=checkpoint, imported_model=imported_model,
             model=model, model_receipt=model_receipt, datasets=datasets,
-        ), produces=replay.checkpoint_catalog, dataset_inputs=dataset_inputs,
+        ), demanded=replay.checkpoint_catalog, dataset_inputs=dataset_inputs,
     )
     binding = resolve_training_request_binding(launch, registries=registries)
     producer = source_spec = None
