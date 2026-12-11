@@ -1,20 +1,20 @@
 """Named execution profiles and the placement of a particular attempt."""
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 from uuid import UUID
 
 from pydantic import ConfigDict, Field, JsonValue, TypeAdapter, model_validator
 
 from feedbax.contracts.base import StrictModel
+from feedbax.contracts.request_refs import RequestKind
 from feedbax.contracts.studio_refinements import validate_cross_field_refinements
 
 
 LOCAL_TARGET_ID = "local"
 TargetId = Annotated[str, Field(min_length=1, pattern=r"^\S+$")]
-TargetRunKind = Literal["train", "evaluate", "analyze", "render", "report", "synthesize"]
 OpeningStep = Literal["acquiring", "connecting", "copying", "installing", "starting_host"]
-SESSION_RUN_KINDS: frozenset[TargetRunKind] = frozenset({"train", "evaluate"})
-LOCAL_RUN_KINDS: tuple[TargetRunKind, ...] = ("train", "evaluate", "analyze", "render", "report", "synthesize")
+SESSION_RUN_KINDS: frozenset[RequestKind] = frozenset({"train", "evaluate"})
+LOCAL_RUN_KINDS: tuple[RequestKind, ...] = get_args(RequestKind)
 
 
 class TargetModel(StrictModel):
@@ -156,7 +156,7 @@ TargetAvailability = Annotated[
 
 class TargetOption(TargetModel):
     profile: TargetProfile
-    run_kinds: tuple[TargetRunKind, ...]
+    run_kinds: tuple[RequestKind, ...]
     availability: TargetAvailability
 
 

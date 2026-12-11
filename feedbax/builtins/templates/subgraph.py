@@ -2,7 +2,7 @@
 
 from pydantic import BaseModel, ConfigDict
 
-from feedbax.contracts.portable import ComponentOptions, GraphTemplate
+from feedbax.contracts.portable import GraphTemplate
 
 
 class _SubgraphConfig(BaseModel):
@@ -13,7 +13,6 @@ class Subgraph(GraphTemplate):
     """Editable nested graph container."""
 
     config = _SubgraphConfig
-    component_options = ComponentOptions(is_composite=True)
 
     @classmethod
     def expand(cls, config):

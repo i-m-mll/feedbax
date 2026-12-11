@@ -63,7 +63,7 @@ from feedbax.contracts.semantic_values import retained_model_address, semantic_k
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.contracts.trial_clock import TrialMeanSelection
 from feedbax.contracts.trial_record import StudioTrialReplayResponse, TrialReplayMean
-from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
+from feedbax.contracts.task_document import TaskSource, PythonTaskSelection, TaskDocument
 from feedbax.persistence.evaluation_trial_records import read_linear_state_track, read_trial_layout, read_trial_record
 from feedbax.persistence.checkpoint_selection import selected_coordinates
 from feedbax.persistence.best_selection import completion_score
@@ -196,7 +196,7 @@ def recorded_rollout_trials(binding: ResolvedRolloutBinding | None) -> tuple[str
 
 
 def verify_rollout_selection(
-    binding: ResolvedRolloutBinding | None, params: RolloutParameters, source_task: TaskDocument | PythonTaskSelection,
+    binding: ResolvedRolloutBinding | None, params: RolloutParameters, source_task: TaskSource,
 ) -> None:
     """Authenticate the record's selection against the exact request Task, without loading a plugin."""
     from feedbax.training.evaluation_variant import resolve_evaluation_task

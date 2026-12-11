@@ -191,7 +191,7 @@ def _muscle_force_graph(
     )
 
 
-from feedbax.contracts.portable import GraphTemplate, ComponentOptions, expansion_configuration
+from feedbax.contracts.portable import GraphTemplate, expansion_configuration
 
 
 _PRESENTATION_SOURCES = (
@@ -215,11 +215,7 @@ class Arm6MuscleRigidTendon(GraphTemplate):
     )
     component_sources = _PRESENTATION_SOURCES
     config = expansion_configuration(arm_6muscle_rigid_tendon_graph, exclude=("geometry",))
-    component_options = ComponentOptions(
-        is_composite=True,
-        template_id="feedbax.templates.mechanics.arm_6muscle_rigid_tendon",
-        template_kind="executable",
-    )
+    template_id = "feedbax.templates.mechanics.arm_6muscle_rigid_tendon"
 
     @classmethod
     def expand(cls, config):
@@ -236,11 +232,7 @@ class PointMass8MuscleRelu(GraphTemplate):
     )
     component_sources = _PRESENTATION_SOURCES
     config = expansion_configuration(point_mass_8muscle_relu_graph)
-    component_options = ComponentOptions(
-        is_composite=True,
-        template_id="feedbax.templates.mechanics.point_mass_8muscle_relu",
-        template_kind="executable",
-    )
+    template_id = "feedbax.templates.mechanics.point_mass_8muscle_relu"
 
     @classmethod
     def expand(cls, config):

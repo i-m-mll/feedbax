@@ -21,7 +21,7 @@ from feedbax.contracts.project import (
     SetDocumentValue, SetProjectValue, StepBase,
     apply_differences,
     apply_document_edit, based_on, diff,
-    document_edit_value, json_pointer_parts, member_name, same_json, set_field_changes, step_set_fields,
+    document_edit_value, json_pointer_parts, member_name, same_json, set_field_changes, step_set_fields, value_at,
 )
 from feedbax.contracts.project_inputs import ObjectiveDocumentReference, SweepExceptionTerms, TaskDocumentReference
 from feedbax.planner.project_plan import RunKey
@@ -135,7 +135,7 @@ def set_fields_file(project: Project, step: str, fields: Mapping[str, TrialSetFi
             patches.append(RemoveProjectValue(op="remove", path=at))
         else:
             assert isinstance(difference, SetDocumentValue)
-            stored = _member(raw["set_fields"], json_pointer_parts(path)) is not _ABSENT
+            stored = value_at(raw["set_fields"], json_pointer_parts(path))[0]
             patches.append(SetProjectValue(op="replace" if stored else "add", path=at, value=difference.value))
     return StudioProjectFilePatch(address=address, patches=patches)
 
@@ -192,7 +192,7 @@ def source_value_file(project: Project, origin: ValueSource, before, after) -> S
         location = parts
     else:
         return None
-    if not _holds(raw, location):
+    if not value_at(raw, location)[0]:
         return None
     value = raw
     for part in location:
@@ -560,7 +560,7 @@ class _Store:
                 OverridePatch(path=".".join(("documents", name, "payload", *json_pointer_parts(edit.path))), op="remove")
                 if isinstance(edit, RemoveProjectValue) else OverridePatch(
                     path=".".join(("documents", name, "payload", *json_pointer_parts(edit.path))),
-                    op="replace" if _holds(before, json_pointer_parts(edit.path)) else "add", value=edit.value,
+                    op="replace" if value_at(before, json_pointer_parts(edit.path))[0] else "add", value=edit.value,
                 )
                 for name, (before, after) in stores.written.items()
                 for edit in content_edits(before, after, dotted=True)
@@ -738,7 +738,7 @@ def _as_default(project: Project, path: str, write: Any, *, regions: StoredRegio
     else:
         return False
     rest = parts[4:] if parts[0] == "steps" else parts[3:]
-    present = _holds(content, rest)
+    present = value_at(content, rest)[0]
     if write.get("op") == "remove":
         return not present
     if not present:
@@ -803,7 +803,7 @@ def content_edits(
         replacement = next((parts[:index] for index in range(len(parts) + 1) if parts[:index] in whole), None)
         if replacement is not None:
             if replacement not in written:
-                edits.append(SetProjectValue(op="replace", path=pointer(replacement), value=_member(after, replacement)))
+                edits.append(SetProjectValue(op="replace", path=pointer(replacement), value=value_at(after, replacement)[1]))
                 written.add(replacement)
         elif isinstance(difference, OrderDocumentMembers):
             edits.append(OrderProjectValue(op="order", path=path, order=difference.order))
@@ -865,20 +865,10 @@ def base_value_edits(
     )
     edits: list[DocumentEdit] = []
     for path in paths:
-        value: Any = base
-        for part in json_pointer_parts(path):
-            if isinstance(value, dict):
-                value = value.get(part, _ABSENT)
-            elif isinstance(value, list) and part.isdigit() and int(part) < len(value):
-                value = value[int(part)]
-            else:
-                value = _ABSENT
-        edits.append(RemoveProjectValue(op="remove", path=path) if value is _ABSENT
-                     else SetProjectValue(op="replace", path=path, value=value))
+        found, value = value_at(base, json_pointer_parts(path))
+        edits.append(SetProjectValue(op="replace", path=path, value=value) if found
+                     else RemoveProjectValue(op="remove", path=path))
     return edits
-
-
-_ABSENT = object()
 
 
 def evaluation_document_write(
@@ -917,17 +907,6 @@ def evaluation_document_write(
     )
 
 
-def _holds(payload: Any, parts: Sequence[str]) -> bool:
-    for part in parts:
-        if isinstance(payload, dict) and part in payload:
-            payload = payload[part]
-        elif isinstance(payload, list) and part.isdigit() and int(part) < len(payload):
-            payload = payload[int(part)]
-        else:
-            return False
-    return True
-
-
 def _in_form_of(before: Payload, after: Payload, reference: Payload | None = None) -> Payload:
     """``after``, a normalized Model, spelled as ``before`` wherever the two mean the same Model.
 
@@ -962,17 +941,13 @@ def _in_form_of(before: Payload, after: Payload, reference: Payload | None = Non
         return result
     spelled = deepcopy(result)
     for parts in lacked:
-        if (member := _member(reference, parts)) is not _ABSENT:
-            _member(spelled, parts[:-1])[parts[-1]] = deepcopy(member)
+        found, member = value_at(reference, parts)
+        if found:
+            value_at(spelled, parts[:-1])[1][parts[-1]] = deepcopy(member)
     return result if diff(normalized(spelled), normalized(result), keyed_collection=model_keyed_collection) else spelled
 
 
-def _member(payload: Any, parts: Sequence[str]) -> Any:
-    for part in parts:
-        if not isinstance(payload, dict) or part not in payload:
-            return _ABSENT
-        payload = payload[part]
-    return payload
+_ABSENT = object()
 
 
 def model_content_edits(
@@ -983,28 +958,28 @@ def model_content_edits(
         parts = json_pointer_parts(path)
         if (
             isinstance(change, SetDocumentValue) and change.value is False and parts[-3:-2] == ("components",)
-            and parts[-1] == "exposed" and (base is None or _member(base, parts) is _ABSENT)
+            and parts[-1] == "exposed" and (base is None or not value_at(base, parts)[0])
         ):
             # A member that is not exposed stores no exposure.
-            del _member(target, parts[:-1])["exposed"]
+            del value_at(target, parts[:-1])[1]["exposed"]
     if base is not None:
         restored = [
             parts for path, change in diff(before, target).items()
             if isinstance(change, SetDocumentValue)
             and (parts := json_pointer_parts(path))[-4:-3] == ("components",)
             and parts[-2:-1] == ("fields",)
-            and _member(base, parts) is _ABSENT
+            and not value_at(base, parts)[0]
         ]
         if restored:
             canonical = stored_project_value(
                 StoredModelDocument.model_validate(target), registries=regions,
             )
             for parts in restored:
-                if _member(canonical, parts) is _ABSENT:
-                    fields = _member(target, parts[:-1])
+                if not value_at(canonical, parts)[0]:
+                    fields = value_at(target, parts[:-1])[1]
                     del fields[parts[-1]]
-                    if not fields and _member(base, parts[:-1]) is _ABSENT:
-                        del _member(target, parts[:-2])["fields"]
+                    if not fields and not value_at(base, parts[:-1])[0]:
+                        del value_at(target, parts[:-2])[1]["fields"]
     return content_edits(before, target, schema_id=STORED_MODEL_DOCUMENT_SCHEMA_ID)
 
 
@@ -1372,7 +1347,7 @@ def _value_patches(base: Payload, document: str, differences: Differences) -> di
     """``differences`` of ``document``'s composed content ``base`` as sweep patches into its payload."""
     return {
         _payload_target(document, path): (
-            {"op": "replace" if _holds(base, json_pointer_parts(path)) else "add", "value": record.value}
+            {"op": "replace" if value_at(base, json_pointer_parts(path))[0] else "add", "value": record.value}
             if isinstance(record, SetDocumentValue) else {"op": "remove"}
         )
         for path, record in differences.items()
@@ -1408,7 +1383,7 @@ def scoped_model_store(
             OverridePatch(path=_payload_target(document, path), op="remove") if isinstance(record, RemoveDocumentValue)
             else OverridePatch(
                 path=_payload_target(document, path), value=record.value,
-                op="replace" if _holds(row.content, json_pointer_parts(path)) else "add",
+                op="replace" if value_at(row.content, json_pointer_parts(path))[0] else "add",
             )
             for path, record in delta.items()
         ]

@@ -4,7 +4,7 @@ from pydantic import PositiveInt
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
-from feedbax.contracts.portable import ComponentOptions, GraphTemplate
+from feedbax.contracts.portable import GraphTemplate
 
 
 class HistoryControllerSettings(StrictModel):
@@ -49,11 +49,7 @@ class HistoryController(GraphTemplate):
         "deviation": "Measurement deviation",
         "command": "Command",
     }
-    component_options = ComponentOptions(
-        is_composite=True,
-        template_id="feedbax.templates.history_controller",
-        template_kind="executable",
-    )
+    template_id = "feedbax.templates.history_controller"
 
     @classmethod
     def expand(cls, config: HistoryControllerSettings) -> GraphSpec:

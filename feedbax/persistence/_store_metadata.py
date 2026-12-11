@@ -1,18 +1,10 @@
 """Atomic writes for mutable metadata under the project store lock."""
 
-import os
 import stat
-import uuid
 from collections.abc import Callable
 from pathlib import Path
 
-
-def sync_directory(path: Path) -> None:
-    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
+from feedbax._atomic import sync_directory, write_bytes_atomic
 
 
 def ensure_store_directory(
@@ -44,25 +36,4 @@ def write_store_metadata(
     error_factory: Callable[[str], Exception],
 ) -> None:
     ensure_store_directory(root, path.parent, error_factory=error_factory)
-    temporary = path.parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
-    descriptor: int | None = None
-    try:
-        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        view = memoryview(data)
-        while view:
-            written = os.write(descriptor, view)
-            if written <= 0:
-                raise error_factory("store metadata write made no progress")
-            view = view[written:]
-        os.fsync(descriptor)
-        os.close(descriptor)
-        descriptor = None
-        os.replace(temporary, path)
-        sync_directory(path.parent)
-    finally:
-        if descriptor is not None:
-            os.close(descriptor)
-        try:
-            temporary.unlink()
-        except FileNotFoundError:
-            pass
+    write_bytes_atomic(path, data)

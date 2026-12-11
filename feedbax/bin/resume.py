@@ -5,15 +5,13 @@ from __future__ import annotations
 import argparse
 from uuid import uuid4
 
-from .project_commands import CommandBackend, CommandOutput
+from .project_commands import CommandBackend, CommandOutput, project_failures
 
 
 def resume_saved_project(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
     from feedbax.contracts.jobs import StudioSubmissionActor
-    from feedbax.contracts.project_io import ProjectReadError
     from feedbax.host import HostError
     from feedbax.jobs import JobConflict, JobNotFound
-    from feedbax.project_folder import ProjectFolderInvalid
     from feedbax.web.services.project_plan import saved_step_guards
     from .project_plan import _address
     from .run import select_runs
@@ -24,7 +22,7 @@ def resume_saved_project(args: argparse.Namespace, output: CommandOutput, backen
     )
     try:
         view = backend.read_project(args.project_dir, args.runs, status=output.status)
-    except (HostError, OSError, ProjectFolderInvalid, ProjectReadError) as error:
+    except project_failures() as error:
         output.failure(error, path=args.project_dir)
         return 2
     plan = view.settled.plan

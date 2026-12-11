@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from feedbax.contracts.expression_values import Level, ScopedValue
 from feedbax.contracts.model_document import ModelDocument, SignalInput
-from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
+from feedbax.contracts.task_document import TaskSource, PythonTaskSelection, TaskDocument
 from feedbax.contracts.trial_bindings import selected_signal_id
 from feedbax.execution.trial_resolution import resolve_python_task
 
@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 
 def model_task_signals(
-    source: TaskDocument | PythonTaskSelection | None, python_tasks: PythonTaskRegistry,
+    source: TaskSource | None, python_tasks: PythonTaskRegistry,
 ) -> tuple[ScopedValue, ...]:
     if isinstance(source, PythonTaskSelection):
         template = resolve_python_task(source, python_tasks)

@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from feedbax.component_registry import ComponentRegistry
     from feedbax.contracts.graph import GraphSpec
     from feedbax.contracts.objective_document import ObjectiveDocument
-    from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
+    from feedbax.contracts.task_document import TaskSource
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.application.bundle import ApplicationRegistryBundle
     from feedbax.runtime.graph import Graph
@@ -201,7 +201,7 @@ def reconstruct_model(
 
 def prepare_model_task(
     source: ModelSource,
-    task: TaskDocument | PythonTaskSelection,
+    task: TaskSource,
     *,
     registry: ApplicationRegistryBundle,
     artifacts: ImmutableArtifactBlobProvider,

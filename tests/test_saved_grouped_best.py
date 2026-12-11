@@ -11,7 +11,7 @@ from feedbax.contracts.jobs import JobReceipt
 from feedbax.contracts.manifest import canonical_manifest_path
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import ElementChange, PlanRequests, RunKey, compile_project, diff_plan_requests
-from feedbax.planner.project_plan_io import dump_plan_requests, load_plan_requests
+from feedbax.planner.plan_requests import dump_plan_requests, load_plan_requests
 from feedbax.contracts.project_sources import ValueSource
 from feedbax.contracts.request_identity import decode_request, encode_request
 from feedbax.contracts.request_refs import BestRank, ProductRef

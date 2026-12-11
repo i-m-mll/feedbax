@@ -34,14 +34,9 @@ from feedbax.contracts.canonical_json import CANONICAL_JSON_V1
 CANONICAL_PIN_ALGORITHM = CANONICAL_JSON_V1
 
 
-def canonical_bytes(value: Any) -> bytes:
-    """Return the canonical serialization every content pin is computed over."""
-    return canonical_json_bytes(value)
-
-
 def canonical_sha256(value: Any) -> str:
     """Return the canonical sha256 content hash of ``value``."""
-    return sha256_bytes(canonical_bytes(value))
+    return sha256_bytes(canonical_json_bytes(value))
 
 
 def emit_text(value: Any) -> str:
@@ -60,7 +55,6 @@ def content_pin(ref: str, value: Any) -> dict[str, str]:
 
 __all__ = [
     "CANONICAL_PIN_ALGORITHM",
-    "canonical_bytes",
     "canonical_sha256",
     "content_pin",
     "emit_text",

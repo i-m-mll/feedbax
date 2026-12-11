@@ -32,7 +32,7 @@ from feedbax.contracts.worker_environment import FORWARDED_KEYS
 from feedbax.contracts.code_validity import AttemptProvenance
 from feedbax.contracts.execution_target import (
     LOCAL_TARGET, AttemptTarget, ExecutionTargets,
-    SessionTarget, TargetRunKind, attempt_target,
+    SessionTarget, attempt_target,
 )
 from feedbax.contracts.intent_diff import first_request_change
 from feedbax.contracts.jobs import (
@@ -80,7 +80,8 @@ from feedbax.contracts.effective_success import (
     EvaluationSubjectValue, ExcludedProduct, HeldTrainSubject, MetricExclusion, NotKeptProduct, TerminalTrainSubject,
 )
 from feedbax.contracts.request_refs import (
-    BatchMember, BatchSetMember, BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, RequestId, UpdateSeriesMember,
+    BatchMember, BatchSetMember, BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, RequestId, RequestKind,
+    UpdateSeriesMember,
     is_synthesized_model_product,
 )
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec, EvaluationRequestSpec
@@ -759,7 +760,7 @@ class JobService(PlanJobReader):
         self._launch_lock = Lock()
         self._accepting = True
 
-    def execution_targets(self, kinds: Sequence[TargetRunKind] = ()) -> ExecutionTargets:
+    def execution_targets(self, kinds: Sequence[RequestKind] = ()) -> ExecutionTargets:
         return self.targets.catalog(kinds=kinds, session_submission=False)
 
     def admit_plan(

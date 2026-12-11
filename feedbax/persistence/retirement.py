@@ -41,7 +41,7 @@ from feedbax.contracts.store_closure import (
 )
 from feedbax.contracts.strict_json import StrictJsonError, strict_json_loads
 from feedbax import phases
-from feedbax.persistence._store_metadata import sync_directory
+from feedbax._atomic import sync_directory
 from feedbax.persistence.artifact_custody import (
     ImmutableArtifactBlobProvider, _encode_store_document, content_object_relative_path,
 )

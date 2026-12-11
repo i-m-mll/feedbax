@@ -18,7 +18,7 @@ from feedbax.contracts.project_sweep import model_field_path
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import load_text_project
 from feedbax.planner.project_plan import PlanRequests, ProjectPlanMemo, RunKey, compile_project
-from feedbax.planner.project_plan_io import dump_plan_requests, load_plan_requests
+from feedbax.planner.plan_requests import dump_plan_requests, load_plan_requests
 from feedbax.contracts.request_identity import decode_request, encode_request
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
 from feedbax.contracts.training_document import TRAINING_DOCUMENT_SCHEMA_ID

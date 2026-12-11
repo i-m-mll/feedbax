@@ -6,25 +6,12 @@ import json
 import os
 from pathlib import Path
 import stat
-import tempfile
+
+from feedbax._atomic import write_bytes_atomic
 
 
 def write_private_json(path: Path, value: object) -> None:
-    fd, filename = tempfile.mkstemp(prefix=".write-", dir=path.parent)
-    temporary = Path(filename)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(value, stream, separators=(",", ":"))
-            stream.flush()
-            os.fsync(stream.fileno())
-        temporary.replace(path)
-        directory = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
-    finally:
-        temporary.unlink(missing_ok=True)
+    write_bytes_atomic(path, json.dumps(value, separators=(",", ":")).encode())
 
 
 def read_private_json(path: Path, *, max_bytes: int = 8192) -> dict:

@@ -47,7 +47,7 @@ from feedbax.contracts.stored_model import (
 )
 from feedbax.contracts.project import (
     BasedDocument, Document, DocumentEdit, LoadedModelDocument, OrderDocumentMembers, OrderProjectValue, Project, RootDocument, Sha256,
-    apply_document_edit, diff, json_pointer_parts, member_name,
+    apply_document_edit, diff, json_pointer_parts, member_name, value_at,
 )
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.project_storage import (
@@ -241,7 +241,7 @@ def _model_sweep_changes(
             return path
         old = ModelAddress.at_stored_path(parts[3:])
         new = old.relocated(moves)
-        if _model_path_present(before_payload, parts[3:]) and not _model_path_present(after_payload, new.stored_path()):
+        if value_at(before_payload, parts[3:])[0] and not value_at(after_payload, new.stored_path())[0]:
             mark_missing(old, at, step)
             return path
         return ".".join((*parts[:3], *new.stored_path())) if new != old else path
@@ -302,17 +302,6 @@ def _model_sweep_changes(
             if row is not None and (changes := patches_at(row.model_dump(mode="json", exclude_unset=True), (), None)):
                 files.append(StudioProjectFilePatch(address=AuthoredFileAddress(kind="variant", id=name), patches=changes))
     return files, problems
-
-
-def _model_path_present(value, path):
-    for part in path:
-        if isinstance(value, dict) and part in value:
-            value = value[part]
-        elif isinstance(value, list) and part.isdecimal() and int(part) < len(value):
-            value = value[int(part)]
-        else:
-            return False
-    return True
 
 
 def model_edit_source(

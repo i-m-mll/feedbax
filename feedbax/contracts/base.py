@@ -15,24 +15,10 @@ from feedbax._frozen_json import freeze_json
 
 from feedbax.contracts.canonical_json import canonical_json_v1_bytes
 
-try:
-    from importlib.metadata import PackageNotFoundError, version
-except ImportError:  # pragma: no cover - Python 3.12 always has importlib.metadata.
-    PackageNotFoundError = Exception  # type: ignore[assignment]
-    version = None  # type: ignore[assignment]
 
 
 DEFAULT_MANIFEST_ROOT_ENV = "FEEDBAX_RUNS_DIR"
 
-
-def feedbax_version() -> str:
-    """Return the installed Feedbax package version, or a useful local fallback."""
-    if version is None:
-        return "unknown"
-    try:
-        return version("feedbax")
-    except PackageNotFoundError:
-        return "unknown"
 
 
 def utc_now() -> datetime:

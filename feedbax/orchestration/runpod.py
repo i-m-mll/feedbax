@@ -7,7 +7,6 @@ import os
 import re
 import signal
 import subprocess
-import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -16,6 +15,7 @@ from typing import Any, Literal, Protocol
 
 import httpx
 
+from feedbax._atomic import write_bytes_atomic
 from feedbax.contracts.strict_json import strict_json_loads
 
 
@@ -264,15 +264,7 @@ class SubprocessRunPodTransport:
         ):
             raise RunPodDriverError("missing or invalid boot SSH host pin")
         endpoint = host if port == 22 else f"[{host}]:{port}"
-        path = Path(self.ssh_known_hosts_path)
-        with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as stream:
-            temporary = Path(stream.name)
-            try:
-                stream.write(f"{endpoint} {public}\n")
-                stream.flush()
-                os.replace(temporary, path)
-            finally:
-                temporary.unlink(missing_ok=True)
+        write_bytes_atomic(Path(self.ssh_known_hosts_path), f"{endpoint} {public}\n".encode())
 
 
 RUNPOD_DEAD_STATUSES = frozenset({"EXITED", "TERMINATED", "FAILED", "ERROR"})

@@ -14,7 +14,7 @@ from feedbax.contracts.base import validation_failures
 from feedbax.contracts.identity import content_key
 from feedbax.contracts.expression_values import Problem
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
-from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
+from feedbax.contracts.task_document import TaskSource, TaskDocument
 from feedbax.contracts.model_attachment import is_generated_attachment_node, is_trial_binding
 from feedbax.contracts.matrix_core import apply_override_patch_in_place
 from feedbax.contracts.project_sources import pointer
@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from feedbax.component_registry import ComponentRegistry
 
 
-_MANAGED_TASK = TypeAdapter(TaskDocument | PythonTaskSelection)
+_MANAGED_TASK = TypeAdapter(TaskSource)
 
 
 @dataclass(frozen=True)
@@ -35,7 +35,7 @@ class EvaluationVariant:
     """A source graph and Task with an Evaluate's variation applied: shared by every row that applies it, so read-only."""
 
     graph: GraphSpec
-    task: TaskDocument | PythonTaskSelection
+    task: TaskSource
     source_overrides: Mapping[str, float]
     edit_origins: Mapping[tuple[str, ...], str] = field(compare=False)
 
@@ -133,8 +133,8 @@ def _edit_task(task, patch, path, origins):
 
 
 def resolve_evaluation_task(
-    task: TaskDocument | PythonTaskSelection, patches: VariationEdits,
-) -> TaskDocument | PythonTaskSelection:
+    task: TaskSource, patches: VariationEdits,
+) -> TaskSource:
     """Apply the Task's part of a rollout variation independently of graph resolution."""
     origins = {}
     for path, patch in authored_variation(patches):
@@ -152,7 +152,7 @@ Task, and key them by identity."""
 
 
 def resolve_evaluation_variant(
-    graph: GraphSpec, task: TaskDocument | PythonTaskSelection, patches: VariationEdits,
+    graph: GraphSpec, task: TaskSource, patches: VariationEdits,
     *, components: ComponentRegistry,
 ) -> EvaluationVariant:
     """Apply the existing project patch grammar with a bounded compatibility policy, once for each distinct input."""
@@ -164,7 +164,7 @@ def resolve_evaluation_variant(
 
 
 def _resolve_evaluation_variant(
-    graph: GraphSpec, task: TaskDocument | PythonTaskSelection, patches: VariationEdits,
+    graph: GraphSpec, task: TaskSource, patches: VariationEdits,
     *, components: ComponentRegistry,
 ) -> EvaluationVariant:
     graph_payload, wire_ids = _addressable_graph(graph)

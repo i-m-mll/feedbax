@@ -30,10 +30,10 @@ from feedbax.contracts.base import (
     StrictModel,
     canonical_json_bytes,
     default_manifest_root,
-    feedbax_version,
     sha256_bytes,
     utc_now,
 )
+from feedbax import __version__
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.artifact_custody import ContentObjectRef
 
@@ -92,7 +92,7 @@ class BaseManifest(StrictModel):
     schema_version: str = SCHEMA_VERSION
     id: str
     created_at: datetime = Field(default_factory=utc_now)
-    feedbax_version: str = Field(default_factory=feedbax_version)
+    feedbax_version: str = __version__
     provider_version: str = PROVIDER_VERSION
     status: Optional[ManifestStatus] = None
     provenance: Provenance = Field(default_factory=Provenance)

@@ -3417,6 +3417,8 @@ export type StepRuns = {
   "kind": "step";
 };
 
+export type StopMode = "checkpoint" | "force";
+
 export type StoreKind = "all_readers" | "selected_readers" | "sweep_value" | "set_entry" | "row_exception" | "variant" | "other_runs" | "whole_step";
 
 export type StoreTransferProgress = {
@@ -4514,7 +4516,7 @@ export type StudioJobStopItem = {
 
 export type StudioJobStopRequest = {
   "job_ids": Array<string>;
-  "mode": "checkpoint" | "force";
+  "mode": StopMode;
 };
 
 export type StudioJobSubmission = {
@@ -6491,7 +6493,7 @@ export type TapUIState = {
 
 export type TargetOption = {
   "profile": LocalTargetProfile | SessionTargetProfile;
-  "run_kinds": Array<"train" | "evaluate" | "analyze" | "render" | "report" | "synthesize">;
+  "run_kinds": Array<"train" | "synthesize" | "evaluate" | "analyze" | "render" | "report">;
   "availability": ReadyTarget | OffTarget | UnreachableTarget | NoAccountTarget;
 };
 
@@ -12160,6 +12162,10 @@ export const StepRunsSchema: z.ZodType<StepRuns> = z.lazy(() =>
   }).strict()
 );
 
+export const StopModeSchema: z.ZodType<StopMode> = z.lazy(() =>
+  z.union([z.literal("checkpoint"), z.literal("force")])
+);
+
 export const StoreKindSchema: z.ZodType<StoreKind> = z.lazy(() =>
   z.union([z.literal("all_readers"), z.literal("selected_readers"), z.literal("sweep_value"), z.literal("set_entry"), z.literal("row_exception"), z.literal("variant"), z.literal("other_runs"), z.literal("whole_step")])
 );
@@ -13622,7 +13628,7 @@ export const StudioJobStopItemSchema: z.ZodType<StudioJobStopItem> = z.lazy(() =
 export const StudioJobStopRequestSchema: z.ZodType<StudioJobStopRequest> = z.lazy(() =>
   z.object({
     "job_ids": z.array(z.string()).min(1),
-    "mode": z.union([z.literal("checkpoint"), z.literal("force")]),
+    "mode": StopModeSchema,
   }).strict()
 );
 
@@ -16137,7 +16143,7 @@ export const TapUIStateSchema: z.ZodType<TapUIState> = z.lazy(() =>
 export const TargetOptionSchema: z.ZodType<TargetOption> = z.lazy(() =>
   z.object({
     "profile": z.union([LocalTargetProfileSchema, SessionTargetProfileSchema]),
-    "run_kinds": z.array(z.union([z.literal("train"), z.literal("evaluate"), z.literal("analyze"), z.literal("render"), z.literal("report"), z.literal("synthesize")])),
+    "run_kinds": z.array(z.union([z.literal("train"), z.literal("synthesize"), z.literal("evaluate"), z.literal("analyze"), z.literal("render"), z.literal("report")])),
     "availability": z.union([ReadyTargetSchema, OffTargetSchema, UnreachableTargetSchema, NoAccountTargetSchema]),
   }).strict()
 );
@@ -17497,6 +17503,7 @@ export interface ContractTypeMap {
   StepPresentation: StepPresentation;
   StepReference: StepReference;
   StepRuns: StepRuns;
+  StopMode: StopMode;
   StoreKind: StoreKind;
   StoreTransferProgress: StoreTransferProgress;
   StoredAddressedMembers_StoredMemberKey_: StoredAddressedMembers_StoredMemberKey_;
@@ -18598,6 +18605,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StepPresentation: StepPresentationSchema,
   StepReference: StepReferenceSchema,
   StepRuns: StepRunsSchema,
+  StopMode: StopModeSchema,
   StoreKind: StoreKindSchema,
   StoreTransferProgress: StoreTransferProgressSchema,
   StoredAddressedMembers_StoredMemberKey_: StoredAddressedMembers_StoredMemberKey_Schema,

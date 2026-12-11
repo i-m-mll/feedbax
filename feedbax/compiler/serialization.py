@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from dataclasses import replace
 from hashlib import sha256
-import json
 from typing import Any, Mapping, Sequence
 
 from jaxtyping import PRNGKeyArray
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.artifact_custody import ArtifactBlobProvider
+from feedbax.contracts.canonical_json import canonical_json_v1_bytes
 from feedbax.compiler.state_outputs import classify_state_outputs, has_state_sample_routes
 
 from feedbax.models.feedback import feedback_state_view
@@ -156,7 +156,7 @@ def _array_encoding_slot(
 
 
 def _serialized_value_digest(value: Any) -> bytes:
-    return sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).digest()
+    return sha256(canonical_json_v1_bytes(value)).digest()
 
 
 def _capture_authored_arrays(

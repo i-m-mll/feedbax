@@ -6,7 +6,7 @@ import argparse
 from collections.abc import Sequence
 from uuid import uuid4
 
-from .project_commands import CommandBackend, CommandOutput
+from .project_commands import CommandBackend, CommandOutput, project_failures
 
 
 def select_runs(plan, selectors: Sequence[str], output: CommandOutput) -> tuple[list, set[str]] | int:
@@ -82,11 +82,8 @@ def launch_side_run(args: argparse.Namespace, output: CommandOutput, backend: Co
     from pydantic import TypeAdapter, ValidationError
 
     from feedbax.contracts.jobs import StudioSubmissionActor
-    from feedbax.contracts.project_io import ProjectReadError
     from feedbax.contracts.side_run import SideRunPatches, StudioSideRunLaunched
-    from feedbax.host import HostError
-    from feedbax.jobs import JobConflict, RunsUnconfirmed
-    from feedbax.project_folder import ProjectFolderInvalid
+    from feedbax.jobs import RunsUnconfirmed
     from feedbax.web.services.side_runs import SideRunRefused
 
     if len(args.runs) != 1:
@@ -132,7 +129,7 @@ def launch_side_run(args: argparse.Namespace, output: CommandOutput, backend: Co
     except RunsUnconfirmed as error:
         output.error("runs_unconfirmed", f"{error}. Pass --start-long to start them.", path="/runs", address="/runs")
         return 2
-    except (HostError, JobConflict, OSError, ProjectFolderInvalid, ProjectReadError) as error:
+    except project_failures() as error:
         output.failure(error, path=args.project_dir)
         return 2
     backend.state.job_activity.advance()
@@ -155,10 +152,8 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput, backend: 
     if args.changes:
         return launch_side_run(args, output, backend)
     from feedbax.contracts.jobs import StudioSubmissionActor
-    from feedbax.contracts.project_io import ProjectReadError, project_declaration_name
-    from feedbax.host import HostError
-    from feedbax.jobs import JobConflict, RunsUnconfirmed
-    from feedbax.project_folder import ProjectFolderInvalid
+    from feedbax.contracts.project_io import project_declaration_name
+    from feedbax.jobs import RunsUnconfirmed
     from feedbax.web.services.project_plan import admit_run_selection
 
     try:
@@ -189,7 +184,7 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput, backend: 
     except RunsUnconfirmed as error:
         output.error("runs_unconfirmed", f"{error}. Pass --start-long to start them.", path="/runs", address="/runs")
         return 2
-    except (HostError, JobConflict, OSError, ProjectFolderInvalid, ProjectReadError) as error:
+    except project_failures() as error:
         output.failure(error, path=args.project_dir)
         return 2
     backend.state.job_activity.advance()

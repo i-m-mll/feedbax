@@ -144,6 +144,16 @@ class CommandBackend:
         return location.project_id
 
 
+def project_failures() -> tuple[type[Exception], ...]:
+    """What a command that reads a project and submits to its Host reports with `CommandOutput.failure`."""
+    from feedbax.contracts.project_io import ProjectReadError
+    from feedbax.host import HostError
+    from feedbax.jobs import JobConflict
+    from feedbax.project_folder import ProjectFolderInvalid
+
+    return HostError, JobConflict, OSError, ProjectFolderInvalid, ProjectReadError
+
+
 class CommandOutput:
     def __init__(
         self, command: str, *, json: bool, stdout: TextIO | None = None, stderr: TextIO | None = None,
