@@ -9,6 +9,7 @@ from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.training_document import TRAINING_DOCUMENT_SCHEMA_ID
 from feedbax.web.app import create_app
+from tests.support.project_files import changing
 
 
 _URL = "/api/projects/study"
@@ -27,11 +28,6 @@ def _budget_text(detail, path):
     assert path in detail
     assert "289 scalars" in detail and "256" in detail
     assert "rule" in detail and "content reference" in detail
-
-
-def _located_budget_problem(refusal, file, path):
-    assert refusal["at"]["file"].endswith(file)
-    _budget_text(refusal["detail"], path)
 
 
 @pytest.fixture
@@ -117,7 +113,10 @@ def test_untyped_document_settings_use_the_same_budget_on_patch_and_read(study):
     assert training.read_bytes() == saved
 
     raw["payload"]["settings"]["calibration"]["matrix"] = _matrix(17)
-    training.write_text(json.dumps(raw))
+    with changing(training):
+        training.write_text(json.dumps(raw))
     malformed = client.get(_URL)
     assert malformed.status_code == 422, malformed.text
-    _located_budget_problem(malformed.json()["refusals"][0], file, path)
+    (refusal,) = malformed.json()["refusals"]
+    assert refusal["code"] == "project_invalid"
+    _budget_problem(refusal["detail"], file, path)
