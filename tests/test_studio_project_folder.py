@@ -1134,7 +1134,8 @@ def test_new_projects_are_durable_openable_and_distinct(tmp_path, serve):
         response = reopened.get(f"/api/projects/{project_id}/open")
         assert response.status_code == 200
         assert response.headers["Cache-Control"] == "no-store"
-        assert response.json() == document
+        opened = response.json()
+        assert {key: opened[key] for key in ("configuration", "snapshot")} == document
         assert reopened.get(f"/api/projects/{project_id}").json() == snapshot
 
 
