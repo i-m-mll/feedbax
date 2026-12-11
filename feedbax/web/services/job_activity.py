@@ -118,6 +118,16 @@ class JobActivity:
             follower.close()
         self._subscription.close()
 
+    @property
+    def journal(self) -> Journal:
+        return self._journal
+
+    def following(self) -> bool:
+        """Whether every host event since a read of every row is in the journal, so that a reader that begins now
+        hears of each later one there. Asking starts nothing: a window's first read of its jobs starts following."""
+        with self._changed:
+            return self._loaded and self._error is None and not self._stopped
+
     def _await_loaded(self) -> None:
         if self._stopped:
             raise Refused(JobActivityStopped())

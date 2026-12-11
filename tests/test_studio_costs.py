@@ -25,7 +25,6 @@ from typing import Any
 from fastapi.testclient import TestClient
 import pytest
 
-from feedbax.feeds import Cursor
 from feedbax.analysis.operations import RegisteredOperation
 from feedbax.compiler.model_document import COMPLETED
 from feedbax.compiler.model_signals import model_wire_paths
@@ -1542,11 +1541,10 @@ def _visits(monkeypatch, *, parts: bool = True) -> Iterator[_Visits]:
 
 
 def _rechecked(
-    root: Path, steps: int, step: str, monkeypatch, *, calls: tuple[tuple[int, bool], ...], edits: int = 0,
+    root: Path, steps: int, step: str, monkeypatch, *, calls: tuple[bool, ...], edits: int = 0,
     visited: list[int] | None = None,
 ) -> tuple[set[tuple[str, str]], int, set[str], tuple[int, ...], object]:
-    """What the event stream's calls of `recheck` for a run of `step` do, each a Host cursor and whether readers are
-    checked too, after `edits` saved edits each shown: the steps they check, the Store objects they open, the
+    """What calls of `recheck` for a run of `step` do, each whether readers are checked too, after `edits` saved edits each shown: the steps they check, the Store objects they open, the
     revisions they read, the check number after each call, and the plan. ``visited`` counts the plan's parts, rows
     and elements the calls read before they hand the steps to the check."""
     from threading import Event
@@ -1583,12 +1581,12 @@ def _rechecked(
         with subscribed_steps(client.app.state.project_folders.step_events, [project], arrived.set) as events:
             with _opened(store, monkeypatch) as opened:
                 numbers = []
-                for cursor, readers in calls:
+                for readers in calls:
                     if visited is None:
-                        service.recheck(project, {request: Cursor("host", cursor)}, readers=readers)
+                        service.recheck(project, {request}, readers=readers)
                     else:
                         with _visits(monkeypatch) as visits, visits.counted():
-                            service.recheck(project, {request: Cursor("host", cursor)}, readers=readers)
+                            service.recheck(project, {request}, readers=readers)
                         visited[0] += visits.count
                     numbers.append(kept.check.number)
                 wait_until(lambda: not any(kept.check.draining for kept in sessions))
@@ -1600,35 +1598,151 @@ def _rechecked(
 
 
 def test_a_runs_report_checks_again_only_the_step_that_holds_it_whatever_the_project(tmp_path, monkeypatch):
-    """Caught: a running job's progress or phase checks again steps that do not hold its request, opens results that
-    grow with the project, or is checked again once for each connection that saw it."""
-    once = ((7, False), (7, False))
-    small = _rechecked(tmp_path / "small", SMALL, "train-0", monkeypatch, calls=once)
-    large = _rechecked(tmp_path / "large", LARGE, "train-0", monkeypatch, calls=once)
+    """Caught: a running job's progress or phase checks again steps that do not hold its request, or opens results
+    that grow with the project."""
+    small = _rechecked(tmp_path / "small", SMALL, "train-0", monkeypatch, calls=(False,))
+    large = _rechecked(tmp_path / "large", LARGE, "train-0", monkeypatch, calls=(False,))
     assert small[0] == large[0] == {("default", "train-0")}
     assert small[1] == large[1]
-    assert small[3][0] == small[3][1] and large[3][0] == large[3][1]
 
 
 def test_a_runs_report_reads_only_the_shown_revision_whatever_the_edits_before_it(tmp_path, monkeypatch):
     """Caught: a running job's report checks again every revision of the project ever shown since the backend
     started, so its cost grows with each saved edit."""
-    checked, _, revisions, _, _ = _rechecked(tmp_path, SMALL, "train-0", monkeypatch, calls=((7, False),), edits=2)
+    checked, _, revisions, _, _ = _rechecked(tmp_path, SMALL, "train-0", monkeypatch, calls=(False,), edits=2)
     assert checked == {("default", "train-0")} and len(revisions) == 1
 
 
 def test_a_publication_checks_again_the_step_that_holds_it_and_the_steps_that_read_it(tmp_path, monkeypatch):
     """Caught: a checkpoint's publication leaves a step that reads the Train, directly or through another step, with
-    the status it had before the checkpoint, or checks steps that do not read it; or, handed in after a later
-    report of the same run, is passed over; or finds the steps to check by walking every step of the plan."""
-    for calls in (((8, True),), ((9, False), (8, True))):
-        visited = [0]
-        checked, _, _, _, plan = _rechecked(
-            tmp_path / str(len(calls)), LARGE, "evaluate-0", monkeypatch, calls=calls, visited=visited,
+    the status it had before the checkpoint, or checks steps that do not read it; or finds the steps to check by
+    walking every step of the plan."""
+    visited = [0]
+    checked, _, _, _, plan = _rechecked(tmp_path, LARGE, "evaluate-0", monkeypatch, calls=(True,), visited=visited)
+    assert checked == {at for at in plan.steps if ("default", "evaluate-0") in plan.closure(at)}
+    assert ("default", "report-0") in checked and len(checked) < len(plan.steps)
+    assert visited[0] <= len(checked), (visited[0], len(checked))
+
+
+def _host_event(client: TestClient, project: str, request: str, kind: str) -> None:
+    """Append a Host event of ``kind`` for ``request`` to the backend's journal, as the job activity does."""
+    from feedbax.feeds import Cursor
+    from feedbax.jobs import ActivityEntry
+    from feedbax.web.services.job_activity import HostEvent
+
+    event = {"cursor": 1, "job_id": "job", "project": project, "request": request, "kind": kind, "data": {}, "time": 0.0}
+    client.app.state.journal.append(("job:job",), {"job:job": HostEvent(Cursor("host", 1), ActivityEntry(event, None))})
+
+
+def _edited(client: TestClient, revision: str, step: str, edit: int) -> str:
+    """Save a new label for ``step``, which changes no request id; the saved revision."""
+    edited = client.patch(URL, json={"revision": revision, "address": {"kind": "step", "id": step},
+                                      "patches": [{"op": "replace", "path": "/label", "value": f"Edit {edit}"}]})
+    assert edited.status_code == 200, edited.text
+    return edited.json()["revision"]
+
+
+def _terminal_rechecked(
+    root: Path, steps: int, edits: int, monkeypatch,
+) -> tuple[set[tuple[str, str]], ...]:
+    """What a terminal event of `evaluate-0`'s run, after `edits` saved edits each shown, checks again and admits,
+    the steps that hold or read that run, and those of them with runs. Every run read is taken as quick to run again."""
+    from feedbax.contracts.jobs import StudioPlanStepChecked
+    from feedbax.jobs import AutomaticRuns
+    from tests.support.checked_runs import requested_train_runs
+
+    with studio(root, steps) as (client, _, revision):
+        project = client.get(URL).json()["project_id"]
+        service = client.app.state.project_plan
+        requested_train_runs(client, project, revision)
+        for edit in range(edits):
+            revision = _edited(client, revision, "train-0", edit)
+            requested_train_runs(client, project, revision)
+        wait_until(lambda: _drained(client))
+        plan = client.app.state.project_folders.read_plan(project, revision=revision).plan
+        request = next(run.request_id for run in plan.runs if run.key.step == "evaluate-0")
+        expected = {at for at in plan.steps if ("default", "evaluate-0") in plan.closure(at)}
+        runnable = {at for at in expected if plan.runs_of([at])}
+        admitted: set[tuple[str, str]] = set()
+        monkeypatch.setattr(service.jobs, "choose_automatic_runs", lambda settled, attempts, reads, steps=None: (
+            AutomaticRuns(tuple(run.key for run in settled.plan.runs_of(steps)))
+        ))
+        monkeypatch.setattr(service.jobs, "admit_automatic", lambda folders, settled, runs: admitted.update(
+            (key.variant, key.step) for key in runs.keys
+        ))
+        number = service._shown[project].check.number
+        seen: set[tuple[str, str]] = set()
+        with subscribed_steps(client.app.state.project_folders.step_events, [project]) as events:
+
+            def checked() -> set[tuple[str, str]]:
+                seen.update(
+                    (event.step.variant, event.step.step_id) for event in events()
+                    if isinstance(event, StudioPlanStepChecked) and event.check > number
+                )
+                return seen
+
+            _host_event(client, project, request, "terminal")
+            wait_until(lambda: expected <= checked() and runnable <= admitted and _drained(client))
+            return checked(), admitted, expected, runnable
+
+
+def test_a_terminal_event_checks_again_and_admits_its_steps_and_their_readers_whatever_the_project_or_its_edits(
+    tmp_path, monkeypatch,
+):
+    """Caught: a job's terminal event makes the whole project be checked again, or checks again steps that neither
+    hold nor read its run, or admits no automatic run of those steps until a window reads its whole plan, or admits
+    runs of steps it did not check. Varies the rest of the project and the saved edits before it."""
+    for name, (steps, edits) in {"small": (SMALL, 0), "rest of the project": (LARGE, 0), "edits": (SMALL, 2)}.items():
+        checked, admitted, expected, runnable = _terminal_rechecked(
+            tmp_path / name.replace(" ", "-"), steps, edits, monkeypatch,
         )
-        assert checked == {at for at in plan.steps if ("default", "evaluate-0") in plan.closure(at)}
-        assert ("default", "report-0") in checked and len(checked) < len(plan.steps)
-        assert visited[0] <= len(calls) * len(checked), (visited[0], len(checked))
+        assert checked == expected and admitted == runnable, name
+        assert ("default", "report-0") in runnable, name
+
+
+def test_a_save_that_changes_no_request_reads_no_status_and_an_event_reads_only_those_it_names(
+    tmp_path, monkeypatch, inline_host,
+):
+    """Caught: a status is kept by compile session or revision, so each save reads the statuses of every row again
+    though no request changed; or a kept status outlives an event that changes it, or an event reads the statuses of
+    rows that neither hold nor read its run. Varies the rest of the project."""
+    from feedbax.jobs import PlanJobReader
+    from tests.support.checked_runs import requested_train_runs
+
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    read: list[str] = []
+    original = PlanJobReader.read_plan_attempts
+
+    def counted(self, *, requests, **kwargs):
+        read.extend(requests)
+        return original(self, requests=requests, **kwargs)
+
+    monkeypatch.setattr(PlanJobReader, "read_plan_attempts", counted)
+    for steps in (SMALL, LARGE):
+        with studio(tmp_path / str(steps), steps) as (client, _, revision):
+            project = client.get(URL).json()["project_id"]
+            assert client.get("/api/jobs", params={"project": project}).status_code == 200
+            requested_train_runs(client, project, revision)
+            wait_until(lambda: _drained(client))
+            assert read, steps
+            read.clear()
+            revision = _edited(client, revision, "train-0", 0)
+            requested_train_runs(client, project, revision)
+            wait_until(lambda: _drained(client))
+            assert read == [], steps
+            plan = client.app.state.project_folders.read_plan(project, revision=revision).plan
+            request = next(run.request_id for run in plan.runs if run.key.step == "evaluate-0")
+            closure = [at for at in plan.steps if ("default", "evaluate-0") in plan.closure(at)]
+            expected = {run.request_id for run in plan.runs_of(closure)} | {
+                node.request_id for node in plan.light_requests_of(closure).values()
+            }
+            _host_event(client, project, request, "progress")
+            wait_until(lambda: request in read and _drained(client))
+            assert set(read) == {request}, steps
+            read.clear()
+            _host_event(client, project, request, "terminal")
+            wait_until(lambda: expected <= set(read) and _drained(client))
+            assert set(read) == expected, steps
 
 
 @contextmanager
@@ -1867,8 +1981,6 @@ def test_a_whole_check_sends_every_step_and_admits_while_reports_arrive_faster_t
     """Caught: while a running job reports faster than a whole check reads, as on a project whose whole check is
     slower than a Train's report interval, some step's status is never sent or automatic runs are never admitted,
     until the job stops reporting."""
-    from itertools import count
-
     from feedbax.contracts.jobs import StudioPlanStepChecked
     from feedbax.web.services import project_plan
     from tests.support.host import wait_until
@@ -1881,7 +1993,6 @@ def test_a_whole_check_sends_every_step_and_admits_while_reports_arrive_faster_t
         settled = client.app.state.project_folders.read_plan(project, revision=revision)
         request = next(run.request_id for run in settled.plan.runs if run.key.step == "train-0")
         whole_train_runs(client, project, revision)
-        cursors = count(1)
         sent: list[tuple[int, tuple[str, str]]] = []
         admitted: list[int] = []
         reads: list[bool] = []
@@ -1899,7 +2010,7 @@ def test_a_whole_check_sends_every_step_and_admits_while_reports_arrive_faster_t
                 reads.append(not ended and len(reads) < limit)
                 if reads[-1]:
                     for _ in range(reports):
-                        service.recheck(project, {request: Cursor("host", next(cursors))}, readers=False)
+                        service.recheck(project, {request}, readers=False)
                 return read(*args, **kwargs)
 
             monkeypatch.setattr(project_plan, "read_settled_project_plan", reported)
@@ -2095,12 +2206,12 @@ def test_a_check_again_during_a_compile_checks_a_step_compiled_after_an_earlier_
         service = client.app.state.project_plan
         kept = service._shown[project]
         first = advance()
-        service.recheck(project, {first.runs[0].request_id: None}, readers=False)
+        service.recheck(project, {first.runs[0].request_id}, readers=False)
         later = advance()
         (at, part), *_ = ((at, part) for at, part in later.parts.items() if at not in first.parts)
         wait_until(lambda: not kept.check.draining)
         with subscribed_steps(client.app.state.project_folders.step_events, [project]) as events:
-            service.recheck(project, {part.runs[0].request_id: None}, readers=False)
+            service.recheck(project, {part.runs[0].request_id}, readers=False)
             number = kept.check.number
             wait_until(lambda: not kept.check.draining)
             checked = {
@@ -2135,14 +2246,14 @@ def test_checks_again_after_each_compiled_step_visit_each_row_at_most_once_over_
         service = client.app.state.project_plan
         before: Mapping[tuple[str, str], object] = {}
         plan = advance()
-        service.recheck(project, {f"seen-{event}": Cursor("host", event + 1) for event in range(seen)}, readers=False)
+        service.recheck(project, {f"seen-{event}" for event in range(seen)}, readers=False)
         while True:
             requests = [run.request_id for at, part in plan.parts.items() if at not in before for run in part.runs]
             with monkeypatch.context() as patch:
                 for kind in (PlannedRow, PlannedElement):
                     patch.setattr(kind, "__getattribute__", counted(kind))
                 reader[0] = get_ident()
-                service.recheck(project, dict.fromkeys(requests[:asked]), readers=False)
+                service.recheck(project, requests[:asked], readers=False)
                 reader[0] = None
             if len(plan.parts) == steps:
                 break

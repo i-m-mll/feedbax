@@ -135,6 +135,7 @@ def create_app(
             app.state.project_folders, app.state.job_service,
             remote.project_attempts if remote is not None else None,
             remote.opening_rows if remote is not None else None,
+            app.state.job_activity,
         )
         app.state.side_runs = SideRuns(app.state.project_folders, app.state.job_service)
         app.state.result_keeping = ResultKeeping(app.state.project_folders, app.state.project_plan, app.state.job_service)
