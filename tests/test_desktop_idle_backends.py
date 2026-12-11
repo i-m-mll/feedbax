@@ -3,7 +3,6 @@
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -361,12 +360,10 @@ def _backend_of(paths: AppPaths, service: int, folder: Path) -> psutil.Process:
     return process
 
 
-def _group_alive(leader: int) -> bool:
-    try:
-        os.killpg(leader, 0)
-    except ProcessLookupError:
-        return False
-    return True
+def _processes(backend: psutil.Process) -> list[psutil.Process]:
+    """The backend and the processes it started, each known by its pid and start time, so that a pid used again by
+    another process does not read as the backend's."""
+    return [backend, *backend.children(recursive=True)]
 
 
 @pytest.mark.real_process(
@@ -396,12 +393,13 @@ def test_an_unused_backend_ends_and_the_next_command_starts_another_while_an_ope
                     paths.service_socket, {"project_folder": str(used)}, client="used", timeout=HANG_SECONDS,
                 ):
                     ended = _backend_of(paths, pid, used)
+                    ended_processes = _processes(ended)
                     command()
-                wait_until(lambda: not _group_alive(ended.pid))
+                wait_until(lambda: not any(process.is_running() for process in ended_processes))
                 assert call(paths, "health", timeout=HANG_SECONDS)["pid"] == pid
                 command()
-                assert _backend_of(paths, pid, used).pid != ended.pid
-                assert _backend_of(paths, pid, kept).pid == kept_backend.pid
+                assert _backend_of(paths, pid, used) != ended
+                assert _backend_of(paths, pid, kept) == kept_backend
         finally:
             service.terminate()
             service.wait(HANG_SECONDS)
