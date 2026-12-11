@@ -13,9 +13,9 @@ import { InspectorRow } from '@/components/pipeline/StudioRuns';
 import type { PlanRunView, PlanStepView } from '@/features/pipeline/planView';
 import { selectStep, selectRun, type PipelineSelectionState } from '@/features/pipeline/selection';
 import { bindStudioCommand, jobAllowsCommand, type StudioCommand } from '@/features/projectWindow/studioCommands';
-import type {
-  JobProgress, PatchValue, StudioActivityJob, StudioJobSubmission, StudioSavedTrainAttempt, StudioSavedTrainKey,
-  StudioSavedTrainRow, StudioSideRun,
+import {
+  stepKinds, type JobProgress, type PatchValue, type StudioActivityJob, type StudioJobSubmission, type StudioSavedTrainAttempt,
+  type StudioSavedTrainKey, type StudioSavedTrainRow, type StudioSideRun,
 } from '@/generated/studioContracts';
 import { StudioName } from '@/help/StudioName';
 import type { focusedResult } from './SavedResults';
@@ -227,7 +227,7 @@ export interface SideRunInputs {
 export function useSideRuns(inputs: SideRunInputs) {
   const { editor, project, step, shown, state, jobs, applies, perform } = inputs;
   const queries = useQueryClient();
-  const kind = step?.kind === 'train' || step?.kind === 'evaluate';
+  const kind = !!step && stepKinds[step.kind].side_runs;
   /** The side runs' attempts the window follows; a change of their status reads the listing again. */
   const prefix = step && JSON.stringify(['~', step.id]).slice(0, -1) + ',';
   const followed = prefix ? jobs.filter(({ run_key }) => run_key.startsWith(prefix)).map(({ job_id, status }) => [job_id, status]) : [];

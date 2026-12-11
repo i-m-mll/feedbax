@@ -30,6 +30,7 @@ from feedbax.contracts.analysis_document import AnalysisDocument
 from feedbax.contracts.array_values import ConstantArrayValueSpec, SparseCooArrayValueSpec
 from feedbax.contracts.artifact_custody import PortableContentObjectRef
 from feedbax.contracts.document_kinds import document_kinds
+from feedbax.contracts.step_kinds import STEP_KINDS
 from feedbax.contracts.graph import ComponentSpec, GraphMetadata, StudioValueSpec
 from feedbax.contracts.jobs import (
     GPU_COMPUTE_SLOTS, StudioEventWatermark, StudioPlanCheckFailed, StudioPlanStepChecked,
@@ -159,6 +160,34 @@ def _document_schema_ids() -> str:
     return "".join(
         f"export const {camel(kind.name)}DocumentSchemaId = {json.dumps(kind.schema_id)};\n"
         for kind in document_kinds().values()
+    )
+
+
+def _step_kinds() -> str:
+    """The step-kind record, one entry per kind, with what a kind's runs make read from the outputs table."""
+    kinds = {
+        kind: {
+            "inputs": {name: role.model_dump(mode="json") for name, role in record.inputs.items()},
+            "trials": record.trials,
+            "produces_model": record.produces_model,
+            "checkpoints": record.checkpoints,
+            "side_runs": record.side_runs,
+            "sets_across_runs": record.sets_across_runs,
+            "views": list(record.views),
+        }
+        for kind, record in STEP_KINDS.items()
+    }
+    return (
+        "export interface StepKindRecord {\n"
+        "  readonly inputs: { readonly [role: string]: InputRole };\n"
+        "  readonly trials: boolean;\n"
+        "  readonly produces_model: boolean;\n"
+        "  readonly checkpoints: boolean;\n"
+        "  readonly side_runs: boolean;\n"
+        "  readonly sets_across_runs: boolean;\n"
+        "  readonly views: readonly ProjectWindowView[];\n"
+        "}\n\n"
+        f"export const stepKinds: Readonly<Record<StepKind, StepKindRecord>> = {json.dumps(kinds, indent=2)};\n"
     )
 
 
@@ -328,6 +357,7 @@ def generate() -> str:
         f"export const blankStoredObjective = {json.dumps(stored_project_value(blank_stored_objective), indent=2)} as const satisfies StoredObjectiveDocument;\n\n"
         f"{_document_schema_ids()}\n"
         f"{_refusal_texts()}\n"
+        f"{_step_kinds()}\n"
         f"export const gpuComputeSlots = {GPU_COMPUTE_SLOTS};\n\n"
         f"export const projectWindowViews = {json.dumps(get_args(ProjectWindowView.__value__))} as const;\n\n"
         f"export const firstTrainTask: Document = {json.dumps(first_train_task(StoredRegionRegistries(load_application().bundle)).model_dump(mode='json', by_alias=True), indent=2)};\n\n"

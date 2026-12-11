@@ -65,6 +65,7 @@ import {
   type LoadedModelReference, type StudioSavedTrainKey, type StepReference, type SubsetTerms,
   type StudioCheckpointRuleRequest, type JsonValue, type SweepExceptionTerms, type StudioPlanReviewSource, type StudioProjectWindowMapException, type ModelAddress, type PatchValue,
   type StudioClassField, type StudioProjectSnapshot, type StudioProjectFilePatch, type InputBinding, type Step,
+  stepKinds,
 } from '@/generated/studioContracts';
 import { useConnection } from '@/api/connection';
 import { useStudioJobActions, useStudioJobs } from '@/hooks/useStudioJobs';
@@ -81,7 +82,7 @@ import { useTrialClock } from './useTrialClock';
 import { declaredEvaluation, FigureClockContext } from './figureClock';
 import { drawnVariables } from './task/trialSample';
 import { usePlayheadStore } from '@/components/timeline/trialClock';
-import { planHolds, viewOffer, viewsByKind } from './viewContent';
+import { planHolds, viewOffer } from './viewContent';
 import {
   choosePick, clearSelection, isModelAddress, selectElement, useChoosing, useElementSelectionStore, usePick, type PickTarget,
 } from '@/features/projectWindow/elementSelection';
@@ -307,7 +308,6 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   };
   const [machines, setMachines] = useState<Readonly<Record<string, string>>>({});
   const { data: authoringCatalog, error: catalogError } = useAuthoringCatalog();
-  const stepInputs = authoringCatalog?.step_inputs;
   const [machineQuote, setMachineQuote] = useState<StudioMachineQuote>();
   /** The upstream Trains a Run waits for the user to confirm, by run ID, and what starts them once confirmed. */
   const [longConfirmation, setLongConfirmation] = useState<{ runs: readonly string[]; start(confirmed: readonly string[]): void }>();
@@ -396,8 +396,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const runMenu: RunMenu = (runs) => {
     const owner = runs[0] && plan.steps.find(({ id }) => id === (JSON.parse(runs[0].id) as string[])[1]);
     return [
-      ...owner?.kind === 'train' && runUntilCommand ? [runUntilCommand] : [],
-      ...owner?.kind === 'train' && resumeUntilCommand ? [resumeUntilCommand] : [],
+      ...owner && stepKinds[owner.kind].checkpoints && runUntilCommand ? [runUntilCommand] : [],
+      ...owner && stepKinds[owner.kind].checkpoints && resumeUntilCommand ? [resumeUntilCommand] : [],
       ...owner ? [sets.duplicateRun(owner, runs)] : [],
       ...owner?.kind === 'train' && runs.length === 1 ? [exportModel(runs[0])] : [],
       ...owner?.id === step?.id ? sideRuns.runMenu(runs) : [],
@@ -798,7 +798,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const stepUnplanned = !!step && (plans.waiting && !planHolds(shown, step.id) || !!step.pending);
   const authoredEditors = useStepEditors(editor, stepUnplanned && step?.kind === 'evaluate' ? step.id : undefined);
   /** Whether the read that says which fields the step has is still to come: the catalog's, or else the first of its plan. */
-  const catalogUnread = !!step && !stepInputs && !catalogError;
+  const catalogUnread = !!step && !authoringCatalog && !catalogError;
   const subject = mapInputs?.find(({ id }) => id === 'subject');
   const boundByRank = new Map(authoredMap?.evaluations?.flatMap(({ key, bound_subject }) =>
     key.variant === variant && key.step === step?.id && bound_subject ? [[bound_subject.key, bound_subject]] : []));
@@ -873,7 +873,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   }
   const exactSources = selectedEvaluation?.result?.checkpoint_sources;
   const exactSource = subjectCheckpoint !== undefined && exactSources?.length === 1 ? exactSources[0] : undefined;
-  const trialStep = step?.kind === 'train' || step?.kind === 'synthesize' || step?.kind === 'evaluate';
+  const trialStep = !!step && stepKinds[step.kind].trials;
   const selectedSweepValues = new Map<string, Set<string>>();
   if (state.selection && state.selection.kind !== 'steps') {
     for (const row of selectedDefinitionRows) {
@@ -1113,7 +1113,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const exactRow = row ?? (runRows.length === 1 && state.selection ? runRows[0] : undefined);
   const exactJob = exactRow?.attempts?.at(-1);
   const resumable = exactJob && jobsById.get(exactJob.job_id);
-  const sideRunStep = step && (step.kind === 'train' || step.kind === 'evaluate') ? step : undefined;
+  const sideRunStep = step && stepKinds[step.kind].side_runs ? step : undefined;
   const selectedOne = step ? selectedRuns(step, state.selection) : [];
   const sideRuns = useSideRuns({
     editor, project: saved.project_id, step: sideRunStep, state, jobs: jobs.data?.jobs ?? [], applies, busy, refusal, perform,
@@ -1295,7 +1295,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       key.step === stepId && key.row === at.row && key.variant === scope);
     const named = placeView(place);
     const view = kind === 'analyze' ? 'analysis' : kind === 'report' ? 'document'
-      : viewsByKind[kind].some((item) => item === named) ? named : 'runs';
+      : stepKinds[kind].views.some((item) => item === named) ? named : 'runs';
     const runId = row ? savedRunId(row.key) : null;
     const field = view === named ? placeField(place) : null;
     selection.select(runId
@@ -1539,8 +1539,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   /** Whether only the plan says which checkpoint an Evaluate reads. */
   const checkpointPlanned = !!saved.project.sweep ||
     Object.values(authored?.sweep?.axes ?? {}).some((axis) => axis && 'checkpoint_rule' in axis);
-  const startRole = stepInputs?.train?.checkpoint;
-  const subjectRole = stepInputs?.evaluate?.subject;
+  const startRole = stepKinds.train.inputs.checkpoint;
+  const subjectRole = stepKinds.evaluate.inputs.subject;
   const startSelections = stepSelections(authored?.inputs?.checkpoint);
   const startCheckpoints = startSelections && selectionCheckpoints(startSelections);
   /** An input's drafts belong to the runs they were made on, so its editor is remade for another selection. */
@@ -1613,7 +1613,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const subjectDocuments = evaluatedSubject?.kind === 'document' ? evaluatedSubject : undefined;
   /** The Evaluate or Analyze whose Objective the step states, or else reads from the producer of its Model. */
   const objectiveReader = authored?.kind === 'evaluate' || authored?.kind === 'analyze' ? authored : undefined;
-  const objectiveRole = objectiveReader && stepInputs?.[objectiveReader.kind]?.objective;
+  const objectiveRole = objectiveReader && stepKinds[objectiveReader.kind].inputs.objective;
   const producedObjective = !evaluateInputs ? analyzedObjective() : evaluatedSubject?.kind === 'steps'
     ? trainDocuments(evaluatedSubject.selections[0]?.step).objective : undefined;
   const objectiveEditor = step && objectiveReader && objectiveRole && editors.includes('objective') && (
@@ -2261,7 +2261,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   ];
   /** What input `role` of `reader` is: its kind's, or for an Analyze the role its Analysis document declares. */
   function inputRoleOf(reader: Step, role: string) {
-    if (reader.kind !== 'analyze') return stepInputs?.[reader.kind]?.[role];
+    if (reader.kind !== 'analyze') return stepKinds[reader.kind].inputs[role];
     const document = stepDocument(reader.base);
     const analysis = document && AnalysisDocumentSchema.safeParse(documentPayload(saved.project.documents, saved.composed, document));
     const declared = analysis && analysis.success ? analysis.data.inputs?.[role] : undefined;
@@ -2358,9 +2358,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     if (!eligible.length && id === 'forceStop') continue;
     runCommands.push(bindStudioCommand(id, () => stop(eligible, mode), { enabled: eligible.length > 0 }));
   }
-  const canResume = step?.kind === 'train' && !!resumable && !!exactRow && jobAllowsCommand(resumable, 'resume');
+  const canResume = !!step && stepKinds[step.kind].checkpoints && !!resumable && !!exactRow && jobAllowsCommand(resumable, 'resume');
   const resumeEnabled = !machineQuote && (!remoteMachine || machineReady);
-  const runUntilCommand = step?.kind === 'train' ? bindStudioCommand('runUntil', () => setUntil({ command: 'runUntil', update: null }), {
+  const runUntilCommand = step && stepKinds[step.kind].checkpoints ? bindStudioCommand('runUntil', () => setUntil({ command: 'runUntil', update: null }), {
     enabled: runCommand.enabled, reason: runCommand.reason,
   }) : undefined;
   const resumeUntilCommand = canResume
