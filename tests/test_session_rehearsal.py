@@ -7,9 +7,10 @@ import os
 import secrets
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from dataclasses import asdict, replace
 from pathlib import Path
 from uuid import uuid4
@@ -275,6 +276,11 @@ def test_session_rehearses_saved_train_and_evaluate_after_controller_exit(host, 
         rows = wait_until(lambda: terminal_without_rpc(venue / "host" / "host.sqlite"))
         assert [row[1] for row in rows] == ["succeeded", "succeeded"], rows
         train_id, evaluation_id = (row[0] for row in rows)
+        # Caught: a venue Host deleting a succeeded Train's progress rows, which the page reads until collection.
+        with closing(sqlite3.connect(f"{(venue / 'host' / 'host.sqlite').as_uri()}?mode=ro", uri=True)) as venue_db:
+            assert venue_db.execute(
+                "SELECT count(*) FROM events WHERE job=? AND kind='progress'", (train_id,),
+            ).fetchone()[0] > 0
 
         # The controller recovers the delivery whose reply was lost, without admitting the runs again.
         submission = openings.resume(request.id)

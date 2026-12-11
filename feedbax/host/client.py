@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
+from feedbax.host import cache
 from feedbax.contracts.execution_target import HostRuntime
 from feedbax.contracts.refusal import (
     HostClientClosed, HostDidNotStart, HostDidNotStop, HostDisconnected, HostSourceDiffers, HostUnanswered,
@@ -59,7 +60,8 @@ def default_root() -> Path:
 def launch_host(
     root: Path, interpreter: Path, env: Mapping[str, str] | None = None, *, owner: int | None = None,
 ) -> subprocess.Popen:
-    """Start a Host process at `root` under `interpreter`, in a session of its own, logging to its `host.log`.
+    """Start a Host process at `root` under `interpreter`, in a session of its own, logging to its `host.log`, which
+    is rotated once at `feedbax.host.cache.LOG_CAP`.
 
     Every start by a client goes through here; `env` replaces the inherited environment. A Host started with an
     `owner` pid ends when that process exits.
@@ -67,7 +69,7 @@ def launch_host(
     if owner is not None:
         env = {**(os.environ if env is None else env), OWNER_ENV: str(owner)}
     private_directory(root)
-    with (root / "host.log").open("ab") as log:
+    with cache.open_log(root / "host.log") as log:
         process = subprocess.Popen(
             python_argv(str(interpreter), "-m", "feedbax.host", "--root", str(root)),
             stdin=subprocess.DEVNULL,

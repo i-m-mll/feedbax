@@ -206,6 +206,9 @@ class Backends:
         self._feedbax = StudioFeedbax(host_source(), runtime.feedbax_project)
         self._supervisor = BackendSupervisor[_Backend]()
         self._log = _error_log()
+        # Every backend ends with the Service that started it, so an earlier Service's backends have no files.
+        for earlier in (paths.cache / "tmp").glob("b[0-9]*"):
+            shutil.rmtree(earlier)
 
     def location(self, project: str) -> ProjectFolderLocation | None:
         for backend in self._supervisor.active():

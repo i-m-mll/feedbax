@@ -6,6 +6,7 @@ binding, the receipt it supersedes, the objects it names in its own form, the pr
 files outside Feedbax its evidence recorded. A ref's summary is kept under the Store's root with the journal cursor it
 holds; `ReceiptSummaries.sync` reads only the refs the journal names after that cursor. The record is kept in Studio's
 cache folder, in a file named by its schema; it is never in a project or a Store, and deleting it changes only time.
+Opening the file deletes the ref summaries of each Store whose folder is gone.
 One file serves every Store: a receipt lookup returns receipts, which the caller narrows to those its Store commits.
 A receipt's recorded files are also made alone, when a status asks for them (`files`), without its parts.
 The same file keeps, for a backend, the digest of each data file it hashed, by the file's path and stamp, so that a
@@ -203,9 +204,20 @@ class ReceiptSummaries:
         self._db = sqlite3.connect(target, timeout=30, check_same_thread=False, isolation_level=None)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(_TABLES)
+        if folder is not None:
+            self._forget_gone_stores()
         self._lock = threading.Lock()
         self._syncing = threading.Lock()
         self._held: dict[str, ReceiptSummary] = {}
+
+    def _forget_gone_stores(self) -> None:
+        """Delete the ref rows of each Store whose folder is gone."""
+        gone = [(store,) for (store,) in self._db.execute("SELECT store FROM stores") if not Path(store).is_dir()]
+        if gone:
+            with self._db:
+                self._db.execute("BEGIN IMMEDIATE")
+                for table in ("ref_objects", "refs", "stores"):
+                    self._db.executemany(f"DELETE FROM {table} WHERE store=?", gone)
 
     @classmethod
     def studio(cls) -> ReceiptSummaries:

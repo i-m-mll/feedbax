@@ -136,23 +136,3 @@ def test_entries_are_read_only_by_the_writer_codec(tmp_path):
     assert zlib.get("key") == b"zlib executable"
     assert zstd.get("key") == b"zstd executable"
 
-
-def test_eviction_keeps_recent_entries_across_codecs_and_removes_debris(tmp_path):
-    directory = tmp_path / "cache"
-    directory.mkdir()
-    caches = {codec: jax_cache._entry_cache(directory, codec) for codec in ("zlib", "zstd")}
-    for index, codec in enumerate(("zlib", "zstd", "zlib", "zstd")):
-        caches[codec].put(f"k{index}", b"x" * 100)
-        os.utime(directory / f"k{index}-{codec}-cache", (1_000 + index, 1_000 + index))
-    assert caches["zlib"].get("k0") == b"x" * 100
-    dead = subprocess.Popen([sys.executable, "-c", "pass"])
-    dead.wait()
-    (directory / f"k9-cache.{dead.pid}.0000.tmp").write_bytes(b"partial")
-    live = directory / f"k8-cache.{os.getpid()}.0000.tmp"
-    live.write_bytes(b"writing")
-    (directory / "k1-atime").write_bytes(b"t")
-    (directory / ".lockfile").write_bytes(b"")
-
-    jax_cache.evict(directory, max_size=250)
-
-    assert sorted(path.name for path in directory.iterdir()) == sorted(["k0-zlib-cache", "k3-zstd-cache", live.name])

@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from feedbax.host import cache
 from feedbax.desktop.control import call_control
 from feedbax.desktop.release import AddressedHome, AppPaths
 from feedbax.host.python import python_argv
@@ -166,7 +167,7 @@ def _started(paths: AppPaths) -> Iterator[ReachedService | None]:
         starter, served = socket.socketpair()
         with starter:
             try:
-                with log.open("ab") as output:
+                with cache.open_log(log) as output:
                     process = subprocess.Popen(
                         python_argv(
                             sys.executable, "-m", "feedbax.desktop", "--home", str(root), "serve",
