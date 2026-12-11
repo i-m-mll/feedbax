@@ -3,12 +3,14 @@
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
+import sqlite3
 import sys
 
 import pytest
 
 from feedbax.host import AdmissionItem, HostError, Job, Launch
 from feedbax.host.protocol import TRAINING_ENTRYPOINT
+from feedbax.host.ladder import _BEFORE_LADDER
 from feedbax.host.store import Store, dump
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 
@@ -67,27 +69,27 @@ def test_same_store_attaches_across_folders_and_another_store_admits(tmp_path, e
         assert distinct["id"] == other_store.id
 
 
-def test_upgrade_keeps_existing_activity_and_fences_preexisting_live_collisions(tmp_path, monkeypatch):
+def test_upgrade_keeps_existing_activity_and_fences_preexisting_live_collisions(tmp_path):
     store = ImmutableArtifactBlobProvider(tmp_path / "shared")
     store_id = store.store_id
     db_path = tmp_path / "host.sqlite3"
     first = train("first", "folder-a", tmp_path / "a", store)
     second = train("second", "folder-b", tmp_path / "b", store)
-    with monkeypatch.context() as previous:
-        previous.setattr(Store, "_upgrade_job_keys", lambda _: None)
-        host = Store(db_path)
-        with closing(host.db), host.db:
-            host.db.execute("""
-                CREATE UNIQUE INDEX one_live_job ON jobs(project, request)
-                WHERE state IN ('queued','assigned','running','stopping')
-            """)
-            for job in (first, second):
-                launch = AdmissionItem(job.id, job).to_payload()["job"]["launch"]
-                host.db.execute(
-                    "INSERT INTO jobs(id, project, request, launch, slot, data) VALUES (?,?,?,?,?,?)",
-                    (job.id, job.project, job.request, dump(launch), "compute", "{}"),
-                )
-                host.append(host.get(job.id), "queued", {})
+    with closing(sqlite3.connect(db_path)) as before, before:
+        before.executescript(_BEFORE_LADDER)
+        before.execute("""
+            CREATE UNIQUE INDEX one_live_job ON jobs(project, request)
+            WHERE state IN ('queued','assigned','running','stopping')
+        """)
+        for job in (first, second):
+            launch = AdmissionItem(job.id, job).to_payload()["job"]["launch"]
+            before.execute(
+                "INSERT INTO jobs(id, project, request, launch, slot, data) VALUES (?,?,?,?,?,?)",
+                (job.id, job.project, job.request, dump(launch), "compute", "{}"),
+            )
+            before.execute(
+                "INSERT INTO events(job, project, kind, data, time) VALUES (?,?,'queued','{}',0)", (job.id, job.project),
+            )
 
     host = Store(db_path)
     with closing(host.db):

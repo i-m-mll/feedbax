@@ -9,6 +9,7 @@ import pytest
 from feedbax.host.protocol import Edge, Job, Launch
 from feedbax.host.records import AdmissionItem
 from feedbax.host.store import Store
+from tests.support.host import vm_steps
 
 LAUNCH = Launch((sys.executable, "-c", ""))
 
@@ -51,20 +52,11 @@ def _host(path, *, terminal: int, waiting: int) -> Store:
 
 
 def _cost(store: Store, operation) -> int:
-    steps = 0
-
-    def count() -> int:
-        nonlocal steps
-        steps += 1
-        return 0
-
-    store.db.set_progress_handler(count, 1)
-    try:
+    def transaction():
         with store.db:
             operation()
-    finally:
-        store.db.set_progress_handler(None, 0)
-    return steps
+
+    return vm_steps(store.db, transaction)[0]
 
 
 @pytest.mark.parametrize("grown", ["terminal", "waiting"])

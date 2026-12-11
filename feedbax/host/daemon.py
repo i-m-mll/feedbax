@@ -240,9 +240,7 @@ class Host:
             self._settle_custody(store)
             if self.session is not None:
                 return store, self._session_stream_id(store, self.session.state.session_id)
-            if store.db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_stream'"
-            ).fetchone() is not None:
+            if store.db.execute("SELECT 1 FROM session_stream").fetchone() is not None:
                 raise HostError("session_unavailable", "The venue's Host database has no controller fence.")
         except BaseException:
             store.db.close()
@@ -301,11 +299,6 @@ class Host:
     def _session_stream_id(self, store: Store, session_id: str) -> str:
         """Bind cursor identity to the database that stores the event stream."""
         with store.db:
-            store.db.execute(
-                """CREATE TABLE IF NOT EXISTS session_stream (
-                    singleton INTEGER PRIMARY KEY CHECK (singleton=1), session_id TEXT NOT NULL, id TEXT NOT NULL
-                )"""
-            )
             store.db.execute(
                 "INSERT OR IGNORE INTO session_stream VALUES (1, ?, ?)", (session_id, secrets.token_hex(16)),
             )

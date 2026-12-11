@@ -14,6 +14,7 @@ from feedbax.desktop.release import AppPaths
 from feedbax.host.store import Store
 from feedbax.jobs import plan_attempt_key
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from tests.support.host import vm_steps
 from tests.support.inline_host import inline_host_at
 from tests.support.asking_makes_current import saved_responses
 from tests.support.train_dataset_inputs import run_budgets
@@ -55,19 +56,10 @@ def saved(budget_bundle, tmp_path):
 def _counted(database, arguments) -> tuple[int, dict]:
     """The SQLite virtual-machine steps of one check read, and what it returned."""
     reader = Store.reader(database)
-    steps = 0
-
-    def step() -> int:
-        nonlocal steps
-        steps += 1
-        return 0
-
     with reader.reading():
-        reader.db.set_progress_handler(step, 1)
-        snapshot = reader.jobs_snapshot(**arguments)
-        reader.db.set_progress_handler(None, 1)
+        counted = vm_steps(reader.db, lambda: reader.jobs_snapshot(**arguments))
     reader.db.close()
-    return steps, snapshot
+    return counted
 
 
 def _grow(database, project: str) -> None:
@@ -129,6 +121,7 @@ def test_an_older_host_database_gains_the_addresses_its_submissions_recorded(sav
     _, shown = _counted(database, arguments)
     with sqlite3.connect(database) as db:
         db.execute("DROP TABLE attempt_addresses")
+        db.execute("PRAGMA user_version=0")
     Store(database).db.close()
     _, upgraded = _counted(database, arguments)
     assert upgraded["attempt_addresses"] == shown["attempt_addresses"] != {}

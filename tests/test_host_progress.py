@@ -189,6 +189,7 @@ def test_a_host_opened_over_a_trains_progress_in_updates_reads_it_as_the_one_rec
         "INSERT INTO events (job, project, kind, data, time) VALUES (?,?,?,?,?)", ("stopped", "project", "progress", old, 0),
     )
     store.db.commit()
+    store.db.execute("PRAGMA user_version=0")
     store.db.close()
 
     reopened = Store(path)

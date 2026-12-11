@@ -1,0 +1,94 @@
+{
+  "kind": "TrainingRunManifest",
+  "schema_version": "feedbax.manifest.v1",
+  "id": "feedbax-training-run:9c8c565595f94fcfbc11306212a657bf",
+  "created_at": "2026-12-11T04:17:51Z",
+  "feedbax_version": "0.2.0",
+  "provider_version": "feedbax-provider.v1",
+  "status": "completed",
+  "provenance": {
+    "issues": [],
+    "parents": [],
+    "metadata": {
+      "method": {
+        "package": "feedbax.builtins",
+        "distribution": "feedbax",
+        "version": "0.2.0",
+        "key": "feedbax.supervised_gradient"
+      },
+      "request_id": "train:a87fd4d47b414413ac87ffa6b059039a1b022c4c8bd08b90b507be7f9bc05cdd",
+      "binding_sha256": "0944ec96cd3652ce9871919a4ca68e42b8c3ba4e65dd7d2b2840d9fc817c0dbc",
+      "recovery": {
+        "kind": "TrainingCheckpointTransactionManifest",
+        "id": "tx-7394bc7263a043fb825c505696487afd",
+        "role": "training_checkpoint_custody",
+        "uri": "transactions/tx-7394bc7263a043fb825c505696487afd/manifest.json",
+        "metadata": {
+          "manifest_sha256": "8de2422cf2b718aec630326ed6ada5220856295d58c7732e2c0bbdc3c76ec4ec"
+        }
+      },
+      "trained": [
+        "wrapper.controller.cell"
+      ]
+    }
+  },
+  "artifacts": [
+    {
+      "role": "training_metrics",
+      "logical_name": "history",
+      "sha256": "13b8ed97fe875ab09b0eade3c7cdf6a320a9f97b222252a994e684da5bbdbdcc",
+      "media_type": "application/vnd.feedbax.train-metric-prefix+json",
+      "size_bytes": 296,
+      "storage_backend": "feedbax-cas",
+      "metadata": {
+        "replicas": [
+          "0"
+        ]
+      }
+    }
+  ],
+  "metadata": {},
+  "job_id": "9c8c565595f94fcfbc11306212a657bf",
+  "checkpoint_custody": [
+    {
+      "kind": "TrainingCheckpointTransactionManifest",
+      "id": "tx-7a34a755e0714d90a98c7e3ad278cd89",
+      "role": "training_checkpoint_custody",
+      "uri": "transactions/tx-7a34a755e0714d90a98c7e3ad278cd89/manifest.json",
+      "metadata": {
+        "manifest_sha256": "ff06ca6872b3310e9958e5e02aba3a63c486e1f6b2b5f193bb98590e3e7ae52a"
+      }
+    }
+  ],
+  "overrides": [],
+  "completed_at": "2026-12-11T04:17:51Z",
+  "completed_batches": 8,
+  "stopped": false,
+  "input_data_identities": [],
+  "summary_metrics": {
+    "grad_norm": 0.026665324345231056,
+    "loss_term_coverage": {
+      "effort": 4
+    },
+    "loss_terms": {
+      "effort": 0.00042602079338394105
+    },
+    "train_loss": 0.00042602079338394105
+  },
+  "terminal_certification": {
+    "schema_id": "feedbax.manifest.training_run_certification",
+    "schema_version": "feedbax.manifest.training_run_certification.v1",
+    "termination_reason": "completed",
+    "certified_artifacts": [
+      {
+        "kind": "TrainingCheckpointTransactionManifest",
+        "id": "tx-7a34a755e0714d90a98c7e3ad278cd89",
+        "role": "training_checkpoint_custody",
+        "uri": "transactions/tx-7a34a755e0714d90a98c7e3ad278cd89/manifest.json",
+        "metadata": {
+          "manifest_sha256": "ff06ca6872b3310e9958e5e02aba3a63c486e1f6b2b5f193bb98590e3e7ae52a"
+        }
+      }
+    ]
+  }
+}

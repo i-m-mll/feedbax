@@ -277,6 +277,7 @@ def test_activity_marks_the_row_a_later_submission_gave_another_request(tmp_path
         (b,) = _admit_rows(host, "b", project, store, [address], actor=False)
     with sqlite3.connect(root / "host.sqlite") as database:
         database.execute("DROP TABLE address_requests")
+        database.execute("PRAGMA user_version=0")
     database.close()
 
     def activity(host):
