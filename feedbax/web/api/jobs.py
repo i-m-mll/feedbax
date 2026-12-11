@@ -599,10 +599,16 @@ def train_metric_history(
 
 @router.get("/jobs/{job_id}/frame", response_model=StudioRunFrame)
 def job_frame(job_id: str, request: Request) -> Response:
+    """The latest frame of a job, from this Mac's Host or, for a job a machine ran, as last observed there."""
+    remote = request.app.state.remote_runs
     try:
         frame = _jobs(request).host.job_frame(job_id)
+        if frame is None and remote is not None:
+            frame = remote.venue_frame(job_id)
     except HostError as exc:
         raise _host_error(exc) from exc
+    except SessionError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
     return Response(orjson.dumps({"frame": frame}), media_type="application/json")
 
 

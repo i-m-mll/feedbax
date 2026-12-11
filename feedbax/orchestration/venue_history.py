@@ -1,18 +1,21 @@
 """Read the controller's authenticated Host journal without attaching to the venue."""
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
 from feedbax.contracts.strict_json import strict_json_loads
+from feedbax.host import logs as host_logs
 from feedbax.host.protocol import Event, JsonObject
 from feedbax.host.records import JobsSnapshot
 from feedbax.orchestration.session import SessionDriver, SessionError
 
 
 _LIVE = ("queued", "assigned", "running", "stopping")
+_TAIL_LINES = 12
+_TAIL_LINE = 1024
 MACHINE_LOST = {"code": "machine_lost", "message": "The machine was lost while this run was training."}
 
 
@@ -51,6 +54,13 @@ class VenueHistory:
                 CREATE TABLE IF NOT EXISTS session_custody(
                     session TEXT NOT NULL, attempt TEXT NOT NULL, store TEXT NOT NULL, sha256 TEXT NOT NULL,
                     observed TEXT NOT NULL, PRIMARY KEY(session, attempt)
+                );
+                CREATE TABLE IF NOT EXISTS session_frames(
+                    job TEXT PRIMARY KEY, session TEXT NOT NULL, frame TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS session_logs(
+                    job TEXT PRIMARY KEY, session TEXT NOT NULL, text TEXT NOT NULL,
+                    start INTEGER NOT NULL, end INTEGER NOT NULL
                 );
                 """
             )
@@ -143,21 +153,29 @@ class VenueHistory:
             raise SessionError("The machine has more than one destination Store for the same project.")
         return {project: Path(store) for project, store in stores.items()}
 
-    def log_tails(self, session: UUID | str) -> dict[str, list[str]]:
+    def frame(self, job: str) -> JsonObject | None:
+        """The latest frame of a venue job as last observed, as the venue Host's `job_frame` gave it."""
         with self.driver.connection() as db:
-            logs = db.execute(
-                """SELECT json_extract(event, '$.job_id'), substr(json_extract(event, '$.data.line'), 1, 1024)
-                   FROM session_events WHERE session=? AND json_extract(event, '$.kind')='log'
-                   ORDER BY cursor DESC LIMIT 200""", (str(session),),
-            ).fetchall()
-        tails: dict[str, list[str]] = {}
-        for job, line in logs:
-            tail = tails.setdefault(job, [])
-            if isinstance(line, str) and len(tail) < 12:
-                tail.append(line)
-        for tail in tails.values():
-            tail.reverse()
-        return tails
+            row = db.execute("SELECT frame FROM session_frames WHERE job=?", (job,)).fetchone()
+        return strict_json_loads(row[0]) if row is not None else None
+
+    def log(self, job: str) -> host_logs.LogPart | None:
+        """The last lines of a venue job's log as last observed, as `{text, start, end}` byte offsets in its log."""
+        with self.driver.connection() as db:
+            row = db.execute("SELECT text, start, end FROM session_logs WHERE job=?", (job,)).fetchone()
+        return {"text": row[0], "start": row[1], "end": row[2]} if row is not None else None
+
+    def log_tails(self, session: UUID | str) -> dict[str, list[str]]:
+        """The last lines of each kept log of ``session``, as a machine's run shows them in Activity."""
+        with self.driver.connection() as db:
+            rows = db.execute("SELECT job, text FROM session_logs WHERE session=?", (str(session),)).fetchall()
+        return {job: [line[:_TAIL_LINE] for line in text.splitlines()[-_TAIL_LINES:]] for job, text in rows if text}
+
+    def log_ends(self, session: UUID | str) -> dict[str, int]:
+        """The end offset of each kept log of ``session``: where the next read of the venue's log starts."""
+        with self.driver.connection() as db:
+            rows = db.execute("SELECT job, end FROM session_logs WHERE session=?", (str(session),)).fetchall()
+        return dict(rows)
 
     def events(
         self, session: UUID, stream: str, *, after: int, through: int, projects: Sequence[str],
@@ -190,7 +208,10 @@ class VenueHistory:
     def record(
         self, session: str, observed: tuple[str, int, JobsSnapshot] | None, stream: str,
         cursor: int, snapshot: JobsSnapshot, events: Sequence[Event],
+        *, frames: Mapping[str, JsonObject], logs: Mapping[str, host_logs.LogPart],
     ) -> None:
+        """Record a poll of the venue: its events, its snapshot, and the frames and log parts read with them, each
+        part joined to the kept log it continues and the result cut to its last `logs.LIMIT` bytes."""
         position = snapshot["cursor"]["position"]
         if position < cursor or (observed is not None and position < observed[2]["cursor"]["position"]):
             raise SessionError("The venue Host event stream no longer matches the saved cursor.")
@@ -211,3 +232,33 @@ class VenueHistory:
                    ON CONFLICT(session) DO UPDATE SET cursor=excluded.cursor, snapshot=excluded.snapshot""",
                 (session, stream, cursor, json.dumps(snapshot)),
             )
+            db.executemany(
+                """INSERT INTO session_frames VALUES (?, ?, ?)
+                   ON CONFLICT(job) DO UPDATE SET frame=excluded.frame""",
+                ((job, session, json.dumps(frame)) for job, frame in frames.items()),
+            )
+            for job, part in logs.items():
+                kept = db.execute("SELECT text, start, end FROM session_logs WHERE job=?", (job,)).fetchone()
+                text, start = (
+                    (kept[0] + part["text"], kept[1]) if kept is not None and part["start"] == kept[2]
+                    else (part["text"], part["start"])
+                )
+                text, start = _last_lines(text, start)
+                db.execute(
+                    """INSERT INTO session_logs VALUES (?, ?, ?, ?, ?)
+                       ON CONFLICT(job) DO UPDATE SET text=excluded.text, start=excluded.start, end=excluded.end""",
+                    (job, session, text, start, part["end"]),
+                )
+
+
+def _last_lines(text: str, start: int) -> tuple[str, int]:
+    """``text``, which begins at byte ``start`` of a log, cut to its last `logs.LIMIT` bytes from a line start."""
+    data = text.encode()
+    if len(data) <= host_logs.LIMIT:
+        return text, start
+    cut = len(data) - host_logs.LIMIT
+    line = data.find(b"\n", cut)
+    cut = line + 1 if line != -1 and line + 1 < len(data) else cut
+    while cut < len(data) and data[cut] & 0xC0 == 0x80:
+        cut += 1
+    return data[cut:].decode(), start + cut
