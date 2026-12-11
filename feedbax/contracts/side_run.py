@@ -113,12 +113,3 @@ class StudioSideRunPromoted(StrictModel):
     """The copy of the run that Promote made."""
     kept: bool
     """The side run is still listed: the step changed since its launch, so the copy has another request."""
-
-
-class StudioSideRunRefusal(StrictModel):
-    code: Literal[
-        "unknown_run", "ambiguous_run", "side_run_kind", "side_run_path", "side_run_is_a_row", "step_changed",
-        "side_run_live", "unknown_side_run",
-    ]
-    path: str
-    detail: str

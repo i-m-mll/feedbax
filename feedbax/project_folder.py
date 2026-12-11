@@ -39,7 +39,7 @@ from feedbax.contracts.base import StrictModel, diagnostic_detail, sha256_bytes
 from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, is_figure_document_pin
 from feedbax.contracts.matrix_core import apply_value_patch_in_place
 from feedbax.contracts.project_resolution import diagnostic_refusal
-from feedbax.contracts.refusal import InvalidSweep, Place, Refusal
+from feedbax.contracts.refusal import InvalidSweep, ModelEditRefusal, Place, Refusal, Refused, RevisionChanged
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.contracts.artifact_custody import ArtifactBlobCustodyError
 from feedbax.contracts.model_address import ModelAddress
@@ -115,6 +115,7 @@ from feedbax.contracts.studio_project import (
     MemberFamily,
     NamedFileCreation,
     PresentationDocument,
+    FileRevisionUnavailable,
     ReplayDeclarationAddress,
     ReplayFileAddress,
     StudioProjectFilePatch,
@@ -333,21 +334,17 @@ class ProjectFileExists(FileExistsError):
     """The requested authored name already has a file in its family."""
 
 
-class ProjectRevisionConflict(RuntimeError):
-    """The addressed resource changed before the edit could be published."""
+def model_edit_refused(document: str, problem: ModelEditProblem) -> Refused:
+    """The Model edit's ``problem`` as the refusal raised for it, placed on its element of ``document``."""
+    from feedbax.contracts.studio_place import StudioModelPlace
 
-    def __init__(self, resource: _Resource, current: str) -> None:
-        self.resource = resource
-        self.current = current
-        super().__init__(f"{resource.capitalize()} changed before this edit.")
+    at = Place(part=StudioModelPlace(part="model", document=document, member=problem.address))
+    return Refused(ModelEditRefusal(detail=problem.detail, at=at))
 
 
-class ProjectFileRevisionUnavailable(RuntimeError):
-    """The Service no longer holds one or more requested authored file revisions."""
-
-    def __init__(self, addresses: list[ReplayFileAddress | ReplayDeclarationAddress]) -> None:
-        self.addresses = addresses
-        super().__init__("An authored file revision is unavailable.")
+def revision_changed(resource: _Resource, current: str) -> Refused:
+    """The addressed resource changed before the edit could be published; ``current`` is its revision now."""
+    return Refused(RevisionChanged(current=current, resource=resource))
 
 
 def _apply_file_edits(entry: dict, file: StudioProjectFilePatch, *, model_operation: bool = False) -> None:
@@ -1325,7 +1322,7 @@ def _delete_project_folder(location: ProjectFolderLocation, parent: int) -> None
 
 def check_revision(resource: _Resource, expected: str, current: str) -> None:
     if expected != current:
-        raise ProjectRevisionConflict(resource, current)
+        raise revision_changed(resource, current)
 
 
 def resave_project_declaration(project: TextProject) -> TextProject:
@@ -1745,7 +1742,7 @@ class ProjectFolder:
                     else:
                         found.append((file, data))
         if missing:
-            raise ProjectFileRevisionUnavailable(missing)
+            raise Refused(FileRevisionUnavailable(addresses=tuple(missing)))
         return StudioAuthoredFiles(files=[
             StudioAuthoredFile(address=file.address, revision=file.revision, data=b64encode(data).decode("ascii"))
             for file, data in found
@@ -2044,7 +2041,7 @@ class ProjectFolder:
                         raise ProjectFolderInvalid(f"{relative} is addressed twice")
                     seen.add(relative)
                     if text.file_revisions.get(relative) != file.before:
-                        raise ProjectRevisionConflict("project", text.revision)
+                        raise revision_changed("project", text.revision)
                     if file.after is None:
                         if declaration:
                             raise ProjectFolderInvalid("The project declaration is required")
@@ -2276,7 +2273,7 @@ class ProjectFolder:
     def apply_model_command(
         self, project_id: str, body: ModelEditRequest, store: ModelStore,
         source: dict[str, JsonValue] | None = None,
-    ) -> AppliedModelEdit | ModelEditProblem | ModelEditAsked:
+    ) -> AppliedModelEdit | ModelEditAsked:
         """Apply a named Model operation to the shown document's composed content, or to ``source``, the selected runs'
         copy of it, and commit what ``store`` makes of it with the layout, in one write.
 
@@ -2300,7 +2297,7 @@ class ProjectFolder:
                     source=f"documents/{body.document}.json",
                 )
             except AuthoredArrayBudgetError as error:
-                return ModelEditProblem(address=operation.address, detail=str(error))
+                raise model_edit_refused(body.document, ModelEditProblem(address=operation.address, detail=str(error))) from error
         shown = payload, layout = model_edit_source(snapshot, body.document, self.regions)
         if source is not None:
             payload = source
@@ -2348,13 +2345,13 @@ class ProjectFolder:
             ), command.signal),
         )
         if isinstance(result, ModelEditProblem):
-            return result
+            raise model_edit_refused(body.document, result)
         problems = result.problems
         if result.state.document != state.document:
             found = (*problems, *inspect_model_signals(result.state.document, components).problems)
             problems = tuple({(item.address.to_text(), item.reason): item for item in found}.values())
         if body.store_choice is not None and result.state.document == state.document and not body.files:
-            raise ProjectRevisionConflict("project", body.revision)
+            raise revision_changed("project", body.revision)
         if any(file.address.kind != "step" for file in body.files):
             raise ProjectFolderInvalid("A Model edit writes step files alongside its command.")
         change = None

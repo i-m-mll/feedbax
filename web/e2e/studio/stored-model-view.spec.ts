@@ -24,7 +24,7 @@ async function addIntervention(page: Page, projectPath: string, selection: { row
   expect({ rows: body.rows, ...(body.axes ? { axes: body.axes } : {}) }).toEqual(selection);
   expect(edited.ok(), await edited.text()).toBe(true);
   const { result } = await edited.json() as ModelEditResponse;
-  expect(result.status, result.status === 'refused' ? result.problem.detail : '').toBe('applied');
+  expect(result.status).toBe('applied');
 }
 
 test('authors and reopens an addressed Model through the project history', { tag: '@slow' }, async ({ page, request }) => {
@@ -38,7 +38,7 @@ test('authors and reopens an addressed Model through the project history', { tag
     const [response] = await Promise.all([mutation(kind), action()]);
     expect(response.ok(), await response.text()).toBe(true);
     const { result } = await response.json() as ModelEditResponse;
-    expect(result.status, result.status === 'refused' ? result.problem.detail : '').toBe('applied');
+    expect(result.status).toBe('applied');
     if (result.status !== 'applied') throw new Error(JSON.stringify(result));
     return result;
   }
@@ -261,7 +261,7 @@ test('persists an attachment in the selected project variant', { tag: '@slow' },
   expect(added.ok(), await added.text()).toBe(true);
   expect(added.request().postDataJSON()).toMatchObject({ step: 'baseline', variant: 'treated' });
   const { result } = await added.json() as ModelEditResponse;
-  expect(result.status, result.status === 'refused' ? result.problem.detail : '').toBe('applied');
+  expect(result.status).toBe('applied');
   await expect(model.getByRole('button', { name: 'Attachment Scale', exact: true })).toBeVisible();
   await page.reload();
   await pick(page.getByRole('combobox', { name: studioName('variant'), exact: true }), 'Treated');

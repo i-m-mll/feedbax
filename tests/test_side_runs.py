@@ -18,7 +18,8 @@ from feedbax.persistence.retirement import apply_retirement, plan_retirement, se
 from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.set_authoring import set_edit
-from feedbax.web.services.side_runs import SideRunRefused, SideRuns, side_run_address
+from feedbax.contracts.refusal import Refused
+from feedbax.web.services.side_runs import SideRuns, side_run_address
 from tests.support.host import ended, job_row, token
 from tests.support.managed_train_fixture import managed_stored_train_payload
 from tests.support.application_registry import application_registries
@@ -152,18 +153,18 @@ def test_a_launch_reuses_a_result_is_refused_as_a_row_and_dismiss_keeps_the_resu
     (listed,) = side_runs.listing(project)
     assert listed.status.value == "succeeded"
 
-    with pytest.raises(SideRunRefused) as row:
+    with pytest.raises(Refused) as row:
         side_runs.launch(project, _FAST, {"training_config.n_batches": SetValue(value=2)}, token=token("row"))
-    assert (row.value.code, row.value.path) == ("side_run_is_a_row", "/runs/train@rate=fast")
-    with pytest.raises(SideRunRefused) as swept:
+    assert (row.value.refusals[0].code, row.value.refusals[0].at.path) == ("side_run_is_a_row", "/runs/train@rate=fast")
+    with pytest.raises(Refused) as swept:
         side_runs.launch(project, _FAST, {_RATE: SetValue(value=0.002)}, token=token("swept"))
-    assert (swept.value.code, swept.value.path) == ("side_run_path", _RATE)
-    with pytest.raises(SideRunRefused) as path:
+    assert (swept.value.refusals[0].code, swept.value.refusals[0].at.path) == ("side_run_path", _RATE)
+    with pytest.raises(Refused) as path:
         side_runs.launch(project, _FAST, {"training_config.no_such_field": SetValue(value=1)}, token=token("path"))
-    assert path.value.code == "side_run_path"
-    with pytest.raises(SideRunRefused) as unknown:
+    assert path.value.refusals[0].code == "side_run_path"
+    with pytest.raises(Refused) as unknown:
         side_runs.launch(project, RunKey("default", "train", "rate=none"), _CHANGE, token=token("unknown"))
-    assert unknown.value.code == "unknown_run"
+    assert unknown.value.refusals[0].code == "unknown_run"
     assert _refs(folders, project) == [again.id]
 
 
@@ -171,9 +172,9 @@ def test_a_changed_step_keeps_the_side_run_on_promote_and_refuses_its_rerun(setu
     host, folders, jobs, side_runs, project = setup
     record, submission = side_runs.launch(project, _SLOW, _CHANGE, token=token("launch"))
     live = submission.items[0].job_id
-    with pytest.raises(SideRunRefused) as refused:
+    with pytest.raises(Refused) as refused:
         side_runs.dismiss(project, record.id)
-    assert refused.value.code == "side_run_live" or job_row(host, live)["outcome"] is not None
+    assert refused.value.refusals[0].code == "side_run_live" or job_row(host, live)["outcome"] is not None
     ended(host, live)
 
     settled = folders.read_plan(project, revision=None)
@@ -181,9 +182,9 @@ def test_a_changed_step_keeps_the_side_run_on_promote_and_refuses_its_rerun(setu
     saved = json.loads(step.read_text())
     saved["base"]["inline"]["training_config"]["n_batches"] = 3
     step.write_text(json.dumps(saved))
-    with pytest.raises(SideRunRefused) as changed:
+    with pytest.raises(Refused) as changed:
         side_runs.rerun(project, record.id, token=token("rerun"))
-    assert changed.value.code == "step_changed"
+    assert changed.value.refusals[0].code == "step_changed"
     promoted = side_runs.promote(project, record.id)
     assert promoted.kept and _refs(folders, project) == [record.id]
     row = folders.read_plan(project, revision=promoted.revision).plan.row(

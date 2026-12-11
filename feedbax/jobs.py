@@ -50,15 +50,14 @@ from feedbax.contracts.jobs import (
     StudioUnreadableJob,
     StudioJobStopItem,
     StudioJobSubmission,
-    StudioRunRefusal,
-    StudioSavedTrainKey,
     StudioSubmissionActor,
     StudioSubmissionItem,
     StudioTrainCheckpointSource,
     StudioVenueStream,
 )
 from feedbax.contracts.loaded_model import ImportedModelProvenance
-from feedbax.contracts.model_origin import ModelOrigin
+from feedbax.contracts.model_origin import ModelOrigin, ModelProductKey
+from feedbax.contracts.refusal import Place, Refused, RunsUnconfirmed
 from feedbax.contracts.live_evaluate import LIVE_EVALUATE_POINT, LiveEvaluationObservation
 from feedbax.contracts.manifest import (
     TrainingRunManifest,
@@ -233,17 +232,11 @@ class JobConflict(ValueError):
     pass
 
 
-class RunsUnconfirmed(JobConflict):
-    """Long runs that would start without having been named or confirmed, each with why it has no current result."""
-
-    def __init__(self, keys: Sequence[RunKey], reasons: Mapping[RunKey, str] | None = None) -> None:
-        reasons = reasons or {}
-        super().__init__("Confirm long runs to start: " + "; ".join(
-            key.step if (reason := reasons.get(key)) is None else f"{key.step} ({reason})" for key in keys
-        ))
-        self.refusal = StudioRunRefusal(code="runs_unconfirmed", run_keys=[
-            StudioSavedTrainKey.model_validate(key, from_attributes=True) for key in keys
-        ])
+def runs_unconfirmed(keys: Sequence[RunKey]) -> Refused:
+    """Long runs that would start without having been named or confirmed."""
+    return Refused(RunsUnconfirmed(
+        runs=tuple(ModelProductKey(variant=key.variant, step=key.step, row=key.row) for key in keys), at=Place(path="/runs"),
+    ))
 
 
 @dataclass(frozen=True)
@@ -844,7 +837,7 @@ class JobService(PlanJobReader):
         if previous:
             return previous
         if expanded is not None and expanded.to_confirm:
-            raise RunsUnconfirmed(expanded.to_confirm)
+            raise runs_unconfirmed(expanded.to_confirm)
         launched = {
             (key.variant, key.step) for key in selected.values()
             if key in before and before[key].kind == "train" and key not in refused
@@ -1883,7 +1876,7 @@ class JobService(PlanJobReader):
             demand |= demand_now
             unreadable |= unreadable_now
         if needs_confirmation:
-            raise RunsUnconfirmed(tuple(needs_confirmation), needs_confirmation)
+            raise runs_unconfirmed(tuple(needs_confirmation))
         decided = _within_volumes(
             decided, current.store_path, self.host.root,
             held=snapshot.get("held", _NOTHING_HELD), size=_light_sizes(snapshot, history, view),

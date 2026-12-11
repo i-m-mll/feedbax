@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { ApiRequestError, asApiRequestError, isHttpConflict, requestJson, sentBody } from '@/api/request';
+import { ApiRequestError, asApiRequestError, requestJson, sentBody } from '@/api/request';
 import { composedDrawn, type Composed } from '@/api/jobs';
 import type { CatalogEntry } from '@/components/ui/CatalogPicker';
 import {
@@ -269,9 +269,8 @@ export const readValidationMembers = (rules: string, body: StudioValidationMembe
   askRules(rules, '/validation-members', 'StudioValidationMembersRequest', 'StudioValidationMembers', body, signal);
 
 /** The trial authoring view a menu was asked of is no longer held by the service. */
-export const isExpiredTrialView = (error: unknown) => isHttpConflict(error) &&
-  typeof error.detail === 'object' && error.detail !== null && 'code' in error.detail &&
-  error.detail.code === 'trial_view_unavailable';
+export const isExpiredTrialView = (error: unknown) => error instanceof ApiRequestError &&
+  error.refusals.some((refusal) => refusal.code === 'trial_view_unavailable');
 
 export async function readAuthoringCatalog(signal: AbortSignal): Promise<StudioAuthoringCatalog> {
   const path = '/api/projects/authoring/catalog';

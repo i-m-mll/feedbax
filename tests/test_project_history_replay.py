@@ -115,14 +115,12 @@ def test_an_outside_burst_keeps_exact_revisions_until_a_service_restart(study):
     restarted = TestClient(create_app(projects_dir=root.parent))
     with restarted:
         failed = restarted.post(f"{URL}/files/read", json={"files": [new, old, declaration]})
-        assert failed.status_code == 409 and failed.headers["Cache-Control"] == "no-store"
-        assert failed.json() == {"detail": {
-            "code": "file_revision_unavailable", "addresses": [old["address"]],
-        }}
+        assert failed.status_code == 422 and failed.headers["Cache-Control"] == "no-store"
+        assert failed.json() == {"refusals": [{"code": "file_revision_unavailable", "addresses": [old["address"]]}]}
         (current,) = read_file_bytes(restarted, URL, new)
         assert b64decode(current["data"]) == changed
         wrong_file = new | {"address": {"kind": "document", "id": "notes"}}
-        assert restarted.post(f"{URL}/files/read", json={"files": [wrong_file]}).status_code == 409
+        assert restarted.post(f"{URL}/files/read", json={"files": [wrong_file]}).status_code == 422
 
 
 def test_reading_a_revision_keeps_it_ahead_of_older_reads_under_churn(study, monkeypatch):
@@ -145,7 +143,7 @@ def test_reading_a_revision_keeps_it_ahead_of_older_reads_under_churn(study, mon
         assert b"11 ms" in b64decode(first_bytes["data"])
         assert b"13 ms" in b64decode(current_bytes["data"])
         failed = client.post(f"{URL}/files/read", json={"files": [second]})
-        assert failed.status_code == 409, failed.text
+        assert failed.status_code == 422, failed.text
 
 
 def test_snapshot_reports_retention_default_separately_from_authored_null(study):
@@ -246,7 +244,7 @@ def test_replay_validates_every_target_before_publication(study):
     model["before"] = "0" * 64
     conflict = client.post(REPLAY, json=body)
     assert conflict.status_code == 409
-    assert conflict.json()["detail"]["current"] == before["revision"]
+    assert conflict.json()["refusals"][0]["current"] == before["revision"]
     model["before"] = _files(before)[MODEL]["revision"]
     body["revision"] = "0" * 64
     assert client.post(REPLAY, json=body).status_code == 409

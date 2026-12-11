@@ -954,8 +954,7 @@ def test_exposing_a_member_stores_one_key_and_leaves_with_its_composite(tmp_path
                 "revision": snapshot["revision"], "presentation_revision": snapshot["presentation_revision"],
                 "document": document, "command": {"operation": operation},
             })
-            assert response.status_code == 200, response.text
-            return response.json()["result"]
+            return response.json()["result"] if response.status_code == 200 else response.json()
 
         snapshot = client.get(url).json()
         shown = edit(snapshot, "derived", {"op": "set_field", "address": exposed, "value": True})
@@ -967,7 +966,7 @@ def test_exposing_a_member_stores_one_key_and_leaves_with_its_composite(tmp_path
         assert not hidden["snapshot"]["project"]["documents"]["derived"].get("differences")
 
         root = _address((), "field", parent={"kind": "component", "id": "root"}, path=["exposed"])
-        assert edit(snapshot, "base", {"op": "set_field", "address": root, "value": True})["status"] == "refused"
+        assert edit(snapshot, "base", {"op": "set_field", "address": root, "value": True})["refusals"][0]["code"] == "model_edit_refused"
         shown = edit(snapshot, "base", {"op": "set_field", "address": exposed, "value": True})
         hidden = edit(shown["snapshot"], "base", {"op": "set_field", "address": exposed, "value": False})
         stored = hidden["snapshot"]["project"]["documents"]["base"]["payload"]["interior"]["components"]

@@ -8,7 +8,6 @@ from typing import Literal
 from pydantic import Field
 
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.dataset import DatasetDescriptor
 from feedbax.contracts.jobs import StudioJobSubmission, StudioSavedTrainKey, Token
 from feedbax.contracts.project import Sha256
 from feedbax.contracts.project_inputs import ProjectName
@@ -119,27 +118,6 @@ class StudioResultHoldRequest(StrictModel):
     minute."""
 
     request_ids: list[RequestId] = Field(min_length=1)
-
-
-type ResultKeepingRefusalCode = Literal["unknown_result", "not_an_operation", "read_by_heavy_step", "release_refused"]
-
-
-class StudioResultKeepingRefusal(StrictModel):
-    """Why a keep setting cannot be changed, stated on ``path``."""
-
-    code: ResultKeepingRefusalCode
-    path: str
-    """The node or step refused."""
-    detail: str
-    reader: ProjectName | None = Field(default=None, exclude_if=lambda value: value is None)
-    """For ``read_by_heavy_step``, the Train or Evaluate step that reads the output."""
-
-
-class StudioResultNotKept(StrictModel):
-    """A values read of an output the Store did not keep and the Host no longer holds: its shape remains."""
-
-    code: Literal["not_kept"] = "not_kept"
-    descriptor: DatasetDescriptor
 
 
 class StudioMarkedNotKeptResult(StrictModel):

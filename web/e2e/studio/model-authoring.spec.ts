@@ -17,7 +17,7 @@ async function applied(edit: ReturnType<typeof post>) {
   const response = await edit;
   expect(response.ok(), await response.text()).toBe(true);
   const { result } = await response.json() as ModelEditResponse;
-  expect(result.status, result.status === 'refused' ? result.problem.detail : undefined).toBe('applied');
+  expect(result.status).toBe('applied');
   if (result.status !== 'applied') throw new Error(`The Model edit was ${result.status}`);
   return payloadOf(result.snapshot, 'model', modelDocumentSchemaId);
 }

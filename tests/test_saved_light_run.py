@@ -872,11 +872,9 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         cold = window(rev)
         assert {row["on_run"] for row in cold["rows"]} == {"submit"}
         body = {"revision": rev, "token": token("run-report"), "run_keys": [key("report")]}
-        refused = expect(client.post(runs, json=body), 409)
-        assert refused.json()["detail"] == {"code": "runs_unconfirmed", "run_keys": [key("train")]}
-        problem = cli_json("analyze", code=2)
-        assert problem["code"] == "runs_unconfirmed"
-        assert "train" in problem["detail"] and "--start-long" in problem["detail"]
+        refused = expect(client.post(runs, json=body), 422)
+        assert refused.json() == {"refusals": [{"code": "runs_unconfirmed", "at": {"path": "/runs"}, "runs": [key("train")]}]}
+        assert cli_json("analyze", code=2) == refused.json()["refusals"][0]
         assert not inline_host.jobs(project=project_id)
         assert not (projects / project / "results").exists()
 

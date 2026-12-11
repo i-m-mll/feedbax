@@ -75,22 +75,22 @@ from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.host import HostError
-from feedbax.jobs import JobConflict, JobNotFound, JobService, RunsUnconfirmed, stream_events
+from feedbax.jobs import JobConflict, JobNotFound, JobService, stream_events
 from feedbax.orchestration.session import ProviderUnreachable, SessionError
 from feedbax.web.api.projects import ProjectRevisionWatch, _project_response
 from feedbax.web.services.job_activity import FollowerStopped, HostEvent, JobActivity, studio_cursor
 from feedbax.web.services.plan_step_events import PlanStepEvent
-from feedbax.web.services.project_plan import ProjectPlanService, ResultNotKept, admit_run_selection, saved_step_guards
+from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection, saved_step_guards
 from feedbax.web.services.remote_runs import ProjectRemoteRuns
-from feedbax.web.services.result_keeping import ResultKeeping, ResultKeepingRefused, kept_results
-from feedbax.web.services.side_runs import SideRunRefused, SideRuns
+from feedbax.web.services.result_keeping import ResultKeeping, kept_results
+from feedbax.web.services.side_runs import SideRuns
 from feedbax.contracts.result_keeping import (
     StudioKeptRemoved, StudioRemoveKeptRequest, StudioResultHoldRequest, StudioResultKeepEdit,
-    StudioResultKeepHeldRequest, StudioResultKeepingRefusal, StudioResultKeepRequest, StudioResultNotKept,
+    StudioResultKeepHeldRequest, StudioResultKeepRequest,
     StudioResultRecomputed, StudioResultRecomputeRequest, StudioResultsKept,
 )
 from feedbax.contracts.side_run import (
-    StudioSideRunLaunch, StudioSideRunLaunched, StudioSideRunPromoted, StudioSideRunRefusal, StudioSideRunRerun,
+    StudioSideRunLaunch, StudioSideRunLaunched, StudioSideRunPromoted, StudioSideRunRerun,
     StudioSideRuns,
 )
 
@@ -271,8 +271,6 @@ def run_saved_train(
 
     try:
         submission = _project_response(response, admit)
-    except RunsUnconfirmed as exc:
-        raise HTTPException(409, detail=exc.refusal.model_dump(mode="json")) from exc
     except JobConflict as exc:
         raise HTTPException(409, detail=str(exc)) from exc
     except HostError as exc:
@@ -285,11 +283,6 @@ def run_saved_train(
 def _side_run_response[Result](response: Response, request: Request, operation: Callable[[SideRuns], Result]) -> Result:
     try:
         return _project_response(response, lambda: operation(request.app.state.side_runs))
-    except SideRunRefused as exc:
-        refusal = StudioSideRunRefusal(code=exc.code, path=exc.path, detail=exc.detail)
-        raise HTTPException(409, detail=refusal.model_dump(mode="json")) from exc
-    except RunsUnconfirmed as exc:
-        raise HTTPException(409, detail=exc.refusal.model_dump(mode="json")) from exc
     except JobConflict as exc:
         raise HTTPException(409, detail=str(exc)) from exc
     except HostError as exc:
@@ -347,11 +340,6 @@ def _keeping_response[Result](
 ) -> Result:
     try:
         return _project_response(response, lambda: operation(request.app.state.result_keeping))
-    except ResultKeepingRefused as exc:
-        refusal = StudioResultKeepingRefusal(code=exc.code, path=exc.path, detail=exc.detail, reader=exc.reader)
-        raise HTTPException(409, detail=refusal.model_dump(mode="json")) from exc
-    except RunsUnconfirmed as exc:
-        raise HTTPException(409, detail=exc.refusal.model_dump(mode="json")) from exc
     except JobConflict as exc:
         raise HTTPException(409, detail=str(exc)) from exc
     except HostError as exc:
@@ -506,10 +494,6 @@ def saved_light_product(
 def _operation_product_response[Result](response: Response, read: Callable[[], Result]) -> Result:
     try:
         return _project_response(response, read)
-    except ResultNotKept as exc:
-        raise HTTPException(
-            409, detail=StudioResultNotKept(descriptor=exc.descriptor).model_dump(mode="json", exclude_none=True),
-        ) from exc
     except JobNotFound as exc:
         raise HTTPException(404, detail="Data is absent from the saved operation product.") from exc
     except JobConflict as exc:

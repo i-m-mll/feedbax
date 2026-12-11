@@ -1723,9 +1723,9 @@ def test_expression_menu_reuses_the_exact_projected_pairing(tmp_path, monkeypatc
         assert menu(field="/unknown").status_code == 422
         expired = menu(run=run | {"step": "other"})
         assert expired.status_code == 409
-        assert expired.json()["detail"]["code"] == "trial_view_unavailable"
+        assert expired.json() == {"refusals": [{"code": "trial_view_unavailable"}]}
         stale = menu(revision="0" * 64)
-        assert stale.status_code == 409 and stale.json()["detail"]["current"] == revision
+        assert stale.status_code == 409 and stale.json()["refusals"][0]["current"] == revision
 
 
 def _stored_editor_project():

@@ -13,7 +13,8 @@ from feedbax.contracts.receipt_validity import FileDifference, ReceiptValidity
 from feedbax.contracts.request_identity import decode_request
 from feedbax.desktop.release import AppPaths
 from feedbax.host import deferred_reuse
-from feedbax.jobs import JobService, RunsUnconfirmed
+from feedbax.contracts.refusal import Refused
+from feedbax.jobs import JobService
 from feedbax.planner.project_plan import PlannedAnalyzeRun, PlannedRun
 from feedbax.validity import project_admission
 from feedbax.validity.project_admission import ProjectValidity, file_differences
@@ -155,10 +156,11 @@ def test_an_unnamed_out_of_date_evaluate_starts_only_when_short_or_confirmed(bud
             )
             return _started(host, review, before)
 
-        with pytest.raises(RunsUnconfirmed) as refused:
+        with pytest.raises(Refused) as refused:
             bare("long", long=timedelta())
-        assert refused.value.refusal.code == "runs_unconfirmed"
-        assert [key.step for key in refused.value.refusal.run_keys] == ["responses"], refused.value.refusal
+        (unconfirmed,) = refused.value.refusals
+        assert unconfirmed.code == "runs_unconfirmed"
+        assert [key.step for key in unconfirmed.runs] == ["responses"], unconfirmed
 
         short = bare("short", long=timedelta(hours=1))
         assert [job["request"] for job in _executed(short, {high.request_id})] == [high.request_id]
