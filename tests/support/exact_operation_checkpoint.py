@@ -77,7 +77,7 @@ class Probe:
     """A project whose Train sets a readout weight to one and adds one per update, saving updates 0, 2 and 3."""
 
     def __init__(self, request, tmp_path):
-        self.host = request.getfixturevalue("host")
+        self.host = request.getfixturevalue("private_host")
         self.host.policy(compute=1)
         registries = application_registries()
         self.folders = ProjectFolder(tmp_path / "projects", registries)

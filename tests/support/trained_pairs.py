@@ -14,7 +14,7 @@ from feedbax.host import HostClient
 from feedbax.jobs import JobService
 from feedbax.planner.project_plan import RunKey
 from feedbax.web.services.project_folder import ProjectFolderService
-from tests.support.host import job_row, no_guards, token, wait_until
+from tests.support.host import ended, no_guards, token
 from tests.support.managed_train_fixture import managed_evaluation_step
 from tests.support.saved_project import save_project
 
@@ -40,7 +40,7 @@ def write_pairs(folder: Path, pairs: int, *, updates: int = UPDATES, every: int 
 
 
 def _settled(host: HostClient, job: str, state: str = "succeeded") -> None:
-    row = wait_until(lambda: (found := job_row(host, job)) is not None and found["outcome"] is not None and found)
+    row = ended(host, job)
     assert row["state"] == state, row["outcome"]
 
 

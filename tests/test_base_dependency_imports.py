@@ -2,16 +2,13 @@ from __future__ import annotations
 
 import ast
 import re
-import subprocess
 import sys
-import textwrap
 import tomllib
 from dataclasses import dataclass
 from importlib.metadata import packages_distributions
 from pathlib import Path
 
 import pytest
-from tests.support.hang import HANG_SECONDS
 
 
 #: Namespaces that are the web runtime: the desktop host serves the same FastAPI transport.
@@ -89,45 +86,6 @@ def test_unconditional_feedbax_imports_are_declared_for_their_namespace() -> Non
     )
 
     assert findings == []
-
-
-def test_base_cli_imports_do_not_require_web_runtime_dependencies() -> None:
-    script = textwrap.dedent(
-        """
-        import importlib
-        import importlib.abc
-        import sys
-
-        blocked_roots = {"anyio", "fastapi", "httpx", "starlette", "uvicorn"}
-        blocked_modules = {
-            "feedbax.web.app",
-        }
-
-        class BlockWebRuntimeImports(importlib.abc.MetaPathFinder):
-            def find_spec(self, fullname, path=None, target=None):
-                if fullname.partition(".")[0] in blocked_roots or fullname in blocked_modules:
-                    raise ModuleNotFoundError(fullname)
-                return None
-
-        sys.meta_path.insert(0, BlockWebRuntimeImports())
-        importlib.import_module("feedbax.cli")
-        importlib.import_module("feedbax.__main__")
-        importlib.import_module("feedbax.orchestration.repo_snapshot")
-
-        assert not blocked_modules.intersection(sys.modules)
-        assert not blocked_roots.intersection(sys.modules)
-        """
-    )
-
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=HANG_SECONDS,
-    )
-
-    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize(

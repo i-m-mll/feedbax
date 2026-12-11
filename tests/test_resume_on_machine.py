@@ -28,14 +28,13 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from feedbax.web.services.remote_runs import ProjectRemoteRuns, StudioRemoteRuns, StudioVenue, StudioVenueQuote
-from tests.support.host import private_host as host_fixture, wait_until
+from tests.support.host import wait_until
 from tests.support.publication_gate import publication_gate
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, evidence, open_approved, verify_authorization
 from tests.support.store_transport import loopback_store
 from tests.support.canonical_train_admission import saved_chain
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 
-host = host_fixture
 ISSUER_KEY = b"fixture issuing key for Resume on a machine"
 
 
@@ -55,10 +54,10 @@ def _metrics(provider, receipt):
 @pytest.mark.real_process(
     "A Train lost with its machine resumes on a second machine from the checkpoint held here, and comes home."
 )
-def test_a_lost_train_resumes_on_a_second_machine(host, tmp_path, monkeypatch):
+def test_a_lost_train_resumes_on_a_second_machine(private_host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    local_jobs = JobService(host, new_application_registry_bundle())
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(private_host.root))
+    local_jobs = JobService(private_host, new_application_registry_bundle())
 
     gate = tmp_path / "gate"
     provider = LocalVenueProvider(tmp_path / "provider", host_environment=publication_gate(gate))
@@ -115,7 +114,7 @@ def test_a_lost_train_resumes_on_a_second_machine(host, tmp_path, monkeypatch):
         assert control_plan.plan.requests == reviewed.plan.requests
         control_items = local_jobs.admit_plan(control_folders, control_plan, run_keys=(prefix, child), token="control").items
         (control_row,) = wait_until(lambda: (
-            rows := host.jobs(job_id=control_items[1].job_id)
+            rows := private_host.jobs(job_id=control_items[1].job_id)
         ) and rows[0]["outcome"] and rows)
         assert control_row["state"] == "succeeded", control_row["outcome"]
         control_store = ImmutableArtifactBlobProvider(control_plan.store_path)
@@ -125,7 +124,7 @@ def test_a_lost_train_resumes_on_a_second_machine(host, tmp_path, monkeypatch):
 
         # The prefix trains here: a Train collected from a machine keeps no checkpoint a second machine could start from.
         (producer,) = local_jobs.admit_plan(folders, reviewed, run_keys=(prefix,), token="producer").items
-        wait_until(lambda: [row["state"] for row in host.jobs(job_id=producer.job_id)] == ["succeeded"])
+        wait_until(lambda: [row["state"] for row in private_host.jobs(job_id=producer.job_id)] == ["succeeded"])
 
         # The cut Train is held after its second checkpoint, which reaches this Mac; then the machine is lost.
         (gate / "hold-32").touch()
@@ -139,7 +138,7 @@ def test_a_lost_train_resumes_on_a_second_machine(host, tmp_path, monkeypatch):
         held = read_train_job(destination, cut)
         provider.lose(opened.venue)
         (gate / "hold-32").unlink()
-        lost = wait_until(lambda: observe() or host.jobs(job_id=cut))
+        lost = wait_until(lambda: observe() or private_host.jobs(job_id=cut))
         assert [row["state"] for row in lost] == ["interrupted"]
 
         revision = folders.read_plan(project, revision=None).revision
@@ -164,7 +163,7 @@ def test_a_lost_train_resumes_on_a_second_machine(host, tmp_path, monkeypatch):
         def continuation():
             owner.advance_openings()
             observe()
-            rows = [row for row in host.jobs(project=project) if row["continues"] == cut]
+            rows = [row for row in private_host.jobs(project=project) if row["continues"] == cut]
             return rows if rows and rows[0]["state"] == "succeeded" else None
 
         (resumed,) = wait_until(continuation)

@@ -14,16 +14,10 @@ The principle has three observable requirements:
 Assertions are made on the *built artifact* (the constructed ``Graph`` and its
 component instances) rather than on intermediate plumbing, so they keep their
 meaning as the build internals change.
-
-Tests marked ``xfail(strict=True)`` pin invariants the current code violates.
-They are real tests: they run, and they fail loudly (XPASS) the moment the
-underlying bug is fixed. See Mandible issue ``8378254`` for the known silent
-default substitutions.
 """
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 
 import jax
@@ -38,9 +32,7 @@ from tests.support.application_registry import installed_component_registry
 from tests.support.graph_compiler_test_support import spec_to_graph
 from feedbax.builtins.templates.templates import network_template_graph
 from feedbax.runtime.graph import Graph
-# Outcomes that count as "the build refused to guess". A fix for any of the
-# xfailed invariants may legitimately take the form of a loud rejection, so the
-# xfail tests treat these as conformant.
+# Outcomes that count as "the build refused to guess".
 REFUSALS = (ValueError, TypeError, KeyError, GraphCompilationError)
 
 
@@ -390,113 +382,6 @@ def test_unknown_component_type_is_rejected_not_defaulted() -> None:
 
     message = str(exc_info.value)
     assert "NoSuchComponent" in message
-
-
-# ---------------------------------------------------------------------------
-# Worker-path fixtures (kept local so this module has no cross-test coupling)
-# ---------------------------------------------------------------------------
-
-
-def _worker_linear_graph_spec(input_size: int = 1) -> dict:
-    return GraphSpec(
-        nodes={
-            "readout": ComponentSpec(
-                type="feedbax.Linear",
-                params={
-                    "input_size": input_size,
-                    "output_size": 1,
-                    "activation": "identity",
-                    "trainable": True,
-                },
-                input_ports=["input"],
-                output_ports=["output"],
-            )
-        },
-        output_ports=["output"],
-        output_bindings={"output": ("readout", "output")},
-    ).model_dump(mode="json", exclude_none=True)
-
-
-def _worker_task_binding_spec(
-    *,
-    value_spec: dict | None,
-    expected_shape: list | None = None,
-) -> dict:
-    exposed: dict[str, Any] = {
-        "id": "model_input",
-        "label": "Model input",
-        "kind": "signal",
-        "role": "model_input",
-        "path": "inputs.model",
-        "bindable": True,
-        "expected_shape": expected_shape or ["time", 1],
-        "metadata": {},
-    }
-    if value_spec is not None:
-        exposed["value_spec"] = value_spec
-    return {
-        "schema_version": "feedbax.spec.studio.task_bindings.v3",
-        "exposed_data": [exposed],
-        "bindings": [
-            {
-                "id": "task:model_input->readout:input",
-                "source_data_id": "model_input",
-                "target_node_id": "readout",
-                "target_port": "input",
-                "role": "model_input",
-                "metadata": {},
-            }
-        ],
-        "metadata": {},
-    }
-
-
-def _constant_task_binding_spec() -> dict:
-    return _worker_task_binding_spec(
-        value_spec={
-            "mode": "constant",
-            "value": [1.0],
-            "dtype": "float32",
-            "shape": ["time", 1],
-        }
-    )
-
-
-def _training_spec(**overrides) -> dict:
-    spec: dict[str, Any] = {
-        "optimizer": {"type": "adam", "learning_rate": {"type": "constant_schedule", "value": 0.1}},
-        "loss": {
-            "type": "TargetStateLoss",
-            "label": "output_zero",
-            "selector": "graph_output:output",
-            "target_value": [0.0],
-            "weight": 1.0,
-            "norm": "squared_l2",
-        },
-        "n_batches": 2,
-        "batch_size": 1,
-    }
-    spec.update(overrides)
-    return spec
-
-
-def _worker_cfg(**overrides) -> SimpleNamespace:
-    values: dict[str, Any] = {
-        "n_reach_steps": 4,
-        "learning_rate": 0.1,
-        "grad_clip": 1.0,
-        "checkpoints": [{"every": 10}],
-    }
-    values.update(overrides)
-    return SimpleNamespace(**values)
-
-
-# ---------------------------------------------------------------------------
-# Invariants the current code violates (issue 8378254 and two new findings).
-#
-# Each is xfail(strict=True): it fails today, and it will fail loudly as XPASS
-# the moment the underlying substitution is removed.
-# ---------------------------------------------------------------------------
 
 
 def test_unknown_activation_name_is_not_silently_relu() -> None:

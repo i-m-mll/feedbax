@@ -23,8 +23,6 @@ from feedbax.contracts.migrations import (
     UnsupportedSpecVersion,
 )
 
-pytestmark = [pytest.mark.feedbax_contract, pytest.mark.migration_contract]
-
 
 def _write_manifest(path: Path, payload: dict[str, object]) -> None:
     path.write_text(json.dumps(payload), encoding="utf-8")

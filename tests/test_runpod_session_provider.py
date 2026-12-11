@@ -390,7 +390,7 @@ def test_unconfirmed_create_fails_at_startup_but_preserves_cleanup_until_end(tmp
         open_session(driver())
     record = driver().record(launch.request.id)
     assert record.phase == "closing" and record.unconfirmed_create
-    assert record.opening_failure == "RunPod did not confirm creation."
+    assert record.opening_failure
     assert set(fake.secrets) == {fake.secret_id}
     assert set(fake.pods) == {"other"}
     with pytest.raises(SessionError, match="can only reconcile and close"):

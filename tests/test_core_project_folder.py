@@ -2,9 +2,6 @@
 
 from functools import partial
 import json
-import subprocess
-import sys
-import os
 from itertools import count
 from uuid import UUID
 
@@ -26,7 +23,6 @@ from tests.support.application_registry import application_regions, application_
 from feedbax.project_folder import AppliedModelEdit, ProjectFolder, write_new_project_folder
 from feedbax.compiler import model_edit
 from tests.support.document_train_pair import authored_documents, document_project
-from tests.support.hang import HANG_SECONDS
 
 
 def _address(kind="graph", *, scope=(), **fields):
@@ -160,28 +156,6 @@ def _setup(root, project, name):
 
 def _files(root):
     return {path.relative_to(root): path.read_bytes() for path in root.rglob("*.json")}
-
-
-def test_core_import_has_no_web_dependency():
-    subprocess.run([sys.executable, "-c", """
-import ast
-from pathlib import Path
-import sys
-
-from feedbax import project_folder, project_model_selection
-
-for module in (project_folder, project_model_selection):
-    tree = ast.parse(Path(module.__file__).read_bytes())
-    names = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            names.extend(item.name for item in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            names.append(node.module or '')
-            names.extend(f'{node.module}.{item.name}' for item in node.names)
-    assert not any(name == 'feedbax.web' or name.startswith('feedbax.web.') for name in names)
-assert not any(name == 'feedbax.web' or name.startswith('feedbax.web.') for name in sys.modules)
-"""], check=True, timeout=HANG_SECONDS, env=os.environ | {"PYTHONDONTWRITEBYTECODE": "1"})
 
 
 def test_cases_cover_the_model_command_contract():

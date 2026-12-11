@@ -46,11 +46,6 @@ from tests.support.synthesis_runtime import synthesis_project
 from tests.support.application_registry import application_registries
 
 
-@pytest.fixture
-def host(inline_host):
-    return inline_host
-
-
 def test_synthesize_and_evaluate_plan_from_authored_documents():
     raw = synthesis_project()
     plan = compile_project(Project.model_validate(raw), application_registries())
@@ -103,8 +98,8 @@ def test_synthesize_resolves_model_sweeps_and_trial_set_fields():
         assert all(variable.set_choices is None for variable in product.task.variables)
 
 
-def test_served_synthesis_documents_bind_in_trials_and_model_view(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_served_synthesis_documents_bind_in_trials_and_model_view(inline_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     raw = synthesis_project()
     project = "synthesis-authoring"
     raw["documents"]["extra-model"] = raw["documents"]["point-mass"]
@@ -156,9 +151,9 @@ def test_served_synthesis_documents_bind_in_trials_and_model_view(host, tmp_path
         assert binding.json()["files"][0]["patches"][0]["value"]["input_bindings"] == {"target_pos": "alternate_target"}
 
 
-def test_saved_synthesize_model_runs_evaluation_train_start_and_export(host, tmp_path, monkeypatch):
+def test_saved_synthesize_model_runs_evaluation_train_start_and_export(inline_host, tmp_path, monkeypatch):
     registry = application_registries()
-    jobs = JobService(host, registry)
+    jobs = JobService(inline_host, registry)
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "synthesized-reaching"
     raw = synthesis_project()
@@ -176,7 +171,7 @@ def test_saved_synthesize_model_runs_evaluation_train_start_and_export(host, tmp
     selected = list(task["validation_trials"])[:2]
     raw["steps"]["baseline"]["base"]["inline"]["params"]["trial_set"] = {"kind": "conditions", "ids": selected}
     save_project(folders.root / project, Project.model_validate(raw))
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     route = f"/api/projects/{project}"
     with TestClient(create_app(projects_dir=folders.root, automatic_run="off")) as client:
         revision = client.get(route).json()["revision"]
@@ -197,7 +192,7 @@ def test_saved_synthesize_model_runs_evaluation_train_start_and_export(host, tmp
     (admitted,) = jobs.admit_plan(folders, plan, run_keys=(synthesis,), token=token("synthesize")).items
     assert admitted.disposition == "admitted", admitted
     job = wait_until(lambda: (
-        job if (job := job_row(host, admitted.job_id)) and job["outcome"] is not None else None
+        job if (job := job_row(inline_host, admitted.job_id)) and job["outcome"] is not None else None
     ))
     assert job["state"] == "succeeded", job["outcome"]
     store = ImmutableArtifactBlobProvider(plan.store_path)
@@ -218,7 +213,7 @@ def test_saved_synthesize_model_runs_evaluation_train_start_and_export(host, tmp
     (rolled_out,) = jobs.admit_plan(folders, plan, run_keys=(evaluate,), token=token("evaluate-synthesis")).items
     assert rolled_out.disposition == "admitted", rolled_out
     job = wait_until(lambda: (
-        job if (job := job_row(host, rolled_out.job_id)) and job["outcome"] is not None else None
+        job if (job := job_row(inline_host, rolled_out.job_id)) and job["outcome"] is not None else None
     ))
     assert job["state"] == "succeeded", job["outcome"]
     result = jobs.read_evaluation_result(store=plan.store_path, job_id=rolled_out.job_id)
@@ -242,7 +237,7 @@ def test_saved_synthesize_model_runs_evaluation_train_start_and_export(host, tmp
 
     (trained,) = jobs.admit_plan(folders, plan, run_keys=(refine,), token=token("train-synthesis")).items
     assert trained.disposition == "admitted", trained
-    job = wait_until(lambda: (job if (job := job_row(host, trained.job_id)) and job["outcome"] is not None else None))
+    job = wait_until(lambda: (job if (job := job_row(inline_host, trained.job_id)) and job["outcome"] is not None else None))
     assert job["state"] == "succeeded", job["outcome"]
     training = SuccessView(store).read_attempt(trained.job_id)
     assert training is not None
@@ -265,7 +260,7 @@ def test_saved_synthesize_model_runs_evaluation_train_start_and_export(host, tmp
         assert client.post(export_url, json=body | {"completed_updates": 2}).status_code == 422
 
 
-def test_a_host_without_job_history_reuses_a_synthesize_and_its_evaluate(host, tmp_path):
+def test_a_host_without_job_history_reuses_a_synthesize_and_its_evaluate(inline_host, tmp_path):
     registry = application_registries()
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "reused-synthesis"
@@ -273,12 +268,12 @@ def test_a_host_without_job_history_reuses_a_synthesize_and_its_evaluate(host, t
     plan = folders.read_plan(project, revision=None)
     synthesize = RunKey("default", "synthesize", "default")
     evaluate = RunKey("default", "baseline", "default")
-    jobs = JobService(host, registry)
+    jobs = JobService(inline_host, registry)
     for key in (synthesize, evaluate):
         (admitted,) = jobs.admit_plan(folders, plan, run_keys=(key,), token=token(key.step)).items
         assert admitted.disposition == "admitted", admitted
         job = wait_until(lambda: (
-            job if (job := job_row(host, admitted.job_id)) and job["outcome"] is not None else None
+            job if (job := job_row(inline_host, admitted.job_id)) and job["outcome"] is not None else None
         ))
         assert job["state"] == "succeeded", job["outcome"]
 

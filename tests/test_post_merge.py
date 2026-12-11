@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from scripts import post_merge
+from tests.support.git_fixtures import git_repository, isolate_git
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
 
@@ -29,12 +30,9 @@ class Ledger:
 
 
 def run_git(root: Path, *args: str, date: float | None = None) -> str:
-    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
-           "GIT_COMMITTER_EMAIL": "t@t"}
-    if date is not None:
-        env["GIT_COMMITTER_DATE"] = env["GIT_AUTHOR_DATE"] = f"@{int(date)} +0000"
+    env = {"GIT_COMMITTER_DATE": f"@{int(date)} +0000", "GIT_AUTHOR_DATE": f"@{int(date)} +0000"} if date is not None else {}
     return subprocess.run(
-        ["git", "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always", *args], cwd=root, env=env,
+        ["git", *args], cwd=root, env=os.environ | env,
         check=True, capture_output=True, text=True, timeout=HANG_SECONDS,
     ).stdout.strip()
 
@@ -51,13 +49,11 @@ def merge(root: Path, name: str, date: float | None = None) -> str:
 
 
 @pytest.fixture
-def root(tmp_path):
+def root(tmp_path, monkeypatch):
+    """A repository on develop; this test's Git, and Git in every process it starts, read no host configuration."""
+    isolate_git(monkeypatch, tmp_path / "home")
     root = tmp_path / "repo"
-    root.mkdir()
-    run_git(root, "init", "-q", "-b", "develop")
-    (root / "base.txt").write_text("base")
-    run_git(root, "add", "-A")
-    run_git(root, "commit", "-qm", "base")
+    git_repository(root, {"base.txt": "base"}, branch="develop", message="base")
     return root
 
 
@@ -138,12 +134,8 @@ def test_more_moves_of_develop_than_hook_runs_is_filed_once(root, tmp_path):
 
 def test_the_private_checkout_is_at_the_run_commit_and_the_root_is_untouched(root, tmp_path):
     module = tmp_path / "module"
-    module.mkdir()
-    run_git(module, "init", "-q", "-b", "main")
-    (module / "shell.txt").write_text("one")
-    run_git(module, "add", "-A")
-    run_git(module, "commit", "-qm", "module")
-    run_git(root, "submodule", "add", "-q", str(module), "vendor/module")
+    git_repository(module, {"shell.txt": "one"}, message="module")
+    run_git(root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(module), "vendor/module")
     run_git(root, "commit", "-qm", "add module")
     first = merge(root, "first")
     (root / "scratch.txt").write_text("uncommitted")

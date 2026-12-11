@@ -21,6 +21,8 @@ from feedbax.revision import (
     resolve_feedbax_provenance,
 )
 
+pytestmark = pytest.mark.usefixtures("fresh_checkout_revisions")
+
 # A syntactically valid commit that no test repository can contain.
 FABRICATED_REVISION = "0123456789abcdef0123456789abcdef01234567"
 

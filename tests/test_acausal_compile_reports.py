@@ -18,9 +18,6 @@ from feedbax.builtins.templates.mechanics_templates import two_link_arm_6muscle_
 from tests.support.application_registry import installed_component_registry
 
 
-pytestmark = pytest.mark.feedbax_contract
-
-
 def _registry() -> ComponentRegistry:
     return installed_component_registry()
 

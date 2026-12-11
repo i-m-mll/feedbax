@@ -20,18 +20,13 @@ from feedbax.contracts.objective_document import StoredObjectiveDocument
 from feedbax.contracts.project import Project
 from feedbax.contracts.stored_model import StoredModelDocument
 from feedbax.planner.project_plan import RunKey, compile_project
-from feedbax.tasks.document import TaskParameters
 from tests.support.checked_runs import whole_train_runs
 from tests.support.hang import HANG_SECONDS
 from tests.support.linearize import _port
 from tests.support.trial_gain import DRIVE, MODULATION, RESPONSE, _model, _pair, _task, component, managed_project, wire
+from tests.support.rollout_evaluation import evaluate_trials
 from tests.support.saved_project import save_project
 from tests.support.application_registry import application_registries
-
-
-@pytest.fixture
-def host(inline_host):
-    return inline_host
 
 
 _APPLIED = _port("outputs", "applied", "output")
@@ -40,8 +35,8 @@ _APPLIED = _port("outputs", "applied", "output")
 def _evaluate(pair, ids, seed):
     graph = pair.executable.graph
     plant = graph.get_node(("plant",))
-    return pair.execution.evaluate(
-        graph, None, TaskParameters(), key=jax.random.key(seed), trial_ids=ids,
+    return evaluate_trials(
+        pair.execution, None, graph, seed=seed, trial_ids=ids,
         capture_state=lambda state, carry: plant.state_view(state).vector,
     )
 
@@ -243,17 +238,17 @@ def test_plan_names_holdable_model_signals_without_making_display_names_part_of_
     }
 
 
-def test_saved_trial_gain_returns_one_gain_per_task_member_in_studio(host, tmp_path, monkeypatch):
+def test_saved_trial_gain_returns_one_gain_per_task_member_in_studio(inline_host, tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
     from feedbax.web.app import create_app
     from feedbax.web.services.project_folder import ProjectFolderService
     from tests.support.host import job_row, token, wait_until
 
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    host.policy(compute=1, light=1)
+    inline_host.policy(compute=1, light=1)
     folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "gain", Project.model_validate(managed_project()))
     url = "/api/projects/gain"
@@ -267,7 +262,7 @@ def test_saved_trial_gain_returns_one_gain_per_task_member_in_studio(host, tmp_p
         (item,) = admitted.json()["items"]
         assert item["disposition"] == "admitted", item
         job = wait_until(lambda: (
-            row if (row := job_row(host, item["job_id"])) and row["outcome"] is not None else None
+            row if (row := job_row(inline_host, item["job_id"])) and row["outcome"] is not None else None
         ))
         assert job["state"] == "succeeded", job["outcome"]
         window = whole_train_runs(client, "gain", revision)["window_map"]

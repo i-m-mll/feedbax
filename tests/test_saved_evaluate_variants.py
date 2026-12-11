@@ -39,12 +39,6 @@ from tests.support.application_registry import application_registries, new_appli
 from tests.support.rollout_evaluation import evaluate_trials
 
 
-
-@pytest.fixture
-def host(inline_host):
-    return inline_host
-
-
 def _patch(path, value, *, op="replace"):
     return {"path": path, "value": value, "op": op}
 
@@ -208,7 +202,6 @@ def _short_reaches(steps):
     return task
 
 
-
 def _selected_task_variants():
     """Two Trains of short reaches whose target differs; an Evaluate of each with a task field changed, and timed
     pulses added to the low Train's Model at the root and inside a nested controller."""
@@ -259,7 +252,7 @@ def _selected_task_variants():
     return Project.model_validate(raw), addresses
 
 
-def test_saved_task_field_and_timed_intervention_use_each_selected_train(host, tmp_path, monkeypatch):
+def test_saved_task_field_and_timed_intervention_use_each_selected_train(inline_host, tmp_path, monkeypatch):
     from feedbax.contracts.project_sources import pointer
 
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
@@ -277,13 +270,13 @@ def test_saved_task_field_and_timed_intervention_use_each_selected_train(host, t
     assert [
         [problem.path for problem in run.problems] for run in plan.plan.runs if run.key.step == "refused"
     ] == [["/params/variation/bad-length"]] * 2
-    jobs = JobService(host, new_application_registry_bundle())
+    jobs = JobService(inline_host, new_application_registry_bundle())
     refused = jobs.admit_plan(
         folders, plan, run_keys=tuple(row.key for row in plan.plan.rows if row.key.step == "refused"),
         token=token("refused-task-patch"),
     ).items
     assert len(refused) == 2 and all(item.disposition == "rejected" and item.job_id is None for item in refused)
-    assert not host.jobs(project=plan.project_id)
+    assert not inline_host.jobs(project=plan.project_id)
 
     pulsed = [next(run for run in plan.plan.runs if run.key.step == name) for name in ("unpulsed", *addresses)]
     started = jobs.admit_plan(
@@ -292,15 +285,15 @@ def test_saved_task_field_and_timed_intervention_use_each_selected_train(host, t
     ).items
     assert all(item.disposition == "admitted" for item in started)
     trains = {
-        key: wait_until(lambda: job_row(host, item.job_id, "succeeded") or job_row(host, item.job_id, "failed"))
+        key: wait_until(lambda: job_row(inline_host, item.job_id, "succeeded") or job_row(inline_host, item.job_id, "failed"))
         for key, item in zip(producers, started, strict=False)
     }
     assert all(row["state"] == "succeeded" for row in trains.values()), trains
     settled = {}
     for run, item in zip((*selected, *pulsed), started[len(producers):], strict=True):
         row = wait_until(lambda: (
-            job_row(host, item.job_id, "succeeded") or job_row(host, item.job_id, "failed")
-            or job_row(host, item.job_id, "blocked")
+            job_row(inline_host, item.job_id, "succeeded") or job_row(inline_host, item.job_id, "failed")
+            or job_row(inline_host, item.job_id, "blocked")
         ))
         assert row["state"] == "succeeded", row["outcome"]
         producer = run.inputs["subject"].producer
@@ -354,11 +347,11 @@ def test_python_task_field_patch_respects_existing_variation_order_and_overlap()
     assert refusal.value.path == "/params/variation/absent"
 
 
-def test_saved_task_replacement_and_scale_use_one_exact_trained_checkpoint(host, tmp_path, monkeypatch):
+def test_saved_task_replacement_and_scale_use_one_exact_trained_checkpoint(inline_host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     registry = new_application_registry_bundle()
-    jobs = JobService(host, registry)
+    jobs = JobService(inline_host, registry)
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "compatibility"
     save_project(folders.root / project, _saved_variants())
@@ -395,7 +388,7 @@ def test_saved_task_replacement_and_scale_use_one_exact_trained_checkpoint(host,
 
     def settled(job_id):
         return wait_until(lambda: (
-            job_row(host, job_id, "succeeded") or job_row(host, job_id, "failed")
+            job_row(inline_host, job_id, "succeeded") or job_row(inline_host, job_id, "failed")
         ))
 
     trained = settled(train.job_id)

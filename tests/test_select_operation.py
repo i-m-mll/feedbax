@@ -33,11 +33,6 @@ from tests.support.managed_dynamics_operations import dynamics_project
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 
 
-@pytest.fixture
-def host(inline_host):
-    return inline_host
-
-
 @pytest.fixture(scope="module")
 def registry():
     return new_application_registry_bundle()
@@ -278,7 +273,7 @@ def test_restricted_output_waives_variable_selection_but_cannot_rename_a_field()
     assert not any(key.name == "slice" for key in plan.elements)
 
 
-def test_select_publishes_a_host_receipt_for_the_input_schema(host, tmp_path, registry):
+def test_select_publishes_a_host_receipt_for_the_input_schema(inline_host, tmp_path, registry):
     """A successful restriction must become a saved product with the rollout's real schema."""
     raw = rollout_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     task = raw["documents"]["simple-reaches-task"]["payload"]
@@ -296,12 +291,12 @@ def test_select_publishes_a_host_receipt_for_the_input_schema(host, tmp_path, re
     folders = ProjectFolderService(tmp_path, registry)
     save_project(folders.root / "select", Project.model_validate(raw))
     settled = folders.read_plan("select", revision=None)
-    jobs = JobService(host, registry)
+    jobs = JobService(inline_host, registry)
     for name in ("rollout", "subset"):
         key = RunKey("default", name, "default")
         (item,) = jobs.admit_plan(folders, settled, run_keys=(key,), token=token(name)).items
         assert item.disposition == "admitted", item
-        job = wait_until(lambda: job_row(host, item.job_id, "succeeded") or job_row(host, item.job_id, "failed"))
+        job = wait_until(lambda: job_row(inline_host, item.job_id, "succeeded") or job_row(inline_host, item.job_id, "failed"))
         assert job["state"] == "succeeded", job["outcome"]
     store = ImmutableArtifactBlobProvider(settled.store_path)
     receipt = SuccessView(store).read_attempt(item.job_id).receipt

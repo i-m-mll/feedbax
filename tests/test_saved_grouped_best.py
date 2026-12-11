@@ -32,12 +32,6 @@ from tests.support.saved_best_evaluate import authored_best
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 
 
-@pytest.fixture
-def host(inline_host):
-    return inline_host
-
-
-
 def grouped_project():
     raw = authored_best()
     train = raw["steps"]["train"]
@@ -167,12 +161,12 @@ def test_grouped_rank_plan_preserves_group_keys_and_diagnoses_invalid_groups():
     assert diagnostic.path == "inputs.subject.where.rule"
 
 
-def test_saved_grouped_best_binds_and_freezes_each_group(host, tmp_path, monkeypatch, capsys):
+def test_saved_grouped_best_binds_and_freezes_each_group(inline_host, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    host.policy(compute=1)
+    inline_host.policy(compute=1)
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
-    jobs = JobService(host, new_application_registry_bundle())
+    jobs = JobService(inline_host, new_application_registry_bundle())
     service = ProjectPlanService(folders, jobs)
     project = "grouped-best"
     raw = grouped_project()
@@ -217,31 +211,31 @@ def test_saved_grouped_best_binds_and_freezes_each_group(host, tmp_path, monkeyp
     release = tmp_path / "release"
     gate = inline_job("gate", held_until_released(release),
                    project=project)
-    admit(host, token("gate"), gate)
-    wait_until(lambda: job_row(host, gate.id, "running"))
+    admit(inline_host, token("gate"), gate)
+    wait_until(lambda: job_row(inline_host, gate.id, "running"))
     runs = [*trains, *ranks.values()]
     submitted = jobs.admit_plan(folders, saved, run_keys=tuple(run.key for run in runs), token=token("grouped"))
     assert [item.disposition for item in submitted.items] == ["admitted"] * len(runs)
     ids = {run.key: item.job_id for run, item in zip(runs, submitted.items, strict=True)}
     for run in ranks.values():
-        row = job_row(host, ids[run.key], "queued")
+        row = job_row(inline_host, ids[run.key], "queued")
         sources = [ids[key] for key in run.inputs["subject"].candidates]
         assert {edge["job_id"] for edge in row["edges"]} == set(sources)
         assert len(sources) == 2 and all(not edge["satisfied"] for edge in row["edges"])
     release.touch()
     for run in runs:
         row = wait_until(lambda: (
-            current if (current := job_row(host, ids[run.key]))["outcome"] is not None else None
+            current if (current := job_row(inline_host, ids[run.key]))["outcome"] is not None else None
         ))
         assert row["state"] == "succeeded", row["outcome"]
     scores = {}
     for run in trains:
         attempt = ids[run.key]
-        receipt = JobReceipt.model_validate(job_row(host, attempt)["outcome"]["receipt"])
+        receipt = JobReceipt.model_validate(job_row(inline_host, attempt)["outcome"]["receipt"])
         path = canonical_manifest_path("TrainingRunManifest", receipt.manifest_id, root=saved.store_path)
         scores[run.key] = rank_train_metric(ImmutableArtifactBlobProvider(saved.store_path), path.read_bytes(), receipt, attempt, "train_loss").value
 
-    restart(host)
+    restart(inline_host)
     checked = service.read(project, revision=saved.revision)
     response = service.response(checked, include_window_map=True)
     subset = next(step for step in response.window_map.steps if step.step_id == "baseline").inputs[0].subset
@@ -354,6 +348,6 @@ def test_saved_grouped_best_binds_and_freezes_each_group(host, tmp_path, monkeyp
     key = groups[-1].ranks[0]
     evaluated, = jobs.admit_plan(folders, frozen, run_keys=(fixed[key].key,), token=token("frozen")).items
     assert evaluated.disposition == "admitted"
-    wait_until(lambda: job_row(host, evaluated.job_id, "succeeded"))
+    wait_until(lambda: job_row(inline_host, evaluated.job_id, "succeeded"))
     fresh = SuccessView(view.store).read_attempt(evaluated.job_id)
     assert fresh.receipt.effective == view.read_attempt(ids[ranks[key].key]).receipt.effective

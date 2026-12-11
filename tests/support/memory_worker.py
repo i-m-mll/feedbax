@@ -11,9 +11,8 @@ import json
 import os
 from pathlib import Path
 import sys
-import time
 
-from tests.support.hang import HANG_SECONDS
+from tests.support.hang import hold_until
 
 ENTRYPOINT = "tests.support.memory_worker:main"
 WIDTH = 512
@@ -44,14 +43,6 @@ def _element(inputs):
     return {"y": (jnp.outer(x, x) + inputs["weights"]) @ x}
 
 
-def _wait(path: Path) -> None:
-    deadline = time.monotonic() + HANG_SECONDS
-    while not path.exists():
-        if time.monotonic() >= deadline:
-            raise TimeoutError(f"{path} did not appear.")
-        time.sleep(0.01)
-
-
 def main(args):
     import numpy as np
 
@@ -71,7 +62,7 @@ def main(args):
     (control / f"{job_id}.prepared").write_text(json.dumps({
         "held": memory.resident_bytes(), "need": need, "least": least,
     }))
-    _wait(control / f"{job_id}.claim")
+    hold_until((control / f"{job_id}.claim").exists, "the claim")
     with Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]).open("a", buffering=1) as events:
         def emit(kind, data):
             print(json.dumps({"kind": kind, "data": data}), file=events)
@@ -82,6 +73,6 @@ def main(args):
             return 1
         assert isinstance(result, Ran)
         (control / f"{job_id}.ran").write_text(json.dumps({"block": dict(result.block)}))
-        _wait(control / f"{job_id}.release")
+        hold_until((control / f"{job_id}.release").exists, "the release")
         emit("result", {"outcome": "succeeded"})
     return 0

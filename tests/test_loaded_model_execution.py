@@ -5,7 +5,6 @@ from shutil import rmtree
 
 import numpy as np
 from fastapi.testclient import TestClient
-import pytest
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.model_address import ModelAddress
@@ -26,16 +25,11 @@ from tests.support.saved_project import save_project
 from tests.support.saved_light_run import saved_light_definition
 
 
-@pytest.fixture
-def host(inline_host):
-    return inline_host
-
-
-def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(inline_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    host.policy(compute=1, light=1)
+    inline_host.policy(compute=1, light=1)
     projects = tmp_path / "projects"
     folders = ProjectFolderService(projects, application_registries())
     raw = saved_light_definition()
@@ -90,7 +84,7 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(host, tmp
         jobs = []
         for item in started:
             def finished():
-                (job,) = host.jobs(job_id=item["job_id"])
+                (job,) = inline_host.jobs(job_id=item["job_id"])
                 return job if job["outcome"] is not None else None
 
             job = wait_until(finished)

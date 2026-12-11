@@ -26,10 +26,6 @@ from tests.support.saved_project import save_project
 from tests.support.application_registry import application_registries
 
 
-@pytest.fixture
-def host(inline_host):
-    return inline_host
-
 _SYNTHESIS = RunKey("default", "synthesize-controller", "default")
 _EVALUATE = RunKey("default", "controller-reaches", "default")
 _CONTROLLER = ModelAddress.from_authored_text("component.controller")
@@ -125,24 +121,24 @@ def _initial_value_matrix():
     return value
 
 
-def _run(folders, jobs, host, plan, *keys):
+def _run(folders, jobs, inline_host, plan, *keys):
     return [row["id"] for row in run_rows(jobs, folders, plan, keys)]
 
 
-def test_shipped_synthesize_then_evaluate_attains_the_riccati_cost(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_shipped_synthesize_then_evaluate_attains_the_riccati_cost(inline_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     bundle = application_registries()
     project = "point-mass-reaching"
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
     save_project(folders.root / project, load_shipped_projects()[project])
-    jobs = JobService(host, bundle)
+    jobs = JobService(inline_host, bundle)
     plan = folders.read_plan(project, revision=None, source_runs=(_EVALUATE,))
     assert not plan.plan.diagnostics, plan.plan.diagnostics
 
-    synthesis, = _run(folders, jobs, host, plan, _SYNTHESIS)
-    evaluate, = _run(folders, jobs, host, plan, _EVALUATE)
+    synthesis, = _run(folders, jobs, inline_host, plan, _SYNTHESIS)
+    evaluate, = _run(folders, jobs, inline_host, plan, _EVALUATE)
     result = jobs.read_evaluation_result(store=plan.store_path, job_id=evaluate)
     origin = result._manifest().model_origin
     assert isinstance(origin, SynthesizedModelOrigin) and origin.job_id == synthesis
@@ -212,8 +208,8 @@ def _assert_position_replay(result, components, expected, producer_request, monk
     np.testing.assert_array_equal(tracks, expected)
 
 
-def test_trained_matrix_gains_publish_checkpoints_and_replay_exact_best(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_trained_matrix_gains_publish_checkpoints_and_replay_exact_best(inline_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     bundle = application_registries()
@@ -253,13 +249,13 @@ def test_trained_matrix_gains_publish_checkpoints_and_replay_exact_best(host, tm
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = "trained-scene"
     save_project(folders.root / project, Project.model_validate(raw))
-    jobs = JobService(host, bundle)
+    jobs = JobService(inline_host, bundle)
     plan = folders.read_plan(project, revision=None)
     assert not plan.plan.diagnostics, plan.plan.diagnostics
     train_keys = [run.key for run in plan.plan.runs if run.kind == "train"]
     evaluate_keys = [run.key for run in plan.plan.runs if run.kind == "evaluate"]
     assert {key.step for key in evaluate_keys} == {"fixed", "ranked"}
-    trains = _run(folders, jobs, host, plan, *train_keys)
+    trains = _run(folders, jobs, inline_host, plan, *train_keys)
     view = SuccessView(ImmutableArtifactBlobProvider(plan.store_path))
     for attempt in trains:
         held = view.read_attempt(attempt)
@@ -268,7 +264,7 @@ def test_trained_matrix_gains_publish_checkpoints_and_replay_exact_best(host, tm
         assert held.receipt.continuation.clock.completed_updates == 1
         checkpoint, = held.receipt.products["checkpoint"]
         assert checkpoint.name == "model" and checkpoint.content.tree
-    attempts = _run(folders, jobs, host, plan, *evaluate_keys)
+    attempts = _run(folders, jobs, inline_host, plan, *evaluate_keys)
     for key, evaluate in zip(evaluate_keys, attempts, strict=True):
         result = jobs.read_evaluation_result(store=plan.store_path, job_id=evaluate)
         with result.open_states() as data:

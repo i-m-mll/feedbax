@@ -3,7 +3,6 @@
 from copy import deepcopy
 import re
 
-import pytest
 
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import RunKey, compile_project
@@ -18,11 +17,6 @@ from tests.support.host import run_rows
 from tests.support.saved_project import save_project
 from tests.support.saved_best_evaluate import authored_best
 from tests.support.list_subsets import rates, listed_best
-
-
-@pytest.fixture
-def host(inline_host):
-    return inline_host
 
 
 def _subjects(plan):
@@ -83,13 +77,13 @@ def test_a_refused_best_lands_on_its_own_selection():
     }
 
 
-def test_to_rows_freezes_one_selection_and_leaves_the_others_measured(host, tmp_path, monkeypatch):
+def test_to_rows_freezes_one_selection_and_leaves_the_others_measured(inline_host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    host.policy(compute=2)
+    inline_host.policy(compute=2)
     project = "listed-best"
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
-    jobs = JobService(host, new_application_registry_bundle())
+    jobs = JobService(inline_host, new_application_registry_bundle())
     service = ProjectPlanService(folders, jobs)
     authored = listed_best()
     for step in ("train", "train_b"):

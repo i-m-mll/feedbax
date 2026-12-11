@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from scripts.affected_tests import Sources, _changes, _python_gate
-from tests.support.git_fixtures import run_fixture_git
+from tests.support.git_fixtures import git_repository
 
 
 TEST_FILE = '''import pytest
@@ -32,14 +32,11 @@ def _repo(tmp_path: Path) -> tuple[Path, str]:
     (root / "feedbax" / "core.py").write_text("VALUE = 1\n", encoding="utf-8")
     (root / "tests" / "test_core.py").write_text(TEST_FILE, encoding="utf-8")
     (root / "docs" / "notes.md").write_text("notes\n", encoding="utf-8")
-    run_fixture_git(root, "init")
-    run_fixture_git(root, "add", ".")
-    run_fixture_git(root, "commit", "-m", "initial")
-    return root, run_fixture_git(root, "rev-parse", "HEAD").strip()
+    return root, git_repository(root)
 
 
 def _gate(root: Path, base: str):
-    return _python_gate(_changes(root, base, replay=False), Sources(root, base, None))
+    return _python_gate(_changes(root, base), Sources(root, base))
 
 
 def _edit(root: Path, path: str, old: str, new: str) -> None:

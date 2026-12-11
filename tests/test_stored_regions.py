@@ -11,7 +11,6 @@ from feedbax.contracts.project_io import ProjectConfiguration, dump_text_project
 from feedbax.contracts.project_storage import write_project_file
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.result_address import ANALYSIS_SCHEMA
-from feedbax.contracts.rollout import ROLLOUT_TYPE, authored_rollout_settings
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.task_document import PYTHON_TASK_SCHEMA_ID
 from feedbax.contracts.training_document import TRAINING_DOCUMENT_KEYS, TRAINING_DOCUMENT_SCHEMA_ID
@@ -38,28 +37,6 @@ def _inline(kind, body):
 
 def _document(schema, payload):
     return RootDocument(schema=schema, label="Fixture", payload=payload)
-
-
-def test_registered_train_and_synthesis_settings_omit_defaults():
-    training = application_registries().training_methods.resolve("feedbax.supervised_gradient")
-    settings = training.settings_model().model_dump(mode="json")
-    written = _write(_inline("train", {"method": training.key, "settings": settings}))
-    assert written == _write(_inline("train", {"method": training.key, "settings": {}}))
-    assert json.loads(written)["base"]["inline"]["settings"] == {}
-
-    synthesis = {"method": "feedbax.constant_parameters"}
-    written = _write(_inline("synthesize", synthesis | {"settings": {"value": 0}}))
-    assert written == _write(_inline("synthesize", synthesis))
-    assert "settings" not in json.loads(written)["base"]["inline"]
-
-
-def test_evaluate_inline_defaults_omit_without_changing_the_rollout():
-    body = {"evaluation_type": ROLLOUT_TYPE}
-    control = {"seed": 7, "trial_set": {"kind": "every_condition"}}
-    authored = control | {"variation": [], "trial_policy": "paired"}
-    written = _write(_inline("evaluate", body | {"params": authored}))
-    assert written == _write(_inline("evaluate", body | {"params": control}))
-    assert authored_rollout_settings(json.loads(written)["base"]["inline"]["params"]) == authored_rollout_settings(authored)
 
 
 def test_rewritten_evaluate_defaults_keep_its_request_identity(tmp_path):

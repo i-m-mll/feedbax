@@ -3,7 +3,6 @@
 from copy import deepcopy
 
 import pytest
-from fastapi.testclient import TestClient
 
 from feedbax.contracts.project import Project
 from feedbax.web.app import create_app
@@ -92,9 +91,8 @@ def _raw() -> dict:
 
 
 @pytest.fixture
-def studio(tmp_path):
-    app = create_app(projects_dir=tmp_path)
-    folders = app.state.project_folders
+def studio(tmp_path, served):
+    client = served(create_app(projects_dir=tmp_path))
+    folders = client.app.state.project_folders
     save_project(folders.root / PROJECT, Project.model_validate(_raw()))
-    with TestClient(app) as client:
-        yield folders, client
+    return folders, client

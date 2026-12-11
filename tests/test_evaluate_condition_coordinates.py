@@ -44,11 +44,6 @@ from tests.support.trial_replay import trial_rows
 from tests.support.evaluate_condition_coordinates import BEARING, DISTANCE, DRAW, LOAD, _project
 
 
-@pytest.fixture
-def host(inline_host):
-    return inline_host
-
-
 HELD_OUT = "/v1/task/variable/held_out"
 _COHORT_VALUES = {
     DISTANCE: (0.25, 0.25, 0.25, 0.25, 0.75, 0.75, 0.75, 0.75),
@@ -98,12 +93,12 @@ def test_analyze_can_plan_a_figure_grouped_by_an_authored_trial_variable():
     assert element.input_names["speed"].fields[BEARING] == "Bearing"
 
 
-def test_listed_set_family_coordinates_keep_ids_and_current_names(host, tmp_path, monkeypatch):
+def test_listed_set_family_coordinates_keep_ids_and_current_names(inline_host, tmp_path, monkeypatch):
     """Read the generated family selections in the same order as the Evaluate trials."""
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    host.policy(compute=1, light=1)
+    inline_host.policy(compute=1, light=1)
     raw = _project()
     entries = raw["documents"]["loads"]["payload"]["entries"]
     entries["shift"]["over"] = {
@@ -166,7 +161,7 @@ def test_listed_set_family_coordinates_keep_ids_and_current_names(host, tmp_path
         assert len(items) == 3, items
         for item in items:
             job = wait_until(lambda: (
-                row if (row := job_row(host, item["job_id"])) and row["outcome"] is not None else None
+                row if (row := job_row(inline_host, item["job_id"])) and row["outcome"] is not None else None
             ))
             assert job["state"] == "succeeded", job["outcome"]
 
@@ -182,9 +177,9 @@ def test_listed_set_family_coordinates_keep_ids_and_current_names(host, tmp_path
                 assert {name: tuple(data.data(name, (0,)).tolist()) for name in want} == want
 
 
-def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_names(host, tmp_path, monkeypatch):
+def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_names(inline_host, tmp_path, monkeypatch):
     """Dropping a coordinate, permuting trials or freezing an authored name would break the saved view."""
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     raw = _with_report(_project())
@@ -215,7 +210,7 @@ def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_nam
             jobs = {}
             for item in submission["items"]:
                 def finished():
-                    job = job_row(host, item["job_id"])
+                    job = job_row(inline_host, item["job_id"])
                     return job if job is not None and job["outcome"] is not None else None
 
                 job = wait_until(finished)

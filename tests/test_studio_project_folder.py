@@ -53,6 +53,7 @@ from tests.support.managed_train_fixture import managed_train_project
 from tests.support.event_stream import frames_until
 from tests.support.hang import HANG_SECONDS
 from tests.support.saved_project import save_project
+from tests.support.studio_edits import prepared, store_edit
 from tests.support.application_registry import application_registries
 
 
@@ -1692,15 +1693,10 @@ class _Training:
         return {run.key: run.request_id for run in self.plan().runs if run.key.step == step}
 
     def save(self, response):
-        assert response.status_code == 200, response.text
-        body = response.json()
-        assert not body.get("problems") and not body.get("refusal"), body
-        for file in body.get("created", []):
-            created = self.client.post(f"{_URL}/files", json={"revision": self.revision, "files": [file]})
-            assert created.status_code == 201, created.text
-        if body["files"]:
-            saved = self.client.patch(_URL, json={"revision": self.revision, "files": body["files"]})
-            assert saved.status_code == 200, saved.text
+        body = prepared(self.client, response)
+        assert not body.get("problems"), body
+        if body["files"] or body.get("created"):
+            store_edit(self.client, _URL, self.revision, body["files"], body.get("created", ()))
         return body
 
     def number(self, step, field, edit, chosen=(), variant=None):

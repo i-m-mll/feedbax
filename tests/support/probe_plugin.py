@@ -5,7 +5,6 @@ from pathlib import Path
 import sys
 
 import pytest
-from tests.support.application_registry import application_registries
 
 
 def install_plugin(monkeypatch, site: Path, package: str, source: str | bytes, *, entry: str | None = None,
@@ -24,6 +23,8 @@ def install_plugin(monkeypatch, site: Path, package: str, source: str | bytes, *
 
 
 def _install(package, source, tmp_path, monkeypatch):
+    from tests.support.application_registry import application_registries
+
     install_plugin(monkeypatch, tmp_path / "plugins", package, source)
     yield application_registries()
     for loaded in [loaded for loaded in sys.modules if loaded == package or loaded.startswith(f"{package}.")]:

@@ -28,7 +28,7 @@ from feedbax.mechanics.muscle_config import default_6muscle_2link_moment_arms
 from feedbax.mechanics.analytical_plant import AnalyticalMusculoskeletalPlant
 
 
-pytestmark = [pytest.mark.usefixtures("enable_jax_x64"), pytest.mark.feedbax_contract]
+pytestmark = pytest.mark.usefixtures("enable_jax_x64")
 
 
 def _registry() -> ComponentRegistry:

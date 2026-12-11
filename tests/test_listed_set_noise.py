@@ -20,11 +20,6 @@ from tests.support.host import run_rows
 from tests.support.saved_project import save_project
 
 
-@pytest.fixture
-def host(inline_host):
-    return inline_host
-
-
 _RESULT = semantic_key("model", "output", (), boundary_signal_port((), "outputs", "result").to_text())
 
 
@@ -104,7 +99,7 @@ def _project(*, sampling="listed", random=True, retention=None):
     })
 
 
-def _run(jobs, host, folders, project_id, authored):
+def _run(jobs, inline_host, folders, project_id, authored):
     save_project(folders.root / project_id, authored)
     plan = folders.read_plan(project_id, revision=None)
     key = RunKey("default", "rollout", "default")
@@ -119,15 +114,15 @@ def _run(jobs, host, folders, project_id, authored):
     return result, arrays, per_step
 
 
-def test_listed_evaluate_reuses_member_noise_but_not_entry_draws(host, tmp_path):
+def test_listed_evaluate_reuses_member_noise_but_not_entry_draws(inline_host, tmp_path):
     """Unpaired noise would contaminate the observed effect of a constant intervention."""
     registry = new_application_registry_bundle()
     folders = ProjectFolderService(tmp_path, registry)
-    jobs = JobService(host, registry)
+    jobs = JobService(inline_host, registry)
     project = _project()
-    full, data, per_step = _run(jobs, host, folders, "first", project)
+    full, data, per_step = _run(jobs, inline_host, folders, "first", project)
     kept = ["/v1/model/state/noise/noise", _RESULT]
-    result, narrowed, _ = _run(jobs, host, folders, "second", _project(retention=kept))
+    result, narrowed, _ = _run(jobs, inline_host, folders, "second", _project(retention=kept))
     assert narrowed.keys() == (data.keys() - per_step) | set(kept)
     for name in narrowed.keys() - {_RESULT}:
         np.testing.assert_array_equal(narrowed[name], data[name], err_msg=name)

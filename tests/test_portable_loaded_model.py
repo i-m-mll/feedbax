@@ -27,12 +27,8 @@ from feedbax.web.app import create_app
 from tests.support.host import job_row, token, wait_until
 from tests.support.saved_project import save_project
 from tests.support.portable_loaded_model import check_plan, expect, load, _loaded, seed
-from tests.support.model_archive import native_archive  # noqa: F401 -- pytest fixture
 
-
-@pytest.fixture
-def host(inline_host):
-    return inline_host
+pytest_plugins = ["tests.support.model_archive"]
 
 
 def _clone(projects, name):
@@ -125,11 +121,11 @@ def test_loaded_evaluate_model_view_uses_current_authored_labels(tmp_path):
         assert "no matching wire" in problem["detail"]
 
 
-def test_copied_project_runs_loaded_evaluate_and_train_from_exact_portable_assets(host, tmp_path, monkeypatch, native_archive):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_copied_project_runs_loaded_evaluate_and_train_from_exact_portable_assets(inline_host, tmp_path, monkeypatch, native_archive):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    host.policy(compute=1, light=1)
+    inline_host.policy(compute=1, light=1)
     model, components, _, _, archive, checkpoint = native_archive
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
@@ -171,7 +167,7 @@ def test_copied_project_runs_loaded_evaluate_and_train_from_exact_portable_asset
         assert [item["disposition"] for item in started] == ["admitted", "admitted"]
         for item in started:
             def complete():
-                job = job_row(host, item["job_id"])
+                job = job_row(inline_host, item["job_id"])
                 return job if job is not None and job["outcome"] is not None else None
 
             job = wait_until(complete)

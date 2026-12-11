@@ -23,7 +23,7 @@ from feedbax.builtins.acausal.rotational import (
     RotationalGround,
 )
 
-pytestmark = [pytest.mark.feedbax_contract, pytest.mark.usefixtures("enable_jax_x64")]
+pytestmark = pytest.mark.usefixtures("enable_jax_x64")
 
 
 def _connection(a, b):

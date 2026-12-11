@@ -5,7 +5,6 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
-from time import monotonic, sleep
 
 from feedbax.host.delivery import current_delivery
 
@@ -13,7 +12,7 @@ from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
 from feedbax.contracts.model_checkpoint import model_replica_array_path
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest
-from tests.support.hang import HANG_SECONDS
+from tests.support.hang import hold_until
 from tests.support.store_damage import writable_store_object
 
 
@@ -32,14 +31,6 @@ def damaged_checkpoint_model(checkpoint):
             yield
         finally:
             path.write_bytes(original)
-
-
-def _wait(path: Path) -> None:
-    deadline = monotonic() + HANG_SECONDS
-    while not path.exists():
-        if monotonic() > deadline:
-            raise TimeoutError(f"Jobs did not release {path.name}")
-        sleep(.002)
 
 
 def _gated(run_block):
@@ -66,7 +57,7 @@ def _gated(run_block):
             result = result._replace(state=result.state._replace(model=model))
         if not resumed and result.completed == stop_at:
             (root / "before-stop").touch()
-            _wait(delivery.stop_file)
+            hold_until(delivery.stop_file.exists, "the stop file")
         return result
 
     return wrapped
@@ -82,7 +73,7 @@ def _published(append):
         ):
             root = Path(os.environ["FINITE_PROOF_ROOT"])
             (root / "resumed-interior").touch()
-            _wait(root / "finish-train")
+            hold_until((root / "finish-train").exists, "finish-train")
 
     return published
 

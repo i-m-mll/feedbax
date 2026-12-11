@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 import pytest
+from tests.support.git_fixtures import run_fixture_git
 from tests.support.hang import HANG_SECONDS
 
 
@@ -101,7 +102,7 @@ def test_shared_cache_lifecycle(tmp_path, outcome, workers, override, returncode
     repo = Path(__file__).resolve().parents[1]
     corpus = tmp_path / "corpus"
     corpus.mkdir()
-    subprocess.run(["git", "init", "-q", str(corpus)], check=True, timeout=HANG_SECONDS)
+    run_fixture_git(corpus, "init", "-q")
     records = tmp_path / "records"
     records.mkdir()
     (corpus / "conftest.py").write_text(_CONFTEST)

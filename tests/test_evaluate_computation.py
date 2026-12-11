@@ -50,11 +50,6 @@ from tests.support.saved_project import save_project
 from tests.support.application_registry import application_registries
 
 
-@pytest.fixture
-def host(inline_host):
-    return inline_host
-
-
 def test_evaluate_driver_transcript():
     """The driver's identity is the order and naming of the calls it makes for a checkpoint's replicates and trials."""
     from feedbax.contracts.live_evaluate import REPLICATE, TRIAL, block_slot, reduction_slot
@@ -460,7 +455,7 @@ def test_prefix_digests_use_canonical_leaf_bytes_and_change_independently():
     ] == ["['rollout']['matrix']"]
 
 
-def test_saved_evaluate_of_256_trials_does_not_duplicate_states_in_prefix(host, tmp_path, monkeypatch, record_property):
+def test_saved_evaluate_of_256_trials_does_not_duplicate_states_in_prefix(inline_host, tmp_path, monkeypatch):
     from tests.support.application_registry import new_application_registry_bundle
     from feedbax.examples import load_shipped_projects
     from feedbax.jobs import JobService
@@ -489,10 +484,10 @@ def test_saved_evaluate_of_256_trials_does_not_duplicate_states_in_prefix(host, 
     save_project(folders.root / "prefix", Project.model_validate(raw))
     reviewed = folders.read_plan("prefix", revision=None)
     (run,) = reviewed.plan.runs
-    jobs = JobService(host, new_application_registry_bundle())
+    jobs = JobService(inline_host, new_application_registry_bundle())
     (submitted,) = jobs.admit_plan(folders, reviewed, run_keys=(run.key,), token=token("rollout")).items
     assert submitted.disposition == "admitted", submitted
-    terminal = wait_until(lambda: job_row(host, submitted.job_id, "succeeded") or job_row(host, submitted.job_id, "failed"))
+    terminal = wait_until(lambda: job_row(inline_host, submitted.job_id, "succeeded") or job_row(inline_host, submitted.job_id, "failed"))
     assert terminal["state"] == "succeeded", terminal["outcome"]
     store = ImmutableArtifactBlobProvider(reviewed.store_path)
     published = SuccessView(store).read_attempt(submitted.job_id)
@@ -508,9 +503,6 @@ def test_saved_evaluate_of_256_trials_does_not_duplicate_states_in_prefix(host, 
     )
     source_bytes = sum(path.stat().st_size for path in shared_sources)
     evaluate_bytes = non_states_bytes - source_bytes
-    record_property("evaluate_non_states_bytes", evaluate_bytes)
-    record_property("shared_source_bytes", source_bytes)
-    record_property("states_bytes", state_path.stat().st_size)
     assert evaluate_bytes < 1_000_000, evaluate_bytes
 
 

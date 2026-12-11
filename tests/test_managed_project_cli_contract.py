@@ -516,7 +516,7 @@ def test_check_names_grouped_steps_by_path_and_reports_a_redundant_label_on_its_
 
 def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inline_host, tmp_path, backend_at):
     from feedbax.host import HostClient
-    from tests.support.host import job_row, wait_until
+    from tests.support.host import ended
 
     projects = tmp_path / "projects"
     declaration = projects / "managed" / "managed.feedbax"
@@ -529,9 +529,6 @@ def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inli
             return code, out, err
         return code, out, [StudioProjectWindowMapProblem.model_validate_json(line) for line in err.splitlines()]
 
-    def settled(job_id):
-        return wait_until(lambda: (row if (row := job_row(inline_host, job_id)) and row["outcome"] is not None else None))
-
     def attempt():
         code, out, _ = call("status", declaration, "--json")
         (row,) = StudioSavedTrainRuns.model_validate_json(out).rows
@@ -543,7 +540,7 @@ def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inli
     code, out, _ = call("run", declaration, "train", "--until", "5", "--json")
     assert code == 0
     first = StudioJobSubmission.model_validate_json(out).items[0].job_id
-    assert settled(first)["state"] == "stopped"
+    assert ended(inline_host, first)["state"] == "stopped"
     stopped = attempt()
     assert (stopped.job_id, stopped.status.value, stopped.progress.completed) == (first, "stopped", 5)
 
@@ -555,10 +552,10 @@ def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inli
     code, out, _ = call("resume", declaration, "train", "--until", "10")
     assert code == 0
     second = out.split()[-1]
-    assert settled(second)["checkpoint"]["completed_updates"] == 10
+    assert ended(inline_host, second)["checkpoint"]["completed_updates"] == 10
     code, out, err = call("resume", declaration, "train")
     assert code == 0, (out, err)
-    assert settled(out.split()[-1])["state"] == "succeeded"
+    assert ended(inline_host, out.split()[-1])["state"] == "succeeded"
     assert attempt().status.value == "succeeded"
     code, _, problems = call("resume", declaration, "train", "--json")
     assert code == 1 and problems[0].code == "cannot_resume"
@@ -567,7 +564,7 @@ def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inli
 def test_a_side_run_is_launched_listed_promoted_and_dismissed_from_the_command_line(inline_host, tmp_path, backend_at):
     from feedbax.contracts.side_run import StudioSideRunLaunched, StudioSideRunPromoted, StudioSideRuns
     from feedbax.host import HostClient
-    from tests.support.host import job_row, wait_until
+    from tests.support.host import ended
 
     projects = tmp_path / "projects"
     declaration = projects / "managed" / "managed.feedbax"
@@ -579,9 +576,6 @@ def test_a_side_run_is_launched_listed_promoted_and_dismissed_from_the_command_l
         if "--json" not in args:
             return code, out, err
         return code, out, [StudioProjectWindowMapProblem.model_validate_json(line) for line in err.splitlines()]
-
-    def settled(job_id):
-        return wait_until(lambda: (row if (row := job_row(inline_host, job_id)) and row["outcome"] is not None else None))
 
     code, _, problems = call("run", declaration, "train", "--note", "alone", "--json")
     assert code == 2 and problems[0].code == "note_without_set"
@@ -595,12 +589,12 @@ def test_a_side_run_is_launched_listed_promoted_and_dismissed_from_the_command_l
     assert code == 0, out
     launched = StudioSideRunLaunched.model_validate_json(out)
     (item,) = launched.submission.items
-    assert settled(item.job_id)["checkpoint"]["completed_updates"] == 5
+    assert ended(inline_host, item.job_id)["checkpoint"]["completed_updates"] == 5
     code, out, _ = call("run", declaration, "train", "--set", "training_config.batch_size=3")
     *submitted, last = out.splitlines()
     assert code == 0 and last.startswith("side run ")
     other = last.split()[-1]
-    settled(next(line.split()[-1] for line in submitted if " admitted " in line))
+    ended(inline_host, next(line.split()[-1] for line in submitted if " admitted " in line))
 
     code, out, _ = call("side-run", "list", "train", "--project-dir", declaration, "--json")
     listed = StudioSideRuns.model_validate_json(out).side_runs
@@ -624,7 +618,7 @@ def test_results_are_kept_stopped_recomputed_and_listed_from_the_command_line(
     from feedbax.persistence.effective_success import SuccessView
     from feedbax.persistence.retirement import retirement_records
     from feedbax.web.services.project_folder import ProjectFolderService
-    from tests.support.host import job_row, wait_until
+    from tests.support.host import ended
     from tests.support.held_outputs import PRODUCER, READER, _definition
 
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
@@ -639,10 +633,7 @@ def test_results_are_kept_stopped_recomputed_and_listed_from_the_command_line(
         return code, out, [StudioProjectWindowMapProblem.model_validate_json(line) for line in err.splitlines()]
 
     def settled(submission):
-        return [
-            wait_until(lambda: (row if (row := job_row(inline_host, item.job_id)) and row["outcome"] else None))
-            for item in submission.items if item.disposition == "admitted"
-        ]
+        return [ended(inline_host, item.job_id) for item in submission.items if item.disposition == "admitted"]
 
     code, out, _ = command(state, "run", project, "--json")
     assert code == 0, out

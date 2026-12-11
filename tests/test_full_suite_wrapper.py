@@ -12,7 +12,7 @@ import tomllib
 
 import pytest
 
-from tests.support.git_fixtures import run_fixture_git
+from tests.support.git_fixtures import git_repository, run_fixture_git
 from tests.support.hang import HANG_SECONDS
 
 
@@ -56,7 +56,7 @@ def test_affected_run_omits_unselected_tests_in_both_groups(tmp_path: Path) -> N
         "FEEDBAX_FULL_SUITE_DISABLE_XDIST": "1",
     }
     affected = subprocess.run(
-        [*command, "--affected-base", "HEAD", "--no-memo"],
+        [*command, "--affected-base", "HEAD"],
         cwd=root,
         env=environment,
         capture_output=True,
@@ -65,7 +65,7 @@ def test_affected_run_omits_unselected_tests_in_both_groups(tmp_path: Path) -> N
         timeout=HANG_SECONDS,
     )
     reference = subprocess.run(
-        [*command, "--no-memo"],
+        command,
         cwd=root,
         env=environment,
         capture_output=True,
@@ -83,125 +83,13 @@ def test_affected_run_omits_unselected_tests_in_both_groups(tmp_path: Path) -> N
 
 
 def make_full_suite_repo(repo: Path) -> Path:
-    repo.mkdir()
-    run_fixture_git(repo, "init")
-    (repo / "feedbax").mkdir()
-    (repo / "feedbax" / "__init__.py").write_text("", encoding="utf-8")
-    (repo / "tests").mkdir()
-    (repo / "tests" / "test_placeholder.py").write_text("def test_placeholder():\n    pass\n")
-    (repo / "pyproject.toml").write_text("[project]\nname = 'feedbax-test'\n")
-    (repo / "uv.lock").write_text("lock\n", encoding="utf-8")
-    run_fixture_git(repo, "add", ".")
-    run_fixture_git(repo, "commit", "-m", "initial")
+    git_repository(repo, {
+        "feedbax/__init__.py": "",
+        "tests/test_placeholder.py": "def test_placeholder():\n    pass\n",
+        "pyproject.toml": "[project]\nname = 'feedbax-test'\n",
+        "uv.lock": "lock\n",
+    })
     return repo
-
-
-def test_green_memo_lookup_fails_closed_on_lockfile_drift(tmp_path: Path) -> None:
-    full_suite = load_full_suite_module()
-
-    old = full_suite.SuiteFingerprint(
-        payload={
-            "schema_version": 1,
-            "git_tree": "tree",
-            "uv_lock_sha256": "old-lock",
-            "python_version": "3.12.0",
-            "jax_version": "0.5.2",
-            "jaxlib_version": "0.5.1",
-        },
-        memo_allowed=True,
-    )
-    new = full_suite.SuiteFingerprint(
-        payload={**old.payload, "uv_lock_sha256": "new-lock"},
-        memo_allowed=True,
-    )
-
-    full_suite.write_green_memo(tmp_path, old, [["pytest", "tests"]])
-
-    assert full_suite.has_green_memo(tmp_path, old)
-    assert not full_suite.has_green_memo(tmp_path, new)
-
-
-@pytest.mark.parametrize(
-    ("flag", "profile", "expression"),
-    [
-        ("--include-mjx", "mjx", "(optional_mjx or not optional_mjx) and not timed"),
-        ("--include-optional", "all", "(optional_mjx or not optional_mjx) and not timed"),
-    ],
-)
-def test_optional_profile_flags_select_expected_markers(
-    monkeypatch, flag: str, profile: str, expression: str
-) -> None:
-    full_suite = load_full_suite_module()
-    monkeypatch.setattr(full_suite, "distribution_version", lambda name: None)
-
-    args, passthrough = full_suite.parse_args([flag, "-q"])
-    command = full_suite.pytest_command(passthrough, suite_profile=args.suite_profile, distribution=True)
-
-    assert args.suite_profile == profile
-    assert command[-3:] == ["-m", expression, "-q"]
-
-
-def test_green_memo_cannot_alias_different_test_selection(monkeypatch, tmp_path: Path) -> None:
-    full_suite = load_full_suite_module()
-    repo = make_full_suite_repo(tmp_path / "repo")
-    monkeypatch.setattr(full_suite, "distribution_version", lambda name: "0.0.0")
-
-    core = full_suite.build_fingerprint(repo)
-    mjx = full_suite.build_fingerprint(repo, suite_profile="mjx")
-    selected_node = full_suite.build_fingerprint(
-        repo,
-        pytest_args=("tests/test_rl_ppo.py::TestGAE::test_shapes",),
-    )
-    memo_dir = tmp_path / "memo"
-    full_suite.write_green_memo(memo_dir, core, ["pytest", "tests"])
-
-    assert full_suite.has_green_memo(memo_dir, core)
-    assert not full_suite.has_green_memo(memo_dir, mjx)
-    assert not full_suite.has_green_memo(memo_dir, selected_node)
-
-
-def test_green_memo_cannot_alias_serial_runner(monkeypatch, tmp_path: Path) -> None:
-    full_suite = load_full_suite_module()
-    repo = make_full_suite_repo(tmp_path / "repo")
-    memo_dir = tmp_path / "memo"
-    monkeypatch.setattr(full_suite, "distribution_version", lambda name: "0.0.0")
-
-    monkeypatch.delenv("FEEDBAX_FULL_SUITE_DISABLE_XDIST", raising=False)
-    monkeypatch.delenv("FEEDBAX_FULL_SUITE_XDIST_WORKERS", raising=False)
-    parallel_args = full_suite.xdist_args()
-    parallel = full_suite.build_fingerprint(repo, runner_args=parallel_args)
-    full_suite.write_green_memo(memo_dir, parallel, ["pytest", "tests", *parallel_args])
-
-    monkeypatch.setenv("FEEDBAX_FULL_SUITE_DISABLE_XDIST", "1")
-    serial_args = full_suite.xdist_args()
-    serial = full_suite.build_fingerprint(repo, runner_args=serial_args)
-
-    assert parallel_args == ["-n", "auto", "--dist=loadgroup"]
-    # Serial must force `-n 0`, not an empty runner list: the pyproject addopts
-    # default enables `-n auto`, so only an explicit `-n 0` makes the disabled
-    # path actually run serially and keeps the serial fingerprint truthful.
-    assert serial_args == ["-n", "0"]
-    assert full_suite.has_green_memo(memo_dir, parallel)
-    assert not full_suite.has_green_memo(memo_dir, serial)
-
-
-def test_nonempty_pytest_addopts_disables_green_memo(monkeypatch, tmp_path: Path) -> None:
-    full_suite = load_full_suite_module()
-    repo = make_full_suite_repo(tmp_path / "repo")
-    memo_dir = tmp_path / "memo"
-    monkeypatch.setattr(full_suite, "distribution_version", lambda name: "0.0.0")
-
-    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
-    canonical = full_suite.build_fingerprint(repo, runner_args=("-n", "auto"))
-    full_suite.write_green_memo(memo_dir, canonical, ["pytest", "tests", "-n", "auto"])
-
-    monkeypatch.setenv("PYTEST_ADDOPTS", "-k subset")
-    fingerprint = full_suite.build_fingerprint(repo, runner_args=("-n", "auto"))
-
-    assert full_suite.has_green_memo(memo_dir, canonical)
-    assert not fingerprint.memo_allowed
-    assert "PYTEST_ADDOPTS is nonempty" in fingerprint.refusal_reasons
-    assert not full_suite.has_green_memo(memo_dir, fingerprint)
 
 
 def test_profiles_and_affected_groups_select_their_categories(tmp_path: Path) -> None:
@@ -239,22 +127,21 @@ def test_timed(): pass
     mjx = {"test_mjx", "test_mjx_real_process"}
     cases = {
         (None, None, False): {"test_core"},
-        ("core", None, True): core,
-        ("mjx", None, True): core | mjx,
-        ("all", None, True): core | mjx,
-        ("core", "in-process", True): {"test_core", "test_distribution"},
-        ("all", "real-process", True): {"test_real_process", "test_mjx_real_process"},
-        ("core", "in-process", False): {"test_core"},
-        ("core", "real-process", False): {"test_real_process"},
-        ("core", "timed", False): {"test_timed"},
+        (False, None, True): core,
+        (True, None, True): core | mjx,
+        (False, "in-process", True): {"test_core", "test_distribution"},
+        (True, "real-process", True): {"test_real_process", "test_mjx_real_process"},
+        (False, "in-process", False): {"test_core"},
+        (False, "real-process", False): {"test_real_process"},
+        (False, "timed", False): {"test_timed"},
     }
     collection = ["--collect-only", "-q", "-p", "xdist.plugin"]
-    for (profile, group, distribution), expected in cases.items():
+    for (optional, group, distribution), expected in cases.items():
         command = (
             [sys.executable, "-m", "pytest", "tests", "-n", "0", *collection]
-            if profile is None
+            if optional is None
             else full_suite.pytest_command(
-                collection, suite_profile=profile, runner_args=["-n", "0"], group=group, distribution=distribution
+                collection, optional=optional, runner_args=["-n", "0"], group=group, distribution=distribution
             )
         )
         result = subprocess.run(
@@ -272,50 +159,7 @@ def test_timed(): pass
             for line in result.stdout.splitlines()
             if line.startswith("tests/test_categories.py::")
         }
-        assert selected == expected, (profile, group, distribution)
-
-
-def test_tracked_change_disables_memo_recording(monkeypatch, tmp_path: Path) -> None:
-    full_suite = load_full_suite_module()
-    repo = make_full_suite_repo(tmp_path / "repo")
-    monkeypatch.setattr(full_suite, "distribution_version", lambda name: "0.0.0")
-
-    (repo / "feedbax" / "__init__.py").write_text("# dirty\n", encoding="utf-8")
-
-    fingerprint = full_suite.build_fingerprint(repo)
-
-    assert not fingerprint.memo_allowed
-    assert "git working tree is dirty" in fingerprint.refusal_reasons
-
-
-def test_untracked_docs_file_does_not_block_memo_recording(monkeypatch, tmp_path: Path) -> None:
-    full_suite = load_full_suite_module()
-    repo = make_full_suite_repo(tmp_path / "repo")
-    memo_dir = tmp_path / "memo"
-    monkeypatch.setattr(full_suite, "distribution_version", lambda name: "0.0.0")
-
-    docs_path = repo / "docs" / "scratch.md"
-    docs_path.parent.mkdir()
-    docs_path.write_text("# local notes\n", encoding="utf-8")
-
-    fingerprint = full_suite.build_fingerprint(repo)
-
-    assert fingerprint.memo_allowed, fingerprint.refusal_reasons
-    full_suite.write_green_memo(memo_dir, fingerprint, ["pytest", "tests"])
-    assert full_suite.has_green_memo(memo_dir, fingerprint)
-
-
-def test_untracked_relevant_test_file_disables_memo_recording(monkeypatch, tmp_path: Path) -> None:
-    full_suite = load_full_suite_module()
-    repo = make_full_suite_repo(tmp_path / "repo")
-    monkeypatch.setattr(full_suite, "distribution_version", lambda name: "0.0.0")
-
-    (repo / "tests" / "test_new.py").write_text("def test_new():\n    pass\n", encoding="utf-8")
-
-    fingerprint = full_suite.build_fingerprint(repo)
-
-    assert not fingerprint.memo_allowed
-    assert "git working tree is dirty" in fingerprint.refusal_reasons
+        assert selected == expected, (optional, group, distribution)
 
 
 def test_shared_cache_root_is_common_across_worktrees(tmp_path: Path) -> None:
@@ -346,15 +190,6 @@ def test_main_removes_sealed_temporary_tree_after_pytest_exit(
     monkeypatch.setenv("TMPDIR", str(caller_root))
     monkeypatch.setenv("FEEDBAX_FULL_SUITE_DISABLE_XDIST", "1")
     monkeypatch.setattr(full_suite, "repo_root_from", lambda start: repo_root)
-    monkeypatch.setattr(full_suite, "shared_cache_root", lambda root: tmp_path / "cache")
-    monkeypatch.setattr(
-        full_suite,
-        "build_fingerprint",
-        lambda *args, **kwargs: full_suite.SuiteFingerprint(
-            payload={},
-            memo_allowed=False,
-        ),
-    )
 
     def run_pytest(command, *, cwd, env, check):
         nonlocal observed_root
@@ -377,7 +212,7 @@ def test_main_removes_sealed_temporary_tree_after_pytest_exit(
 
     monkeypatch.setattr(full_suite.subprocess, "run", run_pytest)
 
-    assert full_suite.main(["--force", "--no-memo"]) == returncode
+    assert full_suite.main([]) == returncode
     assert observed_root is not None
     assert not observed_root.exists()
     assert caller_sentinel.read_text(encoding="utf-8") == "caller-owned"
@@ -397,15 +232,6 @@ def test_main_removes_sealed_temporary_tree_after_interruption(monkeypatch, tmp_
     monkeypatch.setenv("TMPDIR", str(caller_root))
     monkeypatch.setenv("FEEDBAX_FULL_SUITE_DISABLE_XDIST", "1")
     monkeypatch.setattr(full_suite, "repo_root_from", lambda start: repo_root)
-    monkeypatch.setattr(full_suite, "shared_cache_root", lambda root: tmp_path / "cache")
-    monkeypatch.setattr(
-        full_suite,
-        "build_fingerprint",
-        lambda *args, **kwargs: full_suite.SuiteFingerprint(
-            payload={},
-            memo_allowed=False,
-        ),
-    )
 
     def interrupt_pytest(command, *, cwd, env, check):
         nonlocal observed_root
@@ -421,7 +247,7 @@ def test_main_removes_sealed_temporary_tree_after_interruption(monkeypatch, tmp_
     monkeypatch.setattr(full_suite.subprocess, "run", interrupt_pytest)
 
     with pytest.raises(KeyboardInterrupt):
-        full_suite.main(["--force", "--no-memo"])
+        full_suite.main([])
 
     assert observed_root is not None
     assert not observed_root.exists()
@@ -457,7 +283,8 @@ def test_auto_workers_and_native_threads_have_explicit_budgets(monkeypatch) -> N
     full_suite = load_full_suite_module()
     monkeypatch.setattr(full_suite.os, "cpu_count", lambda: 14)
     monkeypatch.delenv("FEEDBAX_TEST_AUTO_WORKERS", raising=False)
-    assert full_suite.auto_worker_count() == 12
+    admitted = tomllib.loads((Path(__file__).resolve().parents[1] / "admit.toml").read_text())["want"]
+    assert full_suite.auto_worker_count() == min(admitted, 14)
     monkeypatch.setenv("FEEDBAX_TEST_AUTO_WORKERS", "2")
     assert full_suite.auto_worker_count() == 2
     monkeypatch.setenv("FEEDBAX_TEST_AUTO_WORKERS", "99")
@@ -521,47 +348,19 @@ def test_session_worker_count_and_booking_follow_what_it_runs(tmp_path, selectio
     assert f"WORKERS {workers}\nCOST {cost}\n" in result.stdout, result.stdout + result.stderr
 
 
-def test_worker_and_thread_budgets_are_part_of_memo_identity(monkeypatch, tmp_path) -> None:
-    full_suite = load_full_suite_module()
-    repo = make_full_suite_repo(tmp_path / "repo")
-    monkeypatch.setattr(full_suite, "distribution_version", lambda name: "0.0.0")
-    monkeypatch.setenv("FEEDBAX_TEST_AUTO_WORKERS", "2")
-    monkeypatch.setenv("FEEDBAX_TEST_NATIVE_THREADS", "1")
-    first = full_suite.build_fingerprint(repo)
-    monkeypatch.setenv("FEEDBAX_TEST_AUTO_WORKERS", "4")
-    second = full_suite.build_fingerprint(repo)
-    monkeypatch.setenv("FEEDBAX_TEST_NATIVE_THREADS", "2")
-    third = full_suite.build_fingerprint(repo)
-    assert len({first.key, second.key, third.key}) == 3
-
-
 @pytest.mark.parametrize(
     ("returncode", "raw_written", "cleanup_interrupted"),
     [(0, True, False), (7, True, False), (7, False, False), (7, True, True)],
 )
-def test_profile_runs_without_memo_and_redacts_argument_values(
+def test_profile_records_its_execution_and_redacts_argument_values(
     monkeypatch, tmp_path: Path, returncode: int, raw_written: bool, cleanup_interrupted: bool
 ) -> None:
     full_suite = load_full_suite_module()
     repo = tmp_path / "private checkout"
     repo.mkdir()
     monkeypatch.setattr(full_suite, "repo_root_from", lambda start: repo)
-    monkeypatch.setattr(full_suite, "shared_cache_root", lambda root: tmp_path / "cache")
     clock = [10.0]
     monkeypatch.setattr(full_suite.time, "perf_counter", lambda: clock[0])
-    monkeypatch.setattr(
-        full_suite,
-        "build_fingerprint",
-        lambda *args, **kwargs: full_suite.SuiteFingerprint(
-            payload={"pytest_args": [str(repo)]}, memo_allowed=True
-        ),
-    )
-
-    def forbidden(*args, **kwargs):
-        pytest.fail("diagnostic runs must neither consult nor write green memos")
-
-    monkeypatch.setattr(full_suite, "has_green_memo", forbidden)
-    monkeypatch.setattr(full_suite, "write_green_memo", forbidden)
 
     def run_pytest(command, *, cwd, env, check):
         if "scripts.pytest_suite_profile" not in command:
@@ -631,19 +430,9 @@ def test_profile_rejects_unknown_diagnostic_schema(tmp_path) -> None:
         full_suite.write_suite_profile(
             tmp_path / "out.json",
             full_suite.read_suite_profile(raw),
-            full_suite.SuiteFingerprint(payload={}, memo_allowed=False),
+            {},
             elapsed_seconds=1,
             returncode=0,
         )
 
 
-def test_jax_environment_is_fingerprinted_without_exposing_values(monkeypatch, tmp_path):
-    full_suite = load_full_suite_module()
-    repo = make_full_suite_repo(tmp_path / "repo")
-    monkeypatch.setattr(full_suite, "distribution_version", lambda name: "0.0.0")
-    monkeypatch.delenv("XLA_FLAGS", raising=False)
-    first = full_suite.build_fingerprint(repo)
-    monkeypatch.setenv("XLA_FLAGS", "--flag=/private/test/value")
-    second = full_suite.build_fingerprint(repo)
-    assert first.key != second.key
-    assert "/private/test/value" not in json.dumps(second.payload)

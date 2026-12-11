@@ -30,11 +30,6 @@ from tests.support.trial_gain import DRIVE, MODULATION, RESPONSE, managed_projec
 from tests.support.application_registry import application_registries, installed_component_registry
 
 
-@pytest.fixture
-def host(inline_host):
-    return inline_host
-
-
 _NO_MODELS = ModelRegistryPorts(installed_component_registry())
 
 
@@ -249,8 +244,8 @@ def test_registration_refuses_missing_or_conflicting_output_dtypes(dtype, resolv
         )
 
 
-def test_blank_linearizations_offer_authored_signals_and_only_openable_wires(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_blank_linearizations_offer_authored_signals_and_only_openable_wires(inline_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     raw = managed_project()
     analysis = raw["documents"]["analysis"]["payload"]
     operations = analysis["operations"]

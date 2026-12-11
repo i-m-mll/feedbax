@@ -5,13 +5,10 @@ from hashlib import sha256
 import copy
 import json
 from pathlib import Path
-from statistics import median
-from time import perf_counter_ns
 
 from fastapi.testclient import TestClient
 import pytest
 
-from feedbax import jobs
 from feedbax.contracts.base import DEFAULT_MANIFEST_ROOT_ENV
 from feedbax.contracts.jobs import JobReceipt, JobStatus
 from feedbax.contracts.manifest import canonical_manifest_path
@@ -42,39 +39,26 @@ def _write_project(root: Path, payload: dict) -> None:
     save_project(root, project, name="reach")
 
 
-def _measure(service, revision: str, selection: tuple[RunKey, ...], expected, monkeypatch):
-    samples = {name: [] for name in ("baseline", "joined", "compiler", "jobs", "snapshot", "receipt")}
+def _assert_warm_reads(service, revision: str, selection: tuple[RunKey, ...], expected, monkeypatch):
+    snapshots = []
+    snapshot = service.jobs.host.jobs_snapshot
 
-    def timed(function, sample):
-        def measure(*args, **kwargs):
-            start = perf_counter_ns()
-            result = function(*args, **kwargs)
-            samples[sample].append((perf_counter_ns() - start) / 1e6)
-            return result
-        return measure
+    def counted(*args, **kwargs):
+        snapshots.append(args)
+        return snapshot(*args, **kwargs)
 
-    base = service.folders.read_plan
     with monkeypatch.context() as patch:
-        patch.setattr(service.folders, "read_plan", timed(base, "compiler"))
-        patch.setattr(service.jobs, "read_plan_attempts", timed(service.jobs.read_plan_attempts, "jobs"))
-        patch.setattr(service.jobs.host, "jobs_snapshot", timed(service.jobs.host.jobs_snapshot, "snapshot"))
-        patch.setattr(jobs, "_verified_training_receipt", timed(jobs._verified_training_receipt, "receipt"))
-        baseline = timed(base, "baseline")
-        joined = timed(service.read, "joined")
+        patch.setattr(service.jobs.host, "jobs_snapshot", counted)
         for _ in range(2):
-            compiled = baseline("reach", revision=revision, source_runs=selection)
-            observed = joined("reach", revision=revision, source_runs=selection)
+            compiled = service.folders.read_plan("reach", revision=revision, source_runs=selection)
+            observed = service.read("reach", revision=revision, source_runs=selection)
             # Each read binds a new terminal-Train lookup function.
             assert replace(compiled, readers=expected.settled.readers) == expected.settled
             assert replace(observed, settled=replace(
                 observed.settled, readers=expected.settled.readers,
             )) == expected
     # A warm read takes its Host evidence from what the backend kept.
-    assert not samples.pop("snapshot")
-    return {
-        name: {"median_ms": median(values), "samples_ms": values}
-        for name, values in samples.items()
-    }
+    assert not snapshots
 
 
 def test_plan_join_does_not_start_an_absent_host(tmp_path, monkeypatch):
@@ -264,7 +248,7 @@ def test_saved_window_map_keeps_both_producers_of_waiting_diagonal_rows(local_ho
     assert all(edge["from_key"]["step"] == "train" for edge in edges)
 
 
-def test_plan_joins_exact_train_attempts_and_receipts_across_reload(inline_host, tmp_path, monkeypatch, record_property):
+def test_plan_joins_exact_train_attempts_and_receipts_across_reload(inline_host, tmp_path, monkeypatch):
     host = inline_host
     projects = tmp_path / "projects"
     root = projects / "reach"
@@ -280,7 +264,6 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(inline_host,
     original = RunKey("original", "fit", "default")
     different = RunKey("different", "fit", "default")
     selection = (same,)
-    seen = []
 
     with TestClient(create_app(projects_dir=projects)) as client:
         service = client.app.state.project_plan
@@ -331,8 +314,6 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(inline_host,
             assert view.attempts_by_run[original] == view.attempts_by_run[same]
             attempt, = view.jobs.by_request[request_id]
             assert attempt.job_id == attempt_id
-            if not seen or seen[-1] != attempt.status.value:
-                seen.append(attempt.status.value)
             return attempt
 
         current_attempt()
@@ -365,13 +346,11 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(inline_host,
 
     with TestClient(create_app(projects_dir=projects)) as client:
         service = client.app.state.project_plan
-        start = perf_counter_ns()
         reopened = read()
-        cold_ms = (perf_counter_ns() - start) / 1e6
         assert reopened.attempts_by_run[original] == (finished,)
         assert reopened.attempts_by_run[same] == (finished,)
         fingerprint = {file.relative_to(root): file.stat().st_mtime_ns for file in root.rglob("*")}
-        timing = _measure(service, revision, selection, reopened, monkeypatch)
+        _assert_warm_reads(service, revision, selection, reopened, monkeypatch)
         assert fingerprint == {file.relative_to(root): file.stat().st_mtime_ns for file in root.rglob("*")}
         assert (store / "store.json").is_file() and (store / "refs").is_dir()
 
@@ -406,19 +385,6 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(inline_host,
         updated = service.read("reach", revision=edit.json()["revision"], source_runs=selection)
         assert updated.settled.revision == edit.json()["revision"]
         assert not updated.attempts_by_run and request_id not in updated.settled.plan.requests
-        record_property("plan_jobs_evidence", json.dumps({
-            "revision": revision,
-            "edited_revision": updated.settled.revision,
-            "canonical_request": request_id,
-            "canonical_job": attempt_id,
-            "observed_statuses": seen,
-            "receipt": receipt.model_dump(mode="json"),
-            "receipt_bytes": len(raw),
-            "canonical_completion_update": completion["checkpoint"]["completed_updates"],
-            "host_cursor": reopened.jobs.cursor,
-            "cold_joined_ms": cold_ms,
-            "warm_timings": timing,
-        }))
 
 
 _PLAN_REPLY_BYTES = 60_000

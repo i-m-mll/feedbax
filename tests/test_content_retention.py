@@ -14,8 +14,6 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.content_retention import ContentRetentionError
 from tests.support.store_walk import walked
 
-pytestmark = pytest.mark.feedbax_contract
-
 
 def _object_target(reference) -> ContentRetentionTarget:
     return ContentRetentionTarget(ref_kind="object", object=reference)

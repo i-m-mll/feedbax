@@ -8,7 +8,8 @@ from feedbax import project_folder
 from feedbax.web.services import authored_scope, set_authoring, set_view
 from web.e2e.studio.fixtures.canonical_train import hold_campaign_files
 from tests.support.set_view import BASE, PROJECT, _push
-from tests.support.set_view import studio  # noqa: F401 -- pytest fixture
+
+pytest_plugins = ["tests.support.set_view"]
 
 
 def _view(folders, client, step, name):

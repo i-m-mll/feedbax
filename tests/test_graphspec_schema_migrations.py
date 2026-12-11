@@ -31,11 +31,6 @@ from feedbax.contracts.migrations import (
 )
 from tests.support.application_registry import installed_component_registry, registry_bundle_fixture as registry_bundle_fixture
 
-pytestmark = [
-    pytest.mark.feedbax_contract,
-    pytest.mark.graph_spec_contract,
-    pytest.mark.migration_contract,
-]
 
 def _current_graph_payload() -> dict[str, object]:
     return GraphSpec().model_dump(mode="json")

@@ -12,7 +12,6 @@ record_audit_hooks()
 from collections.abc import Callable, Iterator
 import itertools
 import logging.config
-from pathlib import Path
 import re
 
 from scripts.full_suite import PROCESS_MARKS, auto_worker_count, configure_native_threads
@@ -22,13 +21,10 @@ configure_native_threads()
 import pytest
 from _pytest.mark.expression import Expression
 
-import feedbax
-from feedbax import revision as _revision
-
 
 pytest_plugins = [
     "scripts.pytest_jax_cache", "tests.support.collection", "tests.support.commands", "tests.support.host", "tests.support.jax_caches",
-    "tests.support.probe_plugin",
+    "tests.support.probe_plugin", "tests.support.served",
     "tests.support.worker_exit",
 ]
 
@@ -109,84 +105,16 @@ def _process_logging_stays_configured() -> Iterator[None]:
         yield
 
 
-_WORKING_PACKAGE_ROOT = Path(feedbax.__file__).resolve().parent
-
-
-@pytest.fixture(autouse=True)
-def _isolate_test_checkout_revisions() -> Iterator[None]:
-    """Discard synthetic checkout entries and preserve the imported code identity."""
-    yield
-    cache = _revision._CHECKOUT_REVISION_CACHE
-    working_revision = cache.get(_WORKING_PACKAGE_ROOT)
-    _revision._reset_checkout_revision_cache()
-    if working_revision is not None:
-        cache[_WORKING_PACKAGE_ROOT] = working_revision
-
-
-@pytest.fixture(autouse=True)
-def _tolerate_dirty_working_checkout(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Report only the working checkout under test as clean to the provenance gate.
-
-    Assembly now fails closed when the checkout supplying ``import feedbax`` has
-    uncommitted changes, which is the normal state of a checkout someone is
-    editing and running tests in. Tests that assemble a request are not the place
-    that guarantee reproduces: they import the very source they are exercising.
-    Only the real working package root is reported clean, so the tmp-checkout
-    tests in ``tests/test_feedbax_revision_provenance.py`` and the assembly-gate
-    tests still exercise genuine dirty detection.
-    """
-    original = _revision._feedbax_tree_is_dirty
-
-    def _dirty(package_root: Path) -> bool:
-        if package_root == _WORKING_PACKAGE_ROOT:
-            return False
-        return original(package_root)
-
-    monkeypatch.setattr(_revision, "_feedbax_tree_is_dirty", _dirty)
-
-
-_SUBPROCESS_DIRTY_TOLERANCE = '''\
-"""Test-only startup hook: report the working checkout under test as clean.
-
-Tests that run the real orchestration CLI in a child process exercise the
-working checkout, which is routinely dirty while someone is editing it. The
-in-process fixture cannot reach a child, so the same narrow tolerance is applied
-here: only the real working package root is reported clean, and every other
-path still goes through genuine Git dirty detection.
-"""
-
-from pathlib import Path
-
-import feedbax
-from feedbax import revision as _revision
-
-_WORKING_PACKAGE_ROOT = Path(feedbax.__file__).resolve().parent
-_original_tree_is_dirty = _revision._feedbax_tree_is_dirty
-
-
-def _tree_is_dirty(package_root):
-    if package_root == _WORKING_PACKAGE_ROOT:
-        return False
-    return _original_tree_is_dirty(package_root)
-
-
-_revision._feedbax_tree_is_dirty = _tree_is_dirty
-'''
-
-
 @pytest.fixture
-def subprocess_dirty_tolerance():
-    """Return an installer for the child-process counterpart of the tolerance fixture.
+def fresh_checkout_revisions() -> Iterator[None]:
+    """Forget the checkout revisions a test resolved, for tests that point `feedbax.__file__` at their own checkouts."""
+    from feedbax import revision
 
-    Call it with a directory that is first on the child's ``PYTHONPATH``; it
-    writes a ``sitecustomize`` module there, which Python imports at interpreter
-    startup before the CLI runs.
-    """
-
-    def install(directory: Path) -> None:
-        (directory / "sitecustomize.py").write_text(_SUBPROCESS_DIRTY_TOLERANCE, encoding="utf-8")
-
-    return install
+    cache = revision._CHECKOUT_REVISION_CACHE
+    kept = dict(cache)
+    yield
+    cache.clear()
+    cache.update(kept)
 
 
 @pytest.fixture

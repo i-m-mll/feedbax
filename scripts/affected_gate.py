@@ -66,7 +66,7 @@ def reference_steps(profile_json: Path | None, python_junit: Path | None) -> lis
 
     Its pytest run is every group: in-process, real-process, distribution and, where installed, MJX.
     """
-    python = ["scripts/full_suite.sh", "--no-memo", "--include-optional"]
+    python = ["scripts/full_suite.sh", "--include-optional"]
     if profile_json is not None:
         python.extend(["--profile-json", str(profile_json)])
     if python_junit is not None:
@@ -105,7 +105,7 @@ def affected(base: str, env: dict[str, str], include_capabilities: bool) -> None
     python_gate = report["python"]
     studio_gate = report["studio"]
     if python_gate["scope"] != "none":
-        python = ["scripts/full_suite.sh", "--no-memo"]
+        python = ["scripts/full_suite.sh"]
         if include_capabilities and report["capabilities"]:
             python.append("--include-optional")
         python.extend(["--affected-base", base])
