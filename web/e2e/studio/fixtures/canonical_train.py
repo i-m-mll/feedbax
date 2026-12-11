@@ -250,10 +250,11 @@ def observe(
     stopped = jobs[stopped_attempt]
     assert (stopped["state"], child_job["continues"]) == ("stopped", stopped_attempt)
     assert child_job["launch"]["payload"]["resume"] == stopped["checkpoint"]
-    (edge,) = child_job["edges"]
+    source_ref, _ = train_success(job, store)
+    (edge,) = stopped["edges"]
     assert edge["satisfied"] and edge["authenticated_completion"]
-    assert edge["binding"] == {"dependency_job_id": attempt, "completion": completion}
-    assert stopped["edges"] == child_job["edges"]
+    assert edge["binding"]["terminal"]["receipt"] == source_ref.model_dump(mode="json")
+    assert not any(edge["authenticated_completion"] for edge in child_job["edges"])
     child_completion = child_job["outcome"]["completion"]
     child_binding = verify_bound_training_completion(store.root, child_completion)
     assert child_completion["producer_job_id"] == successor_attempt
@@ -268,10 +269,9 @@ def observe(
     predecessor = completion_checkpoint(store.root, completion["checkpoint"])
     stopped_checkpoint = PublishedTrainingCheckpoint.model_validate(stopped["checkpoint"])
     assert child_binding.spec.checkpoint_initialization == "initialize_from"
-    assert child_binding.checkpoint_input is not None
-    assert child_binding.checkpoint_input.checkpoint == predecessor
+    assert child_binding.canonical_request.start is not None and child_binding.checkpoint_input is None
+    assert child_binding.canonical_request.start.pointer == predecessor.pointer
     assert child_binding.resume == stopped_checkpoint
-    source_ref, _ = train_success(job, store)
     _, child_receipt = train_success(child_job, store)
     (source,) = child_receipt.inputs["checkpoint"]
     assert source.selection is not None and source.selection.receipt == source_ref
@@ -330,22 +330,20 @@ def observe_swept(home: Path, project: str, successors: list[str]):
     result = {}
     for attempt in successors:
         job = jobs[attempt]
-        (edge,) = job["edges"]
-        assert edge["satisfied"] and edge["authenticated_completion"]
-        source = edge["binding"]["completion"]
-        producer = source["producer_job_id"]
-        assert source == jobs[producer]["outcome"]["completion"]
+        store = ImmutableArtifactBlobProvider(root)
         completion = job["outcome"]["completion"]
         assert (completion["producer_job_id"], completion["request_id"]) == (attempt, job["request"])
-        verify_bound_training_completion(root, source)
         binding = verify_bound_training_completion(root, completion)
         policy = binding.spec.continuation
-        assert policy is not None and binding.checkpoint_input is not None
+        start = binding.canonical_request.start
+        assert policy is not None and start is not None
+        source_ref = start.receipt
+        producer = SuccessView(store).read_receipt(source_ref).attempt
+        source = jobs[producer]["outcome"]["completion"]
+        verify_bound_training_completion(root, source)
         predecessor = completion_checkpoint(root, source["checkpoint"])
-        assert binding.checkpoint_input.checkpoint == predecessor
+        assert start.pointer == predecessor.pointer
         assert policy.source_completed_updates == predecessor.completed_updates
-        store = ImmutableArtifactBlobProvider(root)
-        source_ref, _ = train_success(jobs[producer], store)
         _, receipt = train_success(job, store)
         (selected,) = receipt.inputs["checkpoint"]
         assert selected.selection is not None and selected.selection.receipt == source_ref

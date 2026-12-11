@@ -115,7 +115,7 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
 
     (producer,) = launch("producer", "train").items
     source = host.jobs(job_id=producer.job_id, include_launch=True)[0]
-    assert source["launch"]["payload"]["checkpoint_catalog"] == [2, 4]
+    assert source["launch"]["payload"]["produces"] == [2, 4]
     admitted = launch("consumers", "ordered", "cadence")
     assert all(item.disposition == "admitted" for item in admitted.items)
     wait_until(lambda: (tmp_path / "before-stop").exists())
@@ -270,7 +270,7 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
         if row["request"] == by_step["train"].request_id
     ]
     assert {row["id"] for row in train_attempts} == {producer.job_id, resumed.job_id}
-    assert all(row["launch"]["payload"]["checkpoint_catalog"] == [2, 4] for row in train_attempts)
+    assert all(row["launch"]["payload"]["produces"] == [2, 4] for row in train_attempts)
 
 
 @pytest.mark.real_process(
@@ -343,7 +343,7 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
     checkpoint = stopped["outcome"]["checkpoint"]
     assert checkpoint["completed_updates"] == 3
     assert host.stopped_checkpoint(producer.job_id, project=plan.project_id, manifest_root=str(plan.store_path)) == 3
-    assert "checkpoint_catalog" not in host.jobs(job_id=producer.job_id, include_launch=True)[0]["launch"]["payload"]
+    assert "produces" not in host.jobs(job_id=producer.job_id, include_launch=True)[0]["launch"]["payload"]
     evaluated = terminal(exact.job_id, "succeeded")
     binding = evaluated["edges"][0]["binding"]
     (member,) = binding["held"]["checkpoints"]

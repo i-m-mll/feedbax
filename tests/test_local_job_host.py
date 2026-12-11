@@ -204,8 +204,19 @@ def test_warm_entrypoint_reports_checkpoint_stop_and_typed_error(local_host, tmp
     assert failed["outcome"]["error"]["code"] == "update_failed"
 
 
-def test_studio_resume_retires_only_the_continued_attempt(local_host):
+def test_studio_resume_retires_only_the_continued_attempt(local_host, monkeypatch):
     from feedbax.jobs import JobService
+
+    class Resumed:
+        """The launch of this worker's continuation, which reads none of a Train's inputs."""
+
+        def model_copy(self, update):
+            return self
+
+        def model_dump(self, **_):
+            return {}
+
+    monkeypatch.setattr(JobService, "_resumed_train", staticmethod(lambda row, job_id: Resumed()))
 
     worker = "import os\n" + until_exists('os.environ["FEEDBAX_HOST_STOP_FILE"]') + """
 import json

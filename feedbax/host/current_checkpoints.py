@@ -73,7 +73,7 @@ class CurrentCheckpoints:
                     resumable.add(request)
                 if row["state"] in LIVE_STATES:
                     payload = json.loads(row["launch"])["payload"]
-                    produces = tuple(payload.get("checkpoint_catalog", ())) if request.startswith("train:") else None
+                    produces = tuple(payload.get("produces", ())) if request.startswith("train:") else None
                     jobs[request] = HostJob(row["id"], produces)
                 break
             self.facts[request] = HostFacts(jobs=jobs, attempts=attempts, resumable=frozenset(resumable))

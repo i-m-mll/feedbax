@@ -26,6 +26,7 @@ from feedbax.contracts.jobs import JobStatus
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
 from feedbax.runtime._graph_key_schedule import model_initialization_key
 from feedbax.training.method_runtime import TrainingLoop, initialize_method, replica_value
+from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
 from feedbax.training.methods import TrainingMethodRegistry, register_training_method
 from feedbax.web.services import project_plan as window_service
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -543,8 +544,8 @@ def test_managed_admission_carries_authored_settings_and_runs_evaluate_on_cpu(in
     (train_job,) = jobs.admit_plan(folders, plan, run_keys=(train,), token=token("paired-train")).items
     assert train_job.disposition == "admitted", train_job
     (accepted,) = inline_host.jobs(job_id=train_job.job_id, include_launch=True)
-    prepared = accepted["launch"]["payload"]["spec"]
-    assert prepared["settings"]["optimizer"]["learning_rate"]["value"] == rate
+    prepared = BoundStudioTrainingJobInput.model_validate(accepted["launch"]["payload"]).spec
+    assert prepared.settings["optimizer"]["learning_rate"]["value"] == rate
     # A GPU venue passes its backend and x64 settings to ordinary Jobs admission.
     with monkeypatch.context() as venue:
         venue.setenv("JAX_PLATFORMS", "cuda")

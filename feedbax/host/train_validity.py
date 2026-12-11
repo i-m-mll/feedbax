@@ -218,7 +218,6 @@ def _reprepare(
     from feedbax.contracts.effective_success import read_success_request
     from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
     from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
-    from feedbax.contracts.train_settings import normalize_train_method
     from feedbax.persistence.method_checkpoint import materialize_checkpoint_content, verify_method_checkpoint_content
     from feedbax.persistence.canonical_train import (
         BoundStudioTrainingJobInput, CanonicalTrainRequestBinding, _train_inputs, resolve_training_request_binding,
@@ -231,7 +230,7 @@ def _reprepare(
     documents = {ref.sha256: ref for ref in request.documents}
     data = store.get_object(request.object)
     decoded = decode_request(data, lambda digest: store.get_object(documents[digest]))
-    spec, checkpoint, imported_model, model = _train_inputs(request.id, decoded)
+    _, checkpoint, imported_model, model = _train_inputs(request.id, decoded)
     datasets = train_dataset_inputs(decoded)
     dataset_inputs = {}
     for role, reference in datasets.items():
@@ -245,13 +244,12 @@ def _reprepare(
         if source.selection is None:
             raise ValueError("Train receipt does not pin its synthesized starting model.")
         model_receipt = source.selection.receipt
-    spec, _, _ = normalize_train_method(spec, registries.training_methods)
     launch = BoundStudioTrainingJobInput(
-        spec=spec, project_id="validity-check", request_id=request.id, manifest_root=store.root,
+        project_id="validity-check", request_id=request.id, manifest_root=store.root,
         canonical_request=CanonicalTrainRequestBinding(
             request=request.object, documents=request.documents, checkpoint=checkpoint, imported_model=imported_model,
             model=model, model_receipt=model_receipt, datasets=datasets,
-        ), checkpoint_catalog=replay.checkpoint_catalog, dataset_inputs=dataset_inputs,
+        ), produces=replay.checkpoint_catalog, dataset_inputs=dataset_inputs,
     )
     binding = resolve_training_request_binding(launch, registries=registries)
     producer = source_spec = None

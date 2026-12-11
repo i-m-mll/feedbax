@@ -93,10 +93,7 @@ def continued_attempts(host: HostClient, job_id: str) -> tuple[dict[str, JsonVal
                 "id", "project", "request", "state", "continues", "delivery", "progress", "outcome",
                 "submitted_at_ms", "ended_at_ms", "train_entry",
             )
-        } | {
-            "data": {key: row["data"][key] for key in _PORTABLE_DATA if key in row["data"]},
-            "launch": {"payload": {"checkpoint_catalog": row["launch"]["payload"].get("checkpoint_catalog", [])}},
-        })
+        } | {"data": {key: row["data"][key] for key in _PORTABLE_DATA if key in row["data"]}})
         attempt = row["continues"]
     return tuple(reversed(chain))
 

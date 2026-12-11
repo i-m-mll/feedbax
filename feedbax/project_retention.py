@@ -44,7 +44,7 @@ from feedbax.persistence.reachability import (
 )
 from feedbax.persistence.canonical_evaluate import BoundEvaluationJobInput
 from feedbax.contracts.rollout_request import evaluation_objective_reference, initial_evaluation_references
-from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
+from feedbax.persistence.canonical_train import CanonicalTrainRequestBinding, PinnedTrainCheckpoint
 from feedbax.persistence.method_checkpoint import method_checkpoint_files
 from feedbax.persistence.retirement import retired_attempts
 from feedbax.persistence.checkpoint_errors import CheckpointCustodyError
@@ -177,26 +177,28 @@ def _job_roots(
     pointers = []
     terminal = None
     if payload.get("canonical_request") is not None and request.startswith("train:"):
-        binding = BoundStudioTrainingJobInput.model_validate(payload)
-        if (binding.manifest_root, binding.project_id, binding.request_id) != (
+        # A terminal job's launch may be of an earlier form; only the fields every form has are read.
+        if (Path(payload["manifest_root"]), payload["project_id"], payload["request_id"]) != (
             root,
             job["project"],
             request,
         ):
             raise ValueError("Train launch differs from the scoped job")
-        assert binding.canonical_request is not None
-        refs.extend((binding.canonical_request.request, *binding.canonical_request.documents))
-        if (imported := binding.canonical_request.imported_model) is not None:
-            refs.extend(success_content_objects(ImmutableArtifactBlobProvider(root), imported))
+        canonical = CanonicalTrainRequestBinding.model_validate(payload["canonical_request"])
+        refs.extend((canonical.request, *canonical.documents))
+        store = ImmutableArtifactBlobProvider(root)
+        if (imported := canonical.imported_model) is not None:
+            refs.extend(success_content_objects(store, imported))
         from feedbax.compiler.model_document import lower_model_document
 
-        documents = binding.spec.trial_documents
-        graph = lower_model_document(documents.model, components).graph
+        decoded = decode_request(store.get_object(canonical.request), store.get_object)
+        assert isinstance(decoded.spec, DocumentTrainingRequestSpec)
+        graph = lower_model_document(decoded.spec.trial_documents.model, components).graph
         refs.extend(ref for _, ref in model_asset_refs(graph))
-        if binding.resume is not None:
-            pointers.append(binding.resume)
-        if binding.checkpoint_input is not None:
-            pointers.append(binding.checkpoint_input.checkpoint)
+        if (resume := payload.get("resume")) is not None:
+            pointers.append(PublishedTrainingCheckpoint.model_validate(resume))
+        if (checkpoint_input := payload.get("checkpoint_input")) is not None:
+            pointers.append(PinnedTrainCheckpoint.model_validate(checkpoint_input).checkpoint)
     elif payload.get("canonical_request") is not None and request.startswith("evaluate:"):
         binding = BoundEvaluationJobInput.model_validate(payload)
         if (binding.manifest_root, binding.project_id, binding.request_id) != (

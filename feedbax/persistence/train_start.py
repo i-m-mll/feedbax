@@ -1,7 +1,7 @@
-"""Start a Train from a predecessor's committed receipt when no job on this Host produced it."""
+"""Start a Train from its predecessor's last checkpoint, as the predecessor's receipt names it in the Store."""
 
-from feedbax.contracts.effective_success import Success
-from feedbax.contracts.request_refs import LastMember, ProductRef
+from feedbax.contracts.effective_success import Success, TerminalTrainSubject
+from feedbax.contracts.request_refs import ProductRef
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.canonical_train import StoreTrainStart
@@ -11,21 +11,28 @@ from feedbax.persistence.evaluation_subject import read_terminal_train_subject, 
 from feedbax.persistence.method_checkpoint import read_named_checkpoint_content, verify_method_checkpoint_content
 
 
-def store_train_start(store: ImmutableArtifactBlobProvider, reference: ProductRef) -> StoreTrainStart | None:
-    """The authored receipt of ``reference``'s producer and the checkpoint content the Store names for it."""
-    if not isinstance(reference.select, LastMember):
-        return None
-    receipt = SuccessView(store).authored_ref(reference.request_id)
-    if receipt is None:
-        return None
-    success, _ = read_terminal_train_subject(store, terminal_train_subject_at(store, receipt, reference.request_id))
-    assert success.continuation is not None
-    named = read_named_checkpoint_content(store, success.continuation.provenance.transaction_id)
+def store_train_start(view: SuccessView, pin: TerminalTrainSubject, reference: ProductRef) -> StoreTrainStart:
+    """The start of a Train that continues from ``pin``, the resolved last checkpoint of ``reference``'s producer:
+    the receipt, and the checkpoint's content as the Store names it for its transaction or as the entry of the
+    attempt that published it holds it."""
+    from feedbax.persistence.outputs import train_publications
+
+    success = view.read_receipt(pin.receipt)
+    occurrence = success.continuation
+    if occurrence is None:
+        raise ValueError("/inputs/checkpoint: the predecessor's receipt names no last checkpoint.")
+    transaction = occurrence.provenance.transaction_id
+    named = read_named_checkpoint_content(view.store, transaction)
     if named is None:
-        return None
+        published = train_publications(view, reference.request_id, None, receipt=success).updates.get(
+            occurrence.clock.completed_updates,
+        )
+        if published is None or published[0].pointer.transaction_id != transaction:
+            raise ValueError("/inputs/checkpoint: the Store holds no content for the predecessor's last checkpoint.")
+        named = published[0].pointer, published[0].content
     pointer, content = named
-    start = StoreTrainStart(receipt=receipt, pointer=pointer, content=content)
-    verify_train_start(store, start, reference)
+    start = StoreTrainStart(receipt=pin.receipt, pointer=pointer, content=content)
+    verify_train_start(view.store, start, reference)
     return start
 
 

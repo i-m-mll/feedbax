@@ -518,7 +518,7 @@ def _prepare_train(
     schedule = TrainSchedule(
         start=clock.completed_updates, target=spec.target_total, segment_start=clock.segment_start,
         checkpoints=tuple(
-            update for update in spec.saved_updates(launch.checkpoint_catalog)
+            update for update in launch.saved_updates
             if update > clock.completed_updates or not resumed
         ),
     )
@@ -549,7 +549,7 @@ def _run(
     from feedbax._atomic import write_bytes_atomic
     from feedbax.contracts.base import Provenance, sha256_file, utc_now
     from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-    from feedbax.contracts.effective_success import RequestObject
+    from feedbax.contracts.effective_success import RequestObject, TerminalTrainSubject
     from feedbax.contracts.request_refs import ProductRef
     from feedbax.contracts.manifest import (
         InheritedTerminalCheckpoint,
@@ -560,16 +560,15 @@ def _run(
         training_run_manifest_id,
     )
     from feedbax.persistence.manifest_index import write_manifest
-    from feedbax.persistence.train_job import TrainJobCheckpoint
+    from feedbax.persistence.train_job import TrainJobCheckpoint, read_named_train_job
     from feedbax.contracts.artifact_custody import ContentObjectRef
     from feedbax.contracts.method_checkpoint import MethodCheckpointIdentity
     from feedbax.contracts.strict_json import strict_json_loads
     from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
     from feedbax.persistence.completion import CompletionFileError, read_completion_bindings
-    from feedbax.persistence.completion import completion_checkpoint
     from feedbax.host.job_completion import (
         attest_checkpoint_publication, checkpoint_reference, training_binding_path,
-        verify_bound_training_completion, verify_training_completion, verify_training_model_product,
+        verify_training_completion, verify_training_model_product,
     )
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.method_checkpoint import (
@@ -581,7 +580,7 @@ def _run(
     from feedbax.runtime._graph_key_schedule import derive_key
     from feedbax.training.methods import labelled_metrics, undeclared_metrics
     from feedbax.persistence.canonical_train import (
-        BoundStudioTrainingJobInput, PinnedTrainCheckpoint, StoredTrainBinding, read_collected_train_job,
+        BoundStudioTrainingJobInput, StoredTrainBinding, read_collected_train_job,
         resolve_training_request_binding, train_attempt_path,
     )
     from feedbax.host.method_checkpoint import write_method_checkpoint
@@ -610,14 +609,13 @@ def _run(
     method = trial_binding.method
     identity = MethodCheckpointIdentity(request_id=launch.request_id, method_key=method.key)
     spec = launch.spec
-    policy = spec.continuation
     config = spec.training_config
     target = spec.target_total
     replica_ids = tuple(map(str, range(config.replicates)))
     checkpoint_root = train_attempt_path(manifest_root, job_id)
     binding_path = training_binding_path(manifest_root, job_id)
     if launch.checkpoint_input is not None:
-        raise ValueError("The Host delivery owns the resolved Train checkpoint input.")
+        raise ValueError("A resumed Train takes its predecessor from the binding it resumes.")
 
     delivered = read_completion_bindings() if current_delivery().completion_bindings is not None else {}
     dependencies = delivered.get("bindings", [])
@@ -642,10 +640,42 @@ def _run(
             collected.recovery.content, store, owner=job_id,
         ))
         resume = PublishedTrainingCheckpoint(checkpoint_root=source, completed_updates=updates, pointer=pointer)
-    elif start is not None:
+    else:
+        if resume is not None:
+            events.current_phase = "restoring"
+            parent_root = train_attempt_path(manifest_root, resume.pointer.run_id)
+            if resume.checkpoint_root != parent_root or parent_root == checkpoint_root:
+                raise ValueError("Resume source lies outside the original attempt's custody.")
+            parent_binding = StoredTrainBinding.model_validate_json(
+                store.get_object(read_named_train_job(store, resume.pointer.run_id).binding),
+            )
+            parent_request = parent_binding.canonical_request
+            if launch.canonical_request.model_copy(update={"start": parent_request.start}) != parent_request:
+                raise ValueError("Resume inputs differ from the original attempt's binding.")
+            launch = launch.model_copy(update={
+                "canonical_request": parent_request, "checkpoint_input": parent_binding.launch(store).checkpoint_input,
+            })
+            if StoredTrainBinding.from_launch(launch).model_dump(exclude={"resume"}) != parent_binding.model_dump(exclude={"resume"}):
+                raise ValueError("Resume inputs differ from the original attempt's binding.")
+            start = parent_request.start
         if dependencies:
-            raise CompletionFileError("A Train started from the Store has no predecessor delivery.")
-        if resume is None:
+            if (
+                len(dependencies) != 1 or "terminal" not in dependencies[0] or not isinstance(checkpoint_ref, ProductRef)
+                or start is not None or resume is not None
+            ):
+                raise CompletionFileError("Train delivery has an undeclared predecessor.")
+            from feedbax.persistence.effective_success import SuccessView
+            from feedbax.persistence.train_start import store_train_start
+
+            start = store_train_start(
+                SuccessView(store), TerminalTrainSubject.model_validate(dependencies[0]["terminal"]), checkpoint_ref,
+            )
+            launch = launch.model_copy(update={
+                "canonical_request": launch.canonical_request.model_copy(update={"start": start}),
+            })
+        if checkpoint_ref is not None and start is None and launch.checkpoint_input is None:
+            raise CompletionFileError("Train requires its predecessor's last checkpoint.")
+        if start is not None and resume is None:
             from feedbax.persistence.train_start import verify_train_start
 
             assert isinstance(checkpoint_ref, ProductRef)
@@ -657,37 +687,8 @@ def _run(
                 ),
                 completed_updates=start.pointer.completed_updates, pointer=start.pointer,
             )
-    elif checkpoint_ref is not None:
-        if len(dependencies) != 1:
-            raise CompletionFileError("Train requires one bound predecessor checkpoint.")
-        product = dependencies[0]["completion"]
-        if product["request_id"] != checkpoint_ref.request_id:
-            raise CompletionFileError("Bound Train checkpoint differs from its canonical input.")
-        if resume is None:
-            scope = "full" if policy is not None and policy.state == "preserve" else "model_only"
-            source_launch = verify_bound_training_completion(manifest_root, product, scope=scope)
-            source_spec = source_launch.spec
-            source_request = RequestObject(
-                id=source_launch.request_id, object=source_launch.canonical_request.request,
-                documents=source_launch.canonical_request.documents,
-            )
-        launch = launch.model_copy(update={"checkpoint_input": PinnedTrainCheckpoint(
-            producer_job_id=product["producer_job_id"],
-            receipt=product["receipt"],
-            checkpoint=completion_checkpoint(manifest_root, product["checkpoint"]),
-        )})
-    elif dependencies:
-        raise CompletionFileError("Train delivery has an undeclared predecessor.")
 
     stored = StoredTrainBinding.from_launch(launch)
-    if resume is not None and launch.collected_resume is None:
-        events.current_phase = "restoring"
-        parent_root = train_attempt_path(manifest_root, resume.pointer.run_id)
-        if resume.checkpoint_root != parent_root or parent_root == checkpoint_root:
-            raise ValueError("Resume source lies outside the original attempt's custody.")
-        parent_binding = StoredTrainBinding.model_validate_json((parent_root / "binding.json").read_bytes())
-        if stored.model_dump(exclude={"resume"}) != parent_binding.model_dump(exclude={"resume"}):
-            raise ValueError("Resume inputs differ from the original attempt's binding.")
 
     events.current_phase = "binding"
     write_bytes_atomic(binding_path, canonical_json_v2_bytes(stored.model_dump(mode="json", exclude_none=True)), replace=False)
@@ -787,7 +788,7 @@ def _run(
                 id=launch.request_id, object=launch.canonical_request.request,
                 documents=launch.canonical_request.documents,
             ),
-            checkpoint_catalog=launch.checkpoint_catalog, checkpoint=replay_checkpoint,
+            checkpoint_catalog=launch.produces, checkpoint=replay_checkpoint,
         ), store)
         record_computation(lambda: capture.snapshot(completed))
         loop.observe_lowering = capture.observe

@@ -2519,7 +2519,7 @@ def test_admitting_a_train_waits_for_the_steps_that_read_it_and_a_refused_train_
         candidates = decision.candidates
         locked.update(row.key.step for row in decision.current.plan.rows)
         catalogs.update({
-            item.run_key: item.job().launch.payload.get("checkpoint_catalog", [])
+            item.run_key: item.job().launch.payload.get("produces", [])
             for item in candidates if isinstance(item, _Candidate) and item.request.startswith("train:")
         })
         raise Admitted

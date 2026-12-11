@@ -1058,3 +1058,9 @@ class ProducerEndedWithout(
     producer: Key
     job: Key
     outputs: tuple[Name, ...]
+
+
+class AdmittedByEarlierRelease(
+    Refusal, code="admitted_by_earlier_release", text="An earlier release admitted this run and cannot start it; run it again.",
+):
+    """A run still queued when the Host was upgraded, whose launch is of a form this release does not start."""
