@@ -1442,13 +1442,14 @@ class Store:
                                     raise ValueError("Admitted Train checkpoints name no single Train.")
                                 producer = sources[0].producer
                                 publications = tuple(source.publication for source in sources)
+                            updates = tuple(publication.pointer.completed_updates for publication in publications)
                             if (
                                 not allow_completion or job["continues"] is not None
                                 or any(edge.get("authenticated_completion") for edge in job["edges"])
                                 or (evaluate and job["edges"])
                                 or selected is None or producer.id != checkpoint.get("request_id")
-                                or tuple(publication.pointer.completed_updates for publication in publications)
-                                != selected.coordinates
+                                or updates != tuple(update for update in selected.coordinates if update in updates)
+                                or (updates != selected.coordinates and (held is not None or not payload.get("closure")))
                             ):
                                 raise ValueError("Held Train checkpoints are pinned without a checkpoint edge.")
                             store = self._success_view(payload["manifest_root"]).store

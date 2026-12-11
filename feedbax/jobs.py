@@ -75,7 +75,7 @@ from feedbax.contracts.project_resolution import ProjectDiagnostic
 from feedbax.contracts.request_identity import DecodedRequest, decode_request
 from feedbax.contracts.receipt_validity import InputDifference, ReceiptValidity, VersionNotice
 from feedbax.contracts.effective_success import (
-    BoundMember, EvaluationSubjectValue, ExcludedProduct, HeldTrainSubject, MetricExclusion, NotKeptProduct, TerminalTrainSubject,
+    BoundMember, EvaluationClosure, EvaluationSubjectValue, ExcludedProduct, HeldTrainSubject, MetricExclusion, NotKeptProduct, TerminalTrainSubject,
 )
 from feedbax.contracts.request_refs import (
     BatchMember, BatchSetMember, BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, RequestId, RequestKind,
@@ -96,8 +96,8 @@ from feedbax.orchestration.targets import TargetRegistry
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.evidence import EvidenceSegment
-from feedbax.contracts.refusal import Refusal
-from feedbax.persistence.outputs import Bound, HostFacts, Pending, Read, Updates, bound_member, resolve
+from feedbax.contracts.refusal import Refusal, UpdateNotSaved
+from feedbax.persistence.outputs import Bound, HostFacts, Pending, Read, Updates, bound_member, gap_closure, resolve
 from feedbax.persistence.store_damage import inspect_without_recording
 from feedbax.result_accounts import EvaluationDetail, ResultView, is_collected_train, project_best_subject
 from feedbax.application.bundle import ApplicationRegistryBundle
@@ -1190,6 +1190,7 @@ class JobService(PlanJobReader):
         excluded = {}
         retained = {}
         checkpoints: tuple[BoundMember, ...] = ()
+        closure = None
         awaited = None
         for role, bindings in planned_input_groups(node).items():
             for binding in bindings:
@@ -1199,10 +1200,11 @@ class JobService(PlanJobReader):
                 source = binding.element or binding.producer
                 candidate = items.get(plan_attempt_key(source)) if source is not None else None
                 if reference.role == "checkpoint" and isinstance(reference.select, (BatchMember, UpdateSeriesMember)):
+                    series = isinstance(reference.select, UpdateSeriesMember)
                     read = _CheckpointRead(role, binding.member.key, reference.request_id, (
                         reference.select.updates if isinstance(reference.select, UpdateSeriesMember)
                         else (reference.select.batch,)
-                    ))
+                    ), series)
                     if candidate is not None:
                         anchor = self._product_anchor(project, view, reference.request_id, candidate, include_success=False)
                         if anchor is None:
@@ -1214,7 +1216,7 @@ class JobService(PlanJobReader):
                     if isinstance(bound, Edge):
                         parents.setdefault(reference.request_id, bound)
                     else:
-                        checkpoints = bound
+                        checkpoints, closure = bound
                     continue
                 anchor = self._product_anchor(project, view, reference.request_id, candidate, include_success=False)
                 if anchor is None:
@@ -1237,23 +1239,35 @@ class JobService(PlanJobReader):
         return _Candidate(
             name, job_id, node.request_id, data, partial(self._light_job, project, plan, build, node),
             edges=tuple(parents.values()), excluded=excluded, retained=retained, checkpoints=checkpoints,
-            awaited=awaited, keep=node.keep if isinstance(node, PlannedElement) else True,
+            closure=closure, awaited=awaited, keep=node.keep if isinstance(node, PlannedElement) else True,
         )
 
     def _resolve_checkpoints(
         self, project: str, view: ResultView, read: _CheckpointRead,
-    ) -> tuple[BoundMember, ...] | Edge:
-        """The checkpoints ``read`` names, bound from the Store, or the edge to the job that will publish one; a
-        ``ValueError`` states the input's refusal."""
+    ) -> tuple[tuple[BoundMember, ...], EvaluationClosure | None] | Edge:
+        """The checkpoints ``read`` names, bound from the Store with the closure of a series' gaps, or the edge to the
+        job that will publish one; a ``ValueError`` states the input's refusal."""
         facts = HostFacts.from_json(self.host.output_facts(
             project=project, manifest_root=str(view.store.root), requests=(read.request,),
         ))
         results = resolve(Read(read.request, "checkpoint", Updates(read.updates)), view, facts)
-        if (refusal := next((result for result in results if isinstance(result, Refusal)), None)) is not None:
-            raise ValueError(f"/inputs/{read.role}: {refusal.text()}")
+        gaps = tuple(
+            update for update, result in zip(read.updates, results, strict=True)
+            if read.series and isinstance(result, UpdateNotSaved)
+        )
+        refused = next((
+            result for update, result in zip(read.updates, results, strict=True)
+            if isinstance(result, Refusal) and update not in gaps
+        ), None)
+        if refused is not None:
+            raise ValueError(f"/inputs/{read.role}: {refused.text()}")
         if (pending := next((result for result in results if isinstance(result, Pending)), None)) is not None:
             return Edge(pending.job, authenticated_completion=True)
-        return tuple(bound_member(read.key, result) for result in results if isinstance(result, Bound))
+        closure = gap_closure(view, read.request, gaps, facts) if gaps else None
+        if gaps and (closure is None or len(gaps) == len(read.updates)):
+            unsaved = next(result for result in results if isinstance(result, UpdateNotSaved))
+            raise ValueError(f"/inputs/{read.role}: {unsaved.text()}")
+        return tuple(bound_member(read.key, result) for result in results if isinstance(result, Bound)), closure
 
     def _light_job(
         self, project: str, plan: ProjectPlan, build: SharedBuild, node: PlannedRun | PlannedElement,
@@ -1278,6 +1292,7 @@ class JobService(PlanJobReader):
             project_id=project, manifest_root=Path(store.root),
             request=build.store_request(node.request_id, raw),
             excluded=dict(candidate.excluded), retained=dict(candidate.retained), checkpoints=candidate.checkpoints,
+            closure=candidate.closure,
             declaration=AdmittedDeclaration.of(operation) if operation is not None else None,
             keep=candidate.keep,
         )
@@ -1801,7 +1816,7 @@ class JobService(PlanJobReader):
                             bound if edge is awaited_edge else edge for edge in candidate.edges
                             if edge is not awaited_edge or isinstance(bound, Edge)
                         ),
-                        checkpoints=bound if not isinstance(bound, Edge) else (),
+                        **({} if isinstance(bound, Edge) else {"checkpoints": bound[0], "closure": bound[1]}),
                     )
                 if candidate.checkpoint is not None and (start_edge := next((
                     edge for edge in candidate.edges
@@ -2884,6 +2899,8 @@ class _Candidate:
     held: HeldTrainSubject | None = None
     checkpoints: tuple[BoundMember, ...] = ()
     """A light run's exact checkpoint input, bound at admission."""
+    closure: EvaluationClosure | None = None
+    """The closure of the gaps of a light run's checkpoint series, bound at admission."""
     awaited: _CheckpointRead | None = None
     """A light run's exact checkpoint input on a Train in the submission, resolved once that Train is reused."""
     terminal: TerminalTrainSubject | None = None
@@ -2984,12 +3001,14 @@ class _VolumeSpace:
 
 @dataclass(frozen=True)
 class _CheckpointRead:
-    """An exact-checkpoint input ``key`` on ``role`` that reads ``updates`` of the Train request ``request``."""
+    """An exact-checkpoint input ``key`` on ``role`` that reads ``updates`` of the Train request ``request``: one
+    update, or a series, which records the updates its Train did not save as gaps."""
 
     role: str
     key: str
     request: RequestId
     updates: tuple[int, ...]
+    series: bool
 
 
 @dataclass(frozen=True)

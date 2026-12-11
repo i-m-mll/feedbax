@@ -23,6 +23,7 @@ from feedbax.contracts.dataset_readers import DatasetInputNames
 from feedbax.contracts.effective_success import (
     Bindings,
     BoundMember,
+    EvaluationClosure,
     ExcludedProduct,
     LightOrigins,
     NotKeptProduct,
@@ -101,6 +102,8 @@ class LightDelivery(StrictModel):
     checkpoints: tuple[BoundMember, ...] = Field(default=(), exclude_if=lambda value: not value)
     """The exact checkpoint input's saved updates in requested order, bound by admission through the outputs resolver;
     empty when the input waits on an edge, or the request has none."""
+    closure: EvaluationClosure | None = Field(default=None, exclude_if=lambda value: value is None)
+    """For a series with updates its Train did not save, the evidence that its lineage will not publish them."""
     keep: bool = Field(default=True, exclude_if=lambda keep: keep)
     """False when the Analyze output is not kept: the worker writes it to its scratch and the Host holds it."""
 
@@ -544,7 +547,7 @@ def publish_light_success(
             raise ValueError("The products' custody differs from the delivery's keep setting.")
         with bind_managed_inputs(
             view, delivery.request, origins=exact_origins, checkpoint_bindings=checkpoint_bindings,
-            checkpoints=delivery.checkpoints,
+            checkpoints=delivery.checkpoints, closure=delivery.closure,
         ) as (_, bindings, excluded):
             if view.attempt_ref(job_id) is None:
                 (root,) = read_active_roots(store, (root_id,))

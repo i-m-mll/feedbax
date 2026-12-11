@@ -24,6 +24,7 @@ from feedbax.persistence.checkpoint_publication import (
 )
 from feedbax.persistence.completion import completion_checkpoint
 from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.outputs import series_member
 from feedbax.persistence.method_checkpoint import method_checkpoint_files
 
 
@@ -98,10 +99,11 @@ def retain_checkpoint_model(
 def bind_managed_inputs(
     view: SuccessView, request: RequestObject, *,
     origins: Mapping[RequestId, ContentObjectRef | ExcludedProduct], checkpoint_bindings: Sequence[dict],
-    checkpoints: Sequence[BoundMember] = (),
+    checkpoints: Sequence[BoundMember] = (), closure: EvaluationClosure | None = None,
 ) -> Iterator[tuple[EffectiveBindingId, Bindings, ExcludedInputs]]:
     """Bind ``request``'s inputs. Its exact checkpoint input is bound by admission (``checkpoints``, one item per saved
-    update in requested order) or by the Host's completion of its checkpoint edge (``checkpoint_bindings``)."""
+    update in requested order, and the ``closure`` of a series' gaps) or by the Host's completion of its checkpoint
+    edge (``checkpoint_bindings``)."""
     decoded = view.read_request(request)
     exact = exact_model_checkpoint_input(decoded)
     excluded = excluded_inputs(decoded, origins)
@@ -118,7 +120,7 @@ def bind_managed_inputs(
     store = view.store
     with store._exclusive_lock():
         if checkpoints:
-            bound = _admitted_member(store, checkpoints, member.key, reference)
+            bound = _admitted_member(store, checkpoints, closure, member.key, reference)
             refs = (
                 checkpoint_series_objects(store, member, bound) if bound.checkpoint_series is not None
                 else checkpoint_model_objects(store, member, bound)
@@ -160,38 +162,21 @@ def bind_managed_inputs(
 
 
 def _admitted_member(
-    store: ImmutableArtifactBlobProvider, checkpoints: Sequence[BoundMember], key: str, reference: ProductRef,
+    store: ImmutableArtifactBlobProvider, checkpoints: Sequence[BoundMember], closure: EvaluationClosure | None,
+    key: str, reference: ProductRef,
 ) -> BoundMember:
     """The model input an operation reads, from the checkpoints admission bound for it."""
-    updates = reference.select.updates if isinstance(reference.select, UpdateSeriesMember) else (
-        (reference.select.batch,) if isinstance(reference.select, BatchMember) else None
-    )
-    sources = [item.checkpoint_model for item in checkpoints]
-    if (
-        updates is None or not all(sources)
-        or any(source.producer.id != reference.request_id for source in sources if source is not None)
-        or tuple(source.publication.pointer.completed_updates for source in sources if source is not None) != updates
-    ):
+    if any(item.checkpoint_model is None or item.checkpoint_model.producer.id != reference.request_id for item in checkpoints):
         raise ValueError("The admitted Train checkpoints differ from the authored model input")
-    if isinstance(reference.select, BatchMember):
-        (item,) = checkpoints
-        return item.model_copy(update={"key": key})
-    publications, models = [], []
-    for item, source in zip(checkpoints, sources, strict=True):
-        assert source is not None
-        manifest, _ = read_retained_checkpoint(store, source.publication, source.producer)
-        model = model_product(manifest)
-        if (model.content, model.descriptor) != (item.content, item.descriptor):
-            raise ValueError("An admitted Train checkpoint differs from its retained model")
-        publications.append(source.publication)
-        models.append(model)
-    assert sources[0] is not None
-    value = CheckpointSeriesValue(requested=updates, gaps=(), models=tuple(models))
-    ref = store.store_object(canonical_json_v2_bytes(value.model_dump(mode="json")))
-    return BoundMember(
-        key=key, content=ContentRef(sha256=ref.sha256, size=ref.size_bytes, media_type=CHECKPOINT_SERIES_MEDIA_TYPE),
-        checkpoint_series=CheckpointSeriesSourceEvidence(producer=sources[0].producer, checkpoints=tuple(publications)),
-    )
+    if isinstance(reference.select, UpdateSeriesMember):
+        return series_member(store, key, reference.select.updates, checkpoints, closure)
+    (item,) = checkpoints
+    assert item.checkpoint_model is not None
+    if not isinstance(reference.select, BatchMember) or closure is not None or (
+        item.checkpoint_model.publication.pointer.completed_updates != reference.select.batch
+    ):
+        raise ValueError("The admitted Train checkpoint differs from the authored model input")
+    return item.model_copy(update={"key": key})
 
 
 def _retain_series(
