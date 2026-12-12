@@ -3542,20 +3542,31 @@ def test_stop_keeping_result_compiles_and_reads_only_the_steps_it_reaches(tmp_pa
 
 @pytest.mark.parametrize("steps", (SMALL, LARGE))
 @pytest.mark.parametrize("keep", (None, False))
-def test_the_list_of_results_marked_not_kept_compiles_only_the_marked_steps_and_what_they_read(
+def test_the_list_of_results_marked_not_kept_compiles_no_step_a_backend_has_compiled(
     tmp_path, monkeypatch, steps, keep,
 ):
-    """Caught: listing the results marked not kept compiling the whole project; with nothing marked it compiles
-    nothing."""
+    """Caught: listing the results marked not kept compiling a step the backend's compile session already holds, so
+    the listing costs time per Evaluate step of the project. It considers every Evaluate step, marked or not, and
+    reads each from the session.
+
+    Varies the rest of the project and whether an Analyze step marks anything. The first listing compiles every
+    Evaluate step, which shows the second one has nothing left to compile."""
     from feedbax.web.services.result_keeping import ResultKeeping
 
     folders = _lone_analysis(tmp_path / "projects", steps, monkeypatch, keep=keep)
     keeping = ResultKeeping(folders, None, None)
+    evaluates = {
+        name for authored in folders.read_plan("edited", revision=None, steps=()).plan.variant_projects.values()
+        for name, step in authored.steps.items() if step.kind == "evaluate"
+    }
 
-    with _compiled(composed := Counter()):
+    with _compiled(cold := Counter()):
+        keeping.marked_not_kept("edited")
+    with _compiled(composed := Counter()) as work:
         _, found = keeping.marked_not_kept("edited")
 
-    assert found == [] and set(composed) == ({"lone-analysis", "evaluate-0"} if keep is False else set()), composed
+    assert evaluates <= set(cold), (evaluates, cold)
+    assert found == [] and not composed and not work, (composed, work)
 
 
 def _cold_run_decodes(

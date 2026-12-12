@@ -643,14 +643,15 @@ class ResultKeeping:
 
     def marked_not_kept(self, project_id: str) -> tuple[ProjectPlan, list[MarkedNotKept]]:
         """Each current result the Store keeps of an Analyze node or an Evaluate run with outputs the project now marks
-        not kept, with the plan that names them. Only the steps that set a mark that stops keeping an output
-        (`marks_kept`) are compiled, and the steps they read; an Evaluate step that sets nothing is not, though its
-        kind's default does not keep a Model's outputs."""
+        not kept, with the plan that names them. Every Evaluate step is considered, whether or not it sets a mark: an
+        output it once kept by a ``keep_outputs`` entry that is gone is not kept by its kind's default. An Analyze step
+        is considered when it sets a mark that stops keeping an output (`marks_kept`). They are read from the plan of
+        the project's compile session, which on a backend that has compiled them compiles nothing."""
         revision = self.folders.read_authored_snapshot(project_id, revision=None).revision
         variants = self.folders.read_plan(project_id, revision=revision, steps=()).plan.variant_projects
         marked = {
-            name for authored in variants.values() for name in authored.steps
-            if not marks_kept(authored, self.folders.regions, name, None)
+            name for authored in variants.values() for name, step in authored.steps.items()
+            if step.kind == "evaluate" or not marks_kept(authored, self.folders.regions, name, None)
         }
         plan, kept = self._kept_results(
             project_id, revision, marked, lambda variants: _by_marks(_steps_of(variants), None, False),
